@@ -51,6 +51,20 @@ def request(runner, uc, pc, raw, mode, size):
     detail = {'pc': pc, 'file_off': runner.file_off(pc), 'bytes': raw.hex(), 'mode': mode,
               'mnemonic': 'svc', 'op_str': '#0x24', 'svc_immediate': 0x24, 'handle_r0': handle,
               'timeout_low_r2': low, 'timeout_high_r3': high, 'r1_role': 'alignment padding, NOT timeout low'}
+    if (not plan['ok'] and kernel is not None
+            and kernel.mutex_waits == apt_mutex_3ds.PROFILE_REACQUIRE
+            and plan.get('reason') == 'mutex_not_first_unlocked_acquire'):
+        # OPT-IN reacquire profile only: the mutex is no longer in the first-Acquire
+        # shape (priority 63 was left by the owner/no-waiter Release). The reacquire
+        # module re-validates the exact known live shape itself; anything else fails
+        # closed with its own category -- there is no silent fallback.
+        import apt_mutex_reacquire_boot
+        outcome = apt_mutex_reacquire_boot.request(runner, uc, pc, raw, mode, size)
+        if not outcome.get('ok'):
+            runner.stop('apt_mutex_reacquire_failclosed',
+                        {**detail, 'reason': outcome.get('reason'), 'terminal': True,
+                         'reacquire_detail': outcome.get('detail')})
+        return
     if not plan['ok']:
         runner.stop('apt_mutex_failclosed', {**detail, **plan})
         return

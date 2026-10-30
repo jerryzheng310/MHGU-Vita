@@ -2158,7 +2158,7 @@ run; there is no default success for any other service.
                 (apt_lock != 'get-lock-attr0' or service_handles != 'apt-a' or threading not in threading_3ds.REAL_POLICIES)):
             raise ValueError('mutex-waits apt-unlocked requires APT lock/service and real ThreadManager')
         if apt_init not in ('none', 'application-first') or (apt_init != 'none' and
-                (mutex_waits not in ('apt-unlocked', 'apt-unlocked-and-contended') or service_handles != 'apt-a' or process_state is None
+                (mutex_waits not in apt_mutex_3ds.FIRST_ACQUIRE_PROFILES or service_handles != 'apt-a' or process_state is None
                  or process_state.program_id is None or not process_state.program_id)):
             raise ValueError('apt-init application-first requires APT mutex, service, and exheader program id')
         if apt_parameters not in APT_PARAMETER_POLICIES:

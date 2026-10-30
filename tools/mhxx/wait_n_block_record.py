@@ -72,6 +72,63 @@ def within_commit_bound(record):
     """Commit gate: under the cap AND leaving the proven observer refusal headroom."""
     return record_bytes(record) + OBSERVER_HEADROOM_BYTES < MAX_RECORD_BYTES
 
+#: The error text appended to an ALREADY committed record is bounded as a JSON
+#: BYTE budget, not a character count: ``json.dumps(text).encode()`` (including
+#: its JSON quotes and every escape) must stay <= 400 bytes.  400 CJK characters
+#: alone serialize to ~2400 bytes (``\uXXXX`` each), which would break both the
+#: 512-byte observer headroom and the 64KiB record cap.
+ERROR_JSON_BYTES = 400
+#: Proven upper bound on the structural growth of adding that bounded text to a
+#: committed record: the ``"identity_failure"`` key + JSON quotes/comma (~22 B)
+#: and the witness-flag value delta (<= 11 B) stay far below this 64 B constant.
+ERROR_METADATA_OVERHEAD_BYTES = 64
+UNPRINTABLE_ERROR = 'error_text_unavailable'
+
+
+def json_text_bytes(text):
+    """Serialized size of one JSON string value (its quotes and escapes included)."""
+    return len(json.dumps(text).encode())
+
+
+def bounded_text(text):
+    """Truncate so that ``json.dumps(text).encode() <= ERROR_JSON_BYTES`` (400).
+
+    A character count is NOT a bound (CJK/escaped text inflates ~6x); the
+    ellipsis is included in the byte budget.
+    """
+    try:
+        if not isinstance(text, str):
+            text = str(text)
+    except Exception:  # noqa: BLE001 - unprintable text must not raise a new error
+        return UNPRINTABLE_ERROR
+    if json_text_bytes(text) <= ERROR_JSON_BYTES:
+        return text
+    suffix = '...'
+    low, high = 0, len(text)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if json_text_bytes(text[:middle] + suffix) <= ERROR_JSON_BYTES:
+            low = middle
+        else:
+            high = middle - 1
+    return text[:low] + suffix
+
+
+def bounded_error(error):
+    """Bounded JSON error text; an error whose ``__str__`` raises stays bounded."""
+    try:
+        text = str(error)
+    except Exception:  # noqa: BLE001 - never leak the new exception text
+        return UNPRINTABLE_ERROR
+    return bounded_text(text)
+
+
+def error_metadata_fits(record, text):
+    """Prospective check before appending bounded error metadata to a committed record."""
+    return (record_bytes(record) + json_text_bytes(text) + ERROR_METADATA_OVERHEAD_BYTES
+            < MAX_RECORD_BYTES)
+
+
 
 def final_readback(final, post, *, appended_index, hook_count=None):
     """Compact, schema-versioned proof of an ACTUAL fresh post-append final read.

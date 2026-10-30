@@ -5,14 +5,22 @@ update and reschedule request. No recursive/contended waits or release/exit.
 """
 import apt_lock_3ds
 
-POLICIES = ('none', 'apt-unlocked', 'apt-unlocked-and-contended')
+PROFILE_FIRST = 'apt-unlocked'
+PROFILE_COMBINED = 'apt-unlocked-and-contended'
+PROFILE_REACQUIRE = 'apt-unlocked-contended-reacquire'
+POLICIES = ('none', PROFILE_FIRST, PROFILE_COMBINED, PROFILE_REACQUIRE)
+#: Explicit capability sets (no silent fallback anywhere): the profiles that own the
+#: first immediate Acquire, and those that additionally own the deferred secondary
+#: contended wait.  The reacquire profile is a SUPERSET of the combined profile.
+FIRST_ACQUIRE_PROFILES = (PROFILE_FIRST, PROFILE_COMBINED, PROFILE_REACQUIRE)
+CONTENDED_WAIT_PROFILES = (PROFILE_COMBINED, PROFILE_REACQUIRE)
 
 
 def prepare(kernel, handle, low, high, mode='arm', size=4):
     def no(reason):
         return {'ok': False, 'reason': reason, 'result_ready': False,
                 'detail': 'first APT mutex Acquire subset refused; no owner/CPU/wait/timer mutation'}
-    if kernel is None or kernel.mutex_waits not in ('apt-unlocked', 'apt-unlocked-and-contended'):
+    if kernel is None or kernel.mutex_waits not in FIRST_ACQUIRE_PROFILES:
         return no('mutex_wait_profile_disabled')
     if mode != 'arm' or size != 4 or type(low) is not int or type(high) is not int or (low, high) != (0xFFFFFFFF, 0xFFFFFFFF):
         return no('unsupported_mutex_wait_mode_or_timeout')

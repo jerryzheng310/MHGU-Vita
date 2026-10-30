@@ -26,14 +26,16 @@ from __future__ import annotations
 import copy
 import json
 
+import capstone
+from capstone import CS_ARCH_ARM, CS_MODE_ARM, CS_MODE_THUMB, CS_OP_MEM, CS_OP_REG
+from unicorn.arm_const import UC_ARM_REG_CPSR, UC_ARM_REG_PC
+
 import apt_glance_3ds as model
 import apt_glance_boot as boot
-import capstone
+import apt_mutex_3ds
 import handle_boot
 import kernel_3ds
 import watch_boot
-from capstone import CS_ARCH_ARM, CS_MODE_ARM, CS_MODE_THUMB, CS_OP_MEM, CS_OP_REG
-from unicorn.arm_const import UC_ARM_REG_CPSR, UC_ARM_REG_PC
 
 COMMAND_GLANCE = 0xE
 MAX_RECORDS = 8
@@ -69,7 +71,7 @@ def check_cli(args) -> str | None:
         missing.append('--service-handles apt-a')
     if getattr(args, 'apt_lock', None) == 'none':
         missing.append('--apt-lock get-lock-attr0')
-    if getattr(args, 'mutex_waits', None) not in ('apt-unlocked', 'apt-unlocked-and-contended'):
+    if getattr(args, 'mutex_waits', None) not in apt_mutex_3ds.FIRST_ACQUIRE_PROFILES:
         missing.append('--mutex-waits apt-unlocked')
     if getattr(args, 'apt_init', None) != 'application-first':
         missing.append('--apt-init application-first')

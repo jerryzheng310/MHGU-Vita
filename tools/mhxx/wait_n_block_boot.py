@@ -687,12 +687,19 @@ def observe(runner, uc, pc, size):
             observer['native_execution_witness'] = ('next_readback_confirmed' if witnessed
                                                     else 'incomplete_not_witnessed')
         except Exception as error:  # noqa: BLE001 - committed transaction; never invent evidence
+            # Post-commit metadata only: the text is a JSON BYTE-bounded budget
+            # (<= 400 B incl. quotes/escapes, never a bare str(error)) and the
+            # append is checked prospectively against the 64KiB cap.  The witness
+            # stays incomplete; no native proof and no rollback claim is added.
             binding['closed'] = True
-            observer['identity_failure'] = str(error)
             observer['native_execution_witness'] = 'incomplete_not_witnessed'
+            text = record_bound.bounded_error(error)
+            recorded = record_bound.error_metadata_fits(record, text)
+            if recorded:
+                observer['identity_failure'] = text
             runner.stop('wait_n_block_observer_identity_mismatch',
-                        {'terminal': True, 'transaction_committed': True, 'error': str(error),
-                         'guest_continued': False})
+                        {'terminal': True, 'transaction_committed': True, 'error': text,
+                         'identity_failure_recorded': recorded, 'guest_continued': False})
             return
 
 

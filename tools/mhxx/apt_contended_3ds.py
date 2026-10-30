@@ -6,12 +6,14 @@ result, loads a CPU context, runs a guest, or implements a timer or wake.
 import hashlib
 import json
 
+from unicorn import arm_const as arm
+from unicorn.unicorn import Uc, UcContext
+
 import apt_lock_3ds
+import apt_mutex_3ds
 import thread_boot
 from kernel_3ds import ThreadState
 from thread_wait_3ds import WaitState
-from unicorn import arm_const as arm
-from unicorn.unicorn import Uc, UcContext
 
 PROFILE = 'apt-contended-prepare'
 
@@ -20,7 +22,7 @@ def prepare(kernel, handle, low, high, mode='arm', size=4):
     def no(reason):
         return {'ok': False, 'reason': reason, 'result_ready': False}
 
-    if kernel is None or kernel.mutex_waits not in (PROFILE, 'apt-unlocked-and-contended'):
+    if kernel is None or kernel.mutex_waits not in (PROFILE, *apt_mutex_3ds.CONTENDED_WAIT_PROFILES):
         return no('profile_disabled')
     if (mode != 'arm' or type(size) is not int or size != 4 or type(low) is not int
             or type(high) is not int or (low, high) != (0xffffffff, 0xffffffff)):

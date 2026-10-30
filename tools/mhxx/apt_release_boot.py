@@ -5,15 +5,17 @@ No guest instruction executes within apply_transition.
 """
 import hashlib
 
+from unicorn import arm_const as arm
+from unicorn.unicorn import UcContext
+
 import apt_contended_boot
+import apt_mutex_3ds
 import apt_owner_release_3ds
 import apt_owner_release_boot
 import apt_release_3ds
 import apt_release_context
 import exclusive_boot
 import thread_boot
-from unicorn import arm_const as arm
-from unicorn.unicorn import UcContext
 
 PROFILES = ('apt-single-waiter', 'apt-transfer-and-owner-release')
 TRANSFER_KIND = 'mutex_release_transfer'
@@ -35,7 +37,8 @@ def request(runner, uc, pc, raw, mode, size):
         if (profile in PROFILES
                 and (runner.kernel is None
                      or runner.kernel.threading != 'create-preempt-core0-page8'
-                     or runner.kernel.mutex_waits != 'apt-unlocked-and-contended')):
+                     or runner.kernel.mutex_waits
+                     not in apt_mutex_3ds.CONTENDED_WAIT_PROFILES)):
             return no('release_profile_mismatch')
         if (mode != 'arm' or type(size) is not int or size != 4 or type(pc) is not int
                 or pc < 0 or pc > 0xfffffffb or pc % 4 or raw != bytes.fromhex('140000ef')

@@ -6,13 +6,14 @@ import hashlib
 import json
 from collections import deque
 
+from unicorn import arm_const as arm
+
 import exclusive_boot
 import handle_boot
 import kernel_3ds
 import notification_boot
 import thread_creation_transaction as creation_tx
 import watch_boot
-from unicorn import arm_const as arm
 
 D_REGS = tuple(getattr(arm, f'UC_ARM_REG_D{i}') for i in range(16))  # ARM11 VFPv2, not D16..31
 
@@ -309,8 +310,9 @@ def run_engine(runner, uc, entry):
         release = getattr(runner, '_pending_release_transaction', None)
         arbiter_signal = getattr(runner, '_pending_arbiter_signal', None)
         wait_n_block = getattr(runner, '_pending_wait_n_block', None)
+        reacquire = getattr(runner, '_pending_mutex_reacquire', None)
         if sum(x is not None for x in (contention, release, arbiter_signal, wait_n_block,
-                                       runner.pending_thread_transition)) > 1:
+                                       reacquire, runner.pending_thread_transition)) > 1:
             runner.stop('conflicting_pending_transitions', {'terminal': True})
             break
         if runner.stopped:
@@ -390,6 +392,24 @@ def run_engine(runner, uc, entry):
                 except Exception as error:  # noqa: BLE001 - already committed; terminate honestly
                     runner.stop('contended_post_commit_observer_failed',
                                 {'terminal': True, 'transaction_committed': True, 'error': str(error)})
+            entry = uc.reg_read(arm.UC_ARM_REG_PC)
+            continue
+        if reacquire is not None:
+            import apt_mutex_reacquire_boot
+            try:
+                outcome = apt_mutex_reacquire_boot.apply_transition(runner, uc)
+            except Exception as error:  # noqa: BLE001 - state cannot be attested on unexpected exception
+                runner.stop('apt_mutex_reacquire_unexpected_failure',
+                            {'terminal': True, 'transaction_committed': None,
+                             'restoration_confirmed': False, 'error': str(error)})
+                break
+            if not outcome.get('ok'):
+                committed = release_commit_status(outcome)
+                runner.stop(outcome.get('reason', 'apt_mutex_reacquire_transaction_failed'),
+                            {**outcome, 'terminal': True, 'transaction_committed': committed})
+                break
+            # The primary stayed Running/current: the transaction already published its
+            # bounded operation record and the real guest continuation continues.
             entry = uc.reg_read(arm.UC_ARM_REG_PC)
             continue
         if wait_n_block is not None:

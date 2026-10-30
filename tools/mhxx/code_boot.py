@@ -60,36 +60,7 @@ from collections import deque
 from pathlib import Path
 from typing import cast
 
-import apt_glance_runner
-import apt_init_boot
-import apt_lock_3ds
-import apt_lock_boot
-import apt_mutex_3ds
-import apt_mutex_boot
 import capstone
-import clock_boot
-import cro
-import event_boot
-import exclusive_boot
-import handle_boot
-import kernel_3ds
-import memory_boot
-import mutex_boot
-import notification_3ds
-import notification_boot
-import physical_3ds
-import resource_3ds
-import service_handles_3ds
-import service_handles_boot
-import srv_ipc
-import system_3ds
-import thread_boot
-import thread_wait_3ds
-import thread_wait_boot
-import threading_3ds
-import tls_init_boot
-import tls_read_boot
-import watch_boot
 from capstone import CS_ARCH_ARM, CS_MODE_ARM, CS_MODE_THUMB, CS_OP_IMM, CS_OP_REG
 from unicorn import (
     UC_ARCH_ARM,
@@ -145,6 +116,37 @@ from unicorn.arm_const import (
 )
 from unicorn.unicorn import Uc, UcError
 from unicorn.unicorn_py3.arch.arm import UcAArch32
+
+import apt_glance_runner
+import apt_init_boot
+import apt_lock_3ds
+import apt_lock_boot
+import apt_mutex_3ds
+import apt_mutex_boot
+import apt_mutex_reacquire_boot
+import clock_boot
+import cro
+import event_boot
+import exclusive_boot
+import handle_boot
+import kernel_3ds
+import memory_boot
+import mutex_boot
+import notification_3ds
+import notification_boot
+import physical_3ds
+import resource_3ds
+import service_handles_3ds
+import service_handles_boot
+import srv_ipc
+import system_3ds
+import thread_boot
+import thread_wait_3ds
+import thread_wait_boot
+import threading_3ds
+import tls_init_boot
+import tls_read_boot
+import watch_boot
 
 # Explicit CPU models for the boot environment. The default is the engine
 # default (legacy baseline, Cortex-A15 = id 17 on Unicorn 2.1.4); the explicit
@@ -234,6 +236,9 @@ PLATFORM_STOPS = {
     'srv_ipc_unimplemented',
     'thread_wait_failclosed',
     'apt_mutex_failclosed',
+    'apt_mutex_reacquire_failclosed',
+    'apt_mutex_reacquire_observer_record_capacity',
+    'apt_mutex_reacquire_observer_identity_mismatch',
     'resource_limit_failclosed',
     'cp15_coproc_access',
     'cp15_tpidruro_unexpected',
@@ -774,6 +779,9 @@ class Runner:
         self.apt_lock_calls: list[dict] = []
         self.apt_lock_close_calls: list[dict] = []
         self.apt_mutex_calls: list[dict] = []
+        # OPT-IN unlocked-contended reacquire subset: one bounded operation record per
+        # committed reacquire (at most 8), appended by apt_mutex_reacquire_boot.
+        self.apt_mutex_reacquire_operations: list[dict] = []
         self.pending_thread_transition: dict | None = None
         self.pending_apt_contention: dict | None = None
         self._pending_release_transaction: dict | None = None
@@ -2825,6 +2833,11 @@ class Runner:
             wait_n_block_boot.observe(self, uc, addr, size)
             if self.stopped:
                 return
+        if getattr(self, 'apt_mutex_reacquire_operations', None):
+            import apt_mutex_reacquire_boot
+            apt_mutex_reacquire_boot.observe(self, uc, addr, size)
+            if self.stopped:
+                return
         exclusive_boot.next_instruction(self, addr)
         self.watch_scope.step(addr, self.count)
         if self.kernel is not None and self.kernel.sync_events != 'none':
@@ -3124,7 +3137,7 @@ class Runner:
             if num == 0x24 and self.kernel is not None and self.kernel.mutex_waits != 'none':
                 obj = self.kernel.handles.lookup(uc.reg_read(UC_ARM_REG_R0)) if self.kernel.handles is not None else None
                 if not isinstance(obj, notification_3ds.SemaphoreRef):
-                    if (self.kernel.mutex_waits == 'apt-unlocked-and-contended'
+                    if (self.kernel.mutex_waits in apt_mutex_3ds.CONTENDED_WAIT_PROFILES
                             and isinstance(obj, apt_lock_3ds.ServiceMutexRef)
                             and self.kernel.thread_manager is not None
                             and self.kernel.thread_state is not self.kernel.thread_manager.primary):
@@ -4678,6 +4691,7 @@ class Runner:
             'apt_lock': apt_lock_boot.record(self),
             'apt_glance': apt_glance_runner.record(self),
             'apt_mutex': apt_mutex_boot.record(self),
+            'apt_mutex_reacquire': apt_mutex_reacquire_boot.record(self),
             'mutex_release': {'profile': self.mutex_release, 'transactions': self.release_transactions},
             'address_arbitration': {'profile': self.address_arbitration,
                                     'transactions': self.arbiter_signal_records},
@@ -5120,6 +5134,7 @@ def build_report(args, layout: dict, run: dict, code_hash: str, trace_hash: str,
         'apt_lock': run.get('apt_lock'),
         'apt_glance': run.get('apt_glance'),
         'apt_mutex': run.get('apt_mutex'),
+        'apt_mutex_reacquire': run.get('apt_mutex_reacquire'),
         'mutex_release': run.get('mutex_release'),
         'address_arbitration': run.get('address_arbitration'),
         'threading': run.get('threading'),
@@ -5332,7 +5347,10 @@ def main(argv: list[str]) -> int:
                          'closed handle fails closed. No ControlMemory, no other '
                          'resource type, no scheduler and no UI are added')
     ap.add_argument('--mutex-waits', choices=list(apt_mutex_3ds.POLICIES), default='none',
-                    help='apt-unlocked: first Acquire; apt-unlocked-and-contended: also defer narrow secondary wait; no Release/wake')
+                    help='apt-unlocked: first Acquire; apt-unlocked-and-contended: also defer '
+                         'narrow secondary wait; apt-unlocked-contended-reacquire: that combined '
+                         'superset plus the narrow unlocked-contended RE-acquire (priority 63 -> '
+                         '48, real primary owner, no waiter/Ready competitor); no wake')
     ap.add_argument('--mutex-release', choices=['none', 'apt-single-waiter',
                                                 'apt-transfer-and-owner-release'], default='none',
                     help='opt-in narrow APT mutex Release: apt-single-waiter = owner to the one '
@@ -5631,7 +5649,7 @@ def main(argv: list[str]) -> int:
             missing.append('--service-handles apt-a')
         if args.apt_lock != 'get-lock-attr0':
             missing.append('--apt-lock get-lock-attr0')
-        if args.mutex_waits != 'apt-unlocked-and-contended':
+        if args.mutex_waits not in apt_mutex_3ds.CONTENDED_WAIT_PROFILES:
             missing.append('--mutex-waits apt-unlocked-and-contended')
         if args.apt_init != 'application-first':
             missing.append('--apt-init application-first')
@@ -5644,12 +5662,12 @@ def main(argv: list[str]) -> int:
                   'producer and the APT/ThreadManager prerequisites: ' + '; '.join(missing),
                   file=sys.stderr)
             return EXIT_TOOL_ERROR
-    if args.apt_init != 'none' and (args.mutex_waits not in ('apt-unlocked', 'apt-unlocked-and-contended') or args.service_handles != 'apt-a'
+    if args.apt_init != 'none' and (args.mutex_waits not in apt_mutex_3ds.FIRST_ACQUIRE_PROFILES or args.service_handles != 'apt-a'
                                     or process_state is None or not process_state.program_id):
         print('tool error: --apt-init requires APT mutex, service and exheader program id', file=sys.stderr)
         return EXIT_TOOL_ERROR
     if args.mutex_release != 'none' and (args.threading != 'create-preempt-core0-page8'
-            or args.mutex_waits != 'apt-unlocked-and-contended'):
+            or args.mutex_waits not in apt_mutex_3ds.CONTENDED_WAIT_PROFILES):
         print('tool error: --mutex-release requires page8 threading and apt-unlocked-and-contended mutex waits', file=sys.stderr)
         return EXIT_TOOL_ERROR
     if args.address_arbitration != 'none' and (
@@ -5859,6 +5877,22 @@ def main(argv: list[str]) -> int:
               f'result_ready={record["result_ready"]} timer={record["timer_scheduled"]} '
               f'wake={record["wake_implemented"]} (host zero-ready block; no Result/out index, '
               f'no wake; main R0=0 is its own SVC14 staged result)')
+    rac = run.get('apt_mutex_reacquire') or {}
+    for operation in rac.get('operations') or ():
+        mutation = operation['mutation']
+        reschedule = operation['priority_reschedule']
+        observer = (operation.get('observers') or [{}])[0]
+        print(f'code_boot: kernel={run["kernel_mode"]} apt-mutex reacquire '
+              f'op={operation["operation_index"]} handle={operation["handle"]} '
+              f'trap=0x{operation["trap"]["pc"]:x} mutex priority='
+              f'{mutation["mutex_priority"][0]}->{mutation["mutex_priority"][1]} '
+              f'owner={mutation["owner_thread_id"][1]} recursion='
+              f'{mutation["recursion"][0]}->{mutation["recursion"][1]} '
+              f'effective={reschedule["effective_before"]}->{reschedule["effective_after"]} '
+              f'context_switch={reschedule["context_switch"]} '
+              f'native_witness={observer.get("native_execution_witness")} '
+              '(real primary re-acquire after the unlocked owner/no-waiter release; no '
+              'waiter/wake/TLS/memory write; R0=0/PC=trap+4 then the guest BX/caller)')
     sc = run.get('system_clock')
     if sc is not None:
         first_tick = next((s for s in sc['samples'] if s.get('ok')), None)

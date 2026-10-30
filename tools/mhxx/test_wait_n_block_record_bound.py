@@ -21,6 +21,7 @@ import hashlib
 import json
 import unittest
 from typing import Any, cast
+from unittest import mock
 
 from unicorn import UC_HOOK_CODE
 
@@ -377,6 +378,132 @@ class RealRecordBoundTests(unittest.TestCase):
         self.assertTrue(ready_context_binding.lookup(k, uc, manager, manager.primary)['ok'])
         self.assertEqual(wait_n_block_boot.binding_count(runner), 0)
         self.assertFalse(any(getattr(backing, 'signaled', False) for backing in _events))
+
+
+def _pad_record_to(record, target_bytes):
+    """Test-only exact padding: JSON size grows by exactly one byte per added 'x'."""
+    base = len(json.dumps({**record, 'trailer_padding': ''}).encode())
+    assert target_bytes >= base, (target_bytes, base)
+    low, high = 0, target_bytes
+    while low < high:
+        middle = (low + high + 1) // 2
+        size = len(json.dumps({**record, 'trailer_padding': 'x' * middle}).encode())
+        if size <= target_bytes:
+            low = middle
+        else:
+            high = middle - 1
+    padded = dict(record)
+    padded['trailer_padding'] = 'x' * low
+    assert len(json.dumps(padded).encode()) == target_bytes
+    return padded
+
+
+class UnprintableObserverError(Exception):
+    def __str__(self):
+        raise ValueError('no printable text')
+
+
+class ObserverErrorByteCapTests(unittest.TestCase):
+    """Post-commit observer error text is a JSON BYTE budget on the real boot path."""
+
+    def test_bounded_error_helpers_are_json_byte_bounded(self):
+        record = record_bound
+        samples = ('错' * 400, '"\\' * 500, 'A' * 4000)
+        for text in samples:
+            self.assertGreater(len(json.dumps(text).encode()), record.ERROR_JSON_BYTES)
+            bounded = record.bounded_error(RuntimeError(text))
+            self.assertLessEqual(len(json.dumps(bounded).encode()),
+                                 record.ERROR_JSON_BYTES)
+            self.assertNotEqual(bounded, text)
+            self.assertTrue(bounded.endswith('...'))
+        unprintable = record.bounded_error(UnprintableObserverError())
+        self.assertEqual(unprintable, record.UNPRINTABLE_ERROR)
+        self.assertLessEqual(len(json.dumps(unprintable).encode()),
+                             record.ERROR_JSON_BYTES)
+        self.assertLessEqual(record.json_text_bytes(unprintable)
+                             + record.ERROR_METADATA_OVERHEAD_BYTES,
+                             record.OBSERVER_HEADROOM_BYTES)
+
+    def test_near_cap_committed_record_observer_error_append_is_byte_capped(self):
+        captured = {}
+        real_record = wait_n_block_boot._record
+
+        def capture(*args, **kwargs):
+            record = real_record(*args, **kwargs)
+            captured['at_build'] = serialized(record)
+            return record
+
+        _k, runner, _refs, _events, uc = fixture()
+        with mock.patch.object(wait_n_block_boot, '_record', side_effect=capture):
+            measured = commit(runner, uc)
+        self.assertTrue(measured['ok'], measured)
+        record = measured['record']
+        natural = serialized(record)
+        wait_n_block_boot.observe(runner, uc, BINDING_PC, 4)  # first hook only
+        entry = serialized(record) - natural
+        self.assertGreater(entry, 0)
+        headroom = record_bound.OBSERVER_HEADROOM_BYTES
+        target_after_first = MAX - headroom - 1
+        target_commit = target_after_first - entry
+        self.assertGreater(target_commit, natural)
+        self.assertLess(target_commit + headroom, MAX)
+        target_build = captured['at_build'] + (target_commit - natural)
+
+        variants = (('cjk_400', lambda: RuntimeError('错' * 400)),
+                    ('quotes_backslashes', lambda: RuntimeError('"\\' * 500)),
+                    ('ascii_4000', lambda: RuntimeError('A' * 4000)),
+                    ('unprintable', UnprintableObserverError))
+        for name, factory in variants:
+            with self.subTest(variant=name):
+                _k, runner, _refs, events, uc = fixture()
+
+                def padded(*args, **kwargs):
+                    return _pad_record_to(real_record(*args, **kwargs), target_build)
+
+                with mock.patch.object(wait_n_block_boot, '_record', side_effect=padded):
+                    result = commit(runner, uc)
+                self.assertTrue(result['ok'], result)
+                record = result['record']
+                self.assertEqual(serialized(record), target_commit)
+                wait_n_block_boot.observe(runner, uc, BINDING_PC, 4)
+                self.assertFalse(runner.stopped, runner.stop_detail)
+                self.assertEqual(serialized(record), target_after_first)
+                self.assertEqual(serialized(record) + headroom, MAX - 1)
+                with mock.patch.object(wait_n_block_boot.thread_boot, 'snapshot',
+                                       side_effect=factory()):
+                    wait_n_block_boot.observe(runner, uc, CALLER_PC, 4)
+                self.assertTrue(runner.stopped)
+                self.assertEqual(runner.stop_category,
+                                 'wait_n_block_observer_identity_mismatch')
+                stop = runner.stop_detail
+                self.assertIs(stop['terminal'], True)
+                self.assertIs(stop['transaction_committed'], True)
+                self.assertFalse(stop['guest_continued'])
+                self.assertIs(stop['identity_failure_recorded'], True)
+                self.assertNotIn('restoration_confirmed', stop)
+                self.assertNotIn('rollback_error', stop)
+                self.assertLessEqual(len(json.dumps(stop['error']).encode()),
+                                     record_bound.ERROR_JSON_BYTES)
+                observer = record['observers'][0]
+                self.assertFalse(observer['native_guest_executed_by_owner'])
+                self.assertEqual(observer['native_execution_witness'],
+                                 'incomplete_not_witnessed')
+                self.assertEqual(len(observer['instructions']), 1)
+                self.assertNotIn('next_readback', observer['instructions'][0])
+                self.assertLessEqual(len(json.dumps(observer['identity_failure']).encode()),
+                                     record_bound.ERROR_JSON_BYTES)
+                final = serialized(record)
+                self.assertLess(final, MAX)
+                self.assertGreaterEqual(final, MAX - headroom)
+                self.assertEqual(len(cast(Any, runner).wait_n_block_transactions), 1)
+                manager = _k.thread_manager
+                assert manager is not None
+                self.assertEqual(manager.status[3], 'WaitSynchAny')
+                self.assertEqual(manager.status[1], 'Running')
+                self.assertIs(manager.waits[3].backings[0], events[0])
+                self.assertEqual([m['retained'] for m in record['members']], [1, 1, 1])
+                self.assertTrue(record_bound.expand_final(record)['ok'])
+                json.dumps(record)
 
 
 def wait_n_block_record_verified(record):
