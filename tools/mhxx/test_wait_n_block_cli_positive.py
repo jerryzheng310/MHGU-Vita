@@ -26,6 +26,7 @@ from unittest import mock
 import apt_lock_3ds
 import code_boot
 import kernel_3ds
+import wait_n_block_record
 from test_code_boot import REAL_EXHEADER_KERNEL_CAPS, make_crs, make_exheader
 
 TEXT = 0x100000
@@ -174,6 +175,19 @@ class WaitNBlockCliPositiveTests(unittest.TestCase):
         self.assertIsNotNone(report)
         record, = report['wait_n_block']['transactions']
         self.assertEqual(report['wait_n'], [])
+        # The complete record (both native observer hooks included) fits the real
+        # 64KiB cap, and its compact final readback expands to the actual fresh
+        # final snapshot with independently recomputed canonical digests.
+        self.assertEqual(record['record_schema'], wait_n_block_record.RECORD_SCHEMA)
+        self.assertLess(len(json.dumps(record).encode()), 64 * 1024)
+        self.assertEqual(len(record['observers'][0]['instructions']), 2)
+        self.assertTrue(record['observers'][0]['native_guest_executed_by_owner'])
+        expanded = wait_n_block_record.expand_final(record)
+        self.assertTrue(expanded['ok'], expanded['reason'])
+        self.assertEqual(expanded['final']['observations']['records'],
+                         record['boundary_post']['observations']['records'] + 1)
+        self.assertEqual(expanded['final']['cpu_architecture'], record['final_cpu'])
+        self.assertTrue(wait_n_block_record.verify_record(record)['ok'])
         self.assertEqual([m['member_index'] for m in record['members']], [0, 1, 2])
         self.assertTrue(all(m['backing']['type'] == 'ApplicationEventBacking'
                             for m in record['members']))

@@ -30,8 +30,10 @@ import ready_context_binding
 import thread_boot
 import threading_3ds
 import wait_n_block_3ds
+import wait_n_block_record as record_bound
 
 KIND = 'wait_n_block_zero_ready'
+RECORD_SCHEMA = record_bound.RECORD_SCHEMA
 TRAP_RAW = wait_n_block_3ds.TRAP_RAW
 HISTORY_CAPACITY = 8
 OBSERVER_CAPACITY = 2
@@ -421,10 +423,11 @@ def boundary_checks(pre, post, plan, state):
     }
 
 
-def _record(plan, state, binding_record, pre, post, final_cpu, final_boundary, checks):
+def _record(plan, state, binding_record, pre, post, checks):
     child, main = plan.thread, plan.manager.primary
     return {
         'kind': KIND,
+        'record_schema': RECORD_SCHEMA,
         'handles': list(plan.handles),
         'members': [{'member_index': index, 'handle': plan.handles[index],
                      'ref_type': plan.refs[index].type,
@@ -457,7 +460,6 @@ def _record(plan, state, binding_record, pre, post, final_cpu, final_boundary, c
         'pending_consumed': False, 'handles_allocated': 0, 'quota_changed': False, 'clock_advanced': False,
         'exclusive_monitor_clear_verified': False,
         'boundary_pre': pre, 'boundary_post': post,
-        'boundary_final': final_boundary, 'final_cpu': final_cpu,
         'boundary_checks': checks,
         'observers': [{'thread_id': main.thread_id,
                        'expected_initial_pc': _plain(plan.binding.architecture)['gpr']['pc'],
@@ -550,6 +552,30 @@ def binding_count(runner):
         return 0
 
 
+def _observer_projected_bytes(record, observer, instructions):
+    """Prospective serialized size if ``instructions`` were appended; never mutates net."""
+    original = observer['instructions']
+    observer['instructions'] = instructions
+    try:
+        return record_bound.record_bytes(record)
+    finally:
+        observer['instructions'] = original
+
+
+def _observer_capacity_stop(runner, binding, record, observer, stage, projected):
+    """Post-commit growth refusal: committedTrue, record stays bounded and incomplete."""
+    binding['closed'] = True
+    detail = record_bound.observer_refusal(
+        stage=stage, latched_bytes=record_bound.record_bytes(record),
+        projected_bytes=projected)
+    observer['capacity_refusal'] = detail
+    observer['native_guest_executed_by_owner'] = False
+    observer['native_execution_witness'] = 'incomplete_not_witnessed'
+    runner.stop('wait_n_block_observer_record_capacity',
+                {'terminal': True, 'transaction_committed': True,
+                 'guest_continued': False, 'capacity_refusal': dict(detail)})
+
+
 def observe(runner, uc, pc, size):
     """Strong-identity native observation of the resumed main thread (post-commit).
 
@@ -599,13 +625,22 @@ def observe(runner, uc, pc, size):
                     raise RuntimeError('expected_instruction_bytes_changed')
                 before = thread_boot.snapshot(uc)
                 frozen_lr = before['gpr']['lr']
-                instructions.append({'pc': pc, 'raw_hex': binding['expected_raw'].hex(),
-                                     'thread_id': main.thread_id, 'mode': mode, 'size': size,
-                                     'hook_count': runner.count, 'before': before,
-                                     'frozen_lr': frozen_lr,
-                                     'frozen_next_pc': frozen_lr & 0xFFFFFFFE,
-                                     'frozen_next_mode': 'thumb' if frozen_lr & 1 else 'arm',
-                                     'owner_verified': True})
+                entry = {'pc': pc, 'raw_hex': binding['expected_raw'].hex(),
+                         'thread_id': main.thread_id, 'mode': mode, 'size': size,
+                         'hook_count': runner.count, 'before': before,
+                         'frozen_lr': frozen_lr,
+                         'frozen_next_pc': frozen_lr & 0xFFFFFFFE,
+                         'frozen_next_mode': 'thumb' if frozen_lr & 1 else 'arm',
+                         'owner_verified': True}
+                # The record is already committed; a hook append that would cross
+                # the 64KiB bound must be refused prospectively, BEFORE it grows
+                # the record, and never turned into a rollback or a native witness.
+                projected = _observer_projected_bytes(record, observer, [entry])
+                if projected + record_bound.OBSERVER_HEADROOM_BYTES >= record_bound.MAX_RECORD_BYTES:
+                    _observer_capacity_stop(runner, binding, record, observer,
+                                            'first_hook', projected)
+                    return
+                instructions.append(entry)
             elif len(instructions) == 1 and 'next_readback' not in instructions[-1]:
                 if pc == instructions[0]['pc'] and runner.count == instructions[0]['hook_count']:
                     # A second observer hook fired for the SAME instruction (the
@@ -630,12 +665,21 @@ def observe(runner, uc, pc, size):
                     raise RuntimeError('second_hook_tpidruro_mismatch')
                 if runner.count <= instructions[0]['hook_count']:
                     raise RuntimeError('hook_counter_not_increasing')
-                instructions[-1].update({'next_readback': readback, 'next_pc': pc,
-                                         'next_mode': mode})
-                instructions.append({'pc': pc, 'raw_hex': bytes(uc.mem_read(pc, size)).hex(),
-                                     'thread_id': main.thread_id, 'mode': mode, 'size': size,
-                                     'hook_count': runner.count, 'before': readback,
-                                     'owner_verified': True})
+                patch = {'next_readback': readback, 'next_pc': pc, 'next_mode': mode}
+                entry = {'pc': pc, 'raw_hex': bytes(uc.mem_read(pc, size)).hex(),
+                         'thread_id': main.thread_id, 'mode': mode, 'size': size,
+                         'hook_count': runner.count, 'before': readback,
+                         'owner_verified': True}
+                candidate = copy.deepcopy(instructions)
+                candidate[-1].update(patch)
+                candidate.append(entry)
+                projected = _observer_projected_bytes(record, observer, candidate)
+                if projected + record_bound.OBSERVER_HEADROOM_BYTES >= record_bound.MAX_RECORD_BYTES:
+                    _observer_capacity_stop(runner, binding, record, observer,
+                                            'second_hook', projected)
+                    return
+                instructions[-1].update(patch)
+                instructions.append(entry)
                 binding['closed'] = True
             observer['same_owner_verified'] = True
             witnessed = bool(instructions) and 'next_readback' in instructions[0]
@@ -791,9 +835,7 @@ def apply_transition(runner, uc):
             runner.wait_n_block_transactions = records = []
         if len(records) >= HISTORY_CAPACITY:
             raise RuntimeError('wait_n block record capacity exceeded')
-        record = _record(plan, state, consumed['record'], pre, post, actual, None, checks)
-        if len(json.dumps(record)) >= 64 * 1024:
-            raise RuntimeError('wait_n block record exceeds the 64KiB bound')
+        record = _record(plan, state, consumed['record'], pre, post, checks)
         _checkpoint('record')
         records.append(record)
         stage = 'linearization'
@@ -814,13 +856,26 @@ def apply_transition(runner, uc):
         for backing in plan.backings:
             if event_wait_retention.count(backing) != 1:
                 raise RuntimeError('retention lost before linearization')
-        record['boundary_final'] = final
+        # The fresh final read is real and independent, but stored transparently
+        # deduplicated: post reference + exact records delta + the canonical
+        # SHA256 of every ACTUAL fresh part and of the whole ACTUAL fresh read.
+        record['boundary_final'] = record_bound.final_readback(
+            final, post, appended_index=len(records) - 1, hook_count=runner.count)
         record['final_cpu'] = final_cpu
         record['linearization'] = {'post_record_boundary_verified': True,
                                    'post_record_cpu_verified': True,
                                    'container_identities_verified': True,
                                    'binding_consumed_verified': True,
-                                   'record_appended_before_verification_withdrawable': True}
+                                   'record_appended_before_verification_withdrawable': True,
+                                   'record_cap_bytes': record_bound.MAX_RECORD_BYTES,
+                                   'observer_capacity_policy': (
+                                       record_bound.OBSERVER_CAPACITY_POLICY)}
+        _seal_record_size(record)
+        if not record_bound.within_commit_bound(record):
+            raise RuntimeError('wait_n block record exceeds the 64KiB bound '
+                               f'(bytes={record_bound.record_bytes(record)} '
+                               f'cap={record_bound.MAX_RECORD_BYTES} '
+                               f'observer_headroom={record_bound.OBSERVER_HEADROOM_BYTES})')
         _checkpoint('linearization')
         _register_observer(runner, record, plan, uc)
         return {'ok': True, 'kind': KIND, 'guest_resumed': False, 'transaction_committed': True,
@@ -856,6 +911,21 @@ def apply_transition(runner, uc):
                     context_restore_attempted=context_restore_attempted,
                     exclusive_monitor_clear_verified=False,
                     boundary_pre=pre, boundary_post_after_rollback=recovery_boundary)
+
+
+def _seal_record_size(record):
+    """Record the honest serialized size at commit (converges; value is a small int)."""
+    linearization = record.get('linearization')
+    if not isinstance(linearization, dict):
+        return None
+    size = None
+    for _ in range(4):
+        measured = record_bound.record_bytes(record)
+        if size == measured:
+            break
+        size = measured
+        linearization['record_serialized_bytes_before_observers'] = size
+    return size
 
 
 def _checkpoint(stage):
