@@ -10,6 +10,8 @@ from unicorn.unicorn import UcContext
 
 import apt_contended_boot
 import apt_mutex_3ds
+import apt_owner_primary_cycle_3ds
+import apt_owner_primary_cycle_boot
 import apt_owner_release_3ds
 import apt_owner_release_boot
 import apt_release_3ds
@@ -17,9 +19,11 @@ import apt_release_context
 import exclusive_boot
 import thread_boot
 
-PROFILES = ('apt-single-waiter', 'apt-transfer-and-owner-release')
+PROFILES = ('apt-single-waiter', 'apt-transfer-and-owner-release',
+            apt_owner_primary_cycle_3ds.PROFILE)
 TRANSFER_KIND = 'mutex_release_transfer'
 OWNER_RELEASE_KIND = apt_owner_release_3ds.KIND
+PRIMARY_CYCLE_KIND = apt_owner_primary_cycle_3ds.KIND
 
 
 def _owner_trap(uc, pc, raw, mode, size):
@@ -47,16 +51,34 @@ def request(runner, uc, pc, raw, mode, size):
             return no('invalid_release_trap')
         handle = uc.reg_read(arm.UC_ARM_REG_R0)
         plan = apt_release_3ds.prepare(runner.kernel, handle)
+        trap = _owner_trap(uc, pc, raw, mode, size)
         if plan['ok']:
             pending = {'kind': TRANSFER_KIND, 'plan': plan, 'uc': uc, 'pc': pc}
         elif profile == 'apt-transfer-and-owner-release':
-            owner_plan = apt_owner_release_3ds.prepare(
-                runner.kernel, handle, _owner_trap(uc, pc, raw, mode, size))
+            owner_plan = apt_owner_release_3ds.prepare(runner.kernel, handle, trap)
             if not owner_plan['ok']:
                 return no('invalid_release_plan',
                           transfer_reason=plan.get('reason'),
                           owner_release_reason=owner_plan.get('reason'))
             pending = {'kind': OWNER_RELEASE_KIND, 'plan': owner_plan, 'uc': uc, 'pc': pc}
+        elif profile == apt_owner_primary_cycle_3ds.PROFILE:
+            # Strict superset of the accepted owner profile: the OLD owner/no-waiter
+            # planner runs first and unchanged; only this exact profile additionally
+            # admits the primary/no-waiter/no-Ready-release shape below.
+            owner_plan = apt_owner_release_3ds.prepare(runner.kernel, handle, trap)
+            if owner_plan['ok']:
+                pending = {'kind': OWNER_RELEASE_KIND, 'plan': owner_plan, 'uc': uc, 'pc': pc}
+            else:
+                cycle_plan = apt_owner_primary_cycle_3ds.prepare(runner.kernel, handle, trap)
+                if not cycle_plan['ok']:
+                    return no('invalid_release_plan',
+                              transfer_reason=plan.get('reason'),
+                              owner_release_reason=owner_plan.get('reason'),
+                              primary_cycle_reason=cycle_plan.get('reason'))
+                # Bind the live UC/runner and the EXACT configured profile into the
+                # private roots; apply re-derives them and refuses any change.
+                apt_owner_primary_cycle_3ds.bind_runtime(cycle_plan, uc, runner, profile)
+                pending = {'kind': PRIMARY_CYCLE_KIND, 'plan': cycle_plan, 'uc': uc, 'pc': pc}
         else:
             return no('invalid_release_plan')
         runner._pending_release_transaction = pending
@@ -173,6 +195,8 @@ def apply_transition(runner, uc):
     runner._pending_release_transaction = None
     if isinstance(pending, dict) and pending.get('kind') == OWNER_RELEASE_KIND:
         return apt_owner_release_boot.apply_transition(runner, uc, pending)
+    if isinstance(pending, dict) and pending.get('kind') == PRIMARY_CYCLE_KIND:
+        return apt_owner_primary_cycle_boot.apply_transition(runner, uc, pending)
     if not isinstance(pending, dict) or pending.get('uc') is not uc:
         return {'ok': False, 'reason': 'missing_release_request', 'guest_resumed': False}
     plan, pc = pending['plan'], pending['pc']
@@ -240,18 +264,22 @@ def observe(runner, uc, pc, size):
 
     The owner/no-waiter kind is observed through the strong live-object binding in
     ``apt_owner_release_boot`` (actual owner ThreadState + ThreadManager + this UC
-    + live TPIDRURO), never through a bare numeric thread id. The legacy transfer
-    kind keeps its exact previous numeric-id behaviour and is never handed to the
-    strong owner observer.
+    + live TPIDRURO), never through a bare numeric thread id.  The primary-cycle
+    kind has its OWN strong binding in ``apt_owner_primary_cycle_boot`` (same
+    strength, separate registry).  The legacy transfer kind keeps its exact
+    previous numeric-id behaviour and is never handed to either strong observer.
     """
     try:
         apt_owner_release_boot.observe(runner, uc, pc, size)
         if runner.stopped:
             return
+        apt_owner_primary_cycle_boot.observe(runner, uc, pc, size)
+        if runner.stopped:
+            return
         manager = runner.kernel.thread_manager
         tid = manager.current_id
         for transaction in runner.release_transactions:
-            if transaction.get('kind') == apt_owner_release_3ds.KIND:
+            if transaction.get('kind') in (apt_owner_release_3ds.KIND, PRIMARY_CYCLE_KIND):
                 continue
             for observer in transaction['observers']:
                 if observer['thread_id'] != tid:

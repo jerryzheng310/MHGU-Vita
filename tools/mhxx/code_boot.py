@@ -3139,7 +3139,8 @@ class Runner:
                               {**outcome, 'terminal': True, 'pc': addr})
                 return
             if num == 0x14 and self.mutex_release in ('apt-single-waiter',
-                                                      'apt-transfer-and-owner-release'):
+                                                      'apt-transfer-and-owner-release',
+                                                      'apt-transfer-owner-primary-cycle'):
                 import apt_release_boot
                 outcome = apt_release_boot.request(self, uc, addr, raw, mode, ins.size)
                 if not outcome['ok']:
@@ -5370,10 +5371,15 @@ def main(argv: list[str]) -> int:
                          'superset plus the narrow unlocked-contended RE-acquire (priority 63 -> '
                          '48, real primary owner, no waiter/Ready competitor); no wake')
     ap.add_argument('--mutex-release', choices=['none', 'apt-single-waiter',
-                                                'apt-transfer-and-owner-release'], default='none',
+                                                'apt-transfer-and-owner-release',
+                                                'apt-transfer-owner-primary-cycle'],
+                    default='none',
                     help='opt-in narrow APT mutex Release: apt-single-waiter = owner to the one '
                          'queued waiter transfer only; apt-transfer-and-owner-release = that same '
-                         'transfer plus the later owner-held/no-waiter release (no wake, no preemption)')
+                         'transfer plus the later owner-held/no-waiter release (no wake, no '
+                         'preemption); apt-transfer-owner-primary-cycle = the same two plus the '
+                         'explicit PRIMARY-thread no-waiter release (mutex priority stays the stale '
+                         '48, zero Ready competitors) and the 48 reacquire, never enabled implicitly')
     ap.add_argument('--address-arbitration', choices=['none', 'signal-all-empty'],
                     default='none',
                     help='signal-all-empty: opt-in SVC 0x22 type 0 Signal with R3 signed -1 ONLY, '
@@ -5693,8 +5699,10 @@ def main(argv: list[str]) -> int:
             missing.append('--apt-init application-first')
         if args.sync_events != 'event-create-oneshot':
             missing.append('--sync-events event-create-oneshot')
-        if args.mutex_release != 'apt-transfer-and-owner-release':
-            missing.append('--mutex-release apt-transfer-and-owner-release (Ready-context producer)')
+        if args.mutex_release not in ('apt-transfer-and-owner-release',
+                                      'apt-transfer-owner-primary-cycle'):
+            missing.append('--mutex-release apt-transfer-and-owner-release (Ready-context producer) '
+                           'or apt-transfer-owner-primary-cycle (its strict superset)')
         if missing:
             print('tool error: --wait-n event-any-signaled-or-block requires the real transfer '
                   'producer and the APT/ThreadManager prerequisites: ' + '; '.join(missing),
@@ -5945,6 +5953,23 @@ def main(argv: list[str]) -> int:
               f'native_witness={observer.get("native_execution_witness")} '
               '(real primary re-acquire after the unlocked owner/no-waiter release; no '
               'waiter/wake/TLS/memory write; R0=0/PC=trap+4 then the guest BX/caller)')
+    release = run.get('mutex_release') or {}
+    for transaction in release.get('transactions') or ():
+        if transaction.get('kind') != 'mutex_owner_primary_no_waiter_cycle':
+            continue
+        history = transaction['history']
+        primary_observer = (transaction.get('observers') or [{}])[0]
+        print(f'code_boot: kernel={run["kernel_mode"]} apt-mutex primary-cycle release '
+              f'profile={transaction["release_profile"]} handle={transaction["handle"]} '
+              f'trap=0x{transaction["trap"]["pc"]:x} owner={history["owner_thread_id"]} '
+              f'mutex priority={history["mutex_priority_before"]}->'
+              f'{history["mutex_priority_after"]} recursion=1->0 '
+              f'ready_competitors={history["ready_competitors"]} '
+              f'blocked_peers={history["blocked_peer_ids"]} wakeups={history["wakeups"]} '
+              f'context_switch={history["context_switch"]} '
+              f'native_witness={primary_observer.get("native_execution_witness")} '
+              '(explicit PRIMARY/no-waiter Release: mutex.priority keeps the stale 48 stored by '
+              'the previous Acquire, no Ready peer, no wake; R0=0/PC=trap+4 then the guest BX/caller)')
     sc = run.get('system_clock')
     if sc is not None:
         first_tick = next((s for s in sc['samples'] if s.get('ok')), None)

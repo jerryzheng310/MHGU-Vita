@@ -59,6 +59,17 @@ RECORD_SCHEMA = record_bound.RECORD_SCHEMA
 TRAP_RAW = bytes.fromhex(model.TRAP_RAW)
 HISTORY_CAPACITY = record_bound.OPERATION_CAPACITY
 OBSERVER_CAPACITY = 2
+#: The explicit primary-cycle release profile performs SEVERAL completed
+#: 48 -> 48 reacquires in one run (one per real release), so its bounded observer
+#: registry is larger.  Every other profile keeps the accepted capacity of 2.
+PRIMARY_CYCLE_OBSERVER_CAPACITY = 6
+
+
+def observer_capacity(runner):
+    """Bounded open-binding budget for this run's exact release profile."""
+    if getattr(runner, 'mutex_release', 'none') == model.PRIMARY_CYCLE_RELEASE_PROFILE:
+        return PRIMARY_CYCLE_OBSERVER_CAPACITY
+    return OBSERVER_CAPACITY
 _MANAGER_CONTAINERS = ('priorities', 'nominal_priorities', 'status', 'waits',
                        'backing_waiters', 'contexts', 'threads', 'exclusive')
 _CONSERVED_KEYS = ('app_commit', 'physical_used', 'vma_sha256', 'clock_calls',
@@ -104,7 +115,8 @@ def request(runner, uc, pc, raw, mode, size):
     trap = {'pc': pc, 'raw_hex': raw.hex(), 'mode': mode, 'size': size,
             'next_raw_hex': next_raw.hex(),
             'architecture': architecture_snapshot(uc)}
-    checked = model.prepare(kernel, handle, low, high, mode, size, trap)
+    checked = model.prepare(kernel, handle, low, high, mode, size, trap,
+                            release_profile=getattr(runner, 'mutex_release', 'none'))
     if not checked.get('ok'):
         return no(checked.get('reason', 'mutex_reacquire_prepare_failed'), detail=checked)
     model.bind_runtime(checked, uc, runner)
@@ -417,7 +429,7 @@ def boundary_checks(pre, post, plan, roots_ok):
                    and after_mutex['owner_identity'] == id(plan['thread'])
                    and (before_mutex['recursion'], after_mutex['recursion']) == (0, 1)
                    and (before_mutex['priority'], after_mutex['priority'])
-                   == (model.THREAD_PRIO_LOWEST, plan['mutex_priority_after'])
+                   == (plan['mutex_priority_before'], plan['mutex_priority_after'])
                    and after_mutex['guest_refs'] == before_mutex['guest_refs'] == plan['guest_refs']
                    and after_mutex['service_owned'] is True and after_mutex['destroyed'] is False
                    and after_mutex['waiters'] == 0 and after_mutex['owner_held_contains_mutex'] is True)
@@ -433,7 +445,7 @@ def boundary_checks(pre, post, plan, roots_ok):
                                 if key != 'held_identities'})
     preconditions = (before_mutex['owner_thread_id'] is None
                      and before_mutex['recursion'] == 0
-                     and before_mutex['priority'] == model.THREAD_PRIO_LOWEST
+                     and before_mutex['priority'] == plan['mutex_priority_before']
                      and before_mutex['waiters'] == 0
                      and before_peers[primary]['held_identities'] == []
                      and pre['cpu_architecture'] == plan['trap_architecture'])
@@ -464,6 +476,7 @@ def _operation_record(plan, pre, post, checks, operation_index):
             'guest_refs_are_not_owner_refs': True},
         'owner_thread': copy.deepcopy(plan['record']['owner_thread']),
         'priority_reschedule': copy.deepcopy(plan['decision']),
+        'admission': copy.deepcopy(plan['record']['admission']),
         'source': plan['source'], 'source_order': list(plan['source_order']),
         'previous_release_provenance': plan['record']['previous_release_provenance'],
         'peers': copy.deepcopy(plan['peers']),
@@ -590,7 +603,7 @@ _OBSERVERS = WeakKeyDictionary()
 
 def _register_observer(runner, record, plan, uc):
     bindings = _OBSERVERS.setdefault(runner, [])
-    if len(bindings) >= OBSERVER_CAPACITY:
+    if len(bindings) >= observer_capacity(runner):
         raise RuntimeError('reacquire observer registry capacity exceeded')
     expected_raw = bytes(uc.mem_read(plan['next_pc'], 4))
     if expected_raw.hex() != model.CONTINUATION_RAW:
@@ -780,7 +793,8 @@ def apply_transition(runner, uc):
                      'architecture': architecture_snapshot(uc)}
         fresh = model.prepare(kernel, uc.reg_read(arm.UC_ARM_REG_R0),
                               uc.reg_read(arm.UC_ARM_REG_R2), uc.reg_read(arm.UC_ARM_REG_R3),
-                              'arm', 4, live_trap)
+                              'arm', 4, live_trap,
+                              release_profile=getattr(runner, 'mutex_release', 'none'))
     except Exception as error:  # noqa: BLE001 - malformed live graph is a refusal
         return fail('stale_plan', transaction_committed=False,
                     error=record_bound.bounded_error(error))

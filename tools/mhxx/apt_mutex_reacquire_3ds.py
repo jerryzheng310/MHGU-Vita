@@ -68,6 +68,13 @@ from wait_n_block_3ds import GroupEventWaitState
 
 KIND = 'apt_mutex_unlocked_contended_reacquire'
 PROFILE = 'apt-unlocked-contended-reacquire'
+#: The ONE explicit release profile that may additionally leave the stale mutex
+#: priority at 48 (its primary/no-waiter/no-Ready release never rewrites
+#: ``mutex.priority``).  Every other release profile keeps the 63-only guard.
+PRIMARY_CYCLE_RELEASE_PROFILE = 'apt-transfer-owner-primary-cycle'
+PRIMARY_CYCLE_PRIORITY = 48
+ADMISSION_LEGACY = 'legacy63_released_idle'
+ADMISSION_PRIMARY48 = 'primary48_stale_priority'
 THREAD_PRIO_LOWEST = 63
 PRIMARY_NOMINAL_PRIORITY = 48
 TRAP_RAW = '240000ef'
@@ -90,6 +97,11 @@ SOURCE_ORDER = (
 PROVENANCE = ('live strong state only: holding_owner None, recursion 0, priority 63, '
               'waiters empty, guest_refs counted from the real handle namespace. No mutable '
               'release/wait history JSON is consulted or replayed')
+PROVENANCE_PRIMARY48 = ('live strong state only: holding_owner None, recursion 0, priority 48 '
+                        '(the stale value the previous Acquire stored; the primary-cycle Release '
+                        'does not rewrite it), waiters empty, guest_refs counted from the real '
+                        'handle namespace. No mutable release/wait history JSON is consulted or '
+                        'replayed')
 
 
 ROOT_IDENTITY_KEYS = ('kernel', 'manager', 'primary', 'handles', 'handles_objects',
@@ -344,8 +356,15 @@ def _group_peer(kernel, handles, manager, tid, thread):
             'slot_size': thread.slot_size, 'held_identities': [], 'pending_identities': []}, None
 
 
-def prepare(kernel, handle, low, high, mode='arm', size=4, trap=None):
-    """Validate the exact live reacquire subset; return a pure plan or fail closed."""
+def prepare(kernel, handle, low, high, mode='arm', size=4, trap=None, *, release_profile='none'):
+    """Validate the exact live reacquire subset; return a pure plan or fail closed.
+
+    ``release_profile`` is the CONFIGURED release family, passed by the caller.  It
+    only widens the pre-Acquire mutex-priority admission for the ONE explicit
+    ``apt-transfer-owner-primary-cycle`` profile (whose primary/no-waiter release
+    preserves the stale 48 instead of the contended-transfer 63).  The default is
+    the legacy 63-only guard, so every other profile is unchanged.
+    """
     try:
         if (kernel is None or type(handle) is not int or type(low) is not int
                 or type(high) is not int or mode != 'arm' or size != 4
@@ -398,7 +417,18 @@ def prepare(kernel, handle, low, high, mode='arm', size=4, trap=None):
         if (backing.holding_owner is not None or type(backing.recursion) is not int
                 or backing.recursion != 0):
             return _no('mutex_not_unlocked')
-        if type(backing.priority) is not int or backing.priority != THREAD_PRIO_LOWEST:
+        # Admission of the pre-Acquire mutex priority: 63 is the contended-transfer
+        # value; ONLY the exact primary-cycle release profile may also leave 48
+        # (its no-waiter Release never rewrites mutex.priority).  No global widening.
+        primary_cycle_release = release_profile == PRIMARY_CYCLE_RELEASE_PROFILE
+        if type(backing.priority) is not int:
+            return _no('unsupported_mutex_priority')
+        if primary_cycle_release and backing.priority in (THREAD_PRIO_LOWEST, PRIMARY_CYCLE_PRIORITY):
+            admission = (ADMISSION_PRIMARY48 if backing.priority == PRIMARY_CYCLE_PRIORITY
+                         else ADMISSION_LEGACY)
+        elif backing.priority == THREAD_PRIO_LOWEST:
+            admission = ADMISSION_LEGACY
+        else:
             return _no('unsupported_mutex_priority')
         if (not isinstance(backing.waiters, tuple) or backing.waiters
                 or manager.backing_waiters.get(backing) is not None
@@ -473,6 +503,9 @@ def prepare(kernel, handle, low, high, mode='arm', size=4, trap=None):
         # kept as its own pre-Acquire field instead of feeding the metadata.
         acquired_priority = nominal  # == thread->current_priority == 48 (validated above)
         best = min(nominal, acquired_priority)  # actual UpdatePriority over the newly held mutex
+        source_order: list[str] = list(SOURCE_ORDER)
+        source_order[1] = (f'priority = thread->current_priority ({acquired_priority}); '
+                           f'mutex.priority {backing.priority} -> {acquired_priority}')
         decision = {'requested': True,
                     'source': 'Mutex::Acquire -> UpdatePriority -> PrepareReschedule',
                     'staged_before': 'lock_count increment', 'nominal_priority': nominal,
@@ -507,13 +540,22 @@ def prepare(kernel, handle, low, high, mode='arm', size=4, trap=None):
                 'r1_role': 'alignment padding, NOT timeout low',
                 'next_pc': pc + 4, 'next_raw_hex': CONTINUATION_RAW, 'next_mode': 'arm'},
             'peers': peers, 'peer_wait_kinds': sorted(kinds),
-            'expected_delta': {'mutex_priority': [THREAD_PRIO_LOWEST, best],
+            'expected_delta': {'mutex_priority': [backing.priority, best],
                                'update_priority_sees': [acquired_priority],
                                'owner': [None, thread.thread_id], 'recursion': [0, 1],
                                'held': [[], [id(backing)]],
                                'effective_priority': [effective, best]},
-            'source': SOURCE, 'source_order': list(SOURCE_ORDER),
-            'previous_release_provenance': PROVENANCE,
+            'admission': {'mode': admission, 'release_profile': release_profile,
+                          'pre_mutex_priority': backing.priority,
+                          'admitted_pre_priorities': ([THREAD_PRIO_LOWEST, PRIMARY_CYCLE_PRIORITY]
+                                                      if primary_cycle_release
+                                                      else [THREAD_PRIO_LOWEST]),
+                          'source': ('Release never writes mutex.priority, so the value the previous '
+                                     'Acquire stored survives; only the exact primary-cycle release '
+                                     'profile leaves the stale 48')},
+            'source': SOURCE, 'source_order': source_order,
+            'previous_release_provenance': (PROVENANCE_PRIMARY48
+                                            if admission == ADMISSION_PRIMARY48 else PROVENANCE),
             'result_ready': False, 'svc_complete': False, 'timer_scheduled': False,
             'wake_implemented': False, 'guest_memory_written': False,
             'context_switch': False,
@@ -524,7 +566,8 @@ def prepare(kernel, handle, low, high, mode='arm', size=4, trap=None):
             'mutex_identity': id(backing), 'backend_identity': id(backend),
             'backend_lock_identity': id(getattr(backend, 'lock', None)),
             'owner_thread_id': None, 'owner_identity': None, 'recursion': 0,
-            'priority': THREAD_PRIO_LOWEST, 'guest_refs': backing.guest_refs,
+            'priority': backing.priority, 'guest_refs': backing.guest_refs,
+            'admission_mode': admission, 'release_profile': release_profile,
             'service_owned': True, 'destroyed': False, 'waiters': 0,
             'primary_thread_id': thread.thread_id, 'primary_nominal': nominal,
             'primary_effective': effective,
@@ -553,7 +596,8 @@ def prepare(kernel, handle, low, high, mode='arm', size=4, trap=None):
                 'mutex_priority_after': best, 'recursion_before': 0, 'recursion_after': 1,
                 'guest_refs': backing.guest_refs, 'decision': decision,
                 'peers': peers, 'record': record, 'source': SOURCE,
-                'source_order': list(SOURCE_ORDER), 'known_model': known_model,
+                'source_order': source_order, 'known_model': known_model,
+                'admission': record['admission'],
                 'bindings': bindings}
     except Exception as error:  # noqa: BLE001 - any malformed live graph/backend must fail closed
         return _no('malformed_state', error=str(error)[:200])
