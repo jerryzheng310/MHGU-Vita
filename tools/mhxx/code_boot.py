@@ -137,6 +137,7 @@ import notification_3ds
 import notification_boot
 import physical_3ds
 import resource_3ds
+import ndm_service_boot
 import service_handles_3ds
 import service_handles_boot
 import srv_ipc
@@ -241,6 +242,11 @@ PLATFORM_STOPS = {
     'apt_mutex_reacquire_observer_record_capacity',
     'apt_mutex_reacquire_observer_identity_mismatch',
     'apt_screen_capture_failclosed',
+    'ndm_service_failclosed',
+    'ndm_transaction_rolled_back',
+    'ndm_transaction_rollback_failed',
+    'stale_ndm_transaction_plan',
+    'ndm_postcommit_observation_failed',
     'apt_screen_capture_observer_record_capacity',
     'apt_screen_capture_observer_identity_mismatch',
     'apt_screen_capture_postcommit_publish_failed',
@@ -772,6 +778,10 @@ class Runner:
         self.notification_calls: list[dict] = []
         self.notification_close_calls: list[dict] = []
         self.service_handle_calls: list[dict] = []
+        # Deferred stopped-engine ndm:u transactions (get/close) and their records.
+        self.ndm_service_records: list[dict] = []
+        self._pending_ndm_get: dict | None = None
+        self._pending_ndm_close: dict | None = None
         self.service_close_calls: list[dict] = []
         self.apt_init_calls: list[dict] = []
         self.apt_screen_capture_calls: list[dict] = []
@@ -2198,8 +2208,17 @@ class Runner:
             # The capture itself failed (uninitialized header / oversize span):
             # report that cause, which is more precise than a 'missing snapshot'
             # refusal, and count it once.
-            if rec['endpoint_service'] == 'APT:A' and kernel.service_handles == 'apt-a':
+            if (rec['endpoint_service'] == 'APT:A' and kernel.service_handles != 'none'
+                    and isinstance(session.server_session.port.server_backend,
+                                   kernel_3ds.APTServerService)):
                 answer = kernel.refuse_apt_request(session, None)
+                answer.reason, answer.detail = read['reason'], read['detail']
+            elif (rec['endpoint_service'] == kernel_3ds.ndm_service_3ds.SERVICE_NAME
+                    and isinstance(session.server_session.port.server_backend,
+                                   kernel_3ds.NdmUserBackend)):
+                # The SAME fail-closed NDM route as a well-formed request: an
+                # unreadable NDM business request still creates no reply/state.
+                answer = kernel.refuse_ndm_request(session, None)
                 answer.reason, answer.detail = read['reason'], read['detail']
             else:
                 answer = kernel.refuse_send_sync_request(read['reason'], read['detail'])
@@ -2267,6 +2286,12 @@ class Runner:
                                             rec, answer, session)
             return
         if answer.service_handle is not None:
+            if ndm_service_boot.is_ndm_service_plan(kernel, answer.service_handle):
+                # Deferred stopped-engine transaction: the read-only hook proof now,
+                # the real connect/handle/reply/CPU commit outside emu_start.
+                ndm_service_boot.request(self, uc, addr, raw, mode, insn_size, rec,
+                                         answer, session)
+                return
             service_handles_boot.answer_get_service(self, uc, addr, raw, mode, insn_size, rec, answer, session)
             return
         if answer.notification is not None:
@@ -2852,6 +2877,10 @@ class Runner:
             apt_screen_capture_boot.observe(self, uc, addr, size)
             if self.stopped:
                 return
+        if getattr(self, 'ndm_service_records', None):
+            ndm_service_boot.observe(self, uc, addr, size)
+            if self.stopped:
+                return
         exclusive_boot.next_instruction(self, addr)
         self.watch_scope.step(addr, self.count)
         if self.kernel is not None and self.kernel.sync_events != 'none':
@@ -3175,6 +3204,12 @@ class Runner:
                     if svc_inputs is None:
                         svc_inputs = {}
                     svc_inputs['source'] = uc.reg_read(UC_ARM_REG_R1)  # sole kernel input
+            if (num == kernel_3ds.SVC_CLOSE_HANDLE and self.kernel is not None
+                    and ndm_service_boot.request_close(self, uc, addr, raw, mode, ins.size,
+                                                      uc.reg_read(UC_ARM_REG_R0))):
+                # Deferred: the ndm:u client session is closed OUTSIDE emu_start by
+                # the real transaction (no state changed in this hook).
+                return
             result = (self.kernel.dispatch(num, addr, self.count, svc_inputs)
                       if self.kernel is not None else None)
             if result is not None:
@@ -4699,6 +4734,7 @@ class Runner:
                             if self.kernel is not None and self.kernel.event_registry is not None else None),
             'srv_notification': notification_boot.record(self),
             'service_handles': service_handles_boot.record(self),
+            'ndm_service': ndm_service_boot.record(self),
             'apt_init': self.apt_init_calls,
             'apt_screen_capture': apt_screen_capture_boot.record(self),
             'wait_n': self.wait_n_calls,
@@ -5145,6 +5181,7 @@ def build_report(args, layout: dict, run: dict, code_hash: str, trace_hash: str,
         'sync_events': run.get('sync_events'),
         'srv_notification': run.get('srv_notification'),
         'service_handles': run.get('service_handles'),
+        'ndm_service': run.get('ndm_service'),
         'apt_init': run.get('apt_init'),
         'apt_screen_capture': run.get('apt_screen_capture'),
         'clear_event': run.get('clear_event', []),
@@ -5670,6 +5707,7 @@ def main(argv: list[str]) -> int:
             or args.sync_events != 'event-create-oneshot' or args.threading not in threading_3ds.REAL_POLICIES):
         print('tool error: --wait-n requires application-first APT, OneShot events and ThreadManager', file=sys.stderr)
         return EXIT_TOOL_ERROR
+    apt_handles = service_handles_3ds.apt_enabled(args.service_handles)
     if args.wait_n == 'event-any-signaled-or-block':
         # The zero-ready block transaction needs the REAL transfer producer (a real
         # APT service mutex acquired by main and released to exactly one waiter, which
@@ -5689,8 +5727,8 @@ def main(argv: list[str]) -> int:
             missing.append('--threading create-preempt-core0-page8 (single TLS page)')
         if args.srv_protocol != 'app-notifications':
             missing.append('--srv-protocol app-notifications (process identity + APT)')
-        if args.service_handles != 'apt-a':
-            missing.append('--service-handles apt-a')
+        if not apt_handles:
+            missing.append('--service-handles apt-a (or apt-a-and-ndm-u)')
         if args.apt_lock != 'get-lock-attr0':
             missing.append('--apt-lock get-lock-attr0')
         if args.mutex_waits not in apt_mutex_3ds.CONTENDED_WAIT_PROFILES:
@@ -5713,7 +5751,7 @@ def main(argv: list[str]) -> int:
             or args.process_context != 'ctr-exheader'
             or args.thread_context != 'kernel-tls'
             or args.srv_protocol != 'app-notifications'
-            or args.service_handles != 'apt-a' or args.threading == 'none'):
+            or not apt_handles or args.threading == 'none'):
         print('tool error: --apt-screen-capture set-zero requires the real APT:A '
               'backend/session and the deferred stopped-engine transaction '
               '(--kernel minimal-srv-connect, --process-context ctr-exheader, '
@@ -5721,7 +5759,7 @@ def main(argv: list[str]) -> int:
               '--service-handles apt-a, --threading); nothing is enabled implicitly',
               file=sys.stderr)
         return EXIT_TOOL_ERROR
-    if args.apt_init != 'none' and (args.mutex_waits not in apt_mutex_3ds.FIRST_ACQUIRE_PROFILES or args.service_handles != 'apt-a'
+    if args.apt_init != 'none' and (args.mutex_waits not in apt_mutex_3ds.FIRST_ACQUIRE_PROFILES or not apt_handles
                                     or process_state is None or not process_state.program_id):
         print('tool error: --apt-init requires APT mutex, service and exheader program id', file=sys.stderr)
         return EXIT_TOOL_ERROR
@@ -5753,8 +5791,8 @@ def main(argv: list[str]) -> int:
     if args.mutex_waits != 'none' and (args.apt_lock != 'get-lock-attr0' or args.threading not in threading_3ds.REAL_POLICIES):
         print('tool error: --mutex-waits requires APT lock and real ThreadManager', file=sys.stderr)
         return EXIT_TOOL_ERROR
-    if args.apt_lock != 'none' and args.service_handles != 'apt-a':
-        print('tool error: --apt-lock requires --service-handles apt-a', file=sys.stderr)
+    if args.apt_lock != 'none' and not apt_handles:
+        print('tool error: --apt-lock requires --service-handles apt-a or apt-a-and-ndm-u', file=sys.stderr)
         return EXIT_TOOL_ERROR
     if args.apt_parameters != 'none':
         problem = apt_glance_runner.check_cli(args)
@@ -5762,7 +5800,7 @@ def main(argv: list[str]) -> int:
             print(f'tool error: {problem}', file=sys.stderr)
             return EXIT_TOOL_ERROR
     if args.service_handles != 'none' and args.srv_protocol != 'app-notifications':
-        print('tool error: --service-handles apt-a requires app-notifications ProcessData', file=sys.stderr)
+        print('tool error: --service-handles apt-a/apt-a-and-ndm-u requires app-notifications ProcessData', file=sys.stderr)
         return EXIT_TOOL_ERROR
     if args.thread_waits != 'none' and (args.threading not in threading_3ds.REAL_POLICIES or args.srv_protocol != 'app-notifications'):
         print('tool error: --thread-waits requires create-preempt-core0 and app-notifications', file=sys.stderr)
@@ -6171,6 +6209,93 @@ def main(argv: list[str]) -> int:
               f'ipc_implemented={srv["ipc_implemented"]} '
               f'implemented_commands={srv["implemented_commands"]} '
               f'reply_sent={srv["ipc_reply_sent"]}')
+    sh = run.get('service_handles') or {}
+    for service in sh.get('registered_services') or ():
+        if service.get('service_name') != 'ndm:u':
+            continue
+        transport = service.get('transport') or {}
+        backend = transport.get('server_backend') or {}
+        registration = backend.get('registration') or {}
+        daemon = backend.get('daemon_state') or {}
+        print(f'code_boot: sm-service ndm:u registered: '
+              f'max_sessions={transport.get("max_sessions")} '
+              f'active={transport.get("active_sessions")} '
+              f'total_connections={transport.get("total_connections")} '
+              f'refused_connections={transport.get("refused_connections")} '
+              f'backend={backend.get("type")} '
+              f'backend_instances={registration.get("backend_instances")} '
+              f'server_sessions={len(backend.get("strong_owned_server_peers") or [])} '
+              f'requests={backend.get("requests_received")} '
+              f'replies={backend.get("replies_sent")} '
+              f'refused={backend.get("refused_requests")} '
+              f'disconnects={backend.get("disconnects")} '
+              f'supported_commands={backend.get("commands_implemented")} '
+              f'labels={sorted(backend.get("known_command_labels") or {})} '
+              f'source_documented_ids={len(backend.get("source_documented_command_ids") or [])} '
+              f'daemon_state_initialized={daemon.get("initialized")} '
+              f'guest_register_service={registration.get("guest_srv_register_service_call")} '
+              f'hardware_availability_claimed={registration.get("hardware_availability_claimed")} '
+              '(registration + real session lifecycle only; no NDM business RPC, no '
+              'daemon state, no fake Result)')
+    for call in sh.get('get_service_calls') or ():
+        obtained = (call.get('entry_after') or {}).get('service_name')
+        if obtained != 'ndm:u':
+            continue
+        request_name = call.get('request_name') or {}
+        authorization = call.get('authorization') or {}
+        after = call.get('entry_after') or {}
+        after_transport = after.get('transport') or {}
+        print(f'code_boot: svc GetServiceHandle cmd5 -> ndm:u '
+              f'handle={call.get("new_handle")} reply={call["reply"]["wire_words"]} '
+              f'name={request_name.get("name_display")} '
+              f'len={request_name.get("name_length")} flags={request_name.get("flags")} '
+              f'ignored_tail={request_name.get("ignored_tail_hex")} '
+              f'acl_slot={authorization.get("acl_slot")} '
+              f'active={after_transport.get("active_sessions")}/'
+              f'{after_transport.get("max_sessions")} '
+              f'native_reads={call.get("all_native_reads_consumed")} '
+              f'native_stores={call.get("all_native_stores_observed")} '
+              f'readback={call.get("all_readbacks_match")} '
+              '(MOVE descriptor 0x10 of a REAL new ndm:u session; '
+              'no dummy handle, no guest outptr write by the host)')
+    nd = run.get('ndm_service') or {}
+    for txn in nd.get('transactions') or ():
+        observer = (txn.get('observers') or [{}])[0]
+        print(f'code_boot: ndm:u deferred {txn["kind"]} handle={txn["handle"]} '
+              f'active={txn["counters"]["active"]} total={txn["counters"]["total"]} '
+              f'committed={txn["committed"]} exact_post={txn["boundary"]["exact_expected_post"]} '
+              f'cpu_exact={txn["boundary"]["checks"]["cpu_exact"]} '
+              f'backend_is_single={txn["pair"]["backend_is_the_single_ndm_backend"]} '
+              f'server_pid_bound={txn["pair"]["server_pid_bound"]} '
+              f'ndm_pid_binding={txn["pair"]["ndm_session_pid_binding_created"]} '
+              f'roles={[item["role"] for item in (observer.get("instructions") or ())]} '
+              f'native_witness={observer.get("native_execution_witness")} '
+              f'prologue_ok={(observer.get("helper_prologue") or {}).get("ok")} '
+              f'store_readback={observer.get("store_readback_confirmed")} '
+              f'real_mem_reads={observer.get("dataloads_are_real_mem_reads")} '
+              'daemon_state_initialized=False (deferred stopped-engine transaction: the hook '
+              'created nothing, the apply did the real connect/handle/MOVE/CPU and the record '
+              'is the actual pre/post boundary)')
+    if stop == 'srv_ipc_failclosed' and (run.get('stop_detail') or {}).get('service_name') == 'ndm:u':
+        ndm_detail = run.get('stop_detail') or {}
+        ndm_ipc = ndm_detail.get('ipc_request') or {}
+        ndm_failure = ndm_ipc.get('service_failure') or {}
+        ndm_header = ndm_ipc.get('header') or {}
+        ndm_service = next((e for e in (sh.get('registered_services') or ())
+                            if e.get('service_name') == 'ndm:u'), {}).get('transport') or {}
+        ndm_backend = ndm_service.get('server_backend') or {}
+        print(f'code_boot: ndm:u business RPC refused: cmd={ndm_header.get("command_id")} '
+              f'header={ndm_header.get("value")} reason={ndm_detail.get("reason")} '
+              f'reply_sent={ndm_detail.get("reply_sent")} '
+              f'no_error_reply_fabricated={ndm_failure.get("no_error_reply_fabricated")} '
+              f'supported_commands={ndm_failure.get("implemented_commands")} '
+              f'label={ndm_failure.get("known_command_label")} '
+              f'requests={ndm_backend.get("requests_received")} '
+              f'refused={ndm_backend.get("refused_requests")} '
+              f'replies={ndm_backend.get("replies_sent")} '
+              f'disconnects={ndm_backend.get("disconnects")} '
+              'daemon_state_initialized=False (true fail-closed boundary: no reply, no '
+              'Result 0, no daemon state/counter completion and no PC advance)')
     tid = run.get('thread_id')
     if tid is not None:
         tstate = tid.get('thread_state') or {}

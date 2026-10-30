@@ -105,14 +105,16 @@ def answer_get_service(runner, uc, pc, raw, mode, size, rec, answer, session):
         'blocked_threads_unchanged': before_blocked == after_blocked,
         'native_read_watches': [], 'store_watches': [], 'store_readbacks': [],
         'owner_thread_id': ts.thread_id,
-        'note': 'frozen reply before later native APT request reuses TLS; HLE never fills caller outptr'})
+        'note': 'frozen reply before a later native request reuses TLS; HLE never fills caller outptr'})
     if len(runner.service_handle_calls) < SAMPLE_LIMIT:
         prepare_watches(runner, uc, pc, rec)
         runner.service_handle_calls.append(rec)
     runner.srv_ipc_request = rec
     runner.srv_ipc_requests.append(rec)
     runner.events.append({'pc': pc, 'kind': 'svc_handled', 'svc': 0x32, 'ipc_command_id': 5,
-                          'service_name': 'srv:', 'obtained_service': 'APT:A', 'mode': mode})
+                          'service_name': 'srv:',
+                          'obtained_service': plan.entry.descriptor['service_name'],
+                          'mode': mode})
 
 
 def prepare_watches(runner, uc, pc, rec):

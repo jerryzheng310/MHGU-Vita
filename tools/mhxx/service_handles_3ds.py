@@ -3,18 +3,54 @@
 No section0 PID shortcut, wildcard, SM numeric sender handle, APT commands or
 firmware/app-state initialization. Sources F_services.c:15-54,170-195;
 L_srv.c:63-77; apt_a.cpp:10-14 and apt.h:31-32 (max2).
+
+The ``apt-a-and-ndm-u`` profile is an explicit SUPERSET of ``apt-a``: the same
+APT:A endpoint plus the one typed NDM endpoint (``ndm:u``, 6 sessions) of
+:mod:`ndm_service_3ds`.  ``apt-a`` and ``none`` are unchanged, and no other
+service is enabled by either profile.
 """
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import ndm_service_3ds
 import srv_ipc
 
 if TYPE_CHECKING:
     from kernel_3ds import ClientSession, NamedPort
 
-POLICIES = ('none', 'apt-a')
+POLICIES = ('none', 'apt-a', 'apt-a-and-ndm-u')
+#: Profiles that register the APT:A endpoint; the superset keeps it byte-identical.
+APT_PROFILES = ('apt-a', 'apt-a-and-ndm-u')
+NDM_PROFILE = 'apt-a-and-ndm-u'
 APT_NAME = b'APT:A\0\0\0'
+NDM_NAME = ndm_service_3ds.STORED_NAME
+
+
+def apt_enabled(policy: str) -> bool:
+    """True for every explicit profile that registers the APT:A endpoint."""
+    return policy in APT_PROFILES
+#: Per-service registration metadata for the entry record.  'registry_name' is
+#: the key of ``Kernel3DS.service_registry``; the APT row is the accepted text.
+APT_DESCRIPTOR = {
+    'service_name': 'APT:A', 'stored_name': APT_NAME,
+    'registration_phase': 'kernel startup before guest CPU; explicit host environment policy',
+    'registration_kind': 'SM service, not svcConnectToPort named port',
+    'source': 'AZ_apt_a.cpp:10-14 APT:A; AZ_apt.h:31-32 MaxAPTSessions=2',
+    'limits': ('no original PM/SM/APT CPU; only explicit backend subset, no general '
+               'Applet/font/init/notification or other services'),
+}
+NDM_DESCRIPTOR = {
+    'service_name': ndm_service_3ds.SERVICE_NAME, 'stored_name': ndm_service_3ds.STORED_NAME,
+    'registration_phase': ('kernel startup before guest CPU; explicit host/source policy '
+                           '--service-handles apt-a-and-ndm-u'),
+    'registration_kind': ('SM service registry entry, NOT a public svcConnectToPort named '
+                          'port; installed once in ndm_u.cpp:253-256 style'),
+    'source': ('azahar ndm_u.cpp:222 ServiceFramework("ndm:u", 6); service.cpp:135-139 '
+               'InstallAsService; libctru ndm.c:16-26 srvGetServiceHandle only'),
+    'limits': ('lifecycle only: no NDM business command, no daemon state, no APT/other '
+               'service, no hardware availability claim'),
+}
 REQUEST_HEADER = 0x50100
 REPLY_HEADER = 0x50042
 MOVE_DESCRIPTOR = 0x10
@@ -103,8 +139,9 @@ class OutgoingMove:
 
 
 class ServiceEntry:
-    def __init__(self, transport: NamedPort):
-        self.stored_name = APT_NAME
+    def __init__(self, transport: NamedPort, descriptor: dict | None = None):
+        self.descriptor = dict(APT_DESCRIPTOR if descriptor is None else descriptor)
+        self.stored_name: bytes = self.descriptor['stored_name']
         self.transport = transport  # same typed session-pair plumbing, NOT public named_ports
         self.client_port = ServiceClientPort(transport)
         self.server_port = ServiceServerPort(transport)
@@ -120,15 +157,16 @@ class ServiceEntry:
         self.closed_clients = self.closed_clients[-16:]
 
     def as_record(self):
-        return {'service_name': 'APT:A', 'stored_name_hex': self.stored_name.hex(),
-                'registration_phase': 'kernel startup before guest CPU; explicit host environment policy',
-                'registration_kind': 'SM service, not svcConnectToPort named port',
-                'source': 'AZ_apt_a.cpp:10-14 APT:A; AZ_apt.h:31-32 MaxAPTSessions=2',
+        return {'service_name': self.descriptor['service_name'],
+                'stored_name_hex': self.stored_name.hex(),
+                'registration_phase': self.descriptor['registration_phase'],
+                'registration_kind': self.descriptor['registration_kind'],
+                'source': self.descriptor['source'],
                 'client_port': self.client_port.as_record(), 'server_port': self.server_port.as_record(),
                 'transport': self.transport.as_record(), 'moves': self.moves,
                 'live_app_client_references': self.transport.open_sessions,
                 'closed_client_history': self.closed_clients,
-                'limits': 'no original PM/SM/APT CPU; only explicit backend subset, no general Applet/font/init/notification or other services'}
+                'limits': self.descriptor['limits']}
 
 
 class GetServicePlan:
@@ -148,7 +186,7 @@ def prepare(kernel, session, snapshot: srv_ipc.RequestSnapshot | None):
     def no(reason, source_reason):
         return {'ok': False, 'reason': reason, 'source_reason': source_reason, 'request': request,
                 'reply_sent': False, 'no_error_reply_fabricated': True}
-    if kernel.service_handles != 'apt-a' or kernel.process_identity is None or kernel.handles is None:
+    if kernel.service_handles not in APT_PROFILES or kernel.process_identity is None or kernel.handles is None:
         return no('service_handles_profile_disabled', 'no new service granted')
     pid = kernel.process_identity.pid
     service = kernel.srv_service()
@@ -168,9 +206,21 @@ def prepare(kernel, session, snapshot: srv_ipc.RequestSnapshot | None):
         return no('service_acl_denied', 'F_services.c:179-180 D8E06406 before lookup (no reply)')
     if request['flags'] != 0:
         return no('unsupported_get_service_flags', 'only blocking flags0 success subset; no nonblocking/replay implementation')
-    entry = next((e for e in kernel.service_registry.values() if names_equal(e.stored_name, raw, request['name_length'])), None)
-    if entry is None:
+    matches = [e for e in kernel.service_registry.values()
+               if names_equal(e.stored_name, raw, request['name_length'])]
+    if not matches:
         return no('unsupported_service_backend', 'ACL authorized but backend not modeled; no claim about real firmware service availability')
+    if len(matches) > 1:
+        return no('ambiguous_service_registration',
+                  'more than one registry entry matches this name; no alias may be resolved')
+    entry = matches[0]
+    if entry.transport.name != entry.descriptor['service_name']:
+        return no('service_backend_name_mismatch',
+                  'registry key, port name and descriptor disagree; refusing a forged alias')
+    backend = entry.transport.server_backend
+    if backend is None or getattr(backend, 'service_name', None) != entry.transport.name:
+        return no('service_backend_name_mismatch',
+                  'the served object does not carry this service name; no session created')
     if entry.transport.active_sessions >= entry.transport.max_sessions:
         return no('service_capacity_would_block', 'F_services.c:189-192 flags0 WOULDBLOCK/replay reference; not implemented, no reply')
     if (kernel.handles.open_count >= kernel.handles.capacity or not 0 < kernel.handles._next_handle <= 0xFFFFFFFF

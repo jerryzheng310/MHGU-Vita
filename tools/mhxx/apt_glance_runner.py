@@ -67,8 +67,8 @@ def check_cli(args) -> str | None:
         missing.append('--fp-context kernel-enabled-vfp')
     if getattr(args, 'srv_protocol', None) != 'app-notifications':
         missing.append('--srv-protocol app-notifications')
-    if getattr(args, 'service_handles', None) != 'apt-a':
-        missing.append('--service-handles apt-a')
+    if getattr(args, 'service_handles', None) not in ('apt-a', 'apt-a-and-ndm-u'):
+        missing.append('--service-handles apt-a (or apt-a-and-ndm-u)')
     if getattr(args, 'apt_lock', None) == 'none':
         missing.append('--apt-lock get-lock-attr0')
     if getattr(args, 'mutex_waits', None) not in apt_mutex_3ds.FIRST_ACQUIRE_PROFILES:

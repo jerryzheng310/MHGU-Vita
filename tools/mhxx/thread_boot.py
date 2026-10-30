@@ -299,7 +299,32 @@ def _publish_creation(runner, uc, pending, tx, child, ref, parent_context, paren
 def run_engine(runner, uc, entry):
     kernel = runner.kernel
     if kernel is None or kernel.thread_manager is None:
-        uc.emu_start(entry, 0, 0, runner.max_instructions)
+        # No ThreadManager: the ONLY deferred work admitted here is the ndm:u
+        # stopped-engine transaction (the accepted APT transactions require the
+        # real manager and keep their own path below).
+        import ndm_service_boot
+        while not runner.stopped and runner.count < runner.max_instructions:
+            uc.emu_start(entry, 0, 0, runner.max_instructions - runner.count)
+            if runner.stopped:
+                return
+            pending = (getattr(runner, '_pending_ndm_get', None)
+                       or getattr(runner, '_pending_ndm_close', None))
+            if pending is None:
+                return
+            try:
+                outcome = ndm_service_boot.apply_transition(runner, uc, pending)
+            except Exception as error:  # noqa: BLE001 - state cannot be attested
+                runner.stop('ndm_service_transaction_unexpected_failure',
+                            {'terminal': True, 'transaction_committed': None,
+                             'restoration_confirmed': False, 'error': str(error)})
+                return
+            runner._pending_ndm_get = None
+            runner._pending_ndm_close = None
+            if not outcome.get('ok'):
+                runner.stop(outcome.get('reason', 'ndm_service_transaction_failed'),
+                            {**outcome, 'terminal': True})
+                return
+            entry = uc.reg_read(arm.UC_ARM_REG_PC)
         return
     runner.events = OwnedEvents(runner.events, kernel)
     runner.ring = OwnedEvents(runner.ring, kernel)
@@ -312,8 +337,10 @@ def run_engine(runner, uc, entry):
         wait_n_block = getattr(runner, '_pending_wait_n_block', None)
         reacquire = getattr(runner, '_pending_mutex_reacquire', None)
         screen_capture = getattr(runner, '_pending_screen_capture', None)
+        ndm_get = getattr(runner, '_pending_ndm_get', None)
+        ndm_close = getattr(runner, '_pending_ndm_close', None)
         if sum(x is not None for x in (contention, release, arbiter_signal, wait_n_block,
-                                       reacquire, screen_capture,
+                                       reacquire, screen_capture, ndm_get, ndm_close,
                                        runner.pending_thread_transition)) > 1:
             runner.stop('conflicting_pending_transitions', {'terminal': True})
             break
@@ -412,6 +439,26 @@ def run_engine(runner, uc, entry):
                 break
             # The primary stayed Running/current: the transaction already published its
             # bounded operation record and the real guest continuation continues.
+            entry = uc.reg_read(arm.UC_ARM_REG_PC)
+            continue
+        if ndm_get is not None or ndm_close is not None:
+            import ndm_service_boot
+            pending = ndm_get if ndm_get is not None else ndm_close
+            try:
+                outcome = ndm_service_boot.apply_transition(runner, uc, pending)
+            except Exception as error:  # noqa: BLE001 - state cannot be attested on exception
+                runner.stop('ndm_service_transaction_unexpected_failure',
+                            {'terminal': True, 'transaction_committed': None,
+                             'restoration_confirmed': False, 'error': str(error)})
+                break
+            runner._pending_ndm_get = None
+            runner._pending_ndm_close = None
+            if not outcome.get('ok'):
+                runner.stop(outcome.get('reason', 'ndm_service_transaction_failed'),
+                            {**outcome, 'terminal': True})
+                break
+            # The primary stayed Running/current: the transaction already published
+            # its bounded record and the real guest continuation (trap + 4) runs.
             entry = uc.reg_read(arm.UC_ARM_REG_PC)
             continue
         if screen_capture is not None:

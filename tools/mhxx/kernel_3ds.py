@@ -102,6 +102,7 @@ import event_3ds
 import event_wait_retention
 import memory_3ds
 import mutex_3ds
+import ndm_service_3ds
 import notification_3ds
 import physical_3ds
 import resource_3ds
@@ -1164,6 +1165,76 @@ class APTServerService(SrvServerService):
                          else 'only explicit command subset; no Applet/launcher/init/font/notification state initialized')}
 
 
+class NdmUserBackend(SrvServerService):
+    """The ONE typed ``ndm:u`` backend object: registration + session lifecycle.
+
+    Pinned source facts live in :mod:`ndm_service_3ds` (azahar
+    ``ndm_u.cpp:222`` explicit 6 sessions, ``ndm_u.cpp:253-256`` +
+    ``service.cpp:135-139`` one shared instance installed once, libctru
+    ``ndm.c:16-26`` client).  This class carries ONLY what those sources make
+    real: the session handoff list, the connection counters and the
+    fail-closed business-RPC policy.  ``commands_implemented`` stays EMPTY and
+    no daemon field exists, so no command can be answered and no NDM state can
+    be created by an RPC.
+    """
+    type = 'NdmUserBackend'
+
+    def __init__(self) -> None:
+        super().__init__('none')
+        self.service_name = ndm_service_3ds.SERVICE_NAME
+        self.commands_implemented = ndm_service_3ds.COMMANDS_IMPLEMENTED
+        self.known_command_labels = dict(ndm_service_3ds.KNOWN_COMMAND_LABELS)
+        self.source_command_ids = ndm_service_3ds.SOURCE_COMMAND_IDS
+        self.server_sessions: dict[int, ServerSession] = {}
+        self.disconnect_count = 0
+        self.session_high_water = 0
+        # No daemon object is ever constructed: the pinned NDM_U initializers are
+        # emulator defaults with verify-TODOs, not hardware observations.
+        self.daemon_state = None
+
+    def client_connected(self, server_session: ServerSession) -> None:
+        super().client_connected(server_session)
+        self.server_sessions[server_session.session_id] = server_session
+        self.session_high_water = max(self.session_high_water, len(self.server_sessions))
+
+    def client_disconnected(self, client_session: ClientSession) -> None:
+        super().client_disconnected(client_session)
+        self.server_sessions.pop(client_session.server_session.session_id, None)
+        self.disconnect_count += 1
+
+    def owns(self, client_session: ClientSession) -> bool:
+        """True only for a live pair this exact object was handed."""
+        peer = client_session.server_session
+        return (self.server_sessions.get(peer.session_id) is peer
+                and peer.client_session is client_session and not peer.closed
+                and not client_session.closed)
+
+    def as_record(self) -> dict:
+        return {
+            'type': self.type,
+            'service_name': self.service_name,
+            'registration': dict(ndm_service_3ds.REGISTRATION),
+            'max_sessions': ndm_service_3ds.MAX_SESSIONS,
+            'max_sessions_source': ndm_service_3ds.MAX_SESSIONS_SOURCE,
+            'commands_implemented': list(self.commands_implemented),
+            'known_command_labels': dict(self.known_command_labels),
+            'source_documented_command_ids': list(self.source_command_ids),
+            'business_rpc': dict(ndm_service_3ds.BUSINESS_RPC),
+            'daemon_state': dict(ndm_service_3ds.DAEMON_STATE),
+            'connected_client_session_ids': list(self.connected_clients),
+            'handed_server_session_ids': list(self.handed_server_sessions),
+            'strong_owned_server_peers': [s.as_record() for s in self.server_sessions.values()],
+            'requests_received': self.requests_received,
+            'replies_sent': self.replies_sent,
+            'refused_requests': self.refused_requests,
+            'disconnects': self.disconnect_count,
+            'session_high_water': self.session_high_water,
+            'note': ('session lifecycle only. Every NDM command id 0x0..0xFFFF is '
+                     'refused with no reply and no Result; the three nullptr source '
+                     'handlers and the alwaysSuccess stubs are never followed'),
+        }
+
+
 class NamedPort:
     """A registered named port: the client_port + server_port pair of the
     reference kernel, bound to one real server-side service object.
@@ -2215,20 +2286,24 @@ run; there is no default success for any other service.
             raise ValueError('unknown service-handles policy')
         if service_handles != 'none' and srv_protocol != 'app-notifications':
             raise ValueError('apt-a service handles require existing app-notifications ProcessData')
-        if apt_lock not in apt_lock_3ds.POLICIES or (apt_lock != 'none' and service_handles != 'apt-a'):
+        if apt_lock not in apt_lock_3ds.POLICIES or (apt_lock != 'none' and not
+                                                    service_handles_3ds.apt_enabled(service_handles)):
             raise ValueError('apt-lock get-lock-attr0 requires registered service-handles apt-a')
         if mutex_waits not in apt_mutex_3ds.POLICIES or (mutex_waits != 'none' and
-                (apt_lock != 'get-lock-attr0' or service_handles != 'apt-a' or threading not in threading_3ds.REAL_POLICIES)):
+                (apt_lock != 'get-lock-attr0' or not service_handles_3ds.apt_enabled(service_handles)
+                 or threading not in threading_3ds.REAL_POLICIES)):
             raise ValueError('mutex-waits apt-unlocked requires APT lock/service and real ThreadManager')
         if apt_init not in ('none', 'application-first') or (apt_init != 'none' and
-                (mutex_waits not in apt_mutex_3ds.FIRST_ACQUIRE_PROFILES or service_handles != 'apt-a' or process_state is None
+                (mutex_waits not in apt_mutex_3ds.FIRST_ACQUIRE_PROFILES
+                 or not service_handles_3ds.apt_enabled(service_handles) or process_state is None
                  or process_state.program_id is None or not process_state.program_id)):
             raise ValueError('apt-init application-first requires APT mutex, service, and exheader program id')
         if apt_parameters not in APT_PARAMETER_POLICIES:
             raise ValueError(f'unknown apt-parameters policy {apt_parameters!r} (known: '
                              + ', '.join(APT_PARAMETER_POLICIES) + ')')
         if apt_parameters != 'none' and (
-                apt_init != 'application-first' or apt_lock == 'none' or service_handles != 'apt-a'
+                apt_init != 'application-first' or apt_lock == 'none'
+                or not service_handles_3ds.apt_enabled(service_handles)
                 or mode not in self.SRV_MODES or thread_context != 'kernel-tls'
                 or process_state is None or threading == 'none'):
             # The Glance transaction needs the REAL owned APT backend/session, the
@@ -2241,7 +2316,8 @@ run; there is no default success for any other service.
             raise ValueError(f'unknown apt-screen-capture policy {apt_screen_capture!r} (known: '
                              + ', '.join(apt_screen_capture_3ds.POLICIES) + ')')
         if apt_screen_capture != 'none' and (
-                service_handles != 'apt-a' or srv_protocol != 'app-notifications'
+                not service_handles_3ds.apt_enabled(service_handles)
+                or srv_protocol != 'app-notifications'
                 or mode not in self.SRV_MODES or thread_context != 'kernel-tls'
                 or process_state is None or threading == 'none'):
             # The command needs the REAL registered APT:A backend/session (typed
@@ -2258,6 +2334,9 @@ run; there is no default success for any other service.
         self.apt_lock = apt_lock
         self.service_handles = service_handles
         self.service_registry: dict[str, service_handles_3ds.ServiceEntry] = {}
+        # The ONE shared ndm:u backend object of the explicit `apt-a-and-ndm-u`
+        # profile; None in every other profile (no lazy creation anywhere).
+        self.ndm_backend: NdmUserBackend | None = None
         self.thread_waits = thread_waits
         self.threading = threading
         self.thread_manager: threading_3ds.ThreadManager | None = None
@@ -2478,15 +2557,28 @@ run; there is no default success for any other service.
             registry = notification_3ds.ProcessRegistry(notification_3ds.LAUNCH_POLICY)
             registry.register_launch(self.process_identity.pid, process_state.service_acl_raw)
             service.notification_registry = registry
-        if service_handles == 'apt-a':
+        if service_handles in service_handles_3ds.APT_PROFILES:
             transport = NamedPort('APT:A', 2, 'AZ_apt_a.cpp:10-14/AZ_apt.h:31-32 MaxAPTSessions=2',
                                   server_backend=APTServerService(apt_lock, apt_init,
                                                                   self.apt_parameters,
                                                                   self.apt_screen_capture))
-            self.service_registry['APT:A'] = service_handles_3ds.ServiceEntry(transport)
+            self.service_registry['APT:A'] = service_handles_3ds.ServiceEntry(
+                transport, service_handles_3ds.APT_DESCRIPTOR)
             service = self.srv_service()
             assert service is not None
             service.commands_implemented = (1, 2, 5)
+        if service_handles == service_handles_3ds.NDM_PROFILE:
+            # The explicit SUPERSET adds exactly ONE more SM service: the typed
+            # ndm:u endpoint of ndm_service_3ds. The single backend object is bound
+            # to the registry transport here and shared by every session; no APT
+            # object, permission, counter or public named port is touched.
+            self.ndm_backend = NdmUserBackend()
+            ndm_transport = NamedPort(ndm_service_3ds.SERVICE_NAME,
+                                      ndm_service_3ds.MAX_SESSIONS,
+                                      ndm_service_3ds.MAX_SESSIONS_SOURCE,
+                                      server_backend=self.ndm_backend)
+            self.service_registry[ndm_service_3ds.SERVICE_NAME] = service_handles_3ds.ServiceEntry(
+                ndm_transport, service_handles_3ds.NDM_DESCRIPTOR)
 
     def register_named_port(self, name: str, max_sessions: int,
                             max_sessions_source: str,
@@ -2544,7 +2636,7 @@ run; there is no default success for any other service.
         """The srv: commands this kernel can actually reply to (ids only)."""
         if self.srv_protocol == 'none':
             return []
-        if self.service_handles == 'apt-a':
+        if self.service_handles != 'none':
             return [1, 2, 5]
         return [1, 2] if self.srv_protocol == 'app-notifications' else [srv_ipc.SRV_COMMAND_REGISTER_CLIENT]
 
@@ -2608,7 +2700,7 @@ run; there is no default success for any other service.
                 'session_closed',
                 'the ClientSession behind R0 is closed; no reply is written',
                 session_id=session.session_id)
-        if (self.service_handles == 'apt-a'
+        if (self.service_handles != 'none'
                 and isinstance(session.server_session.port.server_backend, APTServerService)):
             if (self.apt_lock != 'none' and snapshot is not None and snapshot.header.value is not None
                     and snapshot.header.value >> 16 == 1):
@@ -2664,6 +2756,12 @@ run; there is no default success for any other service.
                 answer.apt_screen_capture = capture_checked['plan']
                 return answer
             return self.refuse_apt_request(session, snapshot)
+        if (self.service_handles == service_handles_3ds.NDM_PROFILE
+                and isinstance(session.server_session.port.server_backend, NdmUserBackend)):
+            # ndm:u carries session lifecycle ONLY: every command id, including the
+            # three nullptr source handlers and every alwaysSuccess stub, is refused
+            # before any state change and without a reply.
+            return self.refuse_ndm_request(session, snapshot)
         if session.port_name != SRV_PORT_NAME:
             self.sync_requests_refused += 1
             return SyncRequestAnswer.refuse(
@@ -2673,7 +2771,7 @@ run; there is no default success for any other service.
                 'endpoint only',
                 port_name=session.port_name)
         owner_pid = session.server_session.owner_pid
-        if (self.service_handles == 'apt-a' and snapshot is not None and snapshot.header.value is not None
+        if (self.service_handles != 'none' and snapshot is not None and snapshot.header.value is not None
                 and snapshot.header.value >> 16 == 5):
             prepared = service_handles_3ds.prepare(self, session, snapshot)
             if not prepared['ok']:
@@ -2722,7 +2820,53 @@ run; there is no default success for any other service.
                     'registered_peer_backend': bool(entry is not None and session.port is entry.transport
                                                     and session.server_session.port is entry.transport),
                     'known_command_labels': dict(backend.known_command_labels)}
+        if (isinstance(session, ClientSession)
+                and isinstance(session.server_session.port.server_backend, NdmUserBackend)):
+            entry = self.service_registry.get(ndm_service_3ds.SERVICE_NAME)
+            backend = session.server_session.port.server_backend
+            return {'service_name': ndm_service_3ds.SERVICE_NAME,
+                    'implemented_commands': list(backend.commands_implemented),
+                    'registered_peer_backend': bool(entry is not None and session.port is entry.transport
+                                                    and session.server_session.port is entry.transport),
+                    'known_command_labels': dict(backend.known_command_labels)}
         return {'service_name': 'srv:', 'implemented_commands': self.srv_commands_implemented}
+
+    def refuse_ndm_request(self, session: ClientSession,
+                           snapshot: srv_ipc.RequestSnapshot | None) -> SyncRequestAnswer:
+        """Refuse EVERY ndm:u business command; no reply, no Result, no state.
+
+        The Azahar source handlers are stubs, several have side effects and three
+        are nullptrs whose host path rewrites the reply header and pushes Result
+        0 (``service.cpp:155-183`` "ignore error" hack). None of that is adopted
+        here: only the registration + session lifecycle are backed by the pinned
+        source, so an NDM request is a true fail-closed boundary.
+        """
+        entry = self.service_registry.get(ndm_service_3ds.SERVICE_NAME)
+        backend = entry.transport.server_backend if entry is not None else None
+        peer = session.server_session
+        owned = (entry is not None and session.port is entry.transport and peer.port is entry.transport
+                 and isinstance(backend, NdmUserBackend) and backend.owns(session)
+                 and self.handles is not None and self.handles.lookup(session.handle) is session
+                 and self.process_identity is not None and session.owner_pid == self.process_identity.pid
+                 and peer.owner_pid == self.process_identity.pid)
+        self.sync_requests_refused += 1
+        if owned and isinstance(backend, NdmUserBackend):
+            backend.requests_received += 1
+            backend.refused_requests += 1
+        command = (snapshot.header.value >> 16 if snapshot is not None and snapshot.header.known
+                   and snapshot.header.value is not None else None)
+        return SyncRequestAnswer.refuse(
+            'ndm_command_unimplemented' if owned else 'foreign_ndm_session',
+            ('ndm:u business RPC is not modeled: registration + session lifecycle only; '
+             'no reply, Result code, daemon state or completion is fabricated'),
+            service_name=ndm_service_3ds.SERVICE_NAME,
+            known_command_label=None,
+            command_id=command,
+            implemented_commands=(list(backend.commands_implemented)
+                                  if isinstance(backend, NdmUserBackend) else []),
+            registered_peer_backend=owned,
+            no_error_reply_fabricated=True, reply_sent=False,
+            service_identity=self.service_endpoint_identity(session))
 
     def refuse_apt_request(self, session: ClientSession,
                            snapshot: srv_ipc.RequestSnapshot | None) -> SyncRequestAnswer:
@@ -3468,11 +3612,12 @@ run; there is no default success for any other service.
             closed = self.handles.close(handle)
             return {'ok': True, 'result': 0, 'handle': handle, 'object': closed,
                     'closed_kind': 'ServiceMutexRef', 'backing_before': before, 'backing_after': backing.as_record()}
-        if isinstance(obj, ClientSession) and self.service_handles == 'apt-a':
+        if isinstance(obj, ClientSession) and self.service_handles != 'none':
             entry = self.service_registry.get(obj.port_name)
+            backend = entry.transport.server_backend if entry is not None else None
             if (entry is None or obj.port is not entry.transport or obj.server_session.port is not entry.transport
-                    or not isinstance(entry.transport.server_backend, APTServerService)
-                    or entry.transport.server_backend.server_sessions.get(obj.server_session.session_id) is not obj.server_session
+                    or not isinstance(backend, (APTServerService, NdmUserBackend))
+                    or backend.server_sessions.get(obj.server_session.session_id) is not obj.server_session
                     or self.process_identity is None or obj.owner_pid != self.process_identity.pid):
                 return {'ok': False, 'reason': 'foreign_service_session', 'detail': 'only this registered service client may close'}
             before = entry.as_record()
