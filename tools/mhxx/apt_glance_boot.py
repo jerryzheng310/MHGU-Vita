@@ -16,6 +16,7 @@ import apt_mutex_boot
 import exclusive_boot
 import kernel_3ds
 import thread_boot
+import threading_3ds
 from unicorn import arm_const as arm
 from unicorn.unicorn import UcContext
 
@@ -148,8 +149,12 @@ def boundary(uc, p, graph):
     omit, skip = _allowed(p)
     blocked = {}
     for tid, wait in m.waits.items():
+        wait_backings = threading_3ds.wait_backings(wait)
         blocked[str(tid)] = {'wait_identity': id(wait), 'thread_identity': id(wait.thread),
-            'backing_identity': id(wait.backing), 'context_identity': id(wait.context),
+            'wait_kind': getattr(wait, 'wait_kind', 'single_backing'),
+            'backing_identity': id(wait_backings[0]) if len(wait_backings) == 1 else None,
+            'backing_identities': [id(backing) for backing in wait_backings],
+            'context_identity': id(wait.context),
             'published_context_identity': id(m.contexts.get(tid)),
             'context_sha256': _hash(bytes(wait.context)), 'record_sha256': _record_hash(wait),
             'tls_sha256': _hash(bytes(uc.mem_read(wait.thread.slot_base, wait.thread.slot_size))),

@@ -5,6 +5,7 @@ No release, wake, scheduler, CPU reply or guest execution is implemented here.
 import apt_contended_3ds
 import apt_lock_3ds
 import notification_3ds
+import ready_context_binding
 from kernel_3ds import ThreadState
 from thread_wait_3ds import WaitState
 from unicorn import arm_const as arm
@@ -175,6 +176,7 @@ def _commit_model(kernel, uc, plan, staged, recovery):
         old_sets = (owner.held_mutexes, owner.pending_mutexes, waiter.held_mutexes, waiter.pending_mutexes)
         set_contents = tuple(set(s) for s in old_sets)
         old_mutex = (b.holding_owner, b.recursion, b.priority, b.waiters, b.guest_refs)
+        binding_checkpoint = ready_context_binding.checkpoint(m)
     except Exception as error:  # noqa: BLE001
         return no('model_snapshot_failed', error=str(error))
     try:
@@ -199,6 +201,12 @@ def _commit_model(kernel, uc, plan, staged, recovery):
         m.priorities[wid] = fresh['waiter_effective_after']
         _model_checkpoint('remove_waiter')
         m.status[oid] = m.status[wid] = 'Ready'
+        # Fixed publication point: the real staged owner context is now main's Ready
+        # context, so its provenance is sealed here in the same rollback boundary.
+        bound = ready_context_binding.publish(kernel, uc, m, owner, staged)
+        if not bound.get('ok'):
+            raise RuntimeError('ready context binding refused: ' + str(bound.get('reason')))
+        history['ready_context_binding'] = bound['record']
         m.wait_transitions.append(history)
         _model_checkpoint('ready_history')
         if recovery is not None:
@@ -222,7 +230,8 @@ def _commit_model(kernel, uc, plan, staged, recovery):
                 target.update(contents)
             b.holding_owner, b.recursion, b.priority, b.waiters, b.guest_refs = old_mutex
             m.current_id, kernel.thread_state = old_current, old_kernel_thread
-            restored = (all(container == original for container, original in zip(containers, saved))
+            binding_restored = ready_context_binding.rollback(binding_checkpoint)
+            restored = (all(container == original for container, original in zip(containers, saved, strict=True))
                         and m.wait_transitions == old_history
                         and all(target == contents for target, contents in zip(old_sets, set_contents))
                         and b.holding_owner is old_mutex[0] and b.recursion == old_mutex[1]
@@ -233,6 +242,7 @@ def _commit_model(kernel, uc, plan, staged, recovery):
                         and all(a is z for a, z in zip(
                             (m.waits, m.backing_waiters, m.contexts, m.status, m.priorities, m.nominal_priorities),
                             containers)))
+            restored = restored and binding_restored
         except Exception:  # noqa: BLE001
             restored = False
         if recovery is not None:

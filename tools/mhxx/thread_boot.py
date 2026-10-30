@@ -308,7 +308,8 @@ def run_engine(runner, uc, entry):
         contention = getattr(runner, 'pending_apt_contention', None)
         release = getattr(runner, '_pending_release_transaction', None)
         arbiter_signal = getattr(runner, '_pending_arbiter_signal', None)
-        if sum(x is not None for x in (contention, release, arbiter_signal,
+        wait_n_block = getattr(runner, '_pending_wait_n_block', None)
+        if sum(x is not None for x in (contention, release, arbiter_signal, wait_n_block,
                                        runner.pending_thread_transition)) > 1:
             runner.stop('conflicting_pending_transitions', {'terminal': True})
             break
@@ -389,6 +390,26 @@ def run_engine(runner, uc, entry):
                 except Exception as error:  # noqa: BLE001 - already committed; terminate honestly
                     runner.stop('contended_post_commit_observer_failed',
                                 {'terminal': True, 'transaction_committed': True, 'error': str(error)})
+            entry = uc.reg_read(arm.UC_ARM_REG_PC)
+            continue
+        if wait_n_block is not None:
+            import wait_n_block_boot
+            try:
+                outcome = wait_n_block_boot.apply_transition(runner, uc)
+            except Exception as error:  # noqa: BLE001 - state cannot be attested on unexpected exception
+                runner.stop('wait_n_block_unexpected_failure',
+                            {'terminal': True, 'transaction_committed': None,
+                             'restoration_confirmed': False, 'error': str(error)})
+                break
+            if not outcome.get('ok'):
+                committed = release_commit_status(outcome)
+                runner.stop(outcome.get('reason', 'wait_n_block_transaction_failed'),
+                            {**outcome, 'terminal': True, 'transaction_committed': committed})
+                break
+            # The transaction already restored main, switched current/watch scope and
+            # call candidates, consumed the sealed Ready binding and appended its own
+            # bounded record.  Do not restore a creation archive and do not repeat the
+            # owner_descheduled close here.
             entry = uc.reg_read(arm.UC_ARM_REG_PC)
             continue
         if runner.pending_thread_transition is None:

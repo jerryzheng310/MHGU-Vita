@@ -117,6 +117,75 @@ def run_fixture(winner=1, policy='event-any-signaled', bad=False, rollback_fault
     return k, runner, report, captured
 
 
+class WaitNBlockCliGateTests(unittest.TestCase):
+    def test_new_profile_refuses_incomplete_prerequisites_before_running(self):
+        code, raw_exh, crs = fixture_files()
+        exh = bytearray(raw_exh)
+        struct.pack_into('<Q', exh, 0x200, 0x4000000000001)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for name, data in (('code', code), ('exheader', exh), ('crs', crs)):
+                (root / name).write_bytes(data)
+            base = ['--code', str(root / 'code'), '--exheader', str(root / 'exheader'),
+                    '--crs', str(root / 'crs'), '--out', str(root / 'out'), '--max-instructions', '30',
+                    '--kernel', 'minimal-srv-connect', '--process-context', 'ctr-exheader',
+                    '--thread-context', 'kernel-tls', '--system-profile', 'old3ds-exheader',
+                    '--resource-limits', 'application-commit', '--cpu', 'arm11mpcore',
+                    '--fp-context', 'kernel-enabled-vfp']
+            stderr = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr):
+                rc = code_boot.main(base + ['--wait-n', 'event-any-signaled-or-block'])
+            self.assertEqual(rc, code_boot.EXIT_TOOL_ERROR)
+            self.assertIn('--wait-n', stderr.getvalue())
+            self.assertFalse((root / 'out/report.json').exists())
+            full = ['--threading', 'create-preempt-core0-page8', '--srv-protocol', 'app-notifications',
+                    '--service-handles', 'apt-a', '--apt-lock', 'get-lock-attr0',
+                    '--sync-objects', 'mutex-create-unlocked', '--mutex-waits', 'apt-unlocked-and-contended',
+                    '--apt-init', 'application-first', '--sync-events', 'event-create-oneshot']
+            stderr = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr):
+                rc = code_boot.main(base + full + ['--wait-n', 'event-any-signaled-or-block'])
+            self.assertEqual(rc, code_boot.EXIT_TOOL_ERROR)
+            self.assertIn('--mutex-release apt-transfer-and-owner-release', stderr.getvalue())
+            stderr = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr):
+                rc = code_boot.main(base + full + ['--mutex-release', 'apt-transfer-and-owner-release',
+                                                   '--wait-n', 'event-any-signaled-or-block'])
+            self.assertEqual(rc, code_boot.EXIT_EXPECTED_STOP, stderr.getvalue())
+            self.assertEqual(stderr.getvalue(), '')
+            report = json.loads((root / 'out/report.json').read_text())
+            self.assertEqual(report['wait_n'], [])
+            self.assertEqual(report['wait_n_block']['kind'], 'wait_n_block_zero_ready')
+            self.assertEqual(report['wait_n_block']['transactions'], [])
+            self.assertIsNotNone(root / 'out/trace.json')
+
+    def test_old_flag_and_default_are_unchanged(self):
+        code, raw_exh, crs = fixture_files()
+        exh = bytearray(raw_exh)
+        struct.pack_into('<Q', exh, 0x200, 0x4000000000001)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for name, data in (('code', code), ('exheader', exh), ('crs', crs)):
+                (root / name).write_bytes(data)
+            base = ['--code', str(root / 'code'), '--exheader', str(root / 'exheader'),
+                    '--crs', str(root / 'crs'), '--out', str(root / 'out'), '--max-instructions', '30',
+                    '--kernel', 'minimal-srv-connect', '--process-context', 'ctr-exheader',
+                    '--thread-context', 'kernel-tls', '--system-profile', 'old3ds-exheader',
+                    '--resource-limits', 'application-commit', '--cpu', 'arm11mpcore',
+                    '--fp-context', 'kernel-enabled-vfp', '--threading', 'create-preempt-core0-page8',
+                    '--srv-protocol', 'app-notifications', '--service-handles', 'apt-a',
+                    '--apt-lock', 'get-lock-attr0', '--sync-objects', 'mutex-create-unlocked',
+                    '--mutex-waits', 'apt-unlocked', '--apt-init', 'application-first',
+                    '--sync-events', 'event-create-oneshot']
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(code_boot.main(base + ['--wait-n', 'event-any-signaled']),
+                                 code_boot.EXIT_EXPECTED_STOP)
+                self.assertEqual(code_boot.main(base), code_boot.EXIT_EXPECTED_STOP)
+            report = json.loads((root / 'out/report.json').read_text())
+            self.assertEqual(report['wait_n'], [])
+            self.assertEqual(report['wait_n_block'], {'kind': 'wait_n_block_zero_ready', 'transactions': []})
+
+
 class WaitNRunnerTests(unittest.TestCase):
     def test_cli_gate_and_opt_in(self):
         code, raw_exh, crs = fixture_files()

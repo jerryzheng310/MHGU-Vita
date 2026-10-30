@@ -6,6 +6,7 @@ runner.  Events belong to the service, independently of guest aliases.
 from __future__ import annotations
 
 import apt_lock_3ds
+import event_wait_retention
 import srv_ipc
 
 
@@ -106,6 +107,9 @@ class ServiceEventRef:
         backing = self.backing
         if self.closed or backing is None or not backing.service_owned or backing.guest_refs <= 0:
             raise ValueError('invalid service event reference')
+        if event_wait_retention.retained(backing):
+            raise ValueError('active multi-object wait retains this service event backing; '
+                             'close/wake is not implemented')
         backing.guest_refs -= 1
         self.backing = None
         self.closed = True
@@ -139,6 +143,9 @@ class ApplicationFirst:
                 and self.notification_event is not self.parameter_event)
 
     def initialize(self, app_id: int, attributes: int, title_id: int):
+        if (event_wait_retention.retained(self.notification_event)
+                or event_wait_retention.retained(self.parameter_event)):
+            raise ValueError('active multi-object wait retains a service event; signal refused')
         if (type(app_id) is not int or app_id != 0x300 or type(attributes) is not int
                 or attributes != 0 or type(title_id) is not int
                 or not 0 < title_id <= 0xFFFFFFFFFFFFFFFF or not self.is_first()):

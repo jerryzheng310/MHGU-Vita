@@ -98,6 +98,7 @@ import apt_lock_3ds
 import apt_mutex_3ds
 import clock_3ds
 import event_3ds
+import event_wait_retention
 import memory_3ds
 import mutex_3ds
 import notification_3ds
@@ -3335,6 +3336,13 @@ run; there is no default success for any other service.
             return {'ok': False, 'reason': 'unknown_or_closed_handle', 'handle': handle,
                     'detail': (f'handle {handle:#x} is not open (or is already closed) in '
                                'this process; nothing is freed and no Result is invented')}
+        if isinstance(obj, (apt_init_3ds.ServiceEventRef, event_3ds.EventRef)):
+            backing = obj.backing
+            if backing is not None and event_wait_retention.retained(backing):
+                return {'ok': False, 'reason': 'active_group_wait_retains_backing',
+                        'handle': handle,
+                        'detail': ('an active multi-object wait retains this event backing; '
+                                   'close/wake is not implemented, nothing is freed')}
         if isinstance(obj, apt_init_3ds.ServiceEventRef) and self.apt_init != 'none':
             entry = self.service_registry.get('APT:A')
             backend = entry.transport.server_backend if entry is not None else None

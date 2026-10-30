@@ -16,6 +16,26 @@ REAL_POLICIES = ('create-preempt-core0', 'create-preempt-core0-page8')
 POLICIES = ('none', *REAL_POLICIES)
 
 
+def wait_backings(wait):
+    """Strong backings a wait state actually holds: single or multi-object, no alias."""
+    backings = getattr(wait, 'backings', None)
+    if backings is not None:
+        return tuple(backings)
+    backing = getattr(wait, 'backing', None)
+    return (backing,) if backing is not None else ()
+
+
+def wait_member_index(wait, backing):
+    """Real member index when this wait holds the backing, else None (never a guess)."""
+    method = getattr(wait, 'member_index', None)
+    if callable(method):
+        try:
+            return method(backing)
+        except Exception:  # noqa: BLE001 - unknown wait shapes must not crash a report
+            return None
+    return 0 if getattr(wait, 'backing', None) is backing else None
+
+
 class ThreadManager:
     def __init__(self, main: ThreadState, priority: int, implementation_capacity: int = 2):
         if type(implementation_capacity) is not int or not 1 <= implementation_capacity <= 8:
@@ -154,9 +174,16 @@ class ThreadManager:
                             for tid, ts in self.threads.items()],
                 'transitions': self.transitions, 'entries_observed': list(self.entries_observed.values()),
                 'waits': [wait.as_record() for wait in self.waits.values()],
-                'waiter_relations': [{'backing': backing.as_record(), 'waiting_thread_ids': list(waiters),
-                                     'same_backing_by_identity': all(w.backing is backing for w in waiters.values())}
-                                    for backing, waiters in self.backing_waiters.items()],
+                'waiter_relations': [{'backing': backing.as_record(),
+                                      'waiting_thread_ids': list(waiters),
+                                      'wait_kinds': sorted({getattr(w, 'wait_kind', 'single_backing')
+                                                            for w in waiters.values()}),
+                                      'member_indices': {tid: wait_member_index(w, backing)
+                                                         for tid, w in waiters.items()},
+                                      'same_backing_by_identity': all(
+                                          wait_member_index(w, backing) is not None
+                                          for w in waiters.values())}
+                                     for backing, waiters in self.backing_waiters.items()],
                 'wait_transitions': self.wait_transitions, 'parent_resume_calls': self.resume_calls,
                 'exclusive_monitor': {**self.exclusive, 'generation': self.exclusive_generation,
                                       'events': self.exclusive_events,

@@ -9,6 +9,7 @@ from unicorn.unicorn import UcError
 
 import apt_init_3ds
 import event_3ds
+import event_wait_retention
 import kernel_3ds
 
 
@@ -60,6 +61,8 @@ def prepare(runner, uc):
         if (backing.destroyed is not False or type(backing.guest_refs) is not int
                 or backing.guest_refs <= 0 or type(backing.signaled) is not bool):
             return no('invalid_event_state')
+        if event_wait_retention.retained(backing):
+            return no('active_group_wait_retains_backing')
         return {'ok': True, 'plan': ClearEventPlan(handle, ref, backing,
                                                    backing.signaled, kernel.handles)}
     except (UcError, AttributeError, TypeError):

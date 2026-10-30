@@ -4,6 +4,8 @@ import copy
 import notification_boot
 import service_handles_boot
 import wait_n_3ds
+import wait_n_block_3ds
+import wait_n_block_boot
 import wait_n_boot
 import wait_n_diagnostic
 from unicorn import arm_const as arm
@@ -17,7 +19,10 @@ def objects_snapshot(kernel):
     return {'handles': kernel.handles.as_record(),
             'apt_lock': backend.lock.as_record() if backend.lock is not None else None,
             'thread_status': dict(manager.status), 'current_id': manager.current_id,
-            'blocked_semaphores': {tid: wait.backing.as_record() for tid, wait in manager.waits.items()}}
+            'blocked_semaphores': {tid: wait.backing.as_record() for tid, wait in manager.waits.items()
+                                   if getattr(wait, 'backing', None) is not None},
+            'blocked_waits': {tid: wait_n_block_3ds.wait_relation_record(wait)
+                              for tid, wait in manager.waits.items()}}
 
 
 def request(runner, uc, pc, raw, mode, size):
@@ -26,7 +31,8 @@ def request(runner, uc, pc, raw, mode, size):
         runner.stop(category, {'pc': pc, 'bytes': raw.hex(), 'mode': mode, 'svc_immediate': 0x25,
                                'reason': reason, **detail})
 
-    if mode != 'arm' or size != 4 or raw != bytes.fromhex('250000ef') or runner.kernel is None:
+    kernel = runner.kernel
+    if mode != 'arm' or size != 4 or raw != bytes.fromhex('250000ef') or kernel is None:
         stop('unsupported_instruction')
         return
     observation = wait_n_diagnostic.inspect(runner, uc, pc) if runner.diagnose_wait_n else None
@@ -34,6 +40,28 @@ def request(runner, uc, pc, raw, mode, size):
         checked = wait_n_3ds.prepare(runner, uc)
     except Exception as error:  # noqa: BLE001 - malformed input must not escape boundary
         stop('wait_n_prepare_exception', error=str(error), observation=observation)
+        return
+    policy = getattr(runner, 'wait_n_policy', 'none')
+    if (policy == 'event-any-signaled-or-block' and not checked['ok']
+            and checked.get('reason') == 'unsupported_ready_count'):
+        # The one-ready subset failed only because the ready count is not 1. The new
+        # profile may defer a zero-ready block; >1 ready, a stale/foreign Ready source
+        # or any other shape is still refused by wait_n_block_3ds.prepare below.
+        block = wait_n_block_3ds.prepare(runner, uc)
+        if not block.get('ok'):
+            stop('wait_n_failclosed', detail=block.get('reason'),
+                 ready_count=block.get('ready_count'), block=True,
+                 observation=observation)
+            return
+        outcome = wait_n_block_boot.request(runner, uc, pc, raw, mode, size)
+        if not outcome.get('ok'):
+            stop('wait_n_failclosed', detail=outcome.get('reason'), block=True,
+                 transaction=outcome, observation=observation)
+            return
+        thread_id = kernel.thread_state.thread_id if kernel.thread_state is not None else None
+        runner.events.append({'pc': pc, 'kind': 'svc_deferred', 'svc': 0x25, 'mode': mode,
+                              'thread_id': thread_id,
+                              'transaction': 'wait_n_block_zero_ready'})
         return
     if not checked['ok']:
         stop('wait_n_preflight_failed', detail=checked['reason'], observation=observation)

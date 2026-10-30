@@ -32,6 +32,7 @@ import exclusive_boot
 import kernel_3ds
 import notification_boot
 import thread_boot
+import threading_3ds
 
 KIND = model.KIND
 HISTORY_CAPACITY = 8
@@ -97,8 +98,10 @@ def boundary_snapshot(runner, uc, plan, phase):
             'context_identity': id(context) if context is not None else None,
             'context_sha256': _sha(context) if context is not None else None,
             'wait_record': deepcopy(wait.as_record()) if wait is not None else None,
-            'backing_relation_is_original': (wait is not None
-                                             and manager.backing_waiters.get(wait.backing, {}).get(tid) is wait)}
+            'backing_relation_is_original': (
+                wait is not None and bool(threading_3ds.wait_backings(wait))
+                and all(manager.backing_waiters.get(backing, {}).get(tid) is wait
+                        for backing in threading_3ds.wait_backings(wait)))}
     window_lo = max(0, plan['trap_pc'] - 0x40)
     window_hi = min(0x100000000 - 4, plan['trap_pc'] + 0x40)
     snapshot = {

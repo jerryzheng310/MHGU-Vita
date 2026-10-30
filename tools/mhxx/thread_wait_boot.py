@@ -200,6 +200,11 @@ def finalize(runner, result):
         call['all_stores_observed'] = len(call['native_stores']) == 2 and all(s['store_observed'] for s in call['native_stores'])
         call['all_readbacks_match'] = len(call['store_readbacks']) == 2 and all(s['matches_handle'] for s in call['store_readbacks'])
     for wait in manager.waits.values():
+        if getattr(wait, 'wait_kind', None) == 'wait_n_multi_event':
+            result.setdefault('blocked_wait_evidence', []).append(
+                {'wait_kind': 'wait_n_multi_event', 'unsupported_in_single_wait_report': True,
+                 'record': wait.as_record()})
+            continue
         record = wait.as_record()
         record['saved_blocked_context_unchanged'] = (hashlib.sha256(bytes(manager.contexts[wait.thread.thread_id])).hexdigest()
                                                      == wait.context_record['unicorn_context_sha256'])

@@ -31,6 +31,7 @@ import apt_owner_release_3ds as model
 import exclusive_boot
 import notification_boot
 import thread_boot
+import threading_3ds
 from unicorn import arm_const as arm
 from unicorn.unicorn import UcContext
 
@@ -115,8 +116,10 @@ def boundary_snapshot(runner, uc, plan, phase):
             'pending_identities': tuple(sorted(id(item) for item in thread.pending_mutexes)),
             'wait_record': deepcopy(wait.as_record()) if wait is not None else None,
             'wait_context_is_published': wait is not None and context is wait.context,
-            'backing_relation_is_original': (wait is not None
-                                             and manager.backing_waiters.get(wait.backing, {}).get(tid) is wait)}
+            'backing_relation_is_original': (
+                wait is not None and bool(threading_3ds.wait_backings(wait))
+                and all(manager.backing_waiters.get(backing, {}).get(tid) is wait
+                        for backing in threading_3ds.wait_backings(wait)))}
     window_lo = max(0, plan['trap_pc'] - 0x40)
     window_hi = min(0x100000000 - 4, plan['trap_pc'] + 0x40)
     snapshot = {

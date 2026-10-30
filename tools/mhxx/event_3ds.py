@@ -6,6 +6,7 @@ wait, signal, clear or guest DuplicateHandle operations.
 """
 from __future__ import annotations
 
+import event_wait_retention
 import resource_3ds
 
 
@@ -63,6 +64,9 @@ class EventRef:
         backing = self.backing
         if self.closed or backing is None or backing.guest_refs <= 0:
             raise ValueError('invalid event reference close')
+        if event_wait_retention.retained(backing):
+            raise ValueError('active multi-object wait retains this event backing; '
+                             'close/wake is not implemented')
         if backing.registry.live.get(backing.object_id) is not backing:
             raise ValueError('event backing is not published')
         backing.guest_refs -= 1

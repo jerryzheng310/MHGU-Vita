@@ -2820,6 +2820,11 @@ class Runner:
             arbiter_signal_boot.observe(self, uc, addr, size)
             if self.stopped:
                 return
+        if getattr(self, 'wait_n_block_transactions', None):
+            import wait_n_block_boot
+            wait_n_block_boot.observe(self, uc, addr, size)
+            if self.stopped:
+                return
         exclusive_boot.next_instruction(self, addr)
         self.watch_scope.step(addr, self.count)
         if self.kernel is not None and self.kernel.sync_events != 'none':
@@ -4666,6 +4671,9 @@ class Runner:
             'service_handles': service_handles_boot.record(self),
             'apt_init': self.apt_init_calls,
             'wait_n': self.wait_n_calls,
+            'wait_n_block': {'kind': 'wait_n_block_zero_ready',
+                             'transactions': [copy.deepcopy(record) for record in
+                                              getattr(self, 'wait_n_block_transactions', ())]},
             'clear_event': self.clear_event_calls,
             'apt_lock': apt_lock_boot.record(self),
             'apt_glance': apt_glance_runner.record(self),
@@ -5108,6 +5116,7 @@ def build_report(args, layout: dict, run: dict, code_hash: str, trace_hash: str,
         'apt_init': run.get('apt_init'),
         'clear_event': run.get('clear_event', []),
         'wait_n': run.get('wait_n'),
+        'wait_n_block': run.get('wait_n_block'),
         'apt_lock': run.get('apt_lock'),
         'apt_glance': run.get('apt_glance'),
         'apt_mutex': run.get('apt_mutex'),
@@ -5369,8 +5378,11 @@ def main(argv: list[str]) -> int:
                     help='notification-infinite: block secondary on own SM notification semaphore0/-1 and resume real Ready primary; no wake')
     ap.add_argument('--event-ops', choices=('none', 'clear-owned-oneshot'), default='none',
                     help='opt-in owned OneShot ClearEvent only')
-    ap.add_argument('--wait-n', choices=('none', 'event-any-signaled'), default='none',
-                    help='opt-in three distinct OneShot events, wait-any infinite with one ready; no blocking')
+    ap.add_argument('--wait-n', choices=('none', 'event-any-signaled', 'event-any-signaled-or-block'),
+                    default='none',
+                    help='opt-in three distinct OneShot events, wait-any infinite: event-any-signaled '
+                         'returns one ready; event-any-signaled-or-block additionally defers a zero-ready '
+                         'block with a real Ready-main restore (no wake/timeout/all-wait/Result)')
     ap.add_argument('--diagnose-wait-n', action='store_true',
                     help='read-only guarded observation at ARM SVC25 before optional WaitN execution')
     ap.add_argument('--tls-init', choices=list(tls_init_boot.tls.POLICIES), default='none',
@@ -5596,6 +5608,42 @@ def main(argv: list[str]) -> int:
             or args.sync_events != 'event-create-oneshot' or args.threading not in threading_3ds.REAL_POLICIES):
         print('tool error: --wait-n requires application-first APT, OneShot events and ThreadManager', file=sys.stderr)
         return EXIT_TOOL_ERROR
+    if args.wait_n == 'event-any-signaled-or-block':
+        # The zero-ready block transaction needs the REAL transfer producer (a real
+        # APT service mutex acquired by main and released to exactly one waiter, which
+        # publishes the sealed Ready-main context), the APT ApplicationFirst object,
+        # three OneShot Application events, the app-notifications process identity and
+        # the page8 single-TLS-page ThreadManager. Nothing here is enabled implicitly.
+        missing = []
+        if args.kernel not in kernel_3ds.Kernel3DS.SRV_MODES:
+            missing.append('--kernel minimal-srv-connect (srv service/process identity)')
+        if args.process_context != 'ctr-exheader':
+            missing.append('--process-context ctr-exheader (real exheader program id)')
+        if args.thread_context != 'kernel-tls':
+            missing.append('--thread-context kernel-tls')
+        if args.fp_context != 'kernel-enabled-vfp':
+            missing.append('--fp-context kernel-enabled-vfp')
+        if args.threading != 'create-preempt-core0-page8':
+            missing.append('--threading create-preempt-core0-page8 (single TLS page)')
+        if args.srv_protocol != 'app-notifications':
+            missing.append('--srv-protocol app-notifications (process identity + APT)')
+        if args.service_handles != 'apt-a':
+            missing.append('--service-handles apt-a')
+        if args.apt_lock != 'get-lock-attr0':
+            missing.append('--apt-lock get-lock-attr0')
+        if args.mutex_waits != 'apt-unlocked-and-contended':
+            missing.append('--mutex-waits apt-unlocked-and-contended')
+        if args.apt_init != 'application-first':
+            missing.append('--apt-init application-first')
+        if args.sync_events != 'event-create-oneshot':
+            missing.append('--sync-events event-create-oneshot')
+        if args.mutex_release != 'apt-transfer-and-owner-release':
+            missing.append('--mutex-release apt-transfer-and-owner-release (Ready-context producer)')
+        if missing:
+            print('tool error: --wait-n event-any-signaled-or-block requires the real transfer '
+                  'producer and the APT/ThreadManager prerequisites: ' + '; '.join(missing),
+                  file=sys.stderr)
+            return EXIT_TOOL_ERROR
     if args.apt_init != 'none' and (args.mutex_waits not in ('apt-unlocked', 'apt-unlocked-and-contended') or args.service_handles != 'apt-a'
                                     or process_state is None or not process_state.program_id):
         print('tool error: --apt-init requires APT mutex, service and exheader program id', file=sys.stderr)
@@ -5799,6 +5847,18 @@ def main(argv: list[str]) -> int:
         g = run.get('global_arbiter_handle', {})
         print(f'code_boot: global 0x{g.get("address", 0):x} initial=0x{(g.get("initial_static_value") or 0):x} '
               f'final=0x{(g.get("final_value") or 0):x}')
+    wb = run.get('wait_n_block') or {}
+    for record in wb.get('transactions') or ():
+        members = ', '.join(f'{m["member_index"]}:h{m["handle"]}:{m["backing"]["type"]}'
+                            for m in record.get('members', ()))
+        ready = record.get('ready_main', {})
+        print(f'code_boot: kernel={run["kernel_mode"]} wait-n block {record["kind"]} '
+              f'child={record["child"]["thread_id"]} trap=0x{record["child"]["trap_pc"]:x} '
+              f'members=[{members}] plural=True ready_origin={ready.get("origin")} '
+              f'epoch={ready.get("origin_epoch")} binding_consumed=True '
+              f'result_ready={record["result_ready"]} timer={record["timer_scheduled"]} '
+              f'wake={record["wake_implemented"]} (host zero-ready block; no Result/out index, '
+              f'no wake; main R0=0 is its own SVC14 staged result)')
     sc = run.get('system_clock')
     if sc is not None:
         first_tick = next((s for s in sc['samples'] if s.get('ok')), None)
