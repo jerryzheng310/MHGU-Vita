@@ -96,6 +96,7 @@ from collections.abc import Callable
 import apt_init_3ds
 import apt_lock_3ds
 import apt_mutex_3ds
+import apt_screen_capture_3ds
 import clock_3ds
 import event_3ds
 import event_wait_retention
@@ -683,6 +684,12 @@ SRV_PROTOCOLS = ('none', 'register-client', 'app-notifications')
 # command E (GlanceParameter) for the exact ApplicationFirst Wakeup pending subset;
 # 'none' keeps the accepted apt_command_unimplemented boundary.
 APT_PARAMETER_POLICIES = ('none', 'glance-wakeup')
+# Command NAMES from the Azahar APT_A function table (apt_a.cpp:12-..). A name is
+# documentation only: it never enables a command. The authoritative enablement
+# list is APTServerService.commands_implemented.
+APT_COMMAND_NAMES = {'1': 'GetLockHandle', '2': 'Initialize', '14': 'GlanceParameter',
+                     '85': 'SetScreenCapturePostPermission'}
+APT_SCREEN_CAPTURE_POLICIES = apt_screen_capture_3ds.POLICIES
 
 
 class SyntheticPidAllocator:
@@ -792,6 +799,9 @@ class SyncRequestAnswer:
         self.service_authorization: dict | None = None
         self.apt_lock: apt_lock_3ds.GetLockPlan | None = None
         self.apt_init = None
+        # APT command 0x55 typed plan, committed by the runner's
+        # apt_screen_capture_boot if (and only if) the commit verifies.
+        self.apt_screen_capture = None
         # APT command E (GlanceParameter) typed plan, committed by the runner's
         # apt_glance_runner if (and only if) the commit verifies.
         self.apt_glance = None
@@ -1067,11 +1077,42 @@ class APTServerService(SrvServerService):
     """Endpoint plus optional startup lock; no other APT Module/Applet/init semantics."""
     type = 'APTServerService'
 
-    def __init__(self, apt_lock: str = 'none', apt_init: str = 'none'):
+    def __init__(self, apt_lock: str = 'none', apt_init: str = 'none',
+                 apt_parameters: str = 'none', apt_screen_capture: str = 'none'):
         super().__init__('none')
         self.application = apt_init_3ds.ApplicationFirst() if apt_init == 'application-first' else None
         self.lock = apt_lock_3ds.ServiceMutexBacking() if apt_lock == 'get-lock-attr0' else None
-        self.commands_implemented = ((1, 2) if self.application is not None else (1,)) if self.lock is not None else ()
+        self.apt_parameters = apt_parameters
+        self.screen_capture_policy = apt_screen_capture
+        # APT Module shared member (Azahar recon_apt_h.h:1096-1097), one value for
+        # every APTInterface session. UNKNOWN until a verified command-0x55 commit:
+        # the Azahar initializer CleanThePermission=0 carries a "verify the initial
+        # value" TODO and is an emulator default, NOT a hardware observation, so it
+        # is never seeded here.
+        self.screen_capture_post_permission: int | None = None
+        self.screen_capture_commits = 0
+        self.screen_capture_call_limit = 8
+        commands: list[int] = []
+        if self.lock is not None:
+            commands.append(1)
+        if self.application is not None:
+            commands.append(2)
+        if apt_parameters != 'none':
+            commands.append(0xE)
+        if apt_screen_capture != 'none':
+            commands.append(0x55)
+        # The authoritative list of commands this backend can actually answer.
+        self.commands_implemented = tuple(commands)
+        labels: dict[str, str] = {}
+        if self.lock is not None:
+            labels['1'] = 'GetLockHandle attr0'
+        if self.application is not None:
+            labels['2'] = 'Initialize first application'
+        if apt_parameters != 'none':
+            labels['14'] = 'GlanceParameter ApplicationFirst Wakeup subset'
+        if apt_screen_capture != 'none':
+            labels['85'] = 'SetScreenCapturePostPermission zero-input subset'
+        self.known_command_labels = labels
         self.application_startup_snapshot = self.application.as_record() if self.application is not None else None
         self.lock_startup_snapshot = self.lock.as_record() if self.lock is not None else None
         self.service_name = 'APT:A'
@@ -1085,13 +1126,35 @@ class APTServerService(SrvServerService):
         super().client_disconnected(client_session)
         self.server_sessions.pop(client_session.server_session.session_id, None)
 
+    def screen_capture_record(self) -> dict:
+        """The shared APT-module permission field: explicit unknown or a known value."""
+        value = self.screen_capture_post_permission
+        return {
+            'policy': self.screen_capture_policy,
+            'module_field': 'screen_capture_post_permission',
+            'owner': ('APT Module member shared by every APTInterface session '
+                      '(Azahar recon_apt_h.h:1075/1096-1097); NOT per-session and NOT '
+                      'ApplicationFirst/applet state'),
+            'value': hex(value) if type(value) is int else None,
+            'known': type(value) is int,
+            'stored_type': type(value).__name__,
+            'value_is_typed_int': type(value) is int,
+            'commits': self.screen_capture_commits,
+            'call_limit': self.screen_capture_call_limit,
+            'provenance': ('unknown until a verified SetScreenCapturePostPermission (0x55) '
+                           'commit assigns it; the Azahar initializer '
+                           'CleanThePermission=0 has a verify-TODO and is an emulator '
+                           'default, never seeded as observed state'),
+        }
+
     def as_record(self) -> dict:
         return {'type': self.type, 'service_name': self.service_name, 'commands_implemented': list(self.commands_implemented),
                 'lock': self.lock.as_record() if self.lock is not None else None,
                 'lock_startup_snapshot': self.lock_startup_snapshot,
                 'application': self.application.as_record() if self.application is not None else None,
                 'application_startup_snapshot': self.application_startup_snapshot,
-                'known_command_labels': {'1': 'GetLockHandle attr0' if self.lock is not None else 'GetLockHandle (NOT implemented)'}, 
+                'known_command_labels': dict(self.known_command_labels),
+                'screen_capture': self.screen_capture_record(),
                 'connected_client_session_ids': list(self.connected_clients),
                 'handed_server_session_ids': list(self.handed_server_sessions),
                 'strong_owned_server_peers': [s.as_record() for s in self.server_sessions.values()],
@@ -2113,7 +2176,7 @@ run; there is no default success for any other service.
                  handle_ops: str = 'none', sync_objects: str = 'none', threading: str = 'none',
                  thread_waits: str = 'none', service_handles: str = 'none', apt_lock: str = 'none',
                  mutex_waits: str = 'none', apt_init: str = 'none', sync_events: str = 'none',
-                 apt_parameters: str = 'none'):
+                 apt_parameters: str = 'none', apt_screen_capture: str = 'none'):
         if sync_events not in ('none', 'event-create-oneshot'):
             raise ValueError('unknown sync-events policy')
         if sync_events != 'none' and (mode not in self.ARBITER_MODES or thread_context != 'kernel-tls'
@@ -2174,6 +2237,22 @@ run; there is no default success for any other service.
             raise ValueError('apt-parameters glance-wakeup requires application-first APT init, '
                              'APT lock/service handles, srv-connect, kernel-tls and a real ThreadManager')
         self.apt_parameters = apt_parameters
+        if apt_screen_capture not in apt_screen_capture_3ds.POLICIES:
+            raise ValueError(f'unknown apt-screen-capture policy {apt_screen_capture!r} (known: '
+                             + ', '.join(apt_screen_capture_3ds.POLICIES) + ')')
+        if apt_screen_capture != 'none' and (
+                service_handles != 'apt-a' or srv_protocol != 'app-notifications'
+                or mode not in self.SRV_MODES or thread_context != 'kernel-tls'
+                or process_state is None or threading == 'none'):
+            # The command needs the REAL registered APT:A backend/session (typed
+            # owner + shared module field), the srv: process identity, the current
+            # kernel-TLS thread, the exheader process record AND the real
+            # ThreadManager that owns the deferred stopped-engine transaction.
+            # Nothing here is enabled implicitly.
+            raise ValueError('apt-screen-capture set-zero requires the real APT backend/session, '
+                             'app-notifications srv protocol, srv-connect, kernel-tls, an '
+                             'exheader process and a real ThreadManager (--threading)')
+        self.apt_screen_capture = apt_screen_capture
         self.apt_init = apt_init
         self.mutex_waits = mutex_waits
         self.apt_lock = apt_lock
@@ -2401,7 +2480,9 @@ run; there is no default success for any other service.
             service.notification_registry = registry
         if service_handles == 'apt-a':
             transport = NamedPort('APT:A', 2, 'AZ_apt_a.cpp:10-14/AZ_apt.h:31-32 MaxAPTSessions=2',
-                                  server_backend=APTServerService(apt_lock, apt_init))
+                                  server_backend=APTServerService(apt_lock, apt_init,
+                                                                  self.apt_parameters,
+                                                                  self.apt_screen_capture))
             self.service_registry['APT:A'] = service_handles_3ds.ServiceEntry(transport)
             service = self.srv_service()
             assert service is not None
@@ -2497,6 +2578,9 @@ run; there is no default success for any other service.
         plan the caller writes into the command buffer; a refusal carries the
         record the caller stops the run with and NO reply.
         """
+        # Local import: apt_glance_3ds imports this module at its top, so a
+        # module-import-time reference here would create a cycle.
+        import apt_glance_3ds  # noqa: PLC0415 - deliberate cycle-breaking local import
         if self.srv_protocol == 'none':
             self.sync_requests_refused += 1
             return SyncRequestAnswer.refuse(
@@ -2528,40 +2612,56 @@ run; there is no default success for any other service.
                 and isinstance(session.server_session.port.server_backend, APTServerService)):
             if (self.apt_lock != 'none' and snapshot is not None and snapshot.header.value is not None
                     and snapshot.header.value >> 16 == 1):
-                checked = apt_lock_3ds.prepare(self, session, snapshot)
-                if not checked['ok']:
-                    return SyncRequestAnswer.refuse(checked['reason'], 'GetLockHandle attr0 prerequisites failed; no reply', service_name='APT:A')
+                lock_checked = apt_lock_3ds.prepare(self, session, snapshot)
+                if not lock_checked['ok']:
+                    return SyncRequestAnswer.refuse(lock_checked['reason'], 'GetLockHandle attr0 prerequisites failed; no reply', service_name='APT:A')
                 answer = SyncRequestAnswer(True, session=session)
-                answer.apt_lock = checked['plan']
+                answer.apt_lock = lock_checked['plan']
                 return answer
             if (self.apt_init != 'none' and snapshot is not None and snapshot.header.value is not None
                     and snapshot.header.value >> 16 == 2):
-                checked = apt_init_3ds.prepare(self, session, snapshot)
-                if not checked['ok']:
-                    return SyncRequestAnswer.refuse(checked['reason'], 'Initialize first application prerequisites failed; no reply', service_name='APT:A')
+                init_checked = apt_init_3ds.prepare(self, session, snapshot)
+                if not init_checked['ok']:
+                    return SyncRequestAnswer.refuse(init_checked['reason'], 'Initialize first application prerequisites failed; no reply', service_name='APT:A')
                 answer = SyncRequestAnswer(True, session=session)
-                answer.apt_init = checked['plan']
+                answer.apt_init = init_checked['plan']
                 return answer
             if (self.apt_parameters != 'none' and snapshot is not None and snapshot.header.known
                     and snapshot.header.value is not None and snapshot.header.value >> 16 == 0xE):
-                # Lazy import: apt_glance_3ds imports this module at its top, so a
-                # module-import-time reference here would create a cycle.
-                import apt_glance_3ds
-                checked = apt_glance_3ds.prepare(self, session, snapshot, uc)
-                if not checked['ok']:
+                glance_checked = apt_glance_3ds.prepare(self, session, snapshot, uc)
+                if not glance_checked['ok']:
                     # Charge the SAME one refusal this request would have received
                     # as unimplemented, but report the precise prerequisite reason.
                     refusal = self.refuse_apt_request(session, snapshot)
-                    refusal.reason = checked['reason']
+                    refusal.reason = glance_checked['reason']
                     refusal.detail = ('GlanceParameter ApplicationFirst Wakeup subset prerequisites '
                                       'failed; no Result, reply, handle or guest state fabricated')
                     refusal.failclosed = {**(refusal.failclosed or {}),
-                        'reason': checked['reason'], 'detail': refusal.detail,
+                        'reason': glance_checked['reason'], 'detail': refusal.detail,
                         'known_command_label': 'GlanceParameter',
-                        'glance_prepare_reason': checked['reason']}
+                        'glance_prepare_reason': glance_checked['reason']}
                     return refusal
                 answer = SyncRequestAnswer(True, session=session)
-                answer.apt_glance = checked['plan']
+                answer.apt_glance = glance_checked['plan']
+                return answer
+            if (self.apt_screen_capture != 'none' and snapshot is not None and snapshot.header.known
+                    and snapshot.header.value is not None and snapshot.header.value >> 16 == 0x55):
+                capture_checked = apt_screen_capture_3ds.prepare(self, session, snapshot)
+                if not capture_checked['ok']:
+                    # Charge the SAME one refusal this request would have received
+                    # as unimplemented, but report the precise prerequisite reason.
+                    refusal = self.refuse_apt_request(session, snapshot)
+                    refusal.reason = capture_checked['reason']
+                    refusal.detail = ('SetScreenCapturePostPermission zero-input subset '
+                                      'prerequisites failed; no Result, reply or shared-module '
+                                      'write fabricated')
+                    refusal.failclosed = {**(refusal.failclosed or {}),
+                        'reason': capture_checked['reason'], 'detail': refusal.detail,
+                        'known_command_label': 'SetScreenCapturePostPermission',
+                        'screen_capture_prepare_reason': capture_checked['reason']}
+                    return refusal
+                answer = SyncRequestAnswer(True, session=session)
+                answer.apt_screen_capture = capture_checked['plan']
                 return answer
             return self.refuse_apt_request(session, snapshot)
         if session.port_name != SRV_PORT_NAME:
@@ -2613,15 +2713,15 @@ run; there is no default success for any other service.
         if (isinstance(session, ClientSession)
                 and isinstance(session.server_session.port.server_backend, APTServerService)):
             entry = self.service_registry.get('APT:A')
-            implemented = [1] if self.apt_lock != 'none' else []
-            labels = {'1': 'GetLockHandle attr0' if self.apt_lock != 'none' else 'GetLockHandle (not implemented)'}
-            if self.apt_parameters != 'none':
-                implemented.append(0xE)
-                labels['14'] = 'GlanceParameter ApplicationFirst Wakeup subset'
-            return {'service_name': 'APT:A', 'implemented_commands': implemented,
+            backend = session.server_session.port.server_backend
+            # The backend is the authoritative list of what this APT:A endpoint can
+            # actually answer (1 GetLockHandle / 2 Initialize / 0xE GlanceParameter /
+            # 0x55 SetScreenCapturePostPermission), including the enabled policies.
+            return {'service_name': 'APT:A',
+                    'implemented_commands': list(backend.commands_implemented),
                     'registered_peer_backend': bool(entry is not None and session.port is entry.transport
                                                     and session.server_session.port is entry.transport),
-                    'known_command_labels': labels}
+                    'known_command_labels': dict(backend.known_command_labels)}
         return {'service_name': 'srv:', 'implemented_commands': self.srv_commands_implemented}
 
     def refuse_apt_request(self, session: ClientSession,
@@ -2636,16 +2736,18 @@ run; there is no default success for any other service.
                  and self.process_identity is not None and session.owner_pid == self.process_identity.pid
                  and peer.owner_pid == self.process_identity.pid)
         self.sync_requests_refused += 1
-        if owned:
-            assert backend is not None
+        if owned and isinstance(backend, APTServerService):
             backend.requests_received += 1
             backend.refused_requests += 1
         command = (snapshot.header.value >> 16 if snapshot is not None and snapshot.header.known
                    and snapshot.header.value is not None else None)
+        names = APT_COMMAND_NAMES
+        implemented = (list(backend.commands_implemented)
+                       if isinstance(backend, APTServerService) else [])
         return SyncRequestAnswer.refuse('apt_command_unimplemented' if owned else 'foreign_apt_session',
             'APT:A request outside explicit subset; no reply or additional state fabricated',
-            service_name='APT:A', known_command_label='GetLockHandle' if command == 1 else None,
-            implemented_commands=[1] if self.apt_lock != 'none' else [], registered_peer_backend=owned,
+            service_name='APT:A', known_command_label=names.get(str(command)) if command is not None else None,
+            implemented_commands=implemented, registered_peer_backend=owned,
             service_identity=self.service_endpoint_identity(session))
 
     def complete_get_service_handle(self, answer: SyncRequestAnswer,

@@ -311,8 +311,10 @@ def run_engine(runner, uc, entry):
         arbiter_signal = getattr(runner, '_pending_arbiter_signal', None)
         wait_n_block = getattr(runner, '_pending_wait_n_block', None)
         reacquire = getattr(runner, '_pending_mutex_reacquire', None)
+        screen_capture = getattr(runner, '_pending_screen_capture', None)
         if sum(x is not None for x in (contention, release, arbiter_signal, wait_n_block,
-                                       reacquire, runner.pending_thread_transition)) > 1:
+                                       reacquire, screen_capture,
+                                       runner.pending_thread_transition)) > 1:
             runner.stop('conflicting_pending_transitions', {'terminal': True})
             break
         if runner.stopped:
@@ -410,6 +412,25 @@ def run_engine(runner, uc, entry):
                 break
             # The primary stayed Running/current: the transaction already published its
             # bounded operation record and the real guest continuation continues.
+            entry = uc.reg_read(arm.UC_ARM_REG_PC)
+            continue
+        if screen_capture is not None:
+            import apt_screen_capture_boot
+            try:
+                outcome = apt_screen_capture_boot.apply_transition(runner, uc)
+            except Exception as error:  # noqa: BLE001 - state cannot be attested on unexpected exception
+                runner.stop('apt_screen_capture_failclosed',
+                            {'terminal': True, 'transaction_committed': None,
+                             'restoration_confirmed': False,
+                             'reason': 'apt_screen_capture_unexpected_failure',
+                             'error': str(error)})
+                break
+            if not outcome.get('ok'):
+                runner.stop('apt_screen_capture_failclosed',
+                            {**outcome, 'terminal': True})
+                break
+            # The primary stayed Running/current: the transaction already published its
+            # bounded operation record and real guest continuation continues.
             entry = uc.reg_read(arm.UC_ARM_REG_PC)
             continue
         if wait_n_block is not None:

@@ -124,6 +124,7 @@ import apt_lock_boot
 import apt_mutex_3ds
 import apt_mutex_boot
 import apt_mutex_reacquire_boot
+import apt_screen_capture_boot
 import clock_boot
 import cro
 import event_boot
@@ -239,6 +240,10 @@ PLATFORM_STOPS = {
     'apt_mutex_reacquire_failclosed',
     'apt_mutex_reacquire_observer_record_capacity',
     'apt_mutex_reacquire_observer_identity_mismatch',
+    'apt_screen_capture_failclosed',
+    'apt_screen_capture_observer_record_capacity',
+    'apt_screen_capture_observer_identity_mismatch',
+    'apt_screen_capture_postcommit_publish_failed',
     'resource_limit_failclosed',
     'cp15_coproc_access',
     'cp15_tpidruro_unexpected',
@@ -769,6 +774,7 @@ class Runner:
         self.service_handle_calls: list[dict] = []
         self.service_close_calls: list[dict] = []
         self.apt_init_calls: list[dict] = []
+        self.apt_screen_capture_calls: list[dict] = []
         self.apt_glance_calls: list[dict] = []
         self.apt_glance_refusals: list[dict] = []
         self.glance_observer: apt_glance_runner.NativeObserver | None = None
@@ -2246,6 +2252,10 @@ class Runner:
         if answer.apt_init is not None:
             apt_init_boot.answer_initialize(self, uc, addr, raw, mode, insn_size, rec, answer, session)
             return
+        if answer.apt_screen_capture is not None:
+            apt_screen_capture_boot.request(self, uc, addr, raw, mode, insn_size,
+                                            rec, answer, session)
+            return
         if answer.apt_lock is not None:
             apt_lock_boot.answer_get_lock(self, uc, addr, raw, mode, insn_size, rec, answer, session)
             return
@@ -2836,6 +2846,10 @@ class Runner:
         if getattr(self, 'apt_mutex_reacquire_operations', None):
             import apt_mutex_reacquire_boot
             apt_mutex_reacquire_boot.observe(self, uc, addr, size)
+            if self.stopped:
+                return
+        if getattr(self, 'apt_screen_capture_calls', None):
+            apt_screen_capture_boot.observe(self, uc, addr, size)
             if self.stopped:
                 return
         exclusive_boot.next_instruction(self, addr)
@@ -3864,6 +3878,8 @@ class Runner:
                 return
         if access == ACC_READ_VALID and self.reply_read_watches:
             self._capture_reply_read(uc, addr, size)
+        if access == ACC_READ_VALID and getattr(self, 'apt_screen_capture_calls', None):
+            apt_screen_capture_boot.capture_read(self, uc, addr, size)
         # A Commit reply word the ORIGINAL getter reads back (resource-limits
         # policy only): the read already passed the TLS/config checks above,
         # so it is a real read of content the kernel provably wrote into the
@@ -4683,6 +4699,7 @@ class Runner:
             'srv_notification': notification_boot.record(self),
             'service_handles': service_handles_boot.record(self),
             'apt_init': self.apt_init_calls,
+            'apt_screen_capture': apt_screen_capture_boot.record(self),
             'wait_n': self.wait_n_calls,
             'wait_n_block': {'kind': 'wait_n_block_zero_ready',
                              'transactions': [copy.deepcopy(record) for record in
@@ -5128,6 +5145,7 @@ def build_report(args, layout: dict, run: dict, code_hash: str, trace_hash: str,
         'srv_notification': run.get('srv_notification'),
         'service_handles': run.get('service_handles'),
         'apt_init': run.get('apt_init'),
+        'apt_screen_capture': run.get('apt_screen_capture'),
         'clear_event': run.get('clear_event', []),
         'wait_n': run.get('wait_n'),
         'wait_n_block': run.get('wait_n_block'),
@@ -5390,6 +5408,26 @@ def main(argv: list[str]) -> int:
                          '--service-handles apt-a, --apt-lock get-lock-attr0, --mutex-waits '
                          'apt-unlocked, --apt-init application-first and a real --threading '
                          'policy; nothing is enabled implicitly')
+    ap.add_argument('--apt-screen-capture',
+                    choices=list(kernel_3ds.APT_SCREEN_CAPTURE_POLICIES), default='none',
+                    help='opt-in APT:A SetScreenCapturePostPermission (command 0x55) model. '
+                         'none (default) keeps the accepted apt_command_unimplemented '
+                         'boundary: the request stops the run with no reply. set-zero answers '
+                         'ONLY the actual input u32==0 of a fully guest-known 8B request in '
+                         'the current TLS command buffer: the 8B reply (header 0x00550040 + '
+                         'Result 0) is really written and read back, the shared APT-module '
+                         'field screen_capture_post_permission is assigned the KNOWN value 0 '
+                         '(initially unknown; the Azahar CleanThePermission=0 initializer is '
+                         'an emulator default with a verify-TODO and is never seeded), R0=0 / '
+                         'PC=svc+4 return with the rest of the CPU/CP15 unchanged, and the '
+                         'original caller\'s own LDR of reply word 1 is observed through the '
+                         'engine read hook. A non-zero/partial request, Get (0x56), a foreign '
+                         'or unbound-ownership session, an unsupported stored value and any '
+                         'unverified caller shape fail closed with no reply and no write. It '
+                         'requires --kernel minimal-srv-connect, --process-context '
+                         'ctr-exheader, --thread-context kernel-tls, --srv-protocol '
+                         'app-notifications and --service-handles apt-a; nothing is enabled '
+                         'implicitly. This is NOT a screenshot/UI implementation')
     ap.add_argument('--service-handles', choices=list(service_handles_3ds.POLICIES), default='none',
                     help='apt-a: exact authorized srv cmd5 MOVE to registered APT:A max2; all APT commands unsupported')
     ap.add_argument('--thread-waits', choices=list(thread_wait_3ds.POLICIES), default='none',
@@ -5662,6 +5700,19 @@ def main(argv: list[str]) -> int:
                   'producer and the APT/ThreadManager prerequisites: ' + '; '.join(missing),
                   file=sys.stderr)
             return EXIT_TOOL_ERROR
+    if args.apt_screen_capture != 'none' and (
+            args.kernel not in kernel_3ds.Kernel3DS.SRV_MODES
+            or args.process_context != 'ctr-exheader'
+            or args.thread_context != 'kernel-tls'
+            or args.srv_protocol != 'app-notifications'
+            or args.service_handles != 'apt-a' or args.threading == 'none'):
+        print('tool error: --apt-screen-capture set-zero requires the real APT:A '
+              'backend/session and the deferred stopped-engine transaction '
+              '(--kernel minimal-srv-connect, --process-context ctr-exheader, '
+              '--thread-context kernel-tls, --srv-protocol app-notifications, '
+              '--service-handles apt-a, --threading); nothing is enabled implicitly',
+              file=sys.stderr)
+        return EXIT_TOOL_ERROR
     if args.apt_init != 'none' and (args.mutex_waits not in apt_mutex_3ds.FIRST_ACQUIRE_PROFILES or args.service_handles != 'apt-a'
                                     or process_state is None or not process_state.program_id):
         print('tool error: --apt-init requires APT mutex, service and exheader program id', file=sys.stderr)
@@ -5745,7 +5796,8 @@ def main(argv: list[str]) -> int:
                                   threading=args.threading,
                                   thread_waits=args.thread_waits,
                                   service_handles=args.service_handles, apt_lock=args.apt_lock, mutex_waits=args.mutex_waits, apt_init=args.apt_init,
-                                  apt_parameters=args.apt_parameters) \
+                                  apt_parameters=args.apt_parameters,
+                                  apt_screen_capture=args.apt_screen_capture) \
         if args.kernel != 'none' else None
     if kernel is not None and args.thread_context == 'kernel-tls':
         used = []
@@ -6159,6 +6211,20 @@ def main(argv: list[str]) -> int:
         if sp['read_observation_count'] == 0:
             print('code_boot: no original guest read of a known config field '
                   'was observed before the stop')
+    asc = run.get('apt_screen_capture') or {}
+    for call in asc.get('calls') or ():
+        observer = (call.get('observers') or [{}])[0]
+        reads = observer.get('reads') or []
+        witness = observer.get('native_execution_witness')
+        print(f'code_boot: kernel={run["kernel_mode"]} apt-screen-capture command=0x55 '
+              f'reply=8B header={call["reply"]["header"]} result={call["reply"]["service_result"]} '
+              f'module_field={call["module_field"]["before"]}->{call["module_field"]["after"]} '
+              f'known={call["module_field"]["after_known"]} '
+              f'transport_result={call["transport_result"]} '
+              f'service_result_word_read={all(r.get("destination_holds_the_read_value") is True for r in reads)} '
+              f'blt={observer.get("blt") is not None} '
+              f'native_witness={witness} '
+              f'bound_pid={call["bound_pid_after"]} (zero input only; no UI/screenshot)')
     print('code_boot: claims game_booted=False menu_running=False resource_read=False')
     print(f'code_boot: report={report_path} ({report_path.stat().st_size}B) sha256={report_hash}')
     print(f'code_boot: trace={trace_path} ({trace_path.stat().st_size}B) sha256={trace_hash}')
