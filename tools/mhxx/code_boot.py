@@ -224,6 +224,17 @@ ACC_PROT = {UC_MEM_READ_PROT: 'read',
 COPROC_MNEMONICS = ('mcr', 'mrc', 'mcrr', 'mrrc')
 
 # Fail-closed boundaries (each one stops the run and records the scene).
+#
+# NOT in this set: the five NDM *internal* failure categories
+# (``ndm_service_failclosed``, ``ndm_transaction_rolled_back``,
+# ``ndm_transaction_rollback_failed``, ``stale_ndm_transaction_plan``,
+# ``ndm_postcommit_observation_failed``). They are refusals/failures of ONE
+# deferred ``ndm:u`` transaction, i.e. defects of this tool, so the report flag
+# stays False and ``main()`` exits with ``EXIT_TOOL_ERROR`` -- a plain
+# ``GetServiceHandle("ndm:u")`` must never be reported as an accepted platform
+# boundary. The one genuinely unimplemented part (the ``ndm:u`` business RPC)
+# keeps its own published boundary ``srv_ipc_failclosed`` (reason
+# ``ndm_command_unimplemented``).
 PLATFORM_STOPS = {
     'svc_unhandled',
     'wait_n_failclosed',
@@ -242,11 +253,6 @@ PLATFORM_STOPS = {
     'apt_mutex_reacquire_observer_record_capacity',
     'apt_mutex_reacquire_observer_identity_mismatch',
     'apt_screen_capture_failclosed',
-    'ndm_service_failclosed',
-    'ndm_transaction_rolled_back',
-    'ndm_transaction_rollback_failed',
-    'stale_ndm_transaction_plan',
-    'ndm_postcommit_observation_failed',
     'apt_screen_capture_observer_record_capacity',
     'apt_screen_capture_observer_identity_mismatch',
     'apt_screen_capture_postcommit_publish_failed',

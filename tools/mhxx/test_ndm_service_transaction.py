@@ -19,6 +19,7 @@ import unittest
 from pathlib import Path
 from typing import Any, cast
 
+import code_boot
 import test_ndm_service as base
 
 #: The guest's own 20-byte srv request (header + 8B name + len + flags); its
@@ -444,7 +445,7 @@ class PeerRootTests(unittest.TestCase):
 
     def test_peer_two_context_clone_between_request_and_apply_is_stale_zero_pub(self):
         result = self._cli('peer_ctx_clone', 'apply_entry')
-        self.assertEqual(result['exit'], code_boot_expected_stop())
+        assert_ndm_tool_error(self, result)
         report = result['report']
         assert report is not None
         stop = report['execution']['stop_detail']
@@ -464,7 +465,7 @@ class PeerRootTests(unittest.TestCase):
                               ('peer_wrong_index', 'peers')):
             with self.subTest(fault=fault):
                 result = self._cli(fault, 'apply_entry')
-                self.assertEqual(result['exit'], code_boot_expected_stop())
+                assert_ndm_tool_error(self, result)
                 report = result['report']
                 assert report is not None
                 stop = report['execution']['stop_detail']
@@ -476,7 +477,7 @@ class PeerRootTests(unittest.TestCase):
 
     def test_peer_tamper_after_commit_never_claims_success(self):
         result = self._cli('peer_ctx_clone', 'post_record_linearization')
-        self.assertEqual(result['exit'], code_boot_expected_stop())
+        assert_ndm_tool_error(self, result)
         stop = result['report']['execution']['stop_detail']
         self.assertIn(stop['reason'], ('ndm_transaction_rolled_back',
                                        'ndm_transaction_rollback_failed',
@@ -503,6 +504,25 @@ class PeerRootTests(unittest.TestCase):
         self.assertEqual(kinds, ['ndm_get_service_handle', 'ndm_close_client_session',
                                  'ndm_get_service_handle'])
         self.assertTrue(all(item['committed'] for item in runner.ndm_service_records))
+
+
+def assert_ndm_tool_error(case: unittest.TestCase, result: dict) -> None:
+    """An NDM-internal failure/refusal is a TOOL ERROR, not a platform stop.
+
+    ``code_boot.PLATFORM_STOPS`` deliberately does NOT contain the five NDM
+    categories (``stale_ndm_transaction_plan``, ``ndm_transaction_rolled_back``,
+    ``ndm_transaction_rollback_failed``, ``ndm_postcommit_observation_failed``,
+    ``ndm_service_failclosed``), so the SAME helper that feeds the report flag
+    makes ``main()`` exit ``EXIT_TOOL_ERROR``: a plain GetServiceHandle("ndm:u")
+    may never be reported as an accepted platform boundary. Only the exit code /
+    report flag changed here; every ``transaction_committed`` True/False/None and
+    ``reply_sent`` verdict stays exactly as the producer recorded it.
+    """
+    case.assertEqual(result['stderr'], '')
+    case.assertEqual(result['exit'], code_boot.EXIT_TOOL_ERROR)
+    report = result['report']
+    case.assertIsNotNone(report)
+    case.assertIs(report['execution']['stop_is_expected_platform_stop'], False)
 
 
 def code_boot_expected_stop():
