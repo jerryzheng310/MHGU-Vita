@@ -101,6 +101,7 @@ import apt_target_platform_3ds
 import clock_3ds
 import event_3ds
 import event_wait_retention
+import fs_service_3ds
 import memory_3ds
 import mutex_3ds
 import ndm_daemons_3ds
@@ -1298,6 +1299,264 @@ class NdmUserBackend(SrvServerService):
         }
 
 
+class FsUserBackend(SrvServerService):
+    """The ONE typed ``fs:USER`` backend object: registration + session lifecycle.
+
+    Pinned source facts live in :mod:`fs_service_3ds` (azahar
+    ``fs_user.cpp:1799-1800`` explicit 30 sessions + ``fs_user.h:45/57``
+    ``ServiceFramework<FS_USER, ClientSlot>``, ``fs_user.cpp:1941-1943``
+    ``make_shared<FS_USER>(system)->InstallAsService`` and
+    ``service.cpp:135-139``; the ONE instance is shared by every session).
+    This class carries ONLY what those sources make real: the session handoff
+    list, the typed :class:`fs_service_3ds.FsUserSessionRef` per live pair, the
+    connection counters and two replaceable seams that belong to THIS shared
+    object:
+
+      * ``fs_user_handler`` -- the business-RPC seam; the default
+        :class:`fs_service_3ds.FailClosedFsUserHandler` refuses every command;
+      * ``filesystem_session_backend`` -- the future Initialize/read-only
+        archive/RomFS point, unimplemented here (no host path is mapped).
+
+    ``commands_implemented`` comes from the handler and is EMPTY by default, so
+    no command can be answered.  The per-session ``ClientSlot.program_id`` and
+    the FS ``initialized``/SDK/archive state stay ``None`` (explicit unknown):
+    nothing is bound from the guest, no PID is bound and no FS state is seeded.
+    """
+    type = 'FsUserBackend'
+
+    def __init__(self, handler: fs_service_3ds.FsUserCommandHandler | None = None,
+                 filesystem_backend=None) -> None:
+        super().__init__('none')
+        self.service_name = fs_service_3ds.SERVICE_NAME
+        # The ONE replaceable business seam of this shared backend.
+        self.fs_user_handler = fs_service_3ds.handler_for(handler)
+        self.commands_implemented = tuple(self.fs_user_handler.commands_implemented)
+        self.known_command_labels = {str(int(command)): str(label)
+                                     for command, label in self.fs_user_handler.command_labels}
+        # The future FS backend point (read-only archive / RomFS): owned here,
+        # never mapped to a host path or opened in this round.
+        self.filesystem_session_backend = (
+            filesystem_backend if filesystem_backend is not None
+            else fs_service_3ds.FilesystemSessionBackend())
+        self.server_sessions: dict[int, ServerSession] = {}
+        # The typed lifecycle object of every live pair (its own class, NOT a
+        # field-for-field copy of the ndm:u backend state).
+        self.handoff_refs: dict[int, fs_service_3ds.FsUserSessionRef] = {}
+        self.disconnect_count = 0
+        self.session_high_water = 0
+        # Real received/completed split: a received request is NOT a completion.
+        self.rpc_received = 0
+        self.handler_calls = 0
+        self.handler_errors = 0
+        self.pid_bindings = 0
+        self.program_id_bindings = 0
+
+    def client_connected(self, server_session: ServerSession) -> None:
+        super().client_connected(server_session)
+        self.server_sessions[server_session.session_id] = server_session
+        self.handoff_refs[server_session.session_id] = fs_service_3ds.FsUserSessionRef(
+            server_session, self.service_name)
+        self.session_high_water = max(self.session_high_water, len(self.server_sessions))
+
+    def client_disconnected(self, client_session: ClientSession) -> None:
+        super().client_disconnected(client_session)
+        session_id = client_session.server_session.session_id
+        self.server_sessions.pop(session_id, None)
+        self.handoff_refs.pop(session_id, None)
+        self.disconnect_count += 1
+
+    def owns(self, client_session: ClientSession) -> bool:
+        """True only for a live pair this exact object was handed."""
+        peer = client_session.server_session
+        return (self.server_sessions.get(peer.session_id) is peer
+                and peer.client_session is client_session and not peer.closed
+                and not client_session.closed)
+
+    def ref_for(self, client_session: ClientSession) -> fs_service_3ds.FsUserSessionRef | None:
+        """The typed lifecycle reference of this pair (None if not owned)."""
+        if not self.owns(client_session):
+            return None
+        return self.handoff_refs.get(client_session.server_session.session_id)
+
+    #: The observable "known fields" of one typed FS ref: exactly the values a
+    #: handler contract violation could try to write before refusing.
+    REF_FIELDS = ('program_id', 'initialized', 'archives', 'sdk_version', 'bound_pid')
+
+    def mutable_state(self) -> dict:
+        """Snapshot the REAL mutable members a handler could touch (identities)."""
+        refs = self.handoff_refs
+        return {
+            'handler': self.fs_user_handler,
+            'filesystem': self.filesystem_session_backend,
+            'commands': tuple(self.commands_implemented),
+            'labels': tuple(sorted(self.known_command_labels.items())),
+            'refs_map': refs,
+            'refs_contents': dict(refs),
+            'ref_fields': {session_id: (ref, tuple(getattr(ref, field, None)
+                                                  for field in self.REF_FIELDS))
+                           for session_id, ref in refs.items()},
+            'sessions_map': self.server_sessions,
+            'sessions_contents': dict(self.server_sessions),
+            'handed_obj': self.handed_server_sessions,
+            'handed': tuple(self.handed_server_sessions),
+            'connected_obj': self.connected_clients,
+            'connected': tuple(self.connected_clients),
+        }
+
+    @classmethod
+    def same_mutable_state(cls, before, after) -> bool:
+        """Identity for objects/containers, equality for the recorded known fields."""
+        return (before['handler'] is after['handler']
+                and before['filesystem'] is after['filesystem']
+                and before['commands'] == after['commands']
+                and before['labels'] == after['labels']
+                and before['refs_map'] is after['refs_map']
+                and before['sessions_map'] is after['sessions_map']
+                and before['handed_obj'] is after['handed_obj']
+                and before['connected_obj'] is after['connected_obj']
+                and before['refs_contents'] == after['refs_contents']
+                and before['sessions_contents'] == after['sessions_contents']
+                and before['handed'] == after['handed']
+                and before['connected'] == after['connected']
+                and before['ref_fields'] == after['ref_fields'])
+
+    def restore_mutable_state(self, before) -> bool | None:
+        """Put every captured member back and VERIFY it; True/False, never a claim.
+
+        A handler that violates the readonly contract may have replaced the
+        handler/backends/maps or written the known ref fields; every slot is
+        restored by identity and the result is re-read (not assumed).
+        """
+        try:
+            self.fs_user_handler = before['handler']
+            self.filesystem_session_backend = before['filesystem']
+            self.commands_implemented = before['commands']
+            self.known_command_labels = dict(before['labels'])
+            self.handoff_refs = before['refs_map']
+            self.handoff_refs.clear()
+            self.handoff_refs.update(before['refs_contents'])
+            self.server_sessions = before['sessions_map']
+            self.server_sessions.clear()
+            self.server_sessions.update(before['sessions_contents'])
+            self.handed_server_sessions = before['handed_obj']
+            self.handed_server_sessions[:] = before['handed']
+            self.connected_clients = before['connected_obj']
+            self.connected_clients[:] = before['connected']
+            for ref, values in before['ref_fields'].values():
+                for field, value in zip(self.REF_FIELDS, values):
+                    setattr(ref, field, value)
+        except Exception:  # noqa: BLE001 - an unverifiable restore is reported as unknown
+            return None
+        try:
+            return self.same_mutable_state(before, self.mutable_state())
+        except Exception:  # noqa: BLE001
+            return None
+
+    def prepare_rpc(self, snapshot) -> dict:
+        """Ask the injected handler under a REAL readonly boundary.
+
+        The received counter is charged here (a received request is NOT a
+        completion).  The handler contract is read-only, so the observable
+        members are snapshotted first and re-read afterwards:
+
+        * a raising handler, an illegal decision and any state mutation are
+          HOST INTERNAL defects: they are returned with ``internal_error=True``
+          and never become an ordinary guest/platform refusal;
+        * every mutation is restored (or reported as unconfirmed ``None``) and
+          the restored state is verified, never claimed;
+        * error text is bounded with the accepted 400-JSON-byte helper and a
+          hostile ``__str__`` is never called.
+        """
+        self.rpc_received = self.rpc_received + 1
+        self.handler_calls = self.handler_calls + 1
+        command = (snapshot.header.value >> 16
+                   if snapshot is not None and snapshot.header.known
+                   and type(snapshot.header.value) is int else None)
+        before = self.mutable_state()
+        raised = None
+        try:
+            raw = self.fs_user_handler.prepare(snapshot)
+        except Exception as error:  # noqa: BLE001 - contained, then judged below
+            raised = error
+            raw = None
+        after = self.mutable_state()
+        mutated = not self.same_mutable_state(before, after)
+        restored: bool | None = None
+        if mutated:
+            restored = self.restore_mutable_state(before)
+        if raised is not None:
+            self.handler_errors = self.handler_errors + 1
+            return {'ok': False, 'internal_error': True,
+                    'reason': 'fs_user_handler_error',
+                    'detail': fs_service_3ds.record_bound.bounded_text(
+                        'the injected FsUserCommandHandler raised; no reply, no Result '
+                        'and no state change is claimed'),
+                    'error': fs_service_3ds.safe_error_fields(raised),
+                    'state_mutated': mutated, 'state_restored': restored,
+                    'command_id': command, 'reply_sent': False,
+                    'result_code_fabricated': False}
+        if mutated:
+            self.handler_errors = self.handler_errors + 1
+            return {'ok': False, 'internal_error': True,
+                    'reason': 'fs_user_handler_contract_violation',
+                    'detail': fs_service_3ds.record_bound.bounded_text(
+                        'the injected FsUserCommandHandler changed host state while it is '
+                        'contracted to be read-only; the captured state was restored (or '
+                        'its restoration could not be confirmed) and no guest reply/Result '
+                        'is written'),
+                    'state_mutated': True, 'state_restored': restored,
+                    'command_id': command, 'reply_sent': False,
+                    'result_code_fabricated': False}
+        decision = fs_service_3ds.normalize_decision(raw)
+        if not decision['valid']:
+            self.handler_errors = self.handler_errors + 1
+            return {'ok': False, 'internal_error': True,
+                    'reason': decision['reason'], 'detail': decision['detail'],
+                    'invalid_decision': {'raw_type': decision.get('raw_type')},
+                    'state_mutated': False, 'state_restored': None,
+                    'command_id': command, 'reply_sent': False,
+                    'result_code_fabricated': False}
+        return decision
+
+    def as_record(self) -> dict:
+        return {
+            'type': self.type,
+            'service_name': self.service_name,
+            'registration': dict(fs_service_3ds.REGISTRATION),
+            'max_sessions': fs_service_3ds.MAX_SESSIONS,
+            'max_sessions_source': fs_service_3ds.MAX_SESSIONS_SOURCE,
+            'commands_implemented': list(self.commands_implemented),
+            'known_command_labels': dict(self.known_command_labels),
+            'handler': fs_service_3ds.handler_record(self.fs_user_handler),
+            'filesystem_session_backend': self.filesystem_session_backend.as_record(),
+            'session_state': dict(fs_service_3ds.SESSION_STATE),
+            'business_rpc': dict(fs_service_3ds.BUSINESS_RPC),
+            'connected_client_session_ids': list(self.connected_clients),
+            'handed_server_session_ids': list(self.handed_server_sessions),
+            'strong_owned_server_peers': [s.as_record() for s in self.server_sessions.values()],
+            'typed_session_refs': [ref.as_record() for ref in self.handoff_refs.values()],
+            'requests_received': self.requests_received,
+            'replies_sent': self.replies_sent,
+            'refused_requests': self.refused_requests,
+            'rpc_received': self.rpc_received,
+            'handler_calls': self.handler_calls,
+            'handler_errors': self.handler_errors,
+            'disconnects': self.disconnect_count,
+            'session_high_water': self.session_high_water,
+            'pid_bindings': self.pid_bindings,
+            'program_id_bindings': self.program_id_bindings,
+            'program_id': None,
+            'program_id_provenance': ('ClientSlot.program_id (azahar fs_user.h:45) is NOT '
+                                      'bound by GetServiceHandle: no guest handle, no PID '
+                                      'and no FSInitialize may supply it, so it stays '
+                                      'explicitly unknown'),
+            'initialized': None,
+            'note': ('registration + session lifecycle only. Every fs:USER command id '
+                     '0x0..0xFFFF is refused with no reply and no Result; no '
+                     'Initialize, archive, RomFS mount, file I/O or SDK version exists'),
+        }
+
+
 class NamedPort:
     """A registered named port: the client_port + server_port pair of the
     reference kernel, bound to one real server-side service object.
@@ -2311,7 +2570,9 @@ run; there is no default success for any other service.
                  thread_waits: str = 'none', service_handles: str = 'none', apt_lock: str = 'none',
                  mutex_waits: str = 'none', apt_init: str = 'none', sync_events: str = 'none',
                  apt_parameters: str = 'none', apt_screen_capture: str = 'none',
-                 apt_target_platform: str = 'none', ndm_daemons: str = 'none'):
+                 apt_target_platform: str = 'none', ndm_daemons: str = 'none',
+                 fs_user_handler: fs_service_3ds.FsUserCommandHandler | None = None,
+                 fs_user_filesystem_backend=None):
         if sync_events not in ('none', 'event-create-oneshot'):
             raise ValueError('unknown sync-events policy')
         if sync_events != 'none' and (mode not in self.ARBITER_MODES or thread_context != 'kernel-tls'
@@ -2354,7 +2615,7 @@ run; there is no default success for any other service.
             raise ValueError(f'unknown ndm-daemons policy {ndm_daemons!r} (known: '
                              + ', '.join(ndm_daemons_3ds.POLICIES) + ')')
         if ndm_daemons != ndm_daemons_3ds.POLICY_NONE and (
-                service_handles != service_handles_3ds.NDM_PROFILE
+                not service_handles_3ds.ndm_enabled(service_handles)
                 or srv_protocol != 'app-notifications'
                 or mode not in self.SRV_MODES or thread_context != 'kernel-tls'
                 or process_state is None or threading == 'none'):
@@ -2437,6 +2698,12 @@ run; there is no default success for any other service.
         # The ONE shared ndm:u backend object of the explicit `apt-a-and-ndm-u`
         # profile; None in every other profile (no lazy creation anywhere).
         self.ndm_backend: NdmUserBackend | None = None
+        # The ONE shared fs:USER backend of the explicit
+        # `apt-a-and-ndm-u-and-fs-user` profile with its injected seams; None in
+        # every other profile (never lazily created).
+        self.fs_user_handler = fs_user_handler
+        self.fs_user_filesystem_backend = fs_user_filesystem_backend
+        self.fs_user_backend: FsUserBackend | None = None
         self.thread_waits = thread_waits
         self.threading = threading
         self.thread_manager: threading_3ds.ThreadManager | None = None
@@ -2667,7 +2934,7 @@ run; there is no default success for any other service.
             service = self.srv_service()
             assert service is not None
             service.commands_implemented = (1, 2, 5)
-        if service_handles == service_handles_3ds.NDM_PROFILE:
+        if service_handles_3ds.ndm_enabled(service_handles):
             # The explicit SUPERSET adds exactly ONE more SM service: the typed
             # ndm:u endpoint of ndm_service_3ds. The single backend object is bound
             # to the registry transport here and shared by every session; no APT
@@ -2679,6 +2946,20 @@ run; there is no default success for any other service.
                                       server_backend=self.ndm_backend)
             self.service_registry[ndm_service_3ds.SERVICE_NAME] = service_handles_3ds.ServiceEntry(
                 ndm_transport, service_handles_3ds.NDM_DESCRIPTOR)
+        if service_handles_3ds.fs_user_enabled(service_handles):
+            # The next explicit SUPERSET adds exactly ONE more SM service: the typed
+            # fs:USER endpoint (azahar fs_user.cpp:1799-1800, 30 sessions). Its ONE
+            # backend object (with the injected handler / future filesystem backend)
+            # is bound here and shared by every session; it is NOT a public
+            # named port, so svcConnectToPort cannot reach it.
+            self.fs_user_backend = FsUserBackend(self.fs_user_handler,
+                                                 self.fs_user_filesystem_backend)
+            fs_transport = NamedPort(fs_service_3ds.SERVICE_NAME,
+                                     fs_service_3ds.MAX_SESSIONS,
+                                     fs_service_3ds.MAX_SESSIONS_SOURCE,
+                                     server_backend=self.fs_user_backend)
+            self.service_registry[fs_service_3ds.SERVICE_NAME] = service_handles_3ds.ServiceEntry(
+                fs_transport, service_handles_3ds.FS_USER_DESCRIPTOR)
 
     def register_named_port(self, name: str, max_sessions: int,
                             max_sessions_source: str,
@@ -2876,7 +3157,13 @@ run; there is no default success for any other service.
                 answer.apt_target_platform = target_checked['plan']
                 return answer
             return self.refuse_apt_request(session, snapshot)
-        if (self.service_handles == service_handles_3ds.NDM_PROFILE
+        if (service_handles_3ds.fs_user_enabled(self.service_handles)
+                and isinstance(session.server_session.port.server_backend, FsUserBackend)):
+            # fs:USER answers through the ONE replaceable FsUserCommandHandler of
+            # the shared backend. The default FailClosed handler refuses every
+            # command before any state change; no reply/Result/guest byte exists.
+            return self.answer_fs_user_request(session, snapshot)
+        if (service_handles_3ds.ndm_enabled(self.service_handles)
                 and isinstance(session.server_session.port.server_backend, NdmUserBackend)):
             # ndm:u answers through the ONE replaceable daemon controller. The
             # default FailClosedBackend refuses every command before any state
@@ -2942,6 +3229,15 @@ run; there is no default success for any other service.
                                                     and session.server_session.port is entry.transport),
                     'known_command_labels': dict(backend.known_command_labels)}
         if (isinstance(session, ClientSession)
+                and isinstance(session.server_session.port.server_backend, FsUserBackend)):
+            entry = self.service_registry.get(fs_service_3ds.SERVICE_NAME)
+            backend = session.server_session.port.server_backend
+            return {'service_name': fs_service_3ds.SERVICE_NAME,
+                    'implemented_commands': list(backend.commands_implemented),
+                    'registered_peer_backend': bool(entry is not None and session.port is entry.transport
+                                                    and session.server_session.port is entry.transport),
+                    'known_command_labels': dict(backend.known_command_labels)}
+        if (isinstance(session, ClientSession)
                 and isinstance(session.server_session.port.server_backend, NdmUserBackend)):
             entry = self.service_registry.get(ndm_service_3ds.SERVICE_NAME)
             backend = session.server_session.port.server_backend
@@ -2967,6 +3263,92 @@ run; there is no default success for any other service.
                  and session.owner_pid == self.process_identity.pid
                  and peer.owner_pid == self.process_identity.pid)
         return entry, backend, owned
+
+    def _fs_user_endpoint(self, session: object):
+        """The typed fs:USER endpoint of ``session`` and whether this process owns it."""
+        entry = self.service_registry.get(fs_service_3ds.SERVICE_NAME)
+        backend = entry.transport.server_backend if entry is not None else None
+        if not isinstance(session, ClientSession):
+            return entry, backend, False
+        peer = session.server_session
+        owned = (entry is not None and session.port is entry.transport
+                 and peer.port is entry.transport
+                 and isinstance(backend, FsUserBackend) and backend.owns(session)
+                 and self.handles is not None and self.handles.lookup(session.handle) is session
+                 and self.process_identity is not None
+                 and session.owner_pid == self.process_identity.pid
+                 and peer.owner_pid == self.process_identity.pid)
+        return entry, backend, owned
+
+    def answer_fs_user_request(self, session: ClientSession,
+                               snapshot: srv_ipc.RequestSnapshot | None) -> SyncRequestAnswer:
+        """Ask the injected handler for a decision; never writes state or a reply.
+
+        ``prepare_rpc`` is READ-ONLY: it charges the received counter and calls
+        the ONE handler. The default handler refuses every command; a handler
+        that returns an ``ok`` plan is refused anyway by this round (the plan
+        shape is not committed), so no reply, no Result code, no Initialize, no
+        archive/RomFS mount and no guest byte can be produced here.
+        """
+        entry, backend, owned = self._fs_user_endpoint(session)
+        command = (snapshot.header.value >> 16 if snapshot is not None
+                   and snapshot.header.known and type(snapshot.header.value) is int
+                   else None)
+        if not owned or not isinstance(backend, FsUserBackend):
+            self.sync_requests_refused += 1
+            return SyncRequestAnswer.refuse(
+                'foreign_fs_user_session',
+                ('the session is not an owned open fs:USER client session of this '
+                 'process; no FS state is touched'),
+                service_name=fs_service_3ds.SERVICE_NAME, known_command_label=None,
+                command_id=command, implemented_commands=[],
+                registered_peer_backend=False, no_error_reply_fabricated=True,
+                reply_sent=False, service_identity=self.service_endpoint_identity(session))
+        decision = backend.prepare_rpc(snapshot)
+        self.sync_requests_refused += 1
+        backend.refused_requests += 1
+        label = (backend.known_command_labels.get(str(command))
+                 if command is not None else None)
+        reason = decision.get('reason') or 'fs_user_command_unimplemented'
+        detail = decision.get('detail') or (
+            'fs:USER business RPC is not modeled: registration + session '
+            'lifecycle only; no reply, Result code, initialized flag, archive, '
+            'RomFS mount or file I/O is fabricated')
+        internal = decision.get('internal_error') is True
+        extra: dict = {'fs_user_policy': self.fs_user_handler_policy(),
+                       'initialized': None,
+                       'handler': fs_service_3ds.handler_record(backend.fs_user_handler),
+                       'service_identity': self.service_endpoint_identity(session)}
+        if internal:
+            # A host-side handler defect (exception / illegal decision / readonly
+            # contract violation). It is NOT a guest or platform boundary: the
+            # state was restored (or its restoration is honestly unknown) and
+            # code_boot turns this into a TOOL ERROR, never an accepted stop.
+            extra.update({'fs_user_internal_error': True,
+                          'fs_user_state_mutated': decision.get('state_mutated'),
+                          'fs_user_state_restored': decision.get('state_restored'),
+                          'fs_user_handler_error': decision.get('error'),
+                          'fs_user_invalid_decision': decision.get('invalid_decision')})
+        elif decision.get('ok'):
+            # A plan is NOT implemented by this round: refuse WITHOUT a reply and
+            # keep the plan out of the guest-visible state entirely. This is the
+            # explicit "unimplemented", never a success.
+            reason, detail = ('fs_user_command_plan_unsupported',
+                              'an fs:USER command plan was prepared but this round '
+                              'commits no FS business action; no reply is written')
+        return SyncRequestAnswer.refuse(
+            reason, detail,
+            service_name=fs_service_3ds.SERVICE_NAME, known_command_label=label,
+            command_id=decision.get('command_id', command),
+            implemented_commands=list(backend.commands_implemented),
+            registered_peer_backend=True, no_error_reply_fabricated=True,
+            reply_sent=False, **extra)
+
+    def fs_user_handler_policy(self) -> str:
+        backend = self.fs_user_backend
+        if backend is None:
+            return 'disabled'
+        return getattr(backend.fs_user_handler, 'type', 'unknown')
 
     def answer_ndm_request(self, session: ClientSession,
                            snapshot: srv_ipc.RequestSnapshot | None) -> SyncRequestAnswer:
@@ -3801,7 +4183,7 @@ run; there is no default success for any other service.
             entry = self.service_registry.get(obj.port_name)
             backend = entry.transport.server_backend if entry is not None else None
             if (entry is None or obj.port is not entry.transport or obj.server_session.port is not entry.transport
-                    or not isinstance(backend, (APTServerService, NdmUserBackend))
+                    or not isinstance(backend, (APTServerService, NdmUserBackend, FsUserBackend))
                     or backend.server_sessions.get(obj.server_session.session_id) is not obj.server_session
                     or self.process_identity is None or obj.owner_pid != self.process_identity.pid):
                 return {'ok': False, 'reason': 'foreign_service_session', 'detail': 'only this registered service client may close'}

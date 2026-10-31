@@ -4,32 +4,58 @@ No section0 PID shortcut, wildcard, SM numeric sender handle, APT commands or
 firmware/app-state initialization. Sources F_services.c:15-54,170-195;
 L_srv.c:63-77; apt_a.cpp:10-14 and apt.h:31-32 (max2).
 
-The ``apt-a-and-ndm-u`` profile is an explicit SUPERSET of ``apt-a``: the same
-APT:A endpoint plus the one typed NDM endpoint (``ndm:u``, 6 sessions) of
-:mod:`ndm_service_3ds`.  ``apt-a`` and ``none`` are unchanged, and no other
-service is enabled by either profile.
+The service-handles profiles are an explicit, monotonically growing SUPERSET
+chain and nothing else is enabled by any of them:
+
+* ``apt-a``                              -> APT:A (2 sessions) only;
+* ``apt-a-and-ndm-u``                    -> APT:A + typed ``ndm:u`` (6 sessions);
+* ``apt-a-and-ndm-u-and-fs-user``        -> the same two endpoints PLUS the typed
+  ``fs:USER`` endpoint (30 sessions, :mod:`fs_service_3ds`).
+
+``none``, ``apt-a`` and ``apt-a-and-ndm-u`` keep byte-identical behaviour; the
+new profile never removes an endpoint, never changes an old endpoint's session
+limit and never adds a grant-all permission.  ``ndm_enabled``/``fs_user_enabled``
+are the CENTRAL predicates every old ``== NDM_PROFILE`` guard must use so a
+superset is admitted without a repo-wide string replacement.
 """
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import fs_service_3ds
 import ndm_service_3ds
 import srv_ipc
 
 if TYPE_CHECKING:
     from kernel_3ds import ClientSession, NamedPort
 
-POLICIES = ('none', 'apt-a', 'apt-a-and-ndm-u')
-#: Profiles that register the APT:A endpoint; the superset keeps it byte-identical.
-APT_PROFILES = ('apt-a', 'apt-a-and-ndm-u')
+FS_USER_PROFILE = 'apt-a-and-ndm-u-and-fs-user'
+POLICIES = ('none', 'apt-a', 'apt-a-and-ndm-u', FS_USER_PROFILE)
+#: Profiles that register the APT:A endpoint; every superset keeps it byte-identical.
+APT_PROFILES = ('apt-a', 'apt-a-and-ndm-u', FS_USER_PROFILE)
+#: Profiles that carry the typed ``ndm:u`` endpoint (the original one and any
+#: superset).  ``NDM_PROFILE`` stays the exact old name; guards must use
+#: :func:`ndm_enabled`, never ``== NDM_PROFILE``.
+NDM_PROFILES = ('apt-a-and-ndm-u', FS_USER_PROFILE)
 NDM_PROFILE = 'apt-a-and-ndm-u'
 APT_NAME = b'APT:A\0\0\0'
 NDM_NAME = ndm_service_3ds.STORED_NAME
+FS_USER_NAME = fs_service_3ds.STORED_NAME
 
 
 def apt_enabled(policy: str) -> bool:
     """True for every explicit profile that registers the APT:A endpoint."""
     return policy in APT_PROFILES
+
+
+def ndm_enabled(policy: str) -> bool:
+    """True for every profile that registers the typed ``ndm:u`` endpoint."""
+    return policy in NDM_PROFILES
+
+
+def fs_user_enabled(policy: str) -> bool:
+    """True only for the profile that adds the typed ``fs:USER`` endpoint."""
+    return policy == FS_USER_PROFILE
 #: Per-service registration metadata for the entry record.  'registry_name' is
 #: the key of ``Kernel3DS.service_registry``; the APT row is the accepted text.
 APT_DESCRIPTOR = {
@@ -50,6 +76,20 @@ NDM_DESCRIPTOR = {
                'InstallAsService; libctru ndm.c:16-26 srvGetServiceHandle only'),
     'limits': ('lifecycle only: no NDM business command, no daemon state, no APT/other '
                'service, no hardware availability claim'),
+}
+FS_USER_DESCRIPTOR = {
+    'service_name': fs_service_3ds.SERVICE_NAME,
+    'stored_name': fs_service_3ds.STORED_NAME,
+    'server_owner_role': 'registered fs:USER host backend',
+    'registration_phase': ('kernel startup before guest CPU; explicit host/source policy '
+                           '--service-handles apt-a-and-ndm-u-and-fs-user'),
+    'registration_kind': ('SM service registry entry, NOT a public svcConnectToPort named '
+                          'port; installed once in azahar fs_user.cpp:1799-1800 style'),
+    'source': ('azahar 01623d2fb707317410225c0eced82e3e0c84edc1 '
+               'src/core/hle/service/fs/fs_user.cpp:1799-1800 '
+               'ServiceFramework("fs:USER", 30); service.cpp:135-139 InstallAsService'),
+    'limits': ('lifecycle only (max 30 real sessions): no FS business command, no '
+               'Initialize, no archive/RomFS mount, no file I/O, no host path'),
 }
 REQUEST_HEADER = 0x50100
 REPLY_HEADER = 0x50042
@@ -104,14 +144,18 @@ class ServiceClientPort:
 
 
 class ServiceServerPort:
-    def __init__(self, transport: NamedPort):
+    def __init__(self, transport: NamedPort, owner_role: str | None = None):
         self.transport = transport
         self.backend = transport.server_backend
+        self.owner_role = owner_role
         assert self.backend is not None
 
     def as_record(self):
+        # The descriptor may name its own owner role; without one the accepted
+        # APT:A wording is kept byte-identical (old profiles are unchanged).
         return {'type': 'ServiceServerPort', 'service': self.transport.name,
-                'owner_role': 'registered APT:A host backend', 'backend_type': self.backend.type if self.backend is not None else None,
+                'owner_role': self.owner_role or 'registered APT:A host backend',
+                'backend_type': self.backend.type if self.backend is not None else None,
                 'max_sessions': self.transport.max_sessions}
 
 
@@ -144,7 +188,8 @@ class ServiceEntry:
         self.stored_name: bytes = self.descriptor['stored_name']
         self.transport = transport  # same typed session-pair plumbing, NOT public named_ports
         self.client_port = ServiceClientPort(transport)
-        self.server_port = ServiceServerPort(transport)
+        self.server_port = ServiceServerPort(
+            transport, self.descriptor.get('server_owner_role'))
         self.moves: list[dict] = []
         self.closed_clients: list[dict] = []
 

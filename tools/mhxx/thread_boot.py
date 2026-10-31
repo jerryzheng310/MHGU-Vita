@@ -302,6 +302,7 @@ def run_engine(runner, uc, entry):
         # No ThreadManager: the ONLY deferred work admitted here is the ndm:u
         # stopped-engine transaction (the accepted APT transactions require the
         # real manager and keep their own path below).
+        import fs_service_boot
         import ndm_daemons_boot
         import ndm_service_boot
         while not runner.stopped and runner.count < runner.max_instructions:
@@ -310,21 +311,30 @@ def run_engine(runner, uc, entry):
                 return
             pending = (getattr(runner, '_pending_ndm_get', None)
                        or getattr(runner, '_pending_ndm_close', None)
-                       or getattr(runner, '_pending_ndm_daemons', None))
+                       or getattr(runner, '_pending_ndm_daemons', None)
+                       or getattr(runner, '_pending_fs_user_get', None)
+                       or getattr(runner, '_pending_fs_user_close', None))
             if pending is None:
                 return
             daemons = getattr(runner, '_pending_ndm_daemons', None) is not None
+            fs_user = (getattr(runner, '_pending_fs_user_get', None) is not None
+                       or getattr(runner, '_pending_fs_user_close', None) is not None)
             try:
                 outcome = (ndm_daemons_boot.apply_transition(runner, uc, pending)
-                           if daemons else ndm_service_boot.apply_transition(runner, uc, pending))
+                           if daemons else
+                           fs_service_boot.apply_transition(runner, uc, pending)
+                           if fs_user else
+                           ndm_service_boot.apply_transition(runner, uc, pending))
             except Exception as error:  # noqa: BLE001 - state cannot be attested
-                runner.stop('ndm_service_transaction_unexpected_failure',
+                runner.stop('service_handles_transaction_unexpected_failure',
                             {'terminal': True, 'transaction_committed': None,
                              'restoration_confirmed': False, 'error': str(error)})
                 return
             runner._pending_ndm_get = None
             runner._pending_ndm_close = None
             runner._pending_ndm_daemons = None
+            runner._pending_fs_user_get = None
+            runner._pending_fs_user_close = None
             if not outcome.get('ok'):
                 runner.stop(outcome.get('reason', 'ndm_service_transaction_failed'),
                             {**outcome, 'terminal': True})
@@ -344,11 +354,13 @@ def run_engine(runner, uc, entry):
         screen_capture = getattr(runner, '_pending_screen_capture', None)
         ndm_get = getattr(runner, '_pending_ndm_get', None)
         ndm_close = getattr(runner, '_pending_ndm_close', None)
+        fs_get = getattr(runner, '_pending_fs_user_get', None)
+        fs_close = getattr(runner, '_pending_fs_user_close', None)
         ndm_daemons = getattr(runner, '_pending_ndm_daemons', None)
         apt_target_platform = getattr(runner, '_pending_apt_target_platform', None)
         if sum(x is not None for x in (contention, release, arbiter_signal, wait_n_block,
                                        reacquire, screen_capture, ndm_get, ndm_close,
-                                       ndm_daemons, apt_target_platform,
+                                       fs_get, fs_close, ndm_daemons, apt_target_platform,
                                        runner.pending_thread_transition)) > 1:
             runner.stop('conflicting_pending_transitions', {'terminal': True})
             break
@@ -466,6 +478,26 @@ def run_engine(runner, uc, entry):
             # The primary stayed Running/current: the transaction already
             # published its bounded record; the real continuation (svc + 4,
             # and/cmp/ldrge/pop) executes next and the native observer closes.
+            entry = uc.reg_read(arm.UC_ARM_REG_PC)
+            continue
+        if fs_get is not None or fs_close is not None:
+            import fs_service_boot
+            pending = fs_get if fs_get is not None else fs_close
+            try:
+                outcome = fs_service_boot.apply_transition(runner, uc, pending)
+            except Exception as error:  # noqa: BLE001 - state cannot be attested on exception
+                runner.stop('service_handles_transaction_unexpected_failure',
+                            {'terminal': True, 'transaction_committed': None,
+                             'restoration_confirmed': False, 'error': str(error)})
+                break
+            runner._pending_fs_user_get = None
+            runner._pending_fs_user_close = None
+            if not outcome.get('ok'):
+                runner.stop(outcome.get('reason', 'fs_user_service_transaction_failed'),
+                            {**outcome, 'terminal': True})
+                break
+            # The primary stayed Running/current: the transaction already published
+            # its bounded record and the real guest continuation (trap + 4) runs.
             entry = uc.reg_read(arm.UC_ARM_REG_PC)
             continue
         if ndm_get is not None or ndm_close is not None:

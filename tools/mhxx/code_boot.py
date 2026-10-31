@@ -140,6 +140,7 @@ import notification_boot
 import physical_3ds
 import resource_3ds
 import service_handles_3ds
+import fs_service_boot
 import service_handles_boot
 import srv_ipc
 import system_3ds
@@ -795,6 +796,11 @@ class Runner:
         self.ndm_service_records: list[dict] = []
         self._pending_ndm_get: dict | None = None
         self._pending_ndm_close: dict | None = None
+        # Deferred stopped-engine fs:USER transactions (get/close) and their records;
+        # a separate history so neither endpoint can displace the other's evidence.
+        self.fs_user_service_records: list[dict] = []
+        self._pending_fs_user_get: dict | None = None
+        self._pending_fs_user_close: dict | None = None
         # Host-state-only OverrideDefaultDaemons transactions and their bounded records.
         self.ndm_daemons_records: list[dict] = []
         self._pending_ndm_daemons: dict | None = None
@@ -2287,6 +2293,21 @@ class Runner:
                          'everything else fail-closed instead of inventing an error '
                          'or a success Result'),
             }
+            if (isinstance(answer.failclosed, dict)
+                    and answer.failclosed.get('fs_user_internal_error') is True):
+                # A host-side FsUserCommandHandler defect (exception, illegal
+                # decision or a readonly-contract violation). It is NOT a guest
+                # or platform boundary: the handler state was restored (or its
+                # restoration is honestly unknown), no reply and no Result were
+                # written, and this is a TOOL ERROR (exit 2). The pinned 34
+                # PLATFORM_STOPS and the pinned test are untouched.
+                self.srv_ipc_stop_detail['fs_user_internal_error'] = True
+                self.srv_ipc_stop_detail['fs_user_state_restored'] = (
+                    answer.failclosed.get('fs_user_state_restored'))
+                self.srv_ipc_stop_detail['fs_user_state_mutated'] = (
+                    answer.failclosed.get('fs_user_state_mutated'))
+                self.stop('fs_user_service_internal_error', self.srv_ipc_stop_detail)
+                return
             self.stop('srv_ipc_failclosed', self.srv_ipc_stop_detail)
             return
         if answer.ndm_override is not None:
@@ -2321,6 +2342,12 @@ class Runner:
                                              rec, answer, session)
             return
         if answer.service_handle is not None:
+            if fs_service_boot.is_fs_user_plan(kernel, answer.service_handle):
+                # Deferred stopped-engine transaction: the read-only hook proof now,
+                # the real connect/handle/MOVE/CPU commit outside emu_start.
+                fs_service_boot.request(self, uc, addr, raw, mode, insn_size, rec,
+                                        answer, session)
+                return
             if ndm_service_boot.is_ndm_service_plan(kernel, answer.service_handle):
                 # Deferred stopped-engine transaction: the read-only hook proof now,
                 # the real connect/handle/reply/CPU commit outside emu_start.
@@ -2925,6 +2952,10 @@ class Runner:
             ndm_service_boot.observe(self, uc, addr, size)
             if self.stopped:
                 return
+        if getattr(self, 'fs_user_service_records', None):
+            fs_service_boot.observe(self, uc, addr, size)
+            if self.stopped:
+                return
         exclusive_boot.next_instruction(self, addr)
         self.watch_scope.step(addr, self.count)
         if self.kernel is not None and self.kernel.sync_events != 'none':
@@ -3248,6 +3279,12 @@ class Runner:
                     if svc_inputs is None:
                         svc_inputs = {}
                     svc_inputs['source'] = uc.reg_read(UC_ARM_REG_R1)  # sole kernel input
+            if (num == kernel_3ds.SVC_CLOSE_HANDLE and self.kernel is not None
+                    and fs_service_boot.request_close(self, uc, addr, raw, mode, ins.size,
+                                                     uc.reg_read(UC_ARM_REG_R0))):
+                # Deferred: the fs:USER client session is closed OUTSIDE emu_start by
+                # the real transaction (no state changed in this hook).
+                return
             if (num == kernel_3ds.SVC_CLOSE_HANDLE and self.kernel is not None
                     and ndm_service_boot.request_close(self, uc, addr, raw, mode, ins.size,
                                                       uc.reg_read(UC_ARM_REG_R0))):
@@ -4789,6 +4826,7 @@ class Runner:
             'srv_notification': notification_boot.record(self),
             'service_handles': service_handles_boot.record(self),
             'ndm_service': ndm_service_boot.record(self),
+            'fs_user_service': fs_service_boot.record(self),
             'ndm_daemons': _ndm_daemons_record(self),
             'apt_init': self.apt_init_calls,
             'apt_screen_capture': apt_screen_capture_boot.record(self),
@@ -5238,6 +5276,7 @@ def build_report(args, layout: dict, run: dict, code_hash: str, trace_hash: str,
         'srv_notification': run.get('srv_notification'),
         'service_handles': run.get('service_handles'),
         'ndm_service': run.get('ndm_service'),
+        'fs_user_service': run.get('fs_user_service'),
         'ndm_daemons': run.get('ndm_daemons'),
         'apt_init': run.get('apt_init'),
         'apt_screen_capture': run.get('apt_screen_capture'),
@@ -5855,7 +5894,7 @@ def main(argv: list[str]) -> int:
             or args.process_context != 'ctr-exheader'
             or args.thread_context != 'kernel-tls'
             or args.srv_protocol != 'app-notifications'
-            or args.service_handles != service_handles_3ds.NDM_PROFILE
+            or not service_handles_3ds.ndm_enabled(args.service_handles)
             or args.threading == 'none'):
         print(f'tool error: --ndm-daemons {args.ndm_daemons} requires the real '
               'typed ndm:u endpoint and the deferred stopped-engine transaction '
@@ -6390,6 +6429,35 @@ def main(argv: list[str]) -> int:
                  if backend.get('commands_implemented') else
                  '(registration + real session lifecycle only; no NDM business RPC, no '
                  'daemon state, no fake Result)'))
+    for service in sh.get('registered_services') or ():
+        if service.get('service_name') != 'fs:USER':
+            continue
+        transport = service.get('transport') or {}
+        backend = transport.get('server_backend') or {}
+        registration = backend.get('registration') or {}
+        print(f'code_boot: sm-service fs:USER registered: '
+              f'max_sessions={transport.get("max_sessions")} '
+              f'active={transport.get("active_sessions")} '
+              f'total_connections={transport.get("total_connections")} '
+              f'refused_connections={transport.get("refused_connections")} '
+              f'backend={backend.get("type")} '
+              f'backend_instances={registration.get("backend_instances")} '
+              f'handler={backend.get("handler", {}).get("type")} '
+              f'server_sessions={len(backend.get("strong_owned_server_peers") or [])} '
+              f'typed_session_refs={len(backend.get("typed_session_refs") or [])} '
+              f'requests={backend.get("requests_received")} '
+              f'replies={backend.get("replies_sent")} '
+              f'refused={backend.get("refused_requests")} '
+              f'rpc_received={backend.get("rpc_received")} '
+              f'disconnects={backend.get("disconnects")} '
+              f'supported_commands={backend.get("commands_implemented")} '
+              f'labels={sorted(backend.get("known_command_labels") or {})} '
+              f'program_id={backend.get("program_id")} '
+              f'initialized={backend.get("session_state", {}).get("initialized")} '
+              f'guest_register_service={registration.get("guest_srv_register_service_call")} '
+              f'hardware_availability_claimed={registration.get("hardware_availability_claimed")} '
+              '(registration + real session lifecycle only; no FSInitialize, archive, '
+              'RomFS mount, file I/O or fake Result)')
     for call in sh.get('get_service_calls') or ():
         obtained = (call.get('entry_after') or {}).get('service_name')
         if obtained != 'ndm:u':
@@ -6411,6 +6479,25 @@ def main(argv: list[str]) -> int:
               f'readback={call.get("all_readbacks_match")} '
               '(MOVE descriptor 0x10 of a REAL new ndm:u session; '
               'no dummy handle, no guest outptr write by the host)')
+    fs = run.get('fs_user_service') or {}
+    for txn in fs.get('transactions') or ():
+        observer = (txn.get('observers') or [{}])[0]
+        pair = txn.get('pair') or {}
+        print(f'code_boot: fs:USER deferred {txn["kind"]} handle={txn["handle"]} '
+              f'active={txn["counters"]["active"]} total={txn["counters"]["total"]} '
+              f'committed={txn["committed"]} exact_post={txn["boundary"]["exact_expected_post"]} '
+              f'cpu_exact={txn["boundary"]["checks"]["cpu_exact"]} '
+              f'backend_is_single={pair.get("backend_is_the_single_fs_user_backend")} '
+              f'server_pid_bound={pair.get("server_pid_bound")} '
+              f'fs_pid_binding={pair.get("fs_user_session_pid_binding_created")} '
+              f'roles={[item["role"] for item in (observer.get("instructions") or ())]} '
+              f'native_witness={observer.get("native_execution_witness")} '
+              f'prologue_ok={(observer.get("helper_prologue") or {}).get("ok")} '
+              f'store_readback={observer.get("store_readback_confirmed")} '
+              f'real_mem_reads={observer.get("dataloads_are_real_mem_reads")} '
+              'initialized=None (deferred stopped-engine transaction: the hook created '
+              'nothing, the apply did the real connect/handle/MOVE/CPU and the record '
+              'is published only after the post/final readback)')
     nd = run.get('ndm_service') or {}
     for txn in nd.get('transactions') or ():
         observer = (txn.get('observers') or [{}])[0]
@@ -6486,6 +6573,26 @@ def main(argv: list[str]) -> int:
               f'disconnects={ndm_backend.get("disconnects")} '
               'daemon_state_initialized=False (true fail-closed boundary: no reply, no '
               'Result 0, no daemon state/counter completion and no PC advance)')
+    if stop == 'srv_ipc_failclosed' and (run.get('stop_detail') or {}).get('service_name') == 'fs:USER':
+        fs_detail = run.get('stop_detail') or {}
+        fs_ipc = fs_detail.get('ipc_request') or {}
+        fs_failure = fs_ipc.get('service_failure') or {}
+        fs_header = fs_ipc.get('header') or {}
+        fs_service = next((e for e in (sh.get('registered_services') or ())
+                           if e.get('service_name') == 'fs:USER'), {}).get('transport') or {}
+        fs_backend = fs_service.get('server_backend') or {}
+        print(f'code_boot: fs:USER business RPC refused: cmd={fs_header.get("command_id")} '
+              f'header={fs_header.get("value")} reason={fs_detail.get("reason")} '
+              f'reply_sent={fs_detail.get("reply_sent")} '
+              f'no_error_reply_fabricated={fs_failure.get("no_error_reply_fabricated")} '
+              f'supported_commands={fs_failure.get("implemented_commands")} '
+              f'label={fs_failure.get("known_command_label")} '
+              f'rpc_received={fs_backend.get("rpc_received")} '
+              f'refused={fs_backend.get("refused_requests")} '
+              f'replies={fs_backend.get("replies_sent")} '
+              f'disconnects={fs_backend.get("disconnects")} '
+              'initialized=None (true fail-closed boundary: no reply, no Result, no '
+              'FSInitialize/archive/RomFS/file I/O and no PC advance)')
     tid = run.get('thread_id')
     if tid is not None:
         tstate = tid.get('thread_state') or {}

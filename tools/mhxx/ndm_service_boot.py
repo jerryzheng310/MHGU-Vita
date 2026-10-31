@@ -47,6 +47,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import hashlib
+import json
 import struct
 from typing import Any, cast
 from weakref import WeakKeyDictionary
@@ -54,7 +55,7 @@ from weakref import WeakKeyDictionary
 import apt_mutex_reacquire_record as record_bound
 import exclusive_boot
 import handle_boot
-import ndm_service_3ds
+import service_endpoint_3ds
 import service_handles_3ds
 import thread_boot
 from unicorn import arm_const as arm
@@ -202,7 +203,10 @@ def _backend(backend):
             'high_water': backend.session_high_water,
             'commands_implemented': tuple(backend.commands_implemented),
             'labels': tuple(sorted(backend.known_command_labels)),
-            'daemon_identity': id(backend.daemon_state) if backend.daemon_state is not None else None}
+            # The NDM daemon-state object, when the endpoint has one at all; a
+            # typed fs:USER backend has no such member and reports None here.
+            'daemon_identity': (id(backend.daemon_state)
+                                if getattr(backend, 'daemon_state', None) is not None else None)}
 
 
 def _srv(service):
@@ -315,23 +319,55 @@ def _peer_projection(rows) -> tuple:
     return tuple(out)
 
 
+def _fs_private_roots(backend):
+    """The LIVE private FS members: the injected handler, the future filesystem
+    backend, the typed-ref map and every typed ref that exists NOW.
+
+    Only the FS endpoint has them; the NDM endpoint contributes nothing, so its
+    frozen/live root schema stays exactly as accepted.  The refs are keyed by
+    their session id and their identity + observable fields are frozen, so an
+    equal-valued replacement of ANY of them is a real mismatch, never "the same
+    value so nothing happened".
+    """
+    objects: dict = {}
+    values: dict = {}
+    if backend is None or not hasattr(backend, 'fs_user_handler'):
+        return objects, values
+    handler = backend.fs_user_handler
+    filesystem = backend.filesystem_session_backend
+    refs_map = getattr(backend, 'handoff_refs', None)
+    objects['fs_user_handler'] = handler
+    objects['fs_filesystem_backend'] = filesystem
+    objects['fs_refs_map'] = refs_map
+    if refs_map is not None:
+        for session_id, ref in sorted(refs_map.items()):
+            objects[f'fs_ref:{session_id}'] = ref
+            values[f'fs_ref_fields:{session_id}'] = (
+                id(ref), ref.program_id, ref.initialized, ref.archives,
+                ref.sdk_version, ref.bound_pid,
+                id(ref.client_session), id(ref.server_session),
+                bool(ref.client_session.closed) if ref.client_session is not None else None)
+    return objects, values
+
+
 def live_roots(kernel, runner, uc, plan, handle=None) -> dict:
     """Re-derive EVERY strong root from the LIVE graph by lookup (never from the plan)."""
     plan_kind = plan['kind']
+    endpoint = endpoint_of(plan)
     manager = runner.kernel.thread_manager if runner is not None else None
     primary = kernel.thread_state
     handles = kernel.handles
-    entry = kernel.service_registry.get(ndm_service_3ds.SERVICE_NAME)
+    entry = kernel.service_registry.get(endpoint.service_name)
     transport = entry.transport if entry is not None else None
     backend = transport.server_backend if transport is not None else None
     srv_service = kernel.srv_service()
     registry = getattr(srv_service, 'notification_registry', None)
     pid = kernel.process_identity.pid if kernel.process_identity is not None else None
     record = registry.records.get(pid) if registry is not None else None
-    srv_handle = plan.get('srv_handle') if plan_kind == KIND_GET else plan.get('srv_handle')
+    srv_handle = plan.get('srv_handle') if plan_kind == endpoint.kind_get else plan.get('srv_handle')
     srv_session = (handles.lookup(srv_handle)
                    if handles is not None and type(srv_handle) is int else None)
-    close_handle = plan.get('handle') if plan_kind == KIND_CLOSE else None
+    close_handle = plan.get('handle') if plan_kind == endpoint.kind_close else None
     close_session = (handles.lookup(close_handle)
                      if handles is not None and type(close_handle) is int else None)
     peers = _peer_objects(manager)
@@ -360,12 +396,14 @@ def live_roots(kernel, runner, uc, plan, handle=None) -> dict:
         'close_server': getattr(close_session, 'server_session', None),
         'peers': peers,
     }
+    fs_objects, fs_values = _fs_private_roots(backend)
+    objects.update(fs_objects)
     values = {
         'pid': pid,
         'peer_wait_contexts_match_manager': all(
             row['context_is_manager_context'] for row in peers),
-        'backend_is_the_single_ndm_backend': backend is getattr(kernel, 'ndm_backend', None),
-        'registry_entry_is_live_entry': (kernel.service_registry.get(ndm_service_3ds.SERVICE_NAME)
+        f'backend_is_the_single_{endpoint.name}_backend': backend is endpoint.backend_of(kernel),
+        'registry_entry_is_live_entry': (kernel.service_registry.get(endpoint.service_name)
                                          is entry),
         'named_ports_keys': tuple(sorted(kernel.named_ports)),
         'profile': kernel.service_handles,
@@ -403,6 +441,7 @@ def live_roots(kernel, runner, uc, plan, handle=None) -> dict:
         'frozen_sp': plan.get('frozen', {}).get('sp'),
         'peer_projection': _peer_projection(peers),
     }
+    values.update(fs_values)
     return {'objects': objects, 'values': values}
 
 
@@ -452,21 +491,21 @@ def request(runner, uc, pc, raw, mode, size, rec, answer, session) -> None:
     """Read-only validation inside the real SVC 0x32 hook; then stop the engine."""
     kernel = runner.kernel
     if kernel is None or kernel.thread_state is None or kernel.handles is None:
-        _fail(runner, pc, raw, rec, 'ndm_get_missing_kernel')
+        _fail(runner, pc, raw, rec, 'service_get_missing_kernel')
         return
     plan = answer.service_handle
     if plan is None:
-        _fail(runner, pc, raw, rec, 'ndm_get_missing_plan')
+        _fail(runner, pc, raw, rec, 'service_get_missing_plan')
         return
     entry = plan.entry
+    endpoint = service_endpoint_3ds.endpoint_for_plan(kernel, plan)
     backend = entry.transport.server_backend
-    if (kernel.service_handles != service_handles_3ds.NDM_PROFILE
-            or entry.descriptor['service_name'] != ndm_service_3ds.SERVICE_NAME
-            or kernel.service_registry.get(ndm_service_3ds.SERVICE_NAME) is not entry
-            or backend is not kernel.ndm_backend
-            or not isinstance(backend, kernel_ndm_backend())):
+    if endpoint is None or not endpoint.matches(kernel, entry):
         # The accepted APT:A path never reaches this module.
-        _fail(runner, pc, raw, rec, 'ndm_get_not_the_ndm_endpoint')
+        _fail(runner, pc, raw, rec,
+              (endpoint.reason('get_not_the_' + endpoint.name + '_endpoint')
+               if endpoint is not None else 'service_endpoint_mismatch'),
+              endpoint=endpoint)
         return
     checked = service_handles_3ds.prepare(kernel, session, plan.snapshot)
     same = (checked.get('ok')
@@ -475,55 +514,57 @@ def request(runner, uc, pc, raw, mode, size, rec, answer, session) -> None:
             and checked['plan'].pid == plan.pid
             and checked['plan'].acl_slot == plan.acl_slot)
     if not same:
-        _fail(runner, pc, raw, rec, checked.get('reason') or 'ndm_get_plan_changed')
+        _fail(runner, pc, raw, rec, checked.get('reason') or endpoint.reason('get_plan_changed'),
+              endpoint=endpoint)
         return
     ts = kernel.thread_state
     try:
         if (uc.reg_read(arm.UC_ARM_REG_PC) != pc or bytes(uc.mem_read(pc, 4)) != SVC32_RAW
                 or bytes(raw) != SVC32_RAW):
-            _fail(runner, pc, raw, rec, 'ndm_get_invalid_live_trap')
+            _fail(runner, pc, raw, rec, endpoint.reason('get_invalid_live_trap'), endpoint=endpoint)
             return
         if uc.reg_read(arm.UC_ARM_REG_R0) != session.handle:
-            _fail(runner, pc, raw, rec, 'ndm_get_session_handle_mismatch')
+            _fail(runner, pc, raw, rec, endpoint.reason('get_session_handle_mismatch'), endpoint=endpoint)
             return
         engine = cast(Any, uc)
         if engine.cpr_read(15, 0, 13, 0, 3, 0, False) != ts.slot_base:
-            _fail(runner, pc, raw, rec, 'ndm_get_current_tls_mismatch')
+            _fail(runner, pc, raw, rec, endpoint.reason('get_current_tls_mismatch'), endpoint=endpoint)
             return
         request_bytes = bytes(uc.mem_read(plan.address, 20))
         reply_bytes = bytes(uc.mem_read(plan.address, 16))
         next_raw = bytes(uc.mem_read(pc + 4, len(HANDLER_RAW)))
     except UcError as error:
-        _fail(runner, pc, raw, rec, 'ndm_get_live_scene_unreadable', reply_sent=None)
+        _fail(runner, pc, raw, rec, endpoint.reason('get_live_scene_unreadable'), reply_sent=None, endpoint=endpoint)
         rec['error'] = bounded_error(error)
         return
     words = [w.value for w in plan.snapshot.normal_words]
     if request_bytes != b''.join(int(word).to_bytes(4, 'little') for word in [0x50100] + words):
-        _fail(runner, pc, raw, rec, 'ndm_get_request_bytes_changed')
+        _fail(runner, pc, raw, rec, endpoint.reason('get_request_bytes_changed'), endpoint=endpoint)
         return
     offset = plan.address - ts.slot_base
     if [ts.initialized[offset + index] for index in range(20)] != [1] * 20:
-        _fail(runner, pc, raw, rec, 'ndm_get_request_not_fully_guest_known')
+        _fail(runner, pc, raw, rec, endpoint.reason('get_request_not_fully_guest_known'), endpoint=endpoint)
         return
     if next_raw != HANDLER_RAW:
         rec['next_raw_hex'] = next_raw.hex()
-        _fail(runner, pc, raw, rec, 'ndm_get_unsupported_continuation')
+        _fail(runner, pc, raw, rec, endpoint.reason('get_unsupported_continuation'), endpoint=endpoint)
         return
     if (entry.transport.active_sessions >= entry.transport.max_sessions
             or kernel.handles.open_count >= kernel.handles.capacity):
         # The same fail-closed guards as the synchronous path, but nothing is
         # allocated here: the caller's refusal is already exact.
-        _fail(runner, pc, raw, rec, 'ndm_get_capacity_changed')
+        _fail(runner, pc, raw, rec, endpoint.reason('get_capacity_changed'), endpoint=endpoint)
         return
     frozen = {'r0': uc.reg_read(arm.UC_ARM_REG_R0), 'r1': uc.reg_read(arm.UC_ARM_REG_R1),
               'r2': uc.reg_read(arm.UC_ARM_REG_R2), 'r3': uc.reg_read(arm.UC_ARM_REG_R3),
               'r4': uc.reg_read(arm.UC_ARM_REG_R4), 'r5': uc.reg_read(arm.UC_ARM_REG_R5),
               'lr': uc.reg_read(arm.UC_ARM_REG_LR), 'sp': uc.reg_read(arm.UC_ARM_REG_SP)}
     if frozen['r5'] == 0:
-        _fail(runner, pc, raw, rec, 'ndm_get_out_pointer_unknown')
+        _fail(runner, pc, raw, rec, endpoint.reason('get_out_pointer_unknown'), endpoint=endpoint)
         return
-    runner._pending_ndm_get = {
-        'kind': KIND_GET, 'kernel': kernel, 'runner': runner, 'uc': uc,
+    setattr(runner, endpoint.pending_get, {
+        'kind': endpoint.kind_get, 'endpoint': endpoint,
+        'kernel': kernel, 'runner': runner, 'uc': uc,
         'manager': kernel.thread_manager, 'primary': ts,
         'handles': kernel.handles, 'process_identity': kernel.process_identity,
         'srv_service': kernel.srv_service(),
@@ -538,7 +579,8 @@ def request(runner, uc, pc, raw, mode, size, rec, answer, session) -> None:
         'trap_mode': mode, 'trap_size': size, 'next_pc': pc + size,
         'next_raw': next_raw, 'frozen': frozen,
         'kind_plan': plan, 'rec': rec, 'traced': True,
-    }
+    })
+    pending = getattr(runner, endpoint.pending_get)
     rec['registers_before'] = handle_boot.registers(uc)
     rec['trap'] = {'pc': pc, 'raw_hex': raw, 'next_raw_hex': next_raw.hex(),
                    'mode': mode, 'size': size}
@@ -551,12 +593,12 @@ def request(runner, uc, pc, raw, mode, size, rec, answer, session) -> None:
                       'ignored_tail_hex': plan.request['ignored_tail_hex'],
                       'acl_slot': plan.acl_slot}
     try:
-        runner._pending_ndm_get['roots'] = live_roots(kernel, runner, uc,
-                                                      runner._pending_ndm_get)
+        pending['roots'] = live_roots(kernel, runner, uc, pending)
     except Exception as error:  # noqa: BLE001 - unfreezable roots are a refusal
-        _fail(runner, pc, raw, rec, 'ndm_roots_unreadable_at_request', reply_sent=None)
+        _fail(runner, pc, raw, rec, endpoint.reason('roots_unreadable_at_request'),
+              reply_sent=None, endpoint=endpoint)
         rec['error'] = bounded_error(error)
-        runner._pending_ndm_get = None
+        setattr(runner, endpoint.pending_get, None)
         return
     rec['deferred'] = {'engine_stopped_in_hook': True, 'session_created_in_hook': False,
                        'namespace_allocated_in_hook': False, 'guest_bytes_written': False,
@@ -641,7 +683,8 @@ def _expected_close(pre, plan):
 
 
 def _expected(pre, plan):
-    return _expected_get(pre, plan) if plan['kind'] == KIND_GET else _expected_close(pre, plan)
+    return (_expected_get(pre, plan) if plan['kind'] == endpoint_of(plan).kind_get
+            else _expected_close(pre, plan))
 
 
 def _snapshot_model(kernel, plan):
@@ -667,6 +710,22 @@ def _snapshot_model(kernel, plan):
         'backend_sessions': (backend.server_sessions, dict(backend.server_sessions)),
         'backend_handed': (backend.handed_server_sessions, list(backend.handed_server_sessions)),
         'backend_connected': (backend.connected_clients, list(backend.connected_clients)),
+        'backend_refs': ((backend.handoff_refs, dict(backend.handoff_refs))
+                         if getattr(backend, 'handoff_refs', None) is not None else None),
+        # The FS private members are REAL model state as well: the injected
+        # handler, the future filesystem backend and the observable fields of
+        # every typed ref that exists before the commit.
+        'fs_handler_attr': ((backend, 'fs_user_handler', backend.fs_user_handler)
+                            if hasattr(backend, 'fs_user_handler') else None),
+        'fs_filesystem_attr': ((backend, 'filesystem_session_backend',
+                                backend.filesystem_session_backend)
+                               if hasattr(backend, 'filesystem_session_backend') else None),
+        'fs_ref_fields': ([(ref, field, getattr(ref, field, None))
+                           for ref in sorted((getattr(backend, 'handoff_refs', {}) or {}).values(),
+                                             key=lambda item: item.session_id)
+                           for field in ('program_id', 'initialized', 'archives',
+                                         'sdk_version', 'bound_pid')]
+                          if hasattr(backend, 'handoff_refs') else []),
         'srv': [(plan['srv_service'], 'requests_received', plan['srv_service'].requests_received),
                 (plan['srv_service'], 'replies_sent', plan['srv_service'].replies_sent),
                 (plan['srv_service'], 'refused_requests', plan['srv_service'].refused_requests)],
@@ -676,7 +735,8 @@ def _snapshot_model(kernel, plan):
                    (server, 'closed', server.closed)],
         'moves': (entry.moves, list(entry.moves)),
         'closed_clients': (entry.closed_clients, list(entry.closed_clients)),
-        'handle_attr': (session, 'handle', session.handle) if plan['kind'] == KIND_CLOSE else None,
+        'handle_attr': ((session, 'handle', session.handle)
+                        if plan['kind'] == endpoint_of(plan).kind_close else None),
         # The two provenance masks and the kernel-write history are real model state.
         'masks': [(plan['primary'].initialized, bytes(plan['primary'].initialized)),
                   (plan['primary'].kernel_written, bytes(plan['primary'].kernel_written))],
@@ -704,6 +764,12 @@ def _restore_model(kernel, plan, undo):
         if undo['handle_attr'] is not None:
             owner, attr, value = undo['handle_attr']
             setattr(owner, attr, value)
+        for slot in (undo.get('fs_handler_attr'), undo.get('fs_filesystem_attr')):
+            if slot is not None:
+                owner, attr, value = slot
+                setattr(owner, attr, value)
+        for owner, attr, value in undo.get('fs_ref_fields') or ():
+            setattr(owner, attr, value)
     except Exception:  # noqa: BLE001 - a field restore failure is reported, not raised
         report['model'] = False
     try:
@@ -717,6 +783,10 @@ def _restore_model(kernel, plan, undo):
         target_rows, saved_rows = undo['closed_clients']
         target_rows[:] = saved_rows
         for (target_map, saved_map) in (undo['backend_sessions'],):
+            target_map.clear()
+            target_map.update(saved_map)
+        if undo.get('backend_refs') is not None:
+            target_map, saved_map = undo['backend_refs']
             target_map.clear()
             target_map.update(saved_map)
         for (target_list, saved_list) in (undo['backend_handed'], undo['backend_connected'],
@@ -749,6 +819,12 @@ def _containers_identity(kernel, plan, undo):
             and backend.server_sessions is undo['backend_sessions'][0]
             and backend.handed_server_sessions is undo['backend_handed'][0]
             and backend.connected_clients is undo['backend_connected'][0]
+            and (getattr(backend, 'handoff_refs', None) is None
+                 or backend.handoff_refs is undo['backend_refs'][0])
+            and (undo.get('fs_handler_attr') is None
+                 or backend.fs_user_handler is undo['fs_handler_attr'][2])
+            and (undo.get('fs_filesystem_attr') is None
+                 or backend.filesystem_session_backend is undo['fs_filesystem_attr'][2])
             and plan['primary'].kernel_writes is undo['kernel_writes'][0])
 
 
@@ -764,6 +840,10 @@ def _containers_intact(kernel, plan, undo):
             and backend.server_sessions == undo['backend_sessions'][1]
             and backend.handed_server_sessions == undo['backend_handed'][1]
             and backend.connected_clients == undo['backend_connected'][1]
+            and (getattr(backend, 'handoff_refs', None) is None
+                 or backend.handoff_refs == undo['backend_refs'][1])
+            and all(getattr(owner, attr, None) == value
+                    for owner, attr, value in undo.get('fs_ref_fields') or ())
             and bytes(plan['primary'].kernel_written) == undo['masks'][1][1])
 
 
@@ -834,41 +914,46 @@ def kernel_ndm_backend():
     return kernel_3ds.NdmUserBackend
 
 
-def is_ndm_service_plan(kernel, plan) -> bool:
-    """True only for the typed ndm:u endpoint under the exact superset profile."""
-    if kernel is None or plan is None:
+def is_service_plan(kernel, plan, endpoint) -> bool:
+    """True only for the LIVE registered endpoint of ``endpoint``."""
+    if kernel is None or plan is None or endpoint is None:
         return False
     entry = getattr(plan, 'entry', None)
-    if entry is None or kernel.service_handles != service_handles_3ds.NDM_PROFILE:
-        return False
-    return (kernel.service_registry.get(ndm_service_3ds.SERVICE_NAME) is entry
-            and entry.descriptor['service_name'] == ndm_service_3ds.SERVICE_NAME
-            and isinstance(entry.transport.server_backend, kernel_ndm_backend()))
+    return entry is not None and endpoint.matches(kernel, entry)
+
+
+def is_ndm_service_plan(kernel, plan) -> bool:
+    """True only for the typed ndm:u endpoint under an ndm-enabled profile."""
+    return is_service_plan(kernel, plan, service_endpoint_3ds.ENDPOINT_NDM)
 
 
 def _close_scene(runner, uc, handle):
-    """Read-only proof that ``handle`` is an owned, open ndm:u client session."""
+    """Read-only proof that ``handle`` is an owned, open session of a typed endpoint."""
     kernel = runner.kernel
     if kernel is None or kernel.handles is None:
-        return None
-    if getattr(kernel, 'service_handles', None) != service_handles_3ds.NDM_PROFILE:
         return None
     obj = kernel.handles.lookup(handle)
     if not isinstance(obj, (kernel_3ds().ClientSession,)):
         return None
-    entry = kernel.service_registry.get(ndm_service_3ds.SERVICE_NAME)
-    if entry is None:
-        return None
-    backend = entry.transport.server_backend
-    if (not isinstance(backend, kernel_ndm_backend()) or obj.port is not entry.transport
-            or obj.server_session.port is not entry.transport
-            or backend is not kernel.ndm_backend
-            or backend.server_sessions.get(obj.server_session.session_id)
-            is not obj.server_session
-            or kernel.process_identity is None
-            or obj.owner_pid != kernel.process_identity.pid):
-        return None
-    return {'kernel': kernel, 'entry': entry, 'backend': backend, 'object': obj}
+    for endpoint in service_endpoint_3ds.ENDPOINTS:
+        if not endpoint.enabled(getattr(kernel, 'service_handles', None)):
+            continue
+        entry = kernel.service_registry.get(endpoint.service_name)
+        if entry is None:
+            continue
+        backend = entry.transport.server_backend
+        if (not isinstance(backend, endpoint.backend_type())
+                or backend is not endpoint.backend_of(kernel)
+                or obj.port is not entry.transport
+                or obj.server_session.port is not entry.transport
+                or backend.server_sessions.get(obj.server_session.session_id)
+                is not obj.server_session
+                or kernel.process_identity is None
+                or obj.owner_pid != kernel.process_identity.pid):
+            continue
+        return {'kernel': kernel, 'entry': entry, 'backend': backend, 'object': obj,
+                'endpoint': endpoint}
+    return None
 
 
 def kernel_3ds():
@@ -899,8 +984,10 @@ def request_close(runner, uc, pc, raw, mode, size, handle) -> bool:
     obj = scene['object']
     if obj.closed or obj.server_session.closed:
         return False
-    runner._pending_ndm_close = {
-        'kind': KIND_CLOSE, 'kernel': kernel, 'runner': runner, 'uc': uc,
+    endpoint = scene['endpoint']
+    setattr(runner, endpoint.pending_close, {
+        'kind': endpoint.kind_close, 'endpoint': endpoint,
+        'kernel': kernel, 'runner': runner, 'uc': uc,
         'manager': kernel.thread_manager, 'primary': ts, 'handles': kernel.handles,
         'process_identity': kernel.process_identity,
         'srv_service': kernel.srv_service(),
@@ -918,19 +1005,19 @@ def request_close(runner, uc, pc, raw, mode, size, handle) -> bool:
                    'lr': uc.reg_read(arm.UC_ARM_REG_LR),
                    'sp': uc.reg_read(arm.UC_ARM_REG_SP)},
         'kind_plan': None, 'rec': None, 'handle': handle, 'traced': True,
-    }
+    })
+    pending = getattr(runner, endpoint.pending_close)
     try:
-        runner._pending_ndm_close['roots'] = live_roots(kernel, runner, uc,
-                                                        runner._pending_ndm_close,
-                                                        handle=handle)
+        pending['roots'] = live_roots(kernel, runner, uc, pending, handle=handle)
     except Exception:  # noqa: BLE001 - unfreezable roots are a refusal
-        runner._pending_ndm_close = None
+        setattr(runner, endpoint.pending_close, None)
         return False
     uc.emu_stop()
     return True
 
 
-def _fail(runner, pc, raw, rec, reason, reply_sent: bool | None = False) -> None:
+def _fail(runner, pc, raw, rec, reason, reply_sent: bool | None = False,
+          endpoint=None) -> None:
     detail = {'pc': pc, 'raw_hex': raw if isinstance(raw, str) else raw.hex(),
               'reason': reason, 'reply_sent': reply_sent, 'terminal': True,
               'guest_resumed': False, 'transaction_committed': None}
@@ -938,7 +1025,8 @@ def _fail(runner, pc, raw, rec, reason, reply_sent: bool | None = False) -> None
         rec['reason'] = reason
         rec['reply_sent'] = reply_sent
         detail['ipc_request'] = rec
-    runner.stop('ndm_service_failclosed', detail)
+    runner.stop((endpoint.reason('service_failclosed') if endpoint is not None
+                 else 'service_handles_failclosed'), detail)
 
 
 def _stale(plan, kernel, runner, uc):
@@ -948,19 +1036,24 @@ def _stale(plan, kernel, runner, uc):
     get (the 16 reply bytes this module really wrote); after the commit it is
     compared against the mask READ BACK from the live object, never a computed one.
     """
-    handle = plan.get('handle') if plan['kind'] == KIND_CLOSE else None
+    endpoint = endpoint_of(plan)
+    handle = plan.get('handle') if plan['kind'] == endpoint.kind_close else None
     live = _live_roots(kernel, runner, uc, plan, handle=handle)
     mismatches = root_mismatches(plan['roots'], live)
     if plan.get('post_masks') is not None:
         mismatches = [item for item in mismatches if item != 'value:masks']
         if live['values'].get('masks') != plan['post_masks']:
             mismatches.append('value:masks_after_commit')
-    if plan['kind'] == KIND_CLOSE and plan.get('staged') is not None:
+    if plan['kind'] == endpoint.kind_close and plan.get('staged') is not None:
         # The close REALLY removes its own session; that is the documented delta.
         closed = plan['roots']['objects'].get('close_session')
         if getattr(closed, 'closed', False):
+            closed_session_id = plan['session_server'].session_id
+            own_ref_keys = (f'object:fs_ref:{closed_session_id}',
+                            f'value:fs_ref_fields:{closed_session_id}')
             mismatches = [item for item in mismatches
-                          if item not in ('object:close_session', 'object:close_server')]
+                          if item not in ('object:close_session', 'object:close_server')
+                          and item not in own_ref_keys]
             live_close = live['objects'].get('close_session')
             if live_close is not None and live_close is not closed:
                 mismatches.append('object:close_session_replaced')
@@ -968,18 +1061,25 @@ def _stale(plan, kernel, runner, uc):
 
 
 def _snapshot_roots(kernel, plan):
+    endpoint = endpoint_of(plan)
     slots = [(kernel, 'handles', kernel.handles),
              (kernel, 'thread_manager', kernel.thread_manager),
              (kernel, 'service_registry', kernel.service_registry),
              (kernel, 'thread_state', kernel.thread_state),
-             (kernel, 'ndm_backend', kernel.ndm_backend)]
+             (kernel, endpoint.backend_attr, endpoint.backend_of(kernel))]
     handles = kernel.handles
     for attr in ('objects', '_next_handle', 'created', 'closed'):
         slots.append((handles, attr, getattr(handles, attr, None)))
-    entry = kernel.service_registry.get(ndm_service_3ds.SERVICE_NAME)
+    entry = kernel.service_registry.get(endpoint.service_name)
     transport = entry.transport
     slots.append((transport, 'server_backend', transport.server_backend))
-    slots.append((plan['backend'], 'server_sessions', plan['backend'].server_sessions))
+    backend = plan['backend']
+    slots.append((backend, 'server_sessions', backend.server_sessions))
+    if hasattr(backend, 'fs_user_handler'):
+        slots.append((backend, 'fs_user_handler', backend.fs_user_handler))
+        slots.append((backend, 'filesystem_session_backend',
+                      backend.filesystem_session_backend))
+        slots.append((backend, 'handoff_refs', getattr(backend, 'handoff_refs', None)))
     return slots
 
 
@@ -995,23 +1095,31 @@ def _restore_roots(slots):
 
 
 def _pair_record(plan):
+    endpoint = endpoint_of(plan)
     staged = plan['staged']
     return {'backend_identity': id(plan['backend']),
-            'backend_is_the_single_ndm_backend': plan['backend'] is plan['kernel'].ndm_backend,
+            f'backend_is_the_single_{endpoint.name}_backend': (
+                plan['backend'] is endpoint.backend_of(plan['kernel'])),
             'client_session_identity': staged['client_identity'],
             'server_session_identity': staged['server_identity'],
             'server_session_id': staged['server_session_id'],
             'client_handle': staged['handle'],
             'inherited_same_backend': True,
+            # The SOURCE srv: session stays bound to its own synthetic PID; the
+            # NEW service session keeps the kernel's real unbound value and is
+            # never given that PID (two different objects, two different fields).
+            'source_srv_session_bound_pid': plan['session_server'].bound_pid,
+            'new_session_server_bound_pid': staged.get('new_server_pid'),
             'server_pid_bound': plan['session_server'].bound_pid,
-            'ndm_session_pid_binding_created': False}
+            f'{endpoint.name}_session_pid_binding_created': False}
 
 
 def _record_transaction(plan, pre, post, checks, staged, stage_name='committed'):
+    endpoint = endpoint_of(plan)
     return {'kind': plan['kind'], 'profile': plan['kernel'].service_handles,
-            'service_name': ndm_service_3ds.SERVICE_NAME,
+            'service_name': endpoint.service_name,
             'stage': stage_name, 'committed': True,
-            'pair': _pair_record(plan) if plan['kind'] == KIND_GET else None,
+            'pair': _pair_record(plan) if plan['kind'] == endpoint.kind_get else None,
             'handle': staged.get('handle'),
             'counters': {'active': [pre['transport']['active'], post['transport']['active']],
                          'total': [pre['transport']['total'], post['transport']['total']],
@@ -1026,7 +1134,7 @@ def _record_transaction(plan, pre, post, checks, staged, stage_name='committed')
                        'payload_hex': staged['payload'].hex() if 'payload' in staged else None,
                        'written_and_readback_verified': True,
                        'guest_outptr_written_by_host': False}
-                      if plan['kind'] == KIND_GET else None),
+                      if plan['kind'] == endpoint.kind_get else None),
             'boundary': {'pre_sha256': canonical_sha256(pre), 'post_sha256': canonical_sha256(post),
                          'exact_expected_post': checks['post_is_expected'],
                          'checks': checks},
@@ -1037,17 +1145,21 @@ def _record_transaction(plan, pre, post, checks, staged, stage_name='committed')
             'observers': []}
 
 
-def _get_capacity_ok(runner) -> bool:
-    return len(getattr(runner, 'ndm_service_records', ())) < RECORD_CAPACITY
+def _get_capacity_ok(runner, endpoint=None) -> bool:
+    endpoint = endpoint or service_endpoint_3ds.ENDPOINT_NDM
+    return len(getattr(runner, endpoint.records_attr, ())) < RECORD_CAPACITY
 
 
 def apply_transition(runner, uc, pending=None):
-    """Stopped-engine transaction for one deferred ndm:u action."""
+    """Stopped-engine transaction for one deferred typed-service-handle action."""
     pending = pending if pending is not None else (
-        getattr(runner, '_pending_ndm_get', None) or getattr(runner, '_pending_ndm_close', None))
+        getattr(runner, '_pending_ndm_get', None) or getattr(runner, '_pending_ndm_close', None)
+        or getattr(runner, '_pending_fs_user_get', None)
+        or getattr(runner, '_pending_fs_user_close', None))
     if not isinstance(pending, dict) or pending.get('uc') is not uc:
-        return {'ok': False, 'reason': 'invalid_ndm_pending_plan', 'transaction_committed': False,
+        return {'ok': False, 'reason': 'invalid_service_pending_plan', 'transaction_committed': False,
                 'terminal': True}
+    endpoint = endpoint_of(pending)
     kind = pending['kind']
     kernel = pending['kernel']
     plan = dict(pending)
@@ -1062,23 +1174,24 @@ def apply_transition(runner, uc, pending=None):
     if (kernel is not runner.kernel or not manager_ok
             or plan['primary'] is not kernel.thread_state
             or plan['handles'] is not kernel.handles
-            or kernel.service_handles != service_handles_3ds.NDM_PROFILE):
-        return fail('stale_ndm_transaction_plan', transaction_committed=False)
+            or not endpoint.enabled(kernel.service_handles)):
+        return fail(endpoint.stale_reason, transaction_committed=False)
     _checkpoint('apply_entry')
     frozen = plan.get('roots')
     if not isinstance(frozen, dict) or 'objects' not in frozen:
         return fail('ndm_roots_missing', transaction_committed=False)
     try:
         live_now = live_roots(kernel, runner, uc, plan,
-                              handle=plan.get('handle') if plan['kind'] == KIND_CLOSE else None)
+                              handle=(plan.get('handle')
+                                      if plan['kind'] == endpoint.kind_close else None))
     except Exception as error:  # noqa: BLE001 - unreadable roots cannot be attested
-        return fail('ndm_roots_unreadable', transaction_committed=False,
+        return fail(endpoint.reason('roots_unreadable'), transaction_committed=False,
                     error=bounded_error(error))
     stale = root_mismatches(frozen, live_now)
     if stale:
         # The frozen roots were taken inside the read-only hook; any replacement
         # between request and apply is refused BEFORE any model/CPU write.
-        return fail('stale_ndm_transaction_plan', transaction_committed=False,
+        return fail(endpoint.stale_reason, transaction_committed=False,
                     binding_failures=stale[:8], publication='none')
     try:
         live = architecture_snapshot(uc)
@@ -1090,24 +1203,26 @@ def apply_transition(runner, uc, pending=None):
             return fail('invalid_live_trap', transaction_committed=False)
     except Exception as error:  # noqa: BLE001
         return fail('invalid_live_trap', transaction_committed=False, error=bounded_error(error))
-    if kind == KIND_GET:
+    if kind == endpoint.kind_get:
         if (plan['srv_record'] is None
                 or kernel.srv_service().notification_registry.records.get(plan['pid'])
                 is not plan['srv_record']
-                or plan['backend'] is not kernel.ndm_backend
+                or plan['backend'] is not endpoint.backend_of(kernel)
                 or plan['entry'].transport.active_sessions >= plan['entry'].transport.max_sessions
                 or kernel.handles.open_count >= kernel.handles.capacity):
-            return fail('ndm_get_capacity_or_record_changed', transaction_committed=False)
+            return fail(endpoint.reason('get_capacity_or_record_changed'),
+                        transaction_committed=False)
     else:
         scene = _close_scene(runner, uc, plan['handle'])
         if (scene is None or scene['entry'] is not plan['entry']
                 or scene['backend'] is not plan['backend']
-                or scene['object'] is not plan['session']):
-            return fail('ndm_close_scene_changed', transaction_committed=False)
+                or scene['object'] is not plan['session']
+                or scene['endpoint'] is not endpoint):
+            return fail(endpoint.reason('close_scene_changed'), transaction_committed=False)
     try:
         pre = boundary(runner, uc, plan)
     except Exception as error:  # noqa: BLE001 - observation precedes every write
-        return fail('ndm_precommit_observation_failed', transaction_committed=False,
+        return fail(endpoint.reason('precommit_observation_failed'), transaction_committed=False,
                     error=bounded_error(error))
     try:
         recovery_context = uc.context_save()
@@ -1118,22 +1233,22 @@ def apply_transition(runner, uc, pending=None):
         if architecture_snapshot(uc) != pre['cpu']:
             raise RuntimeError('live CPU changed during recovery capture')
     except Exception as error:  # noqa: BLE001 - nothing was written yet
-        return fail('ndm_recovery_capture_failed', transaction_committed=False,
+        return fail(endpoint.reason('recovery_capture_failed'), transaction_committed=False,
                     restoration_confirmed=False, error=bounded_error(error))
     bindings_before = list(_OBSERVERS.get(runner, ()))
-    records_before = list(getattr(runner, 'ndm_service_records', ()))
+    records_before = list(getattr(runner, endpoint.records_attr, ()))
     stage = 'model'
     staged: dict = {}
     try:
-        if kind == KIND_GET:
+        if kind == endpoint.kind_get:
             result = _commit_get(runner, uc, plan)
         else:
             result = _commit_close(runner, uc, plan)
         if not result.get('ok'):
-            raise RuntimeError(result.get('reason', 'ndm_commit_failed'))
+            raise RuntimeError(result.get('reason', endpoint.reason('commit_failed')))
         staged = result['staged']
         plan['staged'] = staged
-        if kind == KIND_GET:
+        if kind == endpoint.kind_get:
             plan['post_kernel_written'] = bytes(plan['primary'].kernel_written)
             plan['post_masks'] = _sha(bytes(plan['primary'].initialized) + b'|'
                                       + bytes(plan['primary'].kernel_written))
@@ -1163,15 +1278,17 @@ def apply_transition(runner, uc, pending=None):
                                + ','.join(key for key in pre if pre[key] != post.get(key)))
         _checkpoint('post_observe')
         stage = 'record'
-        if not _get_capacity_ok(runner):
-            raise RuntimeError('ndm evidence capacity exceeded')
+        if not _get_capacity_ok(runner, endpoint):
+            raise RuntimeError(endpoint.name + ' evidence capacity exceeded')
         record = _record_transaction(plan, pre, post, checks, staged)
-        _seal_record_size(record)
-        if record_bytes(record) + OBSERVER_HEADROOM_BYTES >= MAX_RECORD_BYTES:
+        sealed = _seal_record_size(record)
+        if not _record_bound_ok(sealed):
+            # The REAL whole-record size (not a cached fragment) decides; nothing
+            # is dropped and the cap is never relaxed.
             raise RuntimeError('ndm record exceeds the 64KiB bound '
-                               f'(bytes={record_bytes(record)})')
+                               f'(bytes={sealed})')
         _checkpoint('record')
-        runner.ndm_service_records.append(record)
+        getattr(runner, endpoint.records_attr).append(record)
         stage = 'linearization'
         final_cpu = architecture_snapshot(uc)
         if final_cpu != post['cpu']:
@@ -1194,18 +1311,23 @@ def apply_transition(runner, uc, pending=None):
                                'post_sha256': canonical_sha256(post),
                                'final_equals_post': True, 'fresh_read_after_append': True,
                                'guest_instructions_after_append': 0},
-            'record_bytes': record_bytes(record)}
-        _seal_record_size(record)
-        if record_bytes(record) + OBSERVER_HEADROOM_BYTES >= MAX_RECORD_BYTES:
-            raise RuntimeError('ndm record exceeds the 64KiB bound after the final readback')
+            'record_bytes': None}
+        sealed = _seal_record_size(record, ('linearization', 'record_bytes'))
+        if not _record_bound_ok(sealed):
+            raise RuntimeError('ndm record exceeds the 64KiB bound after the final readback '
+                               f'(bytes={sealed})')
         if not record['linearization']['container_identities_verified']:
             raise RuntimeError('ndm container identity changed')
         _checkpoint('post_record_linearization')
         _register_observer(runner, record, plan, uc)
+        sealed = _seal_record_size(record, ('linearization', 'record_bytes'))
+        if not _record_bound_ok(sealed):
+            raise RuntimeError('ndm record + observer skeleton exceeds the 64KiB bound '
+                               f'(bytes={sealed})')
         _checkpoint('observer_registered')
         return {'ok': True, 'kind': kind, 'recorded': True, 'guest_resumed': False,
                 'history': record, 'staged': staged, 'transaction_committed': True,
-                'record_bytes': record_bytes(record)}
+                'record_bytes': record['serialized_bytes']}
     except Exception as error:  # noqa: BLE001 - one CONTAINED rollback for every stage
         bounded = bounded_error(error)
         rollback_errors = []
@@ -1224,7 +1346,7 @@ def apply_transition(runner, uc, pending=None):
         if roots_error:
             rollback_errors.append('roots=' + bounded_error(roots_error))
         try:
-            runner.ndm_service_records[:] = records_before
+            getattr(runner, endpoint.records_attr)[:] = records_before
             _OBSERVERS[runner] = bindings_before
         except Exception as rollback_error:  # noqa: BLE001
             rollback_errors.append('records=' + bounded_error(rollback_error))
@@ -1266,8 +1388,8 @@ def apply_transition(runner, uc, pending=None):
             rollback_errors.append('recovery_roots=' + ','.join(recovery_failures[:8]))
         restored = bool(model_restored and containers_restored and roots_restored
                         and bytes_restored and cpu_verified and recovery_confirmed)
-        return fail('ndm_transaction_rolled_back' if restored
-                    else 'ndm_transaction_rollback_failed',
+        return fail(endpoint.reason('transaction_rolled_back') if restored
+                    else endpoint.reason('transaction_rollback_failed'),
                     stage=stage, original_error=bounded,
                     rollback_error=_detail(rollback_errors),
                     restoration_confirmed=restored,
@@ -1300,7 +1422,7 @@ def _commit_get(runner, uc, plan):
     except Exception:
         entry.transport.rollback(conn)
         handles._next_handle = before_handle
-        return {'ok': False, 'reason': 'ndm_handle_namespace_full'}
+        return {'ok': False, 'reason': endpoint_of(plan).reason('handle_namespace_full')}
     move = service_handles_3ds.OutgoingMove(client)
     reply = None
     try:
@@ -1315,7 +1437,8 @@ def _commit_get(runner, uc, plan):
         move.consume(obj.handle)
         plan['primary'].record_kernel_write(
             plan['address'], 16,
-            'srv: GetServiceHandle 16B MOVE reply for the typed ndm:u endpoint', plan['trap_pc'])
+            'srv: GetServiceHandle 16B MOVE reply for the typed '
+            + endpoint_of(plan).service_name + ' endpoint', plan['trap_pc'])
         reply = payload
     except Exception:
         with contextlib.suppress(Exception):
@@ -1349,6 +1472,7 @@ def _commit_get(runner, uc, plan):
                        'server_identity': id(server),
                        'server_session_id': server.session_id,
                        'client_session_id': client.session_id,
+                       'new_server_pid': server.bound_pid,
                        'payload': reply}}
 
 
@@ -1375,7 +1499,7 @@ def _commit_close(runner, uc, plan):
     except KeyError:
         return {'ok': False, 'reason': 'unknown_or_closed_handle'}
     if closed is not obj or not obj.closed or not obj.server_session.closed:
-        return {'ok': False, 'reason': 'ndm_close_not_the_owned_session'}
+        return {'ok': False, 'reason': endpoint_of(plan).reason('close_not_the_owned_session')}
     entry = plan['entry']
     # The accepted `ServiceEntry.close_client` rebinds two lists; here the SAME
     # steps are performed in place so the container identities stay model state.
@@ -1406,6 +1530,12 @@ def binding_count(runner) -> int:
 
 class _ObserverIdentityError(Exception):
     pass
+
+
+def endpoint_of(plan) -> service_endpoint_3ds.ServiceEndpoint:
+    """The endpoint descriptor of a pending plan (NDM when the plan predates one)."""
+    endpoint = plan.get('endpoint') if isinstance(plan, dict) else None
+    return endpoint if endpoint is not None else service_endpoint_3ds.ENDPOINT_NDM
 
 
 def helper_prologue_proof(uc, trap_pc) -> dict:
@@ -1458,9 +1588,11 @@ def _register_observer(runner, record, plan, uc):
         {'instructions': [], 'native_execution_witness': 'pending',
          'handler_source': HANDLER_SOURCE, 'frozen_handler_words':
              [hex(word) for word in HANDLER_WORDS]})
-    if plan['kind'] != KIND_GET:
+    endpoint = endpoint_of(plan)
+    if plan['kind'] != endpoint.kind_get:
         raw = bytes(uc.mem_read(plan['next_pc'], 4))
-        bindings.append({'record': record, 'kind': KIND_CLOSE, 'closed': False, 'plan': plan,
+        bindings.append({'record': record, 'endpoint': endpoint,
+                         'kind': endpoint.kind_close, 'closed': False, 'plan': plan,
                          'kernel': runner.kernel, 'manager': plan['manager'],
                          'primary': plan['primary'], 'uc': uc,
                          'expected_pc': plan['next_pc'], 'expected_raw': raw,
@@ -1479,7 +1611,8 @@ def _register_observer(runner, record, plan, uc):
         raise RuntimeError('the executing routine is not the pinned srv helper prologue: '
                            + ','.join(prologue['failures']))
     pop = bytes(uc.mem_read(plan['next_pc'] + len(HANDLER_RAW), 4))
-    bindings.append({'record': record, 'kind': KIND_GET, 'closed': False, 'plan': plan,
+    bindings.append({'record': record, 'endpoint': endpoint,
+                     'kind': endpoint.kind_get, 'closed': False, 'plan': plan,
                      'kernel': runner.kernel, 'manager': plan['manager'],
                      'primary': plan['primary'], 'uc': uc,
                      'expected_pc': plan['next_pc'], 'expected_raw': raw,
@@ -1493,19 +1626,20 @@ def _register_observer(runner, record, plan, uc):
                      'frozen_lr': plan['frozen']['lr'], 'prologue': prologue,
                      'stack': _saved_registers(uc, plan['frozen']['sp']),
                      'caller_lr': _saved_registers(uc, plan['frozen']['sp'])['lr']})
-    watch = {'address': plan['frozen']['r5'], 'buffer': 'ndm_service_handle_outptr',
+    watch = {'address': plan['frozen']['r5'],
+             'buffer': endpoint.name + '_service_handle_outptr',
              'field': 'client_session_handle', 'offset': 0,
              'expected_value': plan['staged']['handle'], 'captures': []}
     runner.watch_scope.bind(watch, runner.count, (plan['next_pc'] + 12, HANDLER_RAW[12:16]),
                             (plan['next_pc'], plan['next_pc'] + 24),
-                            key=('ndm get outptr', runner.count))
+                            key=(endpoint.name + ' get outptr', runner.count))
     bindings[-1]['store_watch'] = watch
     for offset, role in ((8, 'reply_word3_handle'), (16, 'reply_word1_result')):
         read = {'base': plan['address'], 'size': 16, 'captures': [], 'role': role}
         runner.watch_scope.bind(read, runner.count,
                                 (plan['next_pc'] + offset, HANDLER_RAW[offset:offset + 4]),
                                 (plan['next_pc'], plan['next_pc'] + 24),
-                                kind='read', key=('ndm get read', offset, runner.count))
+                                kind='read', key=(endpoint.name + ' get read', offset, runner.count))
         bindings[-1].setdefault('read_watches', []).append(read)
         # The engine's own read hook records into `reply_read_watches` (the same
         # bounded sampler the accepted SM path uses); the host never reads for the
@@ -1522,7 +1656,8 @@ def observe(runner, uc, pc, size):
         if binding['closed']:
             continue
         record = binding['record']
-        if all(item is not record for item in getattr(runner, 'ndm_service_records', ())):
+        endpoint = binding.get('endpoint') or service_endpoint_3ds.ENDPOINT_NDM
+        if all(item is not record for item in getattr(runner, endpoint.records_attr, ())):
             binding['closed'] = True
             continue
         observer = record['observers'][0]
@@ -1557,7 +1692,7 @@ def observe(runner, uc, pc, size):
             if binding['last_hook_count'] is not None and current <= binding['last_hook_count']:
                 raise _ObserverIdentityError('code_hook_counter_not_increasing')
             binding['last_hook_count'] = current
-            if binding['kind'] == KIND_CLOSE:
+            if binding['kind'] == endpoint.kind_close:
                 _observe_close(runner, uc, pc, size, binding, observer)
             else:
                 _observe_get(runner, uc, pc, size, binding, observer)
@@ -1815,6 +1950,50 @@ def _observe_close(runner, uc, pc, size, binding, observer):
         binding['closed'] = True
 
 
+def standard_record_bytes(record) -> int:
+    """The REAL whole-record size: default ``json.dumps(record).encode()`` bytes.
+
+    This is exactly the measure a report reader applies to the saved record
+    (``len(json.dumps(transaction).encode())``), so the sealed field below can be
+    recomputed independently instead of trusting a cached fragment size.
+    """
+    return len(json.dumps(record).encode())
+
+
+def _seal_record_size(record, mirror=None) -> int | None:
+    """Seal ``serialized_bytes`` (and an optional mirror) to a REAL fixed point.
+
+    The sealed number is the standard JSON byte length of the WHOLE record,
+    including the size field itself, so its own digit width is part of the
+    measurement.  ``mirror`` is a ``(key, key)`` path (the accepted linearization
+    ``record_bytes``) that must equal the same value.  Returns the sealed size,
+    or ``None`` when no fixed point is reached - a stale value is never left in
+    place.
+    """
+    if mirror is not None:
+        record[mirror[0]][mirror[1]] = None
+    record['serialized_bytes'] = None
+    for _ in range(12):
+        size = standard_record_bytes(record)
+        stable = (record.get('serialized_bytes') == size
+                  and (mirror is None or record[mirror[0]][mirror[1]] == size))
+        record['serialized_bytes'] = size
+        if mirror is not None:
+            record[mirror[0]][mirror[1]] = size
+        if stable:
+            return size
+    record['serialized_bytes'] = None
+    if mirror is not None:
+        record[mirror[0]][mirror[1]] = None
+    return None
+
+
+def _record_bound_ok(sealed) -> bool:
+    """The commit gate: a REAL sealed size plus the proven observer headroom."""
+    return (type(sealed) is int and sealed >= 0
+            and sealed + OBSERVER_HEADROOM_BYTES < MAX_RECORD_BYTES)
+
+
 def _prospective_record(binding, observer, instructions=None) -> dict:
     """The FULL record as it would be stored right now (no shared mutable watch).
 
@@ -1841,13 +2020,23 @@ def _prospective_record(binding, observer, instructions=None) -> dict:
 
 
 def _append(observer, entry, binding):
-    """Append one instruction record only when the WHOLE record still fits."""
+    """Append one native instruction record only when the WHOLE record still fits.
+
+    The prospective copy is sealed FIRST (so its own size field, the growing
+    instruction list and every other already-recorded payload all count) and the
+    live record is re-sealed after the append: the published ``serialized_bytes``
+    is never a stale pre-append fragment.
+    """
+    record = binding['record']
+    mirror = ('linearization', 'record_bytes') if isinstance(
+        record.get('linearization'), dict) else None
     candidate = observer['instructions'] + [entry]
     prospective = _prospective_record(binding, observer, candidate)
-    projected = record_bound.record_bytes(prospective)
-    if projected + OBSERVER_HEADROOM_BYTES >= MAX_RECORD_BYTES:
+    sealed = _seal_record_size(prospective, mirror)
+    if not _record_bound_ok(sealed):
         raise _ObserverIdentityError('observer_record_capacity')
     observer['instructions'] = candidate
+    _seal_record_size(record, mirror)
 
 
 def _verify_native_complete(binding, observer):
@@ -1872,11 +2061,15 @@ def _verify_native_complete(binding, observer):
         any(capture.get('writer_verified')
             and capture.get('destination_holds_the_read_value')
             for capture in watch['captures']) for watch in watches)
+    _seal_record_size(binding['record'], ('linearization', 'record_bytes')
+                      if isinstance(binding['record'].get('linearization'), dict) else None)
 
 
 def _verify_close_complete(binding, observer):
     observer['native_execution_witness'] = 'svc_return_and_next_instruction_confirmed'
     observer['closed_handle'] = binding['handle']
+    _seal_record_size(binding['record'], ('linearization', 'record_bytes')
+                      if isinstance(binding['record'].get('linearization'), dict) else None)
 
 
 def _observer_stop(runner, uc, binding, observer, reason):
@@ -1890,10 +2083,13 @@ def _observer_stop(runner, uc, binding, observer, reason):
     record['observer_truncated'] = True
     projected = None
     try:
-        projected = record_bound.record_bytes(_prospective_record(binding, observer))
+        mirror = ('linearization', 'record_bytes') if isinstance(
+            record.get('linearization'), dict) else None
+        projected = _seal_record_size(record, mirror)
     except Exception:  # noqa: BLE001 - a measurement failure is reported as unknown
         projected = None
-    runner.stop('ndm_postcommit_observation_failed',
+    endpoint = binding.get('endpoint') or service_endpoint_3ds.ENDPOINT_NDM
+    runner.stop(endpoint.reason('postcommit_observation_failed'),
                 {'terminal': True, 'transaction_committed': True, 'guest_resumed': True,
                  'reason': bounded_reason, 'kind': binding['kind'],
                  'prospective_record_bytes': projected,
@@ -1904,22 +2100,27 @@ def _observer_stop(runner, uc, binding, observer, reason):
                           'completed, so the run stops instead of claiming it')})
 
 
-def _seal_record_size(record):
-    for _ in range(4):
-        size = record_bytes(record)
-        if record.get('serialized_bytes') == size:
-            return
-        record['serialized_bytes'] = size
-    return
-
-
-def record(runner) -> dict | None:
-    records = list(getattr(runner, 'ndm_service_records', ()))
+def record(runner, endpoint=None) -> dict | None:
+    endpoint = endpoint or service_endpoint_3ds.ENDPOINT_NDM
+    records = list(getattr(runner, endpoint.records_attr, ()))
     if not records:
         return None
-    return {'kind': 'ndm_service_transactions', 'capacity': RECORD_CAPACITY,
+    # Defensive final seal of EVERY published record (the appends already seal,
+    # so this is the same fixed point) and the real maximum of the family.
+    sizes = []
+    for transaction in records:
+        mirror = ('linearization', 'record_bytes') if isinstance(
+            transaction.get('linearization'), dict) else None
+        sizes.append(_seal_record_size(transaction, mirror))
+    return {'kind': endpoint.transactions_key, 'capacity': RECORD_CAPACITY,
             'count': len(records), 'transactions': records,
+            'serialized_bytes_max': max((size for size in sizes
+                                         if type(size) is int), default=None),
+            'serialized_bytes_all_sealed': all(type(size) is int for size in sizes),
+            'serialized_bytes_measure': ('len(json.dumps(transaction).encode()) of the '
+                                         'WHOLE record including its own size field'),
             'observer_bindings_open': binding_count(runner),
-            'note': ('deferred stopped-engine transactions for the typed ndm:u endpoint only; '
-                     'replies are the real 16-byte MOVE written by this module, the business '
-                     'RPC path never reaches it')}
+            'note': ('deferred stopped-engine transactions for the typed '
+                     + endpoint.service_name + ' endpoint only; replies are the real '
+                     '16-byte MOVE written by this module, the business RPC path never '
+                     'reaches it')}

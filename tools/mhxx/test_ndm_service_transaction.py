@@ -312,17 +312,20 @@ class RecordCapacityTests(unittest.TestCase):
         base_size = ndm_service_boot.record_bytes(
             ndm_service_boot._prospective_record(binding, observer, []))
         pad = 65023 - base_size
-        # shrink until one append still lands exactly at the 65023-byte boundary
+        # shrink until one append still lands exactly at the 65023-byte boundary.
+        # The size is the SEALED whole-record size (the sealed field's own digit
+        # width is part of the measurement), i.e. the same number the record
+        # publishes and a reader recomputes.
         while pad > 0:
             module, binding, observer = self._binding(pad)
-            size = ndm_service_boot.record_bytes(
-                ndm_service_boot._prospective_record(binding, observer, [entry]))
-            if size <= 65023:
+            prospective = ndm_service_boot._prospective_record(binding, observer, [entry])
+            size = ndm_service_boot._seal_record_size(prospective)
+            if size is not None and size <= 65023:
                 break
-            pad -= (size - 65023)
+            pad -= (size - 65023) if size is not None else 1
         self.assertGreater(pad, 0)
-        self.assertLessEqual(ndm_service_boot.record_bytes(
-            ndm_service_boot._prospective_record(binding, observer, [entry])), 65023)
+        sealed_prospective = ndm_service_boot._prospective_record(binding, observer, [entry])
+        self.assertLessEqual(ndm_service_boot._seal_record_size(sealed_prospective), 65023)
         # 1) one more real instruction entry still fits (+512 headroom)
         module._append(observer, entry, binding)
         # 2) real read captures
