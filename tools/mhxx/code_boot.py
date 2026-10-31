@@ -5511,8 +5511,17 @@ def main(argv: list[str]) -> int:
                          'exactly 0xF (default_daemon_bit_mask/daemon_bit_mask = 0xF, the '
                          'four status slots = Idle 1) and replies the real 8-byte '
                          '[0x00140040, 0] pair. Every other command/mask fails closed. '
-                         'This is host compatibility state only: no daemon process, '
-                         'socket/network or hardware state is involved')
+                         'azahar-counter-zero-state is the explicit default-off second '
+                         'policy: it ALSO models the four suspend counters as KNOWN 0 at '
+                         'backend birth (pinned ndm_u.h:270 zero-initialisation, '
+                         'operator-approved startup policy, recorded with provenance) '
+                         'and therefore answers the first command 0x06 SuspendDaemons '
+                         'with an exact bit mask of 0x6 (daemon_bit_mask = 0xF & ~0x6 = '
+                         '0x9, counters 0 -> 1, status Suspended 3) and replies the real '
+                         '8-byte [0x00060040, 0] pair; repeated suspends, unknown '
+                         'counters, other masks and every other command still fail '
+                         'closed. Both policies are host compatibility state only: no '
+                         'daemon process, socket/network or hardware state is involved')
     ap.add_argument('--service-handles', choices=list(service_handles_3ds.POLICIES), default='none',
                     help='apt-a: exact authorized srv cmd5 MOVE to registered APT:A max2; all APT commands unsupported')
     ap.add_argument('--thread-waits', choices=list(thread_wait_3ds.POLICIES), default='none',
@@ -5795,7 +5804,7 @@ def main(argv: list[str]) -> int:
             or args.srv_protocol != 'app-notifications'
             or args.service_handles != service_handles_3ds.NDM_PROFILE
             or args.threading == 'none'):
-        print('tool error: --ndm-daemons azahar-override-all-state requires the real '
+        print(f'tool error: --ndm-daemons {args.ndm_daemons} requires the real '
               'typed ndm:u endpoint and the deferred stopped-engine transaction '
               '(--kernel minimal-srv-connect, --process-context ctr-exheader, '
               '--thread-context kernel-tls, --srv-protocol app-notifications, '
@@ -6340,12 +6349,13 @@ def main(argv: list[str]) -> int:
     for txn in ndd.get('transactions') or ():
         st = txn['state']
         observer = (txn.get('observers') or [{}])[0]
-        print(f'code_boot: ndm:u host-state-only OverrideDefaultDaemons '
+        print(f'code_boot: ndm:u {txn["command"]["label"]} '
               f'cmd={txn["command"]["id"]} header={txn["command"]["header"]} '
               f'mask={txn["command"]["param_mask"]} host_state_only=True '
               f'real_daemon_process=False network_io=False '
               f'default_mask={st["default_daemon_mask"]} '
               f'daemon_mask={st["daemon_mask"]} status={st["daemon_status"]} '
+              f'suspend_counters={st.get("suspend_counters")} '
               f'idle={st["status_idle_value"]} counter={st["applied_counter"]} '
               f'unknown_after={st["unknown_fields_after"]} '
               f'reply={txn["reply"]["wire_words"]} r0={txn["transport"]["r0_after"]} '
@@ -6367,6 +6377,7 @@ def main(argv: list[str]) -> int:
     if controller:
         print(f'code_boot: ndm daemon controller policy={controller.get("policy")} '
               f'host_state_only={controller.get("host_state_only")} '
+              f'birth_policy={controller.get("birth_policy")} '
               f'applied={controller.get("commands_applied")} '
               f'known={controller.get("known_fields")} '
               f'unknown={controller.get("unknown_fields")} '

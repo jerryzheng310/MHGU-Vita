@@ -53,7 +53,7 @@ arm = svc_boot.arm
 UcContext = svc_boot.UcContext
 UcError = svc_boot.UcError
 
-KIND = 'ndm_override_default_daemons'
+KIND = ndm_daemons_3ds.KIND_OVERRIDE
 RECORD_CAPACITY = 8
 BINDING_CAPACITY = 8
 MAX_RECORD_BYTES = svc_boot.MAX_RECORD_BYTES
@@ -93,7 +93,8 @@ WRAPPER_SOURCE = ('references/repacks/3ds_pack/decrypted/exefs/code.decompressed
 #: The two literal words sit at trap_pc+0x14 (header) / +0x18 (handle pointer).
 WRAPPER_HEADER_LITERAL_OFFSET = 0x14
 WRAPPER_POINTER_LITERAL_OFFSET = 0x18
-REPLY_WORDS = (ndm_daemons_3ds.OVERRIDE_HEADER, 0)
+#: Per-plan reply words live in the accepted decision (``reply_words``): the plan,
+#: not this module, decides which 8-byte header/Result-0 pair is written.
 
 
 def _checkpoint(stage):
@@ -172,7 +173,7 @@ def _fail(runner, pc, raw, rec, reason, reply_sent: bool | None = False, **extra
     runner.stop('ndm_daemons_failclosed', detail)
 
 
-def wrapper_proof(uc, trap_pc) -> dict:
+def wrapper_proof(uc, trap_pc, header=None) -> dict:
     """Verify the REAL wrapper instructions before the svc (literals read separately).
 
     The instruction words must be byte-identical to the pinned image.  The two
@@ -202,7 +203,9 @@ def wrapper_proof(uc, trap_pc) -> dict:
                                             'little')
         except UcError as error:
             failures.append(f'wrapper_literal_{name}_unreadable:{bounded_error(error)}')
-    if literals.get('header') != ndm_daemons_3ds.OVERRIDE_HEADER:
+    expected_header = (ndm_daemons_3ds.OVERRIDE_HEADER if header is None
+                       else header)
+    if literals.get('header') != expected_header:
         failures.append('wrapper_header_literal_changed')
     return {'ok': not failures, 'failures': failures, 'base': base, 'words': rows,
             'literals': {key: (None if value is None else hex(value))
@@ -240,12 +243,19 @@ def _request_scene(runner, uc, answer, session):
             or backend is not plan.get('backend') or backend is not kernel.ndm_backend
             or not isinstance(backend, _ndm_user_backend_type())
             or controller is not backend.daemon_controller
-            or controller.policy != ndm_daemons_3ds.POLICY_AZAHAR_OVERRIDE_ALL_STATE
+            or controller.policy not in ndm_daemons_3ds.HOST_STATE_POLICIES
             or not owned):
         return None, 'ndm_override_not_the_owned_endpoint'
     decision = plan.get('decision')
     if (not isinstance(decision, dict) or decision.get('ok') is not True
-            or decision.get('mask') != ndm_daemons_3ds.OVERRIDE_ALL_MASK):
+            or decision.get('kind') not in (ndm_daemons_3ds.KIND_OVERRIDE,
+                                           ndm_daemons_3ds.KIND_SUSPEND)
+            or type(decision.get('command_id')) is not int
+            or type(decision.get('header')) is not int
+            or type(decision.get('param')) is not int
+            or not isinstance(decision.get('request_bytes'), bytes)
+            or len(decision['request_bytes']) != 8
+            or tuple(decision.get('reply_words') or ()) != (decision['header'], 0)):
         return None, 'ndm_override_plan_not_accepted'
     return {'kernel': kernel, 'entry': entry, 'backend': backend,
             'controller': controller, 'decision': decision}, None
@@ -259,6 +269,8 @@ def request(runner, uc, pc, raw, mode, size, rec, answer, session) -> None:
         return
     kernel, entry, backend, controller = (scene['kernel'], scene['entry'],
                                           scene['backend'], scene['controller'])
+    decision = scene['decision']
+    decision_header = decision['header']
     ts = kernel.thread_state
     try:
         if (uc.reg_read(arm.UC_ARM_REG_PC) != pc or bytes(uc.mem_read(pc, 4)) != SVC32_RAW
@@ -276,7 +288,7 @@ def request(runner, uc, pc, raw, mode, size, rec, answer, session) -> None:
         request_bytes = bytes(uc.mem_read(address, 8))
         reply16_before = bytes(uc.mem_read(address, 16))
         next_raw = bytes(uc.mem_read(pc + 4, len(CONTINUATION_RAW)))
-        prologue = wrapper_proof(uc, pc)
+        prologue = wrapper_proof(uc, pc, decision_header)
         sp = uc.reg_read(arm.UC_ARM_REG_SP)
         caller = _saved_caller(uc, sp)
     except UcError as error:
@@ -284,8 +296,7 @@ def request(runner, uc, pc, raw, mode, size, rec, answer, session) -> None:
               reply_sent=None, error=bounded_error(error))
         return
     del engine
-    expected_words = struct.pack('<II', ndm_daemons_3ds.OVERRIDE_HEADER,
-                                 ndm_daemons_3ds.OVERRIDE_ALL_MASK)
+    expected_words = scene['decision']['request_bytes']
     if request_bytes != expected_words:
         _fail(runner, pc, raw, rec, 'ndm_override_request_bytes_changed')
         return
@@ -311,11 +322,24 @@ def request(runner, uc, pc, raw, mode, size, rec, answer, session) -> None:
               'r4': uc.reg_read(arm.UC_ARM_REG_R4), 'r5': uc.reg_read(arm.UC_ARM_REG_R5),
               'lr': uc.reg_read(arm.UC_ARM_REG_LR), 'sp': sp}
     pending = {
-        'kind': KIND, 'kernel': kernel, 'runner': runner, 'uc': uc,
+        'kind': decision['kind'], 'kernel': kernel, 'runner': runner, 'uc': uc,
         'manager': kernel.thread_manager, 'primary': ts, 'handles': kernel.handles,
         'process_identity': kernel.process_identity,
         'srv_service': kernel.srv_service(), 'entry': entry, 'backend': backend,
-        'controller': controller, 'decision': scene['decision'],
+        'controller': controller, 'decision': decision,
+        'reply_words': tuple(decision['reply_words']),
+        'command': {'id': hex(decision['command_id']),
+                    'header': hex(decision['header']),
+                    'label': decision.get('command_label'),
+                    'normal_params': 1, 'translate_params': 0, 'span_bytes': 8,
+                    'param': hex(decision['param']),
+                    'param_mask': hex(decision['param']),
+                    'request_hex': decision['request_bytes'].hex(),
+                    'reply_words': tuple(decision['reply_words']),
+                    'source': decision.get('source'),
+                    'source_mask_rule': decision.get('source_mask_rule'),
+                    'implemented_commands': list(
+                        decision.get('implemented_commands') or ())},
         'session': session, 'session_server': session.server_session,
         'address': address, 'trap_pc': pc, 'trap_raw': bytes(raw),
         'trap_mode': mode, 'trap_size': size, 'next_pc': pc + size,
@@ -331,10 +355,10 @@ def request(runner, uc, pc, raw, mode, size, rec, answer, session) -> None:
     rec['request'] = {'address': hex(address), 'raw_hex': request_bytes.hex(),
                       'fully_guest_known': True,
                       'words': [hex(word) for word in struct.unpack('<II', request_bytes)],
-                      'header': hex(ndm_daemons_3ds.OVERRIDE_HEADER),
+                      'header': hex(decision['header']),
                       'normal_params': 1, 'translate_params': 0, 'span_bytes': 8,
-                      'command_id': hex(ndm_daemons_3ds.COMMAND_OVERRIDE_DEFAULT_DAEMONS),
-                      'command_label': ndm_daemons_3ds.COMMAND_LABEL,
+                      'command_id': hex(decision['command_id']),
+                      'command_label': decision.get('command_label'),
                       'host_state_only': True}
     rec['deferred'] = {'engine_stopped_in_hook': True, 'daemon_state_written_in_hook': False,
                        'guest_bytes_written_in_hook': False,
@@ -474,14 +498,14 @@ def _commit_override(runner, uc, plan):
     if not isinstance(applied, dict) or not isinstance(applied.get('record'), dict):
         raise TypeError('the daemon controller returned no standard record')
     state_after = applied['record']
-    payload = struct.pack('<II', *REPLY_WORDS)
+    payload = struct.pack('<II', *plan['reply_words'])
     uc.mem_write(plan['address'], payload)
     if bytes(uc.mem_read(plan['address'], 8)) != payload:
         raise RuntimeError('ndm override reply readback mismatch')
     marked = plan['primary'].record_kernel_write(
         plan['address'], 8,
-        'ndm:u 0x14 OverrideDefaultDaemons host-state-only 8-byte reply '
-        '(header / Result 0)', plan['trap_pc'])
+        f"ndm:u {plan['command']['id']} {plan['command']['label']} host-state-only "
+        '8-byte reply (header / Result 0)', plan['trap_pc'])
     session, server = plan['session'], plan['session_server']
     session.replies_sent += 1
     server.requests_serviced += 1
@@ -520,7 +544,8 @@ def apply_transition(runner, uc, pending=None):
     plan['runner'] = runner
 
     def fail(reason, **extra):
-        return {'ok': False, 'reason': reason, 'kind': KIND, 'guest_resumed': False,
+        return {'ok': False, 'reason': reason,
+                'kind': plan.get('kind', KIND), 'guest_resumed': False,
                 'terminal': True, 'host_state_only': True, **extra}
 
     manager_ok = ((plan['manager'] is None and kernel.thread_manager is None)
@@ -659,7 +684,8 @@ def apply_transition(runner, uc, pending=None):
         _checkpoint('post_record_linearization')
         _register_observer(runner, record, plan, uc)
         _checkpoint('observer_registered')
-        return {'ok': True, 'kind': KIND, 'recorded': True, 'guest_resumed': False,
+        return {'ok': True, 'kind': plan.get('kind', KIND), 'recorded': True,
+                'guest_resumed': False,
                 'history': record, 'staged': result, 'transaction_committed': True,
                 'record_bytes': record_bytes(record), 'host_state_only': True}
     except Exception as error:  # noqa: BLE001 - one CONTAINED rollback for every stage
@@ -744,22 +770,15 @@ def _detail(errors):
 def _record_transaction(plan, pre, post, checks, staged):
     state_before, state_after = pre['daemon'], post['daemon']
     fields_before, fields_after = state_before['fields'], state_after['fields']
+    command = plan['command']
     return {
-        'kind': KIND, 'stage': 'committed', 'committed': True,
+        'kind': plan.get('kind', KIND), 'stage': 'committed', 'committed': True,
         'profile': plan['kernel'].service_handles,
         'service_name': ndm_service_3ds.SERVICE_NAME,
         'host_state_only': True, 'real_daemon_process': False, 'network_io': False,
-        'command': {'id': hex(ndm_daemons_3ds.COMMAND_OVERRIDE_DEFAULT_DAEMONS),
-                    'header': hex(ndm_daemons_3ds.OVERRIDE_HEADER),
-                    'label': ndm_daemons_3ds.COMMAND_LABEL,
-                    'normal_params': 1, 'translate_params': 0, 'span_bytes': 8,
-                    'param_mask': hex(ndm_daemons_3ds.OVERRIDE_ALL_MASK),
-                    'address': hex(plan['address']),
-                    'request_hex': plan['request_bytes'].hex(),
-                    'guest_known_bytes': 8,
-                    'source': ndm_daemons_3ds.SOURCE,
-                    'source_mask_rule': ndm_daemons_3ds.SOURCE_MASK_RULE,
-                    'unsupported_commands_are_refused': True},
+        'command': dict(command, address=hex(plan['address']),
+                        guest_known_bytes=8,
+                        unsupported_commands_are_refused=True),
         'state': {
             # ONLY standard-record keys are read here (RECORD_CONTRACT); the
             # NDM-shaped conveniences below are optional and may be absent for a
@@ -774,6 +793,9 @@ def _record_transaction(plan, pre, post, checks, staged):
                             fields_after.get('daemon_mask')],
             'daemon_status': [copy.deepcopy(fields_before.get('daemon_status')),
                               copy.deepcopy(fields_after.get('daemon_status'))],
+            'suspend_counters': [copy.deepcopy(fields_before.get('suspend_counters')),
+                                 copy.deepcopy(fields_after.get('suspend_counters'))],
+            'birth_policy': state_after.get('birth_policy'),
             'status_idle_value': state_after.get('status_idle_value'),
             'status_count': state_after.get('status_count'),
             'unknown_fields_before': list(state_before.get('unknown_fields') or ()),
@@ -789,7 +811,7 @@ def _record_transaction(plan, pre, post, checks, staged):
             'network': state_after.get('network'),
             'changed_fields': list(staged.get('changed_fields') or ()),
         },
-        'reply': {'wire_words': [hex(word) for word in REPLY_WORDS],
+        'reply': {'wire_words': [hex(word) for word in plan['reply_words']],
                   'payload_hex': staged['payload'].hex(),
                   'written_and_readback_verified': True,
                   'kernel_written_bytes_marked': staged['marked_kernel_bytes'],
@@ -848,7 +870,8 @@ def _register_observer(runner, record, plan, uc):
         {'instructions': [], 'native_execution_witness': 'pending',
          'continuation_source': CONTINUATION_SOURCE,
          'frozen_continuation_words': [hex(word) for word in CONTINUATION_WORDS]})
-    binding = {'record': record, 'kind': KIND, 'closed': False, 'plan': plan,
+    binding = {'record': record, 'kind': plan.get('kind', KIND), 'closed': False,
+               'plan': plan,
                'kernel': runner.kernel, 'manager': plan['manager'],
                'primary': plan['primary'], 'uc': uc,
                'expected_pc': plan['next_pc'], 'expected_raw': CONTINUATION_RAW,
@@ -1032,10 +1055,10 @@ def _observe_continuation(runner, uc, pc, size, binding, observer):
         if uc.reg_read(arm.UC_ARM_REG_R0) != 0:
             raise _ObserverIdentityError('reply_word1_result_is_not_zero')
         address = binding['plan']['address']
-        if int.from_bytes(bytes(uc.mem_read(address + 4, 4)), 'little') != 0:
+        reply_words = tuple(binding['plan'].get('reply_words') or (0, 0))
+        if int.from_bytes(bytes(uc.mem_read(address + 4, 4)), 'little') != reply_words[1]:
             raise _ObserverIdentityError('reply_bytes_changed_after_commit')
-        if int.from_bytes(bytes(uc.mem_read(address, 4)), 'little') \
-                != ndm_daemons_3ds.OVERRIDE_HEADER:
+        if int.from_bytes(bytes(uc.mem_read(address, 4)), 'little') != reply_words[0]:
             raise _ObserverIdentityError('reply_header_changed_after_commit')
         watch = binding.get('read_watch') or {}
         captures = [capture for capture in watch.get('captures', ())
@@ -1188,15 +1211,17 @@ def record(runner) -> dict | None:
                 {'kind': 'ndm_daemons_controller', 'transactions': [],
                  'controller': controller, 'session_binding': binding,
                  'host_state_only': True,
-                 'note': ('no host-state-only OverrideDefaultDaemons transaction ran; '
-                          'the controller state is still all-unknown')})
+                 'note': ('no host-state-only ndm:u transaction ran; the controller '
+                          'state is exactly what its declared birth policy established '
+                          '(all-unknown counters for the state-only policy, KNOWN 0 '
+                          'counters for the explicit counter-zero policy)')})
     return {'kind': 'ndm_daemons_transactions', 'capacity': RECORD_CAPACITY,
             'count': len(records), 'transactions': records,
             'controller': controller,
             'session_binding': binding,
             'observer_bindings_open': binding_count(runner),
             'host_state_only': True,
-            'note': ('deferred stopped-engine transactions for the ONE host-state-only '
-                     'ndm:u command 0x14/mask 0xF; replies are the real 8-byte '
-                     'header/Result-0 word pair. No daemon process, socket/network or '
-                     'hardware daemon state is involved')}
+            'note': ('deferred stopped-engine transactions of this host-state-only ndm:u '
+                     'controller; every reply is the real 8-byte header/Result-0 word '
+                     'pair. No daemon process, socket/network or hardware daemon state '
+                     'is involved')}

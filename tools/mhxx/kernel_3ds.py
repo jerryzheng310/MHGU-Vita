@@ -1196,9 +1196,13 @@ class NdmUserBackend(SrvServerService):
             raise ValueError('the injected daemon controller policy does not match '
                              f'{daemon_policy!r}')
         self.commands_implemented = tuple(self.daemon_controller.implemented_commands)
-        self.known_command_labels = ({str(ndm_daemons_3ds.COMMAND_OVERRIDE_DEFAULT_DAEMONS):
-                                      ndm_daemons_3ds.COMMAND_LABEL}
-                                     if self.commands_implemented else {})
+        # The label table is the CONTROLLER's own declaration (``command_labels``),
+        # so the business layer never hard-codes a concrete backend class or
+        # command id.
+        self.known_command_labels = (
+            {str(int(command)): str(label)
+             for command, label in self.daemon_controller.command_labels}
+            if self.commands_implemented else {})
         self.source_command_ids = ndm_service_3ds.SOURCE_COMMAND_IDS
         self.server_sessions: dict[int, ServerSession] = {}
         self.disconnect_count = 0
@@ -1251,10 +1255,11 @@ class NdmUserBackend(SrvServerService):
                      'refused with no reply and no Result; the three nullptr source '
                      'handlers and the alwaysSuccess stubs are never followed')
             if not self.commands_implemented else
-                    ('session lifecycle + ONE host-state-only command: 0x14 '
-                     'OverrideDefaultDaemons with the exact mask 0xF. The daemon state '
-                     'values are this host model\'s own assignment; no daemon process, '
-                     'socket/network or hardware state is involved'),
+                    ('session lifecycle + '
+                     f'{list(self.commands_implemented)} host-state-only command(s) with '
+                     'the exact pinned parameters only. The daemon state values are this '
+                     'host model\'s own assignment; no daemon process, socket/network or '
+                     'hardware state is involved'),
         }
 
 
@@ -2322,7 +2327,7 @@ run; there is no default success for any other service.
             # endpoint (superset profile), the srv: process identity, the running
             # kernel-TLS thread/manager and the exheader process record. Nothing
             # here is enabled implicitly.
-            raise ValueError('azahar-override-all-state requires the real ndm:u endpoint '
+            raise ValueError(f'{ndm_daemons} requires the real ndm:u endpoint '
                              '(service-handles apt-a-and-ndm-u), app-notifications srv '
                              'protocol, srv-connect kernel, kernel-tls, an exheader '
                              'process and a real ThreadManager (--threading)')

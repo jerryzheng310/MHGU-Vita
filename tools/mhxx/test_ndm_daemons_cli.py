@@ -136,9 +136,13 @@ class TinyController(ndm_daemons_3ds.DaemonController):
                 or not words[0].known or words[0].value != 0xF):
             return {'ok': False, 'reason': 'tiny_request_not_supported',
                     'detail': 'tiny backend only serves 0x14/0xF'}
-        return {'ok': True, 'command_id': 0x14, 'mask': 0xF,
+        return {'ok': True, 'kind': ndm_daemons_3ds.KIND_OVERRIDE,
+                'command_id': 0x14, 'mask': 0xF, 'param': 0xF,
                 'header': ndm_daemons_3ds.OVERRIDE_HEADER, 'normal_words': 1,
-                'translate_words': 0, 'request_bytes': 8,
+                'translate_words': 0, 'request_byte_count': 8,
+                'request_bytes': bytes.fromhex('400014000f000000'),
+                'reply_words': (ndm_daemons_3ds.OVERRIDE_HEADER, 0),
+                'command_label': 'tiny backend command 0x14',
                 'host_state_only': True, 'real_daemon_process': False,
                 'network_io': False}
 
