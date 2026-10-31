@@ -61,7 +61,16 @@ typedef enum {
     GR_E_MAP_INVALID = 11,
     GR_E_BACKEND_NOT_IMPLEMENTED = 12,
     GR_E_HLE_UNIMPLEMENTED = 13,
-    GR_E_LOG_UNAVAILABLE = 14
+    GR_E_LOG_UNAVAILABLE = 14,
+    /* Segmented guest memory: explicit permission/knownness refusals. */
+    GR_E_MAP_READONLY = 15, /* store into a backed read-only region              */
+    GR_E_MAP_UNKNOWN = 16,  /* read of tracked bytes no guest store established  */
+    /* Bounded entry-backend stop reasons.  NONE of these means "game running". */
+    GR_E_BACKEND_BUDGET = 17,         /* semantic budget exhausted mid-path       */
+    GR_E_BACKEND_ENTRY_COMPLETE = 18, /* BX returned to 0x00100004; next block unsupported */
+    GR_E_BACKEND_PIN_MISMATCH = 19,   /* pinned original bytes/literals differ    */
+    GR_E_BACKEND_FAULT = 20,          /* fail-closed guest-state/memory fault      */
+    GR_E_BACKEND_UNSUPPORTED = 21     /* unsupported mode/target (e.g. Thumb)      */
 } gr_status;
 
 const char *gr_status_name(gr_status status);

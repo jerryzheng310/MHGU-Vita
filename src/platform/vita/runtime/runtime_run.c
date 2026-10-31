@@ -1,10 +1,13 @@
 #include "runtime_run.h"
 
 #include "backend.h"
+#include "backend_entry.h"
+#include "guest_layout.h"
 #include "guest_map.h"
 
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* Pinned digests of the user-supplied input files.  These are facts about the
@@ -23,6 +26,13 @@ static const char GR_CRS_NAME[] = "static.crs";
 /* Offset inside the CONFIG_MEMORY page that the host run stopped on
  * (Thumb 0x1007C8 reading the unit_info byte at 0x1FF80014). */
 #define GR_CONFIG_UNIT_INFO_OFFSET 0x14u
+
+/* Host-side poison for BSS backing.  It is deliberately NOT zero: zero is what
+ * the original STRLO loop has to produce, so a poison byte proves the fill was
+ * performed by the guest path rather than pre-seeded. */
+#define GR_BSS_POISON 0xA5u
+
+#define GR_BSS_WITNESS_WORDS 8u
 
 const char *gr_state_name(gr_state state)
 {
@@ -43,6 +53,12 @@ const char *gr_state_name(gr_state state)
         return "IMAGE_READY_BACKEND_NOT_IMPLEMENTED";
     case GR_STATE_BACKEND_FAILED:
         return "BACKEND_FAILED";
+    case GR_STATE_BACKEND_BUDGET_STOP:
+        return "BACKEND_BUDGET_STOP";
+    case GR_STATE_ENTRY_BSS_COMPLETE:
+        return "ENTRY_BSS_COMPLETE_NEXT_BLOCK_UNSUPPORTED";
+    case GR_STATE_BACKEND_UNSUPPORTED:
+        return "BACKEND_UNSUPPORTED";
     default:
         return "UNKNOWN";
     }
@@ -63,6 +79,20 @@ void gr_outcome_init(gr_outcome *outcome)
     outcome->config_memory_probe_status = GR_OK;
     outcome->backend_available = 0;
     outcome->instructions_executed = 0u;
+    outcome->backend_name[0] = '\0';
+    outcome->attempted_execution = 0;
+    outcome->guest_semantic_steps = 0u;
+    outcome->guest_memory_writes = 0u;
+    outcome->guest_state_known = 0;
+    outcome->guest_arm_state = 0;
+    outcome->guest_r_known_mask = 0u;
+    outcome->guest_cpsr_nzcv = 0u;
+    outcome->guest_cpsr_known = 0u;
+    outcome->bss_bytes = 0u;
+    outcome->bss_words_total = 0u;
+    outcome->bss_words_known = 0u;
+    outcome->guest_bss_complete = 0;
+    outcome->bss_witness_count = 0u;
     outcome->reason[0] = '\0';
 }
 
@@ -71,8 +101,7 @@ static void set_reason(gr_outcome *outcome, const char *text)
     if (outcome == NULL || text == NULL) {
         return;
     }
-    strncpy(outcome->reason, text, sizeof(outcome->reason) - 1u);
-    outcome->reason[sizeof(outcome->reason) - 1u] = '\0';
+    (void)snprintf(outcome->reason, sizeof(outcome->reason), "%s", text);
 }
 
 /* Join asset_dir + name with an explicit overflow check; never truncates. */
@@ -152,6 +181,21 @@ gr_status gr_session_open(gr_session *session, const gr_config *config,
     return gr_session_open_with_specs(session, config, source, specs, log, outcome);
 }
 
+/* Release the owned segment buffers.  Called from gr_session_close() so every
+ * failure path (including a partial load) has exactly one cleanup. */
+static void release_segments(gr_session *session)
+{
+    free(session->data_copy);
+    session->data_copy = NULL;
+    session->data_copy_len = 0u;
+    free(session->bss);
+    session->bss = NULL;
+    free(session->bss_known);
+    session->bss_known = NULL;
+    session->bss_len = 0u;
+    session->layout_ready = 0;
+}
+
 void gr_session_close(gr_session *session)
 {
     if (session == NULL) {
@@ -160,9 +204,86 @@ void gr_session_close(gr_session *session)
     gr_asset_release(&session->code);
     gr_asset_release(&session->exheader);
     gr_asset_release(&session->crs);
+    release_segments(session);
     gr_map_init(&session->map);
     session->image_mapped = 0;
     session->opened = 0;
+}
+
+/* Build the three read-only/initialized segments plus the writable BSS.
+ *
+ *   text  verified file bytes, read-only
+ *   ro    verified file bytes, read-only
+ *   data  OWNED copy of the verified data bytes, writable (the user's file and
+ *         the loaded code buffer are never modified)
+ *   bss   OWNED backing, writable, poisoned, every word initially UNKNOWN
+ *
+ * The data page padding after data_va+data_bytes and the text/ro page padding
+ * are deliberately not mapped: they are not initialised guest data and must not
+ * be claimed as known bytes.  The BSS starts inside the data page span and is a
+ * separate region, so mapping the raw file tail can never block the BSS stores. */
+static gr_status map_segments(gr_session *session, gr_outcome *outcome, const gr_log *log)
+{
+    const gr_code_layout *layout = &session->layout;
+    gr_region_attrs text_attrs;
+    gr_region_attrs ro_attrs;
+    gr_region_attrs data_attrs;
+    gr_region_attrs bss_attrs;
+    gr_status status;
+
+    if (layout->bss_bytes == 0u || layout->bss_words == 0u) {
+        set_reason(outcome, "bss byte count is zero");
+        return GR_E_MAP_INVALID;
+    }
+    session->data_copy = (uint8_t *)malloc(layout->data_bytes);
+    session->bss = (uint8_t *)malloc(layout->bss_bytes);
+    session->bss_known = (uint8_t *)calloc(layout->bss_words, 1u);
+    if (session->data_copy == NULL || session->bss == NULL || session->bss_known == NULL) {
+        gr_log_emit(log, "runtime: segment allocation failed");
+        set_reason(outcome, "guest segment allocation failed");
+        return GR_E_OUT_OF_MEMORY;
+    }
+    memcpy(session->data_copy, session->code.data + layout->data_file_off, layout->data_bytes);
+    memset(session->bss, GR_BSS_POISON, layout->bss_bytes);
+    session->data_copy_len = layout->data_bytes;
+    session->bss_len = layout->bss_bytes;
+
+    memset(&text_attrs, 0, sizeof(text_attrs));
+    text_attrs.known_all = 1;
+    ro_attrs = text_attrs;
+    data_attrs = text_attrs;
+    data_attrs.whost = session->data_copy;
+    memset(&bss_attrs, 0, sizeof(bss_attrs));
+    bss_attrs.whost = session->bss;
+    bss_attrs.known = session->bss_known;
+    bss_attrs.granule = 4u;
+
+    status = gr_map_add_ex(&session->map, "text", GR_REGION_TEXT, layout->text_va,
+                           layout->text_bytes, session->code.data, &text_attrs);
+    if (status == GR_OK) {
+        status = gr_map_add_ex(&session->map, "ro", GR_REGION_RODATA, layout->ro_va,
+                               layout->ro_bytes, session->code.data + layout->ro_file_off,
+                               &ro_attrs);
+    }
+    if (status == GR_OK) {
+        status = gr_map_add_ex(&session->map, "data", GR_REGION_DATA, layout->data_va,
+                               layout->data_bytes, session->data_copy, &data_attrs);
+    }
+    if (status == GR_OK) {
+        status = gr_map_add_ex(&session->map, "bss", GR_REGION_BSS, layout->bss_va,
+                               layout->bss_bytes, session->bss, &bss_attrs);
+    }
+    /* CONFIG_MEMORY and the TLS slot stay declared but unbacked; the shared-time
+     * page is not registered at all.  No unit_info/TLS bytes are invented. */
+    if (status == GR_OK) {
+        status = gr_map_add(&session->map, "config-memory", GR_REGION_CONFIG_MEMORY,
+                            GR_CONFIG_MEMORY_VA, GR_CONFIG_MEMORY_LEN, NULL);
+    }
+    if (status == GR_OK) {
+        status = gr_map_add(&session->map, "tls-slot0", GR_REGION_TLS, GR_TLS_SLOT_VA,
+                            GR_TLS_SLOT_LEN, NULL);
+    }
+    return status;
 }
 
 gr_status gr_session_open_with_specs(gr_session *session, const gr_config *config,
@@ -172,6 +293,7 @@ gr_status gr_session_open_with_specs(gr_session *session, const gr_config *confi
 {
     const gr_map *map = &session->map;
     const uint8_t *span = NULL;
+    const char *layout_why = NULL;
     const char *dir;
     gr_status status;
 
@@ -220,25 +342,28 @@ gr_status gr_session_open_with_specs(gr_session *session, const gr_config *confi
     memcpy(outcome->crs_sha256, session->crs.sha256, GR_SHA256_HEX);
     outcome->crs_hash_verified = session->crs.hash_verified;
 
-    /* Address space: the decompressed .code image is mapped read-only at the
-     * documented text base.  CONFIG_MEMORY and the TLS slot are declared but
-     * deliberately NOT backed: this round has no unit_info/TLS source, so a
-     * lookup there must fail closed instead of aliasing some other buffer. */
-    status = gr_map_add(&session->map, "code", GR_REGION_CODE, GR_CODE_VA, session->code.len,
-                        session->code.data);
-    if (status == GR_OK) {
-        status = gr_map_add(&session->map, "config-memory", GR_REGION_CONFIG_MEMORY,
-                            GR_CONFIG_MEMORY_VA, GR_CONFIG_MEMORY_LEN, NULL);
+    /* Parse the exheader code-set layout before mapping anything. */
+    status = gr_code_layout_parse(session->exheader.data, session->exheader.len, session->code.len,
+                                  &session->layout, &layout_why);
+    if (status != GR_OK) {
+        gr_log_emit(log, "runtime: exheader layout rejected: %s",
+                    layout_why != NULL ? layout_why : gr_status_name(status));
+        outcome->state = GR_STATE_MAP_FAILED;
+        outcome->status = status;
+        set_reason(outcome, layout_why != NULL ? layout_why : gr_status_name(status));
+        gr_session_close(session);
+        return status;
     }
-    if (status == GR_OK) {
-        status = gr_map_add(&session->map, "tls-slot0", GR_REGION_TLS, GR_TLS_SLOT_VA,
-                            GR_TLS_SLOT_LEN, NULL);
-    }
+    session->layout_ready = 1;
+
+    status = map_segments(session, outcome, log);
     if (status != GR_OK) {
         gr_log_emit(log, "runtime: guest map setup failed: %s", gr_status_name(status));
         outcome->state = GR_STATE_MAP_FAILED;
         outcome->status = status;
-        set_reason(outcome, gr_status_name(status));
+        if (outcome->reason[0] == '\0') {
+            set_reason(outcome, gr_status_name(status));
+        }
         gr_session_close(session);
         return status;
     }
@@ -251,13 +376,13 @@ gr_status gr_session_open_with_specs(gr_session *session, const gr_config *confi
 
     /* Read the first code word back through the guest map: this is the real
      * proof that VA -> owned buffer resolution returns the file's bytes. */
-    if (gr_map_span(map, GR_CODE_VA, 4u, &span) == GR_OK) {
+    if (gr_map_span(map, session->layout.text_va, 4u, &span) == GR_OK) {
         uint32_t word = 0u;
-        if (gr_map_read_u32(map, GR_CODE_VA, &word) == GR_OK) {
+        if (gr_map_read_u32(map, session->layout.text_va, &word) == GR_OK) {
             outcome->code_word0 = word;
             outcome->code_word0_valid = 1;
-            gr_log_emit(log, "runtime: code[0x%08lx]=0x%08lx", (unsigned long)GR_CODE_VA,
-                        (unsigned long)word);
+            gr_log_emit(log, "runtime: code[0x%08lx]=0x%08lx",
+                        (unsigned long)session->layout.text_va, (unsigned long)word);
         }
     }
 
@@ -279,16 +404,66 @@ gr_status gr_session_open_with_specs(gr_session *session, const gr_config *confi
     return GR_OK;
 }
 
-gr_status gr_session_step(gr_session *session, uint32_t budget, gr_outcome *outcome,
-                          const gr_log *log)
+/* Copy a bounded, map-verified view of the entry backend's guest state into the
+ * report.  BSS knownness comes from the map (one byte per 4-byte granule); the
+ * backend's counter is cross-checked, never trusted blindly. */
+static void fill_entry_report(gr_session *session, gr_outcome *outcome,
+                              const gr_entry_witness *witness, const gr_log *log)
+{
+    uint32_t i;
+    uint32_t known_granules = 0u;
+    uint32_t total_granules = 0u;
+
+    outcome->guest_state_known = witness->state_known;
+    outcome->guest_pc = witness->pc;
+    outcome->guest_arm_state = witness->arm_state;
+    memcpy(outcome->guest_r, witness->r, sizeof(witness->r));
+    outcome->guest_r_known_mask = witness->r_known_mask;
+    outcome->guest_cpsr_nzcv = witness->cpsr_nzcv;
+    outcome->guest_cpsr_known = witness->cpsr_known;
+    outcome->guest_memory_writes = witness->memory_writes;
+    outcome->bss_bytes = witness->bss_bytes;
+    outcome->bss_words_total = witness->bss_words;
+
+    if (session->layout_ready &&
+        gr_map_known_span(&session->map, session->layout.bss_va, session->layout.bss_bytes,
+                          &known_granules, &total_granules) == GR_OK) {
+        outcome->bss_words_known = known_granules;
+        outcome->bss_words_total = total_granules;
+        if (known_granules != witness->bss_words_known) {
+            gr_log_emit(log, "runtime: WARNING bss knownness mismatch backend=%lu map=%lu",
+                        (unsigned long)witness->bss_words_known, (unsigned long)known_granules);
+        }
+    } else {
+        outcome->bss_words_known = witness->bss_words_known;
+    }
+
+    /* Bounded witness: at most 8 words, each reported known or explicitly not. */
+    outcome->bss_witness_count = 0u;
+    for (i = 0u; i < GR_BSS_WITNESS_WORDS && i < outcome->bss_words_total; ++i) {
+        uint32_t value = 0u;
+        if (gr_map_read_u32(&session->map, session->layout.bss_va + i * 4u, &value) == GR_OK) {
+            outcome->bss_witness_words[i] = value;
+            outcome->bss_witness_known[i] = 1u;
+        } else {
+            outcome->bss_witness_words[i] = 0u;
+            outcome->bss_witness_known[i] = 0u;
+        }
+        outcome->bss_witness_count += 1u;
+    }
+}
+
+gr_status gr_session_step_with_backend(gr_session *session, const gr_backend_ops *ops,
+                                       uint32_t budget, gr_outcome *outcome, const gr_log *log)
 {
     void *backend_self = NULL;
     char why[GR_REASON_MAX];
     uint32_t executed = 0u;
-    uint32_t pc = GR_CODE_VA;
+    uint32_t pc;
     gr_status status;
+    gr_entry_witness witness;
 
-    if (session == NULL || outcome == NULL) {
+    if (session == NULL || outcome == NULL || ops == NULL) {
         return GR_E_INVALID_ARG;
     }
     why[0] = '\0';
@@ -298,32 +473,87 @@ gr_status gr_session_step(gr_session *session, uint32_t budget, gr_outcome *outc
         return GR_E_INVALID_ARG;
     }
 
-    /* The null backend refuses at init, so no execution is ever attempted. */
-    status = gr_backend_null_ops.init(&backend_self, &session->map, log, why, sizeof(why));
+    status = ops->init(&backend_self, &session->map, log, why, sizeof(why));
     if (status != GR_OK) {
-        gr_log_emit(log, "runtime: backend '%s' unavailable: %s (%s)", gr_backend_null_ops.name,
-                    why, gr_status_name(status));
+        gr_log_emit(log, "runtime: backend '%s' unavailable: %s (%s)", ops->name, why,
+                    gr_status_name(status));
         outcome->backend_available = 0;
         outcome->instructions_executed = 0u;
-        outcome->state = GR_STATE_IMAGE_READY_NO_BACKEND;
+        outcome->guest_semantic_steps = 0u;
+        outcome->attempted_execution = 0;
+        if (status == GR_E_BACKEND_NOT_IMPLEMENTED) {
+            outcome->state = GR_STATE_IMAGE_READY_NO_BACKEND;
+        } else {
+            outcome->state = GR_STATE_BACKEND_FAILED;
+        }
         outcome->status = status;
         set_reason(outcome, why);
         return status;
     }
 
-    /* Unreachable today; kept so a real backend needs no new plumbing. */
-    status = gr_backend_null_ops.step(backend_self, budget, &executed, &pc, why, sizeof(why));
-    gr_backend_null_ops.fini(backend_self);
+    outcome->backend_available = 1;
+    outcome->attempted_execution = 1;
+    strncpy(outcome->backend_name, ops->name, sizeof(outcome->backend_name) - 1u);
+    outcome->backend_name[sizeof(outcome->backend_name) - 1u] = '\0';
+    pc = GR_CODE_VA;
+    status = ops->step(backend_self, budget, &executed, &pc, why, sizeof(why));
     outcome->instructions_executed = executed;
-    if (status != GR_OK) {
-        outcome->state = GR_STATE_BACKEND_FAILED;
-        outcome->status = status;
-        set_reason(outcome, why);
-        return status;
+    outcome->guest_semantic_steps = executed;
+
+    memset(&witness, 0, sizeof(witness));
+    if (gr_backend_entry_witness(backend_self, &witness) == GR_OK) {
+        fill_entry_report(session, outcome, &witness, log);
     }
-    outcome->state = GR_STATE_IMAGE_READY_NO_BACKEND;
-    outcome->status = GR_OK;
-    return GR_OK;
+    ops->fini(backend_self);
+
+    switch (status) {
+    case GR_E_BACKEND_ENTRY_COMPLETE:
+        outcome->state = GR_STATE_ENTRY_BSS_COMPLETE;
+        /* "complete" here means the original BSS loop finished through guest
+         * stores and BX returned to 0x00100004; that next block is NOT executed
+         * and this is NOT game progress. */
+        outcome->guest_bss_complete =
+            (outcome->bss_words_total > 0u && outcome->bss_words_known == outcome->bss_words_total)
+                ? 1
+                : 0;
+        break;
+    case GR_E_BACKEND_BUDGET:
+        outcome->state = GR_STATE_BACKEND_BUDGET_STOP;
+        break;
+    case GR_E_BACKEND_UNSUPPORTED:
+        outcome->state = GR_STATE_BACKEND_UNSUPPORTED;
+        break;
+    case GR_E_BACKEND_FAULT:
+    case GR_E_BACKEND_PIN_MISMATCH:
+        outcome->state = GR_STATE_BACKEND_FAILED;
+        break;
+    default:
+        outcome->state = GR_STATE_BACKEND_FAILED;
+        break;
+    }
+    outcome->status = status;
+    set_reason(outcome, why);
+    gr_log_emit(log,
+                "runtime: entry backend stop=%s steps=%lu writes=%lu pc=0x%08lx "
+                "r0=%s r1=%s r2=%s lr=%s known=0x%04lx nzcv_known=0x%02x bss_known=%lu/%lu",
+                gr_status_name(status), (unsigned long)executed,
+                (unsigned long)outcome->guest_memory_writes, (unsigned long)outcome->guest_pc,
+                (outcome->guest_r_known_mask & (1u << 0)) ? "known" : "unknown",
+                (outcome->guest_r_known_mask & (1u << 1)) ? "known" : "unknown",
+                (outcome->guest_r_known_mask & (1u << 2)) ? "known" : "unknown",
+                (outcome->guest_r_known_mask & (1u << 14)) ? "known" : "unknown",
+                (unsigned long)outcome->guest_r_known_mask,
+                (unsigned int)outcome->guest_cpsr_known, (unsigned long)outcome->bss_words_known,
+                (unsigned long)outcome->bss_words_total);
+    return status;
+}
+
+gr_status gr_session_step(gr_session *session, uint32_t budget, gr_outcome *outcome,
+                          const gr_log *log)
+{
+    /* Historical null-backend path, kept byte-for-byte in behaviour so earlier
+     * tests and the "no backend installed" report stay valid. */
+    return gr_session_step_with_backend(session, &gr_backend_null_ops, budget, outcome, log);
 }
 
 int gr_exit_code_for(gr_status run_status, const gr_outcome *outcome, int log_available,
@@ -333,10 +563,20 @@ int gr_exit_code_for(gr_status run_status, const gr_outcome *outcome, int log_av
     if (!log_available || !state_written || log_write_errors != 0) {
         return GR_EXIT_REPORT_FAILED;
     }
-    if (run_status == GR_OK) {
+    switch (run_status) {
+    case GR_OK:
+    case GR_E_BACKEND_NOT_IMPLEMENTED:
+    case GR_E_BACKEND_ENTRY_COMPLETE:
+    case GR_E_BACKEND_BUDGET:
+    case GR_E_BACKEND_UNSUPPORTED:
+        /* Non-zero on purpose: a bounded entry fragment is not the engine. */
         return GR_EXIT_NO_BACKEND;
+    case GR_E_BACKEND_FAULT:
+    case GR_E_BACKEND_PIN_MISMATCH:
+        return GR_EXIT_BACKEND_FAULT;
+    default:
+        return GR_EXIT_LOAD_FAILED;
     }
-    return GR_EXIT_LOAD_FAILED;
 }
 
 gr_status gr_runtime_run(const gr_config *config, const gr_asset_source *source, const gr_log *log,
@@ -354,8 +594,26 @@ gr_status gr_runtime_run(const gr_config *config, const gr_asset_source *source,
         status = gr_session_step(&session, 0u, outcome, log);
     }
     /* Assets are released here: the image only has to outlive the backend that
-     * uses it, and there is no backend yet.  A future long-lived session will
-     * hold the session open across steps instead of calling this wrapper. */
+     * uses it, and there is no long-lived session yet. */
+    gr_session_close(&session);
+    return status;
+}
+
+gr_status gr_runtime_run_with_backend(const gr_config *config, const gr_asset_source *source,
+                                      const gr_log *log, const gr_backend_ops *ops,
+                                      uint32_t budget, gr_outcome *outcome)
+{
+    gr_session session;
+    gr_status status;
+
+    if (outcome == NULL || ops == NULL) {
+        return GR_E_INVALID_ARG;
+    }
+    memset(&session, 0, sizeof(session));
+    status = gr_session_open(&session, config, source, log, outcome);
+    if (status == GR_OK) {
+        status = gr_session_step_with_backend(&session, ops, budget, outcome, log);
+    }
     gr_session_close(&session);
     return status;
 }

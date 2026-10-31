@@ -25,8 +25,13 @@ typedef struct {
     const char *name;
     /* Returns GR_OK only if the backend is genuinely ready to execute. */
     gr_status (*init)(void **self, const gr_map *map, const gr_log *log, char *why, size_t why_len);
-    /* Executes at most `budget` guest instructions from *pc.  On GR_OK it sets
-     * *executed and updates *pc.  Any other status must leave *executed == 0. */
+    /* Executes at most `budget` guest instructions from *pc.  A backend reports
+     * *executed and updates *pc for every stop reason, including a stop that is
+     * not GR_OK: the entry backend returns an honest stop (budget exhausted /
+     * entry complete / unsupported / fault) after doing real work, and reporting
+     * zero there would hide the work.  The count may never exceed the number of
+     * semantic steps actually evaluated.  A backend that cannot execute at all
+     * (the null backend) returns GR_E_BACKEND_NOT_IMPLEMENTED with *executed == 0. */
     gr_status (*step)(void *self, uint32_t budget, uint32_t *executed, uint32_t *pc, char *why,
                       size_t why_len);
     void (*fini)(void *self);

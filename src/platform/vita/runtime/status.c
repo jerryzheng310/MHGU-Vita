@@ -33,6 +33,20 @@ const char *gr_status_name(gr_status status)
         return "hle-unimplemented";
     case GR_E_LOG_UNAVAILABLE:
         return "log-unavailable";
+    case GR_E_MAP_READONLY:
+        return "map-readonly";
+    case GR_E_MAP_UNKNOWN:
+        return "map-unknown";
+    case GR_E_BACKEND_BUDGET:
+        return "backend-budget-exhausted";
+    case GR_E_BACKEND_ENTRY_COMPLETE:
+        return "backend-entry-complete-next-block-unsupported";
+    case GR_E_BACKEND_PIN_MISMATCH:
+        return "backend-pin-mismatch";
+    case GR_E_BACKEND_FAULT:
+        return "backend-guest-fault";
+    case GR_E_BACKEND_UNSUPPORTED:
+        return "backend-unsupported";
     default:
         return "unknown-status";
     }

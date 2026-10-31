@@ -25,8 +25,8 @@ GLIBC_HEADERS ?= $(ROOT)/build/verification-deps/ndm-suspend-six-v1/glibc-header
 
 CFLAGS := -std=c11 -O2 -Wall -Wextra -Werror -I$(RUNTIME_DIR)
 
-PORTABLE_SRCS := sha256.c log.c status.c guest_map.c guest_image.c \
-                 backend_null.c hle_bridge.c runtime_run.c \
+PORTABLE_SRCS := sha256.c log.c status.c guest_map.c guest_layout.c guest_image.c \
+                 backend_null.c backend_entry.c hle_bridge.c runtime_run.c \
                  asset_read.c log_file.c
 OBJS := $(addprefix $(OUT)/,$(PORTABLE_SRCS:.c=.o)) $(OUT)/host_test.o
 BIN := $(OUT)/host_test
@@ -67,6 +67,23 @@ run: preflight $(BIN)
 # unchanged afterwards. Kept separate from `run` so it never gates the suite.
 review-repro: preflight $(REPRO_BIN)
 	CPATH=$(GLIBC_HEADERS) $(REPRO_BIN)
+
+# --- paired-comparison driver (preparation only; never runs the original) -----
+# Links the production portable sources and exports the real bounded-backend
+# state for a future paired oracle comparison.  This batch only builds it and
+# runs --help/--self-test with generated files; the original image is untouched.
+.PHONY: entry-compare-driver
+
+ENTRY_DRIVER_BIN := $(OUT)/entry_compare_driver
+ENTRY_DRIVER_OBJS := $(addprefix $(OUT)/,$(PORTABLE_SRCS:.c=.o)) $(OUT)/entry_compare_driver.o
+
+$(OUT)/entry_compare_driver.o: entry_compare_driver.c $(RUNTIME_DIR)/*.h | $(OUT)
+	CPATH=$(GLIBC_HEADERS) $(CC) $(CFLAGS) -c $< -o $@
+
+$(ENTRY_DRIVER_BIN): $(ENTRY_DRIVER_OBJS)
+	CPATH=$(GLIBC_HEADERS) $(CC) $(CFLAGS) -o $@ $(ENTRY_DRIVER_OBJS)
+
+entry-compare-driver: preflight $(ENTRY_DRIVER_BIN)
 
 clean:
 	rm -rf $(OUT)

@@ -1,23 +1,26 @@
 /* PSV runtime entry point (deployable Vita target).
  *
- * This is a *runtime bootstrap*, not a game: it loads and verifies the
- * user-supplied original image, builds the guest address map, and then reports
- * that no execution backend exists yet.  It never claims to have run the
- * original engine.
+ * This is a *bounded original-entry runtime*, not a game.  It loads and verifies
+ * the user-supplied original image, builds the segmented guest address space
+ * (text/ro read-only, data writable copy, BSS writable with per-word knownness),
+ * and then runs exactly the pinned original ARM entry/BSS-initialization
+ * fragment through gr_backend_entry_ops.  It stops honestly at 0x00100004 and
+ * reports "next block unsupported"; it never claims to have run the original
+ * engine and never reports exit code 0.
  *
  * Exit codes come from gr_exit_code_for() in runtime_run.h:
- *   0  reserved: never produced this round (nothing executed)
+ *   0  reserved: never produced (a bounded fragment is not the engine)
  *   1  loader/validation failure (missing, truncated, overlarge, short read,
- *      hash mismatch, map failure)
- *   2  image loaded and verified, but no execution backend exists, so zero
- *      guest instructions ran
- *   3  reporting itself failed (log could not be opened, log writes failed, or
- *      the state file could not be written); the underlying run state is still
- *      recorded, it is simply not presented as a normal result
+ *      hash mismatch, map/layout failure)
+ *   2  image loaded and verified; no full execution backend ran (either no
+ *      backend installed, or only the bounded entry fragment ran)
+ *   3  reporting itself failed (log or state file could not be written)
+ *   4  backend refused guest state or guest memory (fail closed)
  *
  * Everything is written under ux0:data/mhxx/: runtime.log and
  * runtime_state.json.  The title id is MHXXPORT1.
  */
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -25,6 +28,7 @@
 #include <psp2/kernel/processmgr.h>
 #include <psp2/types.h>
 
+#include "backend_entry.h"
 #include "log_file.h"
 #include "runtime.h"
 #include "runtime_run.h"
@@ -42,67 +46,200 @@
 #define GR_STATE_PATH GR_DATA_DIR "/runtime_state.json"
 #define GR_STATE_MODE 0x1B6 /* 0666 */
 
+/* Bounded report: the whole document must stay far below 64 KiB (the record is
+ * not a place to dump 117,081 BSS words or the knownness bitmap). */
+#define GR_STATE_JSON_MAX 6144
+
+static int json_append(char *buf, size_t cap, size_t *used, const char *fmt, ...)
+{
+    va_list args;
+    int written;
+
+    if (*used >= cap) {
+        return -1;
+    }
+    va_start(args, fmt);
+    written = vsnprintf(buf + *used, cap - *used, fmt, args);
+    va_end(args);
+    if (written < 0 || (size_t)written >= cap - *used) {
+        return -1;
+    }
+    *used += (size_t)written;
+    return 0;
+}
+
+/* Registers are printed as numbers only when the guest knownness mask says the
+ * value was established by recompiled guest semantics; otherwise "null".  A
+ * zeroed host slot is not a guest-known zero and must never be printed as 0. */
+static int json_append_register(char *buf, size_t cap, size_t *used, const gr_outcome *outcome,
+                                const char *name, unsigned index, const char *separator)
+{
+    if ((outcome->guest_r_known_mask >> index) & 1u) {
+        return json_append(buf, cap, used, "    \"%s\": %lu%s\n", name,
+                           (unsigned long)outcome->guest_r[index], separator);
+    }
+    return json_append(buf, cap, used, "    \"%s\": null%s\n", name, separator);
+}
+
+static int json_append_flag(char *buf, size_t cap, size_t *used, const gr_outcome *outcome,
+                            const char *name, uint8_t mask, uint32_t value, const char *separator)
+{
+    if ((outcome->guest_cpsr_known & mask) != 0u) {
+        return json_append(buf, cap, used, "    \"%s\": %u%s\n", name,
+                           (unsigned int)((value & mask) ? 1u : 0u), separator);
+    }
+    return json_append(buf, cap, used, "    \"%s\": null%s\n", name, separator);
+}
+
 /* Writes the machine-readable state file.  Returns 0 only when the whole
  * document was written and the descriptor closed cleanly. */
 static int write_state_json(const gr_outcome *outcome, const gr_log_file *logf, int log_available)
 {
-    char json[1400];
-    int len;
+    char json[GR_STATE_JSON_MAX];
+    size_t used = 0u;
+    size_t i;
     int written;
+    int ok = 1;
     SceUID fd;
     int close_rc;
 
-    len = snprintf(json, sizeof(json),
-                   "{\n"
-                   "  \"title_id\": \"%s\",\n"
-                   "  \"kind\": \"runtime-bootstrap\",\n"
-                   "  \"state\": \"%s\",\n"
-                   "  \"status\": \"%s\",\n"
-                   "  \"backend\": \"null-unsupported\",\n"
-                   "  \"backend_available\": %d,\n"
-                   "  \"instructions_executed\": %lu,\n"
-                   "  \"attempted_execution\": %d,\n"
-                   "  \"code_len\": %lu,\n"
-                   "  \"exheader_len\": %lu,\n"
-                   "  \"crs_len\": %lu,\n"
-                   "  \"code_sha256\": \"%s\",\n"
-                   "  \"exheader_sha256\": \"%s\",\n"
-                   "  \"crs_sha256\": \"%s\",\n"
-                   "  \"code_hash_verified\": %d,\n"
-                   "  \"exheader_hash_verified\": %d,\n"
-                   "  \"crs_hash_verified\": %d,\n"
-                   "  \"mapped_regions\": %lu,\n"
-                   "  \"code_word0_valid\": %d,\n"
-                   "  \"code_word0\": %lu,\n"
-                   "  \"config_memory_probe\": \"%s\",\n"
-                   "  \"log_available\": %d,\n"
-                   "  \"log_write_errors\": %d,\n"
-                   "  \"reason\": \"%s\",\n"
-                   "  \"source_sha256\": \"%s\",\n"
-                   "  \"cc_version\": \"%s\"\n"
-                   "}\n",
-                   GR_TITLE_ID, gr_state_name(outcome->state), gr_status_name(outcome->status),
-                   outcome->backend_available, (unsigned long)outcome->instructions_executed,
-                   0 /* attempted_execution: no backend was installed */,
-                   (unsigned long)outcome->code_len, (unsigned long)outcome->exheader_len,
-                   (unsigned long)outcome->crs_len, outcome->code_sha256,
-                   outcome->exheader_sha256, outcome->crs_sha256, outcome->code_hash_verified,
-                   outcome->exheader_hash_verified, outcome->crs_hash_verified,
-                   (unsigned long)outcome->mapped_regions, outcome->code_word0_valid,
-                   (unsigned long)outcome->code_word0,
-                   gr_status_name(outcome->config_memory_probe_status), log_available,
-                   logf->write_errors, outcome->reason, GR_BUILD_SOURCE_SHA,
-                   GR_BUILD_CC_VERSION);
-    if (len < 0 || (size_t)len >= sizeof(json)) {
+    json[0] = '\0';
+    ok &= json_append(json, sizeof(json), &used, "{\n");
+    ok &= json_append(json, sizeof(json), &used, "  \"title_id\": \"%s\",\n", GR_TITLE_ID);
+    ok &= json_append(json, sizeof(json), &used, "  \"kind\": \"runtime-entry-bss-fragment\",\n");
+    ok &= json_append(json, sizeof(json), &used, "  \"state\": \"%s\",\n",
+                      gr_state_name(outcome->state));
+    ok &= json_append(json, sizeof(json), &used, "  \"status\": \"%s\",\n",
+                      gr_status_name(outcome->status));
+    ok &= json_append(json, sizeof(json), &used, "  \"backend\": \"%s\",\n",
+                      outcome->backend_name[0] != '\0' ? outcome->backend_name
+                                                       : "null-unsupported");
+    ok &= json_append(json, sizeof(json), &used, "  \"backend_available\": %d,\n",
+                      outcome->backend_available);
+    ok &= json_append(json, sizeof(json), &used, "  \"attempted_execution\": %d,\n",
+                      outcome->attempted_execution);
+    ok &= json_append(json, sizeof(json), &used, "  \"instructions_executed\": %lu,\n",
+                      (unsigned long)outcome->instructions_executed);
+    ok &= json_append(json, sizeof(json), &used, "  \"guest_semantic_steps\": %lu,\n",
+                      (unsigned long)outcome->guest_semantic_steps);
+    ok &= json_append(json, sizeof(json), &used, "  \"guest_memory_writes\": %lu,\n",
+                      (unsigned long)outcome->guest_memory_writes);
+    ok &= json_append(json, sizeof(json), &used, "  \"code_len\": %lu,\n",
+                      (unsigned long)outcome->code_len);
+    ok &= json_append(json, sizeof(json), &used, "  \"exheader_len\": %lu,\n",
+                      (unsigned long)outcome->exheader_len);
+    ok &= json_append(json, sizeof(json), &used, "  \"crs_len\": %lu,\n",
+                      (unsigned long)outcome->crs_len);
+    ok &= json_append(json, sizeof(json), &used, "  \"code_sha256\": \"%s\",\n",
+                      outcome->code_sha256);
+    ok &= json_append(json, sizeof(json), &used, "  \"exheader_sha256\": \"%s\",\n",
+                      outcome->exheader_sha256);
+    ok &= json_append(json, sizeof(json), &used, "  \"crs_sha256\": \"%s\",\n",
+                      outcome->crs_sha256);
+    ok &= json_append(json, sizeof(json), &used, "  \"code_hash_verified\": %d,\n",
+                      outcome->code_hash_verified);
+    ok &= json_append(json, sizeof(json), &used, "  \"exheader_hash_verified\": %d,\n",
+                      outcome->exheader_hash_verified);
+    ok &= json_append(json, sizeof(json), &used, "  \"crs_hash_verified\": %d,\n",
+                      outcome->crs_hash_verified);
+    ok &= json_append(json, sizeof(json), &used, "  \"mapped_regions\": %lu,\n",
+                      (unsigned long)outcome->mapped_regions);
+    ok &= json_append(json, sizeof(json), &used, "  \"code_word0_valid\": %d,\n",
+                      outcome->code_word0_valid);
+    ok &= json_append(json, sizeof(json), &used, "  \"code_word0\": %lu,\n",
+                      (unsigned long)outcome->code_word0);
+    ok &= json_append(json, sizeof(json), &used, "  \"config_memory_probe\": \"%s\",\n",
+                      gr_status_name(outcome->config_memory_probe_status));
+
+    /* Guest CPU view.  Unknown values are null, never 0. */
+    ok &= json_append(json, sizeof(json), &used, "  \"guest\": {\n");
+    ok &= json_append(json, sizeof(json), &used, "    \"state_known\": %d,\n",
+                      outcome->guest_state_known);
+    if (outcome->guest_state_known) {
+        ok &= json_append(json, sizeof(json), &used, "    \"pc\": %lu,\n",
+                          (unsigned long)outcome->guest_pc);
+        ok &= json_append(json, sizeof(json), &used, "    \"arm_state\": \"%s\",\n",
+                          outcome->guest_arm_state ? "ARM" : "THUMB_UNSUPPORTED");
+    } else {
+        ok &= json_append(json, sizeof(json), &used, "    \"pc\": null,\n");
+        ok &= json_append(json, sizeof(json), &used, "    \"arm_state\": null,\n");
+    }
+    ok &= json_append(json, sizeof(json), &used, "    \"register_known_mask\": %lu,\n",
+                      (unsigned long)outcome->guest_r_known_mask);
+    ok &= json_append(json, sizeof(json), &used, "    \"registers\": {\n");
+    ok &= json_append_register(json, sizeof(json), &used, outcome, "r0", 0u, ",");
+    ok &= json_append_register(json, sizeof(json), &used, outcome, "r1", 1u, ",");
+    ok &= json_append_register(json, sizeof(json), &used, outcome, "r2", 2u, ",");
+    ok &= json_append_register(json, sizeof(json), &used, outcome, "r3", 3u, ",");
+    ok &= json_append_register(json, sizeof(json), &used, outcome, "sp", 13u, ",");
+    ok &= json_append_register(json, sizeof(json), &used, outcome, "lr", 14u, "");
+    ok &= json_append(json, sizeof(json), &used, "    },\n");
+    ok &= json_append(json, sizeof(json), &used, "    \"nzcv_known_mask\": %u,\n",
+                      (unsigned int)outcome->guest_cpsr_known);
+    ok &= json_append(json, sizeof(json), &used, "    \"nzcv\": {\n");
+    ok &= json_append_flag(json, sizeof(json), &used, outcome, "N", 0x8u, outcome->guest_cpsr_nzcv,
+                           ",");
+    ok &= json_append_flag(json, sizeof(json), &used, outcome, "Z", 0x4u, outcome->guest_cpsr_nzcv,
+                           ",");
+    ok &= json_append_flag(json, sizeof(json), &used, outcome, "C", 0x2u, outcome->guest_cpsr_nzcv,
+                           ",");
+    ok &= json_append_flag(json, sizeof(json), &used, outcome, "V", 0x1u, outcome->guest_cpsr_nzcv,
+                           "");
+    ok &= json_append(json, sizeof(json), &used, "    }\n");
+    ok &= json_append(json, sizeof(json), &used, "  },\n");
+    ok &= json_append(json, sizeof(json), &used, "  \"bss\": {\n");
+    ok &= json_append(json, sizeof(json), &used, "    \"bytes\": %lu,\n",
+                      (unsigned long)outcome->bss_bytes);
+    ok &= json_append(json, sizeof(json), &used, "    \"words_total\": %lu,\n",
+                      (unsigned long)outcome->bss_words_total);
+    ok &= json_append(json, sizeof(json), &used, "    \"words_known\": %lu,\n",
+                      (unsigned long)outcome->bss_words_known);
+    ok &= json_append(json, sizeof(json), &used, "    \"complete\": %d\n",
+                      outcome->guest_bss_complete);
+    ok &= json_append(json, sizeof(json), &used, "  },\n");
+
+    /* Bounded witness: at most 8 BSS words, each number or null by knownness. */
+    ok &= json_append(json, sizeof(json), &used, "  \"bss_witness\": {");
+    ok &= json_append(json, sizeof(json), &used, "\"count\": %lu, \"known_mask\": %u, \"words\": [",
+                      (unsigned long)outcome->bss_witness_count,
+                      (unsigned int)(outcome->bss_witness_known[0] |
+                                     (outcome->bss_witness_known[1] << 1) |
+                                     (outcome->bss_witness_known[2] << 2) |
+                                     (outcome->bss_witness_known[3] << 3) |
+                                     (outcome->bss_witness_known[4] << 4) |
+                                     (outcome->bss_witness_known[5] << 5) |
+                                     (outcome->bss_witness_known[6] << 6) |
+                                     (outcome->bss_witness_known[7] << 7)));
+    for (i = 0u; i < outcome->bss_witness_count && i < 8u; ++i) {
+        if (outcome->bss_witness_known[i]) {
+            ok &= json_append(json, sizeof(json), &used, "%s%lu", i == 0u ? "" : ", ",
+                              (unsigned long)outcome->bss_witness_words[i]);
+        } else {
+            ok &= json_append(json, sizeof(json), &used, "%snull", i == 0u ? "" : ", ");
+        }
+    }
+    ok &= json_append(json, sizeof(json), &used, "]},\n");
+
+    ok &= json_append(json, sizeof(json), &used, "  \"log_available\": %d,\n", log_available);
+    ok &= json_append(json, sizeof(json), &used, "  \"log_write_errors\": %d,\n",
+                      logf->write_errors);
+    ok &= json_append(json, sizeof(json), &used, "  \"reason\": \"%s\",\n", outcome->reason);
+    ok &= json_append(json, sizeof(json), &used, "  \"source_sha256\": \"%s\",\n",
+                      GR_BUILD_SOURCE_SHA);
+    ok &= json_append(json, sizeof(json), &used, "  \"cc_version\": \"%s\"\n", GR_BUILD_CC_VERSION);
+    ok &= json_append(json, sizeof(json), &used, "}\n");
+
+    /* The bounded report must stay far below 64 KiB including slack. */
+    if (!ok || used + 512u >= 65536u) {
         return -1;
     }
     fd = sceIoOpen(GR_STATE_PATH, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, GR_STATE_MODE);
     if (fd < 0) {
         return -1;
     }
-    written = sceIoWrite(fd, json, (SceSize)len);
+    written = sceIoWrite(fd, json, (SceSize)used);
     close_rc = sceIoClose(fd);
-    if (written != len || close_rc != 0) {
+    if (written != (int)used || close_rc != 0) {
         return -1;
     }
     return 0;
@@ -132,7 +269,8 @@ int main(void)
         log.ctx = &logf;
     }
 
-    gr_log_emit(&log, "runtime: %s bootstrap start (source=%s)", GR_TITLE_ID, GR_BUILD_SOURCE_SHA);
+    gr_log_emit(&log, "runtime: %s bounded entry runtime start (source=%s)", GR_TITLE_ID,
+                GR_BUILD_SOURCE_SHA);
     gr_log_emit(&log, "runtime: compiler=%s", GR_BUILD_CC_VERSION);
     if (!log_available) {
         /* Cannot log this: the log is the thing that failed.  The state file and
@@ -149,8 +287,11 @@ int main(void)
         outcome.status = GR_E_INVALID_ARG;
         status = GR_E_INVALID_ARG;
     } else {
-        status = gr_runtime_run(&config, &source, &log, &outcome);
-        gr_log_emit(&log, "runtime: run finished state=%s status=%s executed=%lu",
+        /* The bounded entry backend is the deployed path; the null backend stays
+         * available as the replaceable default for the old loader-only behaviour. */
+        status = gr_runtime_run_with_backend(&config, &source, &log, &gr_backend_entry_ops,
+                                             GR_ENTRY_MAX_SEMANTIC_STEPS, &outcome);
+        gr_log_emit(&log, "runtime: run finished state=%s status=%s steps=%lu",
                     gr_state_name(outcome.state), gr_status_name(outcome.status),
                     (unsigned long)outcome.instructions_executed);
     }

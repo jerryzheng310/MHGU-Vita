@@ -12,7 +12,9 @@
 #define MHXX_RUNTIME_RUN_H
 
 #include "asset_io.h"
+#include "backend.h"
 #include "guest_image.h"
+#include "guest_layout.h"
 #include "guest_map.h"
 #include "log.h"
 #include "runtime.h"
@@ -23,11 +25,13 @@
 #define GR_REASON_MAX 192
 #define GR_DEFAULT_ASSET_DIR "ux0:data/mhxx"
 
-/* Process exit codes. 0 is reserved for "work actually executed" and can never
- * be produced this round, because no execution backend exists. */
-#define GR_EXIT_LOAD_FAILED 1   /* asset/map/validation failure                */
-#define GR_EXIT_NO_BACKEND 2    /* image loaded+verified, nothing executed      */
-#define GR_EXIT_REPORT_FAILED 3 /* log/state reporting itself failed            */
+/* Process exit codes. 0 is reserved for "work actually executed" and is never
+ * produced: a bounded entry fragment that zeroed the BSS is still not the
+ * original engine, so it also exits non-zero. */
+#define GR_EXIT_LOAD_FAILED 1    /* asset/map/validation failure                */
+#define GR_EXIT_NO_BACKEND 2     /* image loaded+verified, no full engine executed */
+#define GR_EXIT_REPORT_FAILED 3  /* log/state reporting itself failed           */
+#define GR_EXIT_BACKEND_FAULT 4  /* backend refused guest state/memory          */
 
 typedef struct {
     const char *asset_dir; /* NULL -> GR_DEFAULT_ASSET_DIR */
@@ -41,7 +45,10 @@ typedef enum {
     GR_STATE_HASH_MISMATCH = 4,
     GR_STATE_MAP_FAILED = 5,
     GR_STATE_IMAGE_READY_NO_BACKEND = 6,
-    GR_STATE_BACKEND_FAILED = 7
+    GR_STATE_BACKEND_FAILED = 7,
+    GR_STATE_BACKEND_BUDGET_STOP = 8,  /* entry backend stopped at its budget      */
+    GR_STATE_ENTRY_BSS_COMPLETE = 9,   /* BX returned to 0x00100004; next unsupported */
+    GR_STATE_BACKEND_UNSUPPORTED = 10  /* e.g. a Thumb target: not implemented     */
 } gr_state;
 
 typedef struct {
@@ -65,7 +72,28 @@ typedef struct {
      * runtime must report a fail-closed status here, never a fabricated byte. */
     gr_status config_memory_probe_status;
     int backend_available;
-    uint32_t instructions_executed; /* 0 this round: no backend exists */
+    uint32_t instructions_executed; /* semantic slots actually evaluated          */
+    /* Bounded entry-backend report (batch 2).  Unknown guest state is expressed
+     * through the knownness masks below; an unknown field is never filled with
+     * a fabricated 0, and the state/JSON writer prints it as null. */
+    char backend_name[32];
+    int attempted_execution;
+    uint32_t guest_semantic_steps;
+    uint32_t guest_memory_writes;
+    int guest_state_known;
+    uint32_t guest_pc;
+    int guest_arm_state; /* 1 = ARM; 0 = Thumb target observed (unsupported)    */
+    uint32_t guest_r[16];
+    uint32_t guest_r_known_mask;
+    uint32_t guest_cpsr_nzcv;
+    uint8_t guest_cpsr_known;
+    uint32_t bss_bytes;
+    uint32_t bss_words_total;
+    uint32_t bss_words_known;
+    int guest_bss_complete; /* 1 only when every BSS word was written by the guest */
+    uint32_t bss_witness_words[8]; /* bounded witness: first 8 BSS words           */
+    uint8_t bss_witness_known[8];  /* 1 = that word is guest-known                 */
+    uint32_t bss_witness_count;
     char reason[GR_REASON_MAX];
 } gr_outcome;
 
@@ -76,6 +104,16 @@ typedef struct {
     gr_map map;
     int opened;
     int image_mapped;
+    /* Segmented original image (batch 2).  text/ro are registered directly on
+     * the verified code buffer; data and bss are OWNED writable buffers so the
+     * user's input is never modified and page padding is never mapped. */
+    gr_code_layout layout;
+    int layout_ready;
+    uint8_t *data_copy;
+    uint32_t data_copy_len;
+    uint8_t *bss;
+    uint8_t *bss_known;
+    uint32_t bss_len;
 } gr_session;
 
 const char *gr_state_name(gr_state state);
@@ -102,6 +140,12 @@ gr_status gr_session_open_with_specs(gr_session *session, const gr_config *confi
 gr_status gr_session_step(gr_session *session, uint32_t budget, gr_outcome *outcome,
                           const gr_log *log);
 
+/* Same session, explicit backend.  The entry backend returns an honest stop
+ * reason (budget / entry-BSS complete / unsupported / fault) and reports the
+ * semantic steps it really evaluated; a non-OK stop never means "no work". */
+gr_status gr_session_step_with_backend(gr_session *session, const gr_backend_ops *ops,
+                                       uint32_t budget, gr_outcome *outcome, const gr_log *log);
+
 void gr_session_close(gr_session *session);
 
 /* Exit code for the process.
@@ -114,8 +158,16 @@ void gr_session_close(gr_session *session);
 int gr_exit_code_for(gr_status run_status, const gr_outcome *outcome, int log_available,
                      int state_written, int log_write_errors);
 
-/* open + step + close convenience wrapper used by the Vita entry point. */
+/* open + step + close convenience wrapper used by the Vita entry point.  This
+ * keeps the historical null-backend path (and its tests) unchanged. */
 gr_status gr_runtime_run(const gr_config *config, const gr_asset_source *source, const gr_log *log,
                          gr_outcome *outcome);
+
+/* Same pipeline with an explicit backend.  The Vita entry point uses this with
+ * gr_backend_entry_ops to run the bounded original entry/BSS fragment; the null
+ * backend remains available as the replaceable default. */
+gr_status gr_runtime_run_with_backend(const gr_config *config, const gr_asset_source *source,
+                                      const gr_log *log, const gr_backend_ops *ops,
+                                      uint32_t budget, gr_outcome *outcome);
 
 #endif /* MHXX_RUNTIME_RUN_H */

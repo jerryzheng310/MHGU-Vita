@@ -39,11 +39,11 @@ VPK           := $(OUT)/mhxx-runtime.vpk
 # *time-stable*; it is NOT a claim that two builds are byte identical.
 SOURCE_DATE_EPOCH ?= 1700000000
 
-HDRS := runtime.h sha256.h guest_map.h asset_io.h guest_image.h log.h \
-        backend.h runtime_run.h vita_io.h asset_read.h log_file.h
+HDRS := runtime.h sha256.h guest_map.h guest_layout.h asset_io.h guest_image.h log.h \
+        backend.h backend_entry.h runtime_run.h vita_io.h asset_read.h log_file.h
 
-PORTABLE_SRCS := sha256.c log.c status.c guest_map.c guest_image.c \
-                 backend_null.c hle_bridge.c runtime_run.c \
+PORTABLE_SRCS := sha256.c log.c status.c guest_map.c guest_layout.c guest_image.c \
+                 backend_null.c backend_entry.c hle_bridge.c runtime_run.c \
                  asset_read.c log_file.c
 TARGET_SRCS   := vita_io.c vita_main.c
 

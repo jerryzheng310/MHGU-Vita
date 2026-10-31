@@ -2,6 +2,9 @@
 
 #include <string.h>
 
+/* Refusal statuses used below (GR_E_MAP_READONLY / GR_E_MAP_UNKNOWN) are
+ * declared in runtime.h, which guest_map.h includes. */
+
 gr_status gr_guest_thumb_split(uint32_t addr, uint32_t *aligned, int *is_thumb)
 {
     if (aligned == NULL || is_thumb == NULL) {
@@ -26,6 +29,10 @@ void gr_map_init(gr_map *map)
         map->regions[i].va = 0u;
         map->regions[i].len = 0u;
         map->regions[i].host = NULL;
+        map->regions[i].whost = NULL;
+        map->regions[i].known_mode = (uint8_t)GR_KNOWN_UNTRACKED;
+        map->regions[i].known = NULL;
+        map->regions[i].granule = 0u;
     }
 }
 
@@ -45,8 +52,9 @@ static int ranges_overlap(uint32_t a, uint32_t alen, uint32_t b, uint32_t blen)
     return ((uint64_t)a < b_end) && ((uint64_t)b < a_end);
 }
 
-gr_status gr_map_add(gr_map *map, const char *name, gr_region_kind kind, uint32_t va, uint32_t len,
-                     const uint8_t *host)
+static gr_status add_region(gr_map *map, const char *name, gr_region_kind kind, uint32_t va, uint32_t len,
+                            const uint8_t *host, uint8_t *whost, uint8_t known_mode, uint8_t *known,
+                            uint32_t granule)
 {
     gr_region *slot;
     size_t i;
@@ -79,15 +87,70 @@ gr_status gr_map_add(gr_map *map, const char *name, gr_region_kind kind, uint32_
     slot->va = va;
     slot->len = len;
     slot->host = host;
+    slot->whost = whost;
+    slot->known_mode = known_mode;
+    slot->known = known;
+    slot->granule = granule;
     map->count += 1u;
     return GR_OK;
 }
 
-gr_status gr_map_span(const gr_map *map, uint32_t va, uint32_t len, const uint8_t **host)
+gr_status gr_map_add(gr_map *map, const char *name, gr_region_kind kind, uint32_t va, uint32_t len,
+                     const uint8_t *host)
+{
+    return add_region(map, name, kind, va, len, host, NULL, (uint8_t)GR_KNOWN_UNTRACKED, NULL, 0u);
+}
+
+gr_status gr_map_add_ex(gr_map *map, const char *name, gr_region_kind kind, uint32_t va, uint32_t len,
+                        const uint8_t *host, const gr_region_attrs *attrs)
+{
+    uint8_t *whost = NULL;
+    uint8_t known_mode = (uint8_t)GR_KNOWN_UNTRACKED;
+    uint8_t *known = NULL;
+    uint32_t granule = 0u;
+
+    if (map == NULL || name == NULL) {
+        return GR_E_INVALID_ARG;
+    }
+    if (attrs != NULL) {
+        if (attrs->whost != NULL) {
+            /* A write pointer without a read pointer would make the region
+             * half-visible; refuse instead of guessing. */
+            if (host == NULL) {
+                return GR_E_MAP_INVALID;
+            }
+            whost = attrs->whost;
+        }
+        if (attrs->known_all && attrs->granule != 0u) {
+            return GR_E_MAP_INVALID; /* all-known and per-granule are exclusive */
+        }
+        if (attrs->known_all) {
+            known_mode = (uint8_t)GR_KNOWN_ALL;
+        } else if (attrs->granule != 0u || attrs->known != NULL) {
+            /* Tracked knownness is word-granular in this runtime: the only guest
+             * writer is a 32-bit STR and the arm of the check is 4 bytes. */
+            if (attrs->granule != 4u || attrs->known == NULL) {
+                return GR_E_MAP_INVALID;
+            }
+            if ((len % 4u) != 0u || (va % 4u) != 0u) {
+                return GR_E_MAP_INVALID;
+            }
+            known_mode = (uint8_t)GR_KNOWN_TRACKED;
+            known = attrs->known;
+            granule = attrs->granule;
+        }
+    }
+    return add_region(map, name, kind, va, len, host, whost, known_mode, known, granule);
+}
+
+/* Resolve [va, va+len) into one backed region.  Returns the region and the
+ * offset of va inside it; every failure leaves the out parameters untouched. */
+static gr_status find_span(const gr_map *map, uint32_t va, uint32_t len, const gr_region **out_region,
+                           uint32_t *out_offset)
 {
     size_t i;
 
-    if (map == NULL || host == NULL) {
+    if (map == NULL) {
         return GR_E_INVALID_ARG;
     }
     if (len == 0u) {
@@ -111,61 +174,204 @@ gr_status gr_map_span(const gr_map *map, uint32_t va, uint32_t len, const uint8_
             return GR_E_MAP_UNMAPPED; /* straddles the end of this region */
         }
         if (region->host == NULL) {
-            return GR_E_MAP_UNMAPPED; /* declared but not backed this round */
+            return GR_E_MAP_UNMAPPED; /* declared but not backed */
         }
-        *host = region->host + offset;
+        if (out_region != NULL) {
+            *out_region = region;
+        }
+        if (out_offset != NULL) {
+            *out_offset = offset;
+        }
         return GR_OK;
     }
     return GR_E_MAP_UNMAPPED;
 }
 
+/* Refuse a read of tracked bytes that no guest store has established yet. */
+static gr_status known_check(const gr_region *region, uint32_t offset, uint32_t len)
+{
+    uint32_t first;
+    uint32_t last;
+    uint32_t i;
+
+    if (region == NULL || region->known_mode != (uint8_t)GR_KNOWN_TRACKED) {
+        return GR_OK; /* all-known or diagnostic/untracked region */
+    }
+    first = offset / region->granule;
+    last = (offset + len - 1u) / region->granule;
+    for (i = first; i <= last; ++i) {
+        if (region->known[i] == 0u) {
+            return GR_E_MAP_UNKNOWN;
+        }
+    }
+    return GR_OK;
+}
+
+gr_status gr_map_span(const gr_map *map, uint32_t va, uint32_t len, const uint8_t **host)
+{
+    const gr_region *region = NULL;
+    uint32_t offset = 0u;
+    gr_status status;
+
+    if (host == NULL) {
+        return GR_E_INVALID_ARG;
+    }
+    status = find_span(map, va, len, &region, &offset);
+    if (status != GR_OK) {
+        return status;
+    }
+    *host = region->host + offset;
+    return GR_OK;
+}
+
+gr_status gr_map_span_writable(const gr_map *map, uint32_t va, uint32_t len, uint8_t **host)
+{
+    const gr_region *region = NULL;
+    uint32_t offset = 0u;
+    gr_status status;
+
+    if (host == NULL) {
+        return GR_E_INVALID_ARG;
+    }
+    status = find_span(map, va, len, &region, &offset);
+    if (status != GR_OK) {
+        return status;
+    }
+    if (region->whost == NULL) {
+        return GR_E_MAP_READONLY;
+    }
+    *host = region->whost + offset;
+    return GR_OK;
+}
+
 gr_status gr_map_read_u8(const gr_map *map, uint32_t va, uint8_t *out)
 {
-    const uint8_t *host = NULL;
+    const gr_region *region = NULL;
+    uint32_t offset = 0u;
     gr_status status;
 
     if (out == NULL) {
         return GR_E_INVALID_ARG;
     }
-    status = gr_map_span(map, va, 1u, &host);
+    status = find_span(map, va, 1u, &region, &offset);
     if (status != GR_OK) {
         return status;
     }
-    *out = host[0];
+    status = known_check(region, offset, 1u);
+    if (status != GR_OK) {
+        return status;
+    }
+    *out = region->host[offset];
     return GR_OK;
 }
 
 gr_status gr_map_read_u16(const gr_map *map, uint32_t va, uint16_t *out)
 {
-    const uint8_t *host = NULL;
+    const gr_region *region = NULL;
+    uint32_t offset = 0u;
     gr_status status;
 
     if (out == NULL) {
         return GR_E_INVALID_ARG;
     }
-    status = gr_map_span(map, va, 2u, &host);
+    status = find_span(map, va, 2u, &region, &offset);
+    if (status != GR_OK) {
+        return status;
+    }
+    status = known_check(region, offset, 2u);
     if (status != GR_OK) {
         return status;
     }
     /* CTR/ARM11 data accesses in this runtime are little-endian. */
-    *out = (uint16_t)((uint16_t)host[0] | ((uint16_t)host[1] << 8));
+    *out = (uint16_t)((uint16_t)region->host[offset] |
+                      ((uint16_t)region->host[offset + 1u] << 8));
     return GR_OK;
 }
 
 gr_status gr_map_read_u32(const gr_map *map, uint32_t va, uint32_t *out)
 {
-    const uint8_t *host = NULL;
+    const gr_region *region = NULL;
+    uint32_t offset = 0u;
+    const uint8_t *p;
     gr_status status;
 
     if (out == NULL) {
         return GR_E_INVALID_ARG;
     }
-    status = gr_map_span(map, va, 4u, &host);
+    status = find_span(map, va, 4u, &region, &offset);
     if (status != GR_OK) {
         return status;
     }
-    *out = ((uint32_t)host[0]) | ((uint32_t)host[1] << 8) | ((uint32_t)host[2] << 16) |
-           ((uint32_t)host[3] << 24);
+    status = known_check(region, offset, 4u);
+    if (status != GR_OK) {
+        return status;
+    }
+    p = region->host + offset;
+    *out = ((uint32_t)p[0]) | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+    return GR_OK;
+}
+
+gr_status gr_map_write_u32(const gr_map *map, uint32_t va, uint32_t value)
+{
+    const gr_region *region = NULL;
+    uint32_t offset = 0u;
+    uint8_t *p;
+    gr_status status;
+
+    /* Alignment is checked before resolution: an unaligned guest word store is
+     * not something this runtime models, so it must not silently split. */
+    if ((va & 3u) != 0u) {
+        return GR_E_MAP_INVALID;
+    }
+    status = find_span(map, va, 4u, &region, &offset);
+    if (status != GR_OK) {
+        return status;
+    }
+    if (region->whost == NULL) {
+        return GR_E_MAP_READONLY;
+    }
+    p = region->whost + offset;
+    p[0] = (uint8_t)(value & 0xffu);
+    p[1] = (uint8_t)((value >> 8) & 0xffu);
+    p[2] = (uint8_t)((value >> 16) & 0xffu);
+    p[3] = (uint8_t)((value >> 24) & 0xffu);
+    if (region->known_mode == (uint8_t)GR_KNOWN_TRACKED) {
+        region->known[offset / region->granule] = 1u;
+    }
+    return GR_OK;
+}
+
+gr_status gr_map_known_span(const gr_map *map, uint32_t va, uint32_t len, uint32_t *known_granules,
+                            uint32_t *total_granules)
+{
+    const gr_region *region = NULL;
+    uint32_t offset = 0u;
+    uint32_t total;
+    uint32_t known = 0u;
+    uint32_t i;
+    gr_status status;
+
+    if (known_granules == NULL || total_granules == NULL) {
+        return GR_E_INVALID_ARG;
+    }
+    status = find_span(map, va, len, &region, &offset);
+    if (status != GR_OK) {
+        return status;
+    }
+    if (region->known_mode != (uint8_t)GR_KNOWN_TRACKED) {
+        return GR_E_MAP_INVALID; /* no per-granule knownness to count */
+    }
+    if ((offset % region->granule) != 0u || (len % region->granule) != 0u) {
+        return GR_E_MAP_INVALID;
+    }
+    total = len / region->granule;
+    for (i = 0; i < total; ++i) {
+        if (region->known[offset / region->granule + i] != 0u) {
+            known += 1u;
+        }
+    }
+    *known_granules = known;
+    *total_granules = total;
     return GR_OK;
 }
 
