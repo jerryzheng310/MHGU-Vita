@@ -37,7 +37,7 @@ kernel construction owns them), but they are deliberately unimplemented:
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import apt_mutex_reacquire_record as record_bound
 import srv_ipc
@@ -606,6 +606,318 @@ def registration_record(backend: FsClientRegistrationBackend) -> dict:
     except Exception as error:  # noqa: BLE001 - a broken record is reported
         return {'type': 'unreadable_registration_record',
                 'error': type(error).__name__, 'detail': str(error)[:200]}
+
+
+# ---------------------------------------------------------------------------
+# FS-service priority seam: `SetPriority` (command 0x862)
+# ---------------------------------------------------------------------------
+#
+# Pinned source (azahar 01623d2fb707317410225c0eced82e3e0c84edc1):
+#   src/core/hle/service/fs/fs_user.cpp:1106-1115
+#       void FS_USER::SetPriority(Interface* self) {
+#           u32 priority = rp.Pop<u32>();
+#           rb = MakeBuilder(1, 0); rb.Push(ResultSuccess);
+#           LOG_DEBUG(Service_FS, "called priority={}", priority);
+#       }
+#   src/core/hle/service/fs/fs_user.cpp:1117-1128 GetPriority reads the SAME
+#       service-object field (NOT implemented in this round).
+#   src/core/hle/service/fs/fs_user.h:770 `u32 priority = -1;` is a PRIVATE
+#       member of the FS_USER service OBJECT: it is shared by every ClientSlot /
+#       session, and it is NOT a ClientSlot field, a thread priority or an
+#       archive priority.
+#
+# The pinned handler does not clamp the value, and the constructor sentinel
+# 0xFFFFFFFF was never observed as guest state: this model starts at ``None``
+# (explicit unknown) and NEVER adopts the sentinel and NEVER seeds 0.
+SET_PRIORITY = 0x862
+#: `rp.Pop<u32>()` is the ONE normal parameter (0 translate words) -> 0x40.
+SET_PRIORITY_REQUEST_HEADER = 0x08620040
+#: `MakeBuilder(1, 0); Push(ResultSuccess)` -> header + Result 0 = 8 bytes, which
+#: is BYTE-IDENTICAL to the request payload (the zero value makes the two equal):
+#: a write into the command buffer can therefore never be proven by a byte
+#: difference; the real receipt is the uc.mem_write + readback + the kernel-write
+#: ledger + the model state delta.
+SET_PRIORITY_REPLY_WIRE_WORDS = (0x08620040, 0x00000000)
+SET_PRIORITY_REPLY_BYTES = 8
+SET_PRIORITY_DECLARED_SPAN = 8
+#: The ONLY value this round accepts: the exact u32 zero the original guest sent.
+SET_PRIORITY_ZERO = 0
+SET_PRIORITY_REQUEST_HEX = '4000620800000000'
+SET_PRIORITY_INITIAL = None
+SET_PRIORITY_SOURCE = (
+    'azahar 01623d2fb707317410225c0eced82e3e0c84edc1 '
+    'src/core/hle/service/fs/fs_user.cpp:1106-1115 (Pop<u32> priority, '
+    'MakeBuilder(1,0), Push(ResultSuccess), LOG_DEBUG - no clamp, no other '
+    'state touched); fs_user.h:770 u32 priority = -1 in the FS_USER service '
+    'OBJECT (shared by every session, not per ClientSlot/thread/archive); '
+    'GetPriority at fs_user.cpp:1117-1128 reads the same field and is NOT '
+    'implemented here')
+
+#: Explicit default-off policy values of ``--fs-user-priority``.
+FS_USER_PRIORITY_POLICIES = ('none', 'set-zero')
+FS_USER_PRIORITY_SET_ZERO = 'set-zero'
+
+
+def validate_set_priority(snapshot) -> dict:
+    """Validate the EXACT 0x862 request; unknown shapes get a precise refusal.
+
+    Accepted (whole-word matches, never a masked subset):
+      header ``0x08620040`` (command 0x862, 1 normal, 0 translate),
+      normal word 0 == ``0`` (an exact ``int``; ``bool`` is NOT an int here),
+      every one of the 8 declared bytes guest-written.
+
+    Any other u32, a partial/unknown 8-byte span, extra or translate words and
+    every other header are refused here with NO reply and NO Result word.
+    """
+    def refuse(reason: str, detail: str, **extra) -> dict:
+        return {'ok': False, 'reason': reason, 'detail': detail,
+                'command_id': SET_PRIORITY, 'reply_sent': False,
+                'result_code_fabricated': False, 'guest_state_changed': False,
+                **extra}
+
+    if snapshot is None:
+        return refuse('fs_user_priority_missing_request',
+                      'no validated command-buffer snapshot exists, so no 0x862 '
+                      'request is interpreted and no reply is produced')
+    header = snapshot.header
+    if not (isinstance(header.known, bool) and header.known
+            and type(header.value) is int):
+        return refuse('fs_user_priority_request_not_fully_guest_known',
+                      'the 4-byte command header is not fully guest-written; it is '
+                      'reported unknown and never treated as a zero 0x08620040 header')
+    if header.value != SET_PRIORITY_REQUEST_HEADER:
+        return refuse('fs_user_priority_header_unsupported',
+                      'only the exact 8-byte 0x08620040 request is accepted; command '
+                      '0x801, GetPriority 0x863 and every other header or parameter '
+                      'count is unsupported', header=hex(header.value))
+    normal, translate = snapshot.normal_words, snapshot.translate_words
+    if len(normal) != 1 or len(translate) != 0:
+        return refuse('fs_user_priority_parameter_count_unsupported',
+                      'the 0x862 request declares exactly 1 normal and 0 translate '
+                      'words; any other count is refused',
+                      normal_words=len(normal), translate_words=len(translate))
+    if not all(w.known and type(w.value) is int for w in normal):
+        return refuse('fs_user_priority_request_not_fully_guest_known',
+                      'not every declared request byte was written by the original '
+                      'guest; an unknown word is never treated as zero')
+    priority = normal[0].value
+    if priority != SET_PRIORITY_ZERO:
+        return refuse('fs_user_priority_value_unsupported',
+                      'only the exact u32 zero is accepted this round; no other '
+                      'priority value is clamped, masked or auto-supported',
+                      priority=hex(priority))
+    return {'ok': True, 'reason': None, 'command_id': SET_PRIORITY,
+            'header': header.value, 'priority': priority,
+            'priority_is_u32_zero': True, 'normal_words': 1, 'translate_words': 0,
+            'declared_span_bytes': SET_PRIORITY_DECLARED_SPAN,
+            'address': snapshot.command_buffer,
+            'words': (header.value, priority),
+            'request_hex': SET_PRIORITY_REQUEST_HEX,
+            'request_equals_reply_bytes': True,
+            'reply_sent': False, 'result_code_fabricated': False,
+            'guest_state_changed': False, 'source': SET_PRIORITY_SOURCE}
+
+
+class FsUserPriorityController:
+    """Replaceable FS-service priority seam (default: fail closed).
+
+    Ownership: exactly ONE controller belongs to the ONE shared
+    :class:`kernel_3ds.FsUserBackend`; the backend binds itself as the owner at
+    construction (``bind``), and the ONE state field (``fs_user_priority``) plus
+    the host metric (``priority_writes``) live on that shared service object -
+    never on a typed session ref.  Two sessions of the same backend therefore
+    observe the SAME value, close/reconnect does not reset it, and another
+    kernel/backend is isolated.
+
+    Every method is only ever called inside the stopped-engine protected region
+    (never from the SVC hook): ``prepare`` and ``expected_priority`` are
+    READ-ONLY, ``apply`` is the ONE mutator and returns the host receipt, and the
+    private state stays opaque (``snapshot``/``restore``/``same_state``).  The
+    opaque snapshot is interpreted ONLY by its owner.
+    """
+
+    type = 'FsUserPriorityController'
+    command = SET_PRIORITY
+    implements_getter = False
+    #: The ONE live shared FS service object this controller writes.  It is an
+    #: opaque host object (``kernel_3ds.FsUserBackend``); the controller itself
+    #: never imports the kernel module, so the binding stays a one-way reference.
+    owner: Any = None
+    #: The TOP provider's opaque snapshot owns the shared service field it writes,
+    #: so the deferred transaction restores it exactly ONCE.
+    owns_owner_snapshot: bool = True
+    supported_commands: tuple[int, ...] = ()
+
+    def __init__(self, owner: Any = None) -> None:
+        self.owner = owner
+        self.writes = 0
+        self.refusals = 0
+
+    def bind(self, owner) -> bool:
+        """Operator/backend-time binding to the ONE live shared FS service."""
+        if getattr(owner, 'priority_controller', None) is not self:
+            return False
+        self.owner = owner
+        return True
+
+    def available(self) -> bool:
+        return False
+
+    def supports(self, command_id) -> bool:
+        return type(command_id) is int and command_id in self.supported_commands
+
+    def prepare(self, plan) -> dict:
+        return {'ok': False, 'reason': 'fs_user_priority_unimplemented',
+                'detail': ('this priority controller implements no fs:USER '
+                           'SetPriority'), 'internal_error': False,
+                'reply_sent': False, 'result_code_fabricated': False}
+
+    def expected_priority(self, plan) -> int | None:  # noqa: ARG002 - independent
+        return None
+
+    def apply(self, plan) -> dict:  # noqa: ARG002 - the ONE real mutator
+        return {'ok': False, 'reason': 'fs_user_priority_unimplemented',
+                'detail': 'this priority controller writes no service state',
+                'guest_state_changed': False}
+
+    def record_completion(self) -> None:
+        return None
+
+    def snapshot(self) -> object:
+        return None
+
+    def restore(self, snapshot) -> bool | None:
+        return None
+
+    def same_state(self, before, after) -> bool:
+        try:
+            return bool(before == after)
+        except Exception:  # noqa: BLE001 - an uncomparable opaque snapshot differs
+            return False
+
+    def as_record(self) -> dict:
+        return {'type': self.type, 'command': hex(SET_PRIORITY),
+                'implemented': False, 'getter_implemented': False,
+                'priority': None, 'priority_known': False, 'writes': None,
+                'note': ('fail-closed priority seam: no FS service priority state is '
+                         'seeded, adopted or written')}
+
+
+class FailClosedFsUserPriority(FsUserPriorityController):
+    """Default controller: 0x862 stays the published unimplemented boundary."""
+
+    type = 'FailClosedFsUserPriority'
+
+
+class SourceZeroFsUserPriority(FsUserPriorityController):
+    """The ONE source-backed operation: ``SetPriority`` of the exact u32 zero.
+
+    ``fs_user.cpp:1106-1115`` persists nothing but the service-object field, so
+    the only real mutation is ``owner.fs_user_priority = 0`` (from an explicit
+    unknown ``None``); the reply is the 8-byte ``[0x08620040, 0]`` pair, which is
+    byte-identical to the request.  No SDK version, program id, archive, RomFS
+    mount, file I/O, PID binding, thread priority or scheduler state is touched.
+    """
+
+    type = 'SourceZeroFsUserPriority'
+    supported_commands = (SET_PRIORITY,)
+
+    def available(self) -> bool:
+        return self.owner is not None
+
+    def _owner_of(self, plan) -> Any:
+        """The ONE live shared FS service of this plan, or None."""
+        owner = self.owner
+        if owner is None or plan is None or plan.backend is not owner:
+            return None
+        if getattr(owner, 'priority_controller', None) is not self:
+            return None
+        return owner
+
+    def prepare(self, plan) -> dict:
+        """READ-ONLY: only re-state the sealed plan's acceptance."""
+        owner = self._owner_of(plan)
+        if owner is None:
+            return {'ok': False, 'reason': 'fs_user_priority_controller_unbound',
+                    'detail': ('the controller is not bound to the live shared '
+                               'fs:USER backend of this plan'),
+                    'internal_error': False, 'reply_sent': False}
+        expected = self.expected_priority(plan)
+        if type(plan.expected_priority) is not int or plan.expected_priority != expected:
+            return {'ok': False, 'reason': 'fs_user_priority_value_unsupported',
+                    'detail': ('the sealed expectation is not the accepted u32 zero; '
+                               'nothing is written'),
+                    'internal_error': False, 'reply_sent': False}
+        return {'ok': True, 'command_id': SET_PRIORITY,
+                'expected_priority': expected,
+                'priority_before': owner.fs_user_priority,
+                'implements_getter': False, 'reply_sent': False,
+                'result_code_fabricated': False, 'guest_state_changed': False}
+
+    def expected_priority(self, plan) -> int:  # noqa: ARG002 - pinned source value
+        return SET_PRIORITY_ZERO
+
+    def apply(self, plan) -> dict:
+        """THE ONE real mutation of the shared FS service object."""
+        owner = self._owner_of(plan)
+        if owner is None:
+            return {'ok': False, 'reason': 'fs_user_priority_controller_unbound',
+                    'detail': ('the controller is not bound to the live shared '
+                               'fs:USER backend of this plan'),
+                    'guest_state_changed': False}
+        previous = owner.fs_user_priority
+        owner.fs_user_priority = SET_PRIORITY_ZERO
+        readback = owner.fs_user_priority
+        owner.priority_writes += 1
+        self.writes += 1
+        return {'ok': True, 'previous': previous, 'written': SET_PRIORITY_ZERO,
+                'readback': readback, 'host_writes': 1,
+                'getter_implemented': False,
+                'note': ('the shared FS service object field is the ONLY mutated '
+                         'state; no SDK/program id/archive/RomFS/IO/PID/scheduler '
+                         'state is touched')}
+
+    def snapshot(self) -> object:
+        owner = self.owner
+        if owner is None:
+            return None
+        return (owner.fs_user_priority, self.writes)
+
+    def restore(self, snapshot) -> bool | None:
+        owner = self.owner
+        if snapshot is None or owner is None:
+            return None
+        value, writes = snapshot
+        owner.fs_user_priority = value
+        self.writes = writes
+        return (owner.fs_user_priority == value and self.writes == writes)
+
+    def as_record(self) -> dict:
+        owner = self.owner
+        value = None if owner is None else owner.fs_user_priority
+        return {'type': self.type, 'command': hex(SET_PRIORITY),
+                'implemented': True, 'getter_implemented': False,
+                'priority': value, 'priority_known': type(value) is int,
+                'writes': None if owner is None else owner.priority_writes,
+                'source_initial': ('unknown (the source u32 sentinel 0xFFFFFFFF is NOT '
+                                   'adopted and 0 is never seeded)'),
+                'shared_service_state': True}
+
+
+def priority_for(controller=None) -> FsUserPriorityController:
+    """The injected controller or the fail-closed default; never None."""
+    return controller if controller is not None else FailClosedFsUserPriority()
+
+
+def priority_record(controller: FsUserPriorityController) -> dict:
+    """Data-only priority record; a hostile ``as_record`` cannot escape."""
+    try:
+        record = controller.as_record()
+        return record if isinstance(record, dict) else {'type': 'unreadable_priority_record'}
+    except Exception as error:  # noqa: BLE001 - a broken record is reported
+        return {'type': 'unreadable_priority_record',
+                'error': type(error).__name__,
+                'detail': record_bound.bounded_text(str(error)[:200])}
 
 
 #: A hostile ``__str__`` is only called when the class did NOT override the

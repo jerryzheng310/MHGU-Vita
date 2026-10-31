@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import math
 
 import apt_mutex_reacquire_record as record_bound
 import exclusive_boot
@@ -89,15 +90,109 @@ WRAPPER_SOURCE = ('references/repacks/3ds_pack/decrypted/exefs/code.decompressed
                   'APT/NDM ands/bmi templates)')
 
 
-def _pinned_wrapper_bytes(uc, trap_pc) -> dict:
+class NativeWrapperSpec:
+    """ONE allowlisted pinned source wrapper: opcodes + pc-relative literal.
+
+    The runner NEVER accepts a guest/plugin-chosen opcode block: a deferred
+    operation names its kind, and the registry below maps that kind to the exact
+    words/offset read from the immutable decompressed code image.  The
+    ``and/cmp/ldrge/pop`` tail is at ``tail_index`` of ``words`` (so the SVC is
+    at ``tail_index - 1``), which is the ONLY difference between the two pinned
+    wrappers this model knows.
+    """
+
+    __slots__ = ('kind', 'words', 'raw', 'literal', 'tail_index', 'source',
+                 'watch_role', 'stop_reason', 'commit_note', 'records_attr',
+                 'tls_offset')
+
+    def __init__(self, *, kind, words, literal, tail_index, source, watch_role,
+                 stop_reason, commit_note, records_attr, tls_offset=0x84):
+        self.kind = kind
+        self.words = tuple(int(word) & 0xFFFFFFFF for word in words)
+        self.raw = b''.join(word.to_bytes(4, 'little') for word in self.words)
+        self.literal = int(literal) & 0xFFFFFFFF
+        self.tail_index = int(tail_index)
+        self.source = source
+        self.watch_role = watch_role
+        self.stop_reason = stop_reason
+        self.commit_note = commit_note
+        #: The runner's bounded record family this operation publishes into.  The
+        #: witness only counts a binding as live while its OWN family still holds
+        #: the record, so a 0x862 record can never close a 0x861 binding (or the
+        #: reverse) - the two families are independent histories on one runner.
+        self.records_attr = records_attr
+        self.tls_offset = tls_offset
+
+    @property
+    def svc_offset(self) -> int:
+        """Words from the wrapper start to the SVC (trap) instruction."""
+        return self.tail_index - 1
+
+    @property
+    def ops(self) -> dict:
+        tail = self.words[self.tail_index:self.tail_index + 4]
+        return {'and': tail[0].to_bytes(4, 'little'),
+                'cmp': tail[1].to_bytes(4, 'little'),
+                'ldrge': tail[2].to_bytes(4, 'little'),
+                'pop': tail[3].to_bytes(4, 'little'),
+                'and_raw': tail[0], 'cmp_raw': tail[1],
+                'ldrge_raw': tail[2], 'pop_raw': tail[3]}
+
+    def as_record(self) -> dict:
+        return {'kind': self.kind, 'frozen_wrapper_words': [hex(word) for word in self.words],
+                'frozen_literal': hex(self.literal), 'svc_offset_words': self.svc_offset,
+                'source': self.source}
+
+
+#: The accepted 0x861 SDK caller wrapper at pc 0x12D878..0x12D8AC (13 words +
+#: the ``0x08610042`` literal).  UNCHANGED from the accepted capture.
+SDK_WRAPPER_SPEC = NativeWrapperSpec(
+    kind='fs_user_initialize_with_sdk_version', words=WRAPPER_WORDS,
+    literal=WRAPPER_LITERAL, tail_index=9, source=WRAPPER_SOURCE,
+    watch_role='fs_user_registration_result_word',
+    records_attr='fs_user_registration_records',
+    stop_reason='fs_user_registration_postcommit_observation_failed',
+    commit_note=('the ONE per-session program_id write and the 8B reply are '
+                 'committed; the native witness could not be started, so the run '
+                 'stops instead of claiming it'))
+
+#: The pinned fs:USER ``SetPriority`` wrapper at pc 0x12C5F0..0x12C61F (11 words
+#: + the ``0x08620040`` literal at 0x12C61C): push {r4,lr} ; mrc ; ldr r2,[pc,
+#: #0x1c] ; str r2,[r4,#0x80]! ; str r1,[r4,#4] ; ldr r0,[r0] ; svc #0x32 ; and
+#: r1,r0,#0x80000000 ; cmp r1,#0 ; ldrge r0,[r4,#4] ; pop {r4,pc}.
+PRIORITY_WRAPPER_SPEC = NativeWrapperSpec(
+    kind='fs_user_set_priority',
+    words=(0xE92D4010, 0xEE1D4F70, 0xE59F201C, 0xE5A42080, 0xE5841004,
+           0xE5900000, 0xEF000032, 0xE2001102, 0xE3510000, 0xA5940004,
+           0xE8BD8010),
+    literal=0x08620040, tail_index=7, watch_role='fs_user_priority_result_word',
+    records_attr='fs_user_priority_records',
+    source=('references/repacks/3ds_pack/decrypted/exefs/code.decompressed.bin '
+            'pc 0x12C5F0-0x12C61F (read-only decode; the SetPriority wrapper, NOT '
+            'the 0x861 SDK wrapper at 0x12D878 and NOT an APT/NDM template)'),
+    stop_reason='fs_user_priority_postcommit_observation_failed',
+    commit_note=('the ONE shared FS-service priority write (unknown -> 0) and the '
+                 '8B reply are committed; the native witness could not be started, '
+                 'so the run stops instead of claiming it'))
+
+#: The allowlist: the ONLY opcode blocks a deferred operation may name.
+NATIVE_SPECS = {spec.kind: spec for spec in (SDK_WRAPPER_SPEC, PRIORITY_WRAPPER_SPEC)}
+
+
+def native_spec(kind):
+    """The allowlisted pinned wrapper of one operation kind (None if unknown)."""
+    return NATIVE_SPECS.get(kind)
+
+
+def _pinned_wrapper_bytes(uc, trap_pc, spec=None) -> dict:
     """The worker region of the synthetic caller must be the pinned wrapper."""
-    start = trap_pc - WRAPPER_SVC_OFFSET * 4
-    raw = bytes(uc.mem_read(start, len(WRAPPER_RAW)))
-    literal = int.from_bytes(bytes(uc.mem_read(start + len(WRAPPER_RAW), 4)), 'little')
+    spec = spec if spec is not None else SDK_WRAPPER_SPEC
+    start = trap_pc - spec.svc_offset * 4
+    raw = bytes(uc.mem_read(start, len(spec.raw)))
+    literal = int.from_bytes(bytes(uc.mem_read(start + len(spec.raw), 4)), 'little')
     return {'start': hex(start), 'raw_hex': raw.hex(), 'literal': hex(literal),
-            'matches_pinned_wrapper': (raw == WRAPPER_RAW
-                                       and literal == WRAPPER_LITERAL),
-            'source': WRAPPER_SOURCE}
+            'matches_pinned_wrapper': (raw == spec.raw and literal == spec.literal),
+            'svc_offset_words': spec.svc_offset, 'source': spec.source}
 
 
 def _sha(data) -> str:
@@ -260,6 +355,7 @@ def _roots(kernel, runner, uc, plan) -> dict:
         'threads_map': getattr(manager, 'threads', None),
         'registration': registration,
         'resolver': getattr(registration, 'resolver', None),
+        'priority_controller': getattr(backend, 'priority_controller', None),
         'ref': ref, 'session': session, 'server_session': peer,
         'client': getattr(peer, 'client_session', None),
         'peers': peers,
@@ -295,6 +391,8 @@ def _roots(kernel, runner, uc, plan) -> dict:
         'masks_sha': (None if primary is None else
                       _sha(bytes(primary.initialized)
                            + b'|' + bytes(primary.kernel_written))),
+        'priority': getattr(backend, 'fs_user_priority', None),
+        'priority_writes': getattr(backend, 'priority_writes', None),
         'program_id_before': None if ref is None else ref.program_id,
         'session_bound_pid': getattr(peer, 'bound_pid', None),
         'session_pid_bindings': getattr(peer, 'pid_bindings', None),
@@ -399,7 +497,16 @@ def _boundary(kernel, uc, plan) -> dict:
                     'registration': id(getattr(backend, 'registration_backend', None)),
                     'registration_type': getattr(
                         backend.registration_backend, 'type', None),
-                    'resolver': id(getattr(backend.registration_backend, 'resolver', None))},
+                    'resolver': id(getattr(backend.registration_backend, 'resolver', None)),
+                    'priority_controller': id(getattr(backend, 'priority_controller', None)),
+                    'priority_controller_type': getattr(
+                        getattr(backend, 'priority_controller', None), 'type', None)},
+        # The ONE shared FS-SERVICE-object priority (azahar fs_user.h:770) is part
+        # of EVERY fs:USER transaction boundary - including the 0x861 registration
+        # and the SM get/close lifecycle - so a registration resolver (or any
+        # other seam) that silently changed it is a real delta and not invisible.
+        'priority': {'value': getattr(backend, 'fs_user_priority', None),
+                     'writes': getattr(backend, 'priority_writes', None)},
         'exclusive': _monitor_values(kernel.thread_manager),
         'tls': {'slot_base': primary.slot_base, 'slot_size': primary.slot_size,
                 'slots': _tls_slots(uc, primary),
@@ -493,7 +600,16 @@ def _kernel_write_exact(pre: dict, post: dict, plan) -> bool:
             and entry.get('newly_marked_bytes') in (0, REPLY_BYTES))
 
 
-def _undo_slots(kernel, uc, plan) -> dict:
+def _undo_slots(kernel, uc, plan, provider=None, inactive=()) -> dict:
+    """Capture every owner a deferred FS transaction could mutate.
+
+    ``provider`` is the ONE ACTIVE seam of this operation (default: the 0x861
+    registration backend); ``inactive`` is every OTHER FS provider whose standard
+    public state and opaque state must be protected even though it is not the
+    active one - the deferred transaction snapshots, restores (exactly once) and
+    re-reads them too, so switching the active provider can never let an existing
+    provider's state be changed unnoticed.
+    """
     session, peer, entry, backend, ref = _live_pair(kernel, plan)
     manager = kernel.thread_manager
     primary = kernel.thread_state
@@ -508,7 +624,8 @@ def _undo_slots(kernel, uc, plan) -> dict:
         # default None/0/fake standard record for it.
         raise RuntimeError('the live fs:USER backend carries no registration provider, '
                            'so no provider recovery state can be captured')
-    resolver = getattr(registration, 'resolver', None)
+    active = provider if provider is not None else registration
+    resolver = getattr(active, 'resolver', None)
     owners = {'kernel': kernel, 'handles': handles, 'manager': manager,
               'backend': backend, 'transport': transport, 'entry': entry}
     containers = []
@@ -538,6 +655,8 @@ def _undo_slots(kernel, uc, plan) -> dict:
                   (peer, 'requests_serviced', peer.requests_serviced),
                   (kernel.process_state, 'program_id',
                    getattr(kernel.process_state, 'program_id', None)),
+                  (backend, 'fs_user_priority', backend.fs_user_priority),
+                  (backend, 'priority_writes', backend.priority_writes),
                   (handles, 'created', handles.created),
                   (handles, 'closed', handles.closed),
                   (handles, '_next_handle', handles._next_handle)],
@@ -547,7 +666,10 @@ def _undo_slots(kernel, uc, plan) -> dict:
                     (backend, 'filesystem_session_backend',
                      backend.filesystem_session_backend),
                     (backend, 'registration_backend',
-                     getattr(backend, 'registration_backend', None))],
+                     getattr(backend, 'registration_backend', None)),
+                    (backend, 'priority_controller',
+                     getattr(backend, 'priority_controller', None))],
+        'inactive': [],
         'containers': containers,
         'monitor_attrs': [(manager, 'exclusive_generation',
                            getattr(manager, 'exclusive_generation', None)),
@@ -561,16 +683,27 @@ def _undo_slots(kernel, uc, plan) -> dict:
         'kernel_writes': (primary.kernel_writes, list(primary.kernel_writes)),
         'tls': (uc, [(base, raw) for base, raw in _tls_slots(uc, primary).items()
                      if raw is not None]),
-        'provider': (registration, None),
+        'provider': (active, None),
         'resolver': (resolver, None),
-        'provider_record': (registration, _public_record(registration)),
+        'provider_record': (active, _public_record(active)),
         'resolver_record': (resolver, _public_record(resolver)),
         'provider_owns_resolver': bool(
-            getattr(registration, 'owns_resolver_snapshot', True)),
+            getattr(active, 'owns_resolver_snapshot', True)),
         'errors': [],
     }
+    for other in inactive:
+        if other is None or other is active:
+            continue
+        obtainable = True
+        try:
+            snapshot = other.snapshot()
+        except Exception as error:  # noqa: BLE001 - an unobtainable snapshot is reported
+            snapshot = None
+            obtainable = False
+            undo['errors'].append('inactive_snapshot:' + bounded_error(error))
+        undo['inactive'].append((other, snapshot, _public_record(other), obtainable))
     try:
-        undo['provider'] = (registration, registration.snapshot())
+        undo['provider'] = (active, active.snapshot())
     except Exception as error:  # noqa: BLE001 - an unobtainable snapshot is reported
         undo['errors'].append('provider_snapshot:' + bounded_error(error))
     if not undo['provider_owns_resolver'] and resolver is not None:
@@ -596,7 +729,8 @@ def _restore_undo(undo: dict) -> dict:
                     'monitor': True,
                     'provider': None, 'provider_record': None, 'resolver': None,
                     'resolver_record': None, 'provider_restore_calls': 0,
-                    'resolver_restore_calls': 0, 'errors': []}
+                    'resolver_restore_calls': 0, 'inactive': True,
+                    'inactive_restore_calls': 0, 'errors': []}
     try:
         for group in ('attrs', 'refs', 'members'):
             for owner, attr, value in undo[group]:
@@ -671,6 +805,32 @@ def _restore_undo(undo: dict) -> dict:
             report['errors'].append('provider_restore:' + bounded_error(error))
         report['provider_record'] = (_public_record(owner)
                                      == undo['provider_record'][1])
+    for owner, snapshot, expected_record, obtainable in undo.get('inactive') or ():
+        if not obtainable:
+            report['inactive'] = False
+            report['errors'].append('inactive_restore:no_snapshot')
+            continue
+        if snapshot is None:
+            # The provider declares NO private state (its snapshot is None): there
+            # is nothing to restore, but it must still compare as unchanged.  This
+            # is NOT an unattested restore - no restore call is fabricated.
+            try:
+                if owner.same_state(None, owner.snapshot()) is not True:
+                    report['inactive'] = False
+            except Exception:  # noqa: BLE001 - unverifiable is not unchanged
+                report['inactive'] = False
+        else:
+            try:
+                report['inactive_restore_calls'] += 1
+                restored_inactive = owner.restore(snapshot)
+            except Exception as error:  # noqa: BLE001 - unverifiable is None, not False
+                restored_inactive = None
+                report['errors'].append('inactive_restore:' + bounded_error(error))
+            if restored_inactive is not True:
+                report['inactive'] = False
+        if _public_record(owner) != expected_record:
+            report['inactive'] = False
+            report['errors'].append('inactive_record_changed')
     if not undo['provider_owns_resolver']:
         owner, snapshot = undo['resolver']
         if owner is not None and snapshot is not None:
@@ -862,6 +1022,24 @@ def _unchanged_since(kernel, runner, uc, plan, undo, pre) -> tuple:
                                           if isinstance(same_state, bool) else None)
     record_before = undo['provider_record'][1]
     detail['provider_record_unchanged'] = (_public_record(owner) == record_before)
+    inactive_ok = True
+    inactive_detail: list = []
+    for (inactive_owner, inactive_snapshot, inactive_record,
+         inactive_obtainable) in undo.get('inactive') or ():
+        same = None
+        if inactive_obtainable:
+            try:
+                same = inactive_owner.same_state(inactive_snapshot,
+                                                 inactive_owner.snapshot())
+            except Exception:  # noqa: BLE001 - unverifiable is not "unchanged"
+                same = None
+        record_ok = _public_record(inactive_owner) == inactive_record
+        inactive_detail.append({'same_state': same if isinstance(same, bool) else None,
+                                'record_unchanged': record_ok})
+        if same is not True or not record_ok:
+            inactive_ok = False
+    detail['inactive_providers_unchanged'] = (inactive_ok if inactive_detail else None)
+    detail['inactive_providers'] = inactive_detail
     resolver_record_ok = None
     if not undo['provider_owns_resolver']:
         resolver_owner = undo['resolver'][0]
@@ -873,6 +1051,13 @@ def _unchanged_since(kernel, runner, uc, plan, undo, pre) -> tuple:
     # provider calls too, so they must all be finished before the final model read.
     detail['provider_record_unchanged_after_provider_reads'] = (
         _public_record(owner) == record_before)
+    if undo.get('inactive'):
+        inactive_records_ok = all(
+            _public_record(inactive_owner) == inactive_record
+            for (inactive_owner, _snap, inactive_record, _ok) in undo['inactive'])
+        detail['inactive_providers_unchanged_after_provider_reads'] = (
+            inactive_records_ok)
+        inactive_ok = inactive_ok and inactive_records_ok
     if not undo['provider_owns_resolver']:
         resolver_owner = undo['resolver'][0]
         detail['resolver_record_unchanged_after_provider_reads'] = (
@@ -890,7 +1075,8 @@ def _unchanged_since(kernel, runner, uc, plan, undo, pre) -> tuple:
     unchanged = (boundary_ok and roots_ok and boundary_ok2 and roots_ok2
                  and detail['provider_state_unchanged'] is True
                  and detail['provider_record_unchanged'] is True
-                 and detail['provider_record_unchanged_after_provider_reads'] is True)
+                 and detail['provider_record_unchanged_after_provider_reads'] is True
+                 and inactive_ok)
     if not undo['provider_owns_resolver']:
         unchanged = (unchanged
                      and detail['resolver_record_unchanged'] is True
@@ -1331,6 +1517,134 @@ def _record_bound_ok(record, mirror=None) -> bool:
     return (record_bytes(record) + OBSERVER_HEADROOM_BYTES) < MAX_RECORD_BYTES
 
 
+def _seal_record(record) -> bool:
+    """Fixed-point re-seal of BOTH size mirrors of one committed record.
+
+    ``serialized_bytes`` and (when present) ``linearization.record_bytes`` are
+    always recomputed from the record's FINAL JSON bytes, so post-commit metadata
+    can never leave a stale byte count behind.  Because writing a mirror changes
+    the serialized length, the assignment is iterated to a fixed point (the digit
+    count only changes on a boundary crossing).  True only when the sealed whole
+    plus the accepted observer reserve still fits the 64KiB bound.
+    """
+    mirror = (('linearization', 'record_bytes')
+              if isinstance(record.get('linearization'), dict) else None)
+    last = None
+    ok = False
+    for _ in range(8):
+        ok = _record_bound_ok(record, mirror)
+        value = record['serialized_bytes']
+        if value == last:
+            return bool(ok and record_bytes(record) == value)
+        last = value
+    return False
+
+
+def _plain_json_value(value):
+    """Materialise ONLY exact built-in JSON data (no subclass/user copy hook).
+
+    ``type(value) is ...`` (never ``isinstance``) rejects a ``str``/``list``/
+    ``dict`` subclass before any ``copy``/``__deepcopy__``/iteration hook can run.
+    The returned tree is exclusive plain data, so a later ``copy.deepcopy`` of it
+    cannot invoke user code or change size between the prospective and the actual
+    commit.  Non-finite floats and non-string object keys are also refused.
+    """
+    kind = type(value)
+    if value is None or kind is bool or kind is int or kind is str:
+        return value
+    if kind is float:
+        if not math.isfinite(value):
+            raise TypeError('non-finite JSON number')
+        return value
+    if kind is list:
+        return [_plain_json_value(item) for item in value]
+    if kind is dict:
+        frozen: dict = {}
+        for key, item in value.items():
+            if type(key) is not str:
+                raise TypeError('non-string JSON object key')
+            frozen[key] = _plain_json_value(item)
+        return frozen
+    raise TypeError(f'non-plain JSON value: {kind.__name__}')
+
+
+def _apply_frozen_delta(target, source) -> None:
+    """Commit a FROZEN plain-data delta IN PLACE, preserving container identities.
+
+    Existing dictionaries and lists are recursed into (never cleared/replaced as
+    a whole), so the committed record, its ``observers`` list and every observer
+    entry stay the SAME objects the native-witness registry bound; only leaves are
+    assigned and new items are appended from the already-frozen plain source.  No
+    ``copy.deepcopy`` (and therefore no user ``__deepcopy__``) is ever called here.
+    """
+    if isinstance(target, dict) and isinstance(source, dict):
+        for key in [key for key in target if key not in source]:
+            del target[key]
+        for key, value in source.items():
+            if key not in target:
+                target[key] = _plain_json_value(value)
+                continue
+            current = target[key]
+            if ((isinstance(current, dict) and isinstance(value, dict))
+                    or (isinstance(current, list) and isinstance(value, list))):
+                _apply_frozen_delta(current, value)
+            else:
+                target[key] = _plain_json_value(value)
+        return
+    if isinstance(target, list) and isinstance(source, list):
+        common = min(len(target), len(source))
+        for index in range(common):
+            current, value = target[index], source[index]
+            if ((isinstance(current, dict) and isinstance(value, dict))
+                    or (isinstance(current, list) and isinstance(value, list))):
+                _apply_frozen_delta(current, value)
+            else:
+                target[index] = _plain_json_value(value)
+        if len(target) > len(source):
+            del target[len(source):]
+        else:
+            for value in source[len(target):]:
+                target.append(_plain_json_value(value))
+        return
+    raise TypeError('the frozen metadata delta is not a container mutation')
+
+
+def _postcommit_mutate(record, mutate) -> bool:
+    """Freeze ONE evaluated metadata mutation as plain JSON, then commit it.
+
+    The callback is invoked EXACTLY ONCE on an exclusive plain copy, and its
+    result is immediately materialised by :func:`_plain_json_value`.  A foreign
+    ``str``/``list``/``dict`` subclass (whose ``__deepcopy__`` could grow or raise
+    on the SECOND copy) is refused BEFORE any prospective seal or real commit, so
+    the committed record is never touched.  On success the frozen structural delta
+    is applied in place (preserving the root/nested observer/list identities) and
+    both size mirrors are re-sealed at the fixed point.  A budget failure or a
+    partial callback leaves bytes, mirrors and nested references untouched.
+    """
+    try:
+        base = _plain_json_value(record)
+        if type(base) is not dict:
+            return False
+        candidate = copy.deepcopy(base)          # plain data: no user copy hook
+        mutate(candidate)                        # the ONE callback evaluation
+        frozen = _plain_json_value(candidate)    # exclusive plain JSON
+    except Exception:  # noqa: BLE001 - rejected before the committed record is touched
+        return False
+    if not _seal_record(frozen):
+        return False
+    try:
+        dry = copy.deepcopy(base)
+        _apply_frozen_delta(dry, frozen)
+        if dry != frozen or not _seal_record(dry):
+            return False
+        if record_bytes(dry) != record_bytes(frozen):
+            return False
+        _apply_frozen_delta(record, frozen)
+    except Exception:  # noqa: BLE001 - a delta that cannot commit is not recorded
+        return False
+    return _seal_record(record) and record_bytes(record) == record_bytes(frozen)
+
+
 def _record(plan, resolved: dict, pre: dict, post: dict, checks: dict) -> dict:
     """The standard, bounded record of one committed 0x861 registration."""
     ref = plan['ref']
@@ -1451,36 +1765,44 @@ def _saved_registers(uc, sp) -> dict:
             'lr': int.from_bytes(raw[4:8], 'little')}
 
 
-def _register_observer(runner, uc, record, plan) -> None:
+def _register_observer(runner, uc, record, plan, spec=None) -> None:
     """Bind the READ-ONLY native witness of the pinned caller wrapper."""
+    spec = spec if spec is not None else SDK_WRAPPER_SPEC
     base = plan['trap_pc']
-    proof = _pinned_wrapper_bytes(uc, base)
+    proof = _pinned_wrapper_bytes(uc, base, spec)
     if not proof['matches_pinned_wrapper']:
-        raise RuntimeError('the executing caller routine is not the pinned 0x12D878 '
-                           'wrapper (and/cmp/ldrge/pop)')
+        raise RuntimeError('the executing caller routine is not the pinned '
+                           + spec.source + ' wrapper (and/cmp/ldrge/pop)')
     bindings = _OBSERVERS.setdefault(runner, [])
     if len(bindings) >= BINDING_CAPACITY:
         raise RuntimeError('fs:USER registration observer capacity exceeded')
     stamp = runner.count
     watch = {'base': plan['primary'].slot_base + 0x80, 'size': 16, 'captures': [],
-             'role': 'fs_user_registration_result_word'}
-    runner.watch_scope.bind(watch, stamp, (base + 12, LDRGE_RAW), (base + 4, base + 24),
-                            kind='read',
-                            key=('fs_user_registration result', stamp))
+             'role': spec.watch_role}
+    runner.watch_scope.bind(watch, stamp, (base + 12, spec.ops['ldrge']),
+                            (base + 4, base + 24), kind='read',
+                            key=(spec.watch_role, stamp))
     runner.reply_read_watches.append(watch)
     record.setdefault('observers', []).append(
         {'instructions': [], 'native_execution_witness': 'pending',
-         'wrapper_source': WRAPPER_SOURCE,
-         'frozen_wrapper_words': [hex(word) for word in WRAPPER_WORDS],
-         'frozen_literal': hex(WRAPPER_LITERAL)})
+         'wrapper_source': spec.source,
+         'frozen_wrapper_words': [hex(word) for word in spec.words],
+         'frozen_literal': hex(spec.literal)})
     kernel, backend = plan['kernel'], plan['backend']
     session = plan['session']
     bindings.append({
         'record': record, 'plan': plan, 'kernel': kernel, 'uc': uc,
         'manager': plan['manager'], 'primary': plan['primary'],
         'backend': backend, 'ref': plan['ref'],
-        'registration': plan['registration'],
-        'resolver': getattr(plan['registration'], 'resolver', None),
+        # The LIVE registration provider/resolver of this backend.  A 0x862 plan
+        # carries no registration field, but the witness must still bind (and
+        # re-check) the ONE live provider identity, so the value is read from the
+        # backend itself instead of from the operation plan.
+        'registration': (plan.get('registration')
+                         or getattr(backend, 'registration_backend', None)),
+        'resolver': getattr(plan.get('registration')
+                            or getattr(backend, 'registration_backend', None),
+                            'resolver', None),
         'identity': kernel.process_identity,
         'state': kernel.process_state,
         'tls': plan['primary'].slot_base, 'base': base, 'stage': 0,
@@ -1502,6 +1824,16 @@ def _register_observer(runner, uc, record, plan) -> None:
         'refs': tuple(sorted(backend.handoff_refs.values(),
                              key=lambda item: item.session_id)),
         'program_id': getattr(kernel.process_state, 'program_id', None),
+        'spec': spec,
+        'records_attr': spec.records_attr,
+        'stop_reason': spec.stop_reason,
+        'commit_note': spec.commit_note,
+        'typed_session_kind': spec.kind,
+        'priority_controller': getattr(backend, 'priority_controller', None),
+        'expected_priority': (plan.get('plan').expected_priority
+                              if getattr(plan.get('plan'), 'expected_priority', None)
+                              is not None
+                              else getattr(backend, 'fs_user_priority', None)),
         'contexts': getattr(kernel.thread_manager, 'contexts', None),
         'waits_map': getattr(kernel.thread_manager, 'waits', None),
         'backing_waiters': getattr(kernel.thread_manager, 'backing_waiters', None),
@@ -1520,16 +1852,15 @@ def _observer_stop(runner, binding, observer, reason) -> None:
         mirror = ('linearization', 'record_bytes') if isinstance(
             record.get('linearization'), dict) else None
         projected = _record_bytes_projected(record, mirror)
-    runner.stop('fs_user_registration_postcommit_observation_failed',
+    runner.stop(binding.get('stop_reason')
+                or SDK_WRAPPER_SPEC.stop_reason,
                 {'terminal': True, 'transaction_committed': True, 'guest_resumed': True,
                  'reason': observer['incomplete_reason'],
                  'prospective_record_bytes': projected,
                  'record_bound_ok': (projected is not None
                                      and projected < MAX_RECORD_BYTES),
                  'record_sha256': canonical_sha256(record),
-                 'note': ('the ONE per-session program_id write and the 8B reply are '
-                          'committed; the native witness could not be completed, so the '
-                          'run stops instead of claiming it')})
+                 'note': (binding.get('commit_note') or SDK_WRAPPER_SPEC.commit_note)})
 
 
 def bounded_error_text(value) -> str:
@@ -1593,6 +1924,11 @@ def _check_complete_roots(binding, kernel) -> None:
     if (backend.fs_user_handler is not binding['fs_handler']
             or backend.filesystem_session_backend is not binding['fs_filesystem']):
         raise _ObserverError('observer_fs_member_replaced')
+    if getattr(backend, 'priority_controller', None) is not binding.get(
+            'priority_controller'):
+        raise _ObserverError('observer_priority_controller_replaced')
+    if getattr(backend, 'fs_user_priority', None) != binding.get('expected_priority'):
+        raise _ObserverError('observer_fs_service_priority_changed')
     if backend.handoff_refs is not binding['refs_map']:
         raise _ObserverError('observer_typed_ref_map_replaced')
     live_refs = tuple(sorted(backend.handoff_refs.values(),
@@ -1621,7 +1957,8 @@ def observe(runner, uc, pc, size) -> None:
             continue
         observer = binding['record']['observers'][0]
         if all(item is not binding['record']
-               for item in getattr(runner, 'fs_user_registration_records', ())):
+               for item in getattr(runner, binding.get('records_attr')
+                                   or SDK_WRAPPER_SPEC.records_attr, ())):
             binding['closed'] = True
             continue
         try:
@@ -1644,7 +1981,8 @@ def observe(runner, uc, pc, size) -> None:
 def _observe_wrapper(runner, uc, pc, size, binding, observer) -> None:
     base = binding['base']
     stage = binding['stage']
-    ops = {'and': AND_RAW, 'cmp': CMP_RAW, 'ldrge': LDRGE_RAW, 'pop': POP_RAW}
+    spec = binding.get('spec') or SDK_WRAPPER_SPEC
+    ops = spec.ops
     if stage == 0:
         if pc != base + 4 or size != 4:
             raise _ObserverError('first_hook_pc_mismatch')
@@ -1790,23 +2128,34 @@ def finalize(runner) -> None:
     open_bindings = [binding for binding in bindings if not binding['closed']]
     for binding in open_bindings:
         binding['closed'] = True
-        observer = binding['record']['observers'][0]
-        observer['incomplete_reason'] = 'run_ended_before_the_caller_follow_hook'
-        binding['record']['observer_truncated'] = True
+
+        def _mark_open(target, _observer_index=0) -> None:
+            target['observers'][_observer_index]['incomplete_reason'] = (
+                'run_ended_before_the_caller_follow_hook')
+            target['observer_truncated'] = True
+
+        # Post-commit metadata: prospective budget first, then a fixed-point
+        # re-seal of BOTH size mirrors; an unrecordable marker leaves the legal
+        # committed record untouched (the stop detail still reports it).
+        _postcommit_mutate(binding['record'], _mark_open)
     if not open_bindings:
         return
     if runner.stop_category in ('fs_user_registration_postcommit_observation_failed',
                                 'fs_user_registration_transaction_rolled_back',
-                                'fs_user_registration_transaction_rollback_failed'):
+                                'fs_user_registration_transaction_rollback_failed',
+                                'fs_user_priority_postcommit_observation_failed',
+                                'fs_user_priority_transaction_rolled_back',
+                                'fs_user_priority_transaction_rollback_failed'):
         return
-    runner.stop('fs_user_registration_postcommit_observation_failed',
+    first = open_bindings[0]
+    runner.stop(first.get('stop_reason') or SDK_WRAPPER_SPEC.stop_reason,
                 {'terminal': True, 'transaction_committed': True, 'guest_resumed': True,
                  'reason': 'run_ended_before_the_caller_follow_hook',
                  'open_bindings': len(open_bindings),
-                 'record_sha256': canonical_sha256(open_bindings[0]['record']),
-                 'note': ('the ONE per-session program_id write and the 8B reply are '
-                          'committed; the run ended before the caller follow hook, so '
-                          'the native witness is incomplete and this is a tool error')})
+                 'record_sha256': canonical_sha256(first['record']),
+                 'note': ((first.get('commit_note') or SDK_WRAPPER_SPEC.commit_note)
+                          + '; the run ended before the caller follow hook, so the '
+                            'native witness is incomplete and this is a tool error')})
 
 
 def _append(observer, entry, binding=None) -> None:

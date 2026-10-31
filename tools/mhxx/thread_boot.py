@@ -302,6 +302,7 @@ def run_engine(runner, uc, entry):
         # No ThreadManager: the ONLY deferred work admitted here is the ndm:u
         # stopped-engine transaction (the accepted APT transactions require the
         # real manager and keep their own path below).
+        import fs_priority_boot
         import fs_registration_boot
         import fs_service_boot
         import ndm_daemons_boot
@@ -315,7 +316,8 @@ def run_engine(runner, uc, entry):
                        or getattr(runner, '_pending_ndm_daemons', None)
                        or getattr(runner, '_pending_fs_user_get', None)
                        or getattr(runner, '_pending_fs_user_close', None)
-                       or getattr(runner, '_pending_fs_user_registration', None))
+                       or getattr(runner, '_pending_fs_user_registration', None)
+                       or getattr(runner, '_pending_fs_user_priority', None))
             if pending is None:
                 return
             daemons = getattr(runner, '_pending_ndm_daemons', None) is not None
@@ -323,9 +325,13 @@ def run_engine(runner, uc, entry):
                        or getattr(runner, '_pending_fs_user_close', None) is not None)
             registration = (getattr(runner, '_pending_fs_user_registration', None)
                             is not None)
+            priority = (getattr(runner, '_pending_fs_user_priority', None)
+                        is not None)
             try:
                 outcome = (ndm_daemons_boot.apply_transition(runner, uc, pending)
                            if daemons else
+                           fs_priority_boot.apply_transition(runner, uc, pending)
+                           if priority else
                            fs_registration_boot.apply_transition(runner, uc, pending)
                            if registration else
                            fs_service_boot.apply_transition(runner, uc, pending)
@@ -342,6 +348,7 @@ def run_engine(runner, uc, entry):
             runner._pending_fs_user_get = None
             runner._pending_fs_user_close = None
             runner._pending_fs_user_registration = None
+            runner._pending_fs_user_priority = None
             if not outcome.get('ok'):
                 runner.stop(outcome.get('reason', 'ndm_service_transaction_failed'),
                             {**outcome, 'terminal': True})
@@ -364,11 +371,13 @@ def run_engine(runner, uc, entry):
         fs_get = getattr(runner, '_pending_fs_user_get', None)
         fs_close = getattr(runner, '_pending_fs_user_close', None)
         registration = getattr(runner, '_pending_fs_user_registration', None)
+        priority = getattr(runner, '_pending_fs_user_priority', None)
         ndm_daemons = getattr(runner, '_pending_ndm_daemons', None)
         apt_target_platform = getattr(runner, '_pending_apt_target_platform', None)
         if sum(x is not None for x in (contention, release, arbiter_signal, wait_n_block,
                                        reacquire, screen_capture, ndm_get, ndm_close,
-                                       fs_get, fs_close, registration, ndm_daemons,
+                                       fs_get, fs_close, registration, priority,
+                                       ndm_daemons,
                                        apt_target_platform,
                                        runner.pending_thread_transition)) > 1:
             runner.stop('conflicting_pending_transitions', {'terminal': True})
@@ -520,6 +529,39 @@ def run_engine(runner, uc, entry):
             if not outcome.get('ok'):
                 runner.stop(outcome.get('reason',
                                         'fs_user_registration_transaction_failed'),
+                            {**outcome, 'terminal': True})
+                break
+            # The primary stayed Running/current: the transaction already published
+            # its bounded record and the real guest continuation (trap + 4) runs.
+            entry = uc.reg_read(arm.UC_ARM_REG_PC)
+            continue
+        if priority is not None:
+            import fs_priority_boot
+            try:
+                outcome = fs_priority_boot.apply_transition(runner, uc, priority)
+            except Exception as error:  # noqa: BLE001 - state cannot be attested
+                # The tool-side state is UNKNOWN: no commit, no rollback and no
+                # reply is claimed (``None``, never False/success), and the error
+                # text goes through the accepted bounded formatter so a hostile
+                # ``__str__`` cannot escape and the JSON stays <= 400 bytes.
+                bounded = fs_priority_boot.bounded_error(error)
+                pending_rec = priority.get('rec') if isinstance(priority, dict) else None
+                if isinstance(pending_rec, dict) and pending_rec.get('reply_sent') is False:
+                    pending_rec['reply_sent'] = None
+                    pending_rec['reply_state'] = 'unknown_after_unexpected_apply_failure'
+                runner.stop('fs_user_priority_transaction_unexpected_failure',
+                            {'terminal': True, 'transaction_committed': None,
+                             'restoration_confirmed': None, 'reply_sent': None,
+                             'native_witness': None, 'error': bounded,
+                             'detail': ('the deferred fs:USER SetPriority apply raised; '
+                                        'the real tool-side state (commit, rollback and '
+                                        'reply) is unknown and is not reported as '
+                                        'False, success or a completed rollback')})
+                break
+            runner._pending_fs_user_priority = None
+            if not outcome.get('ok'):
+                runner.stop(outcome.get('reason',
+                                        'fs_user_priority_transaction_failed'),
                             {**outcome, 'terminal': True})
                 break
             # The primary stayed Running/current: the transaction already published

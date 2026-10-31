@@ -140,6 +140,7 @@ import notification_boot
 import physical_3ds
 import resource_3ds
 import service_handles_3ds
+import fs_priority_boot
 import fs_registration_boot
 import fs_service_boot
 import service_handles_boot
@@ -806,6 +807,10 @@ class Runner:
         # registrations: a separate bounded family from the get/close history.
         self.fs_user_registration_records: list[dict] = []
         self._pending_fs_user_registration: dict | None = None
+        # Deferred stopped-engine fs:USER SetPriority (0x862) transactions: the ONE
+        # shared FS-service-object priority write, a separate bounded family.
+        self.fs_user_priority_records: list[dict] = []
+        self._pending_fs_user_priority: dict | None = None
         # Host-state-only OverrideDefaultDaemons transactions and their bounded records.
         self.ndm_daemons_records: list[dict] = []
         self._pending_ndm_daemons: dict | None = None
@@ -2323,6 +2328,13 @@ class Runner:
             fs_registration_boot.request(self, uc, addr, raw, mode, insn_size, rec,
                                          answer, session)
             return
+        if getattr(answer, 'fs_user_priority', None) is not None:
+            # Typed fs:USER SetPriority (0x862): read-only hook proof now, the ONE
+            # shared FS-service-object priority write / 8B reply / CPU return outside
+            # emu_start (fs_priority_boot) if and only if it verifies.
+            fs_priority_boot.request(self, uc, addr, raw, mode, insn_size, rec,
+                                     answer, session)
+            return
         if answer.ndm_override is not None:
             # Deferred stopped-engine host-state-only transaction: the read-only
             # hook proof now, the real daemon-state write / reply / CPU commit
@@ -2972,9 +2984,11 @@ class Runner:
             ndm_service_boot.observe(self, uc, addr, size)
             if self.stopped:
                 return
-        if getattr(self, 'fs_user_registration_records', None):
-            # The 0x861 native witness has its own READ-ONLY registry: one call per
-            # code hook, never a second dispatch into the shared SM/NDM engine.
+        if (getattr(self, 'fs_user_registration_records', None)
+                or getattr(self, 'fs_user_priority_records', None)):
+            # The fs:USER native witnesses (0x861 and 0x862) share ONE READ-ONLY
+            # registry: exactly one call per code hook, never a second dispatch into
+            # the shared SM/NDM engine and never a double advance of a binding.
             fs_registration_boot.observe(self, uc, addr, size)
             if self.stopped:
                 return
@@ -4853,6 +4867,7 @@ class Runner:
             'ndm_service': ndm_service_boot.record(self),
             'fs_user_service': fs_service_boot.record(self),
             'fs_user_registration': fs_registration_boot.record(self),
+            'fs_user_priority': fs_priority_boot.record(self),
             'ndm_daemons': _ndm_daemons_record(self),
             'apt_init': self.apt_init_calls,
             'apt_screen_capture': apt_screen_capture_boot.record(self),
@@ -5304,6 +5319,7 @@ def build_report(args, layout: dict, run: dict, code_hash: str, trace_hash: str,
         'ndm_service': run.get('ndm_service'),
         'fs_user_service': run.get('fs_user_service'),
         'fs_user_registration': run.get('fs_user_registration'),
+        'fs_user_priority': run.get('fs_user_priority'),
         'ndm_daemons': run.get('ndm_daemons'),
         'apt_init': run.get('apt_init'),
         'apt_screen_capture': run.get('apt_screen_capture'),
@@ -5659,6 +5675,31 @@ def main(argv: list[str]) -> int:
                          'field; initialized/archives/RomFS/file I/O stay None and the '
                          'server session stays unbound 0xFFFFFFFF. Command 0x801, other '
                          'SDK versions/descriptors/extra words and unknown bytes fail '
+                         'closed with no Result. It requires --service-handles '
+                         'apt-a-and-ndm-u-and-fs-user, --threading, '
+                         '--kernel minimal-srv-connect, --process-context ctr-exheader, '
+                         '--thread-context kernel-tls and --srv-protocol '
+                         'app-notifications; nothing is enabled implicitly')
+    ap.add_argument('--fs-user-priority',
+                    choices=list(kernel_3ds.fs_service_3ds.FS_USER_PRIORITY_POLICIES),
+                    default='none',
+                    help='opt-in fs:USER SetPriority (command 0x862). none (default) '
+                         'keeps the accepted fs_user_command_unimplemented boundary: '
+                         'the command stops the run with no reply. set-zero answers '
+                         'ONLY the exact 8-byte header 0x08620040 request whose ONE '
+                         'normal word is the u32 zero of an owned typed fs:USER '
+                         'session: the ONE persisted change is the SHARED FS SERVICE '
+                         'OBJECT priority (unknown -> 0, azahar fs_user.h:770 - not a '
+                         'ClientSlot, thread or archive priority; the source u32 '
+                         'sentinel 0xFFFFFFFF is never adopted and 0 is never seeded) '
+                         'and the 8-byte [0x08620040, 0] reply is written and read '
+                         'back with R0=0 / PC=svc+4. That reply is BYTE-IDENTICAL to '
+                         'the request, so the write is proven by the mem_write '
+                         'readback, the kernel-write ledger entry and the independent '
+                         'model delta, never by a byte difference. No SDK version, no '
+                         'ProgramResolver and no known program_id is required (the '
+                         'pinned handler needs none); GetPriority 0x863, other u32 '
+                         'values, other descriptors/extra words and unknown bytes fail '
                          'closed with no Result. It requires --service-handles '
                          'apt-a-and-ndm-u-and-fs-user, --threading, '
                          '--kernel minimal-srv-connect, --process-context ctr-exheader, '
@@ -6052,6 +6093,23 @@ def main(argv: list[str]) -> int:
               '--service-handles apt-a-and-ndm-u-and-fs-user, --threading, an exheader '
               'program id); nothing is enabled implicitly', file=sys.stderr)
         return EXIT_TOOL_ERROR
+    if args.fs_user_priority != 'none' and (
+            args.kernel not in kernel_3ds.Kernel3DS.SRV_MODES
+            or args.process_context != 'ctr-exheader'
+            or args.thread_context != 'kernel-tls'
+            or args.srv_protocol != 'app-notifications'
+            or not service_handles_3ds.fs_user_enabled(args.service_handles)
+            or args.threading == 'none'
+            or process_state is None):
+        print('tool error: --fs-user-priority set-zero requires the real typed '
+              'fs:USER endpoint and the deferred stopped-engine priority transaction '
+              '(--kernel minimal-srv-connect, --process-context ctr-exheader, '
+              '--thread-context kernel-tls, --srv-protocol app-notifications, '
+              '--service-handles apt-a-and-ndm-u-and-fs-user, --threading, an exheader '
+              'process); it does NOT require --fs-user-init or a known program id '
+              'because the pinned 0x862 handler needs neither, and nothing is enabled '
+              'implicitly', file=sys.stderr)
+        return EXIT_TOOL_ERROR
     if args.service_handles != 'none' and args.srv_protocol != 'app-notifications':
         print('tool error: --service-handles apt-a/apt-a-and-ndm-u requires app-notifications ProcessData', file=sys.stderr)
         return EXIT_TOOL_ERROR
@@ -6099,7 +6157,8 @@ def main(argv: list[str]) -> int:
                                   apt_screen_capture=args.apt_screen_capture,
                                   apt_target_platform=args.apt_target_platform,
                                   ndm_daemons=args.ndm_daemons,
-                                  fs_user_init=args.fs_user_init) \
+                                  fs_user_init=args.fs_user_init,
+                                  fs_user_priority=args.fs_user_priority) \
         if args.kernel != 'none' else None
     if kernel is not None and args.thread_context == 'kernel-tls':
         used = []
@@ -6580,6 +6639,20 @@ def main(argv: list[str]) -> int:
               f'cpu_exact={txn["boundary"]["cpu_exact"]} '
               '(only ClientSlot.program_id persisted; no FSInitialize/archive/RomFS/'
               'file I/O, no SDK model field, no PID binding)')
+    fp = run.get('fs_user_priority') or {}
+    for txn in fp.get('transactions') or ():
+        print(f'code_boot: fs:USER 0x862 SetPriority session='
+              f'{txn["service_state"]["priority_before"]}->'
+              f'{txn["service_state"]["priority_after"]} '
+              f'request_equals_reply={txn["reply"]["request_equals_reply_bytes"]} '
+              f'reply={txn["reply"]["payload_hex"]} '
+              f'newly_marked={txn["reply"]["kernel_write_receipt"]["newly_marked_bytes"]} '
+              f'writes={txn["service_state"]["host_writes"]} '
+              f'sdk_program_id={txn["unchanged"]["sdk_program_id"]} '
+              f'post_is_expected={txn["boundary"]["post_is_expected"]} '
+              f'cpu_exact={txn["boundary"]["cpu_exact"]} '
+              '(shared FS service object priority only; no thread/scheduler/archive/'
+              'program id/initialized/RomFS/IO state, no getter)')
     nd = run.get('ndm_service') or {}
     for txn in nd.get('transactions') or ():
         observer = (txn.get('observers') or [{}])[0]

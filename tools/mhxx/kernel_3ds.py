@@ -984,6 +984,57 @@ class FsUserRegistrationPlan:
                 'source': fs_service_3ds.INIT_SDK_SOURCE}
 
 
+class FsUserPriorityPlan:
+    """The kernel-built, typed 0x862 ``SetPriority`` plan (the ONLY shape committed).
+
+    Every field is derived from the LIVE graph inside the SVC hook: the owned
+    typed fs:USER session, the ONE shared backend, the bound priority controller
+    and the sealed request words.  The deferred transaction re-derives this plan
+    from the live objects and compares it before one byte or one model field is
+    written.
+
+    ``expected_priority`` is frozen HERE (from the validated request word, i.e.
+    the pinned source value 0) and is INDEPENDENT of whatever the controller's
+    ``apply`` later reports: the transaction compares the two, so a controller
+    that writes a non-zero value (or skips the write) is caught instead of being
+    trusted.
+    """
+
+    __slots__ = ('command_id', 'header', 'expected_priority', 'address', 'words',
+                 'request_bytes', 'snapshot', 'session', 'server_session', 'entry',
+                 'backend', 'ref', 'controller', 'context')
+
+    def __init__(self, *, command_id, header, expected_priority, address, words,
+                 request_bytes, snapshot, session, server_session, entry, backend,
+                 ref, controller, context):
+        self.command_id = command_id
+        self.header = header
+        self.expected_priority = expected_priority
+        self.address = address
+        self.words = tuple(words)
+        self.request_bytes = bytes(request_bytes)
+        self.snapshot = snapshot
+        self.session = session
+        self.server_session = server_session
+        self.entry = entry
+        self.backend = backend
+        self.ref = ref
+        self.controller = controller
+        self.context = context
+
+    def as_record(self) -> dict:
+        return {'type': 'FsUserPriorityPlan',
+                'command_id': hex(self.command_id), 'header': hex(self.header),
+                'expected_priority': self.expected_priority,
+                'address': hex(self.address),
+                'request_hex': self.request_bytes.hex(),
+                'declared_span_bytes': fs_service_3ds.SET_PRIORITY_DECLARED_SPAN,
+                'request_equals_reply_bytes': True,
+                'typed_plan': True,
+                'shared_service_state': True,
+                'source': fs_service_3ds.SET_PRIORITY_SOURCE}
+
+
 SRV_PORT_MAX_SESSIONS = 64
 SRV_PORT_CAPACITY_SOURCE = (
     'azahar src/core/hle/service/sm/srv.cpp:293 '
@@ -1044,6 +1095,10 @@ class SyncRequestAnswer:
         # committed by the runner's fs_registration_boot outside emu_start if (and
         # only if) the deferred transaction verifies.
         self.fs_user_registration: FsUserRegistrationPlan | None = None
+        # Typed fs:USER SetPriority (0x862) plan: the ONE shared FS-service
+        # priority write, committed by the runner's fs_priority_boot outside
+        # emu_start if (and only if) the deferred transaction verifies.
+        self.fs_user_priority: FsUserPriorityPlan | None = None
 
     @classmethod
     def refuse(cls, reason: str, detail: str, **extra) -> SyncRequestAnswer:
@@ -1550,7 +1605,8 @@ class FsUserBackend(SrvServerService):
     type = 'FsUserBackend'
 
     def __init__(self, handler: fs_service_3ds.FsUserCommandHandler | None = None,
-                 filesystem_backend=None, registration_backend=None) -> None:
+                 filesystem_backend=None, registration_backend=None,
+                 priority_controller=None) -> None:
         super().__init__('none')
         self.service_name = fs_service_3ds.SERVICE_NAME
         # The ONE replaceable business seam of this shared backend.
@@ -1578,6 +1634,19 @@ class FsUserBackend(SrvServerService):
         self.handler_errors = 0
         self.pid_bindings = 0
         self.program_id_bindings = 0
+        # The FS SERVICE-object priority of azahar fs_user.h:770 (`u32 priority =
+        # -1` on the ONE FS_USER object, shared by every ClientSlot/session).  The
+        # model starts at an explicit UNKNOWN None: the source constructor's
+        # 0xFFFFFFFF sentinel is never observed guest state, so it is NOT adopted
+        # and 0 is never seeded.  The ONE replaceable priority seam of this same
+        # shared object writes it from ``None`` to the accepted u32 zero.
+        self.fs_user_priority: int | None = fs_service_3ds.SET_PRIORITY_INITIAL
+        self.priority_writes = 0
+        self.priority_controller = fs_service_3ds.priority_for(priority_controller)
+        # Operator/backend-time binding: the controller may only ever write THIS
+        # shared service object, and a record/prepare call before a successful
+        # bind can never reach a live field (``available`` stays False).
+        self.priority_controller.bind(self)
 
     def client_connected(self, server_session: ServerSession) -> None:
         super().client_connected(server_session)
@@ -1618,6 +1687,9 @@ class FsUserBackend(SrvServerService):
             'registration': self.registration_backend,
             'resolver': getattr(self.registration_backend, 'resolver', None),
             'filesystem': self.filesystem_session_backend,
+            'priority': self.priority_controller,
+            'priority_value': self.fs_user_priority,
+            'priority_writes': self.priority_writes,
             'commands': tuple(self.commands_implemented),
             'labels': tuple(sorted(self.known_command_labels.items())),
             'refs_map': refs,
@@ -1640,6 +1712,9 @@ class FsUserBackend(SrvServerService):
                 and before['registration'] is after['registration']
                 and before['resolver'] is after['resolver']
                 and before['filesystem'] is after['filesystem']
+                and before['priority'] is after['priority']
+                and before['priority_value'] == after['priority_value']
+                and before['priority_writes'] == after['priority_writes']
                 and before['commands'] == after['commands']
                 and before['labels'] == after['labels']
                 and before['refs_map'] is after['refs_map']
@@ -1665,6 +1740,9 @@ class FsUserBackend(SrvServerService):
             if before['resolver'] is not None:
                 self.registration_backend.resolver = before['resolver']
             self.filesystem_session_backend = before['filesystem']
+            self.priority_controller = before['priority']
+            self.fs_user_priority = before['priority_value']
+            self.priority_writes = before['priority_writes']
             self.commands_implemented = before['commands']
             self.known_command_labels = dict(before['labels'])
             self.handoff_refs = before['refs_map']
@@ -2810,7 +2888,9 @@ run; there is no default success for any other service.
                  apt_target_platform: str = 'none', ndm_daemons: str = 'none',
                  fs_user_handler: fs_service_3ds.FsUserCommandHandler | None = None,
                  fs_user_filesystem_backend=None, fs_user_init: str = 'none',
-                 fs_user_client_registration=None):
+                 fs_user_client_registration=None,
+                 fs_user_priority: str = 'none',
+                 fs_user_priority_controller=None):
         if sync_events not in ('none', 'event-create-oneshot'):
             raise ValueError('unknown sync-events policy')
         if sync_events != 'none' and (mode not in self.ARBITER_MODES or thread_context != 'kernel-tls'
@@ -2896,6 +2976,41 @@ run; there is no default success for any other service.
                 fs_service_3ds.CurrentCallerProgramRegistration(
                     KernelProcessStateCallerResolver()))
         self.fs_user_client_registration = fs_user_client_registration
+        if fs_user_priority not in fs_service_3ds.FS_USER_PRIORITY_POLICIES:
+            raise ValueError(f'unknown fs-user-priority policy {fs_user_priority!r} '
+                             '(known: '
+                             + ', '.join(fs_service_3ds.FS_USER_PRIORITY_POLICIES) + ')')
+        if fs_user_priority != 'none' and (
+                not service_handles_3ds.fs_user_enabled(service_handles)
+                or srv_protocol != 'app-notifications'
+                or mode not in self.SRV_MODES or thread_context != 'kernel-tls'
+                or process_state is None or threading == 'none'):
+            # The deferred 0x862 transaction needs the REAL typed fs:USER endpoint
+            # of the superset profile, the running kernel-TLS thread/manager and the
+            # exheader process record.  It does NOT need an SDK version, a resolved
+            # caller ProgramResolver or a known program id: the pinned
+            # SetPriority handler touches the FS service OBJECT only
+            # (fs_user.cpp:1106-1115), so requiring either would be a narrow local
+            # policy rather than a real API precondition.  Nothing is enabled
+            # implicitly.
+            raise ValueError(f'{fs_user_priority} requires the real fs:USER endpoint '
+                             '(service-handles apt-a-and-ndm-u-and-fs-user), '
+                             'app-notifications srv protocol, srv-connect kernel, '
+                             'kernel-tls, an exheader process and a real ThreadManager')
+        self.fs_user_priority_policy = fs_user_priority
+        if (fs_user_priority_controller is not None
+                and not isinstance(fs_user_priority_controller,
+                                   fs_service_3ds.FsUserPriorityController)):
+            raise TypeError('fs_user_priority_controller must be a '
+                            'FsUserPriorityController')
+        if (fs_user_priority_controller is not None
+                and fs_user_priority == 'none'):
+            raise ValueError('an injected priority controller requires the explicit '
+                             '--fs-user-priority profile (default off)')
+        if fs_user_priority_controller is None and fs_user_priority != 'none':
+            fs_user_priority_controller = (
+                fs_service_3ds.SourceZeroFsUserPriority())
+        self.fs_user_priority_controller = fs_user_priority_controller
         if apt_lock not in apt_lock_3ds.POLICIES or (apt_lock != 'none' and not
                                                     service_handles_3ds.apt_enabled(service_handles)):
             raise ValueError('apt-lock get-lock-attr0 requires registered service-handles apt-a')
@@ -3222,7 +3337,8 @@ run; there is no default success for any other service.
             # named port, so svcConnectToPort cannot reach it.
             self.fs_user_backend = FsUserBackend(
                 self.fs_user_handler, self.fs_user_filesystem_backend,
-                self.fs_user_client_registration)
+                self.fs_user_client_registration,
+                self.fs_user_priority_controller)
             fs_transport = NamedPort(fs_service_3ds.SERVICE_NAME,
                                      fs_service_3ds.MAX_SESSIONS,
                                      fs_service_3ds.MAX_SESSIONS_SOURCE,
@@ -3570,6 +3686,14 @@ run; there is no default success for any other service.
             # emu_start (fs_registration_boot) if and only if it verifies.
             return self.answer_fs_user_registration(session, snapshot, entry, backend,
                                                     owned, command)
+        if (self.fs_user_priority_policy != 'none'
+                and command == fs_service_3ds.SET_PRIORITY):
+            # The ONE opt-in FS-service priority command: a typed, sealed plan is
+            # prepared READ-ONLY here (the controller's own methods only run in
+            # the stopped-engine protected region); the runner commits it outside
+            # emu_start (fs_priority_boot) if and only if it verifies.
+            return self.answer_fs_user_priority(session, snapshot, entry, backend,
+                                                owned, command)
         if not owned or not isinstance(backend, FsUserBackend):
             self.sync_requests_refused += 1
             return SyncRequestAnswer.refuse(
@@ -3620,13 +3744,20 @@ run; there is no default success for any other service.
             registered_peer_backend=True, no_error_reply_fabricated=True,
             reply_sent=False, **extra)
 
-    def _fs_user_registration_context(self, session, entry, backend):
+    def _fs_user_endpoint_context(self, session, entry, backend, *,
+                                  require_program_id: bool):
         """Build the sealed caller context from the LIVE graph, or None.
 
         Nothing is inferred from the request: a session that is not the exact
         owned pair of this backend, a handle that does not resolve to the same
         object, a foreign owner PID, or a thread manager whose current thread is
         not the primary Running kernel-TLS thread all yield None (refused).
+
+        ``require_program_id`` is the ONLY difference between the two FS seams:
+        the 0x861 registration resolves the caller's program id and therefore
+        needs the frozen ProcessState program id, while the pinned 0x862
+        SetPriority handler touches the FS service OBJECT only and needs no
+        program id at all.
         """
         if (entry is None or not isinstance(session, ClientSession)
                 or not isinstance(backend, FsUserBackend)
@@ -3655,13 +3786,18 @@ run; there is no default success for any other service.
         if (manager.primary is not primary or manager.current_id != primary.thread_id
                 or manager.status.get(manager.current_id) != 'Running'):
             return None
-        if state.program_id is None:
+        if require_program_id and state.program_id is None:
             return None
         return TrustedCallContext(
             kernel=self, profile=self.service_handles, entry=entry, backend=backend,
             session=session, server_session=peer, ref=ref,
             process_identity=identity, process_state=state, handles=handles,
             manager=manager, primary=primary)
+
+    def _fs_user_registration_context(self, session, entry, backend):
+        """The 0x861 caller context (the frozen program id is REQUIRED)."""
+        return self._fs_user_endpoint_context(session, entry, backend,
+                                              require_program_id=True)
 
     def prepare_fs_user_registration(self, session, snapshot) -> dict:
         """Prepare the typed 0x861 plan (READ-ONLY; no resolver, no write)."""
@@ -3777,6 +3913,118 @@ run; there is no default success for any other service.
                                             registration_plan=None, **extra)
         answer = SyncRequestAnswer(True, session=session)
         answer.fs_user_registration = prepared['plan']
+        return answer
+
+    def prepare_fs_user_priority(self, session, snapshot) -> dict:
+        """Prepare the typed 0x862 plan (PURE: zero replaceable-controller methods).
+
+        This runs INSIDE the real SVC hook, so it is deliberately limited to the
+        pure request validator, the static profile policy and the proof that the
+        caller is the live owned fs:USER endpoint.  It calls NO replaceable
+        controller method (not ``available``/``supports``/``prepare``/
+        ``snapshot``/``same_state``/``restore``/``record_completion``/
+        ``as_record``) and it neither restores nor loads any CPU/TLS context: the
+        sealed plan only names the live controller, and every controller method
+        runs later in the deferred ``fs_priority_boot.apply_transition`` region,
+        after the engine stopped and after the full graph/CPU/TLS recovery
+        baseline was captured.  A controller that mutates anything can therefore
+        never do so from inside this hook.
+        """
+        def refuse(reason: str, detail: str, **extra) -> dict:
+            return {'ok': False, 'reason': reason, 'detail': detail,
+                    'internal_error': False, **extra}
+
+        if self.fs_user_priority_policy == 'none':
+            return refuse('fs_user_priority_profile_disabled',
+                          'the fs-user-priority profile is not enabled')
+        if not service_handles_3ds.fs_user_enabled(self.service_handles):
+            return refuse('fs_user_priority_profile_unsupported',
+                          'the typed fs:USER endpoint requires the superset '
+                          'service-handles profile')
+        entry = self.service_registry.get(fs_service_3ds.SERVICE_NAME)
+        backend = entry.transport.server_backend if entry is not None else None
+        if (backend is not self.fs_user_backend or not isinstance(backend, FsUserBackend)):
+            return refuse('fs_user_priority_backend_unavailable',
+                          'the live registered fs:USER backend is not this kernel backend')
+        # The pinned SetPriority handler touches the FS service OBJECT only
+        # (fs_user.cpp:1106-1115): no SDK version, no resolved caller program id
+        # and no PID descriptor is required, so the context is built WITHOUT the
+        # registration seam's frozen-program-id requirement.
+        context = self._fs_user_endpoint_context(session, entry, backend,
+                                                 require_program_id=False)
+        if context is None:
+            return refuse('fs_user_priority_untrusted_call_context',
+                          'the caller is not the live owned session/thread/process of '
+                          'this kernel, so no FS service priority may be written')
+        checked = fs_service_3ds.validate_set_priority(snapshot)
+        if not checked['ok']:
+            return checked
+        controller = backend.priority_controller
+        request_bytes = b''.join(int(word).to_bytes(4, 'little')
+                                 for word in checked['words'])
+        plan = FsUserPriorityPlan(
+            command_id=checked['command_id'], header=checked['header'],
+            expected_priority=checked['priority'], address=checked['address'],
+            words=checked['words'], request_bytes=request_bytes, snapshot=snapshot,
+            session=session, server_session=session.server_session, entry=entry,
+            backend=backend, ref=context.ref, controller=controller, context=context)
+        return {'ok': True, 'plan': plan, 'internal_error': False}
+
+    def answer_fs_user_priority(self, session, snapshot, entry, backend, owned,
+                                command) -> SyncRequestAnswer:
+        """Answer exactly one 0x862 request with a typed deferred plan or a refusal."""
+        label = 'SetPriority'
+        if not owned or not isinstance(backend, FsUserBackend):
+            self.sync_requests_refused += 1
+            return SyncRequestAnswer.refuse(
+                'foreign_fs_user_session',
+                ('the session is not an owned open fs:USER client session of this '
+                 'process; no FS state is touched'),
+                service_name=fs_service_3ds.SERVICE_NAME, known_command_label=label,
+                command_id=command, implemented_commands=[],
+                registered_peer_backend=False, no_error_reply_fabricated=True,
+                reply_sent=False, service_identity=self.service_endpoint_identity(session))
+        prepared = self.prepare_fs_user_priority(session, snapshot)
+
+        def refusal_extra() -> dict:
+            """Static refusal metadata only: NO replaceable method on ANY branch.
+
+            A refusal record must not fabricate a provider's public record (an
+            ``as_record`` call could mutate TLS/namespace/inactive SDK state or
+            raise, and the SVC hook has no undo).  Only the static class name,
+            the owned service identity and an explicit ``record_not_queried``
+            marker are reported; a real public record is collected later (in the
+            protected deferred region or after the halt) when that is safe.
+            """
+            handler_type = type(backend.fs_user_handler).__name__
+            controller_type = type(backend.priority_controller).__name__
+            return {'fs_user_policy': handler_type,
+                    'initialized': None,
+                    'handler': {'type': handler_type,
+                                'record_not_queried': True},
+                    'priority_backend': {'type': controller_type,
+                                         'record_not_queried': True},
+                    'service_identity': self.service_endpoint_identity(session)}
+
+        if prepared.get('internal_error') is True:
+            self.sync_requests_refused += 1
+            backend.refused_requests += 1
+            extra = refusal_extra()
+            extra.update({'fs_user_internal_error': True,
+                          'fs_user_state_mutated': prepared.get('state_mutated'),
+                          'fs_user_state_restored': prepared.get('state_restored'),
+                          'fs_user_handler_error': prepared.get('error')})
+            return SyncRequestAnswer.refuse(prepared['reason'], prepared['detail'],
+                                            reply_sent=False, **extra)
+        if not prepared['ok']:
+            self.sync_requests_refused += 1
+            backend.refused_requests += 1
+            return SyncRequestAnswer.refuse(prepared['reason'], prepared['detail'],
+                                            reply_sent=False,
+                                            fs_user_priority_plan=None,
+                                            **refusal_extra())
+        answer = SyncRequestAnswer(True, session=session)
+        answer.fs_user_priority = prepared['plan']
         return answer
 
     def fs_user_handler_policy(self) -> str:
