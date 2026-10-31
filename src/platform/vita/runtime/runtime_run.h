@@ -1,0 +1,121 @@
+/* Runtime session: asset gate -> guest map -> backend.
+ *
+ * Session shape matters for V1: a future ARM/Thumb interpreter or recompiled
+ * dispatcher needs the guest image to outlive a single call, so the API is
+ * open/step/close rather than one function.  Today step() can only report that
+ * no backend exists — it never reports success.
+ *
+ * Everything is driven through seams (gr_asset_source, gr_log, gr_backend_ops)
+ * so the identical code runs on the Vita and under a host unit test.
+ */
+#ifndef MHXX_RUNTIME_RUN_H
+#define MHXX_RUNTIME_RUN_H
+
+#include "asset_io.h"
+#include "guest_image.h"
+#include "guest_map.h"
+#include "log.h"
+#include "runtime.h"
+
+#include <stdint.h>
+
+#define GR_PATH_MAX 128
+#define GR_REASON_MAX 192
+#define GR_DEFAULT_ASSET_DIR "ux0:data/mhxx"
+
+/* Process exit codes. 0 is reserved for "work actually executed" and can never
+ * be produced this round, because no execution backend exists. */
+#define GR_EXIT_LOAD_FAILED 1   /* asset/map/validation failure                */
+#define GR_EXIT_NO_BACKEND 2    /* image loaded+verified, nothing executed      */
+#define GR_EXIT_REPORT_FAILED 3 /* log/state reporting itself failed            */
+
+typedef struct {
+    const char *asset_dir; /* NULL -> GR_DEFAULT_ASSET_DIR */
+} gr_config;
+
+typedef enum {
+    GR_STATE_BOOT = 0,
+    GR_STATE_ASSETS_MISSING = 1,
+    GR_STATE_ASSET_LENGTH_REJECTED = 2,
+    GR_STATE_ASSET_IO_FAILED = 3,
+    GR_STATE_HASH_MISMATCH = 4,
+    GR_STATE_MAP_FAILED = 5,
+    GR_STATE_IMAGE_READY_NO_BACKEND = 6,
+    GR_STATE_BACKEND_FAILED = 7
+} gr_state;
+
+typedef struct {
+    gr_state state;
+    gr_status status;
+    uint32_t code_len;
+    uint32_t exheader_len;
+    uint32_t crs_len;
+    char code_sha256[GR_SHA256_HEX];
+    char exheader_sha256[GR_SHA256_HEX];
+    char crs_sha256[GR_SHA256_HEX];
+    int code_hash_verified;
+    int exheader_hash_verified;
+    int crs_hash_verified;
+    uint32_t mapped_regions;
+    /* First word of the original code read back through the guest map. Proves
+     * the VA->owned-buffer path returns real bytes, not a synthesised value. */
+    int code_word0_valid;
+    uint32_t code_word0;
+    /* The unresolved CONFIG_MEMORY unit_info boundary from the host run: this
+     * runtime must report a fail-closed status here, never a fabricated byte. */
+    gr_status config_memory_probe_status;
+    int backend_available;
+    uint32_t instructions_executed; /* 0 this round: no backend exists */
+    char reason[GR_REASON_MAX];
+} gr_outcome;
+
+typedef struct {
+    gr_asset code;
+    gr_asset exheader;
+    gr_asset crs;
+    gr_map map;
+    int opened;
+    int image_mapped;
+} gr_session;
+
+const char *gr_state_name(gr_state state);
+void gr_outcome_init(gr_outcome *outcome);
+
+/* Validates the three user-supplied assets, then maps the code image.
+ * On failure returns the status and fills outcome->state/reason; the session is
+ * left closed and safe to close again. */
+gr_status gr_session_open(gr_session *session, const gr_config *config,
+                          const gr_asset_source *source, const gr_log *log, gr_outcome *outcome);
+
+/* Same pipeline with caller-supplied expectations (length + pinned digest).
+ * gr_session_open() is this function populated with the pinned facts of the
+ * real input, so production and test drive identical code; the host test can
+ * therefore exercise the mapped-image path with a synthetic buffer without this
+ * repository ever holding a game asset.  specs[0..2] are code, exheader, crs. */
+gr_status gr_session_open_with_specs(gr_session *session, const gr_config *config,
+                                     const gr_asset_source *source,
+                                     const gr_asset_spec specs[3], const gr_log *log,
+                                     gr_outcome *outcome);
+
+/* Executes guest code. With the null backend this always returns
+ * GR_E_BACKEND_NOT_IMPLEMENTED and sets instructions_executed = 0. */
+gr_status gr_session_step(gr_session *session, uint32_t budget, gr_outcome *outcome,
+                          const gr_log *log);
+
+void gr_session_close(gr_session *session);
+
+/* Exit code for the process.
+ *
+ * Reporting failures take precedence over the run outcome: a run whose log or
+ * state file could not be written must not be presented as a normal result, and
+ * the underlying run state stays visible in the report rather than being
+ * rewritten.  log_write_errors < 0 means "log unavailable".
+ * Never returns 0. */
+int gr_exit_code_for(gr_status run_status, const gr_outcome *outcome, int log_available,
+                     int state_written, int log_write_errors);
+
+/* open + step + close convenience wrapper used by the Vita entry point. */
+gr_status gr_runtime_run(const gr_config *config, const gr_asset_source *source, const gr_log *log,
+                         gr_outcome *outcome);
+
+#endif /* MHXX_RUNTIME_RUN_H */
