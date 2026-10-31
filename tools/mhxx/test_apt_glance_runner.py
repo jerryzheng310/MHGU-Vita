@@ -724,7 +724,8 @@ class GlanceRunnerTests(unittest.TestCase):
         self.assertIsNone(runner_mod.check_cli(SimpleNamespace(apt_parameters='none')))
         for field, value, expected in (('apt_lock', 'none', '--apt-lock get-lock-attr0'),
                                        ('threading', 'none', '--threading <real ThreadManager policy>'),
-                                       ('service_handles', 'none', '--service-handles apt-a')):
+                                       ('service_handles', 'none',
+                                        '--service-handles apt-capable profile')):
             with self.subTest(field=field):
                 args = SimpleNamespace(**vars(good))
                 setattr(args, field, value)
@@ -732,6 +733,11 @@ class GlanceRunnerTests(unittest.TestCase):
                 assert message is not None
                 self.assertIn(expected, message)
                 self.assertIn('will not enable another flag implicitly', message)
+                if field == 'service_handles':
+                    # The explicit fs:USER superset is now listed as APT-capable;
+                    # the old two-profile names stay listed too.
+                    self.assertIn('apt-a-and-ndm-u-and-fs-user', message)
+                    self.assertIn('apt-a-and-ndm-u', message)
         with self.assertRaisesRegex(ValueError, 'apt-parameters glance-wakeup requires'):
             k3.Kernel3DS('minimal-srv-connect', apt_parameters='glance-wakeup')
         # REAL CLI: a wrong dependency is a tool error (exit 2), never a silent

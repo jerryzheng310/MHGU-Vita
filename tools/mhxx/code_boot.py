@@ -2948,12 +2948,15 @@ class Runner:
             ndm_daemons_boot.observe(self, uc, addr, size)
             if self.stopped:
                 return
-        if getattr(self, 'ndm_service_records', None):
+        # ONE shared observer dispatch for BOTH deferred endpoints: engine.observe
+        # already iterates every live binding (ndm:u and fs:USER), so calling it
+        # twice when both record families exist processed the SAME code hook twice
+        # and made the fs:USER witness advance two stages at one hook
+        # (``code_hook_counter_not_increasing``).  One call when EITHER family has
+        # a record keeps the per-hook counter check intact.
+        if (getattr(self, 'ndm_service_records', None)
+                or getattr(self, 'fs_user_service_records', None)):
             ndm_service_boot.observe(self, uc, addr, size)
-            if self.stopped:
-                return
-        if getattr(self, 'fs_user_service_records', None):
-            fs_service_boot.observe(self, uc, addr, size)
             if self.stopped:
                 return
         exclusive_boot.next_instruction(self, addr)
@@ -5973,8 +5976,9 @@ def main(argv: list[str]) -> int:
             missing.append('--fp-context kernel-enabled-vfp')
         if args.srv_protocol != 'app-notifications':
             missing.append('--srv-protocol app-notifications')
-        if args.service_handles not in ('apt-a', 'apt-a-and-ndm-u'):
-            missing.append('--service-handles apt-a (or apt-a-and-ndm-u)')
+        if not service_handles_3ds.apt_enabled(args.service_handles):
+            missing.append('--service-handles apt-capable profile (apt-a, apt-a-and-ndm-u '
+                           'or apt-a-and-ndm-u-and-fs-user)')
         if args.apt_lock == 'none':
             missing.append('--apt-lock get-lock-attr0')
         if args.apt_init != 'application-first':

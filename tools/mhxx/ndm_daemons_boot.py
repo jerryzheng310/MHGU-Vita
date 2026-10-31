@@ -237,7 +237,7 @@ def _request_scene(runner, uc, answer, session):
     entry, backend, owned = kernel._ndm_endpoint(session)
     controller = plan.get('controller')
     if (not isinstance(controller, ndm_daemons_3ds.DaemonController)
-            or kernel.service_handles != service_handles_3ds.NDM_PROFILE
+            or not service_handles_3ds.ndm_enabled(kernel.service_handles)
             or entry is None or entry is not plan.get('entry')
             or kernel.service_registry.get(ndm_service_3ds.SERVICE_NAME) is not entry
             or backend is not plan.get('backend') or backend is not kernel.ndm_backend
@@ -551,7 +551,7 @@ def apply_transition(runner, uc, pending=None):
     manager_ok = ((plan['manager'] is None and kernel.thread_manager is None)
                   or plan['manager'] is kernel.thread_manager)
     if (kernel is not runner.kernel or not manager_ok
-            or kernel.service_handles != service_handles_3ds.NDM_PROFILE):
+            or not service_handles_3ds.ndm_enabled(kernel.service_handles)):
         return fail('stale_ndm_daemons_plan', transaction_committed=False)
     frozen = plan.get('roots')
     if not isinstance(frozen, dict) or 'objects' not in frozen:

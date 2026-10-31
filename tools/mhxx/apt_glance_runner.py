@@ -35,6 +35,7 @@ import apt_glance_boot as boot
 import apt_mutex_3ds
 import handle_boot
 import kernel_3ds
+import service_handles_3ds
 import watch_boot
 
 COMMAND_GLANCE = 0xE
@@ -67,8 +68,10 @@ def check_cli(args) -> str | None:
         missing.append('--fp-context kernel-enabled-vfp')
     if getattr(args, 'srv_protocol', None) != 'app-notifications':
         missing.append('--srv-protocol app-notifications')
-    if getattr(args, 'service_handles', None) not in ('apt-a', 'apt-a-and-ndm-u'):
-        missing.append('--service-handles apt-a (or apt-a-and-ndm-u)')
+    handles = getattr(args, 'service_handles', None)
+    if not isinstance(handles, str) or not service_handles_3ds.apt_enabled(handles):
+        missing.append('--service-handles apt-capable profile (apt-a, apt-a-and-ndm-u '
+                       'or apt-a-and-ndm-u-and-fs-user)')
     if getattr(args, 'apt_lock', None) == 'none':
         missing.append('--apt-lock get-lock-attr0')
     if getattr(args, 'mutex_waits', None) not in apt_mutex_3ds.FIRST_ACQUIRE_PROFILES:
