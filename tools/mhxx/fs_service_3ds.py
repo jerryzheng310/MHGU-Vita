@@ -301,6 +301,313 @@ def handler_for(handler: FsUserCommandHandler | None = None) -> FsUserCommandHan
     return handler if handler is not None else FailClosedFsUserHandler()
 
 
+# ---------------------------------------------------------------------------
+# Client-registration seam: `InitializeWithSdkVersion` (command 0x861)
+# ---------------------------------------------------------------------------
+#
+# Pinned source (azahar 01623d2fb707317410225c0eced82e3e0c84edc1):
+#   src/core/hle/service/fs/fs_user.cpp:1092-1104
+#       void FS_USER::InitializeWithSdkVersion(Interface* self) {
+#           u32 version = rp.Pop<u32>();
+#           u32 pid = rp.PopPID();
+#           auto session_data = GetSessionData(ctx.Session());
+#           session_data->program_id =
+#               system.Kernel().GetProcessById(pid)->codeset->program_id;
+#           LOG_WARNING(Service_FS, "called, stubbed: version={}", version);
+#           rb.Push(ResultSuccess);
+#       }
+#   src/core/hle/service/fs/fs_user.h:39-55 ClientSlot has ONLY a u64
+#       program_id (default 0); there is NO sdk_version/initialized member.
+#   src/core/hle/kernel/hle_ipc.cpp:203-205 the kernel replaces the CallingPid
+#       descriptor word with `src_process.process_id` in the SERVER-side buffer
+#       (never in the client TLS); ipc_helpers.h:445-448 PopPID asserts the
+#       descriptor and pops that kernel-written PID.
+#
+# Therefore the version word is only LOGGED in the pinned source: it is NOT
+# persisted anywhere.  This module records the exact observed request value as
+# evidence/log data and never stores it as a model `sdk_version` field.
+INITIALIZE_WITH_SDK_VERSION = 0x861
+#: `rp.Pop<u32>()` is the ONE normal parameter; `rp.PopPID()` is `0x20`
+#: (IPC_Desc_CurProcessId) with its single CallingPid word -> 1 normal / 2
+#: translate words, declared span 4 + 4 + 8 = 16 bytes.
+INIT_SDK_REQUEST_HEADER = 0x08610042
+#: `rb.Push(ResultSuccess)` = header (1 normal / 0 translate) + Result 0 = 8B.
+INIT_SDK_REPLY_WIRE_WORDS = (0x08610040, 0x00000000)
+INIT_SDK_REPLY_BYTES = 8
+#: The version the ACTUAL stop scene carried (observed request value only).
+INIT_SDK_VERSION_OBSERVED = 0x0B0500C8
+#: IPC_Desc_CurProcessId: bit 5 marks the CallingPid replacement, count 0.
+INIT_CALLING_PID_DESCRIPTOR = 0x20
+INIT_SDK_DECLARED_SPAN = 16
+INIT_SDK_RAW_PAYLOAD_OBSERVED = 0x15
+INIT_SDK_SOURCE = (
+    'azahar 01623d2fb707317410225c0eced82e3e0c84edc1 '
+    'src/core/hle/service/fs/fs_user.cpp:1092-1104 (Pop<u32> version, PopPID, '
+    'slot->program_id = GetProcessById(pid)->codeset->program_id, '
+    'LOG_WARNING STUBBED, MakeBuilder(1,0) Push(ResultSuccess)); '
+    'fs_user.h:39-55 ClientSlot{program_id u64} only; hle_ipc.cpp:203-205 '
+    'kernel-side CallingPid replacement; ipc_helpers.h:445-448 PopPID')
+REGISTRATION_SOURCE = (
+    'azahar fs_user.cpp:1092-1104: the ONLY persisted change is '
+    'ClientSlot.program_id (u64); the SDK version word is logged and dropped; '
+    'no initialized flag/archive/RomFS/file I/O exists in that handler. The '
+    'program id comes from the kernel ProcessState parsed from the REAL '
+    'exheader, never from the guest payload and never from the synthetic PID.')
+
+#: Explicit default-off policy values of ``--fs-user-init``.
+FS_INIT_POLICIES = ('none', 'sdk-version-current-caller')
+FS_INIT_POLICY_SDK_CALLER = 'sdk-version-current-caller'
+
+
+def validate_initialize_with_sdk_version(snapshot) -> dict:
+    """Validate the EXACT 0x861 request; unknown shapes get a precise refusal.
+
+    Accepted (whole-word matches, never a masked subset):
+      header ``0x08610042`` (command 0x861, 1 normal, 2 translate),
+      normal word 0 == ``0x0B0500C8`` (Pop<u32> version, the observed value),
+      translate word 0 == ``0x20`` (IPC_Desc_CurProcessId),
+      translate word 1 == any fully guest-written u32 (the kernel-replaced
+      CallingPid placeholder; its value is RECORDED and otherwise ignored),
+      every one of the 16 declared bytes guest-written.
+
+    Command 0x801 (plain Initialize), any other SDK value, any other descriptor,
+    extra declared words and unknown bytes are refused here.
+    """
+    def refuse(reason: str, detail: str, **extra) -> dict:
+        return {'ok': False, 'reason': reason, 'detail': detail,
+                'command_id': INITIALIZE_WITH_SDK_VERSION, 'reply_sent': False,
+                'result_code_fabricated': False, 'guest_state_changed': False,
+                **extra}
+
+    if snapshot is None:
+        return refuse('fs_user_registration_missing_request',
+                      'no validated command-buffer snapshot exists, so no 0x861 '
+                      'request is interpreted and no reply is produced')
+    header = snapshot.header
+    if not (isinstance(header.known, bool) and header.known
+            and type(header.value) is int):
+        return refuse('fs_user_registration_request_not_fully_guest_known',
+                      'the 4-byte command header is not fully guest-written; it is '
+                      'reported unknown and never treated as a zero 0x861 header')
+    if header.value != INIT_SDK_REQUEST_HEADER:
+        return refuse('fs_user_registration_header_unsupported',
+                      'only the exact 16-byte 0x08610042 request is accepted; command '
+                      '0x801 and every other header/parameter count is unsupported',
+                      header=hex(header.value))
+    normal, translate = snapshot.normal_words, snapshot.translate_words
+    if len(normal) != 1 or len(translate) != 2:
+        return refuse('fs_user_registration_parameter_count_unsupported',
+                      'the 0x861 request declares exactly 1 normal and 2 translate '
+                      'words; any other count is refused',
+                      normal_words=len(normal), translate_words=len(translate))
+    if not all(w.known and type(w.value) is int for w in normal + translate):
+        return refuse('fs_user_registration_request_not_fully_guest_known',
+                      'not every declared request byte was written by the original '
+                      'guest; an unknown word is never treated as zero')
+    sdk_version = normal[0].value
+    if sdk_version != INIT_SDK_VERSION_OBSERVED:
+        return refuse('fs_user_registration_sdk_version_unsupported',
+                      'only the pinned observed SDK version 0x0B0500C8 is accepted; '
+                      'no version meaning is decoded and no other value is handled',
+                      sdk_version=hex(sdk_version))
+    descriptor = translate[0].value
+    if descriptor != INIT_CALLING_PID_DESCRIPTOR:
+        return refuse('fs_user_registration_descriptor_unsupported',
+                      'only the exact IPC_Desc_CurProcessId word 0x20 is accepted; '
+                      'other descriptors are not translated',
+                      descriptor=hex(descriptor))
+    raw_payload = translate[1].value
+    return {'ok': True, 'reason': None, 'command_id': INITIALIZE_WITH_SDK_VERSION,
+            'header': header.value, 'sdk_version': sdk_version,
+            'descriptor': descriptor, 'raw_payload': raw_payload,
+            'declared_span_bytes': INIT_SDK_DECLARED_SPAN,
+            'address': snapshot.command_buffer,
+            'words': (header.value, sdk_version, descriptor, raw_payload),
+            'raw_payload_is_a_caller_pid_placeholder': True,
+            'sdk_version_persisted': False, 'reply_sent': False,
+            'result_code_fabricated': False, 'guest_state_changed': False,
+            'source': INIT_SDK_SOURCE}
+
+
+class CallerProgramResolver:
+    """Read-only trusted-caller resolver of the registration seam.
+
+    ``resolve(context)`` receives the kernel's own sealed
+    :class:`kernel_3ds.TrustedCallContext` (the caller PID and the program id are
+    re-read from the LIVE kernel ProcessIdentity / ProcessState, never from the
+    guest payload) and returns ``{'ok': True, 'pid': int, 'program_id': int, ...}``
+    or a bounded refusal.  The default implementation refuses: nothing is
+    resolved without an explicit profile/backend.
+    """
+
+    type = 'CallerProgramResolver'
+
+    def resolve(self, context) -> dict:
+        raise NotImplementedError
+
+    def snapshot(self) -> object:
+        return None
+
+    def restore(self, snapshot) -> bool | None:
+        return None
+
+    def as_record(self) -> dict:
+        raise NotImplementedError
+
+
+class FsClientRegistrationBackend:
+    """Replaceable per-session client-registration seam (default: fail closed).
+
+    ``prepare(plan)`` is READ-ONLY (called inside the SVC hook): it may only say
+    whether the typed plan is acceptable.  ``resolve(plan)`` runs OUTSIDE
+    ``emu_start`` inside the one guarded transaction and returns the trusted
+    caller PID / program id.  The transaction itself owns the one visible write
+    (the per-session ``program_id``), the 8-byte reply and the counters, so a
+    replacement keeps the same standard record while its private state stays
+    opaque (``snapshot``/``restore``/``same_state``).
+    """
+
+    type = 'FsClientRegistrationBackend'
+    supported_commands: tuple[int, ...] = ()
+    #: Ownership of the resolver's private state.  The TOP provider's opaque
+    #: snapshot is the ONE snapshot that restores its own resolver, so the
+    #: deferred transaction calls ``restore`` exactly ONCE on the provider and
+    #: never a second time on the resolver (a double restore of the same
+    #: resolver transaction would be a real bug).  A replacement that does NOT
+    #: own its resolver declares ``owns_resolver_snapshot = False``; it is then
+    #: snapshotted and restored separately, still exactly once.
+    owns_resolver_snapshot: bool = True
+
+    def supports(self, command_id) -> bool:
+        return type(command_id) is int and command_id in self.supported_commands
+
+    def prepare(self, plan) -> dict:
+        return {'ok': False, 'reason': 'fs_user_registration_unimplemented',
+                'detail': ('this registration backend implements no fs:USER client '
+                           'registration'), 'internal_error': False}
+
+    def resolve(self, plan) -> dict:
+        return {'ok': False, 'reason': 'fs_user_registration_unimplemented',
+                'detail': 'this registration backend resolves no caller'}
+
+    def record_completion(self) -> None:
+        return None
+
+    def snapshot(self) -> object:
+        return None
+
+    def restore(self, snapshot) -> bool | None:
+        return None
+
+    def same_state(self, before, after) -> bool:
+        try:
+            return bool(before == after)
+        except Exception:  # noqa: BLE001 - an uncomparable opaque snapshot is different
+            return False
+
+    def as_record(self) -> dict:
+        return {'type': self.type, 'supported_commands': [],
+                'implemented': False,
+                'note': 'fail-closed registration seam; no program id is resolved'}
+
+
+class FailClosedFsClientRegistration(FsClientRegistrationBackend):
+    """Default registration backend: every 0x861 request is refused unchanged."""
+
+    type = 'FailClosedFsClientRegistration'
+
+
+class CurrentCallerProgramRegistration(FsClientRegistrationBackend):
+    """The ONE opt-in registration policy behind ``--fs-user-init``.
+
+    It persists exactly the pinned source's change: ``slot.program_id`` gets the
+    program id of the real calling process (u64, from the kernel ProcessState
+    parsed from the exheader).  It never stores the SDK-version word, never sets
+    ``initialized``, never creates an archive/RomFS/file handle and never binds
+    the server session PID.
+    """
+
+    type = 'CurrentCallerProgramRegistration'
+    supported_commands = (INITIALIZE_WITH_SDK_VERSION,)
+
+    def __init__(self, resolver: CallerProgramResolver) -> None:
+        if not isinstance(resolver, CallerProgramResolver):
+            raise TypeError('the registration backend needs a CallerProgramResolver')
+        self.resolver = resolver
+        self.registrations = 0
+
+    def prepare(self, plan) -> dict:
+        return {'ok': True, 'reason': None, 'command_id': INITIALIZE_WITH_SDK_VERSION,
+                'internal_error': False, 'sdk_version_persisted': False,
+                'persistent_fields': ['program_id'],
+                'source': REGISTRATION_SOURCE}
+
+    def resolve(self, plan) -> dict:
+        return self.resolver.resolve(getattr(plan, 'context', None))
+
+    def record_completion(self) -> None:
+        self.registrations += 1
+
+    def snapshot(self) -> object:
+        """This provider's private state, with the resolver's OPAQUE state NESTED.
+
+        ``owns_resolver_snapshot`` is True here: one ``restore`` of this tuple puts
+        back both this counter and the resolver's own counter, and the transaction
+        never calls the resolver's ``restore`` a second time.
+        """
+        resolver = getattr(self, 'resolver', None)
+        nested = (resolver.snapshot()
+                  if isinstance(resolver, CallerProgramResolver) else None)
+        return (id(self), self.registrations, nested)
+
+    def restore(self, snapshot) -> bool | None:
+        try:
+            if not (isinstance(snapshot, tuple) and len(snapshot) == 3
+                    and snapshot[0] == id(self)):
+                return False
+            self.registrations = snapshot[1]
+            nested = snapshot[2]
+            if nested is not None:
+                resolver = getattr(self, 'resolver', None)
+                if not isinstance(resolver, CallerProgramResolver):
+                    return False
+                if resolver.restore(nested) is not True:
+                    return None
+        except Exception:  # noqa: BLE001 - an unverifiable restore is reported unknown
+            return None
+        return self.registrations == snapshot[1]
+
+    def as_record(self) -> dict:
+        return {'type': self.type,
+                'supported_commands': [hex(INITIALIZE_WITH_SDK_VERSION)],
+                'implemented': True,
+                'registrations': self.registrations,
+                'resolver': self.resolver.as_record(),
+                'persistent_fields': ['program_id'],
+                'sdk_version_persisted': False,
+                'initialized_set': False,
+                'archives_created': False,
+                'romfs_mounted': False,
+                'file_io': False,
+                'server_session_pid_bound': False,
+                'source': REGISTRATION_SOURCE}
+
+
+def registration_for(handler=None) -> FsClientRegistrationBackend:  # noqa: ARG001
+    """The injected registration backend or the fail-closed default; never None."""
+    return handler if handler is not None else FailClosedFsClientRegistration()
+
+
+def registration_record(backend: FsClientRegistrationBackend) -> dict:
+    """Data-only registration record; a hostile ``as_record`` cannot escape."""
+    try:
+        record = backend.as_record()
+        return record if isinstance(record, dict) else {'type': 'unreadable_registration_record'}
+    except Exception as error:  # noqa: BLE001 - a broken record is reported
+        return {'type': 'unreadable_registration_record',
+                'error': type(error).__name__, 'detail': str(error)[:200]}
+
+
 #: A hostile ``__str__`` is only called when the class did NOT override the
 #: default exception ``__str__`` (an infinite/raising override would otherwise
 #: escape the bounded text budget), and even then the text is pre-capped to this

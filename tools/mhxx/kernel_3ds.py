@@ -763,6 +763,227 @@ class ProcessIdentity:
                      'this round; the value exists so the IPC CallingPid '
                      'translation and the session binding use ONE stable identity'),
         }
+
+class TrustedCallContext:
+    """The kernel's OWN sealed description of the real caller of one 0x861 call.
+
+    Constructed only by :meth:`Kernel3DS._fs_user_registration_context` from the
+    LIVE object graph (never from a request dict): the typed fs:USER entry and
+    shared backend, the owned ClientSession/ServerSession pair with its typed
+    ``FsUserSessionRef``, the real handle-table lookup, the kernel
+    ``ProcessIdentity`` (synthetic PID) and the ``ProcessState`` parsed from the
+    REAL exheader (program id), plus the running ThreadManager/primary thread.
+
+    Every consumer re-checks object identity against the live kernel, so an
+    equal-valued clone (same pid, same program id, same session id) is rejected
+    instead of trusted.
+    """
+
+    __slots__ = ('kernel', 'profile', 'entry', 'backend', 'session', 'server_session',
+                 'ref', 'process_identity', 'process_state', 'handles', 'manager',
+                 'primary')
+
+    def __init__(self, *, kernel, profile, entry, backend, session, server_session,
+                 ref, process_identity, process_state, handles, manager, primary):
+        self.kernel = kernel
+        self.profile = profile
+        self.entry = entry
+        self.backend = backend
+        self.session = session
+        self.server_session = server_session
+        self.ref = ref
+        self.process_identity = process_identity
+        self.process_state = process_state
+        self.handles = handles
+        self.manager = manager
+        self.primary = primary
+
+    def as_record(self) -> dict:
+        state = self.process_state
+        return {
+            'type': 'TrustedCallContext',
+            'service_name': fs_service_3ds.SERVICE_NAME,
+            'profile': self.profile,
+            'session_id': getattr(self.session, 'session_id', None),
+            'server_session_id': getattr(self.server_session, 'session_id', None),
+            'session_handle': getattr(self.session, 'handle', None),
+            'ref_identity': id(self.ref),
+            'session_is_the_live_handle_object': True,
+            'process_identity_pid': (None if self.process_identity is None
+                                     else self.process_identity.pid),
+            'process_state_program_id': (None if state is None else state.program_id),
+            'provenance': ('kernel ProcessIdentity (synthetic host PID) and the '
+                           'ProcessState parsed from the real exheader program id; '
+                           'neither value is taken from the guest request'),
+            'note': ('the caller PID is resolved by the kernel (hle_ipc.cpp:203-205 '
+                     'CallingPid replacement), so the request payload word is a '
+                     'placeholder and never a PID'),
+        }
+
+
+class KernelProcessStateCallerResolver(fs_service_3ds.CallerProgramResolver):
+    """The default resolver of the opt-in registration profile.
+
+    Re-reads the trusted PID / program id from the LIVE kernel objects and
+    refuses a stale or equal-valued-cloned context.  It never invents a retail
+    PID, never parses the guest payload as an id and never fabricates an
+    unverified firmware Result: an unknown context is a bounded refusal.
+    """
+
+    type = 'KernelProcessStateCallerResolver'
+
+    def __init__(self) -> None:
+        self.resolutions = 0
+        self.last = None
+
+    def resolve(self, context) -> dict:
+        def refuse(reason: str, detail: str) -> dict:
+            return {'ok': False, 'reason': reason, 'detail': detail}
+
+        if not isinstance(context, TrustedCallContext):
+            return refuse('fs_user_registration_untrusted_call_context',
+                          'the resolver only accepts the kernel-built TrustedCallContext')
+        kernel = context.kernel
+        if (not isinstance(context.process_identity, ProcessIdentity)
+                or not isinstance(context.process_state, ProcessState)):
+            return refuse('fs_user_registration_untrusted_call_context',
+                          'the context carries no real ProcessIdentity/ProcessState')
+        if (context.process_identity is not kernel.process_identity
+                or context.process_state is not kernel.process_state
+                or context.handles is not kernel.handles
+                or context.manager is not kernel.thread_manager
+                or context.primary is not kernel.thread_state):
+            return refuse('fs_user_registration_context_not_live',
+                          'the caller context is not the live kernel object graph '
+                          '(a replaced/cloned identity, state, handle table, manager '
+                          'or thread is refused)')
+        backend = kernel.fs_user_backend
+        entry = kernel.service_registry.get(fs_service_3ds.SERVICE_NAME)
+        if (context.backend is not backend or entry is None
+                or context.entry is not entry
+                or entry.transport.server_backend is not backend):
+            return refuse('fs_user_registration_context_not_live',
+                          'the caller context is not the live registered fs:USER backend')
+        if (not backend.owns(context.session)
+                or backend.handoff_refs.get(context.server_session.session_id)
+                is not context.ref):
+            return refuse('fs_user_registration_session_not_owned',
+                          'the session/typed ref is not the live owned pair of this backend')
+        if (context.session.server_session is not context.server_session
+                or context.ref.server_session is not context.server_session
+                or context.ref.client_session is not context.session):
+            return refuse('fs_user_registration_ref_mismatch',
+                          'the typed ref does not belong to this exact live pair')
+        identity = kernel.process_identity
+        pid = identity.pid
+        if type(pid) is not int or pid < 1 or pid >= SRV_SESSION_UNBOUND_PID:
+            return refuse('fs_user_registration_pid_unavailable',
+                          'the kernel process identity carries no usable synthetic PID')
+        if (context.session.owner_pid != pid
+                or context.server_session.owner_pid != pid):
+            return refuse('fs_user_registration_session_owner_mismatch',
+                          'the session is not owned by this kernel process identity')
+        program_id = kernel.process_state.program_id
+        if type(program_id) is not int or program_id == 0:
+            return refuse('fs_user_registration_program_id_unknown',
+                          'the exheader-derived process state carries no program id')
+        self.resolutions += 1
+        self.last = {'pid': pid, 'program_id': program_id}
+        return {'ok': True, 'pid': pid, 'program_id': program_id,
+                'program_id_hex': hex(program_id),
+                'program_id_is_u64': program_id > 0xFFFFFFFF,
+                'pid_provenance': ('kernel ProcessIdentity synthetic PID allocated at '
+                                   'process creation (NOT retail, NOT the guest payload)'),
+                'program_id_provenance': ('kernel ProcessState.program_id parsed from '
+                                          'the REAL exheader local caps (not the guest '
+                                          'payload and not the PID)'),
+                'trusted_pid': pid, 'caller_pid_word_is_a_placeholder': True}
+
+    def snapshot(self) -> object:
+        """This resolver's private state: the counter AND the last resolution.
+
+        ``last`` is public (``as_record``) and is changed by a successful query, so
+        the opaque snapshot must carry it too: a protected recovery then restores
+        the WHOLE observable resolver state, and the public record comparison after
+        the restore is a real check instead of a permanent delta.
+        """
+        return (id(self), self.resolutions,
+                None if self.last is None else dict(self.last))
+
+    def restore(self, snapshot) -> bool | None:
+        try:
+            if not (isinstance(snapshot, tuple) and len(snapshot) == 3
+                    and snapshot[0] == id(self)):
+                return False
+            self.resolutions = snapshot[1]
+            self.last = None if snapshot[2] is None else dict(snapshot[2])
+        except Exception:  # noqa: BLE001 - unverifiable restore is reported unknown
+            return None
+        return (self.resolutions == snapshot[1]
+                and self.last == snapshot[2])
+
+    def as_record(self) -> dict:
+        return {'type': self.type, 'resolutions': self.resolutions,
+                'last': (None if self.last is None else dict(self.last)),
+                'source': fs_service_3ds.REGISTRATION_SOURCE}
+
+
+class FsUserRegistrationPlan:
+    """The kernel-built, typed 0x861 plan (the ONLY shape the runner commits).
+
+    A plain dict, or an instance whose session/ref/address/pid disagree with the
+    live graph, is refused: the deferred transaction re-derives this plan from
+    the live objects and compares every field before one byte is written.
+    """
+
+    __slots__ = ('command_id', 'header', 'sdk_version', 'descriptor', 'raw_payload',
+                 'address', 'words', 'snapshot', 'session', 'server_session', 'entry',
+                 'backend', 'ref', 'registration', 'resolver', 'context', 'expected_pid',
+                 'expected_program_id')
+
+    def __init__(self, *, command_id, header, sdk_version, descriptor, raw_payload,
+                 address, words, snapshot, session, server_session, entry, backend,
+                 ref, registration, resolver, context, expected_pid,
+                 expected_program_id):
+        self.command_id = command_id
+        self.header = header
+        self.sdk_version = sdk_version
+        self.descriptor = descriptor
+        self.raw_payload = raw_payload
+        self.address = address
+        self.words = tuple(words)
+        self.snapshot = snapshot
+        self.session = session
+        self.server_session = server_session
+        self.entry = entry
+        self.backend = backend
+        self.ref = ref
+        self.registration = registration
+        self.resolver = resolver
+        self.context = context
+        self.expected_pid = expected_pid
+        #: The FROZEN kernel ``ProcessState.program_id`` read when this typed plan
+        #: was built.  It is the INDEPENDENT reference the deferred transaction
+        #: compares the provider's answer against, so a query that returns the
+        #: right PID with another u64 id (or that mutates the source state) is
+        #: refused instead of being committed as a valid mapping.
+        self.expected_program_id = expected_program_id
+
+    def as_record(self) -> dict:
+        return {'type': 'FsUserRegistrationPlan',
+                'command_id': hex(self.command_id), 'header': hex(self.header),
+                'sdk_version_observed': hex(self.sdk_version),
+                'descriptor': hex(self.descriptor),
+                'raw_payload': hex(self.raw_payload),
+                'raw_payload_ignored': True, 'address': hex(self.address),
+                'declared_span_bytes': fs_service_3ds.INIT_SDK_DECLARED_SPAN,
+                'expected_trusted_pid': self.expected_pid,
+                'expected_program_id': (None if self.expected_program_id is None
+                                        else hex(self.expected_program_id)),
+                'typed_plan': True,
+                'source': fs_service_3ds.INIT_SDK_SOURCE}
+
+
 SRV_PORT_MAX_SESSIONS = 64
 SRV_PORT_CAPACITY_SOURCE = (
     'azahar src/core/hle/service/sm/srv.cpp:293 '
@@ -819,6 +1040,10 @@ class SyncRequestAnswer:
         # NDM business-command plan (host-state-only controller), committed by the
         # runner's ndm_daemons_boot outside emu_start if (and only if) it verifies.
         self.ndm_override: dict | None = None
+        # Typed fs:USER InitializeWithSdkVersion (0x861) client-registration plan,
+        # committed by the runner's fs_registration_boot outside emu_start if (and
+        # only if) the deferred transaction verifies.
+        self.fs_user_registration: FsUserRegistrationPlan | None = None
 
     @classmethod
     def refuse(cls, reason: str, detail: str, **extra) -> SyncRequestAnswer:
@@ -1325,11 +1550,14 @@ class FsUserBackend(SrvServerService):
     type = 'FsUserBackend'
 
     def __init__(self, handler: fs_service_3ds.FsUserCommandHandler | None = None,
-                 filesystem_backend=None) -> None:
+                 filesystem_backend=None, registration_backend=None) -> None:
         super().__init__('none')
         self.service_name = fs_service_3ds.SERVICE_NAME
         # The ONE replaceable business seam of this shared backend.
         self.fs_user_handler = fs_service_3ds.handler_for(handler)
+        # The ONE replaceable client-registration seam of the same shared backend
+        # (InitializeWithSdkVersion): fail-closed unless explicitly injected.
+        self.registration_backend = fs_service_3ds.registration_for(registration_backend)
         self.commands_implemented = tuple(self.fs_user_handler.commands_implemented)
         self.known_command_labels = {str(int(command)): str(label)
                                      for command, label in self.fs_user_handler.command_labels}
@@ -1387,6 +1615,8 @@ class FsUserBackend(SrvServerService):
         refs = self.handoff_refs
         return {
             'handler': self.fs_user_handler,
+            'registration': self.registration_backend,
+            'resolver': getattr(self.registration_backend, 'resolver', None),
             'filesystem': self.filesystem_session_backend,
             'commands': tuple(self.commands_implemented),
             'labels': tuple(sorted(self.known_command_labels.items())),
@@ -1407,6 +1637,8 @@ class FsUserBackend(SrvServerService):
     def same_mutable_state(cls, before, after) -> bool:
         """Identity for objects/containers, equality for the recorded known fields."""
         return (before['handler'] is after['handler']
+                and before['registration'] is after['registration']
+                and before['resolver'] is after['resolver']
                 and before['filesystem'] is after['filesystem']
                 and before['commands'] == after['commands']
                 and before['labels'] == after['labels']
@@ -1429,6 +1661,9 @@ class FsUserBackend(SrvServerService):
         """
         try:
             self.fs_user_handler = before['handler']
+            self.registration_backend = before['registration']
+            if before['resolver'] is not None:
+                self.registration_backend.resolver = before['resolver']
             self.filesystem_session_backend = before['filesystem']
             self.commands_implemented = before['commands']
             self.known_command_labels = dict(before['labels'])
@@ -1528,6 +1763,8 @@ class FsUserBackend(SrvServerService):
             'commands_implemented': list(self.commands_implemented),
             'known_command_labels': dict(self.known_command_labels),
             'handler': fs_service_3ds.handler_record(self.fs_user_handler),
+            'registration_backend': fs_service_3ds.registration_record(
+                self.registration_backend),
             'filesystem_session_backend': self.filesystem_session_backend.as_record(),
             'session_state': dict(fs_service_3ds.SESSION_STATE),
             'business_rpc': dict(fs_service_3ds.BUSINESS_RPC),
@@ -2572,7 +2809,8 @@ run; there is no default success for any other service.
                  apt_parameters: str = 'none', apt_screen_capture: str = 'none',
                  apt_target_platform: str = 'none', ndm_daemons: str = 'none',
                  fs_user_handler: fs_service_3ds.FsUserCommandHandler | None = None,
-                 fs_user_filesystem_backend=None):
+                 fs_user_filesystem_backend=None, fs_user_init: str = 'none',
+                 fs_user_client_registration=None):
         if sync_events not in ('none', 'event-create-oneshot'):
             raise ValueError('unknown sync-events policy')
         if sync_events != 'none' and (mode not in self.ARBITER_MODES or thread_context != 'kernel-tls'
@@ -2628,6 +2866,36 @@ run; there is no default success for any other service.
                              'protocol, srv-connect kernel, kernel-tls, an exheader '
                              'process and a real ThreadManager (--threading)')
         self.ndm_daemons = ndm_daemons
+        if fs_user_init not in fs_service_3ds.FS_INIT_POLICIES:
+            raise ValueError(f'unknown fs-user-init policy {fs_user_init!r} (known: '
+                             + ', '.join(fs_service_3ds.FS_INIT_POLICIES) + ')')
+        if fs_user_init != 'none' and (
+                not service_handles_3ds.fs_user_enabled(service_handles)
+                or srv_protocol != 'app-notifications'
+                or mode not in self.SRV_MODES or thread_context != 'kernel-tls'
+                or process_state is None or threading == 'none'):
+            # The deferred 0x861 transaction needs the REAL typed fs:USER endpoint of
+            # the superset profile, the running kernel-TLS thread/manager and the
+            # exheader process record.  Nothing is enabled implicitly.
+            raise ValueError(f'{fs_user_init} requires the real fs:USER endpoint '
+                             '(service-handles apt-a-and-ndm-u-and-fs-user), '
+                             'app-notifications srv protocol, srv-connect kernel, '
+                             'kernel-tls, an exheader process and a real ThreadManager')
+        self.fs_user_init = fs_user_init
+        if (fs_user_client_registration is not None
+                and not isinstance(fs_user_client_registration,
+                                   fs_service_3ds.FsClientRegistrationBackend)):
+            raise TypeError('fs_user_client_registration must be a '
+                            'FsClientRegistrationBackend')
+        if (fs_user_client_registration is not None
+                and fs_user_init == 'none'):
+            raise ValueError('an injected client-registration backend requires the '
+                             'explicit --fs-user-init profile (default off)')
+        if fs_user_client_registration is None and fs_user_init != 'none':
+            fs_user_client_registration = (
+                fs_service_3ds.CurrentCallerProgramRegistration(
+                    KernelProcessStateCallerResolver()))
+        self.fs_user_client_registration = fs_user_client_registration
         if apt_lock not in apt_lock_3ds.POLICIES or (apt_lock != 'none' and not
                                                     service_handles_3ds.apt_enabled(service_handles)):
             raise ValueError('apt-lock get-lock-attr0 requires registered service-handles apt-a')
@@ -2952,8 +3220,9 @@ run; there is no default success for any other service.
             # backend object (with the injected handler / future filesystem backend)
             # is bound here and shared by every session; it is NOT a public
             # named port, so svcConnectToPort cannot reach it.
-            self.fs_user_backend = FsUserBackend(self.fs_user_handler,
-                                                 self.fs_user_filesystem_backend)
+            self.fs_user_backend = FsUserBackend(
+                self.fs_user_handler, self.fs_user_filesystem_backend,
+                self.fs_user_client_registration)
             fs_transport = NamedPort(fs_service_3ds.SERVICE_NAME,
                                      fs_service_3ds.MAX_SESSIONS,
                                      fs_service_3ds.MAX_SESSIONS_SOURCE,
@@ -3294,6 +3563,13 @@ run; there is no default success for any other service.
         command = (snapshot.header.value >> 16 if snapshot is not None
                    and snapshot.header.known and type(snapshot.header.value) is int
                    else None)
+        if (self.fs_user_init == fs_service_3ds.FS_INIT_POLICY_SDK_CALLER
+                and command == fs_service_3ds.INITIALIZE_WITH_SDK_VERSION):
+            # The ONE opt-in business command of this profile: a typed, sealed
+            # plan is prepared READ-ONLY here; the runner commits it outside
+            # emu_start (fs_registration_boot) if and only if it verifies.
+            return self.answer_fs_user_registration(session, snapshot, entry, backend,
+                                                    owned, command)
         if not owned or not isinstance(backend, FsUserBackend):
             self.sync_requests_refused += 1
             return SyncRequestAnswer.refuse(
@@ -3343,6 +3619,165 @@ run; there is no default success for any other service.
             implemented_commands=list(backend.commands_implemented),
             registered_peer_backend=True, no_error_reply_fabricated=True,
             reply_sent=False, **extra)
+
+    def _fs_user_registration_context(self, session, entry, backend):
+        """Build the sealed caller context from the LIVE graph, or None.
+
+        Nothing is inferred from the request: a session that is not the exact
+        owned pair of this backend, a handle that does not resolve to the same
+        object, a foreign owner PID, or a thread manager whose current thread is
+        not the primary Running kernel-TLS thread all yield None (refused).
+        """
+        if (entry is None or not isinstance(session, ClientSession)
+                or not isinstance(backend, FsUserBackend)
+                or entry.transport.server_backend is not backend
+                or not backend.owns(session)):
+            return None
+        peer = session.server_session
+        ref = backend.handoff_refs.get(peer.session_id)
+        identity, state = self.process_identity, self.process_state
+        handles, manager, primary = self.handles, self.thread_manager, self.thread_state
+        if (ref is None or identity is None or state is None or handles is None
+                or manager is None or primary is None):
+            return None
+        if (session.port is not entry.transport or peer.port is not entry.transport
+                or peer.client_session is not session
+                or ref.client_session is not session or ref.server_session is not peer):
+            return None
+        try:
+            if handles.lookup(session.handle) is not session:
+                return None
+        except Exception:  # noqa: BLE001 - an unresolvable handle is not trusted
+            return None
+        if (type(identity.pid) is not int
+                or session.owner_pid != identity.pid or peer.owner_pid != identity.pid):
+            return None
+        if (manager.primary is not primary or manager.current_id != primary.thread_id
+                or manager.status.get(manager.current_id) != 'Running'):
+            return None
+        if state.program_id is None:
+            return None
+        return TrustedCallContext(
+            kernel=self, profile=self.service_handles, entry=entry, backend=backend,
+            session=session, server_session=peer, ref=ref,
+            process_identity=identity, process_state=state, handles=handles,
+            manager=manager, primary=primary)
+
+    def prepare_fs_user_registration(self, session, snapshot) -> dict:
+        """Prepare the typed 0x861 plan (READ-ONLY; no resolver, no write)."""
+        def refuse(reason: str, detail: str, **extra) -> dict:
+            return {'ok': False, 'reason': reason, 'detail': detail,
+                    'internal_error': False, **extra}
+
+        if self.fs_user_init != fs_service_3ds.FS_INIT_POLICY_SDK_CALLER:
+            return refuse('fs_user_registration_profile_disabled',
+                          'the fs-user-init registration profile is not enabled')
+        if not service_handles_3ds.fs_user_enabled(self.service_handles):
+            return refuse('fs_user_registration_profile_unsupported',
+                          'the typed fs:USER endpoint requires the superset '
+                          'service-handles profile')
+        entry = self.service_registry.get(fs_service_3ds.SERVICE_NAME)
+        backend = entry.transport.server_backend if entry is not None else None
+        if (backend is not self.fs_user_backend or not isinstance(backend, FsUserBackend)):
+            return refuse('fs_user_registration_backend_unavailable',
+                          'the live registered fs:USER backend is not this kernel backend')
+        context = self._fs_user_registration_context(session, entry, backend)
+        if context is None:
+            return refuse('fs_user_registration_untrusted_call_context',
+                          'the caller is not the live owned session/thread/process of '
+                          'this kernel, so no PID or program id may be resolved')
+        checked = fs_service_3ds.validate_initialize_with_sdk_version(snapshot)
+        if not checked['ok']:
+            return checked
+        registration = backend.registration_backend
+        if not registration.supports(checked['command_id']):
+            return refuse('fs_user_registration_backend_unimplemented',
+                          'the injected registration backend implements no 0x861 '
+                          'client registration; no reply and no program id write')
+        plan = FsUserRegistrationPlan(
+            command_id=checked['command_id'], header=checked['header'],
+            sdk_version=checked['sdk_version'], descriptor=checked['descriptor'],
+            raw_payload=checked['raw_payload'], address=checked['address'],
+            words=checked['words'], snapshot=snapshot, session=session,
+            server_session=session.server_session, entry=entry, backend=backend,
+            ref=context.ref, registration=registration,
+            resolver=getattr(registration, 'resolver', None), context=context,
+            expected_pid=context.process_identity.pid,
+            expected_program_id=context.process_state.program_id)
+        before = registration.snapshot()
+        try:
+            decision = registration.prepare(plan)
+        except Exception as error:  # noqa: BLE001 - a host defect is a TOOL error
+            return {'ok': False, 'internal_error': True,
+                    'reason': 'fs_user_registration_backend_error',
+                    'detail': 'the injected registration backend raised while '
+                              'preparing the read-only plan; no reply and no write',
+                    'error': fs_service_3ds.safe_error_fields(error)}
+        after = registration.snapshot()
+        if not registration.same_state(before, after):
+            restored = registration.restore(before)
+            return {'ok': False, 'internal_error': True,
+                    'reason': 'fs_user_registration_backend_contract_violation',
+                    'detail': 'the registration backend changed its private state '
+                              'while contracted to be read-only; it was restored '
+                              '(or its restore could not be confirmed)',
+                    'state_mutated': True, 'state_restored': restored}
+        if not isinstance(decision, dict) or not isinstance(decision.get('ok'), bool):
+            return {'ok': False, 'internal_error': True,
+                    'reason': 'fs_user_registration_backend_invalid_decision',
+                    'detail': "a registration decision must be a dict with a bool 'ok'"}
+        if not decision['ok']:
+            reason = decision.get('reason')
+            if not isinstance(reason, str) or not reason:
+                return {'ok': False, 'internal_error': True,
+                        'reason': 'fs_user_registration_backend_invalid_decision',
+                        'detail': 'a registration refusal needs a non-empty reason'}
+            return refuse(fs_service_3ds.record_bound.bounded_text(
+                              reason[:fs_service_3ds.HOSTILE_STR_CHAR_LIMIT]),
+                          fs_service_3ds.record_bound.bounded_text(
+                              str(decision.get('detail') or 'registration refused')
+                              [:fs_service_3ds.HOSTILE_STR_CHAR_LIMIT]))
+        return {'ok': True, 'plan': plan, 'internal_error': False}
+
+    def answer_fs_user_registration(self, session, snapshot, entry, backend, owned,
+                                    command) -> SyncRequestAnswer:
+        """Answer exactly one 0x861 request with a typed deferred plan or a refusal."""
+        label = 'InitializeWithSdkVersion'
+        if not owned or not isinstance(backend, FsUserBackend):
+            self.sync_requests_refused += 1
+            return SyncRequestAnswer.refuse(
+                'foreign_fs_user_session',
+                ('the session is not an owned open fs:USER client session of this '
+                 'process; no FS state is touched'),
+                service_name=fs_service_3ds.SERVICE_NAME, known_command_label=label,
+                command_id=command, implemented_commands=[],
+                registered_peer_backend=False, no_error_reply_fabricated=True,
+                reply_sent=False, service_identity=self.service_endpoint_identity(session))
+        prepared = self.prepare_fs_user_registration(session, snapshot)
+        extra: dict = {'fs_user_policy': self.fs_user_handler_policy(),
+                       'initialized': None,
+                       'handler': fs_service_3ds.handler_record(backend.fs_user_handler),
+                       'registration_backend': fs_service_3ds.registration_record(
+                           backend.registration_backend),
+                       'service_identity': self.service_endpoint_identity(session)}
+        if prepared.get('internal_error') is True:
+            self.sync_requests_refused += 1
+            backend.refused_requests += 1
+            extra.update({'fs_user_internal_error': True,
+                          'fs_user_state_mutated': prepared.get('state_mutated'),
+                          'fs_user_state_restored': prepared.get('state_restored'),
+                          'fs_user_handler_error': prepared.get('error')})
+            return SyncRequestAnswer.refuse(prepared['reason'], prepared['detail'],
+                                            reply_sent=False, **extra)
+        if not prepared['ok']:
+            self.sync_requests_refused += 1
+            backend.refused_requests += 1
+            return SyncRequestAnswer.refuse(prepared['reason'], prepared['detail'],
+                                            reply_sent=False,
+                                            registration_plan=None, **extra)
+        answer = SyncRequestAnswer(True, session=session)
+        answer.fs_user_registration = prepared['plan']
+        return answer
 
     def fs_user_handler_policy(self) -> str:
         backend = self.fs_user_backend

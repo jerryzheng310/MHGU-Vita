@@ -302,6 +302,7 @@ def run_engine(runner, uc, entry):
         # No ThreadManager: the ONLY deferred work admitted here is the ndm:u
         # stopped-engine transaction (the accepted APT transactions require the
         # real manager and keep their own path below).
+        import fs_registration_boot
         import fs_service_boot
         import ndm_daemons_boot
         import ndm_service_boot
@@ -313,15 +314,20 @@ def run_engine(runner, uc, entry):
                        or getattr(runner, '_pending_ndm_close', None)
                        or getattr(runner, '_pending_ndm_daemons', None)
                        or getattr(runner, '_pending_fs_user_get', None)
-                       or getattr(runner, '_pending_fs_user_close', None))
+                       or getattr(runner, '_pending_fs_user_close', None)
+                       or getattr(runner, '_pending_fs_user_registration', None))
             if pending is None:
                 return
             daemons = getattr(runner, '_pending_ndm_daemons', None) is not None
             fs_user = (getattr(runner, '_pending_fs_user_get', None) is not None
                        or getattr(runner, '_pending_fs_user_close', None) is not None)
+            registration = (getattr(runner, '_pending_fs_user_registration', None)
+                            is not None)
             try:
                 outcome = (ndm_daemons_boot.apply_transition(runner, uc, pending)
                            if daemons else
+                           fs_registration_boot.apply_transition(runner, uc, pending)
+                           if registration else
                            fs_service_boot.apply_transition(runner, uc, pending)
                            if fs_user else
                            ndm_service_boot.apply_transition(runner, uc, pending))
@@ -335,6 +341,7 @@ def run_engine(runner, uc, entry):
             runner._pending_ndm_daemons = None
             runner._pending_fs_user_get = None
             runner._pending_fs_user_close = None
+            runner._pending_fs_user_registration = None
             if not outcome.get('ok'):
                 runner.stop(outcome.get('reason', 'ndm_service_transaction_failed'),
                             {**outcome, 'terminal': True})
@@ -356,11 +363,13 @@ def run_engine(runner, uc, entry):
         ndm_close = getattr(runner, '_pending_ndm_close', None)
         fs_get = getattr(runner, '_pending_fs_user_get', None)
         fs_close = getattr(runner, '_pending_fs_user_close', None)
+        registration = getattr(runner, '_pending_fs_user_registration', None)
         ndm_daemons = getattr(runner, '_pending_ndm_daemons', None)
         apt_target_platform = getattr(runner, '_pending_apt_target_platform', None)
         if sum(x is not None for x in (contention, release, arbiter_signal, wait_n_block,
                                        reacquire, screen_capture, ndm_get, ndm_close,
-                                       fs_get, fs_close, ndm_daemons, apt_target_platform,
+                                       fs_get, fs_close, registration, ndm_daemons,
+                                       apt_target_platform,
                                        runner.pending_thread_transition)) > 1:
             runner.stop('conflicting_pending_transitions', {'terminal': True})
             break
@@ -480,6 +489,43 @@ def run_engine(runner, uc, entry):
             # and/cmp/ldrge/pop) executes next and the native observer closes.
             entry = uc.reg_read(arm.UC_ARM_REG_PC)
             continue
+        if registration is not None:
+            import fs_registration_boot
+            try:
+                outcome = fs_registration_boot.apply_transition(runner, uc, registration)
+            except Exception as error:  # noqa: BLE001 - state cannot be attested
+                # The tool-side state is UNKNOWN: no commit, no rollback and no reply
+                # is claimed (``None``, never False/success), and the error text goes
+                # through the accepted bounded formatter (``bounded_error`` from the
+                # reviewed record module): a hostile ``__str__`` cannot escape and
+                # the encoded JSON stays <= 400 bytes including quotes/ellipsis.
+                bounded = fs_registration_boot.bounded_error(error)
+                pending_rec = registration.get('rec') if isinstance(registration, dict) else None
+                if isinstance(pending_rec, dict) and pending_rec.get('reply_sent') is False:
+                    # The stale pre-apply Svc entry must not keep asserting "no reply":
+                    # the real reply state is unknown now.
+                    pending_rec['reply_sent'] = None
+                    pending_rec['reply_state'] = 'unknown_after_unexpected_apply_failure'
+                runner.stop('fs_user_registration_transaction_unexpected_failure',
+                            {'terminal': True, 'transaction_committed': None,
+                             'restoration_confirmed': None, 'reply_sent': None,
+                             'native_witness': None,
+                             'error': bounded,
+                             'detail': ('the deferred fs:USER registration apply raised; '
+                                        'the real tool-side state (commit, rollback and '
+                                        'reply) is unknown and is not reported as False, '
+                                        'success or a completed rollback')})
+                break
+            runner._pending_fs_user_registration = None
+            if not outcome.get('ok'):
+                runner.stop(outcome.get('reason',
+                                        'fs_user_registration_transaction_failed'),
+                            {**outcome, 'terminal': True})
+                break
+            # The primary stayed Running/current: the transaction already published
+            # its bounded record and the real guest continuation (trap + 4) runs.
+            entry = uc.reg_read(arm.UC_ARM_REG_PC)
+            continue
         if fs_get is not None or fs_close is not None:
             import fs_service_boot
             pending = fs_get if fs_get is not None else fs_close
@@ -492,6 +538,7 @@ def run_engine(runner, uc, entry):
                 break
             runner._pending_fs_user_get = None
             runner._pending_fs_user_close = None
+            runner._pending_fs_user_registration = None
             if not outcome.get('ok'):
                 runner.stop(outcome.get('reason', 'fs_user_service_transaction_failed'),
                             {**outcome, 'terminal': True})

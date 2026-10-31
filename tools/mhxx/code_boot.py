@@ -140,6 +140,7 @@ import notification_boot
 import physical_3ds
 import resource_3ds
 import service_handles_3ds
+import fs_registration_boot
 import fs_service_boot
 import service_handles_boot
 import srv_ipc
@@ -801,6 +802,10 @@ class Runner:
         self.fs_user_service_records: list[dict] = []
         self._pending_fs_user_get: dict | None = None
         self._pending_fs_user_close: dict | None = None
+        # Deferred stopped-engine fs:USER InitializeWithSdkVersion (0x861) client
+        # registrations: a separate bounded family from the get/close history.
+        self.fs_user_registration_records: list[dict] = []
+        self._pending_fs_user_registration: dict | None = None
         # Host-state-only OverrideDefaultDaemons transactions and their bounded records.
         self.ndm_daemons_records: list[dict] = []
         self._pending_ndm_daemons: dict | None = None
@@ -2310,6 +2315,14 @@ class Runner:
                 return
             self.stop('srv_ipc_failclosed', self.srv_ipc_stop_detail)
             return
+        if getattr(answer, 'fs_user_registration', None) is not None:
+            # Typed fs:USER InitializeWithSdkVersion (0x861): read-only hook proof
+            # now, the ONE per-session program_id write / 8B reply / CPU return
+            # outside emu_start (fs_registration_boot) if and only if it verifies.
+            import fs_registration_boot
+            fs_registration_boot.request(self, uc, addr, raw, mode, insn_size, rec,
+                                         answer, session)
+            return
         if answer.ndm_override is not None:
             # Deferred stopped-engine host-state-only transaction: the read-only
             # hook proof now, the real daemon-state write / reply / CPU commit
@@ -2957,6 +2970,12 @@ class Runner:
         if (getattr(self, 'ndm_service_records', None)
                 or getattr(self, 'fs_user_service_records', None)):
             ndm_service_boot.observe(self, uc, addr, size)
+            if self.stopped:
+                return
+        if getattr(self, 'fs_user_registration_records', None):
+            # The 0x861 native witness has its own READ-ONLY registry: one call per
+            # code hook, never a second dispatch into the shared SM/NDM engine.
+            fs_registration_boot.observe(self, uc, addr, size)
             if self.stopped:
                 return
         exclusive_boot.next_instruction(self, addr)
@@ -4462,6 +4481,9 @@ class Runner:
                 self.stop_category = category
                 self.stop_detail = detail
         elapsed = time.time() - t0
+        # A committed 0x861 registration whose native witness never reached the
+        # caller follow hook is INCOMPLETE: mark it and stop as a tool error.
+        fs_registration_boot.finalize(self)
         # If the whitelisted MRC was the LAST instruction the engine executed
         # (the budget/host stop landed on the instruction after it), its
         # CPU-produced destination value is still readable from the register
@@ -4830,6 +4852,7 @@ class Runner:
             'service_handles': service_handles_boot.record(self),
             'ndm_service': ndm_service_boot.record(self),
             'fs_user_service': fs_service_boot.record(self),
+            'fs_user_registration': fs_registration_boot.record(self),
             'ndm_daemons': _ndm_daemons_record(self),
             'apt_init': self.apt_init_calls,
             'apt_screen_capture': apt_screen_capture_boot.record(self),
@@ -5280,6 +5303,7 @@ def build_report(args, layout: dict, run: dict, code_hash: str, trace_hash: str,
         'service_handles': run.get('service_handles'),
         'ndm_service': run.get('ndm_service'),
         'fs_user_service': run.get('fs_user_service'),
+        'fs_user_registration': run.get('fs_user_registration'),
         'ndm_daemons': run.get('ndm_daemons'),
         'apt_init': run.get('apt_init'),
         'apt_screen_capture': run.get('apt_screen_capture'),
@@ -5617,6 +5641,29 @@ def main(argv: list[str]) -> int:
                          'counters, other masks and every other command still fail '
                          'closed. Both policies are host compatibility state only: no '
                          'daemon process, socket/network or hardware state is involved')
+    ap.add_argument('--fs-user-init',
+                    choices=list(kernel_3ds.fs_service_3ds.FS_INIT_POLICIES),
+                    default='none',
+                    help='opt-in fs:USER InitializeWithSdkVersion (command 0x861) client '
+                         'registration. none (default) keeps the accepted '
+                         'fs_user_command_unimplemented boundary: every command stops the '
+                         'run with no reply. sdk-version-current-caller answers ONLY the '
+                         'exact 16-byte header 0x08610042 request (1 normal = SDK '
+                         '0x0B0500C8, translate 0x20 IPC_Desc_CurProcessId + one ignored '
+                         'CallingPid placeholder) of an owned typed fs:USER session: the '
+                         'ONE persisted change is the per-session ClientSlot.program_id '
+                         '(u64, from the kernel ProcessState parsed from the real '
+                         'exheader) and the 8-byte [0x08610040, 0] reply is written and '
+                         'read back with R0=0 / PC=svc+4. The SDK-version word is only '
+                         'LOGGED by the pinned source and is NEVER persisted as a model '
+                         'field; initialized/archives/RomFS/file I/O stay None and the '
+                         'server session stays unbound 0xFFFFFFFF. Command 0x801, other '
+                         'SDK versions/descriptors/extra words and unknown bytes fail '
+                         'closed with no Result. It requires --service-handles '
+                         'apt-a-and-ndm-u-and-fs-user, --threading, '
+                         '--kernel minimal-srv-connect, --process-context ctr-exheader, '
+                         '--thread-context kernel-tls and --srv-protocol '
+                         'app-notifications; nothing is enabled implicitly')
     ap.add_argument('--service-handles', choices=list(service_handles_3ds.POLICIES), default='none',
                     help='apt-a: exact authorized srv cmd5 MOVE to registered APT:A max2; all APT commands unsupported')
     ap.add_argument('--thread-waits', choices=list(thread_wait_3ds.POLICIES), default='none',
@@ -5990,6 +6037,21 @@ def main(argv: list[str]) -> int:
                   + ', '.join(missing) + '; the tool will not enable another flag implicitly',
                   file=sys.stderr)
             return EXIT_TOOL_ERROR
+    if args.fs_user_init != 'none' and (
+            args.kernel not in kernel_3ds.Kernel3DS.SRV_MODES
+            or args.process_context != 'ctr-exheader'
+            or args.thread_context != 'kernel-tls'
+            or args.srv_protocol != 'app-notifications'
+            or not service_handles_3ds.fs_user_enabled(args.service_handles)
+            or args.threading == 'none'
+            or process_state is None or not process_state.program_id):
+        print('tool error: --fs-user-init sdk-version-current-caller requires the real '
+              'typed fs:USER endpoint and the deferred stopped-engine registration '
+              '(--kernel minimal-srv-connect, --process-context ctr-exheader, '
+              '--thread-context kernel-tls, --srv-protocol app-notifications, '
+              '--service-handles apt-a-and-ndm-u-and-fs-user, --threading, an exheader '
+              'program id); nothing is enabled implicitly', file=sys.stderr)
+        return EXIT_TOOL_ERROR
     if args.service_handles != 'none' and args.srv_protocol != 'app-notifications':
         print('tool error: --service-handles apt-a/apt-a-and-ndm-u requires app-notifications ProcessData', file=sys.stderr)
         return EXIT_TOOL_ERROR
@@ -6036,7 +6098,8 @@ def main(argv: list[str]) -> int:
                                   apt_parameters=args.apt_parameters,
                                   apt_screen_capture=args.apt_screen_capture,
                                   apt_target_platform=args.apt_target_platform,
-                                  ndm_daemons=args.ndm_daemons) \
+                                  ndm_daemons=args.ndm_daemons,
+                                  fs_user_init=args.fs_user_init) \
         if args.kernel != 'none' else None
     if kernel is not None and args.thread_context == 'kernel-tls':
         used = []
@@ -6502,6 +6565,21 @@ def main(argv: list[str]) -> int:
               'initialized=None (deferred stopped-engine transaction: the hook created '
               'nothing, the apply did the real connect/handle/MOVE/CPU and the record '
               'is published only after the post/final readback)')
+    fr = run.get('fs_user_registration') or {}
+    for txn in fr.get('transactions') or ():
+        print(f'code_boot: fs:USER 0x861 registration session='
+              f'{txn["session"]["session_id"]} pid={txn["trust"]["pid"]} '
+              f'program_id={txn["session"]["program_id_after"]} '
+              f'raw_payload={txn["command"]["raw_payload"]} '
+              f'applied={txn["reply"]["written_and_readback_verified"]} '
+              f'reply={txn["reply"]["payload_hex"]} '
+              f'sdk_persisted={txn["sdk_version_persisted"]} '
+              f'initialized={txn["fs_state"]["initialized"]} '
+              f'server_bound_pid={txn["server_session"]["bound_pid"]} '
+              f'post_is_expected={txn["boundary"]["post_is_expected"]} '
+              f'cpu_exact={txn["boundary"]["cpu_exact"]} '
+              '(only ClientSlot.program_id persisted; no FSInitialize/archive/RomFS/'
+              'file I/O, no SDK model field, no PID binding)')
     nd = run.get('ndm_service') or {}
     for txn in nd.get('transactions') or ():
         observer = (txn.get('observers') or [{}])[0]
