@@ -34,6 +34,13 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+/* Explicit POSIX declaration for lstat().  Some host header sets do not expose
+ * it unless a feature-test macro is expanded by the real preprocessor; this is
+ * a compatible duplicate declaration on libc implementations that do, and it
+ * keeps the file buildable under stricter header configurations.  Behaviour is
+ * unchanged (this driver is host-only and never cross-compiled). */
+extern int lstat(const char *path, struct stat *buf);
+
 #include "../asset_io.h"
 #include "../backend_entry.h"
 #include "../guest_layout.h"

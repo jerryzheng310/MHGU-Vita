@@ -107,6 +107,16 @@ gr_status gr_code_layout_parse(const uint8_t *exheader, uint32_t exheader_len, u
         *why = "bss byte count is zero, not word aligned, or too large";
         return GR_E_MAP_INVALID;
     }
+    /* The declared main-stack size is metadata for the explicit stack launch
+     * profile.  A non-zero declaration must be page aligned, because the CTR
+     * kernel places it as one page-aligned allocation ending at the heap end.
+     * Zero is accepted here (a profile-less launch never maps it); the stack
+     * profile itself refuses a zero size. */
+    out->stack_bytes = read_u32(exheader + GR_EXHEADER_STACK_SIZE_OFF);
+    if (out->stack_bytes != 0u && (out->stack_bytes & (GR_LAYOUT_PAGE - 1u)) != 0u) {
+        *why = "exheader declared stack size is not page aligned";
+        return GR_E_MAP_INVALID;
+    }
     bss_va = (uint64_t)data.va + data.bytes;
     bss_end = bss_va + bss_bytes;
     if (bss_end > 0x100000000ull) {

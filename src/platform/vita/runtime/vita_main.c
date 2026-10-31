@@ -2,11 +2,12 @@
  *
  * This is a *bounded original-entry runtime*, not a game.  It loads and verifies
  * the user-supplied original image, builds the segmented guest address space
- * (text/ro read-only, data writable copy, BSS writable with per-word knownness),
- * and then runs exactly the pinned original ARM entry/BSS-initialization
- * fragment through gr_backend_entry_ops.  It stops honestly at 0x00100004 and
- * reports "next block unsupported"; it never claims to have run the original
- * engine and never reports exit code 0.
+ * (text/ro read-only, data writable copy, BSS writable with per-word knownness,
+ * plus the explicit ctr-main-stack-10000000 profile in ctor mode), and then
+ * runs the pinned original ARM entry -> BSS -> constructor fragment through
+ * gr_backend_entry_ctor_ops.  It stops honestly at 0x00100008 and reports
+ * "next block unsupported"; it never claims to have run the original engine and
+ * never reports exit code 0.
  *
  * Exit codes come from gr_exit_code_for() in runtime_run.h:
  *   0  reserved: never produced (a bounded fragment is not the engine)
@@ -106,7 +107,7 @@ static int write_state_json(const gr_outcome *outcome, const gr_log_file *logf, 
     json[0] = '\0';
     ok &= json_append(json, sizeof(json), &used, "{\n");
     ok &= json_append(json, sizeof(json), &used, "  \"title_id\": \"%s\",\n", GR_TITLE_ID);
-    ok &= json_append(json, sizeof(json), &used, "  \"kind\": \"runtime-entry-bss-fragment\",\n");
+    ok &= json_append(json, sizeof(json), &used, "  \"kind\": \"runtime-entry-ctor-stack-fragment\",\n");
     ok &= json_append(json, sizeof(json), &used, "  \"state\": \"%s\",\n",
                       gr_state_name(outcome->state));
     ok &= json_append(json, sizeof(json), &used, "  \"status\": \"%s\",\n",
@@ -124,6 +125,8 @@ static int write_state_json(const gr_outcome *outcome, const gr_log_file *logf, 
                       (unsigned long)outcome->guest_semantic_steps);
     ok &= json_append(json, sizeof(json), &used, "  \"guest_memory_writes\": %lu,\n",
                       (unsigned long)outcome->guest_memory_writes);
+    ok &= json_append(json, sizeof(json), &used, "  \"entry_mode\": %u,\n",
+                      (unsigned int)outcome->entry_mode);
     ok &= json_append(json, sizeof(json), &used, "  \"code_len\": %lu,\n",
                       (unsigned long)outcome->code_len);
     ok &= json_append(json, sizeof(json), &used, "  \"exheader_len\": %lu,\n",
@@ -220,6 +223,50 @@ static int write_state_json(const gr_outcome *outcome, const gr_log_file *logf, 
     }
     ok &= json_append(json, sizeof(json), &used, "]},\n");
 
+    /* Bounded stack witness: at most eight top-of-stack words. */
+    ok &= json_append(json, sizeof(json), &used, "  \"stack\": {\n");
+    ok &= json_append(json, sizeof(json), &used, "    \"policy\": \"%s\",\n",
+                      outcome->stack_policy);
+    ok &= json_append(json, sizeof(json), &used, "    \"va\": %lu,\n",
+                      (unsigned long)outcome->stack_va);
+    ok &= json_append(json, sizeof(json), &used, "    \"bytes\": %lu,\n",
+                      (unsigned long)outcome->stack_bytes);
+    ok &= json_append(json, sizeof(json), &used, "    \"words_total\": %lu,\n",
+                      (unsigned long)outcome->stack_words_total);
+    ok &= json_append(json, sizeof(json), &used, "    \"words_known\": %lu,\n",
+                      (unsigned long)outcome->stack_words_known);
+    ok &= json_append(json, sizeof(json), &used, "    \"witness_count\": %lu,\n",
+                      (unsigned long)outcome->stack_witness_count);
+    ok &= json_append(json, sizeof(json), &used, "    \"witness\": [");
+    for (i = 0u; i < outcome->stack_witness_count && i < 8u; ++i) {
+        if (outcome->stack_witness_known[i]) {
+            ok &= json_append(json, sizeof(json), &used, "%s%lu", i == 0u ? "" : ", ",
+                              (unsigned long)outcome->stack_witness_words[i]);
+        } else {
+            ok &= json_append(json, sizeof(json), &used, "%snull", i == 0u ? "" : ", ");
+        }
+    }
+    ok &= json_append(json, sizeof(json), &used, "]\n  },\n");
+
+    /* Bounded witness of the two (or fewer) ctor BSS rewrites, read back. */
+    ok &= json_append(json, sizeof(json), &used, "  \"bss_stores\": {\n");
+    ok &= json_append(json, sizeof(json), &used, "    \"count\": %lu,\n",
+                      (unsigned long)outcome->bss_store_count);
+    ok &= json_append(json, sizeof(json), &used, "    \"words\": [");
+    for (i = 0u; i < outcome->bss_store_count && i < 8u; ++i) {
+        if (outcome->bss_store_known[i]) {
+            ok &= json_append(json, sizeof(json), &used,
+                              "%s{\"va\": %lu, \"value\": %lu}", i == 0u ? "" : ", ",
+                              (unsigned long)outcome->bss_store_va[i],
+                              (unsigned long)outcome->bss_store_value[i]);
+        } else {
+            ok &= json_append(json, sizeof(json), &used,
+                              "%s{\"va\": %lu, \"value\": null}", i == 0u ? "" : ", ",
+                              (unsigned long)outcome->bss_store_va[i]);
+        }
+    }
+    ok &= json_append(json, sizeof(json), &used, "]\n  },\n");
+
     ok &= json_append(json, sizeof(json), &used, "  \"log_available\": %d,\n", log_available);
     ok &= json_append(json, sizeof(json), &used, "  \"log_write_errors\": %d,\n",
                       logf->write_errors);
@@ -287,10 +334,10 @@ int main(void)
         outcome.status = GR_E_INVALID_ARG;
         status = GR_E_INVALID_ARG;
     } else {
-        /* The bounded entry backend is the deployed path; the null backend stays
-         * available as the replaceable default for the old loader-only behaviour. */
-        status = gr_runtime_run_with_backend(&config, &source, &log, &gr_backend_entry_ops,
-                                             GR_ENTRY_MAX_SEMANTIC_STEPS, &outcome);
+        /* The ctor+stack backend is the deployed path; the BSS-only and null
+         * backends stay available as the replaceable/default paths. */
+        status = gr_runtime_run_with_ctor_backend(&config, &source, &log,
+                                                  GR_ENTRY_MAX_SEMANTIC_STEPS, &outcome);
         gr_log_emit(&log, "runtime: run finished state=%s status=%s steps=%lu",
                     gr_state_name(outcome.state), gr_status_name(outcome.status),
                     (unsigned long)outcome.instructions_executed);

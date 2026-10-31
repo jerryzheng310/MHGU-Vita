@@ -25,6 +25,11 @@
 #define GR_REASON_MAX 192
 #define GR_DEFAULT_ASSET_DIR "ux0:data/mhxx"
 
+/* Explicit main-stack launch profiles.  NONE is the default and keeps every
+ * earlier caller (and the BSS-only backend) stack-less and unchanged. */
+#define GR_STACK_PROFILE_NONE 0u
+#define GR_STACK_PROFILE_CTR_MAIN 1u /* "ctr-main-stack-10000000" */
+
 /* Process exit codes. 0 is reserved for "work actually executed" and is never
  * produced: a bounded entry fragment that zeroed the BSS is still not the
  * original engine, so it also exits non-zero. */
@@ -48,7 +53,8 @@ typedef enum {
     GR_STATE_BACKEND_FAILED = 7,
     GR_STATE_BACKEND_BUDGET_STOP = 8,  /* entry backend stopped at its budget      */
     GR_STATE_ENTRY_BSS_COMPLETE = 9,   /* BX returned to 0x00100004; next unsupported */
-    GR_STATE_BACKEND_UNSUPPORTED = 10  /* e.g. a Thumb target: not implemented     */
+    GR_STATE_BACKEND_UNSUPPORTED = 10, /* e.g. a Thumb target: not implemented     */
+    GR_STATE_ENTRY_CTOR_COMPLETE = 11  /* ctor returned to 0x00100008; next unsupported */
 } gr_state;
 
 typedef struct {
@@ -94,6 +100,22 @@ typedef struct {
     uint32_t bss_witness_words[8]; /* bounded witness: first 8 BSS words           */
     uint8_t bss_witness_known[8];  /* 1 = that word is guest-known                 */
     uint32_t bss_witness_count;
+    /* Constructor/stack mode report (batch 3).  Bounded witnesses only: eight
+     * stack words at the top and up to eight already-known BSS rewrites. */
+    uint8_t entry_mode; /* 0 = BSS-only stop 0x00100004; 1 = ctor+stack stop 0x00100008 */
+    uint32_t stack_va;
+    uint32_t stack_bytes;
+    uint32_t stack_words_total;
+    uint32_t stack_words_known;
+    uint32_t stack_witness_words[8];
+    uint8_t stack_witness_known[8];
+    uint32_t stack_witness_count;
+    uint32_t bss_store_count;
+    uint32_t bss_store_va[8];
+    uint32_t bss_store_value[8];
+    uint8_t bss_store_known[8];
+    /* Name of the actual stack launch policy ("none" or the explicit profile). */
+    char stack_policy[32];
     char reason[GR_REASON_MAX];
 } gr_outcome;
 
@@ -114,6 +136,23 @@ typedef struct {
     uint8_t *bss;
     uint8_t *bss_known;
     uint32_t bss_len;
+    /* Explicit main-stack profile (batch 3): owned writable storage ending at
+     * the launch-policy top, poisoned, every word initially unknown. */
+    uint8_t stack_profile;
+    uint8_t *stack;
+    uint8_t *stack_known;
+    uint32_t *stack_epoch; /* per-word write identity for opaque provenance */
+    uint32_t stack_len;
+    /* Live execution state (batch 4): one backend per session, init once,
+     * resumed across step calls, fini once at close. */
+    const gr_backend_ops *active_ops;
+    void *backend_self;
+    uint32_t backend_pc;
+    uint32_t budget_used;
+    int backend_active;
+    int terminal;
+    gr_status terminal_status;
+    gr_state terminal_state;
 } gr_session;
 
 const char *gr_state_name(gr_state state);
@@ -135,14 +174,26 @@ gr_status gr_session_open_with_specs(gr_session *session, const gr_config *confi
                                      const gr_asset_spec specs[3], const gr_log *log,
                                      gr_outcome *outcome);
 
+/* Same pipeline with an explicit main-stack launch profile.  profile must be
+ * GR_STACK_PROFILE_NONE or GR_STACK_PROFILE_CTR_MAIN; the stack size comes from
+ * exheader +0x1C and is strictly validated before any stack byte is mapped. */
+gr_status gr_session_open_with_specs_profile(gr_session *session, const gr_config *config,
+                                            const gr_asset_source *source,
+                                            const gr_asset_spec specs[3], const gr_log *log,
+                                            gr_outcome *outcome, uint8_t stack_profile);
+
 /* Executes guest code. With the null backend this always returns
  * GR_E_BACKEND_NOT_IMPLEMENTED and sets instructions_executed = 0. */
 gr_status gr_session_step(gr_session *session, uint32_t budget, gr_outcome *outcome,
                           const gr_log *log);
 
-/* Same session, explicit backend.  The entry backend returns an honest stop
- * reason (budget / entry-BSS complete / unsupported / fault) and reports the
- * semantic steps it really evaluated; a non-OK stop never means "no work". */
+/* Same session, explicit backend.  The backend is initialised on the first call
+ * and kept alive/resumed across later calls (PC, registers, knownness, stack
+ * provenance and cumulative budget are preserved); it is finalised once by
+ * gr_session_close().  A different ops pointer on the same session is refused
+ * without mutating state.  The entry backend returns an honest stop reason
+ * (budget / entry-BSS complete / unsupported / fault); a terminal stop is
+ * sticky (a repeated call reports it with zero new steps and no restart). */
 gr_status gr_session_step_with_backend(gr_session *session, const gr_backend_ops *ops,
                                        uint32_t budget, gr_outcome *outcome, const gr_log *log);
 
@@ -169,5 +220,12 @@ gr_status gr_runtime_run(const gr_config *config, const gr_asset_source *source,
 gr_status gr_runtime_run_with_backend(const gr_config *config, const gr_asset_source *source,
                                       const gr_log *log, const gr_backend_ops *ops,
                                       uint32_t budget, gr_outcome *outcome);
+
+/* Production constructor+stack path: maps the explicit ctr-main-stack-10000000
+ * profile and runs gr_backend_entry_ctor_ops, which stops honestly at
+ * 0x00100008.  The BSS-only path above is unchanged and remains available. */
+gr_status gr_runtime_run_with_ctor_backend(const gr_config *config, const gr_asset_source *source,
+                                           const gr_log *log, uint32_t budget,
+                                           gr_outcome *outcome);
 
 #endif /* MHXX_RUNTIME_RUN_H */

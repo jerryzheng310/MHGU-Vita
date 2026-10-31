@@ -52,7 +52,9 @@ typedef enum {
     GR_REGION_TEXT = 7,   /* exheader text section: verified bytes, read-only   */
     GR_REGION_RODATA = 8, /* exheader ro section: verified bytes, read-only     */
     GR_REGION_DATA = 9,   /* exheader data section: owned writable copy         */
-    GR_REGION_BSS = 10    /* .bss: owned writable backing, per-word knownness   */
+    GR_REGION_BSS = 10,   /* .bss: owned writable backing, per-word knownness   */
+    GR_REGION_STACK = 11  /* per-process main stack: owned writable, per-word
+                           * knownness; only the explicit launch profile maps it */
 } gr_region_kind;
 
 typedef enum {
@@ -71,6 +73,8 @@ typedef struct {
     uint8_t known_mode;
     uint8_t *known;      /* one byte per `granule` when GR_KNOWN_TRACKED       */
     uint32_t granule;    /* bytes per known[] entry (0 when not tracked)       */
+    uint32_t *epoch;     /* optional per-granule write epoch when modelled;    *
+                          * NULL means the region does not carry identity.     */
 } gr_region;
 
 typedef struct {
@@ -105,12 +109,30 @@ gr_status gr_map_add(gr_map *map, const char *name, gr_region_kind kind, uint32_
 gr_status gr_map_add_ex(gr_map *map, const char *name, gr_region_kind kind, uint32_t va, uint32_t len,
                         const uint8_t *host, const gr_region_attrs *attrs);
 
+/* Same as gr_map_add_ex(), plus an explicit per-granule write-epoch array
+ * (one uint32_t per 4-byte word).  The array is CALLER-OWNED storage that must
+ * outlive the map; it starts zeroed and is advanced by every successful guest
+ * write to the region (ordinary or typed, even when value/knownness are
+ * unchanged).  This is a separate argument, not a new gr_region_attrs member,
+ * so every existing caller that leaves a partially-initialised attrs struct
+ * cannot accidentally pass a wild pointer.  Only GR_KNOWN_TRACKED regions may
+ * carry epochs; a stack profile uses 4 bytes per word (16384 words = 64 KiB),
+ * while BSS deliberately carries none. */
+gr_status gr_map_add_ex_epoch(gr_map *map, const char *name, gr_region_kind kind, uint32_t va,
+                              uint32_t len, const uint8_t *host, const gr_region_attrs *attrs,
+                              uint32_t *epoch);
+
 /* Read-only span lookup: on success *host points at the first byte of va.
  * This is the raw byte view: it does not claim the bytes are guest-known. */
 gr_status gr_map_span(const gr_map *map, uint32_t va, uint32_t len, const uint8_t **host);
 
 /* Writable span lookup: like gr_map_span, but only a region registered with a
- * write pointer succeeds.  A backed read-only region yields GR_E_MAP_READONLY. */
+ * write pointer succeeds.  A backed read-only region yields GR_E_MAP_READONLY.
+ * This is the raw byte view: it bypasses knownness and write epochs, so it is
+ * only for controlled diagnostic/model reads.  Guest-visible mutation MUST go
+ * through gr_map_write_u32()/gr_map_write_u32_typed() so the write epoch and
+ * knownness advance; bytes changed through this pointer are outside the model
+ * (including fault-injected changes) and are not claimed to be detectable. */
 gr_status gr_map_span_writable(const gr_map *map, uint32_t va, uint32_t len, uint8_t **host);
 
 /* Scalar helpers; all fail closed on any bound violation.  They additionally
@@ -125,6 +147,25 @@ gr_status gr_map_read_u32(const gr_map *map, uint32_t va, uint32_t *out);
  * backing bytes and the knownness map untouched.  On success it stores the word
  * little-endian and marks its granule known. */
 gr_status gr_map_write_u32(const gr_map *map, uint32_t va, uint32_t value);
+
+/* Typed register-save copy: identical bounds/atomicity contract as
+ * gr_map_write_u32(), but the caller also states whether the *value* is
+ * guest-known.  On a GR_KNOWN_TRACKED region the granule is set to
+ * value_known (1 keeps/sets known, 0 clears it) -- this is what lets a PUSH of
+ * an unknown register preserve its raw host bits without claiming them known.
+ * It is not a general "unknown as integer" relaxation: gr_map_read_u32() still
+ * refuses a granule cleared this way.  value_known == 0 cannot be represented
+ * on an all-known region and is refused instead of silently claiming knowledge. */
+gr_status gr_map_write_u32_typed(const gr_map *map, uint32_t va, uint32_t value, int value_known);
+
+/* Query one word-granule's knownness without reading its bytes.  Returns
+ * GR_E_MAP_INVALID for a diagnostic/untracked region (no knownness modelled),
+ * which is deliberately not reported as either known or unknown. */
+gr_status gr_map_known_word(const gr_map *map, uint32_t va, uint8_t *known);
+
+/* Query the per-granule write epoch (identity) of a word.  Returns
+ * GR_E_MAP_INVALID when the region carries no epoch metadata (e.g. BSS). */
+gr_status gr_map_word_epoch(const gr_map *map, uint32_t va, uint32_t *epoch);
 
 /* Count known/total granules of a tracked writable region span.  Fails with
  * GR_E_MAP_INVALID for a span that is not inside one GR_KNOWN_TRACKED region. */

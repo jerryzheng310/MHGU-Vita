@@ -32,6 +32,7 @@
 #define GR_EXHEADER_RO_OFF 0x20u
 #define GR_EXHEADER_DATA_OFF 0x30u
 #define GR_EXHEADER_BSS_OFF 0x3cu
+#define GR_EXHEADER_STACK_SIZE_OFF 0x1cu /* ARM11 kernel descriptor: stack size */
 #define GR_EXHEADER_MIN_BYTES 0x40u
 #define GR_LAYOUT_PAGE 0x1000u
 
@@ -48,6 +49,12 @@ typedef struct {
     uint32_t bss_va;
     uint32_t bss_bytes;
     uint32_t bss_words; /* bss_bytes / 4 */
+    /* Main-thread stack size as declared by the exheader (+0x1C).  This is the
+     * title's requested size, not a hardware measurement.  Zero means the
+     * descriptor did not declare one; a launch that needs a stack must reject
+     * that instead of inventing a size.  The stack top is a separate, explicit
+     * launch policy (see backend_entry.h). */
+    uint32_t stack_bytes;
     /* Section offsets inside the decompressed code file. */
     uint32_t text_file_off;
     uint32_t ro_file_off;

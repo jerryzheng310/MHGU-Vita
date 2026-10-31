@@ -996,6 +996,1125 @@ static void test_entry_negative(void)
     fake_free(&fake);
 }
 
+/* ---------- I: constructor + explicit main stack (batch 3) ----------------- */
+
+/* The fixture below is generated from source constants, not from a game file.
+ * Its exheader descriptors and every placed word are the pinned original facts:
+ * the real paged layout (text 0xAE5700 @0x00100000, ro @0x00BE6000, data
+ * @0x00D24000, bss 0x72564 @0x00D64BE0) and the real 24-word instruction path
+ * plus five literal-pool words.  Zero fill is only "not part of the pinned
+ * path"; no literal is substituted, so the ctor's two stores land at the real
+ * 0x00DD6EA8/0x00DD6EB0 BSS words. */
+#define CTOR_CODE_LEN 0xC65000u
+#define CTOR_EXH_LEN 0x400u
+#define CTOR_CRS_LEN 0x400u
+#define CTOR_RO_VA 0x00BE6000u
+#define CTOR_DATA_VA 0x00D24000u
+#define CTOR_BSS_VA 0x00D64BE0u
+#define CTOR_BSS_BYTES 0x00072564u
+#define CTOR_STACK_TOP 0x10000000u
+#define CTOR_STACK_BYTES 0x00010000u
+#define CTOR_BSS_WORDS (CTOR_BSS_BYTES / 4u)
+#define CTOR_TABLE_VA 0x00DD6EA4u
+
+typedef struct {
+    uint32_t va;
+    uint32_t word;
+} ctor_word;
+
+static const ctor_word CTOR_WORDS[] = {
+    {0x00100000u, 0xeb000007u}, {0x00100004u, 0xeb009eb5u},
+    {0x00100024u, 0xe59f0014u}, {0x00100028u, 0xe59f1014u},
+    {0x0010002cu, 0xe3a02000u}, {0x00100030u, 0xe1500001u},
+    {0x00100034u, 0x34802004u}, {0x00100038u, 0x3afffffcu},
+    {0x0010003cu, 0xe12fff1eu}, {0x00100040u, 0x00d64be0u},
+    {0x00100044u, 0x00dd7144u}, {0x00127ae0u, 0xe59f1044u},
+    {0x00127ae4u, 0xe3a00000u}, {0x00127ae8u, 0xe92d4010u},
+    {0x00127aecu, 0xe1a00000u}, {0x00127af0u, 0xe59f1038u},
+    {0x00127af4u, 0xe3a00000u}, {0x00127af8u, 0xe1a00000u},
+    {0x00127afcu, 0xeb06f7d2u}, {0x00127b00u, 0xe1a04000u},
+    {0x00127b04u, 0xe3a01000u}, {0x00127b08u, 0xe1a00001u},
+    {0x00127b0cu, 0xeb0018e6u}, {0x00127b10u, 0xe2800001u},
+    {0x00127b14u, 0xe3a01000u}, {0x00127b18u, 0xe5840004u},
+    {0x00127b1cu, 0xe1a00001u}, {0x00127b20u, 0xeb001ab3u},
+    {0x00127b24u, 0xe584000cu}, {0x00127b28u, 0xe8bd8010u},
+    {0x00127b2cu, 0x04000000u}, {0x00127b30u, 0x04000027u},
+    {0x002e5a4cu, 0xe59f0000u}, {0x002e5a50u, 0xe12fff1eu},
+    {0x002e5a54u, 0x00dd6ea4u}, {0x0012deacu, 0xe92d4010u},
+    {0x0012deb0u, 0xe3510000u}, {0x0012deb4u, 0x0a000009u},
+    {0x0012dee0u, 0xe59f0008u}, {0x0012dee4u, 0xe08f0000u},
+    {0x0012dee8u, 0xe8bd8010u}, {0x0012def0u, 0x00bf4194u},
+    {0x0012e5f4u, 0xe92d4010u}, {0x0012e5f8u, 0xe3510000u},
+    {0x0012e5fcu, 0x0a000009u}, {0x0012e628u, 0xe59f0008u},
+    {0x0012e62cu, 0xe08f0000u}, {0x0012e630u, 0xe8bd8010u},
+    {0x0012e638u, 0x00bf3b5cu}
+};
+
+static void ctor_fake_init(fake_ctx *fake)
+{
+    const uint32_t sizes[3] = {CTOR_CODE_LEN, CTOR_EXH_LEN, CTOR_CRS_LEN};
+    uint8_t *exheader;
+    uint32_t i;
+    size_t j;
+
+    memset(fake, 0, sizeof(*fake));
+    for (i = 0u; i < 3u; ++i) {
+        fake->data[i] = (uint8_t *)calloc(sizes[i] + 32u, 1u);
+        fake->probe_size[i] = sizes[i];
+        fake->avail[i] = sizes[i];
+    }
+    for (j = 0u; j < sizeof(CTOR_WORDS) / sizeof(CTOR_WORDS[0]); ++j) {
+        put32(fake->data[0] + (CTOR_WORDS[j].va - GR_CODE_VA), CTOR_WORDS[j].word);
+    }
+    exheader = fake->data[1];
+    put32(exheader + 0x10u, 0x00100000u);
+    put32(exheader + 0x14u, 0x00000AE6u);
+    put32(exheader + 0x18u, 0x00AE5700u);
+    put32(exheader + 0x1cu, CTOR_STACK_BYTES);
+    put32(exheader + 0x20u, CTOR_RO_VA);
+    put32(exheader + 0x24u, 0x0000013Eu);
+    put32(exheader + 0x28u, 0x0013DF1Cu);
+    put32(exheader + 0x30u, CTOR_DATA_VA);
+    put32(exheader + 0x34u, 0x00000041u);
+    put32(exheader + 0x38u, 0x00040BE0u);
+    put32(exheader + 0x3cu, CTOR_BSS_BYTES);
+}
+
+static void ctor_fill_specs(gr_asset_spec specs[3], fake_ctx *fake, char hex[3][GR_SHA256_HEX])
+{
+    const uint32_t sizes[3] = {CTOR_CODE_LEN, CTOR_EXH_LEN, CTOR_CRS_LEN};
+    const char *labels[3] = {"code", "exheader", "static.crs"};
+    const char *paths[3] = {"ux0:data/mhxx/code.decompressed.bin",
+                            "ux0:data/mhxx/exheader.bin", "ux0:data/mhxx/static.crs"};
+    uint32_t i;
+
+    for (i = 0u; i < 3u; ++i) {
+        gr_sha256_hex_of(fake->data[i], sizes[i], hex[i]);
+        specs[i].label = labels[i];
+        specs[i].path = paths[i];
+        specs[i].expected_bytes = sizes[i];
+        specs[i].pinned_sha256 = hex[i];
+    }
+}
+
+static gr_status ctor_open(fake_ctx *fake, gr_session *session, gr_outcome *outcome,
+                           gr_asset_source *source, uint8_t profile)
+{
+    gr_asset_spec specs[3];
+    gr_config config;
+    char hex[3][GR_SHA256_HEX];
+
+    ctor_fake_init(fake);
+    ctor_fill_specs(specs, fake, hex);
+    config.asset_dir = "ux0:data/mhxx";
+    fake_source(source, fake);
+    return gr_session_open_with_specs_profile(session, &config, source, specs, NULL, outcome,
+                                              profile);
+}
+
+static gr_status ctor_open_prepared(fake_ctx *fake, gr_session *session, gr_outcome *outcome,
+                                    gr_asset_source *source, uint8_t profile)
+{
+    gr_asset_spec specs[3];
+    gr_config config;
+    char hex[3][GR_SHA256_HEX];
+
+    ctor_fill_specs(specs, fake, hex);
+    config.asset_dir = "ux0:data/mhxx";
+    fake_source(source, fake);
+    return gr_session_open_with_specs_profile(session, &config, source, specs, NULL, outcome,
+                                              profile);
+}
+
+static const gr_region *test_find_region(const gr_map *map, const char *name)
+{
+    size_t i;
+
+    for (i = 0; i < map->count; ++i) {
+        if (strcmp(map->regions[i].name, name) == 0) {
+            return &map->regions[i];
+        }
+    }
+    return NULL;
+}
+
+static void test_ctor_stack_profile(void)
+{
+    fake_ctx fake;
+    gr_asset_source source;
+    gr_session session;
+    gr_outcome outcome;
+    const gr_region *stack;
+    const uint8_t *span = NULL;
+    uint32_t known = 0u;
+    uint32_t total = 0u;
+    uint8_t byte = 0u;
+    uint8_t overlap_host[16];
+    uint8_t overlap_write[16];
+    uint8_t overlap_known[4] = {0u, 0u, 0u, 0u};
+    gr_region_attrs attrs;
+    gr_map map;
+
+    check_status(ctor_open(&fake, &session, &outcome, &source, GR_STACK_PROFILE_CTR_MAIN), GR_OK,
+                 "ctor fixture opens with the explicit stack profile");
+    check(outcome.mapped_regions == 5u, "profile maps five backed regions (text/ro/data/bss/stack)");
+    check(session.layout.stack_bytes == CTOR_STACK_BYTES,
+          "declared stack size is read from exheader +0x1C");
+    check(session.layout.bss_va == CTOR_BSS_VA, "fixture bss base is the real pinned literal");
+    check(session.layout.bss_bytes == CTOR_BSS_BYTES, "fixture bss size is the real exheader value");
+    check(session.stack_len == CTOR_STACK_BYTES, "session owns a stack buffer of the declared size");
+    stack = test_find_region(&session.map, GR_ENTRY_CTOR_STACK_NAME);
+    check(stack != NULL, "stack region carries the ctr-main-stack-10000000 name");
+    check(stack != NULL && stack->kind == GR_REGION_STACK, "stack region has the STACK kind");
+    check(stack != NULL && stack->va == CTOR_STACK_TOP - CTOR_STACK_BYTES,
+          "stack base is top - declared size");
+    check_status(gr_map_known_span(&session.map, CTOR_STACK_TOP - CTOR_STACK_BYTES,
+                                  CTOR_STACK_BYTES, &known, &total),
+                 GR_OK, "stack knownness is tracked per word");
+    check(known == 0u && total == CTOR_STACK_BYTES / 4u,
+          "stack starts with zero guest-known words (not a pre-zeroed guest stack)");
+    check_status(gr_map_span(&session.map, CTOR_STACK_TOP - CTOR_STACK_BYTES, 1u, &span), GR_OK,
+                 "raw stack view is available");
+    check(span[0] == 0x5Au, "stack storage holds the host poison, not guest-known zero");
+    check_status(gr_map_read_u8(&session.map, CTOR_STACK_TOP - 4u, &byte), GR_E_MAP_UNKNOWN,
+                 "reading an unwritten stack word fails closed as unknown");
+    check(session.layout.stack_bytes == 0u || session.layout.stack_bytes == 0x10000u,
+          "the declared stack size is the actual 65536 (statically checked)");
+    gr_session_close(&session);
+    fake_free(&fake);
+
+    ctor_fake_init(&fake);
+    ctor_open(&fake, &session, &outcome, &source, GR_STACK_PROFILE_NONE);
+    check(outcome.mapped_regions == 4u, "profile NONE keeps the old four-region layout");
+    check(session.stack == NULL && session.stack_len == 0u, "profile NONE allocates no stack");
+    gr_session_close(&session);
+    fake_free(&fake);
+
+    ctor_fake_init(&fake);
+    check_status(ctor_open(&fake, &session, &outcome, &source, 2u), GR_E_INVALID_ARG,
+                 "unknown stack profile is refused");
+    fake_free(&fake);
+
+    /* Zero declared size: a profile needs a real exheader size. */
+    ctor_fake_init(&fake);
+    put32(fake.data[1] + 0x1c, 0u);
+    check_status(ctor_open_prepared(&fake, &session, &outcome, &source, GR_STACK_PROFILE_CTR_MAIN),
+                 GR_E_MAP_INVALID, "profile refuses an undeclared (zero) stack size");
+    check(outcome.state == GR_STATE_MAP_FAILED, "zero stack size reports MAP_FAILED");
+    gr_session_close(&session);
+    fake_free(&fake);
+
+    /* Not page aligned: rejected before mapping. */
+    ctor_fake_init(&fake);
+    put32(fake.data[1] + 0x1c, 0x10004u);
+    check_status(ctor_open_prepared(&fake, &session, &outcome, &source, GR_STACK_PROFILE_CTR_MAIN),
+                 GR_E_MAP_INVALID, "profile refuses a non-page-aligned stack size");
+    gr_session_close(&session);
+    fake_free(&fake);
+
+    /* Underflow below the modelled heap base. */
+    ctor_fake_init(&fake);
+    put32(fake.data[1] + 0x1c, 0x08001000u);
+    check_status(ctor_open_prepared(&fake, &session, &outcome, &source, GR_STACK_PROFILE_CTR_MAIN),
+                 GR_E_MAP_INVALID, "profile refuses a stack that underflows the heap base");
+    gr_session_close(&session);
+    fake_free(&fake);
+
+    /* Overlap is refused by the map itself, before any byte is exposed. */
+    gr_map_init(&map);
+    check_status(gr_map_add(&map, "held", GR_REGION_SYNTHETIC, CTOR_STACK_TOP - 0x2000u, 0x1000u,
+                            overlap_host),
+                 GR_OK, "overlap probe region registers");
+    attrs.whost = overlap_write;
+    attrs.known_all = 0;
+    attrs.known = overlap_known;
+    attrs.granule = 4u;
+    check_status(gr_map_add_ex(&map, "stack", GR_REGION_STACK, CTOR_STACK_TOP - 0x2000u, 0x1000u,
+                               overlap_host, &attrs),
+                 GR_E_MAP_OVERLAP, "a stack overlapping another region is refused");
+}
+
+static void test_ctor_backend_path(void)
+{
+    fake_ctx fake;
+    gr_asset_source source;
+    gr_session session;
+    gr_outcome outcome;
+    gr_entry_launch launch;
+    gr_entry_witness witness;
+    void *self = NULL;
+    char why[GR_REASON_MAX];
+    uint32_t executed = 0u;
+    uint32_t pc = 0u;
+    const uint8_t *span = NULL;
+    uint32_t value = 0u;
+    uint8_t known = 0u;
+    static const uint32_t canaries[3] = {0u, 0x5A5A5A5Au, 0xDEADBEEFu};
+    size_t c;
+
+    check_status(ctor_open(&fake, &session, &outcome, &source, GR_STACK_PROFILE_CTR_MAIN), GR_OK,
+                 "ctor fixture opens for the full path");
+    check_status(gr_session_step_with_backend(&session, &gr_backend_entry_ctor_ops,
+                                              GR_ENTRY_MAX_SEMANTIC_STEPS, &outcome, NULL),
+                 GR_E_BACKEND_ENTRY_COMPLETE,
+                 "ctor backend stops as complete at 0x00100008");
+    check(outcome.state == GR_STATE_ENTRY_CTOR_COMPLETE, "state is ctor-complete-next-unsupported");
+    check(strcmp(outcome.backend_name, GR_ENTRY_CTOR_BACKEND_NAME) == 0,
+          "ctor backend name is reported");
+    check(outcome.entry_mode == 1u, "report says ctor+stack mode");
+    check(outcome.guest_state_known == 1, "PC/state are guest-known");
+    check(outcome.guest_arm_state == 1, "state is ARM");
+    check(outcome.guest_pc == GR_ENTRY_CTOR_RETURN_PC, "PC is the ctor link 0x00100008");
+    check(outcome.instructions_executed == 351285u,
+          "full path is 351251 BSS slots + 34 ctor slots (no fake return slot)");
+    check(outcome.guest_memory_writes == 117089u,
+          "writes = 117081 BSS zero stores + 6 stack words + 2 BSS rewrites");
+    check(outcome.guest_r[0] == 0x00D22190u, "r0 is the second helper's computed table address");
+    check(outcome.guest_r[1] == 0u, "r1 is zero from the pinned mov r1,#0");
+    check(outcome.guest_r[2] == 0u, "r2 still holds the BSS-loop zero");
+    check(outcome.guest_r[14] == 0x00127B24u,
+          "LR is the last nested BL link, not the ctor return address");
+    check(outcome.guest_r[13] == CTOR_STACK_TOP, "SP is restored to the launch-policy top");
+    check(outcome.guest_r_known_mask == 0x6007u,
+          "known mask is r0/r1/r2/SP/LR only (r4 stays unknown)");
+    check((outcome.guest_r_known_mask & (1u << 4)) == 0u && outcome.guest_r[4] == 0u,
+          "unknown r4 keeps its raw host value and is never known");
+    check((outcome.guest_r_known_mask & 0x1FE0u) == 0u, "r5..r12 stay unknown");
+    check(outcome.guest_cpsr_known == 0x0Fu, "the nested CMP established all four flags");
+    check(outcome.guest_cpsr_nzcv == 0x06u, "nested CMP r1,#0 gives N0 Z1 C1 V0");
+    check(outcome.bss_words_total == CTOR_BSS_WORDS && outcome.bss_words_known == CTOR_BSS_WORDS,
+          "all 117081 BSS words stay uniquely known despite two rewrites");
+    check(outcome.guest_bss_complete == 1, "BSS is complete through guest stores");
+    check(outcome.bss_store_count == 2u, "two already-known BSS rewrites are witnessed");
+    check(outcome.bss_store_known[0] == 1u && outcome.bss_store_known[1] == 1u,
+          "both ctor BSS stores are observed back through the map");
+    check(outcome.bss_store_va[0] == 0x00DD6EA8u && outcome.bss_store_value[0] == 0x00D22081u,
+          "store 1 is 0x00DD6EA8 = 0x00D22081 (computed from the pinned helper)");
+    check(outcome.bss_store_va[1] == 0x00DD6EB0u && outcome.bss_store_value[1] == 0x00D22190u,
+          "store 2 is 0x00DD6EB0 = 0x00D22190 (computed from the pinned helper)");
+    check(outcome.stack_bytes == CTOR_STACK_BYTES && outcome.stack_words_total == 16384u,
+          "stack extent is the declared 64 KiB");
+    check(outcome.stack_words_known == 3u,
+          "exactly three stack words are known after the three push/pop pairs");
+    check(outcome.stack_witness_count == 8u, "stack witness is bounded to eight words");
+    check(outcome.stack_witness_known[6] == 0u && outcome.stack_witness_words[6] == 0u,
+          "the outer unknown-r4 slot stays unknown");
+    check(outcome.stack_witness_known[7] == 1u && outcome.stack_witness_words[7] == 0x00100008u,
+          "the saved caller link is known and is not the final LR");
+    check_status(gr_map_read_u32(&session.map, 0x00DD6EA8u, &value), GR_OK,
+                 "map reads the first ctor BSS value as known");
+    check(value == 0x00D22081u, "first ctor BSS value reads back");
+    check_status(gr_map_read_u32(&session.map, 0x00DD6EB0u, &value), GR_OK,
+                 "map reads the second ctor BSS value as known");
+    check(value == 0x00D22190u, "second ctor BSS value reads back");
+    check_status(gr_map_span(&session.map, CTOR_STACK_TOP - 16u, 4u, &span), GR_OK,
+                 "raw stack view at the helper save slot");
+    check(span[0] == 0xA4u && span[1] == 0x6Eu && span[2] == 0xDDu,
+          "helper-saved r4 raw bits are the original table pointer");
+    check_status(gr_map_span(&session.map, CTOR_STACK_TOP - 8u, 4u, &span), GR_OK,
+                 "raw stack view at the outer r4 save slot");
+    check(span[0] == 0x00u && span[3] == 0x00u, "outer saved r4 raw value was preserved");
+    check_status(gr_map_known_word(&session.map, CTOR_STACK_TOP - 8u, &known), GR_OK,
+                 "stack slot knownness is queryable");
+    check(known == 0u, "outer r4 stack slot is not guest-known");
+    check(session.code.data[0x27AE8u] == 0x10u, "read-only text was not modified");
+    check(session.data_copy[0] == session.code.data[session.layout.data_file_off],
+          "owned data copy was not modified by the ctor");
+    gr_session_close(&session);
+    fake_free(&fake);
+
+    /* r4 raw canaries: 0, 0x5A5A5A5A, 0xDEADBEEF each survive PUSH/POP unknown. */
+    for (c = 0u; c < 3u; ++c) {
+        check_status(ctor_open(&fake, &session, &outcome, &source, GR_STACK_PROFILE_CTR_MAIN),
+                     GR_OK, "canary fixture opens");
+        memset(&launch, 0, sizeof(launch));
+        launch.pc = GR_ENTRY_ENTRY_PC;
+        launch.r[4] = canaries[c];
+        why[0] = '\0';
+        check_status(gr_backend_entry_ctor_init_with_launch(&self, &session.map, NULL, &launch,
+                                                            why, sizeof(why)),
+                     GR_OK, "canary launch is accepted with unknown r4");
+        pc = launch.pc;
+        executed = 0u;
+        check_status(gr_backend_entry_ctor_ops.step(self, GR_ENTRY_MAX_SEMANTIC_STEPS, &executed,
+                                                    &pc, why, sizeof(why)),
+                     GR_E_BACKEND_ENTRY_COMPLETE, "canary run completes");
+        check_status(gr_backend_entry_witness(self, &witness), GR_OK, "canary witness available");
+        check(witness.r[4] == canaries[c], "unknown r4 raw canary is restored bit-exactly");
+        check((witness.r_known_mask & (1u << 4)) == 0u, "restored r4 is still not guest-known");
+        check_status(gr_map_span(&session.map, CTOR_STACK_TOP - 8u, 4u, &span), GR_OK,
+                     "canary stack slot raw view");
+        check(span[0] == (uint8_t)(canaries[c] & 0xFFu), "stack slot holds the saved raw canary");
+        check_status(gr_map_known_word(&session.map, CTOR_STACK_TOP - 8u, &known), GR_OK,
+                     "canary stack slot knownness query");
+        check(known == 0u, "PUSH of unknown r4 did not mark the slot known");
+        check(witness.bss_words_known == CTOR_BSS_WORDS && witness.memory_writes == 117089u,
+              "canary run keeps unique-known and total-write accounting separate");
+        gr_backend_entry_fini(self);
+        self = NULL;
+        gr_session_close(&session);
+        fake_free(&fake);
+    }
+}
+
+static void test_ctor_negative(void)
+{
+    fake_ctx fake;
+    gr_asset_source source;
+    gr_session session;
+    gr_outcome outcome;
+    gr_entry_launch launch;
+    gr_entry_witness witness;
+    void *self = NULL;
+    char why[GR_REASON_MAX];
+    uint32_t executed = 0u;
+    uint32_t pc = 0u;
+    const uint8_t *span = NULL;
+    uint8_t word_known = 0u;
+
+    /* The old 0x3000 synthetic fixture has no constructor words or stack. */
+    check_status(entry_open(&session, &outcome, &fake, &source, NULL, 0x10u), GR_OK,
+                 "old synthetic fixture opens");
+    why[0] = '\0';
+    check_status(gr_backend_entry_ctor_init(&self, &session.map, NULL, why, sizeof(why)),
+                 GR_E_BACKEND_PIN_MISMATCH,
+                 "ctor mode refuses an image without the new pinned words");
+    check(self == NULL, "a ctor pin mismatch instantiates nothing");
+    gr_session_close(&session);
+    fake_free(&fake);
+
+    /* Budget stops inside the ctor: honest partial state, no fake return. */
+    check_status(ctor_open(&fake, &session, &outcome, &source, GR_STACK_PROFILE_CTR_MAIN), GR_OK,
+                 "ctor fixture opens for the budget stop");
+    memset(&launch, 0, sizeof(launch));
+    launch.pc = 0x00127AE8u; /* push {r4,lr} */
+    why[0] = '\0';
+    check_status(gr_backend_entry_ctor_init_with_launch(&self, &session.map, NULL, &launch, why,
+                                                        sizeof(why)),
+                 GR_OK, "PUSH launch is accepted");
+    pc = launch.pc;
+    executed = 0u;
+    check_status(gr_backend_entry_ctor_ops.step(self, 1u, &executed, &pc, why, sizeof(why)),
+                 GR_E_BACKEND_BUDGET, "one-slot budget stops after PUSH");
+    check_status(gr_backend_entry_witness(self, &witness), GR_OK, "budget witness available");
+    check(witness.pc == 0x00127AECu, "PC is the next ctor instruction, not a fake return");
+    check(witness.r[13] == CTOR_STACK_TOP - 8u, "SP moved by exactly two words");
+    check(witness.memory_writes == 2u, "PUSH wrote two stack words");
+    check(witness.stack_words_known == 0u, "unknown r4/lr slots are not claimed known");
+    check(witness.cpsr_nzcv == 0u && witness.cpsr_known == 0u,
+          "PUSH did not invent or change flags");
+    gr_backend_entry_fini(self);
+    self = NULL;
+    gr_session_close(&session);
+    fake_free(&fake);
+
+    /* POP without a preceding PUSH: unknown slots have no provenance. */
+    check_status(ctor_open(&fake, &session, &outcome, &source, GR_STACK_PROFILE_CTR_MAIN), GR_OK,
+                 "ctor fixture opens for the orphan POP");
+    memset(&launch, 0, sizeof(launch));
+    launch.pc = 0x00127B28u; /* pop {r4,pc} */
+    check_status(gr_backend_entry_ctor_init_with_launch(&self, &session.map, NULL, &launch, why,
+                                                        sizeof(why)),
+                 GR_OK, "orphan POP launch is accepted");
+    pc = launch.pc;
+    executed = 0u;
+    check_status(gr_backend_entry_ctor_ops.step(self, 1u, &executed, &pc, why, sizeof(why)),
+                 GR_E_BACKEND_FAULT, "POP from unknown slots without provenance faults");
+    check_status(gr_backend_entry_witness(self, &witness), GR_OK, "orphan POP witness available");
+    check(witness.pc == 0x00127B28u && witness.r[13] == CTOR_STACK_TOP,
+          "failed POP changed neither PC nor SP");
+    check(witness.memory_writes == 0u && witness.r[4] == 0u, "failed POP restored nothing");
+    gr_backend_entry_fini(self);
+    self = NULL;
+    gr_session_close(&session);
+    fake_free(&fake);
+
+    /* POP span that leaves the mapped stack: validate before any change. */
+    check_status(ctor_open(&fake, &session, &outcome, &source, GR_STACK_PROFILE_CTR_MAIN), GR_OK,
+                 "ctor fixture opens for the straddling POP");
+    memset(&launch, 0, sizeof(launch));
+    launch.pc = 0x00127B28u;
+    launch.r[13] = CTOR_STACK_TOP - 4u;
+    launch.r_known_mask = 1u << 13;
+    check_status(gr_backend_entry_ctor_init_with_launch(&self, &session.map, NULL, &launch, why,
+                                                        sizeof(why)),
+                 GR_OK, "top-4 POP launch is accepted");
+    pc = launch.pc;
+    executed = 0u;
+    check_status(gr_backend_entry_ctor_ops.step(self, 1u, &executed, &pc, why, sizeof(why)),
+                 GR_E_BACKEND_FAULT, "POP span crossing the stack top faults");
+    check_status(gr_backend_entry_witness(self, &witness), GR_OK, "straddle witness available");
+    check(witness.r[13] == CTOR_STACK_TOP - 4u, "straddling POP left SP untouched");
+    gr_backend_entry_fini(self);
+    self = NULL;
+    gr_session_close(&session);
+    fake_free(&fake);
+
+    /* PUSH underflow at the stack base: no half write and no SP change. */
+    check_status(ctor_open(&fake, &session, &outcome, &source, GR_STACK_PROFILE_CTR_MAIN), GR_OK,
+                 "ctor fixture opens for the underflow PUSH");
+    memset(&launch, 0, sizeof(launch));
+    launch.pc = 0x00127AE8u;
+    launch.r[13] = CTOR_STACK_TOP - CTOR_STACK_BYTES;
+    launch.r_known_mask = 1u << 13;
+    check_status(gr_backend_entry_ctor_init_with_launch(&self, &session.map, NULL, &launch, why,
+                                                        sizeof(why)),
+                 GR_OK, "bottom-SP PUSH launch is accepted");
+    pc = launch.pc;
+    executed = 0u;
+    check_status(gr_backend_entry_ctor_ops.step(self, 1u, &executed, &pc, why, sizeof(why)),
+                 GR_E_BACKEND_FAULT, "PUSH below the stack base faults");
+    check_status(gr_backend_entry_witness(self, &witness), GR_OK, "underflow witness available");
+    check(witness.r[13] == CTOR_STACK_TOP - CTOR_STACK_BYTES && witness.memory_writes == 0u,
+          "underflowing PUSH changed neither SP nor memory");
+    check_status(gr_map_span(&session.map, CTOR_STACK_TOP - CTOR_STACK_BYTES, 1u, &span), GR_OK,
+                 "stack base raw view");
+    check(span[0] == 0x5Au, "underflowing PUSH left the stack poison intact");
+    gr_backend_entry_fini(self);
+    self = NULL;
+    gr_session_close(&session);
+    fake_free(&fake);
+
+    /* r1 != 0 helper path: not pinned, so it fails closed after the fallthrough. */
+    check_status(ctor_open(&fake, &session, &outcome, &source, GR_STACK_PROFILE_CTR_MAIN), GR_OK,
+                 "ctor fixture opens for the non-zero helper branch");
+    memset(&launch, 0, sizeof(launch));
+    launch.pc = 0x0012DEB4u; /* beq 0x12dee0 */
+    launch.r[1] = 1u;
+    launch.r_known_mask = 1u << 1;
+    launch.cpsr_nzcv = 0u; /* Z = 0 */
+    launch.cpsr_known = 0x0Fu;
+    check_status(gr_backend_entry_ctor_init_with_launch(&self, &session.map, NULL, &launch, why,
+                                                        sizeof(why)),
+                 GR_OK, "non-zero helper launch is accepted");
+    pc = launch.pc;
+    executed = 0u;
+    check_status(gr_backend_entry_ctor_ops.step(self, 10u, &executed, &pc, why, sizeof(why)),
+                 GR_E_BACKEND_UNSUPPORTED, "non-zero helper branch is unsupported, not stubbed");
+    check(executed == 1u && pc == 0x0012DEB8u, "BEQ fell through to the unpinned word");
+    gr_backend_entry_fini(self);
+    self = NULL;
+    gr_session_close(&session);
+    fake_free(&fake);
+
+    /* Corrupted pinned ctor opcode: rejected before any execution. */
+    check_status(ctor_open(&fake, &session, &outcome, &source, GR_STACK_PROFILE_CTR_MAIN), GR_OK,
+                 "ctor fixture opens for the pin-corruption case");
+    session.code.data[0x27AE8u] ^= 0x01u;
+    why[0] = '\0';
+    check_status(gr_backend_entry_ctor_init(&self, &session.map, NULL, why, sizeof(why)),
+                 GR_E_BACKEND_PIN_MISMATCH, "corrupted ctor word is a pin mismatch");
+    check(self == NULL, "corrupted ctor word instantiates nothing");
+    gr_session_close(&session);
+    fake_free(&fake);
+
+    /* STR faults: read-only target and unmapped target are not counted known. */
+    check_status(ctor_open(&fake, &session, &outcome, &source, GR_STACK_PROFILE_CTR_MAIN), GR_OK,
+                 "ctor fixture opens for the STR faults");
+    memset(&launch, 0, sizeof(launch));
+    launch.pc = 0x00127B18u; /* str r0,[r4,#4] */
+    launch.r[0] = 0x11223344u;
+    launch.r[4] = CTOR_RO_VA - 4u;
+    launch.r_known_mask = (1u << 0) | (1u << 4);
+    check_status(gr_backend_entry_ctor_init_with_launch(&self, &session.map, NULL, &launch, why,
+                                                        sizeof(why)),
+                 GR_OK, "read-only STR launch is accepted");
+    pc = launch.pc;
+    executed = 0u;
+    check_status(gr_backend_entry_ctor_ops.step(self, 1u, &executed, &pc, why, sizeof(why)),
+                 GR_E_BACKEND_FAULT, "STR into ro faults closed");
+    check_status(gr_backend_entry_witness(self, &witness), GR_OK, "read-only store witness");
+    check(witness.memory_writes == 0u && witness.bss_words_known == 0u,
+          "failed read-only store counted no write and no known word");
+    gr_backend_entry_fini(self);
+    self = NULL;
+
+    memset(&launch, 0, sizeof(launch));
+    launch.pc = 0x00127B18u;
+    launch.r[0] = 0x11223344u;
+    launch.r[4] = 0xFFFFFFF8u;
+    launch.r_known_mask = (1u << 0) | (1u << 4);
+    check_status(gr_backend_entry_ctor_init_with_launch(&self, &session.map, NULL, &launch, why,
+                                                        sizeof(why)),
+                 GR_OK, "unmapped STR launch is accepted");
+    pc = launch.pc;
+    executed = 0u;
+    check_status(gr_backend_entry_ctor_ops.step(self, 1u, &executed, &pc, why, sizeof(why)),
+                 GR_E_BACKEND_FAULT, "STR into an unmapped address faults closed");
+    check_status(gr_backend_entry_witness(self, &witness), GR_OK, "unmapped store witness");
+    check(witness.memory_writes == 0u && witness.bss_words_known == 0u,
+          "failed unmapped store counted no write and no known word");
+    gr_backend_entry_fini(self);
+    gr_session_close(&session);
+    fake_free(&fake);
+
+    /* Typed register-save copy contract at the map level. */
+    {
+        static uint8_t tracked[16];
+        static uint8_t tracked_write[16];
+        static uint8_t tracked_known[4];
+        static uint8_t all_known[4] = {1u, 2u, 3u, 4u};
+        gr_map map;
+        gr_region_attrs attrs;
+        uint32_t word = 0u;
+
+        memset(tracked, 0xA5, sizeof(tracked));
+        memset(tracked_known, 0, sizeof(tracked_known));
+        gr_map_init(&map);
+        attrs.whost = tracked_write;
+        attrs.known_all = 0;
+        attrs.known = tracked_known;
+        attrs.granule = 4u;
+        check_status(gr_map_add_ex(&map, "tracked", GR_REGION_STACK, 0x00200000u, 16u, tracked_write,
+                                   &attrs),
+                     GR_OK, "tracked map for typed-copy tests");
+        attrs.whost = all_known;
+        attrs.known_all = 1;
+        attrs.known = NULL;
+        attrs.granule = 0u;
+        check_status(gr_map_add_ex(&map, "all-known", GR_REGION_DATA, 0x00300000u, 4u, all_known,
+                                   &attrs),
+                     GR_OK, "all-known map for typed-copy tests");
+        check_status(gr_map_known_word(&map, 0x00200000u, &word_known), GR_OK,
+                     "tracked knownness is queryable");
+        check(word_known == 0u, "tracked word starts unknown");
+        check_status(gr_map_write_u32_typed(&map, 0x00200000u, 0xCAFEBABEu, 0), GR_OK,
+                     "typed store of an unknown value is accepted on tracked storage");
+        check_status(gr_map_known_word(&map, 0x00200000u, &word_known), GR_OK, "typed knownness query");
+        check(word_known == 0u, "typed unknown store keeps the word unknown");
+        check_status(gr_map_read_u32(&map, 0x00200000u, &word), GR_E_MAP_UNKNOWN,
+                     "ordinary numeric read still refuses the unknown word");
+        check_status(gr_map_span(&map, 0x00200000u, 4u, &span), GR_OK, "raw opaque view");
+        check(span[0] == 0xBEu && span[1] == 0xBAu && span[2] == 0xFEu && span[3] == 0xCAu,
+              "raw bits of the unknown value are preserved");
+        check_status(gr_map_write_u32_typed(&map, 0x00200000u, 0xCAFEBABEu, 1), GR_OK,
+                     "typed known store is accepted");
+        check_status(gr_map_read_u32(&map, 0x00200000u, &word), GR_OK,
+                     "a known typed store becomes numerically readable");
+        check(word == 0xCAFEBABEu, "known typed value reads back");
+        check_status(gr_map_write_u32_typed(&map, 0x00200000u, 0xDEADBEEFu, 0), GR_OK,
+                     "a later unknown typed store clears knownness again");
+        check_status(gr_map_read_u32(&map, 0x00200000u, &word), GR_E_MAP_UNKNOWN,
+                     "cleared knownness is refused by the numeric read");
+        check_status(gr_map_known_word(&map, 0x00300000u, &word_known), GR_OK,
+                     "all-known region knownness query");
+        check(word_known == 1u, "all-known region reports known");
+        check_status(gr_map_write_u32_typed(&map, 0x00300000u, 0u, 0), GR_E_MAP_INVALID,
+                     "unknown typed store on all-known storage is refused");
+        check(all_known[0] == 1u, "refused typed store changed no all-known byte");
+        check_status(gr_map_known_word(&map, 0x00100000u, &word_known), GR_E_MAP_UNMAPPED,
+                     "knownness query outside any region is unmapped");
+        check_status(gr_map_write_u32_typed(&map, 0x00200001u, 0u, 1), GR_E_MAP_INVALID,
+                     "unaligned typed store is invalid");
+    }
+}
+
+/* ---------- J: batch-4 hardening (provenance, atomic POP, epochs, session) - */
+
+typedef struct {
+    int init;
+    int fini;
+    int step;
+    int complete_on_first;
+    uint32_t pc_in[8];
+} counting_ops_state;
+
+static counting_ops_state g_cb;
+
+static gr_status cb_init(void **self, const gr_map *map, const gr_log *log, char *why,
+                         size_t why_len)
+{
+    (void)map;
+    (void)log;
+    (void)why;
+    (void)why_len;
+    g_cb.init += 1;
+    *self = &g_cb;
+    return GR_OK;
+}
+
+static gr_status cb_step(void *self, uint32_t budget, uint32_t *executed, uint32_t *pc, char *why,
+                         size_t why_len)
+{
+    (void)self;
+    (void)why;
+    (void)why_len;
+    g_cb.step += 1;
+    if (g_cb.step <= 8) {
+        g_cb.pc_in[g_cb.step - 1] = *pc;
+    }
+    *executed = budget;
+    *pc = 0x00200000u;
+    return g_cb.complete_on_first ? GR_E_BACKEND_ENTRY_COMPLETE : GR_E_BACKEND_BUDGET;
+}
+
+static void cb_fini(void *self)
+{
+    (void)self;
+    g_cb.fini += 1;
+}
+
+static const gr_backend_ops g_cb_ops = {"counting-test-backend", cb_init, cb_step, cb_fini};
+
+static int g_fail_init_self_allocated;
+static int g_fail_fini_calls;
+
+static gr_status fail_init(void **self, const gr_map *map, const gr_log *log, char *why,
+                           size_t why_len)
+{
+    (void)map;
+    (void)log;
+    (void)why;
+    (void)why_len;
+    *self = &g_fail_init_self_allocated; /* non-NULL on a failed init */
+    return GR_E_BACKEND_FAULT;
+}
+
+static gr_status fail_step(void *self, uint32_t budget, uint32_t *executed, uint32_t *pc, char *why,
+                           size_t why_len)
+{
+    (void)self;
+    (void)budget;
+    (void)pc;
+    (void)why;
+    (void)why_len;
+    *executed = 0u;
+    return GR_E_BACKEND_FAULT;
+}
+
+static void fail_fini(void *self)
+{
+    (void)self;
+    g_fail_fini_calls += 1;
+}
+
+static const gr_backend_ops g_fail_ops = {"failing-init-backend", fail_init, fail_step, fail_fini};
+
+static void test_hardening_provenance(void)
+{
+    fake_ctx fake;
+    gr_asset_source source;
+    gr_session session;
+    gr_outcome outcome;
+    gr_entry_launch launch;
+    gr_entry_witness witness;
+    void *self = NULL;
+    char why[GR_REASON_MAX];
+    uint32_t executed = 0u;
+    uint32_t pc = 0u;
+    const uint8_t *span = NULL;
+    uint8_t slot_known = 0u;
+
+    /* A: a complete balanced ctor path must leave zero live provenance records. */
+    check_status(ctor_open(&fake, &session, &outcome, &source, GR_STACK_PROFILE_CTR_MAIN), GR_OK,
+                 "hardening: ctor fixture opens for live-record check");
+    why[0] = '\0';
+    check_status(gr_backend_entry_ctor_init(&self, &session.map, NULL, why, sizeof(why)), GR_OK,
+                 "hardening: default ctor backend initialises");
+    pc = GR_ENTRY_ENTRY_PC;
+    executed = 0u;
+    check_status(gr_backend_entry_ctor_ops.step(self, GR_ENTRY_MAX_SEMANTIC_STEPS, &executed, &pc,
+                                                why, sizeof(why)),
+                 GR_E_BACKEND_ENTRY_COMPLETE, "hardening: full ctor path completes");
+    check_status(gr_backend_entry_witness(self, &witness), GR_OK, "hardening: witness available");
+    check(witness.live_record_count == 0u,
+          "A: balanced push/pop frame leaves zero live provenance records");
+    check(witness.r[14] == 0x00127B24u && witness.pc == GR_ENTRY_CTOR_RETURN_PC,
+          "A: final LR is the last nested BL, PC is the ctor link");
+    gr_backend_entry_fini(self);
+    self = NULL;
+    gr_session_close(&session);
+    fake_free(&fake);
+
+    /* B: an odd POP-PC must refuse the whole POP, leaving T/PC/r4/SP/records. */
+    check_status(ctor_open(&fake, &session, &outcome, &source, GR_STACK_PROFILE_CTR_MAIN), GR_OK,
+                 "hardening: ctor fixture opens for the odd-PC POP");
+    memset(&launch, 0, sizeof(launch));
+    launch.pc = 0x00127AE8u; /* push {r4,lr}; the saved LR fills the final pc slot */
+    launch.r[0] = 0u;        /* mid-path entry needs the already-established r0 */
+    launch.r[4] = 0xDEADBEEFu;
+    launch.r[14] = 0x00100009u; /* odd target */
+    launch.r_known_mask = (1u << 0) | (1u << 14);
+    why[0] = '\0';
+    check_status(gr_backend_entry_ctor_init_with_launch(&self, &session.map, NULL, &launch, why,
+                                                        sizeof(why)),
+                 GR_OK, "hardening: odd-LR launch is accepted");
+    pc = launch.pc;
+    executed = 0u;
+    check_status(gr_backend_entry_ctor_ops.step(self, GR_ENTRY_MAX_SEMANTIC_STEPS, &executed, &pc,
+                                                why, sizeof(why)),
+                 GR_E_BACKEND_FAULT, "B: odd POP-PC refuses the whole POP (FAULT)");
+    check_status(gr_backend_entry_witness(self, &witness), GR_OK, "B: witness after odd POP");
+    check(witness.arm_state == 1u && witness.state_known == 1u,
+          "B: ARM state was not changed by the refused POP");
+    check(witness.pc == 0x00127B28u, "B: PC still points at the POP instruction");
+    check(witness.r[13] == CTOR_STACK_TOP - 8u, "B: SP was not committed");
+    check(witness.r[4] == 0x00DD6EA4u && (witness.r_known_mask & (1u << 4)) != 0u,
+          "B: r4 keeps its pre-POP value (the POP did not commit a restore)");
+    check_status(gr_map_span(&session.map, CTOR_STACK_TOP - 8u, 4u, &span), GR_OK,
+                 "B: saved outer r4 slot is readable raw");
+    check(span[0] == 0xEFu && span[1] == 0xBEu && span[2] == 0xADu && span[3] == 0xDEu,
+          "B: saved outer r4 canary is intact in the stack slot");
+    check_status(gr_map_known_word(&session.map, CTOR_STACK_TOP - 8u, &slot_known), GR_OK,
+                 "B: saved outer r4 slot knownness query");
+    check(slot_known == 0u, "B: saved outer r4 slot is still unknown");
+    check(witness.live_record_count == 2u, "B: provenance records were not half-consumed");
+    gr_backend_entry_fini(self);
+    self = NULL;
+    gr_session_close(&session);
+    fake_free(&fake);
+
+    /* C: same-value typed overwrite of the saved slot invalidates the record. */
+    check_status(ctor_open(&fake, &session, &outcome, &source, GR_STACK_PROFILE_CTR_MAIN), GR_OK,
+                 "hardening: ctor fixture opens for the epoch overwrite");
+    memset(&launch, 0, sizeof(launch));
+    launch.pc = 0x00127AE8u;
+    launch.r[0] = 0u;
+    launch.r[4] = 0xDEADBEEFu;
+    launch.r[14] = 0x00100008u;
+    launch.r_known_mask = (1u << 0) | (1u << 14);
+    why[0] = '\0';
+    check_status(gr_backend_entry_ctor_init_with_launch(&self, &session.map, NULL, &launch, why,
+                                                        sizeof(why)),
+                 GR_OK, "hardening: overwrite launch is accepted");
+    pc = launch.pc;
+    executed = 0u;
+    check_status(gr_backend_entry_ctor_ops.step(self, 1u, &executed, &pc, why, sizeof(why)),
+                 GR_E_BACKEND_BUDGET, "hardening: one-slot budget stops after PUSH");
+    check_status(gr_map_write_u32_typed(&session.map, CTOR_STACK_TOP - 8u, 0xDEADBEEFu, 0), GR_OK,
+                 "hardening: public typed write rewrites the saved slot with identical bits");
+    executed = 0u;
+    check_status(gr_backend_entry_ctor_ops.step(self, GR_ENTRY_MAX_SEMANTIC_STEPS, &executed, &pc,
+                                                why, sizeof(why)),
+                 GR_E_BACKEND_FAULT, "C: same-value overwrite is rejected by write identity");
+    check_status(gr_backend_entry_witness(self, &witness), GR_OK, "C: witness after overwrite");
+    check(witness.pc == 0x00127B28u && witness.r[13] == CTOR_STACK_TOP - 8u,
+          "C: rejected POP changed neither PC nor SP");
+    check(witness.r[4] == 0x00DD6EA4u && (witness.r_known_mask & (1u << 4)) != 0u,
+          "C: the rejected POP did not restore or promote r4");
+    check_status(gr_map_span(&session.map, CTOR_STACK_TOP - 8u, 4u, &span), GR_OK,
+                 "C: overwritten saved slot is readable raw");
+    check(span[0] == 0xEFu && span[1] == 0xBEu && span[2] == 0xADu && span[3] == 0xDEu,
+          "C: the same raw bits really were rewritten");
+    check_status(gr_map_known_word(&session.map, CTOR_STACK_TOP - 8u, &slot_known), GR_OK,
+                 "C: overwritten slot knownness query");
+    check(slot_known == 0u, "C: overwritten slot stays unknown (no known-zero shortcut)");
+    check(witness.live_record_count == 2u, "C: rejected POP consumed no record");
+    gr_backend_entry_fini(self);
+    self = NULL;
+    gr_session_close(&session);
+    fake_free(&fake);
+
+    /* C (per-granule): writing a DIFFERENT stack slot must not invalidate the
+     * outer record; the same path must still complete. */
+    check_status(ctor_open(&fake, &session, &outcome, &source, GR_STACK_PROFILE_CTR_MAIN), GR_OK,
+                 "hardening: ctor fixture opens for the other-slot write");
+    memset(&launch, 0, sizeof(launch));
+    launch.pc = 0x00127AE8u;
+    launch.r[0] = 0u;
+    launch.r[4] = 0xDEADBEEFu;
+    launch.r[14] = 0x00100008u;
+    launch.r_known_mask = (1u << 0) | (1u << 14);
+    why[0] = '\0';
+    check_status(gr_backend_entry_ctor_init_with_launch(&self, &session.map, NULL, &launch, why,
+                                                        sizeof(why)),
+                 GR_OK, "hardening: other-slot launch is accepted");
+    pc = launch.pc;
+    executed = 0u;
+    check_status(gr_backend_entry_ctor_ops.step(self, 1u, &executed, &pc, why, sizeof(why)),
+                 GR_E_BACKEND_BUDGET, "hardening: PUSH committed before the other-slot write");
+    check_status(gr_map_write_u32_typed(&session.map, CTOR_STACK_TOP - 32u, 0x11223344u, 1), GR_OK,
+                 "hardening: a different stack slot is rewritten");
+    executed = 0u;
+    check_status(gr_backend_entry_ctor_ops.step(self, GR_ENTRY_MAX_SEMANTIC_STEPS, &executed, &pc,
+                                                why, sizeof(why)),
+                 GR_E_BACKEND_ENTRY_COMPLETE,
+                 "C: a write to another slot does not invalidate the outer record");
+    check_status(gr_backend_entry_witness(self, &witness), GR_OK, "C: other-slot witness");
+    check(witness.live_record_count == 0u, "C: other-slot run still consumes all records");
+    check(witness.r[4] == 0xDEADBEEFu && (witness.r_known_mask & (1u << 4)) == 0u,
+          "C: outer unknown r4 restored from the intact record");
+    gr_backend_entry_fini(self);
+    self = NULL;
+    gr_session_close(&session);
+    fake_free(&fake);
+}
+
+static void test_hardening_session(void)
+{
+    fake_ctx fake;
+    gr_asset_source source;
+    gr_session one;
+    gr_session many;
+    gr_outcome one_out;
+    gr_outcome many_out;
+    gr_session lifecycle;
+    gr_outcome life_out;
+    uint32_t i;
+    uint32_t value_one = 0u;
+    uint32_t value_many = 0u;
+
+    /* D (BSS): two resumable budgets must equal one total budget. */
+    check_status(entry_open(&one, &one_out, &fake, &source, NULL, 0x100u), GR_OK,
+                 "D: BSS fixture opens for the one-shot run");
+    check_status(gr_session_step_with_backend(&one, &gr_backend_entry_ops, 300u, &one_out, NULL),
+                 GR_E_BACKEND_ENTRY_COMPLETE, "D: BSS one-shot run completes");
+    gr_session_close(&one);
+    fake_free(&fake);
+
+    check_status(entry_open(&many, &many_out, &fake, &source, NULL, 0x100u), GR_OK,
+                 "D: BSS fixture opens for the resumed run");
+    check_status(gr_session_step_with_backend(&many, &gr_backend_entry_ops, 50u, &many_out, NULL),
+                 GR_E_BACKEND_BUDGET, "D: BSS first segment stops at budget");
+    check_status(gr_session_step_with_backend(&many, &gr_backend_entry_ops, 150u, &many_out, NULL),
+                 GR_E_BACKEND_ENTRY_COMPLETE, "D: BSS second segment completes");
+    check(many_out.guest_semantic_steps == one_out.guest_semantic_steps &&
+              many_out.guest_memory_writes == one_out.guest_memory_writes &&
+              many_out.guest_pc == one_out.guest_pc &&
+              many_out.guest_r_known_mask == one_out.guest_r_known_mask &&
+              many_out.guest_r[0] == one_out.guest_r[0] &&
+              many_out.guest_r[1] == one_out.guest_r[1] &&
+              many_out.guest_cpsr_nzcv == one_out.guest_cpsr_nzcv,
+          "D: resumed BSS budget reaches the identical final state");
+    check(many_out.instructions_executed == 150u && many_out.guest_semantic_steps == 200u,
+          "D: per-call steps and cumulative session steps are reported separately");
+    check_status(gr_map_read_u32(&many.map, many.layout.bss_va + 63u * 4u, &value_many), GR_OK,
+                 "D: resumed run reads the last BSS word");
+    check(value_many == 0u, "D: resumed run zeroed the BSS through guest stores");
+    check(many_out.bss_words_known == 64u && many_out.guest_bss_complete == 1,
+          "D: resumed run completes the 64-word BSS knownness");
+    gr_session_close(&many);
+    fake_free(&fake);
+    (void)value_one;
+    (void)i;
+
+    /* D (ctor): segmented budgets equal one total budget. */
+    check_status(ctor_open(&fake, &one, &one_out, &source, GR_STACK_PROFILE_CTR_MAIN), GR_OK,
+                 "D: ctor fixture opens for the one-shot run");
+    check_status(gr_session_step_with_backend(&one, &gr_backend_entry_ctor_ops,
+                                              GR_ENTRY_MAX_SEMANTIC_STEPS, &one_out, NULL),
+                 GR_E_BACKEND_ENTRY_COMPLETE, "D: ctor one-shot run completes");
+    gr_session_close(&one);
+    fake_free(&fake);
+
+    check_status(ctor_open(&fake, &many, &many_out, &source, GR_STACK_PROFILE_CTR_MAIN), GR_OK,
+                 "D: ctor fixture opens for the resumed run");
+    check_status(gr_session_step_with_backend(&many, &gr_backend_entry_ctor_ops, 100000u,
+                                              &many_out, NULL),
+                 GR_E_BACKEND_BUDGET, "D: ctor first segment stops at budget");
+    check_status(gr_session_step_with_backend(&many, &gr_backend_entry_ctor_ops, 300000u,
+                                              &many_out, NULL),
+                 GR_E_BACKEND_ENTRY_COMPLETE, "D: ctor second segment completes");
+    check(many_out.guest_semantic_steps == one_out.guest_semantic_steps &&
+              many_out.guest_memory_writes == one_out.guest_memory_writes &&
+              many_out.guest_pc == one_out.guest_pc &&
+              many_out.guest_r_known_mask == one_out.guest_r_known_mask &&
+              many_out.guest_r[0] == one_out.guest_r[0] &&
+              many_out.guest_r[13] == one_out.guest_r[13] &&
+              many_out.guest_r[14] == one_out.guest_r[14] &&
+              many_out.guest_cpsr_nzcv == one_out.guest_cpsr_nzcv &&
+              many_out.bss_words_known == one_out.bss_words_known &&
+              many_out.stack_words_known == one_out.stack_words_known,
+          "D: resumed ctor budget reaches the identical final state");
+    check(many_out.guest_semantic_steps == 351285u,
+          "D: ctor cumulative semantics equal the single-budget run");
+    gr_session_close(&many);
+    fake_free(&fake);
+
+    /* Completed-session re-step: sticky, no extra writes/progress. */
+    check_status(ctor_open(&fake, &one, &one_out, &source, GR_STACK_PROFILE_CTR_MAIN), GR_OK,
+                 "D: ctor fixture opens for the terminal re-step");
+    check_status(gr_session_step_with_backend(&one, &gr_backend_entry_ctor_ops,
+                                              GR_ENTRY_MAX_SEMANTIC_STEPS, &one_out, NULL),
+                 GR_E_BACKEND_ENTRY_COMPLETE, "D: ctor completes once");
+    {
+        uint32_t writes = one_out.guest_memory_writes;
+        uint32_t known = one_out.bss_words_known;
+
+        check_status(gr_session_step_with_backend(&one, &gr_backend_entry_ctor_ops, 1000u,
+                                                  &one_out, NULL),
+                     GR_E_BACKEND_ENTRY_COMPLETE,
+                     "D: completed session re-step returns the same terminal status");
+        check(one_out.instructions_executed == 0u, "D: completed re-step executed nothing");
+        check(one_out.guest_memory_writes == writes && one_out.bss_words_known == known,
+              "D: completed re-step performed no writes and no extra knownness");
+        check(one_out.state == GR_STATE_ENTRY_CTOR_COMPLETE,
+              "D: completed re-step keeps the ctor-complete state");
+    }
+    gr_session_close(&one);
+    fake_free(&fake);
+
+    /* Lifecycle: init once, resume, fini once, ops replacement refused. */
+    memset(&g_cb, 0, sizeof(g_cb));
+    g_cb.complete_on_first = 1;
+    memset(&lifecycle, 0, sizeof(lifecycle));
+    gr_map_init(&lifecycle.map);
+    lifecycle.opened = 1;
+    gr_outcome_init(&life_out);
+    check_status(gr_session_step_with_backend(&lifecycle, &g_cb_ops, 5u, &life_out, NULL),
+                 GR_E_BACKEND_ENTRY_COMPLETE, "D: counting backend completes once");
+    check(g_cb.init == 1 && g_cb.step == 1 && g_cb.fini == 0,
+          "D: one init/one step/no fini while the session is alive");
+    check_status(gr_session_step_with_backend(&lifecycle, &g_cb_ops, 5u, &life_out, NULL),
+                 GR_E_BACKEND_ENTRY_COMPLETE, "D: repeated completed step is sticky");
+    check(g_cb.step == 1, "D: repeated completed step did not execute again");
+    check_status(gr_session_step_with_backend(&lifecycle, &g_fail_ops, 5u, &life_out, NULL),
+                 GR_E_INVALID_ARG, "D: replacing the live backend is refused");
+    check(g_cb.init == 1 && g_cb.fini == 0 && g_fail_fini_calls == 0,
+          "D: refused replacement mutated no backend lifecycle");
+    gr_session_close(&lifecycle);
+    check(g_cb.fini == 1, "D: close finalises the live backend exactly once");
+    gr_session_close(&lifecycle);
+    check(g_cb.fini == 1, "D: repeated close does not double-finalise");
+    check(g_cb.init == 1 && g_cb.step == 1, "D: close never re-initialised the backend");
+
+    /* Zero remaining budget: no step call, no progress. */
+    memset(&g_cb, 0, sizeof(g_cb));
+    g_cb.complete_on_first = 0;
+    memset(&lifecycle, 0, sizeof(lifecycle));
+    gr_map_init(&lifecycle.map);
+    lifecycle.opened = 1;
+    gr_outcome_init(&life_out);
+    check_status(gr_session_step_with_backend(&lifecycle, &g_cb_ops, 5u, &life_out, NULL),
+                 GR_E_BACKEND_BUDGET, "D: first budget segment stops");
+    check(g_cb.step == 1 && life_out.guest_semantic_steps == 5u,
+          "D: first segment counted five cumulative steps");
+    check_status(gr_session_step_with_backend(&lifecycle, &g_cb_ops, 0u, &life_out, NULL),
+                 GR_E_BACKEND_BUDGET, "D: zero remaining budget still reports budget stop");
+    check(g_cb.step == 1 && life_out.instructions_executed == 0u &&
+              life_out.guest_semantic_steps == 5u,
+          "D: zero-budget call made no step call and no progress");
+    gr_session_close(&lifecycle);
+    check(g_cb.fini == 1, "D: zero-budget session finalises once");
+
+    /* Failed init: partial object is finalised once, session stays safe. */
+    memset(&g_fail_fini_calls, 0, sizeof(g_fail_fini_calls));
+    memset(&lifecycle, 0, sizeof(lifecycle));
+    gr_map_init(&lifecycle.map);
+    lifecycle.opened = 1;
+    gr_outcome_init(&life_out);
+    check_status(gr_session_step_with_backend(&lifecycle, &g_fail_ops, 5u, &life_out, NULL),
+                 GR_E_BACKEND_FAULT, "D: failed init reports the backend fault");
+    check(g_fail_fini_calls == 1, "D: failed init partial object cleaned up once");
+    gr_session_close(&lifecycle);
+    check(g_fail_fini_calls == 1, "D: close after failed init does not double-finalise");
+}
+/* ---------- K: opaque non-dereference backend handle (interface guard) ----- */
+
+static int g_opaque_init_calls;
+static int g_opaque_step_calls;
+static int g_opaque_fini_calls;
+static int g_opaque_fail_init_calls;
+static int g_opaque_fail_fini_calls;
+
+static gr_status opaque_init(void **self, const gr_map *map, const gr_log *log, char *why,
+                             size_t why_len)
+{
+    (void)map;
+    (void)log;
+    (void)why;
+    (void)why_len;
+    g_opaque_init_calls += 1;
+    /* Deliberately non-dereferenceable sentinel: the framework must never read
+     * this handle as entry_backend. */
+    *self = (void *)(uintptr_t)1;
+    return GR_OK;
+}
+
+static gr_status opaque_step(void *self, uint32_t budget, uint32_t *executed, uint32_t *pc,
+                             char *why, size_t why_len)
+{
+    (void)self;
+    (void)why;
+    (void)why_len;
+    g_opaque_step_calls += 1;
+    *executed = 0u;
+    *pc = 0x00200000u;
+    (void)budget;
+    return GR_E_BACKEND_ENTRY_COMPLETE;
+}
+
+static void opaque_fini(void *self)
+{
+    (void)self;
+    g_opaque_fini_calls += 1;
+}
+
+static const gr_backend_ops g_opaque_ops = {"opaque-test-backend", opaque_init, opaque_step,
+                                            opaque_fini};
+
+static gr_status opaque_fail_init(void **self, const gr_map *map, const gr_log *log, char *why,
+                                  size_t why_len)
+{
+    (void)map;
+    (void)log;
+    (void)why;
+    (void)why_len;
+    g_opaque_fail_init_calls += 1;
+    *self = (void *)(uintptr_t)1;
+    return GR_E_BACKEND_FAULT;
+}
+
+static void opaque_fail_fini(void *self)
+{
+    (void)self;
+    g_opaque_fail_fini_calls += 1;
+}
+
+static const gr_backend_ops g_opaque_fail_ops = {"opaque-fail-backend", opaque_fail_init,
+                                                 opaque_step, opaque_fail_fini};
+
+static void test_interface_opaque_backend(void)
+{
+    gr_session session;
+    gr_outcome outcome;
+
+    g_opaque_init_calls = 0;
+    g_opaque_step_calls = 0;
+    g_opaque_fini_calls = 0;
+    memset(&session, 0, sizeof(session));
+    gr_map_init(&session.map);
+    session.opened = 1;
+    gr_outcome_init(&outcome);
+    check_status(gr_session_step_with_backend(&session, &g_opaque_ops, 5u, &outcome, NULL),
+                 GR_E_BACKEND_ENTRY_COMPLETE, "opaque backend completes without dereference");
+    check(g_opaque_init_calls == 1 && g_opaque_step_calls == 1 && g_opaque_fini_calls == 0,
+          "opaque backend lifecycle is init1/step1/no-fini while alive");
+    check(outcome.guest_state_known == 0 && outcome.guest_r_known_mask == 0u &&
+          outcome.guest_cpsr_known == 0u && outcome.guest_pc == 0u &&
+          outcome.guest_memory_writes == 0u,
+          "opaque backend CPU stays unknown, not fabricated known zero");
+    check(outcome.instructions_executed == 0u, "opaque backend executed counter is honest");
+    check_status(gr_session_step_with_backend(&session, &g_opaque_ops, 5u, &outcome, NULL),
+                 GR_E_BACKEND_ENTRY_COMPLETE, "opaque terminal re-step is sticky");
+    check(g_opaque_step_calls == 1 && g_opaque_fini_calls == 0,
+          "opaque terminal re-step did not call the backend again");
+    check(outcome.guest_state_known == 0 && outcome.guest_r_known_mask == 0u,
+          "opaque terminal re-step keeps CPU unknown");
+    check_status(gr_session_step_with_backend(&session, &g_opaque_fail_ops, 5u, &outcome, NULL),
+                 GR_E_INVALID_ARG, "opaque live session refuses backend replacement");
+    check(g_opaque_init_calls == 1 && g_opaque_fini_calls == 0 &&
+          g_opaque_fail_init_calls == 0 && g_opaque_fail_fini_calls == 0,
+          "refused replacement did not initialise/finalise the other opaque backend");
+    gr_session_close(&session);
+    check(g_opaque_fini_calls == 1, "opaque close finalises the handle once");
+    gr_session_close(&session);
+    check(g_opaque_fini_calls == 1, "opaque repeated close does not double-finalise");
+
+    memset(&session, 0, sizeof(session));
+    gr_map_init(&session.map);
+    session.opened = 1;
+    gr_outcome_init(&outcome);
+    check_status(gr_session_step_with_backend(&session, &g_opaque_fail_ops, 5u, &outcome, NULL),
+                 GR_E_BACKEND_FAULT, "opaque failed init reports its fault");
+    check(g_opaque_fail_init_calls == 1 && g_opaque_fail_fini_calls == 1,
+          "opaque failed init cleans the non-dereferenceable handle once");
+    check(outcome.guest_state_known == 0 && outcome.guest_r_known_mask == 0u,
+          "opaque failed init leaves CPU unknown");
+    gr_session_close(&session);
+    check(g_opaque_fail_fini_calls == 1, "opaque close after failed init is safe");
+}
+
 static void test_backend_and_hle(void)
 {
     gr_map map;
@@ -1294,6 +2413,12 @@ int main(void)
     test_segment_memory();
     test_entry_backend();
     test_entry_negative();
+    test_ctor_stack_profile();
+    test_ctor_backend_path();
+    test_ctor_negative();
+    test_hardening_provenance();
+    test_hardening_session();
+    test_interface_opaque_backend();
     test_backend_and_hle();
     test_log_and_exit();
 

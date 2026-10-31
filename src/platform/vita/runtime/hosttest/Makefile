@@ -28,12 +28,15 @@ CFLAGS := -std=c11 -O2 -Wall -Wextra -Werror -I$(RUNTIME_DIR)
 PORTABLE_SRCS := sha256.c log.c status.c guest_map.c guest_layout.c guest_image.c \
                  backend_null.c backend_entry.c hle_bridge.c runtime_run.c \
                  asset_read.c log_file.c
-OBJS := $(addprefix $(OUT)/,$(PORTABLE_SRCS:.c=.o)) $(OUT)/host_test.o
+PORTABLE_OBJS := $(addprefix $(OUT)/,$(PORTABLE_SRCS:.c=.o))
+OBJS := $(PORTABLE_OBJS) $(OUT)/host_test.o
 BIN := $(OUT)/host_test
 REPRO_BIN := $(OUT)/review_repro
-REPRO_OBJS := $(addprefix $(OUT)/,$(PORTABLE_SRCS:.c=.o)) $(OUT)/review_repro.o
+REPRO_OBJS := $(PORTABLE_OBJS) $(OUT)/review_repro.o
+CTOR_DRIVER_BIN := $(OUT)/ctor_compare_driver
+CTOR_DRIVER_OBJS := $(PORTABLE_OBJS) $(OUT)/ctor_compare_driver.o
 
-.PHONY: all run review-repro preflight clean
+.PHONY: all run review-repro ctor-compare-driver preflight clean
 
 all: run
 
@@ -54,6 +57,9 @@ $(OUT)/host_test.o: host_test.c $(RUNTIME_DIR)/*.h | $(OUT)
 $(OUT)/review_repro.o: review_repro.c $(RUNTIME_DIR)/*.h | $(OUT)
 	CPATH=$(GLIBC_HEADERS) $(CC) $(CFLAGS) -c $< -o $@
 
+$(OUT)/ctor_compare_driver.o: ctor_compare_driver.c $(RUNTIME_DIR)/*.h | $(OUT)
+	CPATH=$(GLIBC_HEADERS) $(CC) $(CFLAGS) -c $< -o $@
+
 $(REPRO_BIN): $(REPRO_OBJS)
 	CPATH=$(GLIBC_HEADERS) $(CC) $(CFLAGS) -o $@ $(REPRO_OBJS)
 
@@ -67,6 +73,13 @@ run: preflight $(BIN)
 # unchanged afterwards. Kept separate from `run` so it never gates the suite.
 review-repro: preflight $(REPRO_BIN)
 	CPATH=$(GLIBC_HEADERS) $(REPRO_BIN)
+
+# Host-only constructor/stack comparison driver (new file; the old
+# entry_compare_driver target and behaviour are unchanged).
+$(CTOR_DRIVER_BIN): $(CTOR_DRIVER_OBJS)
+	CPATH=$(GLIBC_HEADERS) $(CC) $(CFLAGS) -o $@ $(CTOR_DRIVER_OBJS)
+
+ctor-compare-driver: preflight $(CTOR_DRIVER_BIN)
 
 # --- paired-comparison driver (preparation only; never runs the original) -----
 # Links the production portable sources and exports the real bounded-backend
