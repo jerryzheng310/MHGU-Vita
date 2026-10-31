@@ -102,6 +102,7 @@ import event_3ds
 import event_wait_retention
 import memory_3ds
 import mutex_3ds
+import ndm_daemons_3ds
 import ndm_service_3ds
 import notification_3ds
 import physical_3ds
@@ -806,6 +807,9 @@ class SyncRequestAnswer:
         # APT command E (GlanceParameter) typed plan, committed by the runner's
         # apt_glance_runner if (and only if) the commit verifies.
         self.apt_glance = None
+        # NDM business-command plan (host-state-only controller), committed by the
+        # runner's ndm_daemons_boot outside emu_start if (and only if) it verifies.
+        self.ndm_override: dict | None = None
 
     @classmethod
     def refuse(cls, reason: str, detail: str, **extra) -> SyncRequestAnswer:
@@ -1179,18 +1183,29 @@ class NdmUserBackend(SrvServerService):
     """
     type = 'NdmUserBackend'
 
-    def __init__(self) -> None:
+    def __init__(self, daemon_policy: str = ndm_daemons_3ds.POLICY_NONE,
+                 daemon_controller: ndm_daemons_3ds.DaemonController | None = None) -> None:
         super().__init__('none')
         self.service_name = ndm_service_3ds.SERVICE_NAME
-        self.commands_implemented = ndm_service_3ds.COMMANDS_IMPLEMENTED
-        self.known_command_labels = dict(ndm_service_3ds.KNOWN_COMMAND_LABELS)
+        self.daemon_policy = daemon_policy
+        # The ONE replaceable daemon-control interface object (future real
+        # backend); the business layer never hard-codes the state-only policy.
+        self.daemon_controller = (daemon_controller if daemon_controller is not None
+                                  else ndm_daemons_3ds.controller_for(daemon_policy))
+        if self.daemon_controller.policy != daemon_policy:
+            raise ValueError('the injected daemon controller policy does not match '
+                             f'{daemon_policy!r}')
+        self.commands_implemented = tuple(self.daemon_controller.implemented_commands)
+        self.known_command_labels = ({str(ndm_daemons_3ds.COMMAND_OVERRIDE_DEFAULT_DAEMONS):
+                                      ndm_daemons_3ds.COMMAND_LABEL}
+                                     if self.commands_implemented else {})
         self.source_command_ids = ndm_service_3ds.SOURCE_COMMAND_IDS
         self.server_sessions: dict[int, ServerSession] = {}
         self.disconnect_count = 0
         self.session_high_water = 0
-        # No daemon object is ever constructed: the pinned NDM_U initializers are
-        # emulator defaults with verify-TODOs, not hardware observations.
-        self.daemon_state = None
+        # None for the fail-closed default; the host-state-only state object when
+        # a state backend is explicitly selected.  Never lazily initialised.
+        self.daemon_state = self.daemon_controller.state
 
     def client_connected(self, server_session: ServerSession) -> None:
         super().client_connected(server_session)
@@ -1219,8 +1234,11 @@ class NdmUserBackend(SrvServerService):
             'commands_implemented': list(self.commands_implemented),
             'known_command_labels': dict(self.known_command_labels),
             'source_documented_command_ids': list(self.source_command_ids),
-            'business_rpc': dict(ndm_service_3ds.BUSINESS_RPC),
-            'daemon_state': dict(ndm_service_3ds.DAEMON_STATE),
+            'business_rpc': self.daemon_controller.business_rpc_record(),
+            'daemon_state': self.daemon_controller.record(),
+            'daemon_controller': self.daemon_controller.as_record(),
+            'daemon_policy': self.daemon_policy,
+            'host_state_only': True,
             'connected_client_session_ids': list(self.connected_clients),
             'handed_server_session_ids': list(self.handed_server_sessions),
             'strong_owned_server_peers': [s.as_record() for s in self.server_sessions.values()],
@@ -1231,7 +1249,12 @@ class NdmUserBackend(SrvServerService):
             'session_high_water': self.session_high_water,
             'note': ('session lifecycle only. Every NDM command id 0x0..0xFFFF is '
                      'refused with no reply and no Result; the three nullptr source '
-                     'handlers and the alwaysSuccess stubs are never followed'),
+                     'handlers and the alwaysSuccess stubs are never followed')
+            if not self.commands_implemented else
+                    ('session lifecycle + ONE host-state-only command: 0x14 '
+                     'OverrideDefaultDaemons with the exact mask 0xF. The daemon state '
+                     'values are this host model\'s own assignment; no daemon process, '
+                     'socket/network or hardware state is involved'),
         }
 
 
@@ -2247,7 +2270,8 @@ run; there is no default success for any other service.
                  handle_ops: str = 'none', sync_objects: str = 'none', threading: str = 'none',
                  thread_waits: str = 'none', service_handles: str = 'none', apt_lock: str = 'none',
                  mutex_waits: str = 'none', apt_init: str = 'none', sync_events: str = 'none',
-                 apt_parameters: str = 'none', apt_screen_capture: str = 'none'):
+                 apt_parameters: str = 'none', apt_screen_capture: str = 'none',
+                 ndm_daemons: str = 'none'):
         if sync_events not in ('none', 'event-create-oneshot'):
             raise ValueError('unknown sync-events policy')
         if sync_events != 'none' and (mode not in self.ARBITER_MODES or thread_context != 'kernel-tls'
@@ -2286,6 +2310,23 @@ run; there is no default success for any other service.
             raise ValueError('unknown service-handles policy')
         if service_handles != 'none' and srv_protocol != 'app-notifications':
             raise ValueError('apt-a service handles require existing app-notifications ProcessData')
+        if ndm_daemons not in ndm_daemons_3ds.POLICIES:
+            raise ValueError(f'unknown ndm-daemons policy {ndm_daemons!r} (known: '
+                             + ', '.join(ndm_daemons_3ds.POLICIES) + ')')
+        if ndm_daemons != ndm_daemons_3ds.POLICY_NONE and (
+                service_handles != service_handles_3ds.NDM_PROFILE
+                or srv_protocol != 'app-notifications'
+                or mode not in self.SRV_MODES or thread_context != 'kernel-tls'
+                or process_state is None or threading == 'none'):
+            # The deferred stopped-engine transaction needs the REAL typed ndm:u
+            # endpoint (superset profile), the srv: process identity, the running
+            # kernel-TLS thread/manager and the exheader process record. Nothing
+            # here is enabled implicitly.
+            raise ValueError('azahar-override-all-state requires the real ndm:u endpoint '
+                             '(service-handles apt-a-and-ndm-u), app-notifications srv '
+                             'protocol, srv-connect kernel, kernel-tls, an exheader '
+                             'process and a real ThreadManager (--threading)')
+        self.ndm_daemons = ndm_daemons
         if apt_lock not in apt_lock_3ds.POLICIES or (apt_lock != 'none' and not
                                                     service_handles_3ds.apt_enabled(service_handles)):
             raise ValueError('apt-lock get-lock-attr0 requires registered service-handles apt-a')
@@ -2572,7 +2613,7 @@ run; there is no default success for any other service.
             # ndm:u endpoint of ndm_service_3ds. The single backend object is bound
             # to the registry transport here and shared by every session; no APT
             # object, permission, counter or public named port is touched.
-            self.ndm_backend = NdmUserBackend()
+            self.ndm_backend = NdmUserBackend(self.ndm_daemons)
             ndm_transport = NamedPort(ndm_service_3ds.SERVICE_NAME,
                                       ndm_service_3ds.MAX_SESSIONS,
                                       ndm_service_3ds.MAX_SESSIONS_SOURCE,
@@ -2758,10 +2799,11 @@ run; there is no default success for any other service.
             return self.refuse_apt_request(session, snapshot)
         if (self.service_handles == service_handles_3ds.NDM_PROFILE
                 and isinstance(session.server_session.port.server_backend, NdmUserBackend)):
-            # ndm:u carries session lifecycle ONLY: every command id, including the
-            # three nullptr source handlers and every alwaysSuccess stub, is refused
-            # before any state change and without a reply.
-            return self.refuse_ndm_request(session, snapshot)
+            # ndm:u answers through the ONE replaceable daemon controller. The
+            # default FailClosedBackend refuses every command before any state
+            # change; azahar-override-all-state accepts only the exact 0x14/0xF
+            # request and returns a read-only plan for the deferred transaction.
+            return self.answer_ndm_request(session, snapshot)
         if session.port_name != SRV_PORT_NAME:
             self.sync_requests_refused += 1
             return SyncRequestAnswer.refuse(
@@ -2830,6 +2872,70 @@ run; there is no default success for any other service.
                                                     and session.server_session.port is entry.transport),
                     'known_command_labels': dict(backend.known_command_labels)}
         return {'service_name': 'srv:', 'implemented_commands': self.srv_commands_implemented}
+
+    def _ndm_endpoint(self, session: object):
+        """The typed ndm:u endpoint of ``session`` and whether this process owns it."""
+        entry = self.service_registry.get(ndm_service_3ds.SERVICE_NAME)
+        backend = entry.transport.server_backend if entry is not None else None
+        if not isinstance(session, ClientSession):
+            return entry, backend, False
+        peer = session.server_session
+        owned = (entry is not None and session.port is entry.transport
+                 and peer.port is entry.transport
+                 and isinstance(backend, NdmUserBackend) and backend.owns(session)
+                 and self.handles is not None and self.handles.lookup(session.handle) is session
+                 and self.process_identity is not None
+                 and session.owner_pid == self.process_identity.pid
+                 and peer.owner_pid == self.process_identity.pid)
+        return entry, backend, owned
+
+    def answer_ndm_request(self, session: ClientSession,
+                           snapshot: srv_ipc.RequestSnapshot | None) -> SyncRequestAnswer:
+        """Ask the daemon controller for a decision; never writes state here.
+
+        The controller is the replacement seam: ``prepare`` is read-only and the
+        only accepted answer carries an ``ndm_override`` plan that the runner
+        commits OUTSIDE ``emu_start`` (``ndm_daemons_boot``).  Every refusal keeps
+        the published fail-closed boundary: no reply, no Result, no state change.
+        """
+        entry, backend, owned = self._ndm_endpoint(session)
+        if not owned or not isinstance(backend, NdmUserBackend):
+            self.sync_requests_refused += 1
+            command = (snapshot.header.value >> 16 if snapshot is not None
+                       and snapshot.header.known and snapshot.header.value is not None
+                       else None)
+            return SyncRequestAnswer.refuse(
+                'foreign_ndm_session',
+                'the session is not an owned open ndm:u client session of this '
+                'process; no NDM state is touched',
+                service_name=ndm_service_3ds.SERVICE_NAME, known_command_label=None,
+                command_id=command, implemented_commands=[],
+                registered_peer_backend=False, no_error_reply_fabricated=True,
+                reply_sent=False, service_identity=self.service_endpoint_identity(session))
+        backend.requests_received += 1
+        decision = backend.daemon_controller.prepare(snapshot)
+        command = (snapshot.header.value >> 16 if snapshot is not None
+                   and snapshot.header.known and snapshot.header.value is not None
+                   else None)
+        if not decision.get('ok'):
+            backend.refused_requests += 1
+            self.sync_requests_refused += 1
+            command = decision.get('command_id', command)
+            label = (backend.known_command_labels.get(str(command))
+                     if command is not None else None)
+            return SyncRequestAnswer.refuse(
+                decision['reason'], decision['detail'],
+                service_name=ndm_service_3ds.SERVICE_NAME, known_command_label=label,
+                command_id=command,
+                implemented_commands=list(backend.commands_implemented),
+                registered_peer_backend=True, no_error_reply_fabricated=True,
+                reply_sent=False, ndm_daemons_policy=backend.daemon_policy,
+                service_identity=self.service_endpoint_identity(session))
+        answer = SyncRequestAnswer(True, session=session)
+        answer.ndm_override = {'entry': entry, 'backend': backend,
+                               'controller': backend.daemon_controller,
+                               'decision': decision, 'snapshot': snapshot}
+        return answer
 
     def refuse_ndm_request(self, session: ClientSession,
                            snapshot: srv_ipc.RequestSnapshot | None) -> SyncRequestAnswer:

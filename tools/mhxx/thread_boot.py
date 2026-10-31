@@ -302,17 +302,21 @@ def run_engine(runner, uc, entry):
         # No ThreadManager: the ONLY deferred work admitted here is the ndm:u
         # stopped-engine transaction (the accepted APT transactions require the
         # real manager and keep their own path below).
+        import ndm_daemons_boot
         import ndm_service_boot
         while not runner.stopped and runner.count < runner.max_instructions:
             uc.emu_start(entry, 0, 0, runner.max_instructions - runner.count)
             if runner.stopped:
                 return
             pending = (getattr(runner, '_pending_ndm_get', None)
-                       or getattr(runner, '_pending_ndm_close', None))
+                       or getattr(runner, '_pending_ndm_close', None)
+                       or getattr(runner, '_pending_ndm_daemons', None))
             if pending is None:
                 return
+            daemons = getattr(runner, '_pending_ndm_daemons', None) is not None
             try:
-                outcome = ndm_service_boot.apply_transition(runner, uc, pending)
+                outcome = (ndm_daemons_boot.apply_transition(runner, uc, pending)
+                           if daemons else ndm_service_boot.apply_transition(runner, uc, pending))
             except Exception as error:  # noqa: BLE001 - state cannot be attested
                 runner.stop('ndm_service_transaction_unexpected_failure',
                             {'terminal': True, 'transaction_committed': None,
@@ -320,6 +324,7 @@ def run_engine(runner, uc, entry):
                 return
             runner._pending_ndm_get = None
             runner._pending_ndm_close = None
+            runner._pending_ndm_daemons = None
             if not outcome.get('ok'):
                 runner.stop(outcome.get('reason', 'ndm_service_transaction_failed'),
                             {**outcome, 'terminal': True})
@@ -339,9 +344,10 @@ def run_engine(runner, uc, entry):
         screen_capture = getattr(runner, '_pending_screen_capture', None)
         ndm_get = getattr(runner, '_pending_ndm_get', None)
         ndm_close = getattr(runner, '_pending_ndm_close', None)
+        ndm_daemons = getattr(runner, '_pending_ndm_daemons', None)
         if sum(x is not None for x in (contention, release, arbiter_signal, wait_n_block,
                                        reacquire, screen_capture, ndm_get, ndm_close,
-                                       runner.pending_thread_transition)) > 1:
+                                       ndm_daemons, runner.pending_thread_transition)) > 1:
             runner.stop('conflicting_pending_transitions', {'terminal': True})
             break
         if runner.stopped:
@@ -439,6 +445,25 @@ def run_engine(runner, uc, entry):
                 break
             # The primary stayed Running/current: the transaction already published its
             # bounded operation record and the real guest continuation continues.
+            entry = uc.reg_read(arm.UC_ARM_REG_PC)
+            continue
+        if ndm_daemons is not None:
+            import ndm_daemons_boot
+            try:
+                outcome = ndm_daemons_boot.apply_transition(runner, uc, ndm_daemons)
+            except Exception as error:  # noqa: BLE001 - state cannot be attested on exception
+                runner.stop('ndm_daemons_transaction_unexpected_failure',
+                            {'terminal': True, 'transaction_committed': None,
+                             'restoration_confirmed': False, 'error': str(error)})
+                break
+            runner._pending_ndm_daemons = None
+            if not outcome.get('ok'):
+                runner.stop(outcome.get('reason', 'ndm_daemons_transaction_failed'),
+                            {**outcome, 'terminal': True})
+                break
+            # The primary stayed Running/current: the transaction already
+            # published its bounded record; the real continuation (svc + 4,
+            # and/cmp/ldrge/pop) executes next and the native observer closes.
             entry = uc.reg_read(arm.UC_ARM_REG_PC)
             continue
         if ndm_get is not None or ndm_close is not None:

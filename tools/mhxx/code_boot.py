@@ -133,11 +133,11 @@ import handle_boot
 import kernel_3ds
 import memory_boot
 import mutex_boot
+import ndm_service_boot
 import notification_3ds
 import notification_boot
 import physical_3ds
 import resource_3ds
-import ndm_service_boot
 import service_handles_3ds
 import service_handles_boot
 import srv_ipc
@@ -235,6 +235,12 @@ COPROC_MNEMONICS = ('mcr', 'mrc', 'mcrr', 'mrrc')
 # boundary. The one genuinely unimplemented part (the ``ndm:u`` business RPC)
 # keeps its own published boundary ``srv_ipc_failclosed`` (reason
 # ``ndm_command_unimplemented``).
+def _ndm_daemons_record(runner) -> dict | None:
+    """Lazy accessor: the host-state-only NDM record module is imported on use."""
+    import ndm_daemons_boot
+    return ndm_daemons_boot.record(runner)
+
+
 PLATFORM_STOPS = {
     'svc_unhandled',
     'wait_n_failclosed',
@@ -788,6 +794,9 @@ class Runner:
         self.ndm_service_records: list[dict] = []
         self._pending_ndm_get: dict | None = None
         self._pending_ndm_close: dict | None = None
+        # Host-state-only OverrideDefaultDaemons transactions and their bounded records.
+        self.ndm_daemons_records: list[dict] = []
+        self._pending_ndm_daemons: dict | None = None
         self.service_close_calls: list[dict] = []
         self.apt_init_calls: list[dict] = []
         self.apt_screen_capture_calls: list[dict] = []
@@ -2274,6 +2283,14 @@ class Runner:
             }
             self.stop('srv_ipc_failclosed', self.srv_ipc_stop_detail)
             return
+        if answer.ndm_override is not None:
+            # Deferred stopped-engine host-state-only transaction: the read-only
+            # hook proof now, the real daemon-state write / reply / CPU commit
+            # outside emu_start (ndm_daemons_boot).
+            import ndm_daemons_boot
+            ndm_daemons_boot.request(self, uc, addr, raw, mode, insn_size, rec,
+                                     answer, session)
+            return
         if answer.apt_init is not None:
             apt_init_boot.answer_initialize(self, uc, addr, raw, mode, insn_size, rec, answer, session)
             return
@@ -2881,6 +2898,11 @@ class Runner:
                 return
         if getattr(self, 'apt_screen_capture_calls', None):
             apt_screen_capture_boot.observe(self, uc, addr, size)
+            if self.stopped:
+                return
+        if getattr(self, 'ndm_daemons_records', None):
+            import ndm_daemons_boot
+            ndm_daemons_boot.observe(self, uc, addr, size)
             if self.stopped:
                 return
         if getattr(self, 'ndm_service_records', None):
@@ -4741,6 +4763,7 @@ class Runner:
             'srv_notification': notification_boot.record(self),
             'service_handles': service_handles_boot.record(self),
             'ndm_service': ndm_service_boot.record(self),
+            'ndm_daemons': _ndm_daemons_record(self),
             'apt_init': self.apt_init_calls,
             'apt_screen_capture': apt_screen_capture_boot.record(self),
             'wait_n': self.wait_n_calls,
@@ -5188,6 +5211,7 @@ def build_report(args, layout: dict, run: dict, code_hash: str, trace_hash: str,
         'srv_notification': run.get('srv_notification'),
         'service_handles': run.get('service_handles'),
         'ndm_service': run.get('ndm_service'),
+        'ndm_daemons': run.get('ndm_daemons'),
         'apt_init': run.get('apt_init'),
         'apt_screen_capture': run.get('apt_screen_capture'),
         'clear_event': run.get('clear_event', []),
@@ -5477,6 +5501,18 @@ def main(argv: list[str]) -> int:
                          'ctr-exheader, --thread-context kernel-tls, --srv-protocol '
                          'app-notifications and --service-handles apt-a; nothing is enabled '
                          'implicitly. This is NOT a screenshot/UI implementation')
+    ap.add_argument('--ndm-daemons', choices=list(kernel_3ds.ndm_daemons_3ds.POLICIES),
+                    default='none',
+                    help='opt-in host-state-only NDM daemon controller. none (default) '
+                         'keeps the accepted ndm_command_unimplemented boundary: every '
+                         'ndm:u business command stops the run with no reply and no state. '
+                         'azahar-override-all-state answers ONLY command 0x14 '
+                         'OverrideDefaultDaemons with a fully guest-written u32 mask of '
+                         'exactly 0xF (default_daemon_bit_mask/daemon_bit_mask = 0xF, the '
+                         'four status slots = Idle 1) and replies the real 8-byte '
+                         '[0x00140040, 0] pair. Every other command/mask fails closed. '
+                         'This is host compatibility state only: no daemon process, '
+                         'socket/network or hardware state is involved')
     ap.add_argument('--service-handles', choices=list(service_handles_3ds.POLICIES), default='none',
                     help='apt-a: exact authorized srv cmd5 MOVE to registered APT:A max2; all APT commands unsupported')
     ap.add_argument('--thread-waits', choices=list(thread_wait_3ds.POLICIES), default='none',
@@ -5752,6 +5788,20 @@ def main(argv: list[str]) -> int:
                   'producer and the APT/ThreadManager prerequisites: ' + '; '.join(missing),
                   file=sys.stderr)
             return EXIT_TOOL_ERROR
+    if args.ndm_daemons != 'none' and (
+            args.kernel not in kernel_3ds.Kernel3DS.SRV_MODES
+            or args.process_context != 'ctr-exheader'
+            or args.thread_context != 'kernel-tls'
+            or args.srv_protocol != 'app-notifications'
+            or args.service_handles != service_handles_3ds.NDM_PROFILE
+            or args.threading == 'none'):
+        print('tool error: --ndm-daemons azahar-override-all-state requires the real '
+              'typed ndm:u endpoint and the deferred stopped-engine transaction '
+              '(--kernel minimal-srv-connect, --process-context ctr-exheader, '
+              '--thread-context kernel-tls, --srv-protocol app-notifications, '
+              '--service-handles apt-a-and-ndm-u, --threading); nothing is enabled '
+              'implicitly', file=sys.stderr)
+        return EXIT_TOOL_ERROR
     if args.apt_screen_capture != 'none' and (
             args.kernel not in kernel_3ds.Kernel3DS.SRV_MODES
             or args.process_context != 'ctr-exheader'
@@ -5849,7 +5899,8 @@ def main(argv: list[str]) -> int:
                                   thread_waits=args.thread_waits,
                                   service_handles=args.service_handles, apt_lock=args.apt_lock, mutex_waits=args.mutex_waits, apt_init=args.apt_init,
                                   apt_parameters=args.apt_parameters,
-                                  apt_screen_capture=args.apt_screen_capture) \
+                                  apt_screen_capture=args.apt_screen_capture,
+                                  ndm_daemons=args.ndm_daemons) \
         if args.kernel != 'none' else None
     if kernel is not None and args.thread_context == 'kernel-tls':
         used = []
@@ -6241,8 +6292,11 @@ def main(argv: list[str]) -> int:
               f'daemon_state_initialized={daemon.get("initialized")} '
               f'guest_register_service={registration.get("guest_srv_register_service_call")} '
               f'hardware_availability_claimed={registration.get("hardware_availability_claimed")} '
-              '(registration + real session lifecycle only; no NDM business RPC, no '
-              'daemon state, no fake Result)')
+              + ('(registration + real session lifecycle + host-state-only OverrideDefaultDaemons '
+                 '0x14/0xF; no daemon process, socket/network or hardware state)'
+                 if backend.get('commands_implemented') else
+                 '(registration + real session lifecycle only; no NDM business RPC, no '
+                 'daemon state, no fake Result)'))
     for call in sh.get('get_service_calls') or ():
         obtained = (call.get('entry_after') or {}).get('service_name')
         if obtained != 'ndm:u':
@@ -6282,6 +6336,41 @@ def main(argv: list[str]) -> int:
               'daemon_state_initialized=False (deferred stopped-engine transaction: the hook '
               'created nothing, the apply did the real connect/handle/MOVE/CPU and the record '
               'is the actual pre/post boundary)')
+    ndd = run.get('ndm_daemons') or {}
+    for txn in ndd.get('transactions') or ():
+        st = txn['state']
+        observer = (txn.get('observers') or [{}])[0]
+        print(f'code_boot: ndm:u host-state-only OverrideDefaultDaemons '
+              f'cmd={txn["command"]["id"]} header={txn["command"]["header"]} '
+              f'mask={txn["command"]["param_mask"]} host_state_only=True '
+              f'real_daemon_process=False network_io=False '
+              f'default_mask={st["default_daemon_mask"]} '
+              f'daemon_mask={st["daemon_mask"]} status={st["daemon_status"]} '
+              f'idle={st["status_idle_value"]} counter={st["applied_counter"]} '
+              f'unknown_after={st["unknown_fields_after"]} '
+              f'reply={txn["reply"]["wire_words"]} r0={txn["transport"]["r0_after"]} '
+              f'pc={txn["transport"]["pc_after"]} committed={txn["committed"]} '
+              f'exact_post={txn["boundary"]["exact_expected_post"]} '
+              f'daemon_exact={txn["boundary"]["daemon_exact"]} '
+              f'roles={[item["role"] for item in (observer.get("instructions") or ())]} '
+              f'native_witness={observer.get("native_execution_witness")} '
+              f'real_mem_read={observer.get("dataloads_are_real_mem_reads")}')
+    binding = ndd.get('session_binding') or {}
+    if binding:
+        print(f'code_boot: ndm session binding srv_session_pid_bound='
+              f'{binding.get("srv_session_pid_bound")} '
+              f'new_ndm_server_bound={binding.get("new_ndm_server_bound")} '
+              f'new_pid_binding_created={binding.get("new_pid_binding_created")} '
+              '(the srv: RegisterClient PID is NOT an NDM binding; the ndm:u server '
+              'session stays unbound)')
+    controller = ndd.get('controller') or {}
+    if controller:
+        print(f'code_boot: ndm daemon controller policy={controller.get("policy")} '
+              f'host_state_only={controller.get("host_state_only")} '
+              f'applied={controller.get("commands_applied")} '
+              f'known={controller.get("known_fields")} '
+              f'unknown={controller.get("unknown_fields")} '
+              '(host compatibility state only; no daemon process, socket or network)')
     if stop == 'srv_ipc_failclosed' and (run.get('stop_detail') or {}).get('service_name') == 'ndm:u':
         ndm_detail = run.get('stop_detail') or {}
         ndm_ipc = ndm_detail.get('ipc_request') or {}
