@@ -345,9 +345,11 @@ def run_engine(runner, uc, entry):
         ndm_get = getattr(runner, '_pending_ndm_get', None)
         ndm_close = getattr(runner, '_pending_ndm_close', None)
         ndm_daemons = getattr(runner, '_pending_ndm_daemons', None)
+        apt_target_platform = getattr(runner, '_pending_apt_target_platform', None)
         if sum(x is not None for x in (contention, release, arbiter_signal, wait_n_block,
                                        reacquire, screen_capture, ndm_get, ndm_close,
-                                       ndm_daemons, runner.pending_thread_transition)) > 1:
+                                       ndm_daemons, apt_target_platform,
+                                       runner.pending_thread_transition)) > 1:
             runner.stop('conflicting_pending_transitions', {'terminal': True})
             break
         if runner.stopped:
@@ -484,6 +486,28 @@ def run_engine(runner, uc, entry):
                 break
             # The primary stayed Running/current: the transaction already published
             # its bounded record and the real guest continuation (trap + 4) runs.
+            entry = uc.reg_read(arm.UC_ARM_REG_PC)
+            continue
+        if apt_target_platform is not None:
+            import apt_target_platform_boot
+            try:
+                outcome = apt_target_platform_boot.apply_transition(runner, uc)
+            except Exception as error:  # noqa: BLE001 - state cannot be attested on exception
+                runner.stop('apt_target_platform_transaction_failed',
+                            {'terminal': True, 'transaction_committed': None,
+                             'restoration_confirmed': False, 'error': str(error)})
+                break
+            if not outcome.get('ok'):
+                # apply_transition publishes its own terminal stop record; an
+                # injected/foreign refusal that did NOT stop is contained here so
+                # the run can never continue past a failed transaction.
+                if not runner.stopped:
+                    runner.stop(outcome.get('reason', 'apt_target_platform_transaction_failed'),
+                                {**outcome, 'terminal': True})
+                break
+            # The primary stayed Running/current: the transaction already published its
+            # bounded record and the REAL continuation (bx lr -> cmp/blt/ldrb/strb/ldr)
+            # executes next under the read-only native observer.
             entry = uc.reg_read(arm.UC_ARM_REG_PC)
             continue
         if screen_capture is not None:

@@ -97,6 +97,7 @@ import apt_init_3ds
 import apt_lock_3ds
 import apt_mutex_3ds
 import apt_screen_capture_3ds
+import apt_target_platform_3ds
 import clock_3ds
 import event_3ds
 import event_wait_retention
@@ -692,6 +693,9 @@ APT_PARAMETER_POLICIES = ('none', 'glance-wakeup')
 APT_COMMAND_NAMES = {'1': 'GetLockHandle', '2': 'Initialize', '14': 'GlanceParameter',
                      '85': 'SetScreenCapturePostPermission'}
 APT_SCREEN_CAPTURE_POLICIES = apt_screen_capture_3ds.POLICIES
+#: APT:A command 0x101 (GetTargetPlatform) effective-target policies; the
+#: default 'none' keeps the accepted apt_command_unimplemented boundary.
+APT_TARGET_PLATFORM_POLICIES = apt_target_platform_3ds.POLICIES
 
 
 class SyntheticPidAllocator:
@@ -807,6 +811,10 @@ class SyncRequestAnswer:
         # APT command E (GlanceParameter) typed plan, committed by the runner's
         # apt_glance_runner if (and only if) the commit verifies.
         self.apt_glance = None
+        # APT command 0x101 (GetTargetPlatform) typed plan, committed by the
+        # runner's apt_target_platform_boot OUTSIDE emu_start if (and only if)
+        # the deferred transaction verifies.
+        self.apt_target_platform = None
         # NDM business-command plan (host-state-only controller), committed by the
         # runner's ndm_daemons_boot outside emu_start if (and only if) it verifies.
         self.ndm_override: dict | None = None
@@ -1083,12 +1091,23 @@ class APTServerService(SrvServerService):
     type = 'APTServerService'
 
     def __init__(self, apt_lock: str = 'none', apt_init: str = 'none',
-                 apt_parameters: str = 'none', apt_screen_capture: str = 'none'):
+                 apt_parameters: str = 'none', apt_screen_capture: str = 'none',
+                 apt_target_platform: str = 'none', target_platform_provider=None):
         super().__init__('none')
         self.application = apt_init_3ds.ApplicationFirst() if apt_init == 'application-first' else None
         self.lock = apt_lock_3ds.ServiceMutexBacking() if apt_lock == 'get-lock-attr0' else None
         self.apt_parameters = apt_parameters
         self.screen_capture_policy = apt_screen_capture
+        # ONE replaceable effective-TargetPlatform provider owned by this shared
+        # APT:A backend: every APTInterface session of the endpoint sees the same
+        # object, and an SM GetServiceHandle / session close never re-creates it.
+        # The default provider knows no value, so 0x101 stays fail-closed.
+        self.target_platform_policy = (apt_target_platform
+                                       if apt_target_platform in apt_target_platform_3ds.POLICIES
+                                       else 'none')
+        self.target_platform_provider = (
+            target_platform_provider if target_platform_provider is not None
+            else apt_target_platform_3ds.provider_for_policy(self.target_platform_policy))
         # APT Module shared member (Azahar recon_apt_h.h:1096-1097), one value for
         # every APTInterface session. UNKNOWN until a verified command-0x55 commit:
         # the Azahar initializer CleanThePermission=0 carries a "verify the initial
@@ -1106,6 +1125,8 @@ class APTServerService(SrvServerService):
             commands.append(0xE)
         if apt_screen_capture != 'none':
             commands.append(0x55)
+        if self.target_platform_policy != 'none':
+            commands.append(0x101)
         # The authoritative list of commands this backend can actually answer.
         self.commands_implemented = tuple(commands)
         labels: dict[str, str] = {}
@@ -1117,6 +1138,8 @@ class APTServerService(SrvServerService):
             labels['14'] = 'GlanceParameter ApplicationFirst Wakeup subset'
         if apt_screen_capture != 'none':
             labels['85'] = 'SetScreenCapturePostPermission zero-input subset'
+        if self.target_platform_policy != 'none':
+            labels['257'] = 'GetTargetPlatform declared effective-target subset'
         self.known_command_labels = labels
         self.application_startup_snapshot = self.application.as_record() if self.application is not None else None
         self.lock_startup_snapshot = self.lock.as_record() if self.lock is not None else None
@@ -1151,6 +1174,18 @@ class APTServerService(SrvServerService):
                            'CleanThePermission=0 has a verify-TODO and is an emulator '
                            'default, never seeded as observed state'),
         }
+
+    def target_platform_record(self) -> dict:
+        """The shared effective-target provider: what it knows and its counters."""
+        provider = self.target_platform_provider
+        return {'policy': self.target_platform_policy,
+                'provider': provider.record(),
+                'provider_identity_is_shared_backend_member': True,
+                'recreated_by_session_get_or_close': False,
+                'owner': ('ONE object owned by the shared APT:A backend '
+                          '(APTServerService) behind every APTInterface session; '
+                          'not a global map, not per-session state'),
+                'source': list(apt_target_platform_3ds.SOURCES)}
 
     def as_record(self) -> dict:
         return {'type': self.type, 'service_name': self.service_name, 'commands_implemented': list(self.commands_implemented),
@@ -2276,7 +2311,7 @@ run; there is no default success for any other service.
                  thread_waits: str = 'none', service_handles: str = 'none', apt_lock: str = 'none',
                  mutex_waits: str = 'none', apt_init: str = 'none', sync_events: str = 'none',
                  apt_parameters: str = 'none', apt_screen_capture: str = 'none',
-                 ndm_daemons: str = 'none'):
+                 apt_target_platform: str = 'none', ndm_daemons: str = 'none'):
         if sync_events not in ('none', 'event-create-oneshot'):
             raise ValueError('unknown sync-events policy')
         if sync_events != 'none' and (mode not in self.ARBITER_MODES or thread_context != 'kernel-tls'
@@ -2374,6 +2409,25 @@ run; there is no default success for any other service.
             raise ValueError('apt-screen-capture set-zero requires the real APT backend/session, '
                              'app-notifications srv protocol, srv-connect, kernel-tls, an '
                              'exheader process and a real ThreadManager (--threading)')
+        if apt_target_platform not in apt_target_platform_3ds.POLICIES:
+            raise ValueError(f'unknown apt-target-platform policy {apt_target_platform!r} '
+                             '(known: ' + ', '.join(apt_target_platform_3ds.POLICIES) + ')')
+        if apt_target_platform != 'none' and (
+                not service_handles_3ds.apt_enabled(service_handles)
+                or srv_protocol != 'app-notifications'
+                or mode not in self.SRV_MODES or thread_context != 'kernel-tls'
+                or process_state is None or threading == 'none'
+                or apt_init != 'application-first' or apt_lock == 'none'):
+            # Command 0x101 is answered in the real post-Initialize scene: it needs
+            # the real registered APT:A backend/session (typed owner + shared
+            # replaceable provider), the ApplicationFirst slot, the srv: process
+            # identity, the running kernel-TLS thread/manager and the exheader
+            # process record. Nothing here is enabled implicitly.
+            raise ValueError('apt-target-platform requires the real APT backend/session, '
+                             'apt-lock/apt-init application-first, app-notifications srv '
+                             'protocol, srv-connect, kernel-tls, an exheader process and a '
+                             'real ThreadManager (--threading)')
+        self.apt_target_platform = apt_target_platform
         self.apt_screen_capture = apt_screen_capture
         self.apt_init = apt_init
         self.mutex_waits = mutex_waits
@@ -2605,9 +2659,9 @@ run; there is no default success for any other service.
             service.notification_registry = registry
         if service_handles in service_handles_3ds.APT_PROFILES:
             transport = NamedPort('APT:A', 2, 'AZ_apt_a.cpp:10-14/AZ_apt.h:31-32 MaxAPTSessions=2',
-                                  server_backend=APTServerService(apt_lock, apt_init,
-                                                                  self.apt_parameters,
-                                                                  self.apt_screen_capture))
+                                  server_backend=APTServerService(
+                                      apt_lock, apt_init, self.apt_parameters,
+                                      self.apt_screen_capture, self.apt_target_platform))
             self.service_registry['APT:A'] = service_handles_3ds.ServiceEntry(
                 transport, service_handles_3ds.APT_DESCRIPTOR)
             service = self.srv_service()
@@ -2800,6 +2854,26 @@ run; there is no default success for any other service.
                     return refusal
                 answer = SyncRequestAnswer(True, session=session)
                 answer.apt_screen_capture = capture_checked['plan']
+                return answer
+            if (self.apt_target_platform != 'none' and snapshot is not None
+                    and snapshot.header.known and type(snapshot.header.value) is int
+                    and snapshot.header.value >> 16 == 0x101):
+                target_checked = apt_target_platform_3ds.prepare(self, session, snapshot, uc)
+                if not target_checked['ok']:
+                    # Charge the SAME one refusal this request would have received
+                    # as unimplemented, but report the precise prerequisite reason.
+                    refusal = self.refuse_apt_request(session, snapshot)
+                    refusal.reason = target_checked['reason']
+                    refusal.detail = ('GetTargetPlatform declared effective-target subset '
+                                      'prerequisites failed; no Result, reply or provider '
+                                      'state fabricated')
+                    refusal.failclosed = {**(refusal.failclosed or {}),
+                        'reason': target_checked['reason'], 'detail': refusal.detail,
+                        'known_command_label': 'GetTargetPlatform',
+                        'target_platform_prepare_reason': target_checked['reason']}
+                    return refusal
+                answer = SyncRequestAnswer(True, session=session)
+                answer.apt_target_platform = target_checked['plan']
                 return answer
             return self.refuse_apt_request(session, snapshot)
         if (self.service_handles == service_handles_3ds.NDM_PROFILE

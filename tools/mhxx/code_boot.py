@@ -125,6 +125,7 @@ import apt_mutex_3ds
 import apt_mutex_boot
 import apt_mutex_reacquire_boot
 import apt_screen_capture_boot
+import apt_target_platform_boot
 import clock_boot
 import cro
 import event_boot
@@ -800,6 +801,11 @@ class Runner:
         self.service_close_calls: list[dict] = []
         self.apt_init_calls: list[dict] = []
         self.apt_screen_capture_calls: list[dict] = []
+        # Deferred stopped-engine APT:A GetTargetPlatform (0x101) transactions.
+        self.apt_target_platform_calls: list[dict] = []
+        self.apt_target_platform_refusals: list[dict] = []
+        self._pending_apt_target_platform: dict | None = None
+        self.apt_target_platform_plan = None
         self.apt_glance_calls: list[dict] = []
         self.apt_glance_refusals: list[dict] = []
         self.glance_observer: apt_glance_runner.NativeObserver | None = None
@@ -2308,6 +2314,12 @@ class Runner:
             apt_glance_runner.answer_glance(self, uc, addr, raw, mode, insn_size,
                                             rec, answer, session)
             return
+        if answer.apt_target_platform is not None:
+            # Deferred stopped-engine transaction: the read-only hook proof now,
+            # the real 12B reply / provider state / CPU commit outside emu_start.
+            apt_target_platform_boot.request(self, uc, addr, raw, mode, insn_size,
+                                             rec, answer, session)
+            return
         if answer.service_handle is not None:
             if ndm_service_boot.is_ndm_service_plan(kernel, answer.service_handle):
                 # Deferred stopped-engine transaction: the read-only hook proof now,
@@ -2898,6 +2910,10 @@ class Runner:
                 return
         if getattr(self, 'apt_screen_capture_calls', None):
             apt_screen_capture_boot.observe(self, uc, addr, size)
+            if self.stopped:
+                return
+        if apt_target_platform_boot.active(self):
+            apt_target_platform_boot.observe(self, uc, addr, size)
             if self.stopped:
                 return
         if getattr(self, 'ndm_daemons_records', None):
@@ -3944,6 +3960,10 @@ class Runner:
             self._capture_reply_read(uc, addr, size)
         if access == ACC_READ_VALID and getattr(self, 'apt_screen_capture_calls', None):
             apt_screen_capture_boot.capture_read(self, uc, addr, size)
+        if access == ACC_READ_VALID and apt_target_platform_boot.active(self):
+            apt_target_platform_boot.capture_read(self, uc, addr, size)
+            if self.stopped:
+                return
         # A Commit reply word the ORIGINAL getter reads back (resource-limits
         # policy only): the read already passed the TLS/config checks above,
         # so it is a real read of content the kernel provably wrote into the
@@ -3961,6 +3981,12 @@ class Runner:
         # hook -- never host writes. A capture matching expected_handle is the
         # proof that the guest (not the HLE) performed the store.
         watch_boot.capture_stores(self, uc, addr, size, value, seg)
+        # The ORIGINAL guest store through its own out pointer (GetTargetPlatform):
+        # observed by the engine's own write hook, never performed by the host.
+        if apt_target_platform_boot.active(self):
+            apt_target_platform_boot.capture_store(self, uc, addr, size, value)
+            if self.stopped:
+                return
         if seg == 'bss':
             bss = self.layout['bss']
             off = addr - bss['start']
@@ -4766,6 +4792,7 @@ class Runner:
             'ndm_daemons': _ndm_daemons_record(self),
             'apt_init': self.apt_init_calls,
             'apt_screen_capture': apt_screen_capture_boot.record(self),
+            'apt_target_platform': apt_target_platform_boot.record(self),
             'wait_n': self.wait_n_calls,
             'wait_n_block': {'kind': 'wait_n_block_zero_ready',
                              'transactions': [copy.deepcopy(record) for record in
@@ -5214,6 +5241,7 @@ def build_report(args, layout: dict, run: dict, code_hash: str, trace_hash: str,
         'ndm_daemons': run.get('ndm_daemons'),
         'apt_init': run.get('apt_init'),
         'apt_screen_capture': run.get('apt_screen_capture'),
+        'apt_target_platform': run.get('apt_target_platform'),
         'clear_event': run.get('clear_event', []),
         'wait_n': run.get('wait_n'),
         'wait_n_block': run.get('wait_n_block'),
@@ -5501,6 +5529,31 @@ def main(argv: list[str]) -> int:
                          'ctr-exheader, --thread-context kernel-tls, --srv-protocol '
                          'app-notifications and --service-handles apt-a; nothing is enabled '
                          'implicitly. This is NOT a screenshot/UI implementation')
+    ap.add_argument('--apt-target-platform',
+                    choices=list(kernel_3ds.APT_TARGET_PLATFORM_POLICIES), default='none',
+                    help='opt-in APT:A GetTargetPlatform (command 0x101) model. none '
+                         '(default) keeps the accepted apt_command_unimplemented boundary: '
+                         'the request stops the run with no reply. old3ds-effective-target '
+                         'answers ONLY the exact header 0x01010000 (0 normal / 0 translate '
+                         'words, 4-byte declared span, all four request bytes guest-known) of '
+                         'a typed owned APT:A session: the 12B reply (header 0x01010080 + '
+                         'Result 0 + effective target 0) is really written and read back, '
+                         'the replaceable provider owned by the shared APT:A backend records '
+                         'its query, R0=0 / PC=svc+4 returns with the rest of the CPU/CP15 '
+                         'unchanged, and the original caller (0x1012E2 cmp/blt/ldrb/strb/ldr) '
+                         'is observed READ-ONLY: its ldr of reply word 1, its ldrb of reply '
+                         'word 2 and its own strb through the caller out pointer are three '
+                         'separate real engine events. The effective target is an explicit '
+                         'HOST DECLARATION, not a hardware observation: no PTM/NS query, no '
+                         'is_new_3ds/mode-blocked/PTM-initialized field and no inference from '
+                         'the 80MiB backing or the exheader. Every other command/header/span/'
+                         'ownership case fails closed with no Result. It requires --kernel '
+                         'minimal-srv-connect, --process-context ctr-exheader, '
+                         '--thread-context kernel-tls, --fp-context kernel-enabled-vfp, '
+                         '--srv-protocol app-notifications, --service-handles apt-a (or '
+                         'apt-a-and-ndm-u), --apt-lock get-lock-attr0, --apt-init '
+                         'application-first and a real --threading policy; nothing is enabled '
+                         'implicitly')
     ap.add_argument('--ndm-daemons', choices=list(kernel_3ds.ndm_daemons_3ds.POLICIES),
                     default='none',
                     help='opt-in host-state-only NDM daemon controller. none (default) '
@@ -5864,6 +5917,36 @@ def main(argv: list[str]) -> int:
         if problem:
             print(f'tool error: {problem}', file=sys.stderr)
             return EXIT_TOOL_ERROR
+    if getattr(args, 'apt_target_platform', 'none') not in kernel_3ds.APT_TARGET_PLATFORM_POLICIES:
+        print('tool error: unknown --apt-target-platform '
+              f'{args.apt_target_platform!r} (known: '
+              + ', '.join(kernel_3ds.APT_TARGET_PLATFORM_POLICIES) + ')', file=sys.stderr)
+        return EXIT_TOOL_ERROR
+    if getattr(args, 'apt_target_platform', 'none') != 'none':
+        missing = []
+        if args.kernel not in kernel_3ds.Kernel3DS.SRV_MODES:
+            missing.append('--kernel minimal-srv-connect')
+        if args.process_context != 'ctr-exheader':
+            missing.append('--process-context ctr-exheader')
+        if args.thread_context != 'kernel-tls':
+            missing.append('--thread-context kernel-tls')
+        if args.fp_context != 'kernel-enabled-vfp':
+            missing.append('--fp-context kernel-enabled-vfp')
+        if args.srv_protocol != 'app-notifications':
+            missing.append('--srv-protocol app-notifications')
+        if args.service_handles not in ('apt-a', 'apt-a-and-ndm-u'):
+            missing.append('--service-handles apt-a (or apt-a-and-ndm-u)')
+        if args.apt_lock == 'none':
+            missing.append('--apt-lock get-lock-attr0')
+        if args.apt_init != 'application-first':
+            missing.append('--apt-init application-first')
+        if args.threading == 'none':
+            missing.append('--threading <real ThreadManager policy>')
+        if missing:
+            print('tool error: --apt-target-platform old3ds-effective-target requires '
+                  + ', '.join(missing) + '; the tool will not enable another flag implicitly',
+                  file=sys.stderr)
+            return EXIT_TOOL_ERROR
     if args.service_handles != 'none' and args.srv_protocol != 'app-notifications':
         print('tool error: --service-handles apt-a/apt-a-and-ndm-u requires app-notifications ProcessData', file=sys.stderr)
         return EXIT_TOOL_ERROR
@@ -5909,6 +5992,7 @@ def main(argv: list[str]) -> int:
                                   service_handles=args.service_handles, apt_lock=args.apt_lock, mutex_waits=args.mutex_waits, apt_init=args.apt_init,
                                   apt_parameters=args.apt_parameters,
                                   apt_screen_capture=args.apt_screen_capture,
+                                  apt_target_platform=args.apt_target_platform,
                                   ndm_daemons=args.ndm_daemons) \
         if args.kernel != 'none' else None
     if kernel is not None and args.thread_context == 'kernel-tls':
