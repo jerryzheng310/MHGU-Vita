@@ -23,6 +23,7 @@ import argparse
 import hashlib
 import os
 import struct
+import sys
 import zipfile
 
 TITLE_ID = "MHXXPORT1"
@@ -57,6 +58,55 @@ def sha256_file(path: str) -> str:
         for chunk in iter(lambda: handle.read(1 << 20), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def source_identity(root: str) -> str:
+    """Compute a deterministic digest of all production C/H sources + the build recipe.
+
+    Enumerates .c and .h files (top-level) in the four production directories
+    (src/app, src/runtime, src/compat/3ds, src/platform/vita) plus the recipe
+    (src/runtime/Makefile).  Files are sorted by their slash-normalised relative
+    path.  For each file the digest is updated with:
+        relpath + NUL + sha256(file-content)
+    so the final hash depends on both file names and file contents, while
+    remaining independent of the absolute root path.
+
+    Fails closed: raises FileNotFoundError if a required directory or the recipe
+    is missing, and ValueError if no C sources were found.  Never returns an
+    empty or empty-input digest.
+    """
+    dirs = [
+        os.path.join(root, "src", "app"),
+        os.path.join(root, "src", "runtime"),
+        os.path.join(root, "src", "compat", "3ds"),
+        os.path.join(root, "src", "platform", "vita"),
+    ]
+    recipe = os.path.join(root, "src", "runtime", "Makefile")
+
+    for d in dirs:
+        if not os.path.isdir(d):
+            raise FileNotFoundError(f"required source directory missing: {d}")
+    if not os.path.isfile(recipe):
+        raise FileNotFoundError(f"required build recipe missing: {recipe}")
+
+    files: list[str] = []
+    for d in dirs:
+        for name in os.listdir(d):
+            if name.endswith((".c", ".h")):
+                files.append(os.path.relpath(os.path.join(d, name), root))
+    files.append(os.path.relpath(recipe, root))
+
+    if not any(f.endswith(".c") for f in files):
+        raise ValueError("no C source files found in production directories")
+
+    files = sorted(f.replace(os.sep, "/") for f in files)
+
+    h = hashlib.sha256()
+    for relpath in files:
+        abs_path = os.path.join(root, relpath)
+        content_sha = sha256_file(abs_path)
+        h.update(relpath.encode("utf-8") + b"\x00" + content_sha.encode("utf-8"))
+    return h.hexdigest()
 
 
 def parse_psf(data: bytes) -> dict[str, bytes]:
@@ -207,6 +257,15 @@ def check_build_identity(build_dir: str, runtime_dir: str, overlay_dir: str) -> 
     source_sha = fields.get("source_sha", "")
     check(len(source_sha) == 64 and all(c in "0123456789abcdef" for c in source_sha),
           "identity source_sha is a 64-char digest")
+    # Recompute from the production sources on disk.  A 64-hex string alone is
+    # not proof the artifacts were built from the current tree.
+    try:
+        root = os.path.normpath(os.path.join(runtime_dir, "..", ".."))
+        expected_source_sha = source_identity(root)
+        check(source_sha == expected_source_sha,
+              "identity source_sha matches the current production sources on disk")
+    except (FileNotFoundError, ValueError) as exc:
+        check(False, f"source identity recomputation failed: {exc}")
 
     recipe_expected = sha256_file_or_empty(os.path.join(runtime_dir, "Makefile"))
     check(fields.get("recipe_sha") == recipe_expected,
@@ -224,8 +283,15 @@ def check_build_identity(build_dir: str, runtime_dir: str, overlay_dir: str) -> 
           "identity records the CFLAGS actually used")
 
 
-def check_sources(src_dir: str) -> None:
-    entry = os.path.join(src_dir, "vita_main.c")
+def check_sources(root: str) -> None:
+    """Verify production sources exist and none embed bulk data (64 KiB gate)."""
+    src_dirs = [
+        os.path.join(root, "src", "runtime"),
+        os.path.join(root, "src", "app"),
+        os.path.join(root, "src", "compat", "3ds"),
+        os.path.join(root, "src", "platform", "vita"),
+    ]
+    entry = os.path.join(root, "src", "app", "vita_main.c")
     if not os.path.isfile(entry):
         check(False, f"entry point source present: {entry}")
         return
@@ -234,15 +300,18 @@ def check_sources(src_dir: str) -> None:
     check("int main(void)" in text, "vita_main.c defines the C entry point")
     check("sceKernelExitProcess" in text, "vita_main.c exits through the Vita kernel")
 
-    # No source file may be anywhere near a game image size.
+    # No source file may be anywhere near a game image size (64 KiB gate).
     biggest = 0
     biggest_name = ""
-    for name in sorted(os.listdir(src_dir)):
-        if not name.endswith((".c", ".h")):
+    for d in src_dirs:
+        if not os.path.isdir(d):
             continue
-        size = os.stat(os.path.join(src_dir, name)).st_size
-        if size > biggest:
-            biggest, biggest_name = size, name
+        for name in sorted(os.listdir(d)):
+            if not name.endswith((".c", ".h")):
+                continue
+            size = os.stat(os.path.join(d, name)).st_size
+            if size > biggest:
+                biggest, biggest_name = size, name
     check(biggest < 65536,
           f"no source file embeds bulk data (largest {biggest_name}={biggest} B)")
 
@@ -250,12 +319,24 @@ def check_sources(src_dir: str) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Verify the PSV runtime-bootstrap artifacts against real formats.")
-    parser.add_argument("build_dir", help="directory holding the built artifacts")
+    parser.add_argument("build_dir", nargs="?",
+                        help="directory holding the built artifacts")
+    parser.add_argument("--source-sha", metavar="ROOT",
+                        help="print the source-identity digest for ROOT and exit")
     args = parser.parse_args(argv)
+    if args.source_sha is not None:
+        try:
+            print(source_identity(os.path.abspath(args.source_sha)))
+        except (FileNotFoundError, ValueError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        return 0
+    if args.build_dir is None:
+        parser.error("build_dir is required (or use --source-sha ROOT)")
     build_dir = os.path.abspath(args.build_dir)
-    src_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                           "..", "..", "src", "platform", "vita", "runtime")
-    src_dir = os.path.normpath(src_dir)
+    root = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                           "..", ".."))
+    src_dir = os.path.join(root, "src", "runtime")
 
     print(f"build_dir={build_dir}")
     check(os.path.isdir(build_dir), "build dir exists")
@@ -264,10 +345,9 @@ def main(argv: list[str] | None = None) -> int:
     check_self(build_dir)
     check_sfo(build_dir)
     check_vpk(build_dir)
-    check_sources(src_dir)
+    check_sources(root)
     overlay_dir = os.path.normpath(os.path.join(
-        src_dir, "..", "..", "..", "..",
-        "build", "vita-local-deps", "vita-newlib-headers-0da3cb1dbdb8"))
+        root, "build", "vita-local-deps", "vita-newlib-headers-0da3cb1dbdb8"))
     check_build_identity(build_dir, src_dir, overlay_dir)
 
     print("\n== artifact sizes and digests ==")
