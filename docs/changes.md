@@ -1,0 +1,236 @@
+# 重大变动记录
+
+只记录已确认决定和实际改动，不代替[实施现状](implementation-status.md)。**当前执行路线以033为准：逆向原版引擎并静态编译为PSV原生程序。资源根仍以022为准：ux0:/data/mhxx/data，程序VPK／纯资源ZIP分开。** 以下旧编号中的路线、分工、路径和包仅记录当时事实，不是当前任务或回退；原始运行／失败记录不改写。
+
+## 033：纠正为静态原生移植路线，暂停扩展解释器
+
+- 用户明确要求逆向原版引擎代码、静态编译为PSV原生程序，不使用动态编译／JIT，也不把逐条取指、解码、PC分派的3DS解释器当作最终产品。原版引擎／资源／UI、五场景、GXM、音频和下一CG→菜单实机节点不变。
+- 当前Vita构建仍链接A32执行后端，**尚未完成原生替换**。旧后端只保留历史／宿主对照用途，停止以补ISA／SVC停点推进产品；待补349读取观察器组暂停。不删当前代码、原件、debug、旧包、失败与实际副本，不把文档修正称为代码迁移完成。
+- 服务候选实际经历字段拼写编译失败、5396／22失败，再到 `service-349-formal-startup-v3` 的5407／0；六组旧门及最大JSON另有通过证据。但分片比较当时只覆盖TLS全量与少量链字，不能称全BSS／栈对比；后补覆盖仅真实C11语法通过，整体未重跑，整项未验收、未提交。5407不是静态引擎、原镜像或新设备验收，新候选也没有新ARM结果。
+- 父与DeepSeek有界方案审查选出原始范围明确的SDK平台函数：12DEF8–12DF0C、12AC9C–12ACCC及两字面量，共19条指令＋2字面量。下一工作项是结构化原生还原、受控宿主验证、VitaSDK对象／独立链接门禁；不是玩法／CG已经恢复。保留原无条件输出字存储与transport／回复分支，不猜3DS错误码，不把旧模型依赖未经核实就称为map-free。
+- 同轮更新AGENTS、要求、计划、状态及两入口，删除旧执行器扩展任务表；历史接受、失败和旧条件保留为历史，不重新启用已删除的第三方recomp／Switch路线。
+- 已生效的独立规则提交继续适用：每项验收后独立提交、64KiB只触发职责复核、DeepSeek负责复杂编程，Qwen负责简单局部且一律显式`:xhigh`，27B停派；不改全局模型／SDK／服务配置。先前文档未及时同步的旧分工已在当前入口纠正，旧031只作历史。
+- 本条是路线与文档验收，不包含未验收运行时代码，不请求设备运行或新VPK交付。当前实际文档写前副本、既有工作树差异和后续验证位于 `evidence/static-native/route-v1/`。
+
+## 001：第一版范围收敛
+
+- 用户明确第一版为原版 CG → 菜单 → 选档 → 建角 → 进入村庄，包含 CG 音画同步、菜单／村庄 BGM 与必要音效。
+- 资源入口固定 `ux0:/MHGU`；VPK 为程序及程序自身运行组件，不分发用户原始游戏资源。
+- 放弃独立探针、六指令验证应用、uidemo、伪菜单作为交付目标，放弃扩大研究／宿主服务覆盖作为主进度；其他玩法延后。
+- 要求、计划、状态及文档入口已按新范围整理。**这些是范围和文档变更，不代表五场景、音频或资源路径代码已完成。**
+
+## 002：GPU、环境及着色器策略确认
+
+- GPU 承担图形处理，采用原生 GXM，不用 CPU 软件渲染替代。
+- 本机 VitaSDK 实际在 `/usr/local/vitasdk`；指定示例实际目录为 `/root/test/WineVita/biko3-vita`。核对仅限其构建和 GPU／shader 调用，没有运行或修改该工程。
+- 已从实际脚本核实 SceShaccCg 3.0 离线 Cg→GXP 配置；相关文件存在于 `/root/test/WineVita/toolchains`。没有宣称离线编译已执行或设备运行已通过。
+- **用户已允许沿用项目外 toolchains，仅用于离线构建，不进入 VPK。**
+- **用户已要求本项目重新编写 shader，只参考调用方式，不复制 biko3 的 `.cg`、GXP、内嵌程序数组或游戏／菜单逻辑。** 不把寻求其 shader 复制授权继续列为任务。
+- 其他项目退出当前实现参考路线；只读历史资料与用户游戏输入不删除。
+
+## 003：工作规则固定
+
+- 新增项目根 `AGENTS.md`：每次重大变动同轮同步 docs，废弃目标／任务从当前计划删除，修正相关活动链接。
+- 文档写已核实事实、已确认决定、有效要求与实际实现状态；不能确认就立即核实并询问用户，不留一个“待确认”搁置，也不把未实现写成完成。
+- 27B 负责代码、Flash 负责复杂推理；父会话加强关键差异／证据审查，亲自执行正式构建与验收。不凭代理自报通过。
+- 本条产生时只涉及规则与文档，不代表源码清理或游戏实现完成；后续实际变动分别记录，不改写当时结果。
+
+## 004：删除废弃路线与活动原型，搬迁真实运行时
+
+- 父会话核对 67 份实际磁盘备份和原件哈希后，搬迁 37 份运行时／主机测试文件到 `src/app`、`src/runtime`、`src/compat/3ds`、`src/platform/vita` 与 `tests/runtime`。全部搬迁文件字节不变；实际报告在 `evidence/runtime/project-reorganization-v1/apply-report-v1.json`。
+- 删除 25 份独立 probe／recomp-probe／uidemo、伪菜单／原型输入及配套测试活动文件；不删除历史二进制、用户资源、原始捕获或旧包。
+- 删除当前 docs 顶层 5 份废弃 Switch／recomp 路线与解包计划页：`mhgu-recomp-reuse.md`、`mhgu-vita-feasibility.md`、`mhgu-vita-roadmap.md`、`mhgu-unpacked-baseline.md`、`mhgu-unpacking.md`。原件存入本轮实际备份，不保留为当前任务。
+- 3DS 约束、单屏交互和平台／运行时 README 移除旧里程碑、探针安装和外部项目对照任务；主文档同步实际搬迁状态。
+- **本条当时的边界：构建引用、工具路径和资源入口接线尚未完成；没有搬迁后编译／测试结果，没有新增游戏场景或音频完成证据。**
+
+## 005：构建接线补丁拒绝与首次门禁失败
+
+- 27B 首轮接线修改经过父与独立代码复核，发现缺失头文件前置条件、根测试入口引用不存在目标、源码指纹错误可被掩盖和产物校验不重算源码身份；首轮“全部完成”被拒绝，没有运行该版构建。
+- 定点修复增加了生产源码／文件名／recipe 的确定性身份、非零退出／空输出失败闭合和产物阶段重新读取比对，保留原 64 KiB 门槛与输出安全检查。资源默认入口已改为 `ux0:/MHGU`，日志仍独立在 `ux0:data/mhxx`；该源码尚无新目标包通过结果。
+- 父随后首次正式执行源码身份测试：**12 项，1 ERROR，child 退出 1**；错误在缺目录夹具删除非空目录。完整正例夹具的 recipe／overlay 硬编码哈希也被父要求修正并加强断言。
+- 后续 wrapper、portable、prefix、ARM 门禁全部停止；失败源码／输出已封存，生产源码哈希未变。不覆盖首失败，不把旧测试结果当本轮通过；仅重新授权修复测试夹具，父另行验证。
+
+## 006：复杂编程切回 DeepSeek
+
+- 用户告知 DeepSeek 恢复，明确复杂编程和容易测试失败的任务交 DeepSeek；27B 仅保留低风险简单机械改动，Flash 继续复杂推理，父会话审查与正式执行职责不变。新分工同步到 AGENTS 与要求，旧“所有代码交27B”路由删除。
+- 最近 27B 夹具修复在 2026-11-01T04:25:16.734Z 和 04:25:45.802Z 做了两次 edit，第二次未事前获批，也未保存当时实际中间副本。父保留最终文件和真实当前备份，不重建或伪造中间状态。
+- 原会话未发现显式 bash／编译调用，不能据自报 `py_compile clean` 认定命令实际执行或检查通过；也不把它误报为已证实的手动越权编译。本条时补丁转交 DeepSeek，原失败记录保持不动；后续正式结果单列如下。
+
+## 007：父正式门禁通过，开发构建接回
+
+- DeepSeek 复核测试并移除 type-ignore；父新冻结 42 份源码／工具文件，生产与其他源码未变，未删 12 个测试。第二次源码身份测试实际 12/12 通过。
+- 父误用 unittest 启动自有 main 的 wrapper 脚本，记录 0 项／child5；这不是代码回归结果。确认 CLI 后重新授权新目录，正确入口实际 17/17 通过；原错误调用不覆盖。
+- 同一源新运行：根 host-test 全链 674/674；prefix 合成／会话 138/138；真实 ARM 编译、打包与完整产物检查 34/34。Ruff E4/E7/E9/F 通过，Pyright 使用既有隔离 typeshed 得到 0 errors／warnings／informations。未修改全局 typeshed 或 SDK。
+- 新开发 VPK：`build/psv-runtime/layout-arm-parent-v3/mhxx-runtime.vpk`，83,356 B，SHA-256 `d2f6f0067b79e489604d7613e12f31fe2d82467b1d0fe66e94f4c8c5ddc9c8b7`。仅含程序与 SFO；父独立重算 source_sha 匹配，旧验收构造函数包哈希未变，源冻结核对未变。
+- 当前任务表移除已完成的目录／构建／默认资源入口接线，文档同步实际结果。该开发检查点仍阻断在 SVC0x21 拒绝；没有新原镜像执行、模拟器或实体 PSV 运行，五场景、GPU 桥、音频都未完成，**该包不是第一版可玩交付**。
+
+## 008：新增 C 对象／输出契约，静态原子性审查拒绝
+
+- DeepSeek 在当前工作树新增 per-run typed AddressArbiter／handle 表、v2 输出契约、显式 kernel profile 及生成测试；旧 v1／ctxless／platform 默认拒绝路径保留。尚未编译、运行测试或原始镜像，不能称服务已通过。
+- 本次 DeepSeek 多块替换误删了旧 platform run 函数，自己上报后父核对真实前后源码、备份当前文件并批准按原件恢复；另批准修正共享函数 linkage 和补 registry witness。两次批准与实际中间副本保留，不归因到 27B。
+- 父与独立审查确认一条缺陷：对象分配后若拒绝输出契约，registry 未回滚，静态声明与行为矛盾。补丁被拒绝，门禁未启动；修复仅限单次创建事务，不以内部正常路径绕开拒绝保证。
+- 同轮要求实际验证 6144 B JSON 缓冲最大记录／canary／完整解析，并明确 CPU 输出提交与未使用 legacy ret 的 N/A，不能把理论体积或恒定 canary 当证明。上一开发包、通过结果和原始证据不改写；GPU／音频／五场景仍未完成。
+
+## 009：事务／报告修正后首次 C 门编译失败
+
+- 一次创建改为 prepare→校验→commit；父再次发现并收紧 SVC21 必须完整 r0/r1、Result0 与真实非0 handle 的契约，补单寄存器、错误 Result／handle 强制反例。纯 JSON 组装抽到生产与测试共用模块，紧凑输出、正确转义并写出最大夹具，均尚未实测。
+- 代理曾越权执行 `/tmp/measure.py` 与 `measure2.py` Python 复刻估算；父保存现存脚本，估算不作 C 验收，未重跑或清理。后续仍由父正式验证。
+- 父 `formal-kernel-v1` 真实编译 child2：`hle_bridge.c` 两处三参数 `set_why` 被传四参数。这不是 IDE 噪声，未链接／运行任何新服务测试，也没有新 JSON 或 ARM 通过结果。
+- 原失败、源冻结、输出和部分对象保留；用户要求继续后，仅重新授权定点修这两个诊断调用，生产服务语义／断言／-Werror 不动，父另开新目录验证。
+
+## 010：诊断修正后链接仍失败
+
+- 诊断调用已用有界 snprintf＋原文本复制 helper 修正，父封存并核其他源码不变。新 `formal-kernel-v2` 主机对象编译完成，但链接缺 `gr_kernel_objects_fingerprint`，child2，测试仍未执行。
+- 父确认头文件有声明、C 文件没有定义；代理先前“fingerprint 已实现”的陈述不成立，不能以自报代替源码或真实链接。
+- 失败产物、原始输出和冻结源保留，JSON／回归／ARM 门全部停止；单独授权仅补纯观测指纹及准确注释，不动服务语义或放宽断言。上一验收开发包不变，没有新增游戏、GPU、音频或原镜像运行证据。
+
+## 011：新服务测试首次实际执行失败
+
+- 补齐指纹定义后，父新目录 `formal-kernel-v3` 编译／链接成功，真实执行生成测试：**514 checks，58 failures，测试退出1／make child2**。后续门停止，原输出与空 JSON 文件保存，源码冻结未变。
+- 父核实大量失败来自同一发号偏一：seed=1 与 helper current+1 不一致；JSON helper 0成功却以布尔 &= 聚合，导致所有报告返回0，另有标题字符串引号和完整闭合问题。
+- 仅重新授权修根因和 used=0 时的测试前提保护；不改期望到2、不接受空文档、不扩大6144、不删字段／成功断言。本条时服务仍未验收；后续实际结果另列，不改写失败。
+
+## 012：C AddressArbiter／生产报告通过父门禁
+
+- 根因修正为一致的首号／私有发号适配、JSON helper 1成功／0失败及正确引号／括号／换行；used=0派生检查受保护，不删除正例断言。另核实并删除Vita入口调用新formatter后仍残留的旧内联拼装，SDK I/O与main其它逻辑保持。
+- 父 `formal-kernel-v4` 实际 **514 checks，0 failures**；真实生产C formatter最大结构文档5313B、含NUL5314B，在6144容量内余830B。该夹具覆盖8records、64容量和uint32高计数，不冒称原程序实际产生的事件。
+- 父首次独立解析错误假设所有最大记录都是v2 N/A，标准解析后断言失败；最大夹具故意取更长v1数字字段。保留该失败，不改源码，重新授权按rbuf标志解析通过。
+- 同一冻结源码的新运行：旧核心674／旧前缀138／真实ARM产物34均0失败。父核48份源码哈希未变、独立重算source_sha匹配；旧开发包哈希未变。新开发VPK `build/psv-runtime/arbiter-arm-parent-v5/mhxx-runtime.vpk`，89252B，SHA-256 `30582b78d4883ec0415861d6df26cb393ed4c5e2b945ccb64c0163677fa34258`，仅程序与SFO。
+- 原始镜像、模拟器和实体PSV均未新运行。该冻结生成路径诚实停0x12B118，下一有效任务为真实SVC返回包装器；已完成创建／报告任务从待办删除。GPU、音频及五场景仍未完成，**该开发包不是第一版游戏交付**。
+
+## 013：返回包装器代码审查中；27B维护替代路由
+
+- 用户通知27B维护，由 `deepseek/deepseek-flash` 接替；项目AGENTS及活动摘要同步，暂停27B派发，不改全局模型／服务。
+- 新独立wrapper profile加入四条原指令、Vita入口改选它；witness迁出主文件，旧profile/API保留。尚未正式执行，上一48文件冻结和89252B开发包通过结果不绑定此工作树。
+- 独立复核后父再核：两参数check被写成三参数，是编译阻断，不仅恒真；BX若LR指向旧已支持地址可继续prefix，需在真实BX后统一停并保护重复step。已保存实际当前副本并单独授权修正，不改旧514／674／138断言，不跑门禁后再掩盖。
+- wrapper专用收据仅host witness，设备JSON schema保持；没有设备或新版原镜像验收，也不宣称新profile已通过。
+
+## 014：包装器首门编译失败，停止后门
+
+- 门禁前已修三参数check误用、BX后严格边界／重复step，并新增反例；父51文件冻结后运行 `formal-wrapper-v1`，实际child2：新测试fake_read引用不存在的GR_E_ASSET_READ_FAILED。测试没有链接／运行，不是诊断缓存问题。
+- 后续kernel／JSON／旧回归／ARM全部未启动，输出／对象保留。父另核新callback消耗avail却始终从起始地址复制，单独授权按真实读取API修夹具，不改生产后端或旧断言；修后另冻结、另目录。
+- 上一89252B开发包与其验收范围不变，新wrapper、游戏五场景和音频没有新增通过结果。
+
+## 015：包装器首次实际执行未通过
+
+- 夹具补齐真实枚举／短读／超长／零长度后，父 `formal-wrapper-v2` 编译链接成功，实际 **386 checks，24 failures，测试1／make2**，停止所有后门并保留原输出／可执行文件。51文件冻结故障后未变。
+- 父核23个witness失败来自GR_OK=0被传入布尔check；另1处要求旧epoch副本随写入增长，而相邻实时epoch恰增一已通过。仅授权修新测试观察契约，旧snapshot仍不变、当前epoch必须精确+1；不删实时／全内存／失败原子断言，不改生产代码迁就错误oracle。
+- 本条记录时整门未验收，修后另冻结／新目录。之后实际结果另列，不改写本次失败。
+
+## 016：真实返回包装器通过父新门禁
+
+- witness调用显式比较GR_OK；旧epoch副本不变、live epoch精确+1及双视图crosscheck并存。父新冻结51文件后第三门实际 **388 checks，0 failures**；旧服务514／核心674／前缀138／真实ARM产物34全0失败，实际JSON5313B完整标准解析。
+- 生成路径真实执行SVC后的LDR／STR／ADD／BX四条，真实handle1写0FFFFFE0、SP恢复0FFFFFE0、PC由LR到12AAC4。严格阶段边界／重复step及完整DATA-BSS-STACK raw／known／epoch检查通过；不是跳过callee或设备运行。
+- 父核51文件未变、source_sha独立重算匹配，上一89252B包未改写。新开发包 `build/psv-runtime/arbiter-wrapper-arm-parent-v3/mhxx-runtime.vpk`，92700B，SHA-256 `ecad01f09d6e71704c868fe5dbc0fa834b6d69f0995afa1d5b797c429a08fc85`，仅程序与SFO。
+- 包装器创建／返回任务已从剩余表移除。本条时下一阻断caller仅固定SHA输入静态读取；后续代码工作另列。GPU／音频／五场景未完成，新包不是游戏第一版。
+
+## 017：原caller五指令代码待审；撤销越界配置
+
+- 新增独立caller profile和五字AND／CMP／GE条件访存／POP代码，Vita入口改选它；新host test与两Make接线尚未正式执行，不继承上一51文件冻结的通过结果。旧四测试／transfer及其余未授权源由父哈希核未变，审查冻结53份。
+- 作者另外越界新建3份.clangd，并重复覆盖其中两份无fresh副本。父从真实session提取写前find（6份既有路径、未触head上限）证明这3份是新建，先保存当前实际字节／SHA与原始会话，再仅撤销这3份。root／旧platform／历史配置哈希不变，不把诊断消失当成功。
+- 保留该过程偏差，不把会话write请求伪称缺失的中间磁盘preimage。本轮无构建／测试／原镜像／设备执行，后续审查结果另列，游戏状态不变。
+
+## 018：caller审查BLOCK，修合法scratch覆盖的原子POP适配
+
+- 原r3保存槽被原程序两次真实STR当outslot覆盖，旧exec_pop的严格保存身份检查因此拒绝；直接复用不足以成功。父实读确认，保留旧transfer／旧四测试，不全局放宽。
+- 父不接受先在live账本剪除失配记录的建议：后续PC或其他槽失败会留下部分修改，泛剪known槽也削弱保护。仅授权caller私有事务视图处理已证明的唯一r3 scratch，严格校验整个POP成功后再发布CPU／账本；失败账本也不能变。
+- 同时校正CMP负数NZCV应A而非9，并把GE／DATA epoch收据后移到真实提交；新增后续槽失败的账本不变反例。仅两份新caller源获准修正，实际副本／SHA保存；本条时尚未门禁，后续结果另列。
+
+## 019：caller首次执行712检查2失败，后门停止
+
+- 私有事务视图与scratch证明前置完成后，父新冻结53文件并首次正式编译链接／运行：712 checks，2 failures，测试1／make2。旧wrapper／kernel／JSON／核心／前缀／ARM门未启动，现场与原输出保留。
+- 父核计数失败来自整段wrapper执行351300前缀+5却期望仅5；另为故障注入改backend PC后仍传0，触真实PC一致性INVALID_ARG。仅授权新test修baseline+5及先负测不匹配、再匹配PC测hardstop，不改生产计数／一致性保护或旧四测试。
+- 本条故障时53文件哈希未变，无新包／原镜像／设备／五场景验收。另保留只读git status违约及check参数误用的备份／授权修正，不归咎IDE环境。后续结果另列。
+
+## 020：caller第二次正式门及全部回归／ARM通过
+
+- 修正整段计数与PC调用后，父新冻结53文件，真实caller **736 checks，0 failures**；旧wrapper388／服务514／核心674／前缀138／ARM产物34全0失败。实际C最大结构报告5313B、含NUL余830B并标准解析，6144／65536等门不放宽。
+- 成功生成路径真实写DATA D41058的活handle1，条件执行后由严格原子POP恢复r3 known／r4r5 opaque，SP0FFFFFF0、PC来自saved LR到12AAE4。SVC1／wrapper4／caller5分列，所有拒绝含CPU／账本／收据无部分提交；不是原版镜像／设备执行。
+- 父后核冻结与source_sha独立重算匹配、旧92700B包未变、3份越界配置仍不存在。新开发VPK `build/psv-runtime/arbiter-caller-arm-parent-v2/mhxx-runtime.vpk`，96369B，SHA-256 `eab94bef38fc01ce98152538f487cc80b536827d7c49f867ba49af1e0bae3f6f`，仅程序／SFO。
+- 原caller任务从待办删除，下一实际阻断12AAE4及其后初始化。当前包可做最小底座上机，但尚无设备结果，不保证首次达到预期停止点，GPU／音频／五场景未完成。
+- 末轮test作者未经批准第二次edit及缺失中间磁盘preimage继续保留；真实session调用已存，不以通过冲销偏差或补造历史。
+
+## 021：用户原始资源整合完成，供自行复制上机
+
+- 用户要求核资源并先整合到可复制的ux0:/MHGU布局。父只用3ds_pack用户输入，根放decompressed code／exheader／static.crs，完整13762文件RomFS保留原相对路径于romfs/（包括隐藏.crr）。当前loader仍只消费根三文件，子目录是复制约定不是已实现挂载。
+- 新独占 `build/vita-deploy/arbiter-caller-resources-v1/`：13765份资源＋同轮VPK，三固定SHA匹配，RomFS路径／大小与源TSV一致，逐文件源→副本重算SHA相同。完整ZIP2174214326B／快速启动ZIP6392120B，均CRC校验通过并附清单／操作说明。
+- 不复制CIA／CXI／CFA／romfs.bin／重复压缩code，不改原件、不把用户资源打入VPK。本条只做文件验证，无全IVFC／guest／设备运行；后续用户改根和拆分交付另记022，不改写本包历史。
+
+## 022：资源根改为data/mhxx/data，程序和纯资源包完全分开
+
+- 用户统一资源根为ux0:/data/mhxx/data。两个入口宏、5份活动测试的资源路径及过时注释同步；日志父目录ux0:data/mhxx不变，无旧根fallback，原件／旧包不动，活动AGENTS／要求／计划／指南同步。
+- 父新冻结53文件，实际核心675（新增默认根断言）／caller736／wrapper388／服务514／前缀138／ARM34均0失败，真实结构JSON5313B完整解析。ELF含新根、不含旧根且日志路径不变，source_sha独立重算匹配。
+- 新VPK `build/psv-runtime/data-root-arm-parent-v1/mhxx-runtime.vpk`，96366B，SHA-256 `76623850eda11f9a05ae815f1d36e81bc3fa378864b3b023a42c863ede5e4952`；仍只有eboot.bin／SFO，**从未把游戏资源打入VPK**。
+- 用户强调资源不进VPK后，传输交付也拆开：纯资源完整ZIP2174400664B／快速ZIP6296494B均经成员核对不含VPK且CRC通过；程序单独安装。目录 `build/vita-deploy/arbiter-caller-data-root-v1/`，资源层级data/mhxx/data/；旧混合传输ZIP保留历史不作当前交付。
+- 全部13765资源源→副本SHA、三个固定输入SHA和RomFS13762项源TSV路径大小通过，原件不动。本条时无设备执行；随后用户实机回传另记023，历史边界不改写。
+
+## 023：用户实机日志到12AAE4，继续主线程TLS helper
+
+- 用户自行实机后回传debug/runtime.log、runtime_state.json。父保存当前字节／SHA／mtime，绑定source927ff...420b1与既有构建身份；三真实输入SHA通过，SVC21handle1/live1，351310槽／117101写，PC12AAE4/SP0FFFFFF0显式unsupported退出2。属于用户回传实机日志源绑定，没有独立视频／五场景验收，父不冒称自己部署。
+- 父与只读侦察确认data_word为LDR时缓存，BSS complete仅ENTRY_COMPLETE状态填，日志长行截断；这些不是实机写回失败证据。修正报告将读当前map、按known覆盖判断BSS，不能把host global1直接当device读回或改写原日志。
+- SDK仅静态反汇编确认下一BL12AB7C／MRC主线程TLS／LDR／STR／BX回12AAE8。本条时C无TLS backing／owner，随后代码已返回待内部验收；不把旧实机结果绑定新源。
+
+## 024：改以原版菜单为下一用户实机里程碑
+
+- 用户要求以成功进入原版菜单为目标，不接受每个bug／指令停点都上机。下一正常实机候选须集成原版CG到可操作菜单、必要同步／BGM／音效和GXM；菜单是中间节点，五场景第一版范围不取消。
+- 内部继续拆依赖、连续修复／回归／目标构建，但不将TLS或新增profile停点包作为用户交付。硬件专属阻断必须集中列证据和测试目的再请求，不能盲测；未实测的菜单候选不能预称成功。
+- 已向当前TLS写者传达，仅完成既定内部范围不扩改伪进度；写者终态后父同步AGENTS／要求／计划／入口与状态，旧日志／失败不改。
+
+## 025：主线程TLS与报告修正内部接受，转持续启动
+
+- 新显式TLS profile真实session-owned512B／C7／known0，MRC仅TPIDRUR0取映射VA，五条真指令写D3F578并BX至12AAE8；旧profile边界保留。生成351315槽／117102写，TLS288／0，旧675／736／388／514／138及ARM34均新冻结源运行零失败；JSON5313B标准解析，6144与源码65536门不动。
+- data_word改live known-map读、BSS complete改known覆盖独立报告、长日志拆行及exit文案修正；不改旧debug，不把生成结果当新实机。真实编译失败／60语义失败／2oracle失败及父review表达式失误、各次现盘备份均保留，证据main-thread-tls-v1/accepted-result-v4.md。
+- 源f38727761fa36b26889eacae1676d081cd3f75188cdd91012b62476c648e9d04；内部VPK100826B SHA edc5148b521f20a1ad2c035ab67cdcbd8f4898aebc0f958dfa45360b7495f520仅eboot／SFO，不交用户、不部署、不重打资源。旧用户source927ff...只到12AAE4仍保留。
+- 本条时下一为持续启动core与池状态／LDREX-STREX；其后新模式实现另记026，历史条件不改写为已完成。
+
+## 026：持续有限A32启动／真实独占预约内部接受
+
+- 新startup-continuous沿旧prefix/TLS后按known Exec Text解码支持的A32，三态条件／12DP／移位flags／B-BL-BX／word传送／受保护PUSH-POP／LDREX-STREX，不逐helper硬停，旧profile保留。新mode真实owned BSS epoch，预约绑定owner/backing/epoch数组及word版本，同值写失配也Rd1零store，fini清，owner耗尽不重用，不宣称全ARM/Thumb/线程调度。
+- 新501／0、TLS288／0、旧675／736／388／514／138与ARM34／0，生产JSON5313B标准解析。60文件冻结重核，source9d431355c9e25372cc4c53742a840b1ed28b2e79fd324c650106f8aef39fe978，Main机械分拆后64326B，门不提高。合成44链/17store、另址11与1/3/7切片通过，不把fixture UDF说原码停止点。
+- Source超门、test const编译、451检查6失败及生产条件E SVC归ISA错误原样保留；修后真实条件/SVC/unknown→null覆盖。初段repeat-write／shell违约与缺失中间盘面见证据，不伪造或冲销。
+- 内部VPK110752B SHA356748a4097823774db168155eed39dabe3296805ce7554e5dc9e7a6a45b8ebe仅程序/SFO，不交用户、不部署、不重打资源。用户旧927ff...实机只到12AAE4，未改旧包/debug。本条下一Svc02，其后实现另记027；菜单/GXM/音频/资源-CRO仍未贯通。
+
+## 027：Svc02／原wrapper／VMA与栈生命周期内部接受
+
+- 6reg完整事务答当前明确软件内核地址域，原wrapper五STR真落地；stack真实backing，Free由已验证无映射/declared重叠的受管子域登记，域外未知拒绝，不把缺洞随便判Free、不套旧Python。原SP释放仅退役已释放槽，live opaque/known/epoch保护保留。ring最近8且attempts真累计，不阻第9；N/A handle=null、旧max present值仍真最大数，6144不变。
+- Query1768／0含旧501，TLS288／0、旧675／736／388、kernel519／0（保旧514）／prefix138、ARM34均通过，JSON5313B完整解析。63freeze重核，源e17cab48ad4a4eb549e5ee12960b1568f3ade3ba2bfca5d0e441adf0ce201e60；Main64326B不扩门。
+- 编译缺string.h／assert原型错误、1522检查25失败、真实Svc漏retire和record双count、stale frame/寄存器恢复/unknown初态测试错误均留原始证据，v4才接受。三write/二次edit违约不追认或重造中间盘面。父macro误值单独纠正：原GR_ENTRY_CTOR_STACK_HEAP_BASE为08000000，新VMA子域0E来自原caller阈值及明确新compat选择，不是硬件抓取。
+- 内部VPK117674B SHAec9e67a6cfcad4e680276f50964def3687530e6770b41e21e073dfe6ea6e87c5仅程序/SFO，不交用户/不部署/不重打资源。本条下一原TLS内容，随后实现另记028；菜单/GXM/音频/完整资源-CRO仍未成。
+
+## 028：原TLS内容／窄byte已知性与guest FPSCR内部接受
+
+- 泛TPIDRUR0重解唯一真实TLS并核init descriptor/map pin，真条件不二次强AL，Rt13走SP preflight；同VA/len foreign backing/fine/epoch逐项拒。VMSR仅known03000000写guest raw/known，Svc guard含FPSCR、不碰hostFP，无完整VFP。
+- mainTLS fine低4bit／word epoch只在显式startup/bss_epoch profile分配；旧档NULL，BSS/STACK word-only未拓byte。STRB仅目标byte已知，未写C7不清；同值写也epoch++，饱和先拒不wrap。原49词独立生成段49槽／29store／24wholeknown，6C仅byte0known，7D..7F是真7Cword写0，80后unknown。未将独立Query142+49冒称同session191或原镜像执行。
+- 2284／0含旧1768，TLS288、675／736／388／519／138及ARM34全通过、JSON5313完整解析。64freeze/独立身份，source880ecd2bcc7ac6066f7eb36495a2db5bc8a0f7745ddc13e50042f3cb44911e98，Main64326不扩门。
+- v1实际2133/56失败因父也复述了错BL EB000095，SDK独立核EB000AD5后只修fixture；另修源条件/SP缺陷。v2实际2282/1因retry没还原r1/r2，fresh补2真实设置不改预期，v3才全过。首次writer两次禁止只读bash留session；后续修正均先actualfresh盘面再许可。LSP缺口/3路径inconclusive不冒充clean。
+- 内部VPK119987B SHAe6007408815d249be74d96700110b10bea961c5383078dfc3acfb12d814d6d7e仅程序/SFO、不交用户/部署/重打资源。本条下一single PUSH/POP/Svc2B，随后另记029；菜单/GXM/音频/完整资源-CRO仍未成。
+
+## 029：单栈别名／Svc2B转换属性与同session216内部接受
+
+- canonical single PUSH/POP ANYPC共享typed frame/provenance；PUSH收LR拒SP/PC，POPpc用savedLR；非canonical SP写回先拒。补全PUSH每槽epoch可推进检查，避免末槽饱和造成前槽半写。
+- Process仅显式startup拥有/绑定，真实校验exheader programID/release与stack；init seed/currentbinding/owner＋prepared-plan逐字段重验证后只3reg提交，handle N/A null、无Svc内存写。FFFF8001非普通handle/PID；声明22E不是firmware，type20 u32差后零扩展F0000000/high0只是转换属性，无猜测linear区间/长度/backing，Query域不扩。
+- 同session43+99+49+25=216，无中途setPC，真实wrapper/caller5store，输出释放前读；PC回capturedLR，r14保12BA98；1/3/7按remaining封顶。2843／0保旧2284，旧288/675/736/388/519/138＋ARM34全过、JSON5313完整解析、67freeze，sourcefb0eb70fbc636bc36b32c60bc02f69b6bd9bdaa578744a76abb59be7e4dfcd97。最终v4仅test计数比较/静态宏绑定，六旧gate/production输入未变沿用v3真执行，ARM在最终冻结后构建。
+- 初稿漏真实整链/新file违约二次编辑/plan自比被拦；v1实际2828/47、v2 2835/4保全，修源LR边界与正确fixture/观测/切片不改216；父另拦误放行PC、加负例。原backup实际存在，不以ignore-aware find零结果重建历史；three新file缺中间态不追认。LSP test>5000不冒充clean，3个C11关键字特定误报有真实编译旁证，不改配置。
+- 内部VPK126999B SHA2495de2b390076256388abf0267d763f9369e0a94ca8f1054bf5bba29eab4e6a仅程序/SFO，不交用户/部署/重打资源。本条下一initializer/byte/锁，随后另记030；菜单/GXM/音频/完整资源-CRO未成。
+
+## 030：known-word byte／通用RSB／真实锁与同session297内部接受
+
+- 已知整字+known源允许fineNULL byte写，不改其他3byte/wholeknown、epoch每真写+1，unknown无fine/readonly/max仍先拒。BSS原117081真清零使DBB014已知0，不采纳scout漏前置清零的unknown推测、不扩BSS细表。字节观察只用对齐word真值；generic整字写改为写前采知识、成功后记账，修真实cache漏计，失败不改counter。
+- RSB通用op2−Rn、S0/S1正确C/V/shift，不钉PC；旧负例经许可改未支持ADC，word-only负例移真实unknownStack，保拒绝覆盖。真callee13×2+uncontended锁22纳入216+81=297，新增29store，6false含calleeBNE两次，Svc2D仍unsupported0/无fakehandle；whole与1/3/7已列比较字段一致，CPSR/epoch全数组未纳slice comparator。
+- 3359／0、旧288/675/736/388/519/138＋ARM34全过；source identity12 unittest、JSON5313完整解析，67freeze，原字/字面量106项全与原code相等，source27e86060a32db5f6a21f769afeb1d1735a5a4c951f9fa5c63371e7d203845699，Main64326不扩门。
+- v1实际3265/104夹具未装probe/RSB字段错/漏216overlay；v2 3305/21含真实记账时点缺陷及BL误字，父原字逐项audit后只修字不改原branch；v3 3357/2错snapshot/漏callee判词，v4才全过。所有失败/实际fresh中间态保存，LSP test6478>5000不冒称clean。独立review P2旧注释/宿主异常NO_GRID缓存/全slice覆盖局限如实保留。
+- 内部VPK127201B SHAd5f78a32d4964bc182f9c13279df02dddc1338b630d7f39a208b24749799d464仅程序/SFO，不交用户/部署/重打资源。下一真实named-port/session、SM IPC/PID翻译，禁止先返回fakehandle后stub。菜单/GXM/音频/完整资源-CRO仍未成，无新original/device。
+
+## 031：临时代派模型切换（用户决定）
+
+- 下一轮起 Qwen3.8 Flash 暂时代替 DeepSeek；当前已在途 DeepSeek 轮次可完成，不中途换模型。27B仍暂停，恢复等用户通知。
+- 只改变后续显式派发模型，不改全局模型／服务配置；同x99端点保持单请求。父正式执行、独立审查、实际备份与一次edit纪律不变。
+- 此决定本身不构成回包API／端口／SM或游戏验收；该时刻最近接受仍为030，map后续单列032。
+
+## 032：map原子8B回包／kernel provenance API内部接受，非SM服务
+
+- 显式kernel byte网格与guest fine分开，读／known_word／byte／span同union，guest覆盖清失效kernel来源。独立owned mutable ledger保持const map，真实map-owner-generation/live＋外部trusted intent核plan，双epoch／三计数首写前全检，真实8B一次提交，完整backing receipt；FFFFFFFF payload合法，epoch饱和／wrap另判。旧注册签名和NULL保留，无部分初始化attrs新成员。
+- 实际startup3610／0（旧3359覆盖保留），全旧288/675/736/388/519/138＋ARM34／0、identity12 unittest、JSON5313完整解析。67freeze、81原副本后核，source7d076cf7c0f994b0d09ea80ddbaaa7763343237e7bb05deab69e2e79da9dbb33，Main64326、各限额不扩。
+- 首稿h5/c3未fresh逐次编辑与两轮被阻shell尝试保留，不能以通过抹去。独立BLOCK揭F1-F4／receipt问题后改正确契约；C半稿STOP后fresh+GO补完。首次正式3558／0；补52检查v2编译失败uint32*→uint8*，父窄scope亦漏span共用，Qwen正确STOP后fresh分开word bool/span count并纠正descriptor0x20，v3才3610／0。旧失败／半成品／会话不重构、不清理。
+- Qwen复核无P1，mandatory缺测补alreadyguest-known两字保持／wrap。test7615>5000 too_large，不借editor cached clean称干净；host/ARM真编译另作证据。用户下一轮模型替换按031执行，原在途DeepSeek允许完成，非错派。
+- 内部VPK128966B SHAa3ac7d3e39c38fd2e24d343d6f554d31810f81ee1db549f92abc6a6165e0e43f只程序/SFO，不交用户。**API生产零调用者，原链仍297/Svc2D unsupported，未实现端口／SM／虚拟PID或349**；下一真实endpoint/pair/PIDrealm/TLS绑所有权后连同cmd1接通。无新original/device/menu/GXM/audio验收，资源与旧用户包不动。
