@@ -1,0 +1,238 @@
+# `src/recompiled` - first static-native slice: recovered platform glue
+
+**Label: platform SDK glue, not a game engine slice.** This directory currently
+contains two recovered original SDK entry points expressed as typed native C
+plus the explicit native platform ABI boundary they call. It is not a native
+game build, not a VPK, not a CG/menu/GXM/audio implementation and not input to
+any playability claim.
+
+## Provenance (read-only)
+
+* Original image: `references/repacks/3ds_pack/decrypted/exefs/code.decompressed.bin`
+* Size: 12996608 bytes
+* SHA-256: `961dd77c36fbf4ab3acbdcdcca409b7fbb9050f0d29862651a94547da6e30018`
+* Recovered extent: **19 instruction words + 2 literals = 21 words**
+  * `0x0012DEF8..0x0012DF0C` - 6 instructions
+  * `0x0012AC9C..0x0012ACCC` - 13 instructions
+  * literals at `0x0012ACD0` (`0x00010002`) and `0x0012ACD4` (`0x00D41084`)
+
+The image is never executed, mapped or reconstructed here; it is read only by
+the evidence scripts to prove that these 21 words are the ones implemented. No
+instruction word is copied into a code table, no decoder or opcode switch
+exists, and there is no PC stepping, CPU register array, JIT or per-word guest
+memory helper.
+
+Recovered names are **descriptive labels, not official symbols**:
+
+| Recovered function | Descriptive name | Native entry point |
+| --- | --- | --- |
+| `0x0012DEF8` | ConnectToPort thin out-parameter wrapper | `mhxx_native_connect_port()` |
+| `0x0012AC9C` | Service Manager client registration / first `SendSyncRequest32` sender | `mhxx_native_register_client()` |
+
+## Recovered words and their native action
+
+`A` = `0x0012DEF8` wrapper; `B` = `0x0012AC9C` client register.
+
+| VA | raw word | original A32 meaning | native C action |
+| --- | --- | --- | --- |
+| A `0x0012DEF8` | `e52d0004` | `push {r0}` - spill the caller's out-word address | the address is just the `uint32_t *out_word` parameter; no emulated stack, no spill ledger |
+| A `0x0012DEFC` | `ef00002d` | `svc #0x2D` ConnectToPort(name) | typed binding call `env->connect_port(port_name, env->userdata)` |
+| A `0x0012DF00` | `e59d2000` | `ldr r2,[sp]` - reload the out-word address | the same `out_word` pointer; nothing is reloaded |
+| A `0x0012DF04` | `e5821000` | `str r1,[r2]` - store the returned output word **unconditionally** | `*out_word = reply.output_word;` after a COMPLETE reply, with **no test on the Result** |
+| A `0x0012DF08` | `e28dd004` | `add sp,sp,#4` - drop the spill slot | no native counterpart (the caller's frame is the compiler's) |
+| A `0x0012DF0C` | `e12fff1e` | `bx lr` - return R0 | `return outcome;` by value, `outcome.result` = transport word |
+| B `0x0012AC9C` | `e92d4010` | `push {r4, lr}` - callee-saved spill | ordinary C locals/parameters |
+| B `0x0012ACA0` | `ee1d4f70` | `mrc p15,0,r4,c13,c0,3` - thread pointer (TPIDRURO) | `env->tls`: a real native pointer to the 512-byte region. An explicit native context binding, **not** a hardware/emulated TLS instruction |
+| B `0x0012ACA4` | `e59f0024` | `ldr r0,=0x00010002` (literal `0x0012ACD0`) | `pair->header = MHXX_NATIVE_REQUEST_HEADER` |
+| B `0x0012ACA8` | `e5a40080` | `str r0,[r4,#0x80]!` - header at TLS+0x80, `r4 := TLS+0x80` | write `command_pair.header` at the recovered offset; base stays an explicit pointer |
+| B `0x0012ACAC` | `e3a00020` | `mov r0,#0x20` - first translation/PID descriptor word, value 32 decimal (not a descriptor count) | `pair->word1 = MHXX_NATIVE_REQUEST_DESCRIPTOR` (`0x20` is 32, not 20) |
+| B `0x0012ACB0` | `e5840004` | `str r0,[r4,#4]` - descriptor at TLS+0x84 | same store, into `command_pair.word1` |
+| B `0x0012ACB4` | `e59f0018` | `ldr r0,=0x00D41084` (literal `0x0012ACD4`) | the published-session slot is `env->published_session` |
+| B `0x0012ACB8` | `e5900000` | `ldr r0,[r0]` - actual session word | `session_word = *env->published_session;` - a legitimate `0` stays `0` |
+| B `0x0012ACBC` | `ef000032` | `svc #0x32` SendSyncRequest32 | typed binding `env->send_sync(userdata, session_word, pair)`; the binding receives **only** the 8-byte pair |
+| B `0x0012ACC0` | `e2001102` | `and r1,r0,#0x80000000` - transport Result bit 31 | `(reply.transport_result & MHXX_NATIVE_TRANSPORT_FAILURE_BIT)` on `uint32_t` - mask, never signed arithmetic |
+| B `0x0012ACC4` | `e3510000` | `cmp r1,#0` - branch selector | the `if` test below |
+| B `0x0012ACC8` | `a5940004` | `ldrge r0,[r4,#4]` - bit clear: return reply word1 | `outcome.result = pair->word1` (the real service Result; its own bit 31 is data) |
+| B `0x0012ACCC` | `e8bd8010` | `pop {r4, pc}` - return R0 | `return outcome;` by value |
+| literal `0x0012ACD0` | `00010002` | IPC command header: IPC command 1, 0 normal-parameter words, 2 translation-parameter words (not a current-process priority, not "2 descriptors") | `MHXX_NATIVE_REQUEST_HEADER` |
+| literal `0x0012ACD4` | `00D41084` | address of the original published session word | explicit named native session-word mapping, per engine instance; **not** a guest memory map |
+
+## Native API (see `svc_platform.h`)
+
+Two functions, both returning an explicit native outcome **by value**:
+
+```c
+mhxx_native_outcome mhxx_native_connect_port(mhxx_native_env *env,
+                                             uint32_t *out_word,
+                                             const char *port_name);
+mhxx_native_outcome mhxx_native_register_client(mhxx_native_env *env);
+
+typedef struct mhxx_native_outcome {
+    mhxx_native_status status;   /* OUR host/platform domain, not a 3DS Result */
+    uint8_t  has_result;         /* 1 = result is the recovered ABI word        */
+    uint8_t  reserved0, reserved1, reserved2;
+    uint32_t result;             /* N/A (kept 0) when has_result == 0           */
+} mhxx_native_outcome;
+```
+
+Statuses are `COMPLETE`, `UNSUPPORTED`, `INVALID_PRECONDITION` and
+`CALLBACK_INCOMPLETE`. They are this platform's own words, and their numeric
+values are assigned here so that a zero-initialised reply struct reads as
+`CALLBACK_INCOMPLETE` (completion is the non-zero value `COMPLETE`, so an
+all-zero binding reply can never pose as success). Those numeric values are not
+3DS Result codes and a "negative-looking" value is never a kernel error.
+
+### Semantics that matter
+
+* **The ConnectToPort output store is unconditional.** A COMPLETE binding reply
+  stores `reply.output_word` into `*out_word` even when `transport_result` has
+  bit 31 set. The original never tested R0 before the store, so this is not a
+  success-only store, and the stored word may legitimately be meaningless data
+  on failure - exactly the original ABI shape.
+* **Out-of-band incomplete execution is not completion.** A missing binding, a
+  refused pointer precondition, or a binding that does not report COMPLETE
+  produces `has_result == 0`, leaves `*out_word` untouched and fabricates
+  nothing: no handle, no `Result 0`, no generic negative kernel code, no error
+  table. `result` is then documented N/A and is never consumable.
+* **Request words are committed before the platform decision.** The IPC command
+  header `0x00010002` and the first translation/PID descriptor word `0x20` are
+  written into `env->tls->command_pair` before the binding is consulted, and
+  they stay committed when the platform refuses, preserving the original order.
+  That statement holds for a valid TLS pointer and a valid published-session
+  pointer: a NULL native precondition may refuse before any store happens, which
+  is a native safety refusal outside the original valid-input domain.
+* **The actual session word is passed through.** `*env->published_session` is
+  forwarded unchanged, including `0`; it is never forced to the compat layer's
+  historical `2`. `0xFFFFFFFF` is a legitimate session word.
+* **Reply selection uses the transport bit, not the service Result.** With
+  transport bit 31 clear the function returns the binding-provided pair word1
+  (the real service Result, whose own bit 31 is ordinary data: `0xC0001234` and
+  `0xFFFFFFFF` are returned as-is). With bit 31 set it returns the transport word
+  and neither reads nor rewrites the reply word. The pair is never modified after
+  the binding returns.
+* **The binding is handed only 8 bytes.** `send_sync` receives `userdata`, the
+  actual session word, and a pointer to `command_pair` alone; the binding is
+  required not to read or write the +0x88 placeholder or any other byte of the
+  region, and the two recovered native functions never access the other 504
+  bytes themselves. This is a contract on the binding, not an isolation
+  guarantee: ordinary native C is not a memory sandbox, so nothing here
+  physically prevents a binding that kept another pointer from reaching the rest
+  of the region. On completion the binding owns both output words (reply header
+  + service Result); there is no built-in stub that fakes a successful reply.
+
+## Mappings and deviations from the original
+
+| Original | Native replacement | Deviation |
+| --- | --- | --- |
+| `svc #0x2D` / `svc #0x32` | typed binding calls in `mhxx_native_env` | no Vita SVC, no 3DS SVC; an absent binding reports `UNSUPPORTED` |
+| `mrc p15,0,r4,c13,c0,3` (TPIDRURO) | `env->tls` native pointer | explicit context binding; no hardware/emulated TLS instruction |
+| global at `0x00D41084` | `env->published_session` (per engine instance) | explicit named mapping, not a guest memory map and not a global in this library |
+| `push`/`pop`/`add sp` | C parameters, locals and by-value return | no emulated stack, no stack ledger |
+| `and`/`cmp`/`ldrge` on R0/R1 | `uint32_t` mask and an `if` | no CPU flags, no register array |
+| unconditional `str r1,[r2]` | unconditional assignment | preserved, including the failure case |
+
+## Defined input domain and safety boundary
+
+The original defined domain is: a valid out-word address, a NUL-terminated port
+name, an initialised thread pointer, and a published session word holding a live
+or zero session value. Inside that domain the recovered behaviour is reproduced.
+Outside it (NULL pointers, no installed binding, a binding that refuses) this
+native code refuses explicitly with its own status. That refusal is a safety
+domain for the native port, **not** a claim about new 3DS error semantics and
+**not** a reproduction of the original arbitrary-pointer behaviour - a null
+pointer is rejected rather than dereferenced, and a name string's content is
+never validated here (resolution is the binding's job, as it was the kernel's).
+
+No host pointer is truncated into a 32-bit game word, and no static mutable state
+exists in the implementation, so two environments cannot leak state into each
+other.
+
+## Dependency limits
+
+* Includes only `<stdint.h>` / `<stddef.h>` through `svc_platform.h`.
+* Does **not** include or link the old CPU-facing models: no guest map, no PI
+  model, no `entry_backend`, no `runtime_run`, no `backend_entry_*`, no service
+  endpoint bank. Those existing models may later be reusable behind this
+  boundary, but nothing here links them, and this slice makes **no "map-free"
+  claim** about them beyond having no such dependency itself.
+* The callbacks in the tests are controlled host fixtures, not production
+  services and not a real handle allocator.
+
+## Not implemented / not claimed
+
+* No production Service Manager, `srv:` binding, service handle allocation, PID
+  or kernel reply. Missing production bindings stay explicitly unsupported.
+* No game entry, no constructor/startup recovery, no GXM, no audio, no CG, no
+  menu, no file/resource loading, no save data.
+* The current Vita application still links the old A32 interpreter, because that
+  build wiring is outside this item's edit scope. This directory is a native
+  function slice, not a native game build and not a VPK. The 5407 host
+  interpreter checks do not accept this code and are not accepted by it.
+* No component is taken from `biko3-vita`; only the known calling/build
+  environment is shared.
+
+## Tests
+
+`tests/recompiled/svc_platform_test.c` (C11, standalone, host only) exercises
+only the two recovered functions through explicit fixtures:
+
+* ConnectToPort: callback invoked once with the unchanged name pointer; the
+  caller's out word still holds its original value *during* the callback and the
+  provided word afterwards; a `0` transport Result plus a fixture-provided handle
+  is accepted as provided ABI; a negative transport Result and a `0xFFFFFFFF`
+  transport/handle still store unconditionally; unsupported / incomplete
+  bindings leave the caller word untouched with `has_result == 0`.
+* Client register: the callback observes header `0x00010002` and descriptor
+  `0x20` **before** it runs; it receives the actual session word including `0`
+  and `0xFFFFFFFF`; transport bit 31 clear returns the provided pair word1
+  (`0`, nonzero, `0x80000001`, `0xFFFFFFFF` service Results are data);
+  transport bit 31 set (`0x80000000`, `0xC0000034`, `0xFFFFFFFF`) returns the
+  transport word while the reply word stays untouched; an unsupported binding
+  keeps the committed request words and reports `has_result == 0`.
+* Zero-initialised binding replies: a callback that really runs and returns a
+  zero-initialised `{0}` reply reports `CALLBACK_INCOMPLETE` with
+  `has_result == 0`; the caller's out word keeps its pre-call value, the command
+  pair still holds the committed request words (no manufactured reply), and the
+  504 opaque bytes, the `0xDEADBEEF` placeholder and the guard words are
+  unchanged.
+* Region discipline: the placeholder stays `0xDEADBEEF`, all 504 non-pair bytes
+  are compared byte-for-byte against a pre-call snapshot (fill `0xC7`), and guard
+  words around the 512-byte region are unchanged.
+* Two environments keep separate TLS, session slot and bindings; null
+  preconditions refuse without side effects, and the pair is only exposed as the
+  8-byte structure (`&env->tls->command_pair`).
+
+Expected values are derived from provenance (the literals and the bit-31 branch),
+not read back out of a buffer to be compared with itself.
+
+Build and run (fresh output directory, clean environment) - the parent runs this
+formally:
+
+```
+make -C tests/recompiled check OUT=<fresh absolute path>
+make -C tests/recompiled lib   OUT=<fresh absolute path>
+```
+
+The Makefile compiles only `src/recompiled/svc_platform.c` and
+`tests/recompiled/svc_platform_test.c` with `-std=c11 -Wall -Wextra -Werror`,
+refuses a pre-set `CPATH`, and uses `GLIBC_HEADERS` (overridable) for the
+project's isolated glibc header overlay. It has no deployment, clean,
+auto-retry or hidden run loop, and it does not guess VitaSDK flags: ARM object
+and minimal-link checks are separate parent-owned steps.
+
+## Build status
+
+The authoring agents did not execute builds or tests. The parent subsequently
+completed standalone C11 compilation/linking and **187 checks, 0 failures**
+(`formal-host-v3`), VitaSDK ARM object/archive/relocatable linking
+(`formal-arm-v2`), symbol/disassembly isolation and the 21-word original-input
+check (`formal-provenance-link-v3`). Three isolated Clang-C11 checks also passed
+without source or configuration changes (`formal-clang-v1`). Evidence is under
+`docs/evidence/static-native/svc-platform-v1/`.
+
+These are controlled native-ABI fixtures and ARM build artifacts, not execution
+of an ARM program, the original image, a simulator or a device. No VPK was made
+or delivered. Production platform bindings, native game entry, GXM/audio and
+the CG/menu flow remain unimplemented; the existing Vita application still
+links its old interpreter. LSP include-context findings remain distinct from
+these successful real compiler checks; this is not an LSP-clean claim.

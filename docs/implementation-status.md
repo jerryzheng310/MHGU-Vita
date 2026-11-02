@@ -9,7 +9,22 @@
 - 当时分片比较仅有TLS全量与少量链字，不能称全BSS／栈比较。后补全可写区／账本等代码只通过 `service-349-coverage-syntax-v2` 的真实C11语法检查，尚未整体重跑，读取观察器组未实现；服务整项仍未验收、未提交，现暂停。
 - 同一生产候选的六组旧门禁与最大JSON检查有通过记录；**没有该服务候选的新ARM／设备验收**。旧源码的ARM结果不外推到新工作树。5396／22失败、字段拼写编译失败、重复成员编译失败及校验器注释解析失败均原样保留。
 - LSP仍有工程包含上下文缺口与超过5000行的测试覆盖限制；真实C11编译不是LSP-clean声明。仅具体C11关键字命名规则误报经独立判定，未泛化豁免类型／包含错误。
-- 静态原生切片尚未实现。下一步是已核实原函数的结构化还原、独立宿主验证与VitaSDK对象／链接门禁；SDK胶水不算游戏引擎玩法已经完成，详见[当前计划](psv-port-plan.md)。
+- 首个SDK静态原生切片已实现并通过以下有界验证；不依赖旧执行器，但生产绑定与游戏入口尚未接通。SDK胶水不算游戏引擎玩法已经完成，详见[当前计划](psv-port-plan.md)。
+
+## 首个静态原生切片：两个SDK函数
+
+源码为 `src/recompiled/svc_platform.[ch]`，独立测试为 `tests/recompiled/`，逐字溯源见[切片说明](../src/recompiled/README.md)。固定原始输入的19条指令＋2字面量已静态核对；普通C函数使用具名TLS／session状态和原生API边界，不含取指／解码、PC分派、CPU寄存器数组或guest_map逐指令访存。
+
+| 门禁 | 本切片实际结果 | 证据 |
+| --- | --- | --- |
+| 独立C11编译／链接／受控宿主测试 | 187 checks，0 failures，child0；仅两个翻译单元 | `evidence/static-native/svc-platform-v1/formal-host-v3/` |
+| VitaSDK对象／静态库／可重定位链接 | ARM REL通过，未解析符号0；未链接旧执行器／map／PI／内核模型；无直接3DS系统指令 | `evidence/static-native/svc-platform-v1/formal-arm-v2/` |
+| 原字与实际宿主链接隔离 | 19＋2逐字一致，宿主／ARM无旧后端符号 | `evidence/static-native/svc-platform-v1/formal-provenance-link-v3/` |
+| 独立Clang-C11语法 | 实现、头文件按C11及宿主测试均child0，不改配置 | `evidence/static-native/svc-platform-v1/formal-clang-v1/` |
+
+保留Connect负transport下的无条件输出字存储；IPC先写10002／20，transport bit31清才取service Result。默认状态0是未完成，完整结果必须显式声明；缺绑定／未提供ABI输出返回独立原生拒绝状态，`has_result=0`，不是伪造3DS Result0。测试回调只提供受控ABI输入输出，**生产SM服务、句柄分配、线程TLS绑定与游戏入口尚未实现**。
+
+输出仅为对象、静态库和可重定位文件，不是可执行VPK；未运行ARM、整份原镜像、模拟器或新设备测试。当前Vita应用仍链接旧解释器，不能据此称整款游戏已静态移植。LSP仍报告本机包含上下文缺口，真实编译与隔离Clang通过并不等于LSP-clean。
 
 ## 1. 用户下一实机节点与第一版
 
