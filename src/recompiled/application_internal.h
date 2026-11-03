@@ -1,7 +1,8 @@
 /* Internal map of the recovered application helpers.
  *
  * This header is the audit surface between application.h (public, typed state
- * and bindings) and application.c (the recovered bodies).  Every declaration
+ * and bindings) and application.c / application_hooks.c (the recovered bodies).
+ * Every declaration
  * names the original function address it came from, so the recovered call graph
  * can be checked against the static disassembly without reading the body.
  *
@@ -69,8 +70,19 @@ void mhxx_app_set_service_word_018(mhxx_app_state *state, uint32_t value);
  *   0x00100838, 0x00100850, 0x00100868, 0x001008A4, 0x00100898, 0x00100810,
  *   0x00100844, 0x00100880, 0x00100874, 0x0010081C, 0x00100828 each with (0, 0).
  * Every return value is discarded by the original (R0 is overwritten right
- * before the next call), so only completion matters here. */
-mhxx_native_status mhxx_app_run_startup_hooks(const mhxx_app_dependencies *deps,
+ * before the next call), so only completion matters here.
+ *
+ * All fifteen callees are recovered native functions now, not bindings: the
+ * first stores the REAL compiled mode-selector symbol (mhxx_app_mode_selector,
+ * the native form of 0x001008B0) plus its unchanged 0 argument word into the
+ * boot callback slot, and the other fourteen are the hook-slot setters of
+ * application_hooks.h, each writing its own slot with (NULL, 0).  Slots 13 and
+ * 14 are the two the original start path never touches and are left alone.
+ * `state` is therefore the object this reset writes; `deps` stays only because
+ * it is part of the recovered signature - no callee of 0x00100290 can be NULL
+ * any more, so this helper cannot stop on a missing binding. */
+mhxx_native_status mhxx_app_run_startup_hooks(mhxx_app_state *state,
+                                              const mhxx_app_dependencies *deps,
                                               mhxx_app_stop *stop);
 
 /* 0x00100310..0x00100328 (Thumb):
@@ -233,5 +245,26 @@ mhxx_native_status mhxx_app_close_runtime(mhxx_app_state *state,
  *   ldr r0,[0x00D3F9A8 + 24] ; lsls r0,r0,#29 ; (result == 0) ? 1 : 0
  * i.e. returns 1 when the low three bits of service_word_018 are all zero. */
 uint32_t mhxx_app_service_word_018_low_bits_clear(const mhxx_app_state *state);
+
+/* ------------------------------------------------------------------------- */
+/* Recovered 0x001008B0..0x001009A6 mode selector (body in application_hooks.c). */
+/* ------------------------------------------------------------------------- */
+
+/* The mode selector is the function the 0x0010030C literal names as
+ * 0x001008B1 (0x001008B0 with the Thumb bit) and that 0x00100290 registers at
+ * 0x00100B94 as the boot callback with the argument word 0.  It is declared here
+ * because it is the other half of that pair: application.c stores this symbol in
+ * mhxx_app_state.boot_callback (a real native function pointer, never the
+ * original 32-bit word), and the signature is exactly
+ * mhxx_app_boot_callback_fn.  The original body never reads the incoming R0, so
+ * `argument` is the stored boot argument word and is not consumed; the returned
+ * outcome carries the original R0 word (0 or 1) when the flow reaches the
+ * original return, and has_result == 0 with blocked_original_va when a typed
+ * callee binding is missing - including 0x002E3D98, the ARM `svc 0x23` handle
+ * close, which has no owned native capability mapping here and is therefore
+ * never faked. */
+mhxx_app_outcome mhxx_app_mode_selector(mhxx_app_state *state,
+                                        const mhxx_app_dependencies *deps,
+                                        uint32_t argument);
 
 #endif /* MHXX_RECOMPILED_APPLICATION_INTERNAL_H */

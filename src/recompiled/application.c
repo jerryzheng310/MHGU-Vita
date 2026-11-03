@@ -41,6 +41,7 @@
  */
 #include "application.h"
 
+#include "application_hooks.h"
 #include "application_internal.h"
 
 /* 0x00100422, 0x00100476 and 0x001004C4 all execute `adds r0,#0x80` on the
@@ -82,25 +83,6 @@ static mhxx_app_call app_block(mhxx_app_stop *stop, uint32_t original_va)
 {
     stop->original_va = original_va;
     return app_unsupported();
-}
-
-/* The fourteen zero/zero hook calls plus 0x00100B94 observe exactly two words
- * and the original discards every one of their results. */
-static mhxx_native_status app_dependency_two_words(const mhxx_app_dependencies *deps,
-                                                   mhxx_app_stop *stop,
-                                                   mhxx_app_fn_pair_words fn,
-                                                   uint32_t original_va,
-                                                   uint32_t word0, uint32_t word1)
-{
-    if (!app_ready(stop)) {
-        return MHXX_NATIVE_STATUS_UNSUPPORTED;
-    }
-    if (fn == NULL) {
-        (void)app_block(stop, original_va);
-        return MHXX_NATIVE_STATUS_UNSUPPORTED;
-    }
-    (void)fn(deps->userdata, word0, word1);
-    return MHXX_NATIVE_STATUS_COMPLETE;
 }
 
 /* Build one public outcome.  `has_result` records only whether the original R0
@@ -162,108 +144,92 @@ void mhxx_app_set_service_word_018(mhxx_app_state *state, uint32_t value)
     state->globals.service_word_018 = value;
 }
 
-/* 0x00100290..0x0010030A: fifteen two-word hook calls in this exact order.  The
- * first passes the 0x0010030C literal 0x001008B1 (an original Thumb entry point:
- * 0x001008B0 with the Thumb bit); the rest pass (0, 0).  Every result is dead
- * (R0 is overwritten by `movs r1,#0 ; mov r0,r1` right before the next call). */
-mhxx_native_status mhxx_app_run_startup_hooks(const mhxx_app_dependencies *deps,
+/* 0x00100290..0x0010030A: fifteen two-word calls in this exact order.  None of
+ * them is a binding any more: 0x00100B94 and the fourteen hook-slot setters are
+ * recovered native functions (application_hooks.c), so this path no longer stops
+ * on a NULL slot and no longer casts the 0x0010030C literal.  Every result is
+ * still dead in the original (R0 is overwritten by `movs r1,#0 ; mov r0,r1`
+ * right before the next call), so only the writes are observable. */
+mhxx_native_status mhxx_app_run_startup_hooks(mhxx_app_state *state,
+                                              const mhxx_app_dependencies *deps,
                                               mhxx_app_stop *stop)
 {
     if (!app_ready(stop)) {
         return MHXX_NATIVE_STATUS_UNSUPPORTED;
     }
-    if (app_dependency_two_words(deps, stop, deps->at_00100B94, 0x00100B94u,
-                                 MHXX_APP_ORIGINAL_CODE_POINTER_001008B1,
-                                 0u) != MHXX_NATIVE_STATUS_COMPLETE) {
+    if (state == NULL) {
         return MHXX_NATIVE_STATUS_UNSUPPORTED;
     }
-    if (app_dependency_two_words(deps, stop, deps->at_0010085C, 0x0010085Cu, 0u, 0u)
-        != MHXX_NATIVE_STATUS_COMPLETE) {
-        return MHXX_NATIVE_STATUS_UNSUPPORTED;
-    }
-    if (app_dependency_two_words(deps, stop, deps->at_0010088C, 0x0010088Cu, 0u, 0u)
-        != MHXX_NATIVE_STATUS_COMPLETE) {
-        return MHXX_NATIVE_STATUS_UNSUPPORTED;
-    }
-    if (app_dependency_two_words(deps, stop, deps->at_002E3DA0, 0x002E3DA0u, 0u, 0u)
-        != MHXX_NATIVE_STATUS_COMPLETE) {
-        return MHXX_NATIVE_STATUS_UNSUPPORTED;
-    }
-    if (app_dependency_two_words(deps, stop, deps->at_00100838, 0x00100838u, 0u, 0u)
-        != MHXX_NATIVE_STATUS_COMPLETE) {
-        return MHXX_NATIVE_STATUS_UNSUPPORTED;
-    }
-    if (app_dependency_two_words(deps, stop, deps->at_00100850, 0x00100850u, 0u, 0u)
-        != MHXX_NATIVE_STATUS_COMPLETE) {
-        return MHXX_NATIVE_STATUS_UNSUPPORTED;
-    }
-    if (app_dependency_two_words(deps, stop, deps->at_00100868, 0x00100868u, 0u, 0u)
-        != MHXX_NATIVE_STATUS_COMPLETE) {
-        return MHXX_NATIVE_STATUS_UNSUPPORTED;
-    }
-    if (app_dependency_two_words(deps, stop, deps->at_001008A4, 0x001008A4u, 0u, 0u)
-        != MHXX_NATIVE_STATUS_COMPLETE) {
-        return MHXX_NATIVE_STATUS_UNSUPPORTED;
-    }
-    if (app_dependency_two_words(deps, stop, deps->at_00100898, 0x00100898u, 0u, 0u)
-        != MHXX_NATIVE_STATUS_COMPLETE) {
-        return MHXX_NATIVE_STATUS_UNSUPPORTED;
-    }
-    if (app_dependency_two_words(deps, stop, deps->at_00100810, 0x00100810u, 0u, 0u)
-        != MHXX_NATIVE_STATUS_COMPLETE) {
-        return MHXX_NATIVE_STATUS_UNSUPPORTED;
-    }
-    if (app_dependency_two_words(deps, stop, deps->at_00100844, 0x00100844u, 0u, 0u)
-        != MHXX_NATIVE_STATUS_COMPLETE) {
-        return MHXX_NATIVE_STATUS_UNSUPPORTED;
-    }
-    if (app_dependency_two_words(deps, stop, deps->at_00100880, 0x00100880u, 0u, 0u)
-        != MHXX_NATIVE_STATUS_COMPLETE) {
-        return MHXX_NATIVE_STATUS_UNSUPPORTED;
-    }
-    if (app_dependency_two_words(deps, stop, deps->at_00100874, 0x00100874u, 0u, 0u)
-        != MHXX_NATIVE_STATUS_COMPLETE) {
-        return MHXX_NATIVE_STATUS_UNSUPPORTED;
-    }
-    if (app_dependency_two_words(deps, stop, deps->at_0010081C, 0x0010081Cu, 0u, 0u)
-        != MHXX_NATIVE_STATUS_COMPLETE) {
-        return MHXX_NATIVE_STATUS_UNSUPPORTED;
-    }
-    if (app_dependency_two_words(deps, stop, deps->at_00100828, 0x00100828u, 0u, 0u)
-        != MHXX_NATIVE_STATUS_COMPLETE) {
-        return MHXX_NATIVE_STATUS_UNSUPPORTED;
-    }
+    /* Nothing below is a typed binding: the signature keeps `deps` only because
+     * the recovered call chain passes it. */
+    (void)deps;
+
+    /* 0x00100296: bl 0x00100B94 with the 0x0010030C literal 0x001008B1 and 0.
+     * The native form registers the COMPILED 0x001008B0 mode selector itself -
+     * not the original Thumb word, not an integer VA cast, not a placeholder -
+     * together with its unchanged 0 argument word. */
+    mhxx_app_set_boot_callback(state, mhxx_app_mode_selector, 0u);
+
+    /* 0x0010029A..0x0010030A: the fourteen slot clears in the original order.
+     * Each setter is the recovered body of that original two-word setter and
+     * writes exactly its own slot with (NULL, 0); slots 13 and 14 (the code words
+     * at 0x00D3FA10 / 0x00D3FA14) are the two this path never touches and stay
+     * as they are.  A native setter cannot fail, so there is nothing to test
+     * between them - which is exactly what the original's dead results mean. */
+    mhxx_app_hook_set_at_0010085c(state, NULL, 0u); /* 0x0010085C, slot 0  */
+    mhxx_app_hook_set_at_0010088c(state, NULL, 0u); /* 0x0010088C, slot 1  */
+    mhxx_app_hook_set_at_002e3da0(state, NULL, 0u); /* 0x002E3DA0, slot 2  */
+    mhxx_app_hook_set_at_00100838(state, NULL, 0u); /* 0x00100838, slot 3  */
+    mhxx_app_hook_set_at_00100850(state, NULL, 0u); /* 0x00100850, slot 4  */
+    mhxx_app_hook_set_at_00100868(state, NULL, 0u); /* 0x00100868, slot 5  */
+    mhxx_app_hook_set_at_001008a4(state, NULL, 0u); /* 0x001008A4, slot 6  */
+    mhxx_app_hook_set_at_00100898(state, NULL, 0u); /* 0x00100898, slot 7  */
+    mhxx_app_hook_set_at_00100810(state, NULL, 0u); /* 0x00100810, slot 8  */
+    mhxx_app_hook_set_at_00100844(state, NULL, 0u); /* 0x00100844, slot 9  */
+    mhxx_app_hook_set_at_00100880(state, NULL, 0u); /* 0x00100880, slot 10 */
+    mhxx_app_hook_set_at_00100874(state, NULL, 0u); /* 0x00100874, slot 11 */
+    mhxx_app_hook_set_at_0010081c(state, NULL, 0u); /* 0x0010081C, slot 12 */
+    mhxx_app_hook_set_at_00100828(state, NULL, 0u); /* 0x00100828, slot 15 */
     return MHXX_NATIVE_STATUS_COMPLETE;
 }
 
 /* 0x00100310..0x00100328:
  *   ldr r0,[r4,#8] ; cmp r0,#0 ; bne 0x00100328
  *   r0 = 0x00D3F980 + 16 ; blx 0x0012C680 ; str r0,[r4,#8] ; blx 0x0012C668
+ * 0x0012C680 and 0x0012C668 are recovered native functions now: each is ONE C11
+ * atomic 32-bit store into the object word, with the pointer returned unchanged.
+ * Neither is a mutex, a lock or a wait, and the native exclusive-load /
+ * exclusive-store pair is not re-enacted as a per-operation reservation.
  * The store into 0x00D3F988 happens BEFORE the second call, so it stays
- * committed if that call is the missing one - original order preserved. */
+ * committed if the flow stops after this point - original order preserved. */
 mhxx_native_status mhxx_app_ensure_backend(mhxx_app_state *state,
                                            const mhxx_app_dependencies *deps,
                                            mhxx_app_stop *stop)
 {
-    uint32_t backend_word;
+    mhxx_app_backend_object *object;
+
+    /* Neither recovered callee is a binding, so nothing can be missing here. */
+    (void)deps;
 
     if (!app_ready(stop)) {
         return MHXX_NATIVE_STATUS_UNSUPPORTED;
     }
-    if (state->globals.backend_word != 0u) {
+    /* 0x00100314/0x00100316 test the original 0x00D3F988 pointer word.  The
+     * canonical native reference replaces that word - the raw page word stays the
+     * captured 0 seed and is never a second live pointer - so NULL is exactly the
+     * original 0 word and non-NULL is exactly the original stored address. */
+    if (state->backend_object != NULL) {
         return MHXX_NATIVE_STATUS_COMPLETE;
     }
-    if (deps->at_0012C680 == NULL) {
-        (void)app_block(stop, 0x0012C680u);
-        return MHXX_NATIVE_STATUS_UNSUPPORTED;
-    }
-    backend_word = deps->at_0012C680(deps->userdata, state->globals.framework_object);
-    state->globals.backend_word = backend_word;
-    if (deps->at_0012C668 == NULL) {
-        (void)app_block(stop, 0x0012C668u);
-        return MHXX_NATIVE_STATUS_UNSUPPORTED;
-    }
-    deps->at_0012C668(deps->userdata, backend_word);
+    /* 0x00100318/0x0010031A: blx 0x0012C680 with R0 = 0x00D3F990, the address of
+     * the object: one atomic store of 0 into its word, pointer returned
+     * unchanged. */
+    object = mhxx_app_backend_flag_clear(&state->backend_object_storage);
+    /* 0x0010031E: str r0,[r4,#8]. */
+    state->backend_object = object;
+    /* 0x00100320/0x00100322: blx 0x0012C668: one atomic store of 1 into the same
+     * word.  It never waits for the old word to be 0. */
+    (void)mhxx_app_backend_flag_set(object);
     return MHXX_NATIVE_STATUS_COMPLETE;
 }
 
@@ -601,13 +567,18 @@ mhxx_app_call mhxx_app_runtime_cycle(mhxx_app_state *state,
         if ((result & MHXX_APP_NEGATIVE_BIT) == 0u) {
             return app_complete(result);
         }
-        /* 0x002E3AF4/0x002E3AF6: str r0,[r5,#8] with r0 = 0 -> 0x00D4039C = 0 */
+        /* 0x002E3AF4/0x002E3AF6: str r0,[r5,#8] with r0 = 0 -> 0x00D4039C = 0.
+         * The canonical latched-name reference is cleared together with the
+         * word it is the native form of; the raw 32-bit word stays the captured
+         * seed and is never a second live pointer. */
         state->platform.word_008 = 0u;
-        /* 0x002E3AF8: bl 0x00100800 */
-        if (deps->at_00100800 == NULL) {
-            return app_block(stop, 0x00100800u);
-        }
-        deps->at_00100800(deps->userdata);
+        state->port_name_latched = NULL;
+        /* 0x002E3AF8: bl 0x00100800 - recovered native: latch the original's
+         * PREFERRED port name (the owned "APT:U" literal, the captured target of
+         * the 0x00D40374 word) if nothing is latched yet.  The original discards
+         * the returned pointer and nothing here can be missing any more, so
+         * there is no stop to test on this edge. */
+        (void)mhxx_app_preferred_port_name(state);
     }
     /* 0x002E3AFC: r0 = 0x00D403A4 ; 0x002E3AFE: bl 0x002E49A8 */
     if (deps->at_002E49A8 == NULL) {
@@ -801,6 +772,35 @@ void mhxx_application_state_clear(mhxx_app_state *state)
     state->platform.raw_pointer_word_004 = MHXX_APP_ORIGINAL_RAW_POINTER_WORD_004;
     state->platform.word_018 = MHXX_APP_ORIGINAL_RAW_WORD_018;
     state->platform.word_024 = MHXX_APP_ORIGINAL_RAW_WORD_024;
+
+    /* The canonical native port-name references.
+     *
+     * The +0x04 word of the 0x00D40394 block is a captured original READ-ONLY
+     * STRING pointer whose target bytes are the NUL-terminated "APT:A"; the
+     * assignment below is the one explicit relocation of that proven word onto
+     * the read-only literal application_hooks.c owns.  It is not a guest memory
+     * map, the original 32-bit word above stays the unrelocated capture, and no
+     * second live pointer copy is created.  The +0x08 word (0x00D4039C) is
+     * captured 0, so the latched name starts as NULL; mhxx_app_runtime_cycle
+     * clears that reference again together with the word it belongs to. */
+    state->port_name_current = mhxx_app_port_name_apt_a;
+    state->port_name_latched = NULL;
+
+    /* The backend object: the captured 0x00D3F988 word is 0, so the canonical
+     * reference starts as NULL and mhxx_app_ensure_backend installs it.  The
+     * object's own word is STORED rather than left to the byte loop above,
+     * because it is a real _Atomic uint32_t. */
+    state->backend_object = NULL;
+    state->backend_object_storage.open_flag = 0u;
+
+    /* The boot callback pair and the sixteen hook slots are native storage with
+     * no captured raw seed of their own (only the 0x00D3F9D0 flag byte at +0x00
+     * is proven 0 before the constructors ran), so they start empty here.  The
+     * 0x00100290 reset path is what writes the fourteen slots it really writes;
+     * slots 13 and 14 stay empty because nothing in the recovered ranges writes
+     * them. */
+    state->boot_callback = NULL;
+    state->boot_callback_argument = 0u;
 
     /* The 0x00D40378 boot region is fully captured (28 bytes) and every one of
      * those bytes is 0x00; the 0x00DBC8C0 framework block is 12 bytes of genuine
@@ -1024,7 +1024,7 @@ mhxx_app_outcome mhxx_application_init(mhxx_app_state *state,
     }
 
     /* 0x00100138: bl 0x00100290 */
-    if (mhxx_app_run_startup_hooks(deps, &stop) != MHXX_NATIVE_STATUS_COMPLETE) {
+    if (mhxx_app_run_startup_hooks(state, deps, &stop) != MHXX_NATIVE_STATUS_COMPLETE) {
         return app_pending(&stop);
     }
     /* 0x0010013C: ldr r2,[sp,#4] ; 0x0010013E: ldr r1,[sp,#0] ;

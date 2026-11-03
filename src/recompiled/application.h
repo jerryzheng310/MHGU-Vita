@@ -29,6 +29,19 @@
  *   0x0012BB74..0x0012BBFC  list registration  -> mhxx_app_register_object()
  *                                                 (startup_registry.h)
  *
+ * ADDED BY THE HOOK / MODE-CALLBACK / ATOMIC-FLAG ITEM (application_hooks.[ch])
+ *   0x00100800..0x0010080A  preferred port name -> mhxx_app_preferred_port_name()
+ *   0x002E4480..0x002E448A  port-name latch     -> mhxx_app_latch_port_name()
+ *   0x00100810..0x001008A4  thirteen hook-slot setters, native
+ *   0x002E3DA0..0x002E3DA6  the fourteenth hook-slot setter, native
+ *   0x00100B94..0x00100B9A  boot callback setter-> mhxx_app_set_boot_callback()
+ *   0x0012C680 / 0x0012C668  atomic word = 0/1  -> mhxx_app_backend_flag_clear()
+ *                                                  mhxx_app_backend_flag_set()
+ *   0x001008B0..0x001009A6  mode selector       -> mhxx_app_mode_selector()
+ *   The recovered start path therefore no longer stops at 0x00100B94, and the
+ *   fourteen slots 0x00100290..0x0010030A clears are cleared by those setters
+ *   themselves instead of by fourteen NULL callback bindings.
+ *
  * ORIGINAL CALLER (NOT restored here, outside these three files)
  *   0x00127B34:  bl 0x0012ABD4 ; mov r0,#0 ; bl 0x00127E84 ; mov r0,#0 ;
  *                blx 0x0010004C ; bl 0x0012AB90
@@ -97,6 +110,7 @@
 #ifndef MHXX_RECOMPILED_APPLICATION_H
 #define MHXX_RECOMPILED_APPLICATION_H
 
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -204,6 +218,32 @@
 #define MHXX_APP_ORIGINAL_TABLE_BASE_VA 0x00D24000u
 #define MHXX_APP_ORIGINAL_TABLE_BASE_BIAS 0x00001000u
 
+/* 0x001008B0 is the mode selector the 0x001009A6 chain reaches through the boot
+ * callback word 0x00100B94 installs; the literal 0x001008B1 the start path
+ * passes is that same address with the Thumb bit set, and the native form
+ * registers the native symbol instead of casting the original word. */
+#define MHXX_APP_ORIGINAL_MODE_SELECTOR_VA 0x001008B0u
+/* The original 0x00D3F9D0 hook table: 12 bytes of prologue (only the byte at
+ * +0x00 is read, by 0x001010AA) then 16 code words at +0x0C..+0x48 and 16
+ * argument words at +0x4C..+0x88.  The captured 144 bytes hold one further word
+ * at +0x8C (0xFF000000) that is OUTSIDE this logical table and is not modelled.*/
+#define MHXX_APP_ORIGINAL_HOOK_TABLE_VA 0x00D3F9D0u
+#define MHXX_APP_ORIGINAL_HOOK_CODE_BASE_OFFSET 0x0000000Cu
+#define MHXX_APP_ORIGINAL_HOOK_ARGUMENT_BASE_OFFSET 0x0000004Cu
+#define MHXX_APP_HOOK_SLOT_COUNT 16u
+/* 0x00D40370 holds the two preferred port-name words; 0x00100800 loads +0x04. */
+#define MHXX_APP_ORIGINAL_PORT_NAME_TABLE_VA 0x00D40370u
+/* The boot callback pair 0x00100B94 writes into the 0x00D40378 boot region. */
+#define MHXX_APP_ORIGINAL_BOOT_CALLBACK_OFFSET 0x00000004u
+#define MHXX_APP_ORIGINAL_BOOT_CALLBACK_ARGUMENT_OFFSET 0x00000008u
+/* 0x00100942 loads 0x00D25000 and 0x00100944 forms 1 << 12 for the 0x00101374
+ * call; 0x0010110C additionally reads the 32-bit word AT 0x00D25000 when the
+ * size input is 32 or more, which is a data word outside every captured range. */
+#define MHXX_APP_ORIGINAL_MODE_TABLE_WORD_VA 0x00D25000u
+#define MHXX_APP_ORIGINAL_MODE_TABLE_SIZE_WORD 0x00001000u
+/* 0x00100952 `mov r1,pc` forwards the call-site word to 0x002E3B78. */
+#define MHXX_APP_ORIGINAL_SOURCE_SITE_00100952 0x00100952u
+
 /* ------------------------------------------------------------------------- */
 /* Recovered data layout.  Field offsets come from the instructions; a field   */
 /* whose meaning is not proven keeps an offset-based name.                     */
@@ -228,10 +268,21 @@ typedef struct mhxx_app_global_page {
                                     /*        field (+0x28)                     */
     int8_t already_started;         /* +0x28  0x00100094 (ldrsb, sign-extended) */
     uint8_t service_flag_001;       /* +0x29  0x002E3B58                       */
-    uint8_t reserved_02a[3];        /* +0x2A, never touched by recovered code  */
+    uint8_t service_field_02a;      /* +0x2A  0x002E4490 loads it (ldrb)        */
+    uint8_t service_field_02b;      /* +0x2B  0x002E449C loads it (ldrb),       */
+                                    /*        0x001011E0 clears it             */
+    uint8_t service_field_02c;      /* +0x2C  0x001011C8 stores a byte there;   */
+                                    /*        the mode body never reads it      */
     uint8_t service_field_005;      /* +0x2D  0x002E3B1A                       */
-    uint8_t service_field_006;      /* +0x2E  0x002E3B26                       */
-    uint8_t reserved_02f[13];       /* +0x2F..+0x3B, never touched             */
+    uint8_t service_field_006;      /* +0x2E  0x002E3B26 stores, 0x002E3DAC     */
+                                    /*        loads it (ldrb)                   */
+    uint8_t service_field_02f;      /* +0x2F  0x001010E8 stores, 0x001010F4     */
+                                    /*        loads it (ldrsb), 0x00101188      */
+                                    /*        clears it                         */
+    uint8_t service_field_030;      /* +0x30  0x0010102C stores 1, 0x00101038    */
+                                    /*        loads it (ldrsb), 0x001010C8      */
+                                    /*        clears it                         */
+    uint8_t reserved_031[11];       /* +0x31..+0x3B, never touched             */
     uint32_t service_word_014;      /* +0x3C  0x00100332 stores it,             */
                                     /*        0x002E3B6E reads it              */
     uint32_t service_word_018;      /* +0x40  0x002E3B62 / 0x0010027A, bit      */
@@ -302,6 +353,16 @@ _Static_assert(offsetof(mhxx_app_global_page, service_field_005) == 0x2Du,
                "0x002E3B1A must store at 0x00D3F9AD");
 _Static_assert(offsetof(mhxx_app_global_page, service_field_006) == 0x2Eu,
                "0x002E3B26 must store at 0x00D3F9AE");
+_Static_assert(offsetof(mhxx_app_global_page, service_field_02a) == 0x2Au,
+               "0x002E4490 must load 0x00D3F9AA");
+_Static_assert(offsetof(mhxx_app_global_page, service_field_02b) == 0x2Bu,
+               "0x002E449C must load 0x00D3F9AB");
+_Static_assert(offsetof(mhxx_app_global_page, service_field_02c) == 0x2Cu,
+               "0x001011C8 must store at 0x00D3F9AC");
+_Static_assert(offsetof(mhxx_app_global_page, service_field_02f) == 0x2Fu,
+               "0x001010F4 must load 0x00D3F9AF");
+_Static_assert(offsetof(mhxx_app_global_page, service_field_030) == 0x30u,
+               "0x00101038 must load 0x00D3F9B0");
 _Static_assert(offsetof(mhxx_app_global_page, service_word_014) == 0x3Cu,
                "0x002E3B6E must load 0x00D3F9BC");
 _Static_assert(offsetof(mhxx_app_global_page, service_word_018) == 0x40u,
@@ -329,6 +390,109 @@ _Static_assert(offsetof(mhxx_app_platform_block, word_024) == 0x24u,
 _Static_assert(sizeof(mhxx_app_framework_block) == 12u,
                "framework block model must stay the three observed words");
 
+/* Native ownership of the object 0x0012C680 / 0x0012C668 address.  The original
+ * word 0x00D3F988 holds the 32-bit address of that object (0x00D3F990, i.e. the
+ * 0x00D3F980 page + 0x10) and both functions write ONE word of it; the extent
+ * beyond that word is not captured and is not claimed.  A host pointer is wider
+ * than 32 bits, so the object lives here as real native storage and the original
+ * 32-bit pointer word is NOT used to carry it: the canonical live reference is
+ * mhxx_app_state.backend_object and the raw 32-bit words stay the captured
+ * pre-constructor seed.  The word is a genuine _Atomic uint32_t: the original
+ * uses an exclusive store, which is one atomic 32-bit store, so the native form
+ * is a C11 atomic and never a cast of ordinary storage. */
+typedef struct mhxx_app_backend_object {
+    _Atomic uint32_t open_flag;     /* original object word 0 (0x00D3F990)     */
+    uint8_t reserved_004[20];       /* extent never observed                  */
+} mhxx_app_backend_object;
+
+_Static_assert(sizeof(_Atomic uint32_t) == 4u,
+               "the original object word is exactly four bytes");
+_Static_assert(_Alignof(_Atomic uint32_t) == 4u,
+               "the original object word is four-byte aligned");
+_Static_assert(offsetof(mhxx_app_backend_object, open_flag) == 0u,
+               "the atomic word must stay at the start of the object");
+_Static_assert(sizeof(mhxx_app_backend_object) == 24u,
+               "the object keeps the 24 captured bytes of 0x00D3F990..0x00D3F9A7");
+
+/* ------------------------------------------------------------------------- */
+/* Native hook slots.  The original slot holds one 32-bit code word plus one  */
+/* 32-bit argument word; the native slot holds a real native function pointer */
+/* plus the SAME argument word.  The captured dispatch sites do NOT pass the  */
+/* same input list to every slot, so each slot stores the function in the     */
+/* union member that describes its own observed input list and is always      */
+/* written and read through that same member - no function pointer is ever    */
+/* reinterpreted through another function type.                              */
+/* ------------------------------------------------------------------------- */
+
+/* Slots 3..10 and 12 (and the slots with no captured dispatch site, 11, 13,
+ * 14, 15): the sites load the argument word into R0, load the code word, test
+ * it and tail-call -> exactly one input word. */
+/* The leading `userdata` parameter of every hook type below is a NATIVE one: the
+ * original slot holds a 32-bit code word only, and the captured dispatch sites
+ * load that word and call it, so the native site supplies the owner pointer the
+ * typed bindings already use (mhxx_app_dependencies.userdata) as that first
+ * argument.  Everything after it is exactly the observed original input list of
+ * that slot, in the original order. */
+typedef uint32_t (*mhxx_native_hook_fn_word)(void *userdata, uint32_t argument);
+/* Slot 0 at 0x00101064: r0 = argument word, r1 = the 0x002E5144 result,
+ * r2 = the 0x002E4490 byte. */
+typedef uint32_t (*mhxx_native_hook_fn_object_cycle)(void *userdata, uint32_t argument,
+                                                     uint32_t object_word,
+                                                     uint32_t cycle_word);
+/* Slot 1 at 0x0010111E: r0 = argument word, r1 = the 0x00D25000 word or 0,
+ * r2 = the address of the recovered call frame's own word. */
+typedef uint32_t (*mhxx_native_hook_fn_answer)(void *userdata, uint32_t argument,
+                                               uint32_t table_word, uint32_t *answer);
+/* Slot 2 at 0x001011BC: r0 = argument word, r1 = the caller's first word,
+ * r2 = the caller's second word, r3 = the caller's third word, [sp] = the
+ * caller's fourth word. */
+typedef uint32_t (*mhxx_native_hook_fn_close_words)(void *userdata, uint32_t argument,
+                                                    uint32_t word_004, uint32_t word_008,
+                                                    uint32_t word_00c, uint32_t word_010);
+
+typedef union mhxx_native_hook_fn {
+    mhxx_native_hook_fn_word word;
+    mhxx_native_hook_fn_object_cycle object_cycle;
+    mhxx_native_hook_fn_answer answer;
+    mhxx_native_hook_fn_close_words close_words;
+} mhxx_native_hook_fn;
+
+/* Original 0x00D3F9D0 .. 0x00D3FA53 as native storage.  fn[k] is the code word
+ * of original 0x00D3F9D0 + 0x0C + 4k and argument[k] the argument word at
+ * 0x00D3F9D0 + 0x4C + 4k, so the slot MAPPING is preserved even though a native
+ * function pointer is wider than the original 32-bit code word.  flag_000 is
+ * the byte 0x001010AA loads; it is proven 0 before the constructors ran and no
+ * recovered function writes it. */
+typedef struct mhxx_app_hook_table {
+    uint8_t flag_000;
+    uint8_t reserved_001[11];
+    mhxx_native_hook_fn fn[MHXX_APP_HOOK_SLOT_COUNT];
+    uint32_t argument[MHXX_APP_HOOK_SLOT_COUNT];
+} mhxx_app_hook_table;
+
+/* Forward declarations so the boot callback type below can name the struct types
+ * this header defines further down.  `struct mhxx_app_state` has to be declared
+ * HERE, at file scope: a tag first written inside the callback prototype below
+ * would belong to that prototype's scope (C11 6.2.1p7) and would therefore be a
+ * different, incomplete type from the mhxx_app_state defined under it, and the
+ * recovered native mode callback could not be stored in a
+ * mhxx_app_boot_callback_fn slot without an incompatible-pointer diagnostic. */
+struct mhxx_app_state;
+struct mhxx_app_dependencies;
+struct mhxx_app_outcome;
+
+/* Original boot callback pair: word +0x04 is the code word 0x00100B94 stores and
+ * word +0x08 its argument word.  The INVOKER of that pair is not part of any
+ * captured range of this item, so no original invocation register list is
+ * asserted here: the native slot holds a native function and the unchanged
+ * argument word, and the native entry receives the owner pointers this slice
+ * needs (the same first-parameter convention mhxx_app_dependencies.userdata
+ * already uses) followed by that argument word. */
+typedef struct mhxx_app_outcome (*mhxx_app_boot_callback_fn)(
+    struct mhxx_app_state *state,
+    const struct mhxx_app_dependencies *deps,
+    uint32_t argument);
+
 /* One application's recovered native state.  Separate instances share nothing:
  * the implementation has no static mutable state, so two states cannot leak into
  * each other. */
@@ -347,6 +511,30 @@ typedef struct mhxx_app_state {
      * and is not claimed. */
     mhxx_app_registry registry;              /* original 0x00DBB000 +0x18 / +0x1C */
     mhxx_app_registry_object registry_object;/* original 0x00DB6C54 (known BSS) */
+
+    /* Canonical native reference to what the original word 0x00D3F988 (page
+     * +0x08) holds: the ADDRESS of the object 0x0012C680 / 0x0012C668 write at
+     * 0x00D3F990.  The native reference is a real pointer, so it is never
+     * truncated into a 32-bit game word and never read back out of the raw seed
+     * view; NULL means exactly what the original 0 word means. */
+    mhxx_app_backend_object backend_object_storage; /* the object itself */
+    mhxx_app_backend_object *backend_object;        /* original 0x00D3F988 */
+
+    /* Canonical native port-name references.  port_name_current is the original
+     * +0x04 word (0x00D40398, static seed 0x00D141B5 = "APT:A") and
+     * port_name_latched the original +0x08 word (0x00D4039C), which
+     * 0x002E4480 fills and 0x002E3AF6 clears.  These fields own the values; the
+     * 32-bit words inside mhxx_app_platform_block stay the captured
+     * pre-constructor seed and are not a second live copy. */
+    const char *port_name_current;   /* original 0x00D40398 */
+    const char *port_name_latched;   /* original 0x00D4039C */
+
+    /* Native hook slots, original 0x00D3F9D0 .. 0x00D3FA53. */
+    mhxx_app_hook_table hooks;
+
+    /* Successor of the original boot callback pair 0x00D40378 + 0x04 / + 0x08. */
+    mhxx_app_boot_callback_fn boot_callback;
+    uint32_t boot_callback_argument;
 } mhxx_app_state;
 
 /* ------------------------------------------------------------------------- */
@@ -360,11 +548,8 @@ typedef struct mhxx_app_state {
  * no `at_0012BB74` member and the start path cannot stop there on a NULL slot. */
 /* Callees that receive one live word (0x0012BD3C, 0x002E3EA0, 0x00101E00). */
 typedef void (*mhxx_app_fn_live_word)(void *userdata, uint32_t live_word);
-/* 0x0012C668: the word 0x0012C680 returned. */
-typedef void (*mhxx_app_fn_object_word)(void *userdata, uint32_t object_word);
-/* 0x0012C680 / 0x002E49A8 / 0x00100B54: a real pointer to recovered native
- * storage (the words the original addresses as 0x00D3F990 / 0x00D403A4). */
-typedef uint32_t (*mhxx_app_fn_storage_word)(void *userdata, void *native_storage);
+/* 0x002E49A8 / 0x00100B54: a real pointer to recovered native storage (the
+ * word the original addresses as 0x00D403A4). */
 typedef uint32_t (*mhxx_app_fn_addr_result)(void *userdata, void *native_addr);
 /* 0x0012C74C: 4 register arguments plus the 4 the original passed on the stack
  * (the ARM ABI detail is not semantics: all eight are plain native parameters).
@@ -409,14 +594,68 @@ typedef uint32_t (*mhxx_app_fn_object_field)(void *userdata, void *const *object
  * original inputs of this callee. */
 typedef void (*mhxx_app_fn_report)(void *userdata, uint32_t result_word,
                                    uint32_t original_source_va, uint32_t sign_bit);
-/* Callees that observe exactly two words and whose result the original discards
- * (the fourteen zero/zero hook calls and 0x00100B94). */
-typedef uint32_t (*mhxx_app_fn_pair_words)(void *userdata, uint32_t word0, uint32_t word1);
-/* Callee with no observed argument (0x00100800). */
-typedef void (*mhxx_app_fn_void)(void *userdata);
 /* Callee that receives one live word and whose result the original discards
  * (0x00100C70). */
 typedef uint32_t (*mhxx_app_fn_live_result)(void *userdata, uint32_t live_word);
+
+/* ------------------------------------------------------------------------- */
+/* Callees of the recovered 0x001008B0 mode body.  Every one of them has its   */
+/* own body OUTSIDE the captured ranges, so each is a typed native interface   */
+/* with exactly the inputs its call site leaves in the registers - no invented */
+/* outputs and no fabricated success.  A NULL member (or a NULL `mode` table)  */
+/* STOPS the recovered flow at that original address with has_result == 0.     */
+/* The backward slice of every argument below includes the writes between the  */
+/* producing instruction and the call, so no intermediate definition is used   */
+/* as if it were the final argument.                                          */
+/* ------------------------------------------------------------------------- */
+typedef struct mhxx_app_mode_deps {
+    void *userdata;
+
+    /* 0x0012E454: one live word (R0 at 0x00100FA6). */
+    uint32_t (*at_0012E454)(void *userdata, uint32_t word_000);
+    /* 0x002E50F4: R0 as the site leaves it.  At 0x00100FB2, 0x0010114C and
+     * 0x00101172 that word is a hook CODE word, which is a native function
+     * pointer here, so the parameter is pointer-sized (uintptr_t) and is never
+     * truncated; at 0x00101094 it is the caller's live data word. */
+    uint32_t (*at_002E50F4)(void *userdata, uintptr_t word_000);
+    /* 0x002E510C: one word (4 at 0x00101140, 5 at 0x00100FC2). */
+    uint32_t (*at_002E510C)(void *userdata, uint32_t word_000);
+    /* 0x002E5118: one word (1 at 0x00101014, 0 at 0x00100FF0). */
+    uint32_t (*at_002E5118)(void *userdata, uint32_t word_000);
+    /* 0x002E5144: one word (the site's live R0). */
+    uint32_t (*at_002E5144)(void *userdata, uint32_t word_000);
+    /* 0x002E5150: one word (the site's live R0). */
+    uint32_t (*at_002E5150)(void *userdata, uint32_t word_000);
+    /* 0x002E515C: one word (the 0x002E4490 byte kept in R5). */
+    uint32_t (*at_002E515C)(void *userdata, uint32_t word_000);
+    /* 0x002E5168: one word (the accumulated slot result). */
+    uint32_t (*at_002E5168)(void *userdata, uint32_t word_000);
+    /* 0x002E5190: three words (1, then the site's first word, then 0). */
+    uint32_t (*at_002E5190)(void *userdata, uint32_t word_000, uint32_t word_004,
+                            uint32_t word_008);
+    /* 0x001018F8 / 0x001019AC / 0x001019A0: one word (the site's live R0). */
+    uint32_t (*at_001018F8)(void *userdata, uint32_t word_000);
+    uint32_t (*at_001019AC)(void *userdata, uint32_t word_000);
+    uint32_t (*at_001019A0)(void *userdata, uint32_t word_000);
+    /* 0x00101964: two words (the site's live R0 and the frame word). */
+    uint32_t (*at_00101964)(void *userdata, uint32_t word_000, uint32_t word_004);
+    /* 0x00101374: six inputs, two of them out-parameters; the body is NOT in
+     * the captured range (the range stops at 0x001013A0 in its prologue), so it
+     * stays an interface.  The four pointers are the original's own frame
+     * words; the native form owns four zero-initialised locals because the
+     * original passes uninitialised frame words there. */
+    uint32_t (*at_00101374)(void *userdata, uint32_t *out_000, uint32_t *out_004,
+                            uint32_t table_va, uint32_t table_size,
+                            uint32_t *out_008, uint32_t *out_00c);
+    /* 0x00D25000: the original data word 0x0010110C loads when the size input is
+     * 32 or more.  No captured range holds it, so the native form requires this
+     * explicit binding instead of reading a fabricated 0. */
+    const uint32_t *table_word_00d25000;
+
+    /* 0x002E3D98 is ARM `svc 0x23`, i.e. a handle close.  This platform has no
+     * owned-capability mapping for it, so it deliberately has NO member here:
+     * the mode body stops at 0x002E3D98 instead of faking a close result. */
+} mhxx_app_mode_deps;
 
 /* The unresolved callee set, ordered by original address.  NULL means "no native
  * implementation installed"; the recovered flow then stops at that original call
@@ -425,30 +664,17 @@ typedef uint32_t (*mhxx_app_fn_live_result)(void *userdata, uint32_t live_word);
 typedef struct mhxx_app_dependencies {
     void *userdata;                                       /* opaque owner pointer */
 
-    mhxx_app_fn_void at_00100800;                         /* 0x00100800 */
-    mhxx_app_fn_pair_words at_00100810;                   /* 0x00100810 */
-    mhxx_app_fn_pair_words at_0010081C;                   /* 0x0010081C */
-    mhxx_app_fn_pair_words at_00100828;                   /* 0x00100828 */
-    mhxx_app_fn_pair_words at_00100838;                   /* 0x00100838 */
-    mhxx_app_fn_pair_words at_00100844;                   /* 0x00100844 */
-    mhxx_app_fn_pair_words at_00100850;                   /* 0x00100850 */
-    mhxx_app_fn_pair_words at_0010085C;                   /* 0x0010085C */
-    mhxx_app_fn_pair_words at_00100868;                   /* 0x00100868 */
-    mhxx_app_fn_pair_words at_00100874;                   /* 0x00100874 */
-    mhxx_app_fn_pair_words at_00100880;                   /* 0x00100880 */
-    mhxx_app_fn_pair_words at_0010088C;                   /* 0x0010088C */
-    mhxx_app_fn_pair_words at_00100898;                   /* 0x00100898 */
-    mhxx_app_fn_pair_words at_001008A4;                   /* 0x001008A4 */
+    /* 0x00100800, 0x00100810..0x001008A4, 0x00100B94 and 0x002E3DA0 are NOT
+     * members: they are recovered native functions now (mhxx_app_preferred_
+     * port_name, the fourteen hook-slot setters and mhxx_app_set_boot_callback),
+     * so the start path cannot stop on them any more.  0x0012C668 and
+     * 0x0012C680 are recovered native atomic stores for the same reason. */
     mhxx_app_fn_addr_result at_00100B54;                  /* 0x00100B54 */
-    mhxx_app_fn_pair_words at_00100B94;                   /* 0x00100B94 */
     mhxx_app_fn_live_result at_00100C70;                  /* 0x00100C70 */
     mhxx_app_fn_report at_00101840;                       /* 0x00101840 */
     mhxx_app_fn_live_word at_00101E00;                    /* 0x00101E00 */
     mhxx_app_fn_live_word at_0012BD3C;                    /* 0x0012BD3C */
-    mhxx_app_fn_object_word at_0012C668;                  /* 0x0012C668 */
-    mhxx_app_fn_storage_word at_0012C680;                 /* 0x0012C680 */
     mhxx_app_fn_task_registration at_0012C74C;            /* 0x0012C74C */
-    mhxx_app_fn_pair_words at_002E3DA0;                   /* 0x002E3DA0 */
     mhxx_app_fn_store_word at_002E3DDC;                   /* 0x002E3DDC */
     mhxx_app_fn_init_addr at_002E3E28;                    /* 0x002E3E28 */
     mhxx_app_fn_store_word at_002E3E3C;                   /* 0x002E3E3C */
@@ -458,6 +684,9 @@ typedef struct mhxx_app_dependencies {
     mhxx_app_fn_object_result at_002E3F38;                /* 0x002E3F38 */
     mhxx_app_fn_object_field at_002E3F40;                 /* 0x002E3F40 */
     mhxx_app_fn_addr_result at_002E49A8;                  /* 0x002E49A8 */
+    /* Callees of the recovered 0x001008B0 mode body (see mhxx_app_mode_deps).  A
+     * NULL table or a NULL member stops the mode body at that original address. */
+    const mhxx_app_mode_deps *mode;                       /* 0x001008B0 callees */
 } mhxx_app_dependencies;
 
 /* ------------------------------------------------------------------------- */

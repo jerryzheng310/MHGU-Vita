@@ -6,10 +6,13 @@ and historical SDK validation below do not cover every file now in this director
 
 The directory also contains the bounded application/lifecycle and registration
 functions in `application.[ch]`, `application_internal.h` and
-`startup_registry.[ch]`; their real PSV mutex backend is in
+`startup_registry.[ch]`, plus the owned callback/mode, port-name and atomic-flag
+chain in `application_hooks.[ch]`. Their real PSV mutex backend is in
 `../platform/vita/native_mutex.[ch]`. See the separate
 [status and validation boundary](../../docs/implementation-status.md).
-That module still has 33 unresolved callees and unrecovered original constructors.
+Those modules still have unresolved platform boundaries (including the mode
+bindings), capability-close mapping and unrecovered original constructors; the
+old interface count is not a measure of remaining work or playability.
 Neither slice is a native game build, VPK, CG/menu/GXM/audio implementation or
 playability result. The current production Vita entry still links the old interpreter.
 
