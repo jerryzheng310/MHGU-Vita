@@ -625,3 +625,102 @@ dependencies; the full base and `1CC4DC/1CBDA4` are not restored. The root name
 `JobThread` and its descriptor are proven, not that the thread is running, and
 required children are not faked with NULL. The existing accepted DTI sort dependency
 at source `83FB80` remains untouched.
+
+## Job worker prerequisites (`job_worker.[ch]`)
+
+Three complete original bodies are ordinary native C: `0x0088052C-0x00880574`
+worker-state constructor, `0x0012C53C-0x0012C550` stack-subobject constructor and
+`0x0012C4F0-0x0012C534` owned stack allocation. The public
+`mhxx_job_worker_construct()` and `mhxx_job_stack_construct()` report native
+initialisation status only; they do not fabricate a source Rc or SourceR0. The
+original `0x00880570` `MOV r0,r5` returns the input worker (source THIS), and the
+native caller already holds that pointer. No source VA is a host pointer, no vptr
+is dispatched, and no original ABI blob or `0x44`-byte shadow object exists.
+
+Worker construction in source order: typed native thread reference ABSENT (NULL,
+not a live handle 0), byte `+04 = 1`, two typed event slots with ABSENT refs and
+zero state words at `+0C/+10/+14/+18`, then the embedded stack constructor at
+`+2C`. The unwritten source bytes `+05..+0B` and words `+1C..+2B` are deliberately
+left unchanged; there is no whole-object `memset`, and `sizeof(mhxx_job_worker)` is
+not asserted to be `0x44`. Stack construction writes data NULL first, a native
+uint32 identity marker second (not the source vptr `0x00CDC7D0`) and size 0 third,
+then zeroes only the native ownership metadata. It allocates nothing, creates no
+event/thread and frees no prior pointer.
+
+Atomic tail: source `0x0088055C` is a pre-indexed `STR!` that advances `r0` from
+stack `+2C` to worker `+0x38`; it writes `+38 = 0`, `+40 = 0xFFFFFFFF`, `+3C = 0`,
+then `0x002E6034`/`0x0012DA80` stores 1 at `+38` and zeros `+3C/+40`. There is no
+`+44` write. The native form is C11 `atomic_init(0)` followed by a relaxed store
+of 1 and the two zero stores, preserving that order. It is owned atomic
+initialisation, not an OS mutex, readiness flag, CAS or lock, and this slice does
+not create a thread or event.
+
+Stack allocation: `expanded = (((requested + 0xFFF) mod 2^32) & 0xFFFFF000) +
+0x1000 mod 2^32`; `0x4000` therefore becomes `0x5000` (16 KiB request -> 20 KiB
+allocation), alignment is the source 4096, and the size is not `sizeof(worker)`.
+No protected guard page is proven; the formula simply adds 4096. The expanded size
+is stored at stack `+08` before the live fixed slot 5 at `[0x00D858FC + 0x14]` is
+read. Only ALLOCATE at allocator `+20` is used; there is no type ID or DTI selector,
+and this is not boot-job `+24`. The slot is a genuinely unrestored engine allocator
+leaf, not a platform SVC and not a default production `malloc`; missing
+slot/ops/allocate keeps the already-written size and returns native INCOMPLETE with
+`has_result == 0`, without a fake ready state, success or rollback.
+
+Every allocation-reply field is defined even on failure or `has_result == 0`.
+Status and `has_result` are checked before touching storage; a non-COMPLETE status
+is preserved and any pending owned storage stays with the caller. A provider
+COMPLETE/`has_result` 1/NULL stores NULL and returns source bool 0, a normal
+completed allocation failure (not INCOMPLETE, unlike the Job `8358DC` NULL
+dereference). A non-NULL reply is committed only with ownership proof, capacity at
+least the expanded size and real 4096 alignment; then the pointer is stored and
+source bool 1 is returned. Missing/undefined receipts or invalid physical storage
+return INCOMPLETE/`has_result == 0` and never a fabricated bool 0/1. A zero or
+wrapped expanded size still calls the provider; there is no clamp or rejection.
+The release/stack-free body is not restored: the caller must retain old or pending
+tokens explicitly under the API ownership contract, and nothing is auto-freed.
+
+Validation actually executed by the parent: `job-worker-compile-v1` has all four
+stages at 0 (changed TU host and ARM, SDK REL and nm); the earlier 8/9 native
+modules were reused only after source/artifact SHA verification, not freshly
+recompiled, and the 45 source/WIP invariants were unchanged. C11 assertions are
+retained; no SDK flag, `.clangd` or header change was made. The combined REL lists
+only standard C `free`/`malloc`/`memcpy`/`memset` unresolved.
+`job-worker-smoke-v1` links and runs its controlled host fixture, both 0, 550 checks
+PASS. It uses only synthetic host `aligned_alloc`/`free`; no huge wrapped
+allocation, thread, event, kernel, original ARM, game or device execution occurred.
+Cases cover ABSENT constructor refs and untouched fields, atomic `38/3C/40`,
+size-before-slot-5 write, zero-wrap still calling the provider, NULL normal bool 0,
+failed status/pending ownership, real host physical alignment/short capacity/
+ownership failure, current fixed-slot reload and no auto-free. Store order is a
+static source proof, not a runtime observation.
+
+Process: the first two actual authored writes contained semantic errors (atomic
+`3C/40/44` and an extra `038` word), and the parent's prior GO also contained an
+incorrect atomic-0 and no-THIS remark; both are retained as actual history. The
+parent corrected them from the `88055C` writeback and `880570` THIS evidence with
+two fresh-GO combined edits (one per file) before the first formal compile, so this
+batch has no formal compiler failure. The initial session/preimages are in
+`job-worker-atomic-preimage-v1`, the repair session is bound in
+`job-worker-compile-v1` (`30bf...`), and the fixture is a single write (`9de1...`)
+with no shell. The child's requests to rewrite for LSP or declare false-positive
+were both rejected; the assertions, first two drafts and real four-zero compiler
+result stand. The current active LSP reports only two `sys/cdefs.h` include errors
+(`job_worker.h:78`, `job_worker.c:7`), kept without suppression or configuration
+change; this is not LSP-clean, and the earlier reserved-namespace hint is not a
+basis for deleting an assertion. The 047 process violations are not erased by this
+passing batch.
+
+Limits and next dependency: the previous two scouts' `8815A0` count-0/two-empty-
+loops claim is wrong. `881FF8` sets `1C0 = 1` at `882098`, loads R1 at `882140`, and
+writes no R1 before the `882190` call, so the real `8815A0` R1=1 requires one
+worker, a 16 KiB request expanded to a 20 KiB stack, events, `12C74C` thread
+creation and a real entry. The count must not be zeroed, required NULLs skipped or
+worker readiness faked. The rest of `12C74C`/events/worker entry, scheduler and
+clock native binding, the full `881FF8` and concrete `1CC4DC/1CBDA4` remain missing;
+the next work is true worker creation/compiled entry, not more getter wrappers. The
+`623AE4` frequency `268111856` and signed `BE5088` math are statically captured, but
+the clock System unit/epoch binding is unverified and unimplemented; unknown means
+INCOMPLETE, never a fake clock or UID, and there is no source ThreadHandle->SceUID
+cast. Production Vita entry still links the old interpreter; there is no VPK, new
+playable build, menu, GXM, CG, audio or five-scene acceptance, and the resource root
+remains `ux0:/data/mhxx/data`.

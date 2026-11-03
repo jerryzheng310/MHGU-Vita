@@ -2,6 +2,18 @@
 
 只记录已确认决定和实际改动，不代替[实施现状](implementation-status.md)。**当前执行路线以033为准：逆向原版引擎并静态编译为PSV原生程序。资源根仍以022为准：ux0:/data/mhxx/data，程序VPK／纯资源ZIP分开。** 以下旧编号中的路线、分工、路径和包仅记录当时事实，不是当前任务或回退；原始运行／失败记录不改写。
 
+## 048：Job worker三前置原生：worker状态、栈子对象与固定槽5分配
+
+- 新增`src/recompiled/job_worker.[ch]`，把`88052C` worker状态构造、`12C53C`栈子对象构造与`12C4F0`栈分配三个完整原函数体落为普通C。公开`mhxx_job_worker_construct`／`mhxx_job_stack_construct`只返回原生初始化状态，不伪造源Rc或源R0；源`880570`以`MOV r0,r5`返回输入worker（源THIS），原生调用方已持有该指针。C11类型化线程／事件引用初值为ABSENT NULL，不是活句柄0；新栈data为NULL、源size为0、原生所有权元数据为0。源构造只写已证字段，`+05..+0B`、`+1C..+2B`等未写字段保持原样而非整对象memset；原生物理`sizeof(worker)`不是`0x44`，也没有该尺寸断言。
+- 源`88055C`的预索引`STR!`把`r0`从stack`2C`推进到worker`38`，先写`38=0`、`40=FFFFFFFF`、`3C=0`；随后`2E6034`经`12DA80`内联原子把`38`置1、`3C/40`清零，没有`44`写。原生用C11原子`init 0`后relaxed store 1并保持源顺序；这是自有初始化，不是OS互斥量、ready标志或CAS锁；本项只恢复真实线程前置，不创建线程或事件。
+- `12C4F0`按精确u32取模：`expanded=(((request+FFF) mod 2^32)&FFFFF000)+1000 mod 2^32`；`4000→5000`（16KiB请求→20KiB分配），原对齐`1000`（4096），不是worker尺寸。没有已证明的guard page，只是公式多出的4096。固定LIVE分配器表槽5=`[D858FC+14]`、ALLOC方法`+20`，无typeID/DTI选择器，也不是bootJob`+24`；分配前先把展开尺寸写到stack`+8`，缺分配器时保留该部分写入，不做有状态ready、伪成功或回滚。该槽是真正未还原的引擎分配器叶子，不是平台SVC，也没有生产堆／默认malloc。
+- 分配回复所有字段在失败／has0也定义；先检查status／has，保留实际非COMPLETE状态与待处理所有权，不自动释放旧指针或pending。源COMPLETE/has1/NULL存入NULL并给provided BOOL0，这是正常完成的分配失败，不是INCOMPLETE（与Job`8358DC`的NULL解引用相反）；非NULL且所有权、容量、4096对齐充分才存指针并给BOOL1。缺回执／未定义／物理存储无效返回INCOMPLETE/has0，绝不伪造BOOL0/1。u32回绕展开为0仍调用provider，不钳制／拒绝。释放体未恢复，调用方须显式保留旧token，API不自动释放。
+- 父正式`job-worker-compile-v1`四项全0：变更TU宿主＋ARM、SDK REL与nm；既有8/9模块经源码／产物SHA核对复用而非重编，45份源码／WIP不变量未变。C11断言保留，未改SDK flags／`.clangd`／头；组合REL仅标准C`free/malloc/memcpy/memset`未解析。`job-worker-smoke-v1`宿主链接与受控运行均0、550项PASS，只用合成宿主`aligned_alloc/free`，无线程／事件／内核／原ARM／游戏／设备执行；覆盖构造ABSENT引用、未触碰字段、原子`38/3C/40`、槽5先写尺寸、回绕0仍调用、NULL正常BOOL0、失败／待处理所有权、真实物理对齐与固定槽重载、不自动释放。写入顺序仅是静态源证明而非运行观测。
+- 过程按实盘记录：首个作者两次初始写入含真实语义错误——原子`3C/40/44`与多余`038`字；父前次GO中的错误`atomic 0`表述与“无THIS”备注也不正确，均保留为历史。父在首次正式编译前按`88055C`写回与`880570` THIS证据，以两次fresh GO组合编辑（每文件一次）修正，故本批没有正式编译失败。初始会话与原像在`job-worker-atomic-preimage-v1`，修复会话绑定`job-worker-compile-v1`（30bf…），夹具单写9de1…且无shell。子代理曾请求LSP改写或宣告误报，父均拒绝；保留断言、前两稿与真实四项零编译。当前主动LSP仅`job_worker.h:78`／`job_worker.c:7`两项`sys/cdefs.h`包含错误，不抑制、不改配置，不称LSP-clean；先前“保留命名”提示不作删断言依据；047的流程违规不因本项通过而抹掉。
+- 关键依赖反证：此前两个scout称`8815A0`计数0／两循环为空是错的；`881FF8`在`882098`置`1C0=1`、`882140`读R1且到`882190`调用前无写，故`8815A0`真实R1=1要求1个worker、16KiB请求扩为20KiB栈、事件、`12C74C`线程创建与真实入口。不得把计数清零／必需NULL跳过或伪造worker ready。其余`12C74C`／事件／worker入口、调度器与时钟原生绑定、完整`881FF8`及具体`1CC4DC/1CBDA4`仍缺；下一步是真正worker创建／编译入口，不是更多getter包装。
+- 分层：本项是引擎基础worker／栈所有权／槽5分配（未还原的引擎分配器，不是平台SVC）；`881FF8`的`JobThread`只是已证明记录名而非owner类型，具体构造未完成。新见原始C串`sApp::Item`（`B69208`，对应`DB0878`）与`sApp`（`B691EC`），`B69164`静态初始化序列已有捕获但尚未原生绑定，其BSS父DTI的类型名仍未证实；不外推官方`MT::`vendor类。原生Job环境只借用调用方已实际登记的原生DTI，当前宿主夹具提供合成描述符，不证明`DB0878`原类型已接入。平台侧内核线程／事件／时钟仍是缺口；`623AE4`频率`268111856`与有符号`BE5088`数学已有静态捕获，但System单位／epoch绑定未验证、未实现，未知即INCOMPLETE，不伪造时钟／UID，也没有源ThreadHandle→SceUID强转。
+- 限制：生产Vita入口仍链接旧解释器，无VPK／新可玩／菜单／GXM／CG／音频／五场景验收；原版CG→可操作原版菜单＋音频仍是下一正常实机节点，无百分比／工期／接近打包，资源根仍`ux0:/data/mhxx/data`。本批父核基线`241bd1a`，最终独立提交绑定由`job-worker-commit-v1/commit-report.json`记录，不自造hash、不写永久“当前未提交”。文档worker对六份文档各一次组合编辑；父另保存实际原像后，修正两份文档中DTI借用与原类型未绑定的表述（`job-worker-doc-final-preimage-v1`）。提交为2源码＋6文档。
+
 ## 047：九个原函数体构成有界原生Job簇，具体JobThread调用点分层
 
 - 新增`src/recompiled/boot_job.[ch]`，并把`boot_context.h`扩到最小公共`mhxx_boot_child`类型化原生操作／release与环境：九个原函数体按完整有界流落为普通C——`8357F8`构造、`8358DC`分配并追加、`834DE4`包装、`835890`释放、`8358C4`身份复位、`12C4D4`选择器、`B15F50`默认初始化、`881598` owner读、`881414` owner写。首稿缺文件作用域前置tag是真实编译错误，经fresh preimage修正。描述符是56源字节的类型化记录，不是14个标量字：借用名称／owner、4个编译期成员绑定与3个尾部；最小类型化子对象基类与64个类型化分配器引用；原生DTI保留打包位23..28并接收完整ID分配参数，id 0不被禁止。请求同时携带原版92字节／对齐16／完整ID和原生Job尺寸／原生对齐（≥16），不搬原记录blob、原始虚表或运行期分派。
