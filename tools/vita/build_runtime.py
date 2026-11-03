@@ -164,7 +164,7 @@ def create_fresh(out: str) -> None:
 def make_command(root: str, out: str, vitasdk: str | None, overlay: str | None,
                  epoch: str | None) -> list[str]:
     """Build argv: OUT is the first assignment and cannot be overridden."""
-    runtime_dir = os.path.join(root, "src", "platform", "vita", "runtime")
+    runtime_dir = os.path.join(root, "src", "runtime")
     command = ["make", "-C", runtime_dir, f"OUT={out}"]
     if vitasdk is not None:
         command.append(f"VITASDK={vitasdk}")
