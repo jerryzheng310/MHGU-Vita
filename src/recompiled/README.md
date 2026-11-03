@@ -258,7 +258,8 @@ getter or wrapper, and it adds no interpreter path.
 | `0x0083FD00–0x0083FE04` | class/type registration | implemented |
 | `0x0083FAF4–0x0083FB3C` | name hash | implemented |
 | `0x0083FB44–0x0083FB78` | full 32-bit ID lookup | implemented |
-| `0x0083FB80` | descriptor sort | captured partially, not implemented |
+| `0x0083FB80–0x0083FC38` | default-root stable child sort | implemented |
+| `0x0083FC40–0x0083FCFC` | recursive subtree child sort | implemented |
 
 Original addresses are identity and provenance only; none is converted into a
 function pointer. The native context owns the pre-constructor root (original
@@ -287,8 +288,9 @@ descriptor unregister or lock was introduced, and the official class/symbol name
 Comparison honesty for the name helper: the native unsigned-byte helper matches
 the original `0x002E8738` exactly on the byte path (the difference value); the
 original aligned-word path returns a scaled/saturated magnitude and therefore
-differs. The current constructor ignores that return value, so `eq`, sign and the
-observed core behaviour are preserved. This helper is **not** a general raw-ABI
+differs. Registration ignores that return value; tree sorting consumes only its signed
+`> 0` condition. Equality/sign compatibility is sufficient for both observed
+consumers; differing raw magnitudes are not consumed by this sort. This helper is **not** a general raw-ABI
 replacement for `0x002E8738` at all alignments, and no claim is made that four
 full-ABI original functions are restored.
 
@@ -326,6 +328,37 @@ constructor driver has been executed; the 1783 table targets are static TEXT
 validated only, with a bounded `0x80` capture for constructors 0–7. Engine main,
 module and resource initialization are not wired, and the production Vita entry
 still links its old interpreter.
+
+### Complete tree sorting
+
+`mhxx_type_registry_sort_default_root()` restores `0x0083FB80` with the recursive
+`0x0083FC40` helper. Each level repeatedly scans the remaining child list, selects
+its minimum using strict signed `compare(best, current) > 0`, unlinks it, clears
+its sibling link and appends it to the sorted tail. Equal names keep their order.
+Only after committing the new head does it recurse through the sorted children.
+Only reachable `first_child` / `next_sibling` links change, including the default
+root's `first_child`; all other root fields, parent links, ID bucket heads/chains,
+name/ID/packed/identity fields, magic and registration `last_status` are unchanged.
+A parent not linked under the root and its children are not discovered via buckets.
+The caller guarantees valid names/lifetimes, a finite acyclic tree and no concurrent
+access. No allocation, `qsort`, deduplication, hash rebuild or traversal budget.
+
+`type-tree-sort-build-v1` passes four stages: the changed TU compiled for host and
+ARM, SDK REL and symbols. Seven existing ARM objects were reused only after their
+source/artifact hashes matched the previous accepted build; no claim of recompiling
+them. The combined REL has only C `free`/`malloc`/`memset` unresolved.
+`type-tree-sort-smoke-v1` links and runs one controlled host fixture, both exit 0:
+empty/invalid contexts, empty/case/high-byte names, stable equals, nested children,
+duplicate-ID bucket order, child-before-parent reachability and idempotence.
+No repository test framework/file, Makefile, VPK, original image, ARM or device run.
+The two files still have active LSP include errors; no LSP-clean claim or suppression.
+
+The complete original base constructor `0x00881FF8–0x00882318` calls the root sort at
+`0x00882064`. That connection is static only: no native base/Main constructor,
+thread/clock, JobThread or allocator path is provided by this sort. Its author's
+prohibited read-only Git query actually executed and is retained with the source
+preimages/session in `type-tree-sort-freeze-v1`; it was not blocked, and passing
+checks do not imply a deviation-free process.
 
 ## Boot driver (`boot_driver.[ch]`)
 

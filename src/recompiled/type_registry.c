@@ -1,21 +1,25 @@
-/* Native re-engineering of the recovered class-descriptor registry.  All four
+/* Native re-engineering of the recovered class-descriptor registry.  All six
  * bodies are reimplemented from COMPLETE captures of the original ARM, with their
  * own instruction order preserved, and nothing else is called:
  *   0x0083FD00..0x0083FE04  constructor / registration  (registry-complete)
  *   0x0083FAF4..0x0083FB3C  name hash                   (name-id)
  *   0x0083FB44..0x0083FB78  ID lookup                   (name-id)
  *   0x002E8738..0x002E8824  name compare                (static-name-compare)
+ *   0x0083FB80..0x0083FC38  default-root child sort     (sort-default-complete)
+ *   0x0083FC40..0x0083FCFC  recursive subtree sort      (sort-subtree-complete)
  * Evidence: docs/evidence/static-native/engine-entry-chain-v1/
- * static-type-registry-complete-v1/, static-name-compare-complete-v1/ and
+ * static-type-registry-complete-v1/, static-name-compare-complete-v1/,
+ * static-festa-base-sort-dependencies-v1/ and
  * type-registry-code-preflight-v1/facts.json.  The structural rules, the exact
  * masks and the ownership contract are documented in type_registry.h; this file
  * only adds the bodies and the address-by-address mapping.
  *
  * What is deliberately NOT here: no factory or virtual call (0x00CE9CF0 is an
  * identity word, not a function pointer), no unregister (the captured 0x0030B618
- * tail is only BX LR, so no at_exit/destructor path is proven), no sort body
- * (0x0083FB80 is truncated), no lock, no static mutable global, no original ARM
- * execution and no game initialisation.
+ * tail is only BX LR, so no at_exit/destructor path is proven), no lock, no
+ * static mutable global, no original ARM execution and no game initialisation.
+ * The sort is ordinary native C over the owned pointer tree, not an SDK wrapper,
+ * and it does not connect a runtime game root or the 1783 constructors.
  */
 #include "type_registry.h"
 
@@ -233,6 +237,115 @@ mhxx_type_descriptor *mhxx_type_lookup(const mhxx_type_registry *registry,
 
     /* 83FB74 MOV R0,#0: "absent" is a real NULL return, not a stubbed failure. */
     return NULL;
+}
+
+/* 0x0083FC40..0x0083FCFC - recursive subtree sort, instruction for instruction.
+ * This is the COMPLETE captured body, not a partial sort: it sorts the child
+ * list of `node` in place and then descends into the sorted list.
+ *
+ * Each pass re-scans the CURRENT remaining list from its head and selects the
+ * minimum with a STRICT signed comparison.  The head is the initial best; a
+ * later node replaces best only when compare(best->name, cur->name) > 0, so
+ * equal names never replace and the earlier node stays first (stable).  The
+ * selected node is unlinked from the remaining list (best_prev->next_sibling =
+ * best->next_sibling, or node->first_child = best->next_sibling when best is the
+ * head), its next_sibling is cleared BEFORE it is appended to the sorted list,
+ * and the pass repeats until the remaining head is NULL.  Only then is
+ * node->first_child committed to the sorted head.  The original commits at
+ * 83FCDC/83FCE0 and only then walks the sorted children at 83FCE8..83FCF8.
+ *
+ * No qsort/array/temporary allocation and no bucket/parent/id/packed/identity
+ * write: only first_child/next_sibling of the participating nodes change. */
+static void mhxx_type_sort_subtree(mhxx_type_descriptor *node)
+{
+    mhxx_type_descriptor *sorted_head = NULL;
+    mhxx_type_descriptor *sorted_tail = NULL;
+    mhxx_type_descriptor *remaining = node->first_child;
+
+    while (remaining != NULL) {
+        mhxx_type_descriptor *best = remaining;
+        mhxx_type_descriptor *best_prev = NULL;
+        mhxx_type_descriptor *prev = NULL;
+        mhxx_type_descriptor *cur = remaining;
+
+        /* 83FC60..83FC9C (and the identical 83FBA0..83FBD8 at default-root
+         * level): scan from the head on every pass.  The FIRST comparison is
+         * best against itself and is 0, so the head stays best unless a
+         * strictly smaller name is found later. */
+        while (cur != NULL) {
+            if (mhxx_type_name_compare(best->name, cur->name) > 0) {
+                best = cur;                        /* 83FC88/83FC8C MOVGT */
+                best_prev = prev;
+            }
+            prev = cur;                            /* 83FC90 MOV r6,r5 */
+            cur = cur->next_sibling;               /* 83FC94 LDR r5,[r5,#8] */
+        }
+
+        /* 83FCA0..83FCB4: unlink the selected node from the CURRENT remaining
+         * list.  When it is the head, the list head itself advances. */
+        if (best_prev != NULL) {
+            best_prev->next_sibling = best->next_sibling;
+        } else {
+            node->first_child = best->next_sibling;
+        }
+
+        /* 83FCB8/83FCBC: clear the selected sibling link BEFORE appending it. */
+        best->next_sibling = NULL;                 /* 83FCBC STR fp(=0) */
+        if (sorted_tail != NULL) {
+            sorted_tail->next_sibling = best;      /* 83FCC0 STRNE */
+        } else {
+            sorted_head = best;                    /* 83FCC8 MOVEQ sl,r4 */
+        }
+        sorted_tail = best;                        /* 83FCD0 */
+        remaining = node->first_child;             /* 83FCC4 reload */
+    }
+
+    /* 83FCDC/83FCE0: commit the sorted list (also writes NULL for an empty
+     * list), then 83FCE8..83FCF8 recurses into every child IN SORTED ORDER.
+     * Recursion only rewrites a child's own children, never its next_sibling,
+     * so this walk sees the same sibling sequence as the original. */
+    node->first_child = sorted_head;
+    while (sorted_head != NULL) {
+        mhxx_type_sort_subtree(sorted_head);
+        sorted_head = sorted_head->next_sibling;
+    }
+}
+
+/* 0x0083FB80..0x0083FC38 - the COMPLETE default-root sort.  Its literal at
+ * 0x0083FC3C is 0x00D84F6C, the original default-root sentinel; here that root
+ * is registry->default_root.  The captured body runs the same selection sort
+ * over the default root's children and then calls 0x0083FC40 on each child
+ * (83FC24..83FC34), which is exactly what mhxx_type_sort_subtree(&root) does:
+ * 0x83FC40 sorts that child's children and recurses further.  The two captured
+ * bodies therefore share one helper without changing comparison, mutation or
+ * recursion order.
+ *
+ * The original takes no tree argument: its root is the fixed BSS literal
+ * 0x00D84F6C, and the r0 seen at the 0x881FF8 caller is not a sort input.  The
+ * native form instead takes the OWNED registry context explicitly, because this
+ * module has no 0x00D84Fxx globals.
+ *
+ * Only the tree REACHABLE FROM default_root is sorted; bucket chains are not
+ * scanned, parent links are not rewritten, and nodes not linked under the
+ * default root are left exactly as they are.  NULL registry and absent/foreign
+ * magic are rejected BEFORE any mutation; a valid context returns
+ * MHXX_TYPE_STATUS_OK.  last_status is deliberately not touched: it records
+ * registration outcomes only.  The preconditions (owned initialised context,
+ * non-NULL NUL-terminated names valid for the registry lifetime, finite acyclic
+ * child/sibling graph, no concurrent access) are documented in type_registry.h
+ * and are NOT revalidated here; the original has no such validation and does not
+ * allocate either. */
+mhxx_type_status mhxx_type_registry_sort_default_root(mhxx_type_registry *registry)
+{
+    if (registry == NULL) {
+        return MHXX_TYPE_STATUS_ERR_NULL_REGISTRY;
+    }
+    if (registry->magic != MHXX_TYPE_REGISTRY_MAGIC) {
+        return MHXX_TYPE_STATUS_ERR_NOT_INITIALISED;
+    }
+
+    mhxx_type_sort_subtree(&registry->default_root);
+    return MHXX_TYPE_STATUS_OK;
 }
 
 /* 0x0083FD00..0x0083FE04 - the real registration body.  The original ABI's seven

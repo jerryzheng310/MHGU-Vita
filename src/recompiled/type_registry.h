@@ -1,8 +1,11 @@
 /* Recovered original 0x0083FD00 - class-descriptor registration, plus its three
  * own supporting bodies 0x0083FAF4 (name hash), 0x0083FB44 (ID lookup) and
- * 0x002E8738 (name compare).  This is a class-METADATA registry: it links
- * descriptors into a parent/child tree and into a 256-bucket ID hash chain.  It
- * allocates nothing, calls no factory and executes no original ARM code.
+ * 0x002E8738 (name compare), and the two COMPLETE tree-sort bodies
+ * 0x0083FB80..0x0083FC38 (default-root child list) and
+ * 0x0083FC40..0x0083FCFC (recursive subtree child list).  This is a
+ * class-METADATA registry: it links descriptors into a parent/child tree and into
+ * a 256-bucket ID hash chain.  It allocates nothing, calls no factory and
+ * executes no original ARM code.
  *
  * WHAT THE ORIGINAL DOES (0x0083FD00..0x0083FE04, ARM, COMPLETE; the body ends
  * with pop {r4,r5,r6,r7,r8,pc} and its three literals are the words at
@@ -46,9 +49,18 @@
  *   0x002E8738..0x002E8824 name compare: see mhxx_type_name_compare below.  Every
  *     branch inside it (0x002E87F8, 0x002E8798, 0x002E87D0, 0x002E8820) returns
  *     inside the captured range, so the body is complete.
- *   0x0083FB80 (a sort body that also calls 0x002E8738) is TRUNCATED and is NOT
- *   reimplemented here; the captured 0x0030B618 tail is only BX LR, so there is
- *   NO proven unregister/destructor path and none is modelled.
+ *   0x0083FB80..0x0083FC38 default-root child-list sort: COMPLETE capture.  Its
+ *     literal at 0x0083FC3C is 0x00D84F6C (the original default-root sentinel).
+ *     The body selection-sorts the default root's child list and then calls
+ *     0x0083FC40 on each sorted child.
+ *   0x0083FC40..0x0083FCFC recursive subtree sort: COMPLETE capture.  It
+ *     selection-sorts one node's child list, commits the sorted list to that
+ *     node's first_child, then recurses into every child.  Both captured bodies
+ *     use the SAME selection/mutation/recursion order, so one static helper
+ *     serves both levels; this is the algorithm behind
+ *     mhxx_type_registry_sort_default_root().
+ *   0x0030B618 remains a separate, unrelated capture: its tail is only BX LR, so
+ *     there is NO proven unregister/destructor path and none is modelled.
  *
  * PROVEN, NOT ASSUMED
  *   The 256-word table at 0x00C84E6C (1024 bytes) was matched entry by entry to
@@ -279,6 +291,53 @@ mhxx_type_descriptor *mhxx_type_register(mhxx_type_registry *registry,
 mhxx_type_descriptor *mhxx_type_lookup(const mhxx_type_registry *registry,
                                        uint32_t id);
 
+/* Recovered 0x0083FB80..0x0083FC38 + 0x0083FC40..0x0083FCFC - the complete
+ * default-root tree sort.  It re-links ONLY the child lists reachable from
+ * registry->default_root; no bucket is scanned, so a node reachable only through
+ * a bucket chain (or a not-yet-default-root-linked parent's child) is untouched.
+ * At each node the same stable selection sort is applied to the CURRENT child
+ * list, repeatedly scanning it from its head:
+ *   best = head, best_prev = prev = NULL; for every cur from head:
+ *   replace best/best_prev only when mhxx_type_name_compare(best->name,
+ *   cur->name) > 0 (a STRICT signed test: equal names keep the earlier node);
+ *   unlink BEST from the remaining list (best_prev->next_sibling = best->
+ *   next_sibling, or node->first_child = best->next_sibling when best is the
+ *   head), set best->next_sibling = NULL, append best at the sorted tail and
+ *   repeat until the remaining head is NULL; then commit
+ *   node->first_child = sorted_head.  Only AFTER that commit are the sorted
+ *   children visited in order and the same routine recursed into each one.  An
+ *   empty child list performs no comparison, no recursion, and leaves
+ *   first_child == NULL.
+ *   The order is ASCENDING unsigned-byte, case-sensitive name order (the exact
+ *   byte-path order of mhxx_type_name_compare, whose sign/zero result is all
+ *   that strict >0 consumes) and is STABLE for equal names.  Only
+ *   first_child/next_sibling of source nodes are rewritten: parent, bucket_next,
+ *   id, packed_word, identity_word, every name pointer, the default root's own
+ *   fields, all 256 buckets, magic and last_status are not touched.  There is no
+ *   qsort, array, temporary allocation, reversal, deduplication, hash rebuild, ID
+ *   sort or name normalisation, no libc string call, no callback/virtual call,
+ *   no numeric address dispatch, and no guest-memory or budget access; all links
+ *   stay typed native pointers (never truncated to uint32_t).
+ *   Status domain (native, not a 3DS Result): a NULL registry returns
+ *   MHXX_TYPE_STATUS_ERR_NULL_REGISTRY; an absent/foreign magic returns
+ *   MHXX_TYPE_STATUS_ERR_NOT_INITIALISED; both are decided BEFORE any mutation.
+ *   A valid context performs the real algorithm and returns
+ *   MHXX_TYPE_STATUS_OK.  It does NOT write last_status (that field stays
+ *   register-only) and reports only this call's status through its return value.
+ *   Preconditions are the caller's, not newly validated here: an OWNED,
+ *   initialised context; every name reachable from default_root is a non-NULL,
+ *   NUL-terminated string valid for the registry's lifetime; the child/sibling
+ *   graph reachable from default_root is FINITE and ACYCLIC (the recursive walk
+ *   has no cycle or length budget); and no concurrent registration, sort or other
+ *   link mutation is in flight while this rewires the lists.  Registering a child
+ *   before its own parent remains legal: only what is reachable from
+ *   default_root at call time is sorted, and a still-unreachable parent's child
+ *   list is not probed.  Equal names and full-ID collisions are relevant only to
+ *   order/stability; bucket placement and bucket order are untouched.  This is
+ *   metadata-tree ordering, NOT a claim that a game root, runtime class driver or
+ *   the 1783 constructors are now wired up. */
+mhxx_type_status mhxx_type_registry_sort_default_root(mhxx_type_registry *registry);
+
 /* Recovered 0x0083FAF4..0x0083FB3C - the name hash, and 0x0083FD50..0x0083FD60's
  * auto-ID rule.  state = table[byte ^ (state & 0xFF)] ^ (state >> 8) over the
  * non-NUL bytes only, no final XOR; an empty name returns `seed` unchanged.  The
@@ -307,9 +366,10 @@ uint32_t mhxx_type_auto_id(const char *name);
  * or word-overread emulation is claimed.  Both paths agree on zero and on sign,
  * which is all any known caller needs: the constructor ignores the value
  * (fall-through at 0x0083FDEC, while still making every collision call) and the
- * only other known caller, the truncated 0x0083FB80 sort body, tests it against
- * zero, so no current caller uses a magnitude.  This is an observational-contract
- * caveat about this ONE routine only: nothing here claims that all four recovered
+ * complete 0x0083FB80..0x0083FC38 / 0x0083FC40..0x0083FCFC sort bodies test it
+ * against zero (strict signed >0 selection, equality keeps the earlier node), so
+ * no current caller uses a magnitude.  This is an observational-contract caveat
+ * about this ONE routine only: nothing here claims that all six recovered
  * routines reproduce the original raw ABI magnitudes universally.  Not standard
  * strcmp, not strcpy, and it calls nothing. */
 int mhxx_type_name_compare(const char *a, const char *b);

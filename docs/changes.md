@@ -2,6 +2,12 @@
 
 只记录已确认决定和实际改动，不代替[实施现状](implementation-status.md)。**当前执行路线以033为准：逆向原版引擎并静态编译为PSV原生程序。资源根仍以022为准：ux0:/data/mhxx/data，程序VPK／纯资源ZIP分开。** 以下旧编号中的路线、分工、路径和包仅记录当时事实，不是当前任务或回退；原始运行／失败记录不改写。
 
+## 046：补齐原生类型树稳定排序，保持登记桶链不变
+
+- `type_registry.[ch]`新增完整`83FB80/83FC40`排序：严格名称比较`>0`的稳定选择排序，提交兄弟链后递归；仅改默认根可达树的`first_child/next_sibling`，不改桶链、父指针、名称／ID／打包字或`last_status`。NULL／错误magic在写入前拒绝，没有分配、去重或新增预算；既有比较的符号／零值足够此调用，不扩大原始比较ABI承诺。
+- 固定镜像补获`881FF8..882318`完整基类体及`882064 → 83FB80`调用；本项只恢复排序，不落必停的Main前缀，也未实现线程、时钟、JobThread／分配器或具体`sFestaMain`。规范分层同步，官方MT Framework类符号仍未证明。
+- `type-tree-sort-build-v1`变更单元宿主／ARM编译、SDK REL与符号4项通过，7份旧ARM对象经源码／产物SHA核对后复用；`type-tree-sort-smoke-v1`链接及受控宿主运行2项通过，验证稳定递归与桶／元数据／登记状态不变。无新仓库测试工程、原镜像／ARM／设备运行或VPK；LSP两项包含错误仍保留。作者一次禁止的只读`git rev-parse HEAD`已实际执行，原始会话与原像保留，不称流程干净；26条旧WIP不动、不验收，游戏入口／CG／菜单状态不变。
+
 ## 045：启动上下文构造控制流原生，查询改为类型化原生接口
 
 - 新增`src/recompiled/boot_context.[ch]`，并调整`application.[ch]`／`application_internal.h`：`0x0012ACD8`构造控制流、`0x0012C154`基构造／`0x0012C12C`全局关闭接口与`0x00127F24` prepare包装按原序落为普通C。基构造只做C11原子初始化word1／owner0／count0与byte0，没有OS互斥量、`SceMutex`、递归锁或wait；`12BD50/12CDB8`按原`BX LR`落为真void no-op。帧用类型化字段和256个真实原生指针槽（原`+0x14..+0x413`），计数在`+0x414`而不是`+0x2414`；不搬`0x2480`字节源记录，marker是显式`uint32_t`常量0/1/2，源虚表VA只在注释。
