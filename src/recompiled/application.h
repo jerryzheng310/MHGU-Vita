@@ -313,8 +313,12 @@ typedef struct mhxx_app_platform_block {
     uint32_t object_word_010;       /* +0x10  address 0x00D403A4: passed by     */
                                     /*        address to 0x002E49A8 and         */
                                     /*        0x00100B54, and its VALUE is      */
-                                    /*        passed to 0x002E3F38.  No         */
-                                    /*        recovered function writes it.     */
+                                    /*        passed to 0x002E3F38 at those     */
+                                    /*        sites.  No recovered function     */
+                                    /*        writes it.  This word is          */
+                                    /*        INDEPENDENT of the 0x001017E0     */
+                                    /*        literal 0x00D3FA8C; both seed to   */
+                                    /*        zero but no equality is inferred. */
     uint32_t word_014;              /* +0x14  proven 0, never read here        */
     uint32_t word_018;              /* +0x18  proven 0xFFFF0000, never read    */
     uint32_t word_01c;              /* +0x1C  proven 0, never read here        */
@@ -579,11 +583,65 @@ typedef void (*mhxx_app_fn_init_addr)(void *userdata, void *native_addr);
  * is 0 at the two other sites, so the native parameter is uintptr_t: a real host
  * address is never truncated.  The returned pointer must be word-aligned. */
 typedef void *(*mhxx_app_fn_frame_base)(void *userdata, uintptr_t context);
-/* 0x002E3F18: fills the object slot at (frame base + 0x80). */
+/* 0x002E3F18: fills the object slot at (frame base + 0x80).  For the
+ * 0x001017E0 query kind the exact arg pattern is (1, 2, 2, 0), and the
+ * provider MUST point *object_slot at a real native
+ * sizeof(mhxx_app_query_request) object - never a 20-byte source image and
+ * never a raw uint32 scratch word.  The legacy frame sites keep their existing
+ * arg patterns and object types; this note does not change their API. */
 typedef void (*mhxx_app_fn_frame_setup)(void *userdata, void **object_slot,
                                         uint32_t arg1, uint32_t arg2,
                                         uint32_t arg3, uint32_t arg4);
-/* 0x002E3F38: result word for one object word. */
+/* 0x001017E0 request object at the frame slot.  The 0x002E3F18 provider points
+ * the slot at this typed native storage; the body then stores +0x08 (command),
+ * +0x10 (a REAL native pointer to the caller's borrowed 1/4/28-byte buffer),
+ * +0x04 (length) and +0x0C (length * 16 + 12).  +0x10 is never a uint32 guest
+ * address and never a uintptr serialization: it is the caller's native pointer,
+ * valid only for the duration of the query call.  The 24-byte copy limit of
+ * 0x001001D4 belongs to a different body and is not this request record.
+ *
+ * The provider MUST allocate this whole native struct; the 20-byte 32-bit ARM
+ * source extent does NOT include the native-only tail below, and a raw uint32
+ * scratch word is not acceptable storage.  The caller initializes the tail to
+ * invalid before 0x002E3F38; the installed provider marks reply_word_valid and
+ * payload_bytes_written only after the real operation.  A non-negative source
+ * R0 requires reply_word_valid and payload_bytes_written >= the requested
+ * length, otherwise the recovered flow stops as native INCOMPLETE with
+ * has_result == 0 at 0x002E3F38.  A negative source R0 is still a real result
+ * with has_result == 1 and may have zero output bytes. */
+typedef struct mhxx_app_query_request {
+    uint32_t word_000;              /* +0x00, provider-owned reply word       */
+    uint32_t length;                /* +0x04  caller's buffer span (1/4/28)   */
+    uint32_t command;               /* +0x08  query command word              */
+    uint32_t size;                  /* +0x0C  length * 16 + 12                */
+    void *payload;                  /* +0x10  borrowed native buffer          */
+    /* Native-only output metadata: not original guest offsets, never
+     * serialized. */
+    uint8_t reply_word_valid;       /* provider authored word_000 after op    */
+    uint8_t reserved_reply[3];      /* deterministic padding, never used      */
+    uint32_t payload_bytes_written; /* actual bytes written into payload      */
+} mhxx_app_query_request;
+
+_Static_assert(offsetof(mhxx_app_query_request, length) == 0x04u,
+               "query request length must stay at +0x04");
+_Static_assert(offsetof(mhxx_app_query_request, command) == 0x08u,
+               "query request command must stay at +0x08");
+_Static_assert(offsetof(mhxx_app_query_request, size) == 0x0Cu,
+               "query request size must stay at +0x0C");
+_Static_assert(offsetof(mhxx_app_query_request, payload) == 0x10u,
+               "query request payload must stay a native pointer at +0x10");
+_Static_assert(sizeof(((mhxx_app_query_request *)0)->payload) == sizeof(void *),
+               "query request payload must be a real native pointer");
+_Static_assert(offsetof(mhxx_app_query_request, reply_word_valid) >= 20u,
+               "native-only reply metadata must follow the 20-byte source extent");
+_Static_assert(offsetof(mhxx_app_query_request, payload_bytes_written) >= 24u,
+               "payload byte count must stay in the native-only tail");
+/* 0x002E3F38: result word for one object word.  For the 0x001017E0 query kind
+ * the installed provider performs the real operation and updates the typed
+ * request's native-only reply/payload metadata through its own stored request
+ * object; it returns the actual source R0 word, including a negative word.
+ * This legacy signature is unchanged, and non-query frame sites keep their
+ * existing object types and metadata-free use. */
 typedef uint32_t (*mhxx_app_fn_object_result)(void *userdata, uint32_t object_word);
 /* 0x002E3F40: one object field by index, read through the slot. */
 typedef uint32_t (*mhxx_app_fn_object_field)(void *userdata, void *const *object_slot,
@@ -594,10 +652,6 @@ typedef uint32_t (*mhxx_app_fn_object_field)(void *userdata, void *const *object
  * original inputs of this callee. */
 typedef void (*mhxx_app_fn_report)(void *userdata, uint32_t result_word,
                                    uint32_t original_source_va, uint32_t sign_bit);
-/* Callee that receives one live word and whose result the original discards
- * (0x00100C70). */
-typedef uint32_t (*mhxx_app_fn_live_result)(void *userdata, uint32_t live_word);
-
 /* ------------------------------------------------------------------------- */
 /* Callees of the recovered 0x001008B0 mode body.  Every one of them has its   */
 /* own body OUTSIDE the captured ranges, so each is a typed native interface   */
@@ -670,7 +724,6 @@ typedef struct mhxx_app_dependencies {
      * so the start path cannot stop on them any more.  0x0012C668 and
      * 0x0012C680 are recovered native atomic stores for the same reason. */
     mhxx_app_fn_addr_result at_00100B54;                  /* 0x00100B54 */
-    mhxx_app_fn_live_result at_00100C70;                  /* 0x00100C70 */
     mhxx_app_fn_report at_00101840;                       /* 0x00101840 */
     mhxx_app_fn_live_word at_00101E00;                    /* 0x00101E00 */
     mhxx_app_fn_live_word at_0012BD3C;                    /* 0x0012BD3C */

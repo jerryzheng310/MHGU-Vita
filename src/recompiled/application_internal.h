@@ -206,12 +206,18 @@ mhxx_app_call mhxx_app_release_platform_object(mhxx_app_state *state,
                                                const mhxx_app_dependencies *deps,
                                                mhxx_app_stop *stop);
 
-/* 0x002E3B48..0x002E3B52 (Thumb): 0x00100C70(live r0); 0x002E3AE0(); returns the
- * runtime-cycle value. */
+/* 0x002E3B48..0x002E3B52 (Thumb): PUSH {r4,lr}; BL 0x00100C70; BL 0x002E3AE0;
+ * POP {r4,pc}; returns the runtime-cycle value.  0x00100C70 is now the real
+ * native body in application.c and starts with
+ * `LDR r0,=0x00D403A0 ; LDR r0,[r0]` (0x00100C70/0x00100C74), so its incoming
+ * R0 is DEAD: there is no live-word parameter any more.  Its own return is
+ * dead too; the value carried here is the 0x002E3AE0 runtime-cycle word.
+ * 0x00100DD2 is the native dereference wrapper; 0x002E4C78 is ARM
+ * `svc 0x24 ; bx lr` and has no owned native OS-wait mapping, so a nonzero
+ * 0x00D403A0 word stops honestly at that VA with has_result == 0. */
 mhxx_app_call mhxx_app_restart_runtime(mhxx_app_state *state,
                                        const mhxx_app_dependencies *deps,
-                                       mhxx_app_stop *stop,
-                                       uint32_t live_r0);
+                                       mhxx_app_stop *stop);
 
 /* 0x002E3B54..0x002E3B5A (Thumb): strb 1 into 0x00D3F9A8 + 1. */
 void mhxx_app_set_service_flag_001(mhxx_app_state *state);

@@ -369,9 +369,11 @@ Preserved semantics:
   `void` ABI / ignored `r0` stays separate from native capability status.
 
 Input domain: the caller must pass an already properly native-constructed context
-with valid lifetimes. No claim that the `0x00127F24 / 0x0012ACD8` construction, the
-whole `0x00127A64` entry or the `0x0012ADC0` finalizer is restored, and no fake ready
-setter, `fakeMain`, `NULL` required children, `request_quit` or instruction budget.
+with valid lifetimes. No claim that the whole `0x00127A64` entry or the `0x0012ADC0`
+finalizer is restored; the `0x00127F24 / 0x0012ACD8` control-flow projection is the
+separate component below and is not a concrete `sFestaMain` construction. No fake
+ready setter, `fakeMain`, `NULL` required children, `request_quit` or instruction
+budget.
 
 Validation actually executed by the parent (`native-boot-driver-build-v1`, build tree
 `build/static-native/boot-driver-v1/`): host type, host boot compile, host smoke
@@ -395,12 +397,87 @@ was added; the controlled fixture exists only in the exclusive build directory. 
 `docs/evidence/static-native/engine-entry-chain-v1/native-boot-driver-build-v1/`.
 
 Not implemented / not claimed: the source-class `Festa` factory, constructor and
-step are not native; the 1783-entry constructor driver, the real context constructor
-plus runtime pre-create and the multiple sub-object dispatches behind `sFestaMain` are
-not wired, and the production Vita entry still links its old interpreter. Review
+step are not native; the 1783-entry constructor driver, the concrete `sFestaMain`
+constructor/factory/step, the required real platform operations and the multiple
+sub-object dispatches behind `sFestaMain` are not wired, and the production Vita
+entry still links its old interpreter. Review
 found an undefined `mhxx_boot_precreate_fn` and a `void` pre-create failure
 propagation in the header before the first formal compile; both were fixed from a
 fresh preimage with authorization, so this component has no failed formal build or
 smoke output. The 9 raw C11 `_Static_assert` entries remain, and the active LSP
 probe reports two `sys/cdefs.h` include-context findings on these two files while
 both real compilers pass — not an LSP-clean claim, and no configuration changed.
+
+## Boot context (`boot_context.[ch]`)
+
+Native control-flow projection of `0x0012ACD8` construction and `0x00127F24` prepare,
+plus the known query getters. Ordinary C over typed records; no `0x2480`-byte source
+image, CPU register array, guest executor, JIT or source-VA/vtable/address dispatch.
+
+| Original range | Role | Native entry |
+| --- | --- | --- |
+| `0x0012C154–0x0012C188` | base constructor: marker, C11 atomic init, byte 0 | base path |
+| `0x0012ACD8–0x0012ADAC` | full context constructor control flow | `mhxx_boot_context_construct()` |
+| `0x00127F24–0x00127F40` | prepare wrapper | `mhxx_boot_context_prepare()` |
+| `0x001017E0 / 0x00100B7C / 0x001012BC` | typed query, close/restart wrapper, flag query | query/getters |
+
+Control flow, in original order: base init → native context marker → `0x00DB4588`
+shutdown interface → instance `NULL` / early publish `0x00D3EF94` → bytes
+`+0x2424/25/26 = 0/1/0` → count `+0x414 = 0` and 256 `NULL` slots → `0x00D3EF98/9C`
+→ `+0x2448` exit ABSENT → `0x0012BA10` → required `0x0012B828`, `0x0012B9BC`,
+`0x0012C02C(16,16)`, `0x0012BAC4` (negative → `0x002E3DC8`), `0x002FF39A`,
+`0x00100218` (negative → `0x002E3DC8`), `0x00100194` → `0x001001B0`, `0x00304EF4`,
+`0x001001FC`, `0x001001D4` → mode 30 → `0x00100C40` → THIS. Each of the eight
+required operations and the two distinct reports (`0x00100F98`, `0x002E3DC8`) is a
+real capability in `mhxx_boot_context_deps`; `NULL` is missing, never a preset guard
+or default stub. The constructor stops at that VA as `INCOMPLETE` /
+`has_result == 0` and keeps earlier writes committed (no all-dependency preflight or
+rollback). `prepare()` writes `PREPARED` and publishes `0x00D308B0` only when the
+constructor actually completed; an incomplete frame stays early-published at
+`0x00D3EF94` but is not prepared.
+
+Memory: `mhxx_boot_globals` owns the shutdown interface, `source_word`, `word_9c`, the
+independent `query_service_word` (`0x00D3FA8C`), `target_word_014/018`, `exit_word`,
+`published`/`prepared`, and the boot-driver runtime view points at those same words.
+The frame has 256 real native pointer slots; finalizer `0x0012ADC0` indexes
+`+0x14 + 4*i` and reads count `+0x414`, so this is a pointer array, not a 1024-byte
+LP64 `memset`. The base lock is a C11 atomic word with owner/count 0 and byte 0: no
+OS mutex, `SceMutex`, recursive claim, lock/unlock/wait. Marker storage is an
+explicit `uint32_t` 0/1/2, never a source vtable address. The caller initializes
+frame/globals/platform to their defined zero state once, including the DATA-zero
+query word, and guarantees storage lifetimes; this is not a ready-state bypass.
+
+Query contract: `mhxx_app_query_request` is a real native object; `payload` is a
+borrowed native pointer valid for the call, `length` is 1/4/28, `size` is
+`length * 16 + 12`, and the native-only `reply_word_valid` /
+`payload_bytes_written` tail starts INVALID. Non-negative R0 without a reply and at
+least `length` bytes stops at `0x002E3F38` as `INCOMPLETE` / `has_result == 0` with
+no default byte; a legitimate negative R0 stays `has_result == 1` and may carry no
+payload. `0x001001B0` starts from the read-only `0x00C90990` `0xFFFFFFFF` and returns
+updated byte 3; `0x001001FC` queries 1 byte; `0x001001D4` queries 28 bytes but copies
+only 24 into `+0x2430..+0x2447`, with `+0x2448` separate. `0x00100B7C` saves the
+native output pointer across restart, queries via `0x001012BC`, calls `close_runtime`
+and returns the original query RC, not the close result. `0x001017E0` loads the owned
+independent `0x00D3FA8C` word after frame setup and request stores; it is not the
+`0x00D403A4` platform word. `0x0012BA10/0x0030B604` are ordinary load/check/store,
+not CAS; the startup caller must serialize them, and sticky native failure keeps
+guard 1 without turning cached BSS zero into completed initialization.
+
+Final validation by the parent: `native-boot-context-compile-v4` passes all 17
+compile/link/symbol stages (7 host, 8 ARM including unchanged `native_mutex`, SDK
+REL and symbols); only standard C `free`/`malloc`/`memset` remain unresolved.
+`native-boot-context-smoke-v3` links the seven host components and runs one controlled
+fixture, both exit 0. It checks partial construction, sticky failures, typed output,
+late service-word reload, source seed, 24-byte copy and successful prepare; three
+additional query failures retain their `0x002E3F38` cause through constructor/prepare
+without later writes. The eight completing platform operations are synthetic;
+neither error-report callback is installed or executed. No original image, ARM
+application, game, Vita3K or device ran. Earlier comment/enum compilation failures,
+the parent's fixture-signature failure, and actual partial-edit/process records
+remain preserved; passing checks do not imply a clean process.
+
+Limits: concrete `sFestaMain` constructor/factory/step/destructor, its multiple child
+dispatches, `0x00127A64` whole entry, the 1783-entry constructor driver, GXM/CG/audio/
+menu, native resource loading and a playable VPK remain unfinished; production Vita
+entry still links its old interpreter. Untested failure paths and real platform/game
+behavior are not accepted by these bounded compile and fixture results.

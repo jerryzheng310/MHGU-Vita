@@ -631,20 +631,65 @@ mhxx_app_call mhxx_app_release_platform_object(mhxx_app_state *state,
     return app_complete(result);
 }
 
-/* 0x002E3B48..0x002E3B52: 0x00100C70(live r0) then 0x002E3AE0; the value this
- * function returns is the runtime-cycle value; 0x00100C70's own result is dead. */
+/* 0x00100DD2..0x00100DDA (Thumb):
+ *   push {r4,lr} ; ldr r0,[r0,#0] ; blx 0x002E4C78 ; pop {r4,pc}
+ * 0x002E4C78 is the ARM wait itself: `svc 0x24 ; bx lr`.  This slice owns no
+ * native mapping for that OS wait, so the wrapper can perform the dereference
+ * but cannot produce its source result.  It reports the wait VA and never
+ * invents a negative Result, a handle or a zero success.  The 0x00100DD2 range
+ * mentioned in application_hooks.c is only a provenance note; no body there
+ * implements this wrapper. */
+static mhxx_app_call app_wait_platform_word(mhxx_app_state *state,
+                                            mhxx_app_stop *stop)
+{
+    uint32_t word = state->platform.word_00c; /* 0x00100DD4: ldr r0,[r0,#0] */
+
+    (void)word; /* consumed by the original `svc 0x24`; no native mapping */
+    return app_block(stop, 0x002E4C78u); /* 0x002E4C78 is the wait SVC */
+}
+
+/* 0x00100C70..0x00100C8E (Thumb), exact order:
+ *   0x00100C70 LDR R0,=0x00D403A0
+ *   0x00100C74 LDR R0,[R0]        the platform word is the ONLY input; the
+ *                                 incoming R0 is dead and is never read
+ *   0x00100C76 CMP R0,#0
+ *   0x00100C78 BEQ 0x00100C8E     zero word -> the original's own data 0
+ *   0x00100C7A..C80 R2 = R3 = -1  (not used by 0x00100DD2)
+ *   0x00100C82 BL 0x00100DD2      R0 = &0x00D403A0; wrapper dereferences again
+ *   0x00100C86 CMP R0,#0
+ *   0x00100C88 BGE 0x00100C8E
+ *   0x00100C8A BLX 0x002E3EA0     only with a genuine negative source RC
+ *   0x00100C8E POP {R4,PC}
+ * Because 0x002E4C78 is unmapped there is no genuine RC at all, so the
+ * 0x002E3EA0 branch is never taken with a fabricated value. */
+static mhxx_app_call app_refresh_platform_word(mhxx_app_state *state,
+                                               mhxx_app_stop *stop)
+{
+    uint32_t word = state->platform.word_00c; /* 0x00100C74 */
+
+    if (word == 0u) {
+        return app_complete(0u); /* 0x00100C78: genuine source data 0 */
+    }
+    return app_wait_platform_word(state, stop); /* 0x00100C82 -> 0x002E4C78 */
+}
+
+/* 0x002E3B48..0x002E3B52: BL 0x00100C70 then BL 0x002E3AE0.  0x00100C70 takes
+ * no live input word (0x00100C74 loads the platform word itself) and its result
+ * is dead; the value returned here is the runtime-cycle value. */
 mhxx_app_call mhxx_app_restart_runtime(mhxx_app_state *state,
                                        const mhxx_app_dependencies *deps,
-                                       mhxx_app_stop *stop,
-                                       uint32_t live_r0)
+                                       mhxx_app_stop *stop)
 {
+    mhxx_app_call refresh;
+
     if (!app_ready(stop)) {
         return app_unsupported();
     }
-    if (deps->at_00100C70 == NULL) {
-        return app_block(stop, 0x00100C70u);
+    refresh = app_refresh_platform_word(state, stop);
+    if (!app_ready(stop)) {
+        return app_unsupported();
     }
-    (void)deps->at_00100C70(deps->userdata, live_r0);
+    (void)refresh; /* 0x00100C70 returns void; its value is dead */
     return mhxx_app_runtime_cycle(state, deps, stop);
 }
 
@@ -992,8 +1037,9 @@ mhxx_app_outcome mhxx_application_init(mhxx_app_state *state,
         return mhxx_app_outcome_make(MHXX_NATIVE_STATUS_COMPLETE, 1, 0u, 0u);
     }
 
-    /* 0x00100112: bl 0x002E3B48 with the live R0 = 0 (the 0x00100260 result) */
-    call = mhxx_app_restart_runtime(state, deps, &stop, 0u);
+    /* 0x00100112: bl 0x002E3B48.  0x00100C70 starts with
+     * `LDR r0,=0x00D403A0 ; LDR r0,[r0]` and ignores its incoming R0. */
+    call = mhxx_app_restart_runtime(state, deps, &stop);
     if (!app_ready(&stop)) {
         return app_pending(&stop);
     }
@@ -1063,9 +1109,10 @@ mhxx_app_outcome mhxx_application_finalize(mhxx_app_state *state,
     }
     stop.original_va = 0u;
 
-    /* 0x00100166: mov r4,r0 ; 0x00100168: bl 0x002E3B48 with the live R0 = arg,
-     * which is the value 0x00100C70 observes. */
-    call = mhxx_app_restart_runtime(state, deps, &stop, arg);
+    /* 0x00100166: mov r4,r0 ; 0x00100168: bl 0x002E3B48.  The incoming R0 is
+     * saved for 0x001004BC below, not for 0x00100C70: that body loads its own
+     * 0x00D403A0 platform word and never reads the caller's word. */
+    call = mhxx_app_restart_runtime(state, deps, &stop);
     if (!app_ready(&stop)) {
         return app_pending(&stop);
     }
