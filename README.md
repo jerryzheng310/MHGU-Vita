@@ -28,6 +28,8 @@
 
 新的有界原生worker三前置 `src/recompiled/job_worker.[ch]` 已把`88052C` worker状态构造、`12C53C`栈子对象构造与`12C4F0`栈分配落为普通C：C11类型化线程／事件引用以ABSENT NULL初始化，源未写字段保持原样，固定LIVE槽5按u32回绕公式把16KiB请求扩为20KiB，并区分正常NULL分配失败与原生INCOMPLETE／待处理所有权。父变更TU宿主／ARM、SDK链接与符号四项全0，受控宿主550项PASS（仅合成分配器），不创建线程／事件、不伪造时钟或SceUID。`8815A0`真实R1=1与`881FF8` worker依赖已证，下一步是真正worker创建与编译入口；仍无VPK／设备／CG／菜单验收。
 
+新的有界原生worker同步与任务派发 `src/recompiled/worker_sync.[ch]`、`worker_dispatch.[ch]`（并修改`job_worker.[ch]`）已把worker事件字段改为两个32位原子字——状态位＋gate，不再借用内核句柄指针；guard的owner是C11 `_Thread_local`标记地址、depth为原子u32且只用分离load／store，gate快路径正v→−v CAS、慢路径负`v−1`登记后等待、唤醒`1−v`、释放仅`>1`唤醒一，flag1粘滞／flag0一次性，WAIT／SIGNAL／CLEAR按`2E5AD8/12D9C8/12EEB0`状态规则。任务派发用不可变编译绑定＋真实接收者＋raw32参数，生产`880A44`先self→2字64计数→binding→参数，消费先自增再选EmbeddedPending、invoke前清binding、成功或ABSENT后无条件self NULL；`1CC218`是池指针`C51040`后接`{1CC4A0,0}`，先前内联Pair推断已纠正，源`1CC4A0`未绑定。源SVC22的kernel R0被忽略；worker等待按ALL阈值0、timeout 0不是真实时钟；provider未绑定即在既有写入后以INCOMPLETE停在阻塞VA并保留guard，真实Vita Wait/Wake后端本批未实现。内存次序是C11 acquire/release的原生适配，不是原ARM屏障事实。父`worker-sync-dispatch-compile-v2`十项全0（宿主3＋ARM3＋SDK REL/nm＋真实SDK pthread REL/nm），但C11 TLS的emutls weak pthread虽由真实SDK `libpthread`及正常内核桩解析8项，`vitasdk_get_tls_data`等Crt／libc支持仍部分未定义，不是最终ELF、未验证逐线程TLS运行；`worker-sync-dispatch-smoke-v2`宿主0、165项PASS，只有脚本化合成宿主仲裁者，无真实内核等待／线程／事件／PSV／原ARM／游戏。生产入口仍旧解释器，无新VPK；下一正常实机仍是原版CG→可操作原版菜单＋音频。
+
 **继续优先完成主体移植代码，不扩大测试、检查器、报告或孤立SDK包装器。** 沿实际引擎／模块调用链推进资源与图形／音视频，只保留必要核验。完整要求见[要求](docs/requirements.md)。
 
 下一正常用户实机节点仍为**原版CG→可操作原版菜单，含同步、BGM／必要音效与GXM画面**，不按单bug或函数停点反复发包请用户测。

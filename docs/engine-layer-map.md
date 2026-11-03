@@ -6,7 +6,7 @@
 
 | 逻辑层 | 已核实内容 | 原生实现状态与限制 |
 | --- | --- | --- |
-| MT Framework相关的引擎基础结构 | `0x83FD00`登记类／类型描述符并维护父子、同桶两套链；`0x83FAF4`计算名称哈希；`0x83FB44`按完整32位ID查找；`83FB80/83FC40`按名称稳定重排默认根可达树的子链。原始类名及描述符虚表提供进一步连接证据。 | `src/recompiled/type_registry.[ch]`已还原登记／哈希／ID查找（原提交`737a47d`）及后续两处完整树排序。逻辑职责明确；原版正式类／符号名如`MTDTI`尚未证明，不冒称已恢复整套MT Framework；新增有界Job基础见2.5、worker三前置见2.6，其分配器叶子绑定仍未还原。 |
+| MT Framework相关的引擎基础结构 | `0x83FD00`登记类／类型描述符并维护父子、同桶两套链；`0x83FAF4`计算名称哈希；`0x83FB44`按完整32位ID查找；`83FB80/83FC40`按名称稳定重排默认根可达树的子链。原始类名及描述符虚表提供进一步连接证据。 | `src/recompiled/type_registry.[ch]`已还原登记／哈希／ID查找（原提交`737a47d`）及后续两处完整树排序。逻辑职责明确；原版正式类／符号名如`MTDTI`尚未证明，不冒称已恢复整套MT Framework；新增有界Job基础见2.5、worker三前置见2.6、worker同步／派发见2.7，其分配器叶子绑定仍未还原。 |
 | MHXX映像中的具体派生类型／游戏接入候选 | 原始NUL字符串`sFestaApplet`、其描述符构造函数、虚表、对象工厂与基类构造调用已关联。 | 这些具体构造体／工厂／控制器目前仅有静态证据，尚未原生还原；共用的启动上下文控制流见2.3，不等于具体类型已实现。名字本身不证明业务用途、是否可选、是否启动必经或是否游戏Main。也不证明该类型只存在于MHXX而非共用代码。 |
 | 应用／3DS平台接合层 | APT端口字符串、原SVC包装、应用状态与回调分派等平台职责已有证据。`0x100800`是端口名转发／锁存，`0x1009A8`是事件泵，不据此称为游戏Main。 | `application.[ch]`、`application_hooks.[ch]`、`svc_platform.[ch]`等已有有界原生实现，`boot_context.[ch]`又还原了启动上下文构造控制流与已知查询getter；但8项必需平台能力／2个错误报告和平台绑定仍不完整。不能把整个`0x100xxx`地址段一概归为已证明的Nintendo SDK符号，也不能把这些胶水算成玩法完成。 |
 
@@ -112,6 +112,18 @@ A5A804（ARM，分配工厂；仅描述若其被调用后的路径）
 栈分配按源u32取模`(((request+FFF) mod 2^32)&FFFFF000)+1000 mod 2^32`，`4000→5000`（16KiB→20KiB），对齐4096，不是worker尺寸；先写stack`+8`，再读LIVE固定槽5`[D858FC+14]`的ALLOC`+20`，无typeID／DTI选择器，也不是bootJob`+24`。该叶子是未还原的引擎分配器，不是平台SVC，也没有生产堆／默认malloc。回复全字段定义，先查status／has，保留非COMPLETE与pending所有权；COMPLETE/has1/NULL是正常BOOL0，非NULL需所有权／容量／对齐证明才BOOL1，缺回执／无效物理存储为INCOMPLETE/has0，不伪造BOOL0/1；回绕0仍调用provider；释放体未恢复，旧token由调用方显式保留。
 
 这一层仍属引擎基础worker／栈所有权，不等于线程已启动：`881FF8`在`882098`置`1C0=1`、`882140`读R1至`882190`无写，`8815A0`真实R1=1要求1个worker、20KiB栈、事件、`12C74C`线程创建与真实入口；该完整线程创建／运行路径尚未接通，本批仅恢复其栈请求与前置初始化。具体MHXX调用点的`JobThread`只是记录名，不是owner类型，具体构造未完成；新见原始C串`sApp::Item`（`B69208`，对应`DB0878`）与`sApp`（`B691EC`），`B69164`静态初始化序列已有捕获但尚未原生绑定，其BSS父DTI的类型名仍未证实，不外推官方`MT::`vendor类。原生Job环境只借用调用方已实际登记的原生DTI；当前宿主夹具提供合成描述符，不证明`DB0878`原类型已接入。平台侧内核线程／事件／时钟仍是缺口；`623AE4`频率`268111856`与有符号`BE5088`数学只有静态捕获，System单位／epoch绑定未验证，未知即INCOMPLETE，不伪造时钟／UID，也没有源ThreadHandle→SceUID强转。下一步是真正worker创建／编译入口，不是更多getter包装。
+
+### 2.7 worker同步原语、任务派发与平台等待叶子
+
+`worker_sync.[ch]`与`worker_dispatch.[ch]`新增、`job_worker.[ch]`修改：worker事件字段不再借用内核句柄指针，而是两个32位原子字——状态位与gate；guard用gate，owner是原子原生指针，depth是原子u32，只以分离load／store访问，不做复合RMW与owner校验。owner是C11 `_Thread_local`标记地址、按线程逻辑归属，不是Svc 37 ID或伪造0；初值1／NULL／0。线程字节`005`、停止字节`028`仍未由构造写出，`020`／`024`与停止字上半未触碰，`8815A0`以后才初始化且未移植；原生`sizeof`不是`0x44`。分层上必须区分：
+
+1. **引擎侧gate／guard／事件语义**：gate快路径正v→−v CAS，慢路径登记负`v−1`后等待，唤醒`1−v`，释放取负且仅`>1`唤醒一；无硬计数预算，gate 0按源自旋、不假yield。guard读TLS两次、第二次owner前有gate，depth 32位回绕，无owner校验／清理。flag1粘滞（−2清／1置）、flag0一次性（−1清／0置）；WAIT`2E5AD8`、SIGNAL`12D9C8`、CLEAR`12EEB0`按源状态规则还原（−2等一次即返回不重查、−1等待重读、0 CAS消费、1立即；signal缺唤醒保留gate；clear=1经gate锁存−2、=0非CAS存−1）。
+2. **任务队列**：不可变编译绑定＋真实原生接收者＋raw32参数，不解码源MFP。生产`880A44`先self→自增2字64计数→存binding／参数，u64回绕无atomic64；消费先自增再选EmbeddedPending，binding快照→invoke前清除→重载self／参数→SUCCESS／ABSENT后无条件self NULL；缺函数或未完成callee在consumed＋＋／clear后INCOMPLETE has0保留self，不伪造worker返回0。guard对全局`D3EDA4`与owner 10 flags独立重载保持源不平衡。
+3. **平台等待叶子**：源SVC22的kernel R0被忽略、回调只报原生状态；worker等待按ALL阈值0（不是未用−1变体）、timeout 0不是真实时钟。provider未绑定即在既有状态写入后以INCOMPLETE停在阻塞VA并保留guard，不finally解锁／回滚／默认唤醒成功——这是真正未还原的平台叶子，不是把已知函数体整体塞进回调。
+
+`1CC218`是池指针`C51040`后接`{1CC4A0,0}`；先前把内联Pair当实参的推断已按raw证据否定，参数`MOV 0`／`STR SP`是raw32零、未证明浮点，源`1CC4A0`本批未绑定。raw源成员调整量永不等于原生字节偏移；原生编译invoker与源动态目标只在边界出现。源Manager字段是本项自有原生视图，不是伪造完整Main；OwnerBase＋ConcreteVT＋`44`都直入`8808D0`，当前owner是`[D3EDB8]`单字段而非`*D3EDA8`，写者`88205C`已证，`count<=1`／N4重叠推断被否定。
+
+目标内存模型是原生次序适配：原捕获没有DMB；原生以C11 acquire／release gate／事件、原子原生指针与32位字对避免Vita多核C11 UB，分离load／store与源次序保留，普通store不额外加源锁／CAS，也不声称修复了源竞争；计数对在原生是两个字，不是宿主伪造64位原子。平台侧没有真实Vita Wait/Wake后端、真内核Arbiter、线程创建／启动或`1CC4A0`；`12C74C/8815A0`未做，完整`881FF8`、具体Main`1CC4DC/1CBDA4`、1783构造与GXM／CG／音频／菜单仍缺，生产入口仍旧解释器。
 
 ## 3. 不允许越过的推断
 

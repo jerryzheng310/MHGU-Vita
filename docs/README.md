@@ -36,6 +36,8 @@
 
 新的有界原生worker三前置 [`job_worker.[ch]`](../src/recompiled/README.md) 已把`88052C` worker状态构造、`12C53C`栈子对象构造与`12C4F0`栈分配落为普通C：类型化线程／事件引用为ABSENT NULL，源未写字段不memset，槽5按u32回绕把16KiB请求扩为20KiB，并区分正常NULL分配失败与原生INCOMPLETE／待处理所有权。父变更TU宿主／ARM、SDK链接与符号四项全0，受控宿主550项PASS但仅合成分配器；不创建线程／事件，不伪造时钟或SceUID。`8815A0`真实R1=1与`881FF8` worker依赖已证，下一步是真正worker创建／编译入口，仍无VPK／设备／CG／菜单结果。
 
+新的有界原生worker同步与派发 [`worker_sync.[ch]`](../src/recompiled/README.md)、`worker_dispatch.[ch]`（并修改`job_worker.[ch]`）把worker事件字段改为两个32位原子字——状态位＋gate，不再是内核句柄指针；guard的owner为C11 `_Thread_local`标记地址、depth为原子u32，gate快／慢路径与事件、WAIT／SIGNAL／CLEAR状态规则按源`2E5AD8/12D9C8/12EEB0`还原。任务派发用不可变编译绑定＋真实原生接收者＋raw32参数，生产先self→2字64计数→binding→参数，消费先自增、invoke前清binding、成功或ABSENT后无条件self NULL；`1CC218`的池指针＋`{1CC4A0,0}`对子已按raw纠正，源`1CC4A0`未绑定。源SVC22的kernel R0忽略、worker等待ALL阈值0、timeout非真实时钟；provider未绑定即在既有写入后以INCOMPLETE停在阻塞VA并保留guard，真实Vita Wait/Wake后端未实现，属未还原平台叶子。父`worker-sync-dispatch-compile-v2`十项全0，但C11 TLS只有真实SDK `libpthread`＋正常内核桩解析8项weak pthread，`vitasdk_get_tls_data`等Crt支持仍部分未定义，不是最终ELF；`smoke-v2`宿主165项PASS但只是合成宿主仲裁者，无真实内核等待／线程／事件／PSV／原ARM／游戏。生产Vita入口仍旧解释器，无新VPK；下一正常实机仍是原版CG→可操作原版菜单＋音频。
+
 ## 证据分类
 
 - 旧用户实机日志只绑定source927ff…与`0x12AAE4`底座，不是游戏画面／音频。

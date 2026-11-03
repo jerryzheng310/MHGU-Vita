@@ -35,14 +35,17 @@
  *     0x002E6048 store zero at block+4/+8 = worker+0x3C/+0x40.  The caller's
  *     R1 is ignored.  The native form is owned C11 atomic initialization of 0
  *     first, the two source pre-stores, then a relaxed atomic store of 1 and
- *     the two final zero words.  No lock/unlock/owner test/wait/readiness is
- *     provided.
+ *     the two final zero words.  This constructor itself provides no
+ *     lock/unlock/owner test/wait/readiness; worker_sync now implements the
+ *     real recursive guard enter/leave over these same three words.
  *   - The quoted source record figure 0x44 is provenance only.  No source
  *     write exists at +0x44.  No sizeof(mhxx_job_worker) == 0x44 assertion
  *     exists; native pointers are wider, and 0x002E6034's block+8 zero is the
  *     explicit +0x40 word rather than a +0x44 word.  Only source-written
  *     fields are initialized; the unwritten source bytes/words at
- *     +0x05..+0x0B and +0x1C..+0x2B are left unchanged, not memset.
+ *     +0x05..+0x0B and +0x1C..+0x2B are left unchanged by this constructor,
+ *     not memset; the known +0x20/+0x24/+0x28 roles are written later by the
+ *     real caller.
  *   - 0x0012C4F0 reads the LIVE fixed fifth slot at 0x00D858FC+0x14, not the
  *     job DTI selector and not job virtual +0x18/+0x24.  Only ALLOCATE at
  *     allocator +0x20 is a typed leaf.  Expanded size is
@@ -101,11 +104,12 @@
 #define MHXX_JOB_STACK_ALLOC_CALL_VA 0x0012C524u
 #define MHXX_JOB_STACK_ALLOC_RESULT_VA 0x0012C528u
 
-/* Forward declarations only.  The real SceUID/native thread/event backends are
- * not available in this slice.  A NULL pointer is ABSENT; it is not source UID
- * 0 and it is not a ready boolean.  No SceUID is typedef'd or fabricated. */
+/* Forward declaration only.  The real SceUID/native thread backend is not
+ * available in this slice.  A NULL pointer is ABSENT; it is not source UID 0
+ * and it is not a ready boolean.  No SceUID is typedef'd or fabricated.  The
+ * two event slots are NOT native event handles: they are the source VALUE
+ * pairs below. */
 typedef struct mhxx_job_native_thread mhxx_job_native_thread;
-typedef struct mhxx_job_native_event mhxx_job_native_event;
 
 /* Native-only logical identity marker for a stack object.  The storage is an
  * explicit uint32_t so a short-enum ABI cannot shrink it; the enum only names
@@ -131,41 +135,57 @@ typedef struct mhxx_job_stack {
     uint8_t reserved2;
 } mhxx_job_stack;
 
-/* One of the two source event slots at logical +0x0C/+0x10 and +0x14/+0x18.
- * A NULL ref is ABSENT: the constructor creates no event.  `state` is the
- * source word initialized to 0, not an event-ready flag. */
+/* One of the two source event VALUE pairs at logical +0x0C/+0x10 and
+ * +0x14/+0x18.  The source representation is two 32-bit words: `state_bits`
+ * is a signed state bit pattern (-1 = 0xFFFFFFFF, -2 = 0xFFFFFFFE; 0 and 1
+ * are the set states) and `gate` is the per-event u32 gate word.  Neither is a
+ * native event pointer, kernel UID, SceUID or ready boolean.  Both are C11
+ * atomics; the worker constructor initializes state then gate to zero, and
+ * 0x002E3E3C initializes gate to 1 first and then the state. */
 typedef struct mhxx_job_worker_event_slot {
-    mhxx_job_native_event *ref;
-    uint32_t state;
+    _Atomic uint32_t state_bits; /* logical +0x00 of the source pair */
+    _Atomic uint32_t gate;       /* logical +0x04 of the source pair */
 } mhxx_job_worker_event_slot;
 
-/* 0x002E6034 projection: one owned C11 atomic word and the two words the
- * helper zeroes at +4/+8.  The block base is logical worker +0x38, so the
- * three words are worker +0x38/+0x3C/+0x40.  This is NOT an OS mutex,
- * SceMutex, recursive lock or readiness object. */
+/* 0x002E6034 projection: the source gate word plus the owner/depth pair at
+ * block +4/+8.  The block base is logical worker +0x38, so the three source
+ * words are worker +0x38/+0x3C/+0x40; the same shape is borrowed for the
+ * manager guard at manager +0x04.  `word` is the gate word (positive =
+ * unlocked, negative = locked with the negated waiter/recursion count).
+ * `owner` is the actual native owner identity and `depth` is the recursion
+ * depth.  This slice formerly only initialized these fields; worker_sync now
+ * implements the real source recursive enter/leave operations.  It is NOT an
+ * OS mutex, SceMutex or readiness object.  owner/depth are separate relaxed
+ * atomic loads/stores (never fetch-add); the gate CAS acquire/release is what
+ * orders protected data. */
 typedef struct mhxx_job_worker_atomic_block {
-    _Atomic uint32_t word; /* logical worker +0x38, 0x0012DA80 stores 1 */
-    uint32_t zero_004;     /* logical worker +0x3C, 0x002E6044 stores 0 */
-    uint32_t zero_008;     /* logical worker +0x40, 0x002E6048 stores 0 */
+    _Atomic uint32_t word;  /* logical worker +0x38, source gate word */
+    _Atomic(void *) owner;  /* logical worker +0x3C, native owner id  */
+    _Atomic uint32_t depth; /* logical worker +0x40, recursion depth */
 } mhxx_job_worker_atomic_block;
 
 /* Native worker-state projection.  Known source layout:
- *   +0x00 typed native thread ref (ABSENT NULL), +0x04 byte 1,
- *   +0x0C/+0x10 event 0, +0x14/+0x18 event 1, +0x1C/+0x20/+0x24/+0x28 four
- *   source words the constructor never writes, +0x2C the embedded stack,
- *   +0x38 the owned atomic block: word +0x38, zero_004 +0x3C, zero_008
- *   +0x40.  No source +0x44 word is written.
- * The four unwritten u32 fields are explicit opaque native fields and are
- * NEVER touched by the constructor.  This is not a 0x44-byte word array and
+ *   +0x00 opaque native thread ref (ABSENT NULL), +0x04 source byte 1,
+ *   +0x05 source byte the constructor never writes, +0x06..+0x0B a source
+ *   gap that is not represented as a blob, +0x0C/+0x10 event 0 value pair,
+ *   +0x14/+0x18 event 1 value pair, +0x1C unwritten, +0x20 index, +0x24
+ *   enabled, +0x28 stop byte with three unwritten upper bytes, +0x2C the
+ *   embedded stack, +0x38 the owned guard block: gate +0x38, owner +0x3C,
+ *   depth +0x40.  No source +0x44 word is written.
+ * The constructor never touches byte_005, unwritten_01c, index_020,
+ * enabled_024, stop_byte or stop_upper; caller 0x008815A0 writes index,
+ * enabled and stop later.  This is not a 0x44-byte word array and
  * sizeof(mhxx_job_worker) is deliberately not asserted against 0x44. */
 typedef struct mhxx_job_worker {
     mhxx_job_native_thread *thread;       /* logical +0x00, ABSENT = NULL   */
     uint8_t byte_004;                     /* logical +0x04, source byte 1  */
+    uint8_t byte_005;                     /* logical +0x05, left unchanged */
     mhxx_job_worker_event_slot events[2]; /* logical +0x0C..+0x1B           */
     uint32_t unwritten_01c;               /* logical +0x1C, left unchanged */
-    uint32_t unwritten_020;               /* logical +0x20, left unchanged */
-    uint32_t unwritten_024;               /* logical +0x24, left unchanged */
-    uint32_t unwritten_028;               /* logical +0x28, left unchanged */
+    uint32_t index_020;                   /* logical +0x20, caller-written */
+    uint32_t enabled_024;                 /* logical +0x24, caller-written */
+    _Atomic uint8_t stop_byte;            /* logical +0x28, caller-written */
+    uint8_t stop_upper[3];                /* logical +0x29..+0x2B, unwritten */
     mhxx_job_stack stack;                 /* logical +0x2C                 */
     mhxx_job_worker_atomic_block atomic_state; /* logical +0x38            */
 } mhxx_job_worker;
@@ -192,20 +212,47 @@ _Static_assert(offsetof(mhxx_job_stack, size) >
                "the source size follows the data pointer");
 _Static_assert(offsetof(mhxx_job_worker, thread) == 0u,
                "the source thread ref must be the first worker field");
-_Static_assert(offsetof(mhxx_job_worker, events) >
+_Static_assert(offsetof(mhxx_job_worker, byte_005) >
                    offsetof(mhxx_job_worker, byte_004),
-               "the source event slots follow the source byte");
+               "the source byte 5 follows the source byte 4");
+_Static_assert(offsetof(mhxx_job_worker, events) >
+                   offsetof(mhxx_job_worker, byte_005),
+               "the source event slots follow the source bytes");
+_Static_assert(offsetof(mhxx_job_worker, index_020) >
+                   offsetof(mhxx_job_worker, unwritten_01c),
+               "the source index follows the unwritten source word");
+_Static_assert(offsetof(mhxx_job_worker, enabled_024) >
+                   offsetof(mhxx_job_worker, index_020),
+               "the source enabled word follows the source index");
+_Static_assert(offsetof(mhxx_job_worker, stop_byte) >
+                   offsetof(mhxx_job_worker, enabled_024),
+               "the source stop byte follows the source enabled word");
 _Static_assert(offsetof(mhxx_job_worker, stack) >
-                   offsetof(mhxx_job_worker, unwritten_028),
-               "the embedded stack follows the four unwritten source words");
+                   offsetof(mhxx_job_worker, stop_upper),
+               "the embedded stack follows the source stop-byte trio");
 _Static_assert(offsetof(mhxx_job_worker, atomic_state) >=
                    offsetof(mhxx_job_worker, stack) +
                        sizeof(mhxx_job_stack),
-               "the atomic block follows the embedded source stack");
-_Static_assert(offsetof(mhxx_job_worker_atomic_block, zero_004) == 4u,
-               "the first zero word must stay at atomic block +4");
-_Static_assert(offsetof(mhxx_job_worker_atomic_block, zero_008) == 8u,
-               "the second zero word must stay at atomic block +8");
+               "the guard block follows the embedded source stack");
+_Static_assert(sizeof(_Atomic(void *)) == sizeof(void *),
+               "the native owner identity must keep the actual pointer width");
+_Static_assert(_Alignof(_Atomic(void *)) == _Alignof(void *),
+               "the native owner identity must keep the actual pointer alignment");
+_Static_assert(offsetof(mhxx_job_worker_atomic_block, owner) >=
+                   sizeof(_Atomic uint32_t),
+               "the owner word follows the source gate word");
+_Static_assert(offsetof(mhxx_job_worker_atomic_block, depth) >=
+                   offsetof(mhxx_job_worker_atomic_block, owner) +
+                       sizeof(_Atomic(void *)),
+               "the depth word follows the native owner identity");
+_Static_assert(sizeof(_Atomic uint8_t) == 1u,
+               "the source stop byte must stay exactly one byte");
+_Static_assert(_Alignof(_Atomic uint8_t) == 1u,
+               "the source stop byte must stay byte aligned");
+_Static_assert(offsetof(mhxx_job_worker_event_slot, gate) >=
+                   offsetof(mhxx_job_worker_event_slot, state_bits) +
+                       sizeof(_Atomic uint32_t),
+               "the source event gate follows the state bit pattern");
 _Static_assert(MHXX_JOB_STACK_ALLOCATOR_SLOT == 5u,
                "the source fixed allocator slot is slot 5");
 _Static_assert(MHXX_JOB_STACK_ALIGNMENT == 4096u,
@@ -300,10 +347,12 @@ mhxx_native_status mhxx_job_stack_construct(mhxx_job_stack *stack);
  * It does not expose or forge a separate SourceResult or turn native status
  * 0/1 into a source Rc: the caller already holds the input native worker
  * pointer, so it can recover the source THIS from that pointer.  It creates no
- * thread and no event, and it does not touch the four unwritten source words
- * or the source byte gap.  COMPLETE means the real source-written field bodies
- * (including the atomic tail) ran; it does NOT mean a thread started, an event
- * exists, or the Main/OS is ready. */
+ * native thread and no OS/kernel event; the two event VALUE pairs are plain
+ * source words initialized to zero.  It does not touch byte_005, the source
+ * gap, unwritten_01c, index_020, enabled_024, stop_byte or stop_upper.
+ * COMPLETE means the real source-written field bodies (including the atomic
+ * tail) ran; it does NOT mean a thread started, an event exists, or the
+ * Main/OS is ready. */
 mhxx_native_status mhxx_job_worker_construct(mhxx_job_worker *worker);
 
 /* Recovered 0x0012C4F0..0x0012C534.  `requested_bytes` is source R1.  The

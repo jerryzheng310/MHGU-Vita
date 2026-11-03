@@ -63,15 +63,17 @@ mhxx_native_status mhxx_job_worker_construct(mhxx_job_worker *worker)
     /* 0x0088053C: logical +0x04 byte = 1. */
     worker->byte_004 = 1u;
     /* 0x00880540/544/548/54C: logical +0x0C/+0x10/+0x14/+0x18 = 0.  These are
-     * two ABSENT event refs with zero state words, not created events. */
-    worker->events[0].ref = NULL;
-    worker->events[0].state = 0u;
-    worker->events[1].ref = NULL;
-    worker->events[1].state = 0u;
+     * the two source event VALUE pairs, each cleared as state then gate.  This
+     * is a genuine two-word clear, not native event creation and not an
+     * event-ready/valid flag. */
+    atomic_init(&worker->events[0].state_bits, 0u);
+    atomic_init(&worker->events[0].gate, 0u);
+    atomic_init(&worker->events[1].state_bits, 0u);
+    atomic_init(&worker->events[1].gate, 0u);
 
-    /* The source words at +0x1C/+0x20/+0x24/+0x28 and the +0x05..+0x0B gap are
-     * deliberately untouched.  There is no memset and no clearing of any
-     * unwritten field. */
+    /* The source byte at +0x05, the +0x06..+0x0B gap, +0x1C, +0x20, +0x24,
+     * +0x28 and the three upper stop-byte bytes are deliberately untouched.
+     * There is no memset and no clearing of any unwritten field. */
 
     /* 0x00880550/554: call the stack constructor at worker +0x2C. */
     stack_status = mhxx_job_stack_construct(&worker->stack);
@@ -81,14 +83,14 @@ mhxx_native_status mhxx_job_worker_construct(mhxx_job_worker *worker)
 
     /* 0x0088055C: STR r4,[r0,#0xC]! with r0 = worker+0x2C stores 0 at
      * logical +0x38 and writes back r0 = worker+0x38; 0x00880564 stores
-     * 0xFFFFFFFF at +0x40 and 0x00880568 stores 0 at +0x3C.  The C11 atomic
-     * word is logically +0x38, so its first source pre-store is represented
-     * by atomic_init(0).  This freshly owned constructor is quiescent and not
-     * concurrently observable, so initializing the atomic once here and then
-     * storing 1 below is safe (no double init, no uninitialized atomic store). */
+     * 0xFFFFFFFF at +0x40 and 0x00880568 stores 0 at +0x3C.  The source order
+     * is therefore gate 0, depth 0xFFFFFFFF, owner NULL first; the C11 atomics
+     * are initialized once in that order.  This freshly owned constructor is
+     * quiescent and not concurrently observable, so initializing each atomic
+     * once here and then storing the final source values is safe. */
     atomic_init(&worker->atomic_state.word, 0u);
-    worker->atomic_state.zero_008 = UINT32_MAX;
-    worker->atomic_state.zero_004 = 0u;
+    atomic_init(&worker->atomic_state.depth, UINT32_MAX);
+    atomic_init(&worker->atomic_state.owner, NULL);
 
     /* 0x0088056C: BL 0x002E6034 with r0 = worker+0x38, NOT worker+0x3C.
      * 0x0012DA80 loads R1=1 and LDREX/STREX stores 1 at block+0 = +0x38;
@@ -96,11 +98,14 @@ mhxx_native_status mhxx_job_worker_construct(mhxx_job_worker *worker)
      * R1 is ignored because the helper loads its own 1; this is an LDREX/STREX
      * store, not a CAS, and no kernel UID/clock is fabricated.  No +0x44 word
      * is written and no OS mutex/readiness object is created.  The final owned
-     * atomic state is +0x38 = 1, +0x3C = 0, +0x40 = 0. */
+     * guard state is +0x38 = 1, owner +0x3C = NULL, depth +0x40 = 0.  The
+     * recursive enter/leave operations are in worker_sync, not here. */
     atomic_store_explicit(&worker->atomic_state.word, 1u,
                           memory_order_relaxed);
-    worker->atomic_state.zero_004 = 0u;
-    worker->atomic_state.zero_008 = 0u;
+    atomic_store_explicit(&worker->atomic_state.owner, NULL,
+                          memory_order_relaxed);
+    atomic_store_explicit(&worker->atomic_state.depth, 0u,
+                          memory_order_relaxed);
 
     /* 0x00880570/574: MOV r0, r5; POP returns worker (source THIS).  This
      * public status-only boundary does not expose or forge a SourceR0; the

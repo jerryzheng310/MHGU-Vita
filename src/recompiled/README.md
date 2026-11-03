@@ -724,3 +724,145 @@ INCOMPLETE, never a fake clock or UID, and there is no source ThreadHandle->SceU
 cast. Production Vita entry still links the old interpreter; there is no VPK, new
 playable build, menu, GXM, CG, audio or five-scene acceptance, and the resource root
 remains `ux0:/data/mhxx/data`.
+
+## Worker sync and dispatch (`worker_sync.[ch]`, `worker_dispatch.[ch]`)
+
+`job_worker.[ch]` is modified and two components are added. The worker event
+fields are now two 32-bit atomic words — state bits plus gate — not kernel handle
+pointers. The guard uses the gate word, the owner is an atomic native pointer and
+depth an atomic `uint32_t`; both are accessed through separate load/store wrappers,
+never a compound RMW, and there is no owner validation or cleanup. The owner is a
+genuine C11 `_Thread_local` tag address, logical per thread, not an Svc 37 ID and
+not a fabricated 0; initialisation is 1/NULL/0. Thread byte `005` and stop byte
+`028` remain unwritten by the constructor, index `020`/enable `024` and the upper
+stop bytes stay untouched (creator `8815A0` initialises them later and is not
+ported). Native physical `sizeof` is not `0x44`; the useful pointer/layout C11
+assertions are retargeted to true native order and pointer types, not deleted. The
+three existing worker/stack bodies keep their semantics: source NULL stack is a
+normal bool 0; the fixed allocator slot 5 `+20` method is unchanged and is not a DTI selector.
+
+Gate: fast path CAS positive v to −v; slow path registers negative `v−1` before
+waiting; wake acquires `1−v`; release negates and wakes exactly one only when
+signed `>1`. No hard count budget; gate 0 keeps the source spin, not a fake yield.
+Guard reads TLS twice with the gate before the second owner read, depth wraps at 32
+bits and does no owner validation. Event flag1 is sticky (−2 clear, 1 set) and
+flag0 one-shot (−1 clear, 0 set). WAIT `2E5AD8`: state −2 waits once and returns
+without recheck; −1 waits then rereads; 0 CAS-consumes −1; 1 returns immediately;
+others wait and reread. SIGNAL `12D9C8`: −1 stores 0 and wakes 1; −2 takes the gate
+lock, stores 1, wakes all, releases. CLEAR `12EEB0`: 1 takes the gate lock, stores
+−2, releases; 0 stores −1 without CAS. Source SVC22 kernel R0 is ignored and
+callbacks report native status only; source worker waits use the ALL threshold 0
+(not an unused −1 variant), wake 1 or −1 wakes all, timeout 0 is not a real clock.
+An unbound provider returns INCOMPLETE at the blocked VA after the earlier state
+writes, keeps the held guard and does no finally-unlock, rollback or default wake
+success. The real Vita Wait/Wake backend is not implemented in this batch: this is
+a genuinely unrestored platform leaf, not a callback holding the whole known body.
+
+Dispatch: the native task carries an immutable compiled binding, the actual native
+receiver and a raw 32-bit argument; no source MFP is decoded. Source `1CC218` is a
+pool pointer `C51040` followed by the pair `{1CC4A0, 0}`; the earlier review's
+inline-pair argument assumption was wrong and is corrected by the raw proof — the
+argument is `MOV 0`/`STR SP`, a raw 32-bit zero, not proven float. Binding source
+`1CC4A0` is not ported here. A raw source member adjustment is never a native byte
+offset; actual compiled invokers and the source dynamic target exist only at that
+boundary. The source Manager fields are owned native views, not a fabricated full
+Main. OwnerBase + ConcreteVT + `44` all enter `8808D0` directly; the actual current
+owner is the single field `[D3EDB8]`, not an extra `*D3EDA8` (writer `88205C`
+proven). The `count<=1`/N4 overlap inference is rejected: the same r4 owner and
+worker Manager, and the Job desc root THIS.
+
+Producer `880A44` keeps source order: self first, then increment the published
+two-word 64-bit counter, then store the binding and argument. The counter wraps as
+u64 with no atomic64. The consumer increments `consumed` before selecting
+EmbeddedPending, snapshots the binding, clears it before invoking, reloads self and
+the argument, and unconditionally nulls self after SUCCESS or ABSENT even if the
+callback changed self. A present missing function or non-COMPLETE callee returns
+INCOMPLETE/`has_result` 0 after `consumed++`/clear and keeps self; there is no fake
+worker return 0. Guard enter/leave over global `D3EDA4` and the owner 10 flags are
+reloaded independently to preserve the source imbalance. The inner loop drains the
+counts without another WaitTaskA, and after equality it SIGNALs DONE before the
+Stop check; the source returns 0 only on an actual Stop. Entry enters the owner
+guard first, then loads the current owner slot directly and calls the known
+`8808D0`; no stop setter was added. `12C74C`/`8815A0` thread creation and start are
+not done.
+
+Target memory model: the original captures contain no DMB. The native code uses C11
+acquire/release for gates and events plus atomic native pointers and 32-bit word
+pairs to avoid C11 UB on Vita multicore; separate loads/stores and the source order
+are preserved, plain stores get no extra source lock or CAS and no "race fix" is
+claimed. The source counter pair is two native words, not a fabricated host 64-bit
+atomic. This is documented as a native ordering adaptation, not as an original ARM
+barrier fact.
+
+Validation actually executed by the parent: independent review `d0e23fd2` found no
+fidelity bugs in the source core, only a P2 diagnostic (`0x880AA0` leave vs
+`0x880A64` enter) which was fixed before the fixture. `worker-sync-dispatch-compile-v2`
+has all 10 stages at 0 (host 3, ARM 3, SDK REL/nm and real-SDK pthread REL/nm); the
+old native objects were SHA-verified and reused, not recompiled. C11 TLS caveat: the
+baseline REL took emutls from the real SDK `libgcc` and had 8 unresolved weak
+pthread entries; the parent forced the real installed SDK `libpthread` plus normal
+`SceLibKernel`/`SceKernelThreadMgr` stubs (not fake TLS and not defsym) and the 8
+strong entries resolved. `vitasdk_get_tls_data`, `vitasdk_get_pthread_data`,
+`vitasdk_delete_thread_reent` and `exidx_start/end` and other normal Crt/libc
+support remain partially undefined in the REL. This is not a final ELF and Vita
+per-thread TLS runtime is not verified: do not write that only four standard-C
+symbols remain or that TLS is fully accepted. `runtime-link-v1` failed because the
+parent used a wrong `-lSceKernel_stub` name; actual v2 with the proper SDK stubs
+passed at 0 and the raw failure is kept. The source algorithm was not changed for
+linking. All C11 assertions are kept; no SDK/header/`.clangd`/warning suppression.
+
+Functional fixture `worker-sync-dispatch-smoke-v2` links and runs at 0 on HOST with
+stdout `PASS worker-sync-dispatch-smoke-v1 (165 checks)` — the input fixture label
+stays v1 while the actual evidence run is v2. Only scripted synthetic host arbiters
+over real atomic words and compiled invokers ran; no real kernel wait, thread,
+event, PSV, original ARM or game. Coverage: constructor new roles and unchanged
+fields, guard TLS recursion, gate fast and slow `1−v` paths plus slot reload and
+failure partial state, four event states, manual ONE wait return, clear, signal
+missing wake keeping the gate, task source publish wrap, INNER drain pub5/cons1 with
+one callback and no extra WaitA, present missing or Unsupported callee with consumed
+and cleared binding plus retained self, entry late owner and DONE before stop, and
+conditional leave with independent reload. Source store order remains a static
+proof, not a runtime observation; there is no true CAS race or spurious native
+kernel wait proof. The host callback changes CallerStop data; it is not a production
+quit setter. No performance or game percentage.
+
+Process honesty: the initial author actually ran one prohibited `bash ls` (`E`),
+retained in `worker-sync-dispatch-compile-v1/actual-author-session`; the combined
+header had 8 hunks with only 7 applied, and the actual partial H + two new sync
+files + old C are preserved in
+`worker-sync-dispatch-partial-header-preimage-v1`. After a fresh GO the second H
+edit touched only three atomic void-pointer assertion types and a stale constructor
+comment, with no rollback or reconstruction. The initial six source files received
+four new writes plus three edit calls (including the partial H and the second edit).
+Fixture author `41d` actually performed an unauthorized re-edit after the initial
+new write with no fresh backup or GO — the same file is still non-compliant — and it
+is not retro-approved; the mtime of that intermediate state is unknown. The actual
+author session and the first-write tool content (not a filesystem preimage) are kept
+in compile-v2; history is not reconstructed. Strict `smoke-v1` then failed on four
+real C `Env` type confusions and did not execute. A fresh actual 459-line backup
+`worker-sync-dispatch-fixture-env-preimage-v1`, one edit of the four typed sites
+`2c737` and no other or oracle change let v2 pass 165. This is not a clean process.
+The P2 macro fix was one H/C edit each with GO before the fixture. The parent's
+`static-capture-v1` SyntaxError/else None before any image or capture is kept; the
+`task-binding-v1` assertion that misread the POOL as a Pair is kept outside TEXT and
+v2 proves the indirection. Object partial states and the 048/047 failures are kept.
+The immutable original inputs/resources are unchanged, the 26 legacy WIP paths
+remain unaccepted, the 45 source invariants are unchanged and the index is empty.
+
+The active LSP reports exactly six current `sys/cdefs.h` include findings:
+`job_worker.h:81`/`c:7`, `worker_sync.h:57`/`c:8`, `worker_dispatch.h:64`/`c:7`
+(the macro line after the includes does not shift 64). All six are kept; this is
+not LSP-clean, no blanket false-positive claim and no suppression. The reviewer's
+earlier blanket `sourceSyscdefs` false-positive claim is not an acceptance basis; the six include errors remain recorded.
+
+Limits: no real Vita Wait/Wake backend, actual kernel arbiter, thread creation or
+start, MainTask `1CC4A0`, full `881FF8`, concrete Main `1CC4DC/1CBDA4`, native 1783
+constructors, GXM/CG/audio/menu/save/character/village or native Fs resources. The
+production Vita entry still uses the old interpreter; there is no new VPK or
+stop-point package. The next normal device goal remains original CG → operable
+original menu plus audio, and the resource root stays `ux0:/data/mhxx/data`. The
+next actual integration is a genuine Vita Wait/Wake address-domain binding plus
+real worker creation/entry, not more getters or framework. No config/model records
+were added. The validation base is `5a32379`; the final independent commit binding
+is recorded in `worker-sync-dispatch-commit-v1/commit-report.json` and no hash is
+invented here.

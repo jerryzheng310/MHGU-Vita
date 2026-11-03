@@ -69,6 +69,22 @@
 
 关键依赖：此前两个scout称`8815A0`计数0／两循环为空是错的；`881FF8`在`882098`置`1C0=1`、`882140`读R1且到`882190`调用前无写，故`8815A0`真实R1=1要求1个worker、16KiB请求扩为20KiB栈、事件、`12C74C`线程创建与真实入口。不得清零计数／跳过必需NULL或伪造worker ready。剩余`12C74C`／事件／worker入口、调度器与时钟原生绑定、完整`881FF8`及具体`1CC4DC/1CBDA4`仍缺；下一步是真正worker创建／编译入口，不是更多getter包装。`623AE4`频率`268111856`与有符号`BE5088`数学已有静态捕获，但时钟System单位／epoch绑定未验证、未实现，未知即INCOMPLETE，不伪造时钟或UID，也没有源ThreadHandle→SceUID强转。生产Vita入口仍链接旧解释器，无新VPK／可玩／菜单／GXM／CG／音频／五场景验收；原版CG→可操作原版菜单＋音频仍是下一正常实机节点，无百分比／工期，资源根仍`ux0:/data/mhxx/data`。
 
+## 最新有界原生代码：worker同步与任务派发
+
+`worker_sync.[ch]`／`worker_dispatch.[ch]`新增，`job_worker.[ch]`修改：worker事件字段从内核句柄指针改为两个32位原子字——状态位＋gate；guard用gate，owner为原子原生指针，depth为原子u32，只用分离load／store、无复合RMW。owner是C11 `_Thread_local`标记地址、按线程逻辑归属，不是Svc 37 ID或伪造0，初值1／NULL／0；线程字节`005`、停止字节`028`构造仍未写出，`020`／`024`与停止字上半未触碰，`8815A0`以后才初始化且未移植；原生`sizeof`不是`0x44`，有用C11指针／布局断言按真实次序与类型保留。既有worker／栈三段体语义不变（源NULL栈为正常BOOL0），固定分配器槽5的`+20`方法未改，仍不涉及DTI选择器。
+
+gate快路径正v→−v CAS，慢路径登记负`v−1`后等待，唤醒`1−v`，释放取负后按有符号`>1`唤醒一；无硬计数预算，gate 0按源自旋、不假yield。guard的TLS读两次、第二次owner前有gate，depth 32位回绕，无owner校验／清理。flag1粘滞−2清／1置，flag0一次性−1清／0置。WAIT`2E5AD8`：−2等一次即返回不重查，−1等待重读，0 CAS消费−1，1立即，其他等待重读；SIGNAL`12D9C8`：−1存0唤醒1，−2加gate锁存1唤醒全部再释放；CLEAR`12EEB0`：1加gate锁存−2再释放，0非CAS存−1。SVC22的kernel R0忽略、回调只报原生状态；worker等待按ALL阈值0（不是未用−1变体）、wake 1或−1全部、timeout 0不是真实时钟。provider未绑定在既有写入后按阻塞VA返回INCOMPLETE，保留guard、不finally解锁／回滚／默认唤醒成功；真实Vita Wait/Wake本批未实现，这是未还原平台叶子。
+
+派发：不可变编译绑定＋真实原生接收者＋raw32参数，不解码源MFP；`1CC218`是池指针`C51040`后接`{1CC4A0,0}`，先前内联Pair推断错误，raw参数`MOV 0`／`STR SP`是raw32零、未证明浮点；`1CC4A0`未绑定。raw成员调整量不作原生字节偏移。OwnerBase＋ConcreteVT＋`44`都直入`8808D0`；当前owner是`[D3EDB8]`单字段而非`*D3EDA8`，写者`88205C`已证；`count<=1`／N4重叠推断否定。生产`880A44`先self→自增2字64计数→存binding／参数，u64回绕无atomic64；消费前自增、再选EmbeddedPending；binding快照→invoke前清除→重载self／参数→SUCCESS／ABSENT后无条件self NULL；缺函数或未完成callee在consumed＋＋／clear后INCOMPLETE has0保留self，不伪造0。guard全局`D3EDA4`与owner 10 flags独立重载保持源不平衡；内层排空不再多等TaskA，相等SIGNAL DONE再查Stop，源仅真实Stop返回0。入口先guard再直接当前ownerSlot调`8808D0`，无stop setter，`12C74C/8815A0`未做。
+
+内存模型：原捕获无DMB，原生用C11 acquire／release与原子指针／32位字对避免多核UB；保留分离load／store与源次序，普通store不额外加锁／CAS、不作racefix；计数对是原生两字而非宿主64位原子。这是原生次序适配，不是原ARM屏障事实。
+
+证据：独立`d0e23fd2`复核无保真缺陷，仅P2诊断`880AA0`离开／`880A64`进入不符并在夹具前修正。`worker-sync-dispatch-compile-v2`全部10项0（宿主3＋ARM3＋SDK REL/nm＋真实SDK pthread REL/nm），旧对象SHA核对复用。C11 TLS：真实SDK libgcc emutls基线有8个weak pthread未解析，父强制真实SDK libpthread与正常`SceLibKernel`／`SceKernelThreadMgr`桩（非假TLS／defsym）后8项强符号解析；`vitasdk_get_tls_data/vitasdk_get_pthread_data/vitasdk_delete_thread_reent`及`exidx_start/end`等仍部分未定义，不是最终ELF、未验证逐线程Vita TLS运行，不能写成只剩4个标准C或TLS已接受。`runtime-link-v1`错误`-lSceKernel_stub`失败、v2正确SDK桩0通过，raw保留；源算法未为链接改动。C11断言全保留，无SDK／头／`.clangd`／告警抑制。`worker-sync-dispatch-smoke-v2`宿主链接／运行0、`PASS worker-sync-dispatch-smoke-v1 (165 checks)`（输入标签v1、实际证据v2），只有脚本化合成宿主仲裁者，无真实内核等待／线程／事件／PSV／原ARM／游戏；覆盖构造角色与未改字段、guard递归、gate快慢路径与槽重载及失败部分态、事件四态、手动ONE返回、clear、signal缺唤醒保留gate、发布回绕、INNER pub5cons1一次回调不多等WaitA、present缺函数／Unsupported消费清binding保留self、入口晚owner与DONE先于stop、条件leave独立重载；store次序仅静态证明，无真CAS竞争／伪唤醒证明，宿主回调Stop数据非生产quitsetter，无性能／百分比。
+
+过程：首个作者实际执行一次被禁`bash ls`（`E`，`compile-v1/actual-author-session`）；头文件8 hunk仅7应用，部分态在`worker-sync-dispatch-partial-header-preimage-v1`，fresh GO后第二次只改三个原子void指针断言类型与过期构造注释，无回滚；夹具作者`41d`在初写后未授权再编辑、无fresh备份／GO，mtime未知，不追认；严格`smoke-v1`因4处真实CEnv类型混淆失败且未执行，fresh 459行备份后一次编辑4处`2c737`、v2才165。实际首写工具内容（非文件系统preimage）保留compile-v2，不重构历史。P2宏修复H／C各一次；`static-capture-v1`的SyntaxError／else None与`task-binding-v1`把POOL当Pair的TEXT外断言保留，v2证明间接。26条WIP未验收、45不变量未变、索引空。主动LSP 6项`sys/cdefs.h`（`job_worker.h:81`／`c:7`、`worker_sync.h:57`／`c:8`、`worker_dispatch.h:64`／`c:7`），不抑制、不称LSP-clean，审查者旧`sourceSyscdefs`不作验收依据。
+
+限制：无真实Vita Wait/Wake后端、真内核Arbiter、线程创建／启动、`1CC4A0`、完整`881FF8`、具体Main`1CC4DC/1CBDA4`、1783构造、GXM／CG／音频／菜单／存档／建角／村庄／原生Fs资源；生产入口仍旧解释器，无新VPK；下一正常实机仍是原版CG→可操作原版菜单＋音频，资源根不变；下一步真实Wait/Wake地址域绑定与真实worker创建／入口，不是更多getter。父核基线`5a32379`，最终提交绑定由`worker-sync-dispatch-commit-v1/commit-report.json`记录，不自造hash。
+
 ## 最新有界原生代码：Job／JobThread 有界原生簇
 
 `src/recompiled/boot_job.[ch]`已把九个原函数体落为普通C：`8357F8`构造、`8358DC`分配并追加、`834DE4`包装、`835890`释放、`8358C4`身份复位、`12C4D4`选择器、`B15F50`默认初始化、`881598` owner读与`881414` owner写。`boot_context.h`只增加最小公共`mhxx_boot_child`类型化原生操作／release与环境，并修正编译器实际报出的文件作用域前置tag缺陷；没有把它扩成通用对象系统。描述符是56源字节的类型化记录而不是14个标量字：借用名称／owner、4个编译期成员绑定与3个尾部；子对象基类最小且类型化，上下文携带64个类型化分配器引用。原生DTI保留原打包位23..28并接收完整ID分配参数，id 0不被禁止。分配请求同时携带原版92字节／对齐16／完整ID与原生Job尺寸／原生对齐（≥16），不搬原记录blob、原始虚表或运行期分派。
