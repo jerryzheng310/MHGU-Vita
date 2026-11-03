@@ -21,6 +21,14 @@
 
 本项原作者曾尝试被禁止的`bash ls`，工具实际阻止、未执行；另对新C文件未经fresh备份／事前许可追加编辑。实际最终盘面与会话已保存，缺失中间盘面不重构、不追认许可，编译通过不抹掉过程偏差。详见[本项证据](evidence/static-native/engine-entry-chain-v1/)。
 
+## 最新有界原生代码：类／类型描述符注册表核心
+
+`src/recompiled/type_registry.[ch]`把原版注册`0x0083FD00–0x0083FE04`、名称哈希`0x0083FAF4–0x0083FB3C`与ID查表`0x0083FB44–0x0083FB78`还原为普通C。这是引擎侧类元数据基础，不是新增的SDK getter／wrapper：原生上下文自有构造前根（原`D84F6C`等价）与256个桶指针（原`D84F8C`等价）的零初始化存储，没有通用VA→指针、CPU寄存器数组或guest执行器。七个语义入参加上下文按`r0` this、`r1` name、`r2` parent、`r3` size与三个栈字（显式ID／flags／kind）保持。语义按原序落地：两阶段打包字写入、parent为NULL时改用自有根、兄弟与桶链分别追加、ID按完整32位查表、重复ID仍调名称比较但忽略其结果因此不去重；默认根不是伪类或工厂，子项可先于尚未注册的父登记，父构造后注册保留其子链。名称哈希CRC表`C84E6C` 256项与镜像逐位一致，多项式`EDB88320`、无最终异或；自动ID取种子`FFFFFFFF`与`7FFFFFFF`，非零显式ID（含`FFFFFFFF`）原样保留。所有源地址仅为identity／溯源，不转成函数指针。边界：官方类／符号名`MTDTI`未证明，不冒称；`0x0083FB80`排序仅捕获PARTIAL；未实现工厂／虚拟对象创建、描述符注销或锁。原生簿记状态不是3DS Result，构造阶段前存储零初始化，阶段中途的init直接拒绝而不是丢链重来。名称比较helper与原`0x002E8738`在字节路径按差值一致，原对齐字路径是缩放／饱和量值，二者不同；当前构造器忽略该返回值，因此eq／sign与已观测核心行为保持，但该helper不是`0x002E8738`全对齐的通用raw ABI替换，也不称四个原ABI函数已还原。
+
+父正式`type-registry-build-v1`六项全部退出0：宿主对象、宿主smoke链接、宿主smoke运行、ARM对象、ARM REL与ARM符号；两侧均为gcc C11 `-O2 -Wall -Wextra -Werror`加既有授权包含覆盖。构建目录`build/static-native/type-registry-v1/`，原始材料`evidence/static-native/engine-entry-chain-v1/type-registry-build-v1/`（含`stdout.bin`、`build-report.json`、`source-manifest.json`、`fixture-reference.json`与`arm-symbols.stdout.bin`）。实际执行过的只有受控原生宿主元数据夹具：真实注册后查表命中、子先于已初始化但未注册的父、两阶段打包字段终值、兄弟／桶追加与重复ID首次命中、显式`FFFFFFFF`、以静态原表为golden的哈希、空名种子、本节点`first_child`保留，以及父子表为空分支中已有非空`next_sibling`不被清除、以及中途init拒绝。**未执行原镜像、ARM、游戏、Vita3K或设备**，未新增测试框架／生产测试套件／Makefile／VPK。ARM REL导出8个符号，未解析项仅标准C `memset`，无旧执行器或其他内核依赖；本项不需要那四个内核互斥量函数，不沿用旧回调链的链接结论。
+
+源码审查在首份正式构建前发现并修正一处真实缺陷：首稿漏写空桶头，已按原`0x0083FDC8`在状态写入与返回之前补`*bucket_slot = self`；错误首稿（含误写的结构尺寸断言与游离断言）只以实际preimage保留，本模块没有正式失败的构建或smoke输出，不把它写成编译或测试失败。LP64原生56B与ARM 32B布局断言以原始C11 `_Static_assert`保留，未加lint包装。两份新文件的主动LSP探针对`sys/cdefs.h`有2项包含上下文发现，而真实宿主与ARM编译器通过；不称LSP-clean，不改`.clangd`／SDK，也不以sysroot缺口当作或否定代码干净的证明。既有原生应用／生命周期／回调钩子、真实`SceLwMutex`与源码SDK范围未变，旧WIP未动。验收路径审计另发现修复代理请求被禁的`bash ls`查看备份目录，工具明确阻止、未执行；首次`type-registry-acceptance-v1`因严格禁止尝试的断言停止，未暂存／提交。原始请求、拦截结果与失败审计均保留在本项证据中，不能把六项构建通过称为流程无偏差；新范围审计单独记录此已阻止尝试，不重跑构建。本项按独立工作项验收与提交，不夹带其他路径；1783项构造表、引擎Main、模块／资源、当前Vita入口与CG／菜单／GXM／音频及五场景仍未完成，不给百分比或工期。
+
 ## 此前已验收：应用函数链、注册表与PSV同步
 
 `src/recompiled/application.[ch]`／内部头恢复实际调用 `0x127B34 → 0x10004C` 的4个入口和21个helper；`startup_registry.[ch]`恢复 `0x12BB74` 环形注册表。`src/platform/vita/native_mutex.[ch]`提供真实SceKernel轻量互斥量与原生所有权／释放接口，启动默认调用注册表本体，不再依赖该处空绑定。共26个有界原函数；没有取指器、PC分派或旧解释器链接，不等于原生游戏已经启动。

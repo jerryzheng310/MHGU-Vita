@@ -246,3 +246,83 @@ or delivered. Production platform bindings, native game entry, GXM/audio and
 the CG/menu flow remain unimplemented; the existing Vita application still
 links its old interpreter. LSP include-context findings remain distinct from
 these successful real compiler checks; this is not an LSP-clean claim.
+
+## Type descriptor registry (`type_registry.[ch]`)
+
+An independent recompiled component: the engine-side class/type descriptor
+registration core. It is native code with its own owned storage, not another SDK
+getter or wrapper, and it adds no interpreter path.
+
+| Original range | Role | Native status |
+| --- | --- | --- |
+| `0x0083FD00–0x0083FE04` | class/type registration | implemented |
+| `0x0083FAF4–0x0083FB3C` | name hash | implemented |
+| `0x0083FB44–0x0083FB78` | full 32-bit ID lookup | implemented |
+| `0x0083FB80` | descriptor sort | captured partially, not implemented |
+
+Original addresses are identity and provenance only; none is converted into a
+function pointer. The native context owns the pre-constructor root (original
+`0x00D84F6C`) and the 256 bucket pointer slots (original `0x00D84F8C`), both
+zero-initialised before the constructor phase. There is no generic VA→pointer
+map, no CPU register array and no guest executor. The seven semantic inputs plus
+the context are preserved as `r0` this, `r1` name, `r2` parent, `r3` size and
+three stack words (explicit ID / flags / kind).
+
+Preserved semantics: two-stage packed-word writes; `parent == NULL` uses the
+owned root instead of a fabricated class or factory; the sibling and bucket chains
+are appended separately; ID lookup compares the full 32-bit value; a duplicate ID
+calls the name comparison and ignores its result, so it does **not** deduplicate.
+A child may register while its parent's storage is defined but the parent is
+not yet registered. Registering that parent later preserves its existing
+`first_child` chain; this does not claim the parent class was already constructed. The
+name-hash CRC table at `0x00C84E6C` was verified against the image for all 256
+entries: polynomial `0xEDB88320`, no final xor. Automatic IDs use the
+`0xFFFFFFFF` seed and the `0x7FFFFFFF` mask; an explicit non-zero ID (including
+`0xFFFFFFFF`) is stored unchanged. Native bookkeeping status is not a 3DS
+`Result`, and `init` refuses re-entry in the middle of the constructor phase
+instead of dropping existing links. No factory, virtual-object creation,
+descriptor unregister or lock was introduced, and the official class/symbol name
+`MTDTI` is unproven.
+
+Comparison honesty for the name helper: the native unsigned-byte helper matches
+the original `0x002E8738` exactly on the byte path (the difference value); the
+original aligned-word path returns a scaled/saturated magnitude and therefore
+differs. The current constructor ignores that return value, so `eq`, sign and the
+observed core behaviour are preserved. This helper is **not** a general raw-ABI
+replacement for `0x002E8738` at all alignments, and no claim is made that four
+full-ABI original functions are restored.
+
+Validation actually executed by the parent (`type-registry-build-v1`, build tree
+`build/static-native/type-registry-v1/`): host object, host smoke link, host smoke
+run, ARM object, ARM REL and ARM symbols — all six exit 0, both compilers gcc C11
+`-O2 -Wall -Wextra -Werror` with the authorized include overlays. Only a
+controlled native HOST metadata fixture ran: real registration then lookup
+(found), child before parent, final two-stage packed field values, sibling and
+bucket append with first-wins duplicate-ID lookup, explicit `0xFFFFFFFF`, hash
+goldens taken from the static original table, the empty-name seed, `first_child`
+preservation and a pre-existing non-null `next_sibling` retained when the parent's
+child list was empty, and mid-phase `init` refusal. The ARM REL
+exports eight symbols and lists standard C `memset` as its only unresolved
+dependency; there is no old executor or other kernel dependency, and this
+component does not need the four kernel mutex SDK functions used by the startup
+chain, so those link results are not reused here. Not executed: the original
+image, ARM code, the game, Vita3K or a device. No new test framework, production
+test suite, `Makefile` target or VPK was added. Raw evidence is under
+`docs/evidence/static-native/engine-entry-chain-v1/type-registry-build-v1/`.
+
+Source review caught a missing empty-bucket-head store in the first authored C
+before the first formal build: `*bucket_slot = self` was added at the original
+`0x0083FDC8` position, ahead of the status write and the return. The bad-source
+preimages (initial LP64 size assertion and stray invalid assertion) are preserved, and there is
+no failed formal build or smoke output for this component. The LP64 56-byte and
+ARM 32-byte layout checks remain raw C11 `_Static_assert` entries with no lint
+wrapper. The active LSP probe reports two `sys/cdefs.h` include-context findings
+on these two files while both real compilers pass; this is not an LSP-clean claim
+and no configuration or header was changed to hide it.
+
+Upstream wiring is still absent. The first eight constructor roots commonly call
+into this core, but neither an eight-wrapper native path nor the 1783-entry
+constructor driver has been executed; the 1783 table targets are static TEXT
+validated only, with a bounded `0x80` capture for constructors 0–7. Engine main,
+module and resource initialization are not wired, and the production Vita entry
+still links its old interpreter.
