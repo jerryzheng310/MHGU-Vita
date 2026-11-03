@@ -1,10 +1,17 @@
 # `src/recompiled` - first static-native slice: recovered platform glue
 
-**Label: platform SDK glue, not a game engine slice.** This directory currently
-contains two recovered original SDK entry points expressed as typed native C
-plus the explicit native platform ABI boundary they call. It is not a native
-game build, not a VPK, not a CG/menu/GXM/audio implementation and not input to
-any playability claim.
+**This document covers the first two SDK entry points**, expressed as typed
+native C plus their explicit platform ABI boundary. Its 21-word provenance table
+and historical SDK validation below do not cover every file now in this directory.
+
+The directory also contains the bounded application/lifecycle and registration
+functions in `application.[ch]`, `application_internal.h` and
+`startup_registry.[ch]`; their real PSV mutex backend is in
+`../platform/vita/native_mutex.[ch]`. See the separate
+[status and validation boundary](../../docs/implementation-status.md).
+That module still has 33 unresolved callees and unrecovered original constructors.
+Neither slice is a native game build, VPK, CG/menu/GXM/audio implementation or
+playability result. The current production Vita entry still links the old interpreter.
 
 ## Provenance (read-only)
 
