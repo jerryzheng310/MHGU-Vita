@@ -326,3 +326,81 @@ constructor driver has been executed; the 1783 table targets are static TEXT
 validated only, with a bounded `0x80` capture for constructors 0–7. Engine main,
 module and resource initialization are not wired, and the production Vita entry
 still links its old interpreter.
+
+## Boot driver (`boot_driver.[ch]`)
+
+An independent recompiled component: the native engine boot infrastructure around
+the original startup frame. It is ordinary native C with typed owned pointers plus
+a borrowed logical frame / runtime view — **not** the original `0x2480`-byte ABI record
+or blob, and no cast of a source VA, vtable, address dispatcher, JIT or CPU array.
+Original addresses stay provenance; none becomes a function pointer.
+
+| Original range | Role | Native entry |
+| --- | --- | --- |
+| `0x00127F84–0x00127FBC` | runtime word reset | `mhxx_boot_reset_runtime()` |
+| `0x00127E94–0x00127EC4` | create, then store | `mhxx_boot_create()` |
+| `0x00127EC8–0x00127F14` | run loop | `mhxx_boot_run()` |
+
+Preserved semantics:
+
+* Reset loads the source word (`0x00D3EF98`) once and always stores it to
+  `0x00D3EDBC`; only a non-zero value then clears `+0x14` and `+0x18`
+  (`0x00D3EDC0`), so a zero source leaves `+0x18` alone and the third word is
+  never cleared. The returned `0` is the original's own data value, not a
+  manufactured success `Result`; native capability status is reported separately.
+* Create keeps the order reset → pre-create (status must be
+  `MHXX_BOOT_COMPLETE`) → factory on the same typed DTI descriptor → store the
+  provided object. A later missing dependency does not roll back the reset or the
+  pre-create; a default zero factory reply is not a result and never overwrites an
+  existing instance; a legitimate `COMPLETE` + `has_result` + `NULL` object is a
+  real allocation failure and storing `NULL` can still complete the create.
+* Run sets `running = 1` on entry and never clears it. Each iteration reloads the
+  frame instance, the exit byte at class `+0x54` and the current step, so a step
+  may replace the object or install an exit callback that the next iteration
+  observes. On any non-zero `uint8_t` exit value the optional exit callback is read
+  after the predicate and called when present, and only then is the source exit
+  word `0x00D3EDFC` stamped `0x7FFFFFFF`. A native failure, a missing step or a
+  missing exit writes no stamp and leaves `running == 1`; a `NULL` instance is an
+  explicit native domain error, never a pretended success or an invented 3DS
+  error. The driver creates no original class.
+* A missing required pre-create (`0x0012B044`), factory or step, or an exit word
+  that is present without a native function, yields `MHXX_BOOT_INCOMPLETE` (the
+  default `0`); an absent optional exit is different and is skipped. The source
+  `void` ABI / ignored `r0` stays separate from native capability status.
+
+Input domain: the caller must pass an already properly native-constructed context
+with valid lifetimes. No claim that the `0x00127F24 / 0x0012ACD8` construction, the
+whole `0x00127A64` entry or the `0x0012ADC0` finalizer is restored, and no fake ready
+setter, `fakeMain`, `NULL` required children, `request_quit` or instruction budget.
+
+Validation actually executed by the parent (`native-boot-driver-build-v1`, build tree
+`build/static-native/boot-driver-v1/`): host type, host boot compile, host smoke
+link, host smoke run, ARM type, ARM boot, ARM REL and ARM symbols — all eight exit
+0, both sides gcc C11 `-O2 -Wall -Wextra -Werror` with the authorized include
+overlays, with the new driver and the existing `type_registry` compiled and linked
+together. The ARM REL exports 11 public symbols (3 boot + 8 registry) and lists
+standard C `memset` as its only unresolved dependency; these two components pull in
+no interpreter, CPU, guest-map, SVC or kernel dependency. Only a controlled native
+HOST fixture ran: its registry registers a synthetic fixture descriptor and the
+factory / step / exit are controlled native fixtures, not restored game
+implementations. The asserted minimum covered the reset asymmetry, pre-create
+failure blocking the factory, a default reply that is not NULL success, an
+unsupported status kept, a valid `NULL` factory store, run refusal on `NULL` /
+missing step / incomplete step with no exit stamp, a callback that swaps
+`context.instance` and installs a new exit callback so the next loop exits 255 on
+the other object, required-exit missing / incomplete writing no stamp, and an
+absent optional exit being skipped. Not executed: the original image, ARM code, the
+game, Vita3K or a device. No new test framework, repository test file, `Makefile` target or VPK
+was added; the controlled fixture exists only in the exclusive build directory. Raw evidence is under
+`docs/evidence/static-native/engine-entry-chain-v1/native-boot-driver-build-v1/`.
+
+Not implemented / not claimed: the source-class `Festa` factory, constructor and
+step are not native; the 1783-entry constructor driver, the real context constructor
+plus runtime pre-create and the multiple sub-object dispatches behind `sFestaMain` are
+not wired, and the production Vita entry still links its old interpreter. Review
+found an undefined `mhxx_boot_precreate_fn` and a `void` pre-create failure
+propagation in the header before the first formal compile; both were fixed from a
+fresh preimage with authorization, so this component has no failed formal build or
+smoke output. The 9 raw C11 `_Static_assert` entries remain, and the active LSP
+probe reports two `sys/cdefs.h` include-context findings on these two files while
+both real compilers pass — not an LSP-clean claim, and no configuration changed.

@@ -4,7 +4,7 @@
 
 ## 代码分层与当前入口定位
 
-[分层与证据地图](engine-layer-map.md)集中区分MT Framework相关基础结构、MHXX映像内具体派生类型、3DS应用／平台接合层及PSV目标适配；逻辑职责不等于已证明的原始库或正式符号归属。登记核心已原生还原，而`sFestaApplet`具体构造／工厂目前只有静态证据：`CF1298`是描述符虚表地址点，不是此前推测的通用工厂表；类型登记不证明实例创建或启动必经。当前仍在沿规范启动链定位游戏Main／模块初始化，未新增这组控制器的原生实现；生产Vita入口与CG／菜单状态不因厘清分层而改变。
+[分层与证据地图](engine-layer-map.md)集中区分MT Framework相关基础结构、MHXX映像内具体派生类型、3DS应用／平台接合层及PSV目标适配；逻辑职责不等于已证明的原始库或正式符号归属。登记核心与启动驱动的三个原函数体已原生还原，而`sFestaMain`与`sFestaApplet`的构造／工厂／step目前只有静态证据：`CF1298`是描述符虚表地址点，不是此前推测的通用工厂表；类型登记不证明实例创建或启动必经。规范启动链已核到`0x0010001C → 0x00127A64 → 0x00127E94(DTI 0x00D79AA0)`，该DTI类型名字节为`sFestaMain`（见地图2.3）；`sFestaApplet`是否属于该启动路径仍未证明。除驱动本身外仍未新增这组控制器的原生实现，生产Vita入口与CG／菜单状态不因厘清分层或移植驱动而改变。
 
 ## Git历史基线与保留WIP
 
@@ -36,6 +36,14 @@
 父正式`type-registry-build-v1`六项全部退出0：宿主对象、宿主smoke链接、宿主smoke运行、ARM对象、ARM REL与ARM符号；两侧均为gcc C11 `-O2 -Wall -Wextra -Werror`加既有授权包含覆盖。构建目录`build/static-native/type-registry-v1/`，原始材料`evidence/static-native/engine-entry-chain-v1/type-registry-build-v1/`（含`stdout.bin`、`build-report.json`、`source-manifest.json`、`fixture-reference.json`与`arm-symbols.stdout.bin`）。实际执行过的只有受控原生宿主元数据夹具：真实注册后查表命中、子先于已初始化但未注册的父、两阶段打包字段终值、兄弟／桶追加与重复ID首次命中、显式`FFFFFFFF`、以静态原表为golden的哈希、空名种子、本节点`first_child`保留，以及父子表为空分支中已有非空`next_sibling`不被清除、以及中途init拒绝。**未执行原镜像、ARM、游戏、Vita3K或设备**，未新增测试框架／生产测试套件／Makefile／VPK。ARM REL导出8个符号，未解析项仅标准C `memset`，无旧执行器或其他内核依赖；本项不需要那四个内核互斥量函数，不沿用旧回调链的链接结论。
 
 源码审查在首份正式构建前发现并修正一处真实缺陷：首稿漏写空桶头，已按原`0x0083FDC8`在状态写入与返回之前补`*bucket_slot = self`；错误首稿（含误写的结构尺寸断言与游离断言）只以实际preimage保留，本模块没有正式失败的构建或smoke输出，不把它写成编译或测试失败。LP64原生56B与ARM 32B布局断言以原始C11 `_Static_assert`保留，未加lint包装。两份新文件的主动LSP探针对`sys/cdefs.h`有2项包含上下文发现，而真实宿主与ARM编译器通过；不称LSP-clean，不改`.clangd`／SDK，也不以sysroot缺口当作或否定代码干净的证明。既有原生应用／生命周期／回调钩子、真实`SceLwMutex`与源码SDK范围未变，旧WIP未动。验收路径审计另发现修复代理请求被禁的`bash ls`查看备份目录，工具明确阻止、未执行；首次`type-registry-acceptance-v1`因严格禁止尝试的断言停止，未暂存／提交。原始请求、拦截结果与失败审计均保留在本项证据中，不能把六项构建通过称为流程无偏差；新范围审计单独记录此已阻止尝试，不重跑构建。本项按独立工作项验收与提交，不夹带其他路径；1783项构造表、引擎Main、模块／资源、当前Vita入口与CG／菜单／GXM／音频及五场景仍未完成，不给百分比或工期。
+
+## 最新有界原生代码：启动驱动的三个原函数体
+
+`src/recompiled/boot_driver.[ch]`把`0x00127F84`运行字复位、`0x00127E94`创建并存储、`0x00127EC8`运行循环三个完整原函数体还原为普通C，公开`mhxx_boot_reset_runtime / mhxx_boot_create / mhxx_boot_run`。用的是普通C类型化自有指针与借用的逻辑帧／运行期视图，不搬原`0x2480`字节ABI记录blob，也不做源VA、虚表、地址分派、JIT或CPU数组强转；源地址仅作溯源。复位只读一次`D3EF98`并始终写`D3EDBC`，仅当非零才同时清`+0x14`与`+0x18`（`D3EDC0`）：源字为0时`+0x18`保持不动，第三个字仍从不被清；函数返回的是原函数自己的数据0而不是伪造的Result 0，原生能力状态另行分开报告。创建严格保持原序：复位→precreate（状态必须COMPLETE）→同一类型化DTI描述符的工厂→存入所提供的对象；后置依赖缺失不回滚已做的复位／precreate，工厂默认零回复不构成结果也不覆盖旧实例，而合法的COMPLETE＋`has_result=1`＋对象NULL是真实分配失败、写入NULL仍可正常完成创建，三者都不是桩。运行循环入口置`running=1`且从不清零，每轮重新读取帧内实例、退出字节（类`+0x54`）与当前step；step可以换掉对象或安装新的退出回调，并在下轮被看到。任一非零u8退出量先按谓词之后取可选退出回调、存在则调用，然后才写源退出字`D3EDFC = 0x7FFFFFFF`；原生失败、缺step或缺退出回调都不盖退出章而`running`保持1，NULL实例是显式原生域外而不是伪成功或编造的3DS错误。驱动本身不创建任何原版类。缺失必需的`0x0012B044` precreate、原生工厂、step或“字已存在但无原生函数”的退出回调一律返回默认`INCOMPLETE`(0)；源码里可选退出字ABSENT与PRESENT不同，源函数是void、R0被忽略，这与原生能力状态分开。调用方必须已经正确原生构造上下文并保证生命周期；本项不声称`127F24 / 12ACD8`构造、`127A64`整个入口或`12ADC0`终结器已还原，也没有假ready setter、fakeMain、必需子对象置NULL、`request_quit`或指令预算。
+
+父正式`native-boot-driver-build-v1`八项全部退出0：宿主类型、宿主启动、宿主smoke链接、宿主smoke运行、ARM类型、ARM启动、ARM REL与ARM符号；两侧均为gcc C11 `-O2 -Wall -Wextra -Werror`加既有授权包含覆盖，新驱动与既有`type_registry`同批编译并链接。构建目录`build/static-native/boot-driver-v1/`，原始材料`evidence/static-native/engine-entry-chain-v1/native-boot-driver-build-v1/`。ARM REL导出11个公共符号（3个新驱动＋8个既有注册表），未解析项仅标准C `memset`，这两个组件不依赖取指器、CPU／guest map、SVC或内核接口。实际执行过的只有受控原生宿主夹具：其注册表登记的是合成夹具描述符，工厂／step／退出回调都是控制夹具而不是还原后的游戏实现，实测覆盖复位不对称、precreate失败阻断工厂、默认零回复不当作NULL成功、UNSUPPORTED保持、合法的NULL工厂写入、run在NULL／缺step／step未完成时不盖退出章、回调同时换`context.instance`并安装新退出回调后下一轮以另一对象退出255、必需退出缺失或未完成不盖章、可选退出缺席直接跳过。**未执行原镜像、ARM、游戏、Vita3K或设备**，未新增测试框架／仓库测试文件／Makefile／VPK，只有专属构建目录内的受控夹具。源码类`Festa`的原生工厂、构造与step仍未实现。
+
+头文件初稿的`mhxx_boot_precreate_fn`未定义与precreate失败传播写成void是真实审查缺陷，在首次正式编译前经fresh备份与许可修正，工厂的原生错误检查次序也同期纠正，因此本项没有正式失败的构建或smoke输出。两份新文件的主动LSP对`sys/cdefs.h`有2项包含上下文发现，而宿主与ARM真实编译器均通过；不称LSP-clean，不改`.clangd`／SDK，9条C11 `_Static_assert`原样保留。既有SDK／应用／钩子代码未变，26条SRV／UNITINFO WIP未动、未验收。本项是需要的引擎启动基础设施，不是可玩引擎或完整游戏Main：1783项构造驱动、真实上下文构造＋运行期precreate、`sFestaMain`的多个子对象派发、工厂／step／析构与GXM／CG音频／菜单／村庄均未原生实现；不给百分比或工期。下一主体项按实际上下文构造、运行期precreate与真实`sFestaMain`模块／资源集成推进，不转向测试或报告扩张，也不在未证明前走`sFestaApplet`备选路径。过程偏差见§7。
 
 ## 此前已验收：应用函数链、注册表与PSV同步
 
@@ -168,6 +176,7 @@ TLS已内部接受：新288／0，旧675／736／388／514／138以及ARM34均�
 - 作者越界新增3份.clangd、其中两份重复覆盖未fresh备份。父凭真实写前find证明新建，保全当前字节／SHA及session后仅撤销这3份；原有配置未动，不把write请求冒充缺失中间磁盘副本。
 - 作者只读git status违约、check三参误用获准fresh修正、后续test未经批准第二次edit均记录。保存真实调用和最终源，不重建中间历史，不以最终通过冲销偏差。
 - 前一wrapper编译／386检查24失败、旧服务编译／链接／514检查58失败、父错误解析假设及未经批准Python估算仍保留，估算不是C实测。
+- 启动驱动批只有两次初始写入，评审修复为两文件各一次经fresh备份与GO的组合编辑（各3处hunk），未重建中间盘面也不追认许可。作者另外实际执行了5条本项禁止的只读Git查询（`log`／`status`／`diff`／`rev-parse`／`ls-files`）并最初报为“未用Git”，该报告不一致与实际命令列在`native-boot-driver-doc-preimage-v1/process-audit.json`：bash已允许但Git由本项任务禁止，已执行的查询不写成被阻止，也没有`git add`／commit或触碰26条既有WIP（父后核SHA／mtime未变）。此前`static-scope-v1`里父误报“窗口内只有一个构造入口”的断言失败单独保留，不改写成编译器失败，也不称所有历史运行都曾通过。父的源码／编译／索引审查独立进行，不把本项流程称为干净。
 
 ## 8. 分工与边界
 
