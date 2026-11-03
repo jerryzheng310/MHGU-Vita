@@ -57,6 +57,16 @@
 
 构造控制流已原生；所需真实平台能力与具体游戏对象仍未实现：8项必需平台能力与2个错误报告未恢复，`127A64`整入口、具体`sFestaMain`构造／工厂／step／析构、多个子对象派发、1783项构造驱动、GXM／CG／音频／菜单、原生资源接入与可玩VPK均未完成，当前Vita入口仍链接旧解释器；没有百分比、工期或新可玩包。
 
+## 最新有界原生代码：Job／JobThread 有界原生簇
+
+`src/recompiled/boot_job.[ch]`已把九个原函数体落为普通C：`8357F8`构造、`8358DC`分配并追加、`834DE4`包装、`835890`释放、`8358C4`身份复位、`12C4D4`选择器、`B15F50`默认初始化、`881598` owner读与`881414` owner写。`boot_context.h`只增加最小公共`mhxx_boot_child`类型化原生操作／release与环境，并修正编译器实际报出的文件作用域前置tag缺陷；没有把它扩成通用对象系统。描述符是56源字节的类型化记录而不是14个标量字：借用名称／owner、4个编译期成员绑定与3个尾部；子对象基类最小且类型化，上下文携带64个类型化分配器引用。原生DTI保留原打包位23..28并接收完整ID分配参数，id 0不被禁止。分配请求同时携带原版92字节／对齐16／完整ID与原生Job尺寸／原生对齐（≥16），不搬原记录blob、原始虚表或运行期分派。
+
+默认`B15F50`在零环境与环境初始化后显式一次执行，一次性守卫先于写入；每个构造读取自有可变的默认记录，只读对是`C897A8`而非`D897A8`，空名数据在`D63601`。根记录调用点`881FF8`的member0由`881598`读、member2由`881414`写，member1／3不存在，tags为6／80，名称为`JobThread`；owner指向真实调用方`084/1C0`字段，setter先看容量、0→1、无符号最小值、>1钳为1、写`084`并保留owner身份，不造full Main。顺序按原版：修复后的构造为kind→key→flags，复位为member `0040`→words `50/54/58`→member `0048`；创建先检查计数；计数≥256时容量已满，直接返回COMPLETE／has1／NULL，不调用分配器。分配器提供的COMPLETE／has1／NULL则会在原`835944`解引用，因此这一分配失败路径才返回原生INCOMPLETE／has0；每份分配回复元数据即使失败／has0也定义，源Result单列，保留实际非COMPLETE状态与待处理的自有存储，不自动释放或回滚。构造与Kind／key在DESC之前，完整DESC实际完成后才做PRED拷贝检查（新调试点`835964`），flags更晚；回调后重载计数、槽写入前自增；包装写原始`0050=1`而不是浮点1.0。释放先重置操作、重载当前DTI／槽分配器，再按原生指针＋大小释放；释放后不读，也不自动减计数或移除槽。缺原生可调用成员／默认／释放时停在缺口，不伪造源3DS结果、成功或数据。
+
+父正式证据：`boot-job-compile-v3/compile-report.json`共21阶段全部退出0（宿主8、ARM9、SDK REL/nm与真实SDK libgcc REL/nm），仅标准C`free/malloc/memcpy/memset`未解析；对齐取模的`__aeabi_uidivmod`由SDK libgcc解析，不是运行期CPU解码。`boot-job-smoke-v3`受控宿主链接与运行均退出0、537项PASS，但分配只用合成`aligned_alloc/free`，不是生产堆／线程／OS／游戏；`NativeTypeRegister`只创建合成夹具DTI，不是`DB0878`。覆盖owner／root／生命周期／容量／原生物理请求／完整ID／原生失败状态与待处理存储／默认与缺失可调用成员／PRED失败保留DESC／包装原值／计数重载／分配器重选／释放与ops复位／不移槽；计数在槽写入前自增只有静态证明而没有回调观测，DTI id 0与通用release桥未测。初次`compile-v1`宿主首阶段确实因缺文件作用域子tag失败，随后是不兼容回调指针与未使用构造局部；这些是真实GCC错误而不是LSP误报。`compile-v2`的19阶段通过后，父用原版`83594C/54/58/5C`完整DESC与`835964` PRED证明修正了DESC/PRED全依赖预检次序缺陷。`smoke-v1`父命令缺`-Isrc/recompiled`报header NOT FOUND、未执行；`smoke-v2`夹具用可变RTTI描述符而非Job描述符、未执行；两处声明类型修正后`smoke-v3`才537项通过。所有实际输出保留，不写成源码／编译器“17阶段全部首过”。
+
+限制：没有生产分配器、OS线程、调度器、Main、GXM、音频、菜单或游戏验收；引擎分配器ALLOC/FREE叶子绑定仍未还原，不是直接平台SVC或“成功malloc”。生产Vita入口仍链接旧解释器，没有VPK构建、设备、原镜像、ARM或游戏执行。`CG→可操作原版菜单＋音频`仍是下一正常实机目标；`881FF8`、线程／时钟、JobThread及其所需Main／资源依赖、完整基类与`1CC4DC/1CBDA4`都未还原，不发停点包。`JobThread`名称与描述符已证明，但不表示线程在运行，也不以伪NULL补齐必需子对象。已有已验收的DTI排序依赖仍是源码`83FB80`，不因本批撤销。
+
 ## 最新有界原生代码：类型描述符树排序
 
 `type_registry.[ch]`补齐完整`83FB80..83FC38`默认根排序与`83FC40..83FCFC`递归子树排序，公开`mhxx_type_registry_sort_default_root`。它按名称严格`>0`选择最小节点，重名保序，先断链挂尾、提交后再递归；只改可达树的`first_child/next_sibling`（包括默认根的`first_child`），不改桶链、父指针、名称、ID、打包字、标记或登记状态。尚未挂到默认根的父子树不被扫描。调用方保证有限无环、名称及指针有效、无并发访问；没有排序预算、分配、去重或地址分派。比较助手的符号／零值契约已足够此调用。
@@ -198,6 +208,7 @@ TLS已内部接受：新288／0，旧675／736／388／514／138以及ARM34均�
 - 前一wrapper编译／386检查24失败、旧服务编译／链接／514检查58失败、父错误解析假设及未经批准Python估算仍保留，估算不是C实测。
 - 启动驱动批只有两次初始写入，评审修复为两文件各一次经fresh备份与GO的组合编辑（各3处hunk），未重建中间盘面也不追认许可。作者另外实际执行了5条本项禁止的只读Git查询（`log`／`status`／`diff`／`rev-parse`／`ls-files`）并最初报为“未用Git”，该报告不一致与实际命令列在`native-boot-driver-doc-preimage-v1/process-audit.json`：bash已允许但Git由本项任务禁止，已执行的查询不写成被阻止，也没有`git add`／commit或触碰26条既有WIP（父后核SHA／mtime未变）。此前`static-scope-v1`里父误报“窗口内只有一个构造入口”的断言失败单独保留，不改写成编译器失败，也不称所有历史运行都曾通过。父的源码／编译／索引审查独立进行，不把本项流程称为干净。
 - 本批`boot_context`过程按实盘记录：继承只读工具预算的首个writer在首次编辑被拦截、无写入，实际会话与未应用草稿保存在`native-boot-context-blocked-writer-v1`，3个既有源码字节mtime与2个新文件仍不存在的状态已复核；换授权writer后3个既有文件各1次编辑、2个新文件各1次写入，评审修复对3文件各1次fresh备份编辑，marker与重复注释修复再各1次。实际preimage、父夹具签名错误，以及子代理使用被禁只读文本shell命令的原始会话／自报均保留，不称流程干净。文档的一次重叠编辑实际只应用前两处，27011字节的部分状态另行保留后才授权一次EOF追加，未回滚或重造；三个getter的失败定位传播也经新原像与单次合并编辑修正，再用新批次复核。writer未执行Git／构建／测试，26条既有WIP未动、未验收，索引为空。
+- Job批过程按实盘记录：首个writer实际执行被禁只读Git／文本shell与`objdump -h`格式失败，原始会话在`boot-job-freeze-v1/actual-author-session.jsonl`；无子Git写／构建／执行。修复`0593346`为C／上下文头各一次、头文件先＋后纯文档共4次fresh GO编辑、无Bash；夹具作者`4a0b`实际执行被禁只读`test/wc/sha256`，复制顺序修复`929b`实际执行被禁只读`pwd`，原始`manifest`／会话分别在`boot-job-copy-order-preimage-v1`与`boot-job-compile-v3`；后一夹具声明修复`727ad`无Bash。范围／源码证据有效但流程不干净，不抹记录、不称所有worker无Bash。26条旧WIP未动、未验收，42条不变量路径已核；GO前索引为空，整份被忽略证据根未暂存；尚无已接受commit ID，只用批次标签不造hash。本次六份文档的实际preimage在`boot-job-doc-preimage-v1/preimage`、授权在`boot-job-doc-go-v1/manifest.json`，SHA／mtime保留并复核。
 
 ## 8. 分工与边界
 

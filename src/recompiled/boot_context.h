@@ -220,7 +220,44 @@ _Static_assert(sizeof(mhxx_boot_shutdown_fn) == sizeof(void *),
                "the shutdown function must be a real native function pointer");
 
 struct mhxx_boot_context_frame;
+
+/* File-scope forward declaration.  The release signature below must name this
+ * SAME tag at file scope; otherwise its parameter would introduce a distinct
+ * prototype-scoped struct and the later definition would be a different type
+ * (an actual incompatible function pointer).  The definition follows the ops
+ * table. */
 struct mhxx_boot_child;
+
+/* Minimal common native child base, shared by every object the boot frame's
+ * child list can hold (the job implementation lives in boot_job.[ch]).
+ *
+ * The original object stores a vtable pointer in its first word; the native
+ * form replaces that word with a typed ops pointer.  The ops table carries the
+ * compiled native RELEASE capability and the owner environment userdata.  There
+ * is no numeric vtable/class tag, no source-VA method word, no raw "+4" slot
+ * offset and no address dispatch: a release is an ordinary native indirect call
+ * through this typed table.  `owner_environment` is native implementation
+ * context, not an original argument.  The frame child array stays an array of
+ * these generic base pointers; this base says nothing about the concrete job
+ * layout beyond "base is the first member" (asserted in boot_job.h).
+ *
+ * This makes the base usable for 0x0012ADC0's child->vtable[+4] shape WITHOUT
+ * restoring that finalizer: no finalizer, no child removal and no count update
+ * are implemented here. */
+typedef struct mhxx_boot_child_ops {
+    mhxx_native_status (*release)(void *owner_environment,
+                                  struct mhxx_boot_child *self);
+    void *owner_environment;
+} mhxx_boot_child_ops;
+
+typedef struct mhxx_boot_child {
+    const mhxx_boot_child_ops *ops; /* source +0x00 identity, now typed native   */
+} mhxx_boot_child;
+
+_Static_assert(offsetof(mhxx_boot_child, ops) == 0u,
+               "the native child identity must be the first physical member");
+_Static_assert(sizeof(((mhxx_boot_child_ops *)0)->release) == sizeof(void *),
+               "the compiled release must be a real native function pointer");
 
 /* Native-owned global words the boot-driver projection and this constructor
  * observe.  This is the owned runtime view, not an independent mock structure:
@@ -299,11 +336,11 @@ _Static_assert(MHXX_BOOT_CONTEXT_INFO_BYTES < MHXX_BOOT_CONTEXT_APP_TEMP_BYTES,
 /* 256 native child pointer slots, the native form of the original 1024 bytes
  * at frame +0x14..+0x413.  The original finalizer 0x0012ADC0 proves these are
  * pointers: it loads frame +0x414 as the count, frame + [0x14 + 4*i] as a child
- * pointer, then calls child->vtable[+4].  This slice does not restore that
- * finalizer, so mhxx_boot_child stays an incomplete native type and no child
- * virtual table or release method is fabricated.  A zero list is the
- * constructor's legitimate start state for THIS frame, not a prepared
- * sFestaMain/gameMain and not its required children. */
+ * pointer, then calls child->vtable[+4].  The finalizer itself is NOT restored
+ * here: the shared mhxx_boot_child base above only supplies the typed ops
+ * pointer and its compiled release capability, and this frame code never calls
+ * it.  A zero list is the constructor's legitimate start state for THIS frame,
+ * not a prepared sFestaMain/gameMain and not its required children. */
 #define MHXX_BOOT_CONTEXT_CHILD_SLOTS 256u
 
 typedef struct mhxx_boot_context_frame {

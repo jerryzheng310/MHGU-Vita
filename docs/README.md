@@ -32,6 +32,8 @@
 
 后续有界原生启动上下文 [`boot_context.[ch]`](../src/recompiled/README.md) 已把`0x0012ACD8`构造与`0x00127F24` prepare的控制流按原序落为普通C：原生标记、C11原子初始化、256个原生指针槽、8项必需平台能力与2个错误报告入口，已知getter直接调用类型化原生查询；缺依赖不撤销先前写入，prepare只在完整完成后发布。查询使用调用方拥有的独立`0x00D3FA8C`字，原生对象不按20字节源包分配；`FFFFFFFF`仅作已证实的只读初值，不冒充查询回复。8项平台能力、2个错误报告与具体`sFestaMain`构造／工厂／step仍未实现，当前Vita入口仍用旧解释器。
 
+在此之后新增有界原生Job簇 [`boot_job.[ch]`](../src/recompiled/README.md)：九个原函数体（`8357F8`构造、`8358DC`分配并追加、`834DE4`包装、`835890`释放、`8358C4`身份复位、`12C4D4`选择器、`B15F50`默认初始化、`881598`／`881414` owner读写）落为普通C，`boot_context.h`只加最小公共`mhxx_boot_child`类型化操作／release与环境。描述符是56源字节的类型化记录而不是14个标量字，原生DTI保留打包位23..28与完整ID参数（id 0不禁止）；请求同时携带原版92字节／对齐16／完整ID与原生Job尺寸／对齐，不搬原记录blob、原始虚表或运行期分派；默认记录在每次构造中读取，根调用点`881FF8`的owner指向真实调用方`084/1C0`字段，名称`JobThread`已证明。父`boot-job-compile-v3`共21阶段退出0（宿主8、ARM9、SDK REL/nm与真实SDK libgcc REL/nm），仅标准C`free/malloc/memcpy/memset`未解析；受控宿主`boot-job-smoke-v3`链接／运行退出0、537项PASS，但分配器只用合成`aligned_alloc/free`，不是生产堆／线程／OS／游戏，`NativeTypeRegister`只建合成夹具DTI而不是`DB0878`。限制：无生产分配器、OS线程、调度器、Main、GXM、音频、菜单或游戏验收；生产Vita入口仍用旧解释器，无VPK／设备／原镜像／ARM／游戏执行；`881FF8`、线程／时钟、JobThread所需Main／资源与完整基类、`1CC4DC/1CBDA4`未还原，下一正常实机目标仍是原版CG→可操作原版菜单＋音频。
+
 ## 证据分类
 
 - 旧用户实机日志只绑定source927ff…与`0x12AAE4`底座，不是游戏画面／音频。
