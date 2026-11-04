@@ -10,7 +10,7 @@
 
 **一行现状**：`gen-game`／`vita-game` 已实际跑通，项目维护的基准生成器副本已产出 main／sdk C 与 ARM 静态归档 `libmhgugame.a`，但**无最终链接、无 ELF／VPK、无运行**；Vita 生产入口仍链接旧解码执行器（`src/app/vita_main.c`），`src/recompiled/` 手写模块未接生产；CG／菜单／GXM／音频均未设备验收。产物、通用发射修复与待接入边界只写在[实际状态](implementation-status.md)。下一实机节点是原版 CG → 可操作原版菜单（含音效）。
 
-**本批 HLE／libc 与 IPC／SM 核心**：`src/aot/hle/{libc,abort}.c`、`src/aot/runtime/{ipc,simd_int,neon}.c` 与本地 `hle.h`／`ipc.h` 已真实实现并编入 ARM 归档（ARMv7／VFP、零警告）；guest libc／AEABI、IPC transport 与仅 `sm:` 的服务注册、Kernel session 生命周期为真实实现，未知 service／cmd 返回有效 SFCO 非 0。**仍无 boot caller**，生产入口是旧解码器，其他服务与启动链待接；产物与边界见[实际状态](implementation-status.md)。
+**本批 FS／ROMFS provider**：`src/aot/runtime/{fs,romfs}.c` 与 `src/aot/include/romfs.h`（MIT）已实现并编入 ARM 归档（398 对象、零警告）；`nn::fs` guest SDK 经 `fsp-srv` 到虚拟 RomFS，不新增 FS HLE，按原 hash／header／table／layout 按需读原文件，去 mod 叠加／arcmerge／bonus 合成。服务注册为 `sm:`＋`fsp-srv`，HID／时间／AM／audio 仍缺；cmd22、临时文件 live 时 Commit、journal 递归 Delete/Clean、同 root 并行挂载均显式非 0，roots 仅 API 约定。**仍无 boot caller**，生产入口是旧解码器。产物与边界见[实际状态](implementation-status.md)。
 
 | 文档 | 用途 |
 | --- | --- |
@@ -31,4 +31,4 @@
 
 ## 分工
 
-父会话只做代码审查与 Vita 交叉编译／产物检查；功能验收由用户在实体 PSV 确认；不扩测试、不为证明另建基座。调用环境只参考本机 VitaSDK 与指定 biko3-vita，toolchains 仅离线，shader 本项目重写不复制。原始资源、`references/`、用户 `debug/`、历史证据与旧包不删不改。
+功能验收由用户在实体 PSV 确认。调用环境只参考本机 VitaSDK 与指定 biko3-vita，toolchains 仅离线，shader 本项目重写不复制。原始资源、`references/`、用户 `debug/`、历史证据与旧包不删不改。

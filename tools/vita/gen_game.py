@@ -26,8 +26,9 @@ Two stages, one per invocation, each writing into a guaranteed-fresh directory:
              (src/platform/vita/native_mutex.c), the bridge-based NSO loader
              (src/aot/runtime/loader.c), the static game-code binder
              (src/aot/runtime/gamelib_static.c), the Vita platform leaves
-             (src/platform/vita/platform_vita.c) and the real kernel/dispatch
-             runtime (src/aot/runtime/kernel.c, src/aot/runtime/dispatch.c)
+             (src/platform/vita/platform_vita.c), the real kernel/dispatch
+             runtime (src/aot/runtime/kernel.c, src/aot/runtime/dispatch.c) and
+             the fsp-srv file systems (src/aot/runtime/fs.c, src/aot/runtime/romfs.c)
              into the same archive.
              A static archive only: no link, no SDL/Vulkan/interpreter,
              no desktop runtime, no old A32 code, no VPK.  It is not a final ELF.
@@ -46,8 +47,8 @@ Limits this archive does NOT lift (do not read it as "the game runs"):
     platform leaves are compiled into this archive: loader.c maps main + sdk through the bridge, relocates
     them and finalizes the same three kernel_init views (text R|X, rodata R, data R|W); kernel.c verifies
     those six views, maps TLS lazily and implements the heap/range/MapMemory SVCs; dispatch.c supplies the
-    static tables, hooks and profiler.  No boot/main caller drives them, HLE and the IPC services are still
-    external, and every subsdk/mod/plugin port is absent, so a built archive does not mean the guest
+    static tables, hooks and profiler.  No boot/main caller drives them, HLE and the other IPC services are
+    still external, and every subsdk/mod/plugin port is absent, so a built archive does not mean the guest
     starts.  Graphics, audio and the platform are still open too.
   * dispatch.c/kernel.c now supply rt_dispatch, guest_call, rt_svc, rt_ticks, rt_unwind_point, the hook
     and profiler symbols (g_fnprof, g_fnhook, fnhook_enter, ...) and the real handle/thread/sync memory
@@ -130,14 +131,16 @@ AOT_TOOLS = ('tools/gen.py', 'tools/lifter.py', 'tools/neon.py', 'tools/nso.py')
 AOT_HEADERS = ('runtime/cpu.h', 'runtime/vfp.h', 'runtime/neon_rt.h', 'runtime/gamelib.h')
 # Real native C compiled into the same ARM archive next to the game code: the guest memory bridge, the
 # kernel mutex leaf it locks, the NSO loader that maps through the bridge, the static game-code binder,
-# the Vita platform leaves, and the kernel/dispatch/HLE/IPC runtime that drives the bridge.  These are runtime
-# inputs, not generated C: they stay out of GAMELIB_SRCS and are recorded by their real bytes/paths in
+# the Vita platform leaves, the kernel/dispatch/HLE/IPC runtime that drives the bridge, and the fsp-srv
+# file systems (fs.c/romfs.c).  These are runtime inputs, not generated C: they stay out of GAMELIB_SRCS
+# and are recorded by their real bytes/paths in
 # the archive manifest.  Never stubbed.
 NATIVE_SRCS = ('src/platform/vita/aot_memory.c', 'src/platform/vita/native_mutex.c',
                'src/aot/runtime/loader.c', 'src/aot/runtime/gamelib_static.c',
                'src/platform/vita/platform_vita.c', 'src/aot/runtime/kernel.c',
                'src/aot/runtime/dispatch.c', 'src/aot/runtime/simd_int.c',
                'src/aot/runtime/neon.c', 'src/aot/runtime/ipc.c',
+               'src/aot/runtime/fs.c', 'src/aot/runtime/romfs.c',
                'src/aot/hle/libc.c', 'src/aot/hle/abort.c')
 # This project's own bridge/loader/static-binder/kernel/dispatch C gets no warning suppression at all:
 # -Wall -Wextra -Werror, no -Wno-*, no NDEBUG.  platform_vita.c and native_mutex.c keep the plain flags
@@ -157,6 +160,7 @@ NATIVE_STRICT = ('src/platform/vita/aot_memory.c', 'src/aot/runtime/loader.c',
                  'src/aot/runtime/gamelib_static.c', 'src/aot/runtime/kernel.c',
                  'src/aot/runtime/dispatch.c', 'src/aot/runtime/simd_int.c',
                  'src/aot/runtime/neon.c', 'src/aot/runtime/ipc.c',
+                 'src/aot/runtime/fs.c', 'src/aot/runtime/romfs.c',
                  'src/aot/hle/libc.c', 'src/aot/hle/abort.c')
 GAMELIB_STATIC = 'src/aot/runtime/gamelib_static.c'
 # The SDK's real bits/posix_opt.h, pre-included before the first header of every native TU.  The SDK
@@ -185,7 +189,7 @@ def native_extra_flags(rel_src: str) -> list[str]:
     flags: list[str] = list(NATIVE_CFLAGS) if rel_src in NATIVE_STRICT else []
     return flags + list(NATIVE_DEFINES) + list(NATIVE_PREINCLUDE)
 RUNTIME_HEADERS = ('src/aot/include/rt.h', 'src/aot/include/kernel.h', 'src/aot/include/platform.h',
-                   'src/aot/include/hle.h', 'src/aot/include/ipc.h')
+                   'src/aot/include/hle.h', 'src/aot/include/ipc.h', 'src/aot/include/romfs.h')
 
 
 def repo_root() -> str:
@@ -534,7 +538,7 @@ def stage_archive(a: argparse.Namespace) -> None:
         'c_files': counts | {'gamelib_entry.c': 1, 'aot_memory.c': 1, 'native_mutex.c': 1,
                               'loader.c': 1, 'gamelib_static.c': 1, 'platform_vita.c': 1,
                               'kernel.c': 1, 'dispatch.c': 1, 'simd_int.c': 1, 'neon.c': 1,
-                              'ipc.c': 1, 'libc.c': 1, 'abort.c': 1},
+                              'ipc.c': 1, 'fs.c': 1, 'romfs.c': 1, 'libc.c': 1, 'abort.c': 1},
         'native_sources': list(NATIVE_SRCS),
         'native_source_sha256': {rel_src: sha256_file(native_path(rel_src)) for rel_src in NATIVE_SRCS},
         'native_strict_sources': list(NATIVE_STRICT),
@@ -556,7 +560,8 @@ def stage_archive(a: argparse.Namespace) -> None:
                 'tables, hooks and profiler; a known original Nintendo media subsdk0 is recognized by its '
                 'full 32-byte id but is NOT mapped or executed, and native media HLE is still required; '
                 'unknown mod/subsdk/NRO inputs are rejected, with no interpreter; there is no boot/main '
-                'caller and no fs/hid/time/audio/AM service, so the archive is not a playable game',
+                'caller and no hid/time/audio/AM service; the fsp-srv RomFS/save/SD file systems are '
+                'compiled in but their native roots are never set here, so the archive is not a playable game',
     })
     print(f'gen_game: {rel(archive)} ({len(objs)} objects, GAMELIB_ID {gid})')
 

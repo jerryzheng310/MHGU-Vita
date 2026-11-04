@@ -105,6 +105,21 @@ uint32_t guest_sym(const char *name);
 int ipc_handle_request(Cpu *c, uint32_t handle);
 uint32_t ipc_connect_named_port(const char *name);
 
+// ---- fs.c: native roots of the fsp-srv file systems
+// The caller supplies real native device paths.  rt_fs_set_roots verifies them (romfs_base must already
+// exist and be a directory; save_root/sdcard_root are created with a real sceIoMkdir) and builds the
+// base-only RomFS image; only a fully successful init publishes ready.  There is deliberately no boot
+// caller and no default path here.
+typedef struct RtFsRoots {
+    const char *romfs_base;   // e.g. "ux0:/data/mhxx/data/romfs"; must already exist
+    const char *save_root;    // e.g. "ux0:/data/mhxx/save"; real mkdir if absent
+    const char *sdcard_root;  // e.g. "ux0:/data/mhxx/sdcard"; real mkdir if absent
+} RtFsRoots;
+// false: non-canonical/missing path, a failed real mkdir, a failed real stat or a failed RomFS build.
+// A second call while ready is refused; nothing is republished or rolled back.
+bool rt_fs_set_roots(const RtFsRoots *roots);
+bool rt_fs_ready(void);
+
 #ifdef __cplusplus
 }
 #endif

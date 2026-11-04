@@ -1203,7 +1203,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint32_t pc) {
     case 0x22:  // SendSyncRequestWithUserBuffer(buf, size, handle)
         r[0] = (uint32_t)ipc_handle_request_buffer(c, r[2], r[0], r[1]);
         break;
-    case 0x24: r[0] = R_OK_; r[1] = 0x81; r[2] = 0; break;  // GetProcessId
+    case 0x24: r[0] = R_OK_; r[1] = KERNEL_GUEST_PROCESS_ID; r[2] = 0; break;  // GetProcessId
     case 0x25: {  // GetThreadId(_, handle r1) -> r1:r2
         KObject *o;
         uint64_t id = 0u;

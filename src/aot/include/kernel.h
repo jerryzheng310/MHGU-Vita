@@ -16,6 +16,10 @@
 #define R_INVALID_ENUM 0xF001
 #define R_OUT_OF_RESOURCE 0xD001
 
+// The single guest process identity this runtime exposes: GetProcessId returns it and the IPC seam
+// treats it as the only trusted process ID.
+#define KERNEL_GUEST_PROCESS_ID 0x81u
+
 typedef struct KThread KThread;
 
 typedef enum { KOBJ_THREAD = 1, KOBJ_EVENT, KOBJ_SESSION, KOBJ_SHMEM, KOBJ_TMEM } KType;

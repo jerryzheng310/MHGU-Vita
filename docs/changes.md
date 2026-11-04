@@ -31,14 +31,20 @@
 ## 本批：Kernel／Dispatch／VM 与原生线程
 
 - 维护副本新增 `src/aot/runtime/kernel.c`／`dispatch.c`、本地 `src/aot/include/kernel.h`／`platform.h` 与 `src/platform/vita/platform_vita.c`，并扩展既有 guest 内存／native 线程实现；upstream copyright／MIT 保留，`references/` 只读，同组 local CPU 头保持、不混 `GUEST_BASE` 高基址。Kernel QueryMemory 从 backed views 派生（含 u64 gap），`kernel_init` 只校验 Loader 已映射的 6 views；heap grow／shrink／unmap／physical 保留分别计账；protect split 按 native offset／refcount，MapMemory 建真 alias、不支持项显式拒绝；共享／转移／物理映射未接 native lease 时 SVC 返回非成功，无 fake handle。
-- 线程改用 checked native atomic／currentThread TLS，native pthread 对象与 Guest handles 分离；1MiB 只是命名软件栈策略，TLS 2048 bitmap，create 前 `PTHREAD_CREATE_DETACHED`，仅安全回收后 free＋TLS；destroy 失败 tracked pending 重试。Dispatch 真实 tables／排序／call、`rt_dispatch`／`rt_svc`／`rt_ticks`／`rt_udf`／`guest_call` 与 profile／hook 导出已定义，未知入口 fail closed；Ticks 用 exact u64 19.2MHz 式，无 int128。HLE libc 与 IPC／SM 核心见下一批，其他服务仍未实现。
+- 线程改用 checked native atomic／currentThread TLS，native pthread 对象与 Guest handles 分离；1MiB 只是命名软件栈策略，TLS 2048 bitmap，create 前 `PTHREAD_CREATE_DETACHED`，仅安全回收后 free＋TLS；destroy 失败 tracked pending 重试。Dispatch 真实 tables／排序／call、`rt_dispatch`／`rt_svc`／`rt_ticks`／`rt_udf`／`guest_call` 与 profile／hook 导出已定义，未知入口 fail closed；Ticks 用 exact u64 19.2MHz 式，无 int128。HLE libc 与 IPC／SM 核心见下一批；当批其他服务仍未实现。
 - 当批归档 `build/vita-aot-game/switch-1.4-v6/libmhgugame.a`（391 对象、零警告）与 `kernel-sdk-rel-v1/game-kernel-sdk.rel.o` 已产出；**没有 boot caller** 串 `mhgu_aot_init`／静态表／Loader／Kernel／Dispatch／`nn::init::Start`，生产入口仍是旧 decoder。产物身份与证据见[状态](implementation-status.md)，旧批次保留不改判。
 
 ## 本批：HLE libc／abort 与 IPC／SM 核心
 
 - 新增维护副本 `src/aot/hle/{libc,abort}.c`、`src/aot/runtime/{ipc,simd_int,neon}.c` 与本地 `hle.h`／`ipc.h`，MIT 出处保留。guest libc 覆盖 `memcpy`／`memmove`／`memset`／`memcmp`／`str*` 与 AEABI div／rem／ARG64／STK／RET32，`abort`／`exit` 为真实 native 行为；`simd_int.c`／`neon.c` 与参考 byte-identical，是 portable C DSP／CRC／NEON AES。
-- IPC transport 为真实实现，当前仅 `sm:` 服务注册；sized／descriptor／domain 边界校验，session 的 request holds 与锁外释放、失败时只回收本次未交付对象。
+- IPC transport 为真实实现，当批仅 `sm:` 服务注册（后续批次已加 `fsp-srv`）；sized／descriptor／domain 边界校验，session 的 request holds 与锁外释放、失败时只回收本次未交付对象。
 - 新 ARM 归档与 SDK REL 可重定位链接已产出，`hle_impls`／`services` 实际登记 section 通过；产物身份与详情见[状态](implementation-status.md)。**仍无 boot caller**，其他 service、GXM／AV／输入与设备场景未接。
+
+## 本批：FS／ROMFS provider 与 fsp-srv
+
+- 新增维护副本 `src/aot/runtime/{fs,romfs}.c`、`src/aot/include/romfs.h`（MIT）；原 `nn::fs` guest SDK 经 `fsp-srv` 到虚拟 RomFS，不新增 FS HLE，按原 hash／header／table／layout 按需读原文件，去 mod 叠加／arcmerge／bonus 合成，不改 game 函数、不是解释器，盘上原资源／DLC 不动。
+- FS／ROMFS 用真实 `sceIo*`（Pread／Pwrite／SceOff／st_size64、SetSize ChstatByFd＋SCE_CST_SIZE、Flush SyncByFd、GetSpace Devctl）；路径／descriptor／参数 checked，拒 ROOT 外／`..`／`:`／反斜杠／截断／无 NUL，readonly cmd 53 真只读，unknown／未实现非 0；Storage error／SHORT／RANGE／STATE 与 actualNativeError＋done 显式，owner 64 槽开前原子预留、失败 retry、锁外 callback、销毁顺序保 UID。
+- 存档 journal 沿暂存／commit marker／恢复路径，递归目录恢复、先旧 marker 再新 delete、失败留完整数据或真实 partial，rename guard 防 pending 祖先变更；**只代码与编译／链接审查通过，未设备／掉电执行**。显式限制：cmd22、临时文件 live 时 Commit、journal 递归 Delete/Clean、同 root 并行挂载均非 0；`RtFsRoots` 仅 API 约定、无 boot caller。当批归档 `switch-1.4-v8` 与 `fs-sdk-rel-v1` 已产出。
 
 ## 历史
 

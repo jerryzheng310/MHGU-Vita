@@ -345,8 +345,10 @@ int ipc_handle_request_buffer(Cpu *c, uint32_t handle, uint32_t guest, uint32_t 
         hd = rd32(msg8 + off);
         off += 4u;
         if (hd & 1u) {
+            // The eight bytes are consumed, but the guest's value is only a ClientProcessId
+            // placeholder.  The trusted request PID is the kernel's single guest identity.
             if ((uint64_t)off + 8u > size) goto fail;
-            req.pid = rd32(msg8 + off) | ((uint64_t)rd32(msg8 + off + 4u) << 32);
+            req.pid = KERNEL_GUEST_PROCESS_ID;
             off += 8u;
         }
         req.ncopy = (int)((hd >> 1) & 0xFu);
