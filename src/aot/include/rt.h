@@ -30,8 +30,17 @@ void rt_fatal_trace(void) __attribute__((noreturn));
 // the relocation log.  HLE and its guest region remain external; loader.c maps no HLE view.
 #define HLE_BASE  0x03000000u
 #define HLE_SIZE  0x00100000u
-// Heap/stack/alias/TLS/plugin guest ranges belong to the later kernel/plugin port.  They are not
-// defined here, so no fixed base or 2.5 GB capacity can leak back into this loader slice.
+// Guest virtual layout consumed by the Kernel port.  HEAP_MAX (GetInfo id 5) is the guest logical
+// heap extent, not a physical capacity: the bridge's real query_budget supplies memory totals/used.
+#define TLS_BASE   0x03100000u
+#define TLS_SIZE   0x00100000u
+#define HEAP_BASE  0x08000000u
+#define HEAP_MAX   0xA0000000u   // guest logical heap extent (GetInfo id 5), never a physical claim
+#define ALIAS_BASE 0xA8000000u
+#define ALIAS_SIZE 0x28000000u
+#define STACK_BASE 0xD0000000u
+#define STACK_SIZE 0x20000000u
+#define GUEST_SPACE 0x100000000ull
 
 // ---- loader.c
 typedef struct Module {
@@ -80,6 +89,21 @@ typedef void (*HostFn)(Cpu *c);
 // (upstream strdups it), because loader.c passes a pointer inside a borrow that closes on return.
 uint32_t hle_register(const char *name, HostFn fn);  // returns a fake guest address
 HostFn hle_lookup_impl(const char *name);
+void hle_override(uint32_t guest_addr, HostFn fn, const char *name);
+
+// ---- dispatch.c / kernel.c
+void dispatch_init(void);
+GuestFn dispatch_lookup(uint32_t addr);
+uint32_t dispatch_function_at(uint32_t addr, uint32_t *next);
+void fnprof_init(void);
+bool fnhook_set(uint32_t addr, uint32_t detour);
+uint32_t fnhook_get(uint32_t addr);
+void fnhook_call_original(Cpu *c, uint32_t addr);
+void rt_unwind_point(void);
+void guest_call(Cpu *c, uint32_t addr);
+uint32_t guest_sym(const char *name);
+int ipc_handle_request(Cpu *c, uint32_t handle);
+uint32_t ipc_connect_named_port(const char *name);
 
 #ifdef __cplusplus
 }

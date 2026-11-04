@@ -1,0 +1,1310 @@
+// A small Horizon kernel for an AArch32 process: handles, threads, synchronization, memory, and the SVC
+// dispatcher. Register usage follows the 32-bit SVC ABI (the SDK's svc stubs: 64-bit values in register pairs,
+// fifth and later arguments in r4+).
+#include <sched.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "aot_memory.h"
+#include "kernel.h"
+#include "platform.h"
+
+// ------------------------------------------------------------------ results
+#define R_OK_ 0
+#define R_TIMEOUT 0xEA01
+#define R_CANCELLED 0xEC01
+#define R_INVALID_HANDLE 0xE401
+#define R_INVALID_STATE 0xFA01
+#define R_INVALID_ADDRESS 0xCC01
+#define R_NOT_FOUND 0xF201
+#define R_INVALID_ENUM 0xF001
+#define R_OUT_OF_RESOURCE 0xD001
+
+#define PSEUDO_THREAD 0xFFFF8000u
+#define PSEUDO_PROCESS 0xFFFF8001u
+#define WAITERS_BIT 0x40000000u
+
+#define TITLE_ID 0x0100770008DD8000ull
+
+// Native pthread stack policy for this AOT runtime: a named software bound, not a device capacity
+// conclusion.  Guest stacks are separate bridge views; this is only the host C recursion stack.
+#define MHGU_HOST_STACK_SIZE (1u << 20)
+
+pthread_mutex_t g_klock = PTHREAD_MUTEX_INITIALIZER;
+static __thread KThread *t_cur;
+
+// ------------------------------------------------------------------ handle table
+#define MAX_HANDLES 4096
+static KObject *handles[MAX_HANDLES];
+
+static uint32_t handle_alloc(KObject *o) {
+    for (int i = 1; i < MAX_HANDLES; i++) {
+        if (!handles[i]) {
+            handles[i] = o;
+            o->refs++;
+            return 0x100 + i;
+        }
+    }
+    FATAL("out of handles\n");
+}
+
+KObject *handle_get(uint32_t h) {
+    if (h == PSEUDO_THREAD) return t_cur ? &t_cur->obj : NULL;
+    if (h < 0x101 || h >= 0x100 + MAX_HANDLES) return NULL;
+    return handles[h - 0x100];
+}
+
+uint32_t kernel_new_handle(KObject *o) {
+    pthread_mutex_lock(&g_klock);
+    uint32_t h = handle_alloc(o);
+    pthread_mutex_unlock(&g_klock);
+    return h;
+}
+
+static void wake_syncwaiters_locked(void);
+static void thread_finalize_locked(KThread *t);
+
+/* Caller holds g_klock.  A close removes the table entry and, for a thread, wakes waiting
+ * WaitSynchronization callers so they re-read the table instead of sleeping on a dead handle.  Only
+ * the unified finalize condition may free the KThread. */
+static bool handle_close(uint32_t h) {
+    KObject *o = handle_get(h);
+    if (!o || h == PSEUDO_THREAD) return false;
+    handles[h - 0x100] = NULL;
+    o->refs--;
+    if (o->type == KOBJ_THREAD) {
+        KThread *t = (KThread *)o;
+        if (t->handle == h) t->handle = 0u;
+        wake_syncwaiters_locked();
+        thread_finalize_locked(t); /* may free t: nothing below touches it */
+    }
+    return true;
+}
+
+// Threads blocked in WaitSynchronization; object signals wake only these (caller holds g_klock).
+static KThread *g_syncwaiters;
+
+static void wake(KThread *t) { pthread_cond_signal(&t->cond); }
+
+static void wake_syncwaiters_locked(void) {
+    for (KThread *t = g_syncwaiters; t; t = t->snext) wake(t);
+}
+
+void kernel_signal(KObject *o) {
+    o->signaled = true;
+    wake_syncwaiters_locked();
+}
+
+// ------------------------------------------------------------------ time
+uint64_t rt_ticks(void) {  // 19.2 MHz system tick
+    uint64_t ns = plat_now_ns();  // one clock read: exact floor(ns*192/10000) for every u64 ns
+    return (ns / 10000) * 192 + ((ns % 10000) * 192) / 10000;
+}
+
+static void deadline(struct timespec *ts, int64_t timeout_ns) {
+    clock_gettime(CLOCK_REALTIME, ts);
+    ts->tv_sec += timeout_ns / 1000000000;
+    ts->tv_nsec += timeout_ns % 1000000000;
+    if (ts->tv_nsec >= 1000000000) { ts->tv_sec++; ts->tv_nsec -= 1000000000; }
+}
+
+static pthread_cond_t g_nothread_cond = PTHREAD_COND_INITIALIZER;
+__thread uint64_t g_blocked_ns;  // time this thread spent blocked in the kernel (frame pacing)
+
+static bool kwait(int64_t timeout_ns, const struct timespec *ts) {
+    pthread_cond_t *cv = t_cur ? &t_cur->cond : &g_nothread_cond;
+    uint64_t t0 = plat_now_ns();
+    bool r = true;
+    if (timeout_ns < 0) pthread_cond_wait(cv, &g_klock);
+    else r = pthread_cond_timedwait(cv, &g_klock, ts) == 0;
+    g_blocked_ns += plat_now_ns() - t0;
+    return r;
+}
+
+// ------------------------------------------------------------------ memory map
+static uint32_t heap_size;
+/* 2048 guest TLS slots of 0x200 bytes fill TLS_SIZE exactly: one bitmap bit per slot, all allocation
+ * and release under g_klock. */
+#define TLS_SLOT_SIZE 0x200u
+#define TLS_SLOT_COUNT (TLS_SIZE / TLS_SLOT_SIZE)
+#define TLS_SLOT_WORDS ((TLS_SLOT_COUNT + 31u) / 32u)
+static uint32_t tls_used[TLS_SLOT_WORDS];
+
+static bool tls_alloc_locked(uint32_t *out) {
+    uint32_t i;
+    for (i = 0u; i < TLS_SLOT_COUNT; i++) {
+        uint32_t bit = 1u << (i & 31u);
+        if ((tls_used[i >> 5] & bit) == 0u) {
+            uint64_t addr = (uint64_t)TLS_BASE + (uint64_t)i * (uint64_t)TLS_SLOT_SIZE;
+            if (addr + (uint64_t)TLS_SLOT_SIZE > (uint64_t)TLS_BASE + (uint64_t)TLS_SIZE)
+                return false; /* 64-bit endpoint check: never wrap the guest TLS block */
+            tls_used[i >> 5] |= bit;
+            *out = (uint32_t)addr;
+            return true;
+        }
+    }
+    return false;
+}
+
+static void tls_free_locked(uint32_t tls) {
+    uint64_t off;
+    uint32_t slot;
+    if ((uint64_t)tls < (uint64_t)TLS_BASE) return; /* 0 is the never-allocated failure record */
+    off = (uint64_t)tls - (uint64_t)TLS_BASE;
+    if (off >= (uint64_t)TLS_SIZE || (off % (uint64_t)TLS_SLOT_SIZE) != 0u) return;
+    slot = (uint32_t)(off / (uint64_t)TLS_SLOT_SIZE);
+    tls_used[slot >> 5] &= ~(1u << (slot & 31u));
+}
+uint32_t kernel_heap_size(void) { return heap_size; }
+
+static uint32_t kernel_result(mhgu_aot_status status) {
+    switch (status) {
+    case MHGU_AOT_OK:
+        return R_OK_;
+    case MHGU_AOT_ERR_NOT_INIT:
+    case MHGU_AOT_ERR_ALREADY:
+    case MHGU_AOT_ERR_BUSY:
+    case MHGU_AOT_ERR_OVERLAP:
+    case MHGU_AOT_ERR_PERM:
+    case MHGU_AOT_ERR_UNLOCK:
+    case MHGU_AOT_ERR_NO_BORROW:
+    case MHGU_AOT_ERR_THREAD:
+        return R_INVALID_STATE;
+    case MHGU_AOT_ERR_FULL:
+    case MHGU_AOT_ERR_STORAGE:
+    case MHGU_AOT_ERR_KERNEL:
+        return R_OUT_OF_RESOURCE;
+    case MHGU_AOT_ERR_PRECONDITION:
+    case MHGU_AOT_ERR_SIZE:
+    case MHGU_AOT_ERR_OVERFLOW:
+    case MHGU_AOT_ERR_RANGE:
+    case MHGU_AOT_ERR_AMBIGUOUS:
+    default:
+        return R_INVALID_ADDRESS;
+    }
+}
+
+static uint32_t kernel_from_int(int code) {
+    return code >= 0 ? R_OK_ : kernel_result((mhgu_aot_status)(-code));
+}
+
+bool kernel_mapped(uint64_t addr, uint32_t size) {
+    mhgu_aot_region_info info;
+    uint64_t end;
+    if (addr >= MHGU_AOT_GUEST_LIMIT) return false;
+    end = addr + (uint64_t)size;
+    if (end < addr || end > MHGU_AOT_GUEST_LIMIT) return false;
+    if (mhgu_aot_query((uint32_t)addr, &info).status != MHGU_AOT_OK) return false;
+    return end <= (uint64_t)info.guest + (uint64_t)info.size;
+}
+
+// MemoryInfo: u64 addr, u64 size, u32 type, attr, perm, ipc_refs, device_refs, pad (0x28 bytes)
+static uint32_t query_memory(uint32_t addr, uint32_t out) {
+    mhgu_aot_region_info info;
+    uint32_t gap_base = 0;
+    uint64_t gap_size = 0;
+    uint8_t mem[0x28];
+    uint64_t base, size;
+    uint32_t type, perm;
+    int have = mhgu_aot_query_map(addr, &info, &gap_base, &gap_size);
+    mhgu_aot_result wr;
+    if (have < 0) return kernel_result((mhgu_aot_status)(-have));
+    memset(mem, 0, sizeof mem);
+    if (have == 1) {
+        base = info.guest;
+        size = info.size;
+        type = info.type;
+        perm = info.perm;
+    } else {
+        base = gap_base;
+        size = gap_size;
+        type = 0;
+        perm = 0;
+    }
+    memcpy(mem, &base, 8);
+    memcpy(mem + 8, &size, 8);
+    memcpy(mem + 16, &type, 4);
+    memcpy(mem + 24, &perm, 4);
+    wr = mhgu_aot_write(out, 0x28u, mem);
+    return wr.status == MHGU_AOT_OK ? R_OK_ : kernel_result(wr.status);
+}
+
+// The heap is a sequence of real bridge views.  Growth appends one view at the current top after a
+// real free-memory check; shrink removes whole tail views and/or shrinks the last view's logical size.
+// A shrunken view keeps its page-rounded physical block, so backing_bytes never pretends it was freed.
+static uint32_t heap_grow(uint32_t new_size) {
+    uint64_t delta = (uint64_t)new_size - (uint64_t)heap_size;
+    uint64_t need;
+    mhgu_aot_budget budget;
+    mhgu_aot_result r;
+    if ((uint64_t)HEAP_BASE + (uint64_t)new_size > MHGU_AOT_GUEST_LIMIT)
+        return R_INVALID_ADDRESS;
+    r = mhgu_aot_query_budget(&budget);
+    if (r.status != MHGU_AOT_OK) return kernel_result(r.status);
+    need = (delta + (uint64_t)(MHGU_AOT_PAGE_SIZE - 1u)) & ~(uint64_t)(MHGU_AOT_PAGE_SIZE - 1u);
+    if (need > budget.user_rw) return R_OUT_OF_RESOURCE;
+    if (heap_size != 0u) {
+        mhgu_aot_region_info top;
+        r = mhgu_aot_query(HEAP_BASE + heap_size - 1u, &top);
+        if (r.status != MHGU_AOT_OK) return R_INVALID_STATE;
+        if ((uint64_t)top.guest + (uint64_t)top.size != (uint64_t)HEAP_BASE + (uint64_t)heap_size)
+            return R_INVALID_STATE;
+    }
+    r = mhgu_aot_map(HEAP_BASE + heap_size, (uint32_t)delta, 5u, MHGU_AOT_PERM_R | MHGU_AOT_PERM_W);
+    if (r.status == MHGU_AOT_OK || r.status == MHGU_AOT_ERR_UNLOCK) {
+        heap_size = new_size;
+        return r.status == MHGU_AOT_OK ? R_OK_ : R_INVALID_STATE;
+    }
+    return kernel_result(r.status);
+}
+
+static uint32_t heap_shrink(uint32_t new_size) {
+    uint64_t target = (uint64_t)HEAP_BASE + (uint64_t)new_size;
+    while (heap_size > new_size) {
+        mhgu_aot_region_info top;
+        mhgu_aot_result r;
+        uint32_t top_end = HEAP_BASE + heap_size;
+        r = mhgu_aot_query(top_end - 1u, &top);
+        if (r.status != MHGU_AOT_OK) return R_INVALID_STATE;
+        if ((uint64_t)top.guest + (uint64_t)top.size != (uint64_t)top_end) return R_INVALID_STATE;
+        if ((uint64_t)top.guest >= target) {
+            if (top.pins != 0u) return R_INVALID_STATE;
+            r = mhgu_aot_unmap(top.guest);
+            /* unmap reports the logical guest bytes whose view metadata really committed in
+             * bytes_completed (0 before any commit, kept when the last block free or the final
+             * unlock then fails).  Never advance the heap from an ERR_KERNEL class alone. */
+            if (r.bytes_completed != 0u) heap_size = top.guest - HEAP_BASE;
+            if (r.status != MHGU_AOT_OK) return kernel_result(r.status);
+        } else {
+            uint32_t keep = (uint32_t)(target - (uint64_t)top.guest);
+            if (top.pins != 0u) return R_INVALID_STATE;
+            r = mhgu_aot_shrink_view(top.guest, keep);
+            /* shrink_view applies the logical truncation before aot_finish, so ERR_UNLOCK still
+             * reports a committed shrink; this is the same explicit rule, not an error-class guess. */
+            if (r.status == MHGU_AOT_OK || r.status == MHGU_AOT_ERR_UNLOCK) heap_size = new_size;
+            if (r.status != MHGU_AOT_OK) return kernel_result(r.status);
+        }
+    }
+    return R_OK_;
+}
+
+// ------------------------------------------------------------------ threads
+static uint64_t next_thread_id = 0x50;
+volatile int g_rt_unwind;
+static KThread *g_threads;
+static KThread *g_reap_pending;  /* cond destroy failures waiting for a later real retry */
+
+static void waitlist_remove(KThread *t);  /* defined with the mutex wait code below */
+
+void rt_unwind_point(void) {
+    if (__builtin_expect(g_rt_unwind, 0) && t_cur) longjmp(t_cur->unwind, 1);
+}
+
+static void thread_unlink_locked(KThread *t) {
+    for (KThread **p = &g_threads; *p != NULL; p = &(*p)->anext) {
+        if (*p == t) {
+            *p = t->anext;
+            t->anext = NULL;
+            return;
+        }
+    }
+}
+
+static void syncwaiters_remove(KThread *t) {
+    for (KThread **p = &g_syncwaiters; *p != NULL; p = &(*p)->snext) {
+        if (*p == t) {
+            *p = t->snext;
+            t->snext = NULL;
+            return;
+        }
+    }
+}
+
+/* A real pthread_cond_destroy failure is not turned into success: the KThread is already off every
+ * queue and g_threads, and this list is the one place that still owns it until a later destroy
+ * really succeeds.  Caller holds g_klock. */
+static void thread_reap_pending_locked(void) {
+    KThread **p = &g_reap_pending;
+
+    while (*p != NULL) {
+        KThread *t = *p;
+
+        if (pthread_cond_destroy(&t->cond) != 0) {
+            p = &t->rnext;
+            continue;
+        }
+        *p = t->rnext;
+        tls_free_locked(t->tls);
+        free(t);
+    }
+}
+
+/* Release a never-published object or keep it on the retry list when its condvar cannot be destroyed
+ * yet.  Caller holds g_klock; no one can hold a pointer to a never-published KThread. */
+static void thread_discard_locked(KThread *t) {
+    if (pthread_cond_destroy(&t->cond) == 0) {
+        tls_free_locked(t->tls);
+        free(t);
+        return;
+    }
+    t->reap_pending = true;
+    t->rnext = g_reap_pending;
+    g_reap_pending = t;
+}
+
+/* The one place that may destroy a KThread: no guest handles, the native thread is finished or was
+ * never started, a creation is not still publishing it, and it is in neither wait queue.  The TLS
+ * slot is reused only after the real condvar teardown succeeds; on a real destroy failure the object
+ * stays on g_reap_pending instead of being lost or reported as released.  Caller holds g_klock. */
+static void thread_finalize_locked(KThread *t) {
+    if (t->reap_pending || t->constructing || t->obj.refs != 0 || !(t->finished || !t->started) ||
+        t->in_sync_wait || t->wait_kind != WAIT_NONE)
+        return;
+    thread_reap_pending_locked();
+    waitlist_remove(t);
+    syncwaiters_remove(t);
+    thread_unlink_locked(t);
+    if (pthread_cond_destroy(&t->cond) != 0) {
+        t->reap_pending = true;
+        t->rnext = g_reap_pending;
+        g_reap_pending = t;
+        return;
+    }
+    tls_free_locked(t->tls);
+    free(t);
+}
+
+static void *thread_main(void *arg) {
+    KThread *t = arg;
+
+    t_cur = t;
+    if (!setjmp(t->unwind)) guest_call(&t->cpu, t->entry);
+    t_cur = NULL;  /* no self-use remains: a finalize from here may really free t */
+    pthread_mutex_lock(&g_klock);
+    t->cpu.thread = NULL;  /* the Cpu self pointer is dead after the guest call */
+    kernel_signal(&t->obj);
+    t->finished = true;
+    thread_finalize_locked(t);
+    pthread_mutex_unlock(&g_klock);
+    return NULL;  /* the native pthread is detached; the SDK reclaims its stack and TCB */
+}
+
+static KThread *thread_new(uint32_t entry, uint32_t arg, uint32_t stack_top, int prio, int core) {
+    static const uint8_t zeros[0x200];
+    KThread *t = calloc(1, sizeof *t);
+    mhgu_aot_result wr;
+
+    if (t == NULL) return NULL;
+    if (pthread_cond_init(&t->cond, NULL) != 0) { free(t); return NULL; }
+    t->obj.type = KOBJ_THREAD;
+    t->entry = entry;
+    t->prio = prio;
+    t->core = core < 0 ? 0 : core;
+    t->cpu.r[0] = arg;
+    t->cpu.r[13] = stack_top & ~7u;
+    t->cpu.excl_addr = ~0u;
+    pthread_mutex_lock(&g_klock);
+    thread_reap_pending_locked();
+    if (!tls_alloc_locked(&t->tls)) {
+        thread_discard_locked(t);
+        pthread_mutex_unlock(&g_klock);
+        return NULL;
+    }
+    t->id = next_thread_id++;
+    t->constructing = true;  /* held until thread_publish_locked publishes the handle */
+    t->anext = g_threads;
+    g_threads = t;
+    pthread_mutex_unlock(&g_klock);
+    wr = mhgu_aot_write(t->tls, 0x200u, zeros);
+    if (wr.status != MHGU_AOT_OK)
+        FATAL("thread TLS zero failed: status %d platform %d\n", (int)wr.status, wr.platform_error);
+    t->cpu.tpidruro = t->tls;
+    t->cpu.thread = t;
+    return t;
+}
+
+/* Publish the one real handle and end the creation hold in the same g_klock section: a refs==0 object
+ * can never be mistaken for reclaimable before its handle exists. */
+static uint32_t thread_publish_locked(KThread *t) {
+    uint32_t h = handle_alloc(&t->obj);
+
+    t->handle = h;
+    t->constructing = false;
+    return h;
+}
+
+static int thread_start_locked(KThread *t) {
+    pthread_attr_t attr;
+    int rc, drc, created = 0;
+
+    if (t->started || t->finished) {
+        return -1; /* one native pthread per KThread; a live or finished one is never started twice */
+    }
+    rc = pthread_attr_init(&attr);
+    if (rc != 0) return rc;
+    rc = pthread_attr_setstacksize(&attr, MHGU_HOST_STACK_SIZE);
+    if (rc == 0) rc = pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    if (rc == 0) {
+        rc = pthread_create(&t->host, &attr, thread_main, t);
+        if (rc == 0) {
+            t->started = true;
+            created = 1;
+        }
+    }
+    drc = pthread_attr_destroy(&attr);
+    if (!created && rc == 0) rc = drc; /* no native thread exists here, so a destroy failure is real */
+    return rc;
+}
+
+KThread *kernel_create_main_thread(uint32_t entry, uint32_t stack_size, int prio) {
+    mhgu_aot_result mr;
+    KThread *t;
+    if (stack_size == 0u || stack_size > STACK_SIZE)
+        FATAL("main thread stack 0x%x is outside the guest stack 0x%x\n", stack_size, STACK_SIZE);
+    stack_size = (stack_size + 0xFFFFu) & ~0xFFFFu;
+    uint32_t stack = STACK_BASE + STACK_SIZE - stack_size;
+    mr = mhgu_aot_map(stack, stack_size, 0xB, MHGU_AOT_PERM_R | MHGU_AOT_PERM_W);
+    if (mr.status != MHGU_AOT_OK)
+        FATAL("main thread stack map %08x+%x failed: status %d platform %d\n", stack, stack_size,
+              (int)mr.status, mr.platform_error);
+    t = thread_new(entry, 0, stack + stack_size, prio, 0);
+    if (t == NULL) FATAL("main thread object creation failed\n");
+    pthread_mutex_lock(&g_klock);
+    (void)thread_publish_locked(t);
+    pthread_mutex_unlock(&g_klock);
+    return t;
+}
+
+void kernel_run_main(KThread *t, uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3) {
+    int rc;
+    if (t == NULL) FATAL("kernel_run_main: no thread\n");
+    t->cpu.r[0] = r0; t->cpu.r[1] = r1; t->cpu.r[2] = r2; t->cpu.r[3] = r3;
+    pthread_mutex_lock(&g_klock);
+    rc = thread_start_locked(t);
+    pthread_mutex_unlock(&g_klock);
+    if (rc != 0) FATAL("main thread create failed: %d\n", rc);
+}
+
+uint32_t kernel_current_thread_handle(void) { return t_cur ? t_cur->handle : 0; }
+Cpu *kernel_current_cpu(void) { return t_cur ? &t_cur->cpu : NULL; }
+KThread *kernel_current_thread(void) { return t_cur; }
+
+// ------------------------------------------------------------------ mutex / condvar (Horizon semantics)
+// Mutex word: owner handle | WAITERS_BIT. Waiting threads are handed ownership directly.
+static int k_load32(uint32_t a, uint32_t *v) { return mhgu_aot_atomic_load(a, 4u, v); }
+static int k_store32(uint32_t a, uint32_t v) { return mhgu_aot_atomic_store(a, 4u, &v); }
+static int k_cas32(uint32_t a, uint32_t expected, uint32_t desired, bool *swapped) {
+    uint32_t e = expected, d = desired;
+    int rc = mhgu_aot_atomic_cas(a, 4u, &e, &d);
+    if (rc < 0) return rc;
+    *swapped = (rc == 0);
+    return 0;
+}
+
+static int mutex_acquire_or_mark(uint32_t m, uint32_t tag) {
+    for (;;) {
+        uint32_t v;
+        bool swapped;
+        int rc = k_load32(m, &v);
+        if (rc < 0) return rc;
+        if (v == 0) {
+            rc = k_cas32(m, 0u, tag, &swapped);
+            if (rc < 0) return rc;
+            if (swapped) return 1;
+        } else {
+            if ((v & WAITERS_BIT) != 0u) return 0;
+            rc = k_cas32(m, v, v | WAITERS_BIT, &swapped);
+            if (rc < 0) return rc;
+            if (swapped) return 0;
+        }
+    }
+}
+
+KThread *g_waitlist;
+
+static int mutex_release(uint32_t addr) {
+    KThread *next = NULL;
+    int count = 0;
+    for (KThread *t = g_waitlist; t; t = t->wnext) {
+        if (t->wait_kind == WAIT_MUTEX && t->wait_addr == addr) {
+            if (!next || t->prio < next->prio) next = t;
+            count++;
+        }
+    }
+    if (!next) return k_store32(addr, 0u);
+    int rc = k_store32(addr, next->wait_tag | (count > 1 ? WAITERS_BIT : 0u));
+    if (rc < 0) return rc;
+    next->wait_kind = WAIT_NONE;
+    next->wait_result = R_OK_;
+    wake(next);
+    return 0;
+}
+
+static void waitlist_add(KThread *t) { t->wnext = g_waitlist; g_waitlist = t; }
+static void waitlist_remove(KThread *t) {
+    for (KThread **p = &g_waitlist; *p; p = &(*p)->wnext)
+        if (*p == t) { *p = t->wnext; return; }
+}
+
+static uint32_t block_current(int64_t timeout_ns) {
+    KThread *t = t_cur;
+    struct timespec ts;
+    if (t == NULL) return R_INVALID_STATE;
+    if (timeout_ns >= 0) deadline(&ts, timeout_ns);
+    waitlist_add(t);
+    while (t->wait_kind != WAIT_NONE) {
+        if (g_rt_unwind) { t->wait_kind = WAIT_NONE; t->wait_result = R_CANCELLED; break; }
+        if (t->cancel) { t->cancel = false; t->wait_kind = WAIT_NONE; t->wait_result = R_CANCELLED; break; }
+        if (!kwait(timeout_ns, &ts)) { t->wait_kind = WAIT_NONE; t->wait_result = R_TIMEOUT; break; }
+    }
+    waitlist_remove(t);
+    return t->wait_result;
+}
+
+static uint32_t svc_arbitrate_lock(uint32_t owner, uint32_t addr, uint32_t tag) {
+    uint32_t v;
+    int rc;
+    pthread_mutex_lock(&g_klock);
+    rc = k_load32(addr, &v);
+    if (rc < 0) {
+        pthread_mutex_unlock(&g_klock);
+        return kernel_from_int(rc);
+    }
+    if (v != (owner | WAITERS_BIT)) {
+        pthread_mutex_unlock(&g_klock);
+        return R_OK_;
+    }
+    KThread *t = t_cur;
+    if (t == NULL) {
+        pthread_mutex_unlock(&g_klock);
+        return R_INVALID_STATE;
+    }
+    t->wait_kind = WAIT_MUTEX;
+    t->wait_addr = addr;
+    t->wait_tag = tag;
+    uint32_t r = block_current(-1);
+    pthread_mutex_unlock(&g_klock);
+    return r == R_CANCELLED ? R_OK_ : r;
+}
+
+static uint32_t svc_arbitrate_unlock(uint32_t addr) {
+    int rc;
+    pthread_mutex_lock(&g_klock);
+    rc = mutex_release(addr);
+    pthread_mutex_unlock(&g_klock);
+    return rc == 0 ? R_OK_ : kernel_from_int(rc);
+}
+
+static uint32_t svc_wait_process_wide_key(uint32_t mutex, uint32_t key, uint32_t tag, int64_t timeout) {
+    int rc;
+    pthread_mutex_lock(&g_klock);
+    KThread *t = t_cur;
+    if (t == NULL) { pthread_mutex_unlock(&g_klock); return R_INVALID_STATE; }
+    rc = mutex_release(mutex);
+    if (rc < 0) { pthread_mutex_unlock(&g_klock); return kernel_from_int(rc); }
+    t->wait_kind = WAIT_CONDVAR;
+    t->wait_addr = key;
+    t->wait_mutex = mutex;
+    t->wait_tag = tag;
+    rc = k_store32(key, 1u);
+    if (rc < 0) { pthread_mutex_unlock(&g_klock); return kernel_from_int(rc); }
+    uint32_t r = block_current(timeout);
+    // Timed out: return without the mutex, as Horizon does (nn::os then takes it itself: re-taking it here left the
+    // thread waiting on a mutex it owned). Cancelled: hand it back, the caller assumes it holds it.
+    if (r != R_OK_ && r != R_TIMEOUT) {
+        int acq = mutex_acquire_or_mark(mutex, tag);
+        if (acq < 0) { pthread_mutex_unlock(&g_klock); return kernel_from_int(acq); }
+        if (acq == 0) {
+            t->wait_kind = WAIT_MUTEX;
+            t->wait_addr = mutex;
+            block_current(-1);
+        }
+    }
+    pthread_mutex_unlock(&g_klock);
+    return r;
+}
+
+static uint32_t svc_signal_process_wide_key(uint32_t key, int32_t count) {
+    pthread_mutex_lock(&g_klock);
+    int woken = 0;
+    bool any_left = false;
+    for (;;) {
+        if (count > 0 && woken >= count) break;
+        KThread *best = NULL;
+        for (KThread *t = g_waitlist; t; t = t->wnext)
+            if (t->wait_kind == WAIT_CONDVAR && t->wait_addr == key && (!best || t->prio < best->prio)) best = t;
+        if (!best) break;
+        woken++;
+        uint32_t m = best->wait_mutex;
+        best->wait_result = R_OK_;
+        int acq = mutex_acquire_or_mark(m, best->wait_tag);
+        if (acq < 0) { pthread_mutex_unlock(&g_klock); return kernel_from_int(acq); }
+        if (acq > 0) {
+            best->wait_kind = WAIT_NONE;
+            wake(best);
+        } else {
+            best->wait_kind = WAIT_MUTEX;
+            best->wait_addr = m;
+        }
+    }
+    for (KThread *t = g_waitlist; t; t = t->wnext)
+        if (t->wait_kind == WAIT_CONDVAR && t->wait_addr == key) any_left = true;
+    if (!any_left) {
+        int rc = k_store32(key, 0u);
+        if (rc < 0) { pthread_mutex_unlock(&g_klock); return kernel_from_int(rc); }
+    }
+    pthread_mutex_unlock(&g_klock);
+    return R_OK_;
+}
+
+// ------------------------------------------------------------------ address arbiter
+enum { ARB_WAIT_LESS = 0, ARB_DEC_WAIT_LESS = 1, ARB_WAIT_EQ = 2 };
+enum { ARB_SIGNAL = 0, ARB_SIGNAL_INC_EQ = 1, ARB_SIGNAL_MOD_EQ = 2 };
+
+static uint32_t svc_wait_for_address(uint32_t addr, uint32_t type, int32_t value, int64_t timeout) {
+    uint32_t cur32;
+    int rc;
+    pthread_mutex_lock(&g_klock);
+    KThread *t = t_cur;
+    if (t == NULL) { pthread_mutex_unlock(&g_klock); return R_INVALID_STATE; }
+    rc = k_load32(addr, &cur32);
+    if (rc < 0) { pthread_mutex_unlock(&g_klock); return kernel_from_int(rc); }
+    int32_t cur = (int32_t)cur32;
+    bool wait;
+    if (type == ARB_WAIT_LESS) wait = cur < value;
+    else if (type == ARB_DEC_WAIT_LESS) {
+        wait = cur < value;
+        if (wait) {
+            rc = k_store32(addr, (uint32_t)(cur - 1));
+            if (rc < 0) { pthread_mutex_unlock(&g_klock); return kernel_from_int(rc); }
+        }
+    } else if (type == ARB_WAIT_EQ) wait = cur == value;
+    else { pthread_mutex_unlock(&g_klock); return R_INVALID_ENUM; }
+    if (!wait) { pthread_mutex_unlock(&g_klock); return R_INVALID_STATE; }
+    if (timeout == 0) { pthread_mutex_unlock(&g_klock); return R_TIMEOUT; }
+    t->wait_kind = WAIT_ARBITER;
+    t->wait_addr = addr;
+    uint32_t r = block_current(timeout);
+    pthread_mutex_unlock(&g_klock);
+    return r;
+}
+
+static int arbiter_wake(uint32_t addr, int32_t count) {
+    int woken = 0;
+    for (KThread *t = g_waitlist; t; t = t->wnext) {
+        if (count > 0 && woken >= count) break;
+        if (t->wait_kind == WAIT_ARBITER && t->wait_addr == addr) {
+            t->wait_kind = WAIT_NONE;
+            t->wait_result = R_OK_;
+            wake(t);
+            woken++;
+        }
+    }
+    return woken;
+}
+
+static uint32_t svc_signal_to_address(uint32_t addr, uint32_t type, int32_t value, int32_t count) {
+    uint32_t cur32;
+    int rc;
+    pthread_mutex_lock(&g_klock);
+    rc = k_load32(addr, &cur32);
+    if (rc < 0) { pthread_mutex_unlock(&g_klock); return kernel_from_int(rc); }
+    int32_t cur = (int32_t)cur32;
+    uint32_t r = R_OK_;
+    if (type == ARB_SIGNAL) {
+        arbiter_wake(addr, count);
+    } else if (type == ARB_SIGNAL_INC_EQ) {
+        if (cur != value) r = R_INVALID_STATE;
+        else {
+            rc = k_store32(addr, (uint32_t)(cur + 1));
+            if (rc < 0) { pthread_mutex_unlock(&g_klock); return kernel_from_int(rc); }
+            arbiter_wake(addr, count);
+        }
+    } else if (type == ARB_SIGNAL_MOD_EQ) {
+        int waiting = 0;
+        for (KThread *t = g_waitlist; t; t = t->wnext)
+            if (t->wait_kind == WAIT_ARBITER && t->wait_addr == addr) waiting++;
+        int32_t nv;
+        if (count <= 0) nv = waiting > 0 ? value - 2 : value + 1;
+        else nv = waiting == 0 ? value + 1 : (waiting <= count ? value - 1 : value);
+        if (cur != value) r = R_INVALID_STATE;
+        else {
+            rc = k_store32(addr, (uint32_t)nv);
+            if (rc < 0) { pthread_mutex_unlock(&g_klock); return kernel_from_int(rc); }
+            arbiter_wake(addr, count);
+        }
+    } else {
+        r = R_INVALID_ENUM;
+    }
+    pthread_mutex_unlock(&g_klock);
+    return r;
+}
+
+// ------------------------------------------------------------------ wait synchronization
+static uint32_t svc_wait_synchronization(uint32_t handles_ptr, int32_t count, int64_t timeout, int32_t *index) {
+    pthread_mutex_lock(&g_klock);
+    struct timespec ts;
+    KThread *t = t_cur;
+    uint32_t r;
+    if (t == NULL) { pthread_mutex_unlock(&g_klock); return R_INVALID_STATE; }
+    if (count <= 0) { pthread_mutex_unlock(&g_klock); return R_INVALID_ENUM; }
+    if ((uint64_t)handles_ptr + (uint64_t)(uint32_t)count * 4u > MHGU_AOT_GUEST_LIMIT) {
+        pthread_mutex_unlock(&g_klock);
+        return R_INVALID_ADDRESS;
+    }
+    if (timeout > 0) deadline(&ts, timeout);
+    t->sync_handles = handles_ptr;
+    t->sync_count = (uint32_t)count;
+    for (;;) {
+        for (int i = 0; i < count; i++) {
+            uint32_t hv;
+            int lr = mhgu_aot_ld(handles_ptr + (uint32_t)i * 4u, &hv, 4u);
+            if (lr != 0) { r = kernel_from_int(lr); goto out; }
+            KObject *o = handle_get(hv);
+            if (!o) { r = R_INVALID_HANDLE; goto out; }
+            if (o->signaled) { *index = i; r = R_OK_; goto out; }
+        }
+        if (t->cancel) { t->cancel = false; r = R_CANCELLED; goto out; }
+        if (g_rt_unwind) { r = R_CANCELLED; goto out; }
+        if (timeout == 0) { r = R_TIMEOUT; goto out; }
+        t->in_sync_wait = true;
+        t->snext = g_syncwaiters;
+        g_syncwaiters = t;
+        bool ok = kwait(timeout < 0 ? -1 : timeout, &ts);
+        for (KThread **p = &g_syncwaiters; *p; p = &(*p)->snext)
+            if (*p == t) { *p = t->snext; break; }
+        t->in_sync_wait = false;
+        if (!ok) { r = R_TIMEOUT; goto out; }
+    }
+out:
+    pthread_mutex_unlock(&g_klock);
+    return r;
+}
+
+// ------------------------------------------------------------------ SVC dispatch
+static uint32_t debug_string(uint32_t p, uint32_t len) {
+    char buf[129];
+    uint64_t cursor = (uint64_t)p;
+    uint64_t end = cursor + (uint64_t)len;
+    char last = 0;
+    if (end > MHGU_AOT_GUEST_LIMIT) {
+        LOG("[kernel] debug output %08x+%x overflows the guest space\n", p, len);
+        return R_INVALID_ADDRESS;
+    }
+    while (cursor < end) {
+        uint32_t n = 0;
+        while (n < (uint32_t)sizeof(buf) - 1u && cursor < end) {
+            uint8_t ch;
+            int rc = mhgu_aot_ld((uint32_t)cursor, &ch, 1u);
+            if (rc != 0) {
+                if (n != 0u) fwrite(buf, 1, n, stderr);
+                LOG("\n[kernel] debug output read failed at %08x (code %d)\n", (uint32_t)cursor, rc);
+                return R_INVALID_ADDRESS;
+            }
+            buf[n++] = (char)ch;
+            last = (char)ch;
+            cursor++;
+        }
+        fwrite(buf, 1, n, stderr);
+    }
+    if (len != 0u && last != '\n') fputc('\n', stderr);
+    return R_OK_;
+}
+
+static uint64_t get_info(uint32_t id0, uint32_t handle, uint64_t id1, uint32_t *res) {
+    mhgu_aot_budget budget;
+    mhgu_aot_result q;
+    (void)handle;
+    *res = R_OK_;
+    switch (id0) {
+    case 0: return 0xF;                                  // allowed cores
+    case 1: return 0xFFFFFFFFFFFFFFFFull;                // allowed priorities
+    case 2: return ALIAS_BASE;
+    case 3: return ALIAS_SIZE;
+    case 4: return HEAP_BASE;
+    case 5: return HEAP_MAX;  // guest logical heap extent, never a physical capacity claim
+    case 6: case 21:
+        // Application total: the real free user_rw snapshot plus every physical backing this bridge owns.
+        q = mhgu_aot_query_budget(&budget);
+        if (q.status != MHGU_AOT_OK) { *res = kernel_result(q.status); return 0; }
+        return budget.user_rw + budget.backing_bytes;
+    case 7: case 22:
+        // Application used: every owned physical backing, including a block whose base is still pending.
+        q = mhgu_aot_query_budget(&budget);
+        if (q.status != MHGU_AOT_OK) { *res = kernel_result(q.status); return 0; }
+        return budget.backing_bytes;
+    case 8: return 0;                                    // debugger attached: real virtual state
+    case 9: case 10:
+        // No resource-limit / idle-tick backend exists here: report unsupported, never a fake 0.
+        *res = R_INVALID_ENUM;
+        LOG("[kernel] GetInfo id %u/%llu unsupported (no backend)\n", id0, (unsigned long long)id1);
+        return 0;
+    case 11: {
+        uint64_t random;
+        if (plat_random(&random, sizeof random) != 0) { *res = R_INVALID_STATE; return 0; }
+        return random;
+    }
+    case 12: return MAIN_BASE;                           // address space
+    case 13: return GUEST_SPACE - MAIN_BASE;
+    case 14: return STACK_BASE;
+    case 15: return STACK_SIZE;
+    case 16: case 17: return 0;
+    case 18: return TITLE_ID;
+    case 20: return 0;
+    default:
+        *res = R_INVALID_ENUM;
+        LOG("[kernel] GetInfo unknown id %u/%llu\n", id0, (unsigned long long)id1);
+        return 0;
+    }
+}
+
+// The game's calls that led here, guessed from the stack: words from sp up that point just past a BL / BLX in the
+// game's code (a heuristic backtrace; stale words can show up too).  Every word is a checked width read, so an
+// unmapped stack or candidate instruction stops the scan instead of faulting inside a diagnostic.
+int kernel_stack_callers(uint32_t sp, char *line, size_t size) {
+    int n = 0, k = 0;
+    uint64_t end;
+    if (line == NULL || size == 0u) return 0;
+    line[0] = 0;
+    end = (uint64_t)sp + 0x600u;
+    if (end > MHGU_AOT_GUEST_LIMIT) end = MHGU_AOT_GUEST_LIMIT;
+    for (uint64_t a = (uint64_t)sp; a + 4u <= end && k < 10 && (size_t)n + 12u < size; a += 4u) {
+        uint32_t v, ins;
+        if (mhgu_aot_ld((uint32_t)a, &v, 4u) != 0) break;
+        if (v < MAIN_BASE + 4u || v >= SDK_BASE + 0x400000u || (v & 3u) != 0u) continue;
+        if (mhgu_aot_ld(v - 4u, &ins, 4u) != 0) continue;
+        if ((ins & 0x0F000000u) != 0x0B000000u && (ins & 0xFE000000u) != 0xFA000000u &&
+            (ins & 0x0FFFFFF0u) != 0x012FFF30u)
+            continue;
+        n += snprintf(line + (size_t)n, size - (size_t)n, " %x", v);
+        k++;
+    }
+    return k;
+}
+
+// Where the game is: its last return address (with the symbol it is in, when known) and its callers.
+// The symbol uses rt.h's real caller-buffer signature and its bool result, never a pointer into a
+// borrow that has already closed.
+void kernel_log_guest_stack(const char *tag, const Cpu *c) {
+    char line[400];
+    char sym[96];
+    uint32_t off = 0;
+    bool found = loader_symbol_at(c->r[14], &off, sym, sizeof sym);
+    kernel_stack_callers(c->r[13], line, sizeof line);
+    LOG("%s: lr %x (%s+%x), callers:%s\n", tag, c->r[14], found ? sym : "?", off, line);
+}
+
+// Read a NUL-terminated guest string into a native buffer with checked width reads.  A missing NUL or
+// an inaccessible byte is a real failure, never a truncated or invented name.
+static bool guest_string(uint32_t addr, char *out, size_t cap) {
+    uint64_t cursor = (uint64_t)addr;
+    size_t i;
+    if (out == NULL || cap == 0u) return false;
+    for (i = 0u; i + 1u < cap; i++) {
+        uint8_t ch;
+        if (cursor >= MHGU_AOT_GUEST_LIMIT) return false;
+        if (mhgu_aot_ld((uint32_t)cursor, &ch, 1u) != 0) return false;
+        out[i] = (char)ch;
+        cursor++;
+        if (ch == 0u) return true;
+    }
+    out[cap - 1u] = 0;
+    return false;
+}
+
+static int trace_svc = -1;
+static void svc_impl(Cpu *c, uint32_t imm, uint32_t pc);
+
+void rt_svc(Cpu *c, uint32_t imm, uint32_t pc) {
+    rt_unwind_point();
+    if (trace_svc < 0) trace_svc = getenv("MHGU_TRACE_SVC") != NULL;
+    if (!trace_svc) {
+        svc_impl(c, imm, pc);
+    } else {
+        uint32_t in[5] = {c->r[0], c->r[1], c->r[2], c->r[3], c->r[4]};
+        svc_impl(c, imm, pc);
+        LOG("[svc] %02x(%x, %x, %x, %x, %x) -> %x %x %x  @%x lr=%x\n", imm, in[0], in[1], in[2], in[3], in[4],
+            c->r[0], c->r[1], c->r[2], pc, c->r[14]);
+    }
+    rt_unwind_point();
+}
+
+static void svc_impl(Cpu *c, uint32_t imm, uint32_t pc) {
+    uint32_t *r = c->r;
+    switch (imm) {
+    case 0x01: {  // SetHeapSize(size r1) -> r1 address
+        uint32_t size = r[1];
+        if (size > HEAP_MAX) { r[0] = R_OUT_OF_RESOURCE; break; }
+        if (size > heap_size) {
+            r[0] = heap_grow(size);
+        } else if (size < heap_size) {
+            r[0] = heap_shrink(size);
+        } else {
+            r[0] = R_OK_;  // unchanged size is a real no-op
+        }
+        if (r[0] == R_OK_) {
+            r[1] = HEAP_BASE;
+            LOG("[kernel] SetHeapSize %#x -> heap %#x\n", size, heap_size);
+        }
+        break;
+    }
+    case 0x02:  // SetMemoryPermission(addr r0, size r1, perm r2): range metadata only
+        r[0] = kernel_result(mhgu_aot_protect_range(r[0], r[1], r[2]).status);
+        break;
+    case 0x03: {  // SetMemoryAttribute(addr r0, size r1, attr r2, mask r3)
+        if (r[2] == 0u && r[3] == 0u) {
+            r[0] = R_OK_;  // a genuine 0/0 request changes nothing
+        } else {
+            LOG("[kernel] SetMemoryAttribute %08x+%x attr %x mask %x unsupported (no native backend)\n",
+                r[0], r[1], r[2], r[3]);
+            r[0] = R_INVALID_ENUM;
+        }
+        break;
+    }
+    case 0x04:  // MapMemory(dst r0, src r1, size r2): a real alias, never a copy
+        r[0] = kernel_result(mhgu_aot_map_memory(r[0], r[1], r[2]).status);
+        break;
+    case 0x05:  // UnmapMemory(dst r0, src r1, size r2): the exact pair restores the source permission
+        r[0] = kernel_result(mhgu_aot_unmap_memory(r[0], r[1], r[2]).status);
+        break;
+    case 0x06:  // QueryMemory(info r0, _, addr r2) -> r1 page info
+        r[0] = query_memory(r[2], r[0]);
+        r[1] = 0;
+        break;
+    case 0x07:
+        kernel_log_guest_stack("ExitProcess (the game quit)", c);
+        plat_exit(0);
+        break;
+    case 0x08: {  // CreateThread(prio r0, entry r1, arg r2, stack_top r3, core r4) -> r1 handle
+        KThread *t = thread_new(r[1], r[2], r[3], (int)r[0], (int)r[4]);
+        uint32_t handle;
+        if (t == NULL) {
+            r[0] = R_OUT_OF_RESOURCE;  // calloc/condvar/TLS room failed: no handle is published
+            r[1] = 0;
+            break;
+        }
+        pthread_mutex_lock(&g_klock);
+        handle = thread_publish_locked(t);
+        pthread_mutex_unlock(&g_klock);
+        /* t may already be finalized by a concurrent CloseHandle after the unlock; only the value
+         * captured under g_klock is used. */
+        LOG("[kernel] CreateThread entry=%x arg=%x stack=%x prio=%d core=%d -> %x\n", r[1], r[2], r[3], (int)r[0],
+            (int)r[4], handle);
+        r[0] = R_OK_;
+        r[1] = handle;
+        break;
+    }
+    case 0x09: {  // StartThread(handle)
+        KObject *o;
+        int src;
+
+        pthread_mutex_lock(&g_klock);
+        o = handle_get(r[0]);
+        if (!o || o->type != KOBJ_THREAD) {
+            pthread_mutex_unlock(&g_klock);
+            r[0] = R_INVALID_HANDLE;
+            break;
+        }
+        src = thread_start_locked((KThread *)o);
+        pthread_mutex_unlock(&g_klock);
+        if (src == 0) r[0] = R_OK_;
+        else if (src == -1) r[0] = R_INVALID_STATE; /* already started or already finished */
+        else r[0] = R_OUT_OF_RESOURCE;
+        break;
+    }
+    case 0x0A:  // ExitThread
+        if (t_cur != NULL) longjmp(t_cur->unwind, 1);
+        FATAL("svcExitThread outside a guest thread\n");
+    case 0x0B: {  // SleepThread(ns r0:r1)
+        int64_t ns = (int64_t)(((uint64_t)r[1] << 32) | r[0]);
+        if (ns <= 0) { sched_yield(); break; }
+        uint64_t now = plat_now_ns();
+        plat_sleep_until_ns(now + (uint64_t)ns);
+        g_blocked_ns += plat_now_ns() - now;
+        break;
+    }
+    case 0x0C: {  // GetThreadPriority(_, handle r1) -> r1
+        KObject *o;
+        uint32_t prio = 0u;
+        bool ok;
+
+        pthread_mutex_lock(&g_klock);
+        o = handle_get(r[1]);
+        ok = o != NULL && o->type == KOBJ_THREAD;
+        if (ok) prio = (uint32_t)((KThread *)o)->prio;
+        pthread_mutex_unlock(&g_klock);
+        if (!ok) {
+            r[0] = R_INVALID_HANDLE;
+            r[1] = 0;
+            break;
+        }
+        r[0] = R_OK_;
+        r[1] = prio;
+        break;
+    }
+    case 0x0D: {  // SetThreadPriority(handle, prio)
+        KObject *o;
+        bool ok;
+
+        pthread_mutex_lock(&g_klock);
+        o = handle_get(r[0]);
+        ok = o != NULL && o->type == KOBJ_THREAD;
+        if (ok) ((KThread *)o)->prio = (int)r[1];
+        pthread_mutex_unlock(&g_klock);
+        r[0] = ok ? R_OK_ : R_INVALID_HANDLE;
+        break;
+    }
+    case 0x0E: {  // GetThreadCoreMask(_, _, handle r2) -> r1 core, r2:r3 mask
+        KObject *o;
+        uint32_t core = 0u;
+        bool ok;
+
+        pthread_mutex_lock(&g_klock);
+        o = handle_get(r[2]);
+        ok = o != NULL && o->type == KOBJ_THREAD;
+        if (ok) core = (uint32_t)((KThread *)o)->core;
+        pthread_mutex_unlock(&g_klock);
+        if (!ok) {
+            r[0] = R_INVALID_HANDLE;
+            r[1] = 0;
+            r[2] = 0;
+            r[3] = 0;
+            break;
+        }
+        r[0] = R_OK_;
+        r[1] = core;
+        r[2] = 0xF;
+        r[3] = 0;
+        break;
+    }
+    case 0x0F: {  // SetThreadCoreMask(handle r0, core r1, mask r2:r3): guest-visible state only
+        KObject *o;
+        bool ok;
+
+        pthread_mutex_lock(&g_klock);
+        o = handle_get(r[0]);
+        ok = o != NULL && o->type == KOBJ_THREAD;
+        if (ok) ((KThread *)o)->core = (int)r[1];
+        pthread_mutex_unlock(&g_klock);
+        r[0] = ok ? R_OK_ : R_INVALID_HANDLE;
+        break;
+    }
+    case 0x10: r[0] = t_cur ? (uint32_t)t_cur->core : 0; break;  // GetCurrentProcessorNumber
+    case 0x11: case 0x12: case 0x17: {  // SignalEvent / ClearEvent / ResetSignal
+        pthread_mutex_lock(&g_klock);
+        KObject *o = handle_get(r[0]);
+        if (!o || o->type != KOBJ_EVENT) r[0] = R_INVALID_HANDLE;
+        else if (imm == 0x11) { kernel_signal(o); r[0] = R_OK_; }
+        else if (imm == 0x17 && !o->signaled) r[0] = R_INVALID_STATE;
+        else { o->signaled = false; r[0] = R_OK_; }
+        pthread_mutex_unlock(&g_klock);
+        break;
+    }
+    case 0x13:  // MapSharedMemory(handle, addr, size, perm): no native shared-memory lease in this batch
+        LOG("[kernel] MapSharedMemory handle %x addr %08x size %x perm %x unsupported\n",
+            r[0], r[1], r[2], r[3]);
+        r[0] = R_INVALID_STATE;
+        break;
+    case 0x14:  // UnmapSharedMemory
+        LOG("[kernel] UnmapSharedMemory addr %08x unsupported\n", r[1]);
+        r[0] = R_INVALID_STATE;
+        break;
+    case 0x15:  // CreateTransferMemory(_, addr r1, size r2, perm r3) -> r1 handle
+        LOG("[kernel] CreateTransferMemory addr %08x size %x perm %x unsupported\n", r[1], r[2], r[3]);
+        r[0] = R_INVALID_STATE;
+        r[1] = 0;
+        break;
+    case 0x16: {  // CloseHandle
+        bool closed;
+        pthread_mutex_lock(&g_klock);
+        closed = handle_close(r[0]);
+        pthread_mutex_unlock(&g_klock);
+        r[0] = closed ? R_OK_ : R_INVALID_HANDLE;
+        break;
+    }
+    case 0x18: {  // WaitSynchronization(timeout lo r0, handles r1, count r2, timeout hi r3) -> r1 index
+        int32_t idx = -1;
+        int64_t timeout = (int64_t)(((uint64_t)r[3] << 32) | r[0]);
+        r[0] = svc_wait_synchronization(r[1], (int32_t)r[2], timeout, &idx);
+        r[1] = (uint32_t)idx;
+        break;
+    }
+    case 0x19: {  // CancelSynchronization
+        pthread_mutex_lock(&g_klock);
+        KObject *o = handle_get(r[0]);
+        if (o && o->type == KOBJ_THREAD) {
+            ((KThread *)o)->cancel = true;
+            wake((KThread *)o);
+            r[0] = R_OK_;
+        } else r[0] = R_INVALID_HANDLE;
+        pthread_mutex_unlock(&g_klock);
+        break;
+    }
+    case 0x1A: r[0] = svc_arbitrate_lock(r[0], r[1], r[2]); break;
+    case 0x1B: r[0] = svc_arbitrate_unlock(r[0]); break;
+    case 0x1C: {  // WaitProcessWideKeyAtomic(mutex, key, tag, timeout r3:r4)
+        int64_t timeout = (int64_t)(((uint64_t)r[4] << 32) | r[3]);
+        r[0] = svc_wait_process_wide_key(r[0], r[1], r[2], timeout);
+        break;
+    }
+    case 0x1D: svc_signal_process_wide_key(r[0], (int32_t)r[1]); r[0] = R_OK_; break;
+    case 0x1E: { uint64_t t = rt_ticks(); r[0] = (uint32_t)t; r[1] = (uint32_t)(t >> 32); break; }
+    case 0x1F: {  // ConnectToNamedPort(_, name r1) -> r1 handle (IPC itself stays external and real)
+        char name[256];
+        uint32_t h;
+        if (!guest_string(r[1], name, sizeof name)) {
+            r[0] = R_INVALID_ADDRESS;
+            r[1] = 0;
+            break;
+        }
+        h = ipc_connect_named_port(name);
+        r[0] = h ? R_OK_ : R_NOT_FOUND;
+        r[1] = h;
+        break;
+    }
+    case 0x21: r[0] = (uint32_t)ipc_handle_request(c, r[0]); break;  // SendSyncRequest
+    case 0x22: {  // SendSyncRequestWithUserBuffer(buf, size, handle)
+        uint32_t saved = c->tpidruro;
+        c->tpidruro = r[0];
+        r[0] = (uint32_t)ipc_handle_request(c, r[2]);
+        c->tpidruro = saved;
+        break;
+    }
+    case 0x24: r[0] = R_OK_; r[1] = 0x81; r[2] = 0; break;  // GetProcessId
+    case 0x25: {  // GetThreadId(_, handle r1) -> r1:r2
+        KObject *o;
+        uint64_t id = 0u;
+        bool ok;
+
+        pthread_mutex_lock(&g_klock);
+        o = handle_get(r[1]);
+        ok = o != NULL && o->type == KOBJ_THREAD;
+        if (ok) id = ((KThread *)o)->id;
+        pthread_mutex_unlock(&g_klock);
+        if (!ok) {
+            r[0] = R_INVALID_HANDLE;
+            r[1] = 0;
+            r[2] = 0;
+            break;
+        }
+        r[0] = R_OK_;
+        r[1] = (uint32_t)id;
+        r[2] = (uint32_t)(id >> 32);
+        break;
+    }
+    case 0x26:  // Break(reason, info, size)
+        if (r[0] & 0x80000000u) { LOG("[kernel] Break notification %x\n", r[0]); r[0] = R_OK_; break; }
+        FATAL("svcBreak(reason=%x, info=%x, size=%x) at %x\n", r[0], r[1], r[2], pc);
+    case 0x27: r[0] = debug_string(r[0], r[1]); break;
+    case 0x29: {  // GetInfo(id1 lo r0, id0 r1, handle r2, id1 hi r3) -> r1:r2
+        uint32_t res;
+        uint64_t v = get_info(r[1], r[2], ((uint64_t)r[3] << 32) | r[0], &res);
+        r[0] = res;
+        r[1] = (uint32_t)v;
+        r[2] = (uint32_t)(v >> 32);
+        break;
+    }
+    case 0x2A: case 0x5F: r[0] = R_OK_; break;  // FlushEntireDataCache / FlushProcessDataCache
+    case 0x2C:  // MapPhysicalMemory(addr, size): no native physical lease in this batch
+        LOG("[kernel] MapPhysicalMemory %08x+%x unsupported\n", r[0], r[1]);
+        r[0] = R_INVALID_STATE;
+        break;
+    case 0x2D:  // UnmapPhysicalMemory
+        LOG("[kernel] UnmapPhysicalMemory %08x unsupported\n", r[0]);
+        r[0] = R_INVALID_STATE;
+        break;
+    case 0x34: {  // WaitForAddress(addr, type, value, timeout r3:r4)
+        int64_t timeout = (int64_t)(((uint64_t)r[4] << 32) | r[3]);
+        r[0] = svc_wait_for_address(r[0], r[1], (int32_t)r[2], timeout);
+        break;
+    }
+    case 0x35: r[0] = svc_signal_to_address(r[0], r[1], (int32_t)r[2], (int32_t)r[3]); break;
+    case 0x45: {  // CreateEvent -> r1 writable, r2 readable
+        uint32_t writable = 0, readable = 0;
+        KEvent *ev = kernel_create_event_pair(&writable, &readable);
+        if (ev == NULL) {
+            r[0] = R_OUT_OF_RESOURCE;
+            r[1] = 0;
+            r[2] = 0;
+            break;
+        }
+        r[0] = R_OK_;
+        r[1] = writable;
+        r[2] = readable;
+        break;
+    }
+    default:
+        FATAL("unimplemented svc 0x%x at %x (r0=%x r1=%x r2=%x)\n", imm, pc, r[0], r[1], r[2]);
+    }
+}
+
+// Verify one loader-created section view exactly (base, logical size, type and final permission).
+// kernel_init consumes these views; it never maps a module section a second time.
+static void kernel_expect_view(const Module *m, const char *what, uint32_t guest, uint32_t size,
+                               uint32_t type, uint32_t perm) {
+    mhgu_aot_region_info info;
+    mhgu_aot_result r = mhgu_aot_query(guest, &info);
+    if (r.status != MHGU_AOT_OK)
+        FATAL("kernel_init: %s %s %08x+%x is not a loader view: status %d platform %d\n", m->name, what,
+              guest, size, (int)r.status, r.platform_error);
+    if (info.guest != guest || info.size != size || info.type != type || info.perm != perm)
+        FATAL("kernel_init: %s %s %08x+%x is guest %08x size %x type %u perm %u, expected type %u perm %u\n",
+              m->name, what, guest, size, info.guest, info.size, info.type, info.perm, type, perm);
+}
+
+void kernel_init(void) {
+    mhgu_aot_result r;
+    uint32_t checked = 0u;
+    if (g_nmodules != 2)
+        FATAL("kernel_init: loader published %d modules; main and sdk (6 section views) are required\n",
+              g_nmodules);
+    for (int i = 0; i < g_nmodules; i++) {
+        Module *m = &g_modules[i];
+        uint32_t text = m->ro_off - m->text_off;
+        uint32_t ro = m->data_off - m->ro_off;
+        uint32_t data = m->size - m->data_off;
+        if (text != 0u) {
+            kernel_expect_view(m, "text", m->base + m->text_off, text, 3u,
+                               MHGU_AOT_PERM_R | MHGU_AOT_PERM_X);
+            checked++;
+        }
+        if (ro != 0u) {
+            kernel_expect_view(m, "rodata", m->base + m->ro_off, ro, 3u, MHGU_AOT_PERM_R);
+            checked++;
+        }
+        if (data != 0u) {
+            kernel_expect_view(m, "data", m->base + m->data_off, data, 4u,
+                               MHGU_AOT_PERM_R | MHGU_AOT_PERM_W);
+            checked++;
+        }
+    }
+    if (checked != 6u) FATAL("kernel_init: verified %u loader views, expected 6\n", checked);
+    // Real TLS view for the thread code's per-thread blocks; no HLE heap and no heap region is reserved eagerly.
+    r = mhgu_aot_map(TLS_BASE, TLS_SIZE, 0xCu, MHGU_AOT_PERM_R | MHGU_AOT_PERM_W);
+    if (r.status != MHGU_AOT_OK)
+        FATAL("kernel_init: TLS map %08x+%x failed: status %d platform %d\n", TLS_BASE, TLS_SIZE,
+              (int)r.status, r.platform_error);
+    LOG("[kernel] 6 loader section views verified; TLS %08x+%x mapped; heap stays lazy\n", TLS_BASE, TLS_SIZE);
+}
+
+// A Horizon event is one signaled state with two handles; the real pthread object a waiter sleeps on is
+// its own KThread.cond under g_klock (see the wait code above), so no unused per-event mutex/condvar is
+// invented here.  Both handles are published only after the object and both handle slots really exist.
+KEvent *kernel_create_event_pair(uint32_t *w, uint32_t *r) {
+    KEvent *ev;
+    uint32_t writable, readable;
+    if (w == NULL || r == NULL) return NULL;
+    *w = 0;
+    *r = 0;
+    ev = calloc(1, sizeof *ev);
+    if (ev == NULL) return NULL;
+    ev->type = KOBJ_EVENT;
+    ev->refs = 0;
+    ev->signaled = false;
+    writable = kernel_new_handle(ev);
+    readable = kernel_new_handle(ev);
+    *w = writable;
+    *r = readable;
+    return ev;
+}

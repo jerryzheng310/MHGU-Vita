@@ -70,6 +70,8 @@ typedef struct aot_backing {
     uint8_t used;    /* slot in use */
 } aot_backing;
 
+enum aot_view_kind { AOT_VIEW_PLAIN = 0, AOT_VIEW_MAP_ALIAS = 1, AOT_VIEW_REVOKED = 2 };
+
 typedef struct aot_view {
     uint32_t guest;  /* guest base of this view */
     uint32_t size;   /* logical bytes of this view */
@@ -78,6 +80,7 @@ typedef struct aot_view {
     uint32_t offset; /* byte offset of `guest` inside the backing block */
     int32_t backing; /* index into g_backings */
     uint8_t used;
+    uint8_t kind;    /* AOT_VIEW_*: explicit, so a source at guest 0 needs no sentinel */
 } aot_view;
 
 typedef struct mhgu_aot_borrow {
@@ -90,6 +93,22 @@ typedef struct mhgu_aot_borrow {
     struct mhgu_aot_borrow *next; /* the opening thread's list */
 } aot_borrow;
 
+/* One live MapMemory pair.  `used` is the explicit kind: it, not src == 0, says whether a record
+ * exists.  The record keeps the exact source span, its backing offset and the permission to restore. */
+enum aot_map_kind { AOT_MAP_FREE = 0, AOT_MAP_LIVE = 1 };
+#define AOT_MAX_MAPS 256u
+typedef struct aot_map_record {
+    uint8_t used;      /* AOT_MAP_* */
+    uint8_t padding[3];
+    uint32_t dst;      /* alias destination guest address */
+    uint32_t src;      /* revoked source guest address (0 is legal) */
+    uint32_t size;     /* span, the same for source and destination */
+    uint32_t src_perm; /* source permission to restore */
+    uint32_t offset;   /* source/destination byte offset inside the shared backing */
+    int32_t backing;   /* index into g_backings */
+    uint32_t revokes;  /* live revocations for this pair (1 while live, 0 once restored) */
+} aot_map_record;
+
 enum aot_state { AOT_DOWN = 0, AOT_PARTIAL = 1, AOT_READY = 2 };
 
 static int g_state = AOT_DOWN;
@@ -97,6 +116,7 @@ static mhxx_native_mutex *g_mutex;
 static aot_backing g_backings[MHGU_AOT_MAX_BACKINGS];
 static aot_view g_views[MHGU_AOT_MAX_VIEWS];
 static aot_borrow g_borrows[MHGU_AOT_MAX_BORROWS];
+static aot_map_record g_maps[AOT_MAX_MAPS];
 /* Real thread storage: the pins belong to the thread that opened them. */
 static _Thread_local aot_borrow *tls_borrows;
 /* The raw native code behind the last fast-path failure, printed by mhgu_aot_fatal.  The fast paths return a
@@ -233,6 +253,35 @@ static void *native_at(const aot_view *view, uint32_t guest)
     return (void *)((char *)b->base + (uintptr_t)view->offset + (uintptr_t)(guest - view->guest));
 }
 
+/* A real alias shares native bytes with another live view of the same backing.  Split siblings made by
+ * protect_range/MapMemory have adjacent, disjoint native intervals, so views > 1 alone is not an alias;
+ * compare uint64 native endpoints and exclude the view itself. */
+static int view_shares_native_bytes(const aot_view *view)
+{
+    const aot_backing *b = backing_of(view);
+    uint64_t start = (uint64_t)view->offset;
+    uint64_t end = start + (uint64_t)view->size;
+    uint32_t i;
+
+    if (b->views <= 1u) {
+        return 0;
+    }
+    for (i = 0u; i < MHGU_AOT_MAX_VIEWS; i++) {
+        const aot_view *other = &g_views[i];
+        uint64_t ostart, oend;
+
+        if (other == view || other->used == 0u || other->backing != view->backing) {
+            continue;
+        }
+        ostart = (uint64_t)other->offset;
+        oend = ostart + (uint64_t)other->size;
+        if (ostart < end && start < oend) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static int view_free_slot(void)
 {
     uint32_t i;
@@ -302,6 +351,41 @@ static uint32_t aot_count_borrows(void)
         n += (g_borrows[i].magic == AOT_BORROW_LIVE) ? 1u : 0u;
     }
     return n;
+}
+
+static uint32_t aot_count_free_views(void)
+{
+    uint32_t i, n = 0u;
+
+    for (i = 0u; i < MHGU_AOT_MAX_VIEWS; i++) {
+        n += (g_views[i].used == 0u) ? 1u : 0u;
+    }
+    return n;
+}
+
+static int aot_map_free_slot(void)
+{
+    uint32_t i;
+
+    for (i = 0u; i < AOT_MAX_MAPS; i++) {
+        if (g_maps[i].used == AOT_MAP_FREE) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+static aot_map_record *aot_map_find(uint32_t dst, uint32_t src, uint32_t size)
+{
+    uint32_t i;
+
+    for (i = 0u; i < AOT_MAX_MAPS; i++) {
+        if (g_maps[i].used == AOT_MAP_LIVE && g_maps[i].dst == dst && g_maps[i].src == src &&
+            g_maps[i].size == size) {
+            return &g_maps[i];
+        }
+    }
+    return NULL;
 }
 
 /* ---- lifecycle ---------------------------------------------------------------------------------- */
@@ -550,6 +634,9 @@ mhgu_aot_result mhgu_aot_alias(uint32_t dst, uint32_t src, uint32_t size, uint32
         (uint64_t)src + (uint64_t)size > (uint64_t)source->guest + (uint64_t)source->size) {
         return aot_finish(aot_res(MHGU_AOT_ERR_RANGE, 0));
     }
+    if (source->kind != AOT_VIEW_PLAIN) {
+        return aot_finish(aot_res(MHGU_AOT_ERR_PERM, 0)); /* a revoked source is not live memory */
+    }
     backing = backing_of(source);
     off = (uint64_t)source->offset + ((uint64_t)src - (uint64_t)source->guest);
     if (off + (uint64_t)size > (uint64_t)backing->nbyte) {
@@ -580,6 +667,7 @@ mhgu_aot_result mhgu_aot_unmap(uint32_t guest)
     aot_backing *backing;
     aot_view *view;
     mhgu_aot_result result;
+    uint32_t removed;
     int uid, rc;
 
     if (g_state != AOT_READY) {
@@ -598,27 +686,38 @@ mhgu_aot_result mhgu_aot_unmap(uint32_t guest)
         result.detail = view->guest; /* only a view base names that view */
         return aot_finish(result);
     }
+    if (view->kind != AOT_VIEW_PLAIN) {
+        result = aot_res(MHGU_AOT_ERR_BUSY, 0);
+        result.detail = view->kind; /* MapMemory pairs and revoked sources need the strict pair path */
+        return aot_finish(result);
+    }
     backing = backing_of(view);
     if (backing->pins != 0u) {
         result = aot_res(MHGU_AOT_ERR_BUSY, 0);
         result.detail = backing->pins;
         return aot_finish(result); /* nothing changes while a borrow hands out pointers into the block */
     }
+    removed = view->size; /* the logical guest bytes this metadata commit really retires */
     memset(view, 0, sizeof(*view));
     backing->views--;
+    result = aot_res(MHGU_AOT_OK, 0);
+    result.bytes_completed = removed; /* kept through a final free or unlock failure */
     if (backing->views != 0u) {
-        return aot_finish(aot_res(MHGU_AOT_OK, 0)); /* alias views still hold the block */
+        return aot_finish(result); /* alias views still hold the block; this view is committed gone */
     }
     /* 0 is a valid SceUID, so a used backing is always freed by the uid the kernel returned. */
     uid = (int)(int64_t)backing->uid;
     rc = sceKernelFreeMemBlock(uid);
     if (rc < 0) {
-        /* The last reference is gone but the kernel kept the block: ownership stays recorded (uid, base)
-         * for shutdown to retry, and the failure is reported instead of pretending success. */
-        return aot_finish(aot_res(MHGU_AOT_ERR_KERNEL, rc));
+        /* The last view is gone but the kernel kept the block: ownership stays recorded (uid, base)
+         * for shutdown to retry, the bytes_completed fact stays true, and the failure is reported
+         * instead of pretending success. */
+        result.status = MHGU_AOT_ERR_KERNEL;
+        result.platform_error = rc;
+        return aot_finish(result);
     }
     memset(backing, 0, sizeof(*backing));
-    return aot_finish(aot_res(MHGU_AOT_OK, 0));
+    return aot_finish(result);
 }
 
 mhgu_aot_result mhgu_aot_query(uint32_t guest, mhgu_aot_region_info *out)
@@ -680,6 +779,11 @@ mhgu_aot_result mhgu_aot_protect_view(uint32_t guest, uint32_t size, uint32_t pe
     if (view == NULL || view->guest != guest || view->size != size) {
         return aot_finish(aot_res(MHGU_AOT_ERR_RANGE, 0)); /* exactly one live view, never a subrange */
     }
+    if (view->kind == AOT_VIEW_REVOKED) {
+        result = aot_res(MHGU_AOT_ERR_BUSY, 0);
+        result.detail = view->perm;
+        return aot_finish(result); /* a MapMemory source cannot have its RW permission handed back */
+    }
     backing = backing_of(view);
     if (backing->pins != 0u) {
         result = aot_res(MHGU_AOT_ERR_BUSY, 0);
@@ -687,6 +791,454 @@ mhgu_aot_result mhgu_aot_protect_view(uint32_t guest, uint32_t size, uint32_t pe
         return aot_finish(result); /* nothing changes while a borrow hands out pointers */
     }
     view->perm = perm;
+    return aot_finish(aot_res(MHGU_AOT_OK, 0));
+}
+
+/* ---- guest-visible map/gap report and range operations ----------------------------------------- */
+
+/* QueryMemory's source of truth: the live view table, never a second region list.  1 = mapped,
+ * 0 = the enclosing gap, <0 = -(status).  Gap endpoints are 64-bit, so the whole [0, 2^32) space is
+ * representable (a gap of 4 GiB is 0x100000000, never truncated to 0). */
+int mhgu_aot_query_map(uint32_t guest, mhgu_aot_region_info *out, uint32_t *gap_base,
+                       uint64_t *gap_size)
+{
+    const aot_view *view;
+    const aot_backing *backing;
+    uint64_t start = 0u, end = MHGU_AOT_GUEST_LIMIT;
+    int have_end = 0;
+    uint32_t i;
+    int rc;
+
+    if (out == NULL || gap_base == NULL || gap_size == NULL) {
+        return -(int)MHGU_AOT_ERR_PRECONDITION;
+    }
+    memset(out, 0, sizeof(*out));
+    *gap_base = 0u;
+    *gap_size = 0u;
+    if (g_state != AOT_READY) {
+        return -(int)MHGU_AOT_ERR_NOT_INIT;
+    }
+    rc = aot_lock();
+    if (rc != 0) {
+        return -(int)MHGU_AOT_ERR_KERNEL;
+    }
+    view = view_at(guest);
+    if (view != NULL) {
+        backing = backing_of(view);
+        out->guest = view->guest;
+        out->size = view->size;
+        out->type = view->type;
+        out->perm = view->perm;
+        out->backing = (uint32_t)view->backing;
+        out->offset = view->offset;
+        out->views = backing->views;
+        out->pins = backing->pins;
+        out->native_uid = backing->uid;
+        rc = aot_unlock();
+        return rc == 0 ? 1 : -(int)MHGU_AOT_ERR_UNLOCK;
+    }
+    for (i = 0u; i < MHGU_AOT_MAX_VIEWS; i++) {
+        const aot_view *v = &g_views[i];
+        uint64_t vstart, vend;
+
+        if (v->used == 0u) {
+            continue;
+        }
+        vstart = (uint64_t)v->guest;
+        vend = vstart + (uint64_t)v->size; /* views never overlap, so their ends order the gaps */
+        if (vend <= (uint64_t)guest) {
+            if (vend > start) {
+                start = vend;
+            }
+        } else if (vstart > (uint64_t)guest && (!have_end || vstart < end)) {
+            end = vstart;
+            have_end = 1;
+        }
+    }
+    *gap_base = (uint32_t)start;
+    *gap_size = end - start;
+    rc = aot_unlock();
+    return rc == 0 ? 0 : -(int)MHGU_AOT_ERR_UNLOCK;
+}
+
+/* Apply one guest permission to a range that may cover several views.  Every split is preflighted
+ * under the one bridge lock before anything changes, so a failure leaves the table untouched.  A
+ * subrange of a shared (alias) view is refused instead of pretending per-address protection exists,
+ * and a revoked MapMemory source can never be handed its permission back here. */
+mhgu_aot_result mhgu_aot_protect_range(uint32_t guest, uint32_t size, uint32_t perm)
+{
+    mhgu_aot_result result;
+    uint64_t cursor, end;
+    uint32_t need = 0u;
+    int rc;
+
+    if (g_state != AOT_READY) {
+        return aot_res(MHGU_AOT_ERR_NOT_INIT, 0);
+    }
+    result = aot_check_span(guest, size);
+    if (result.status != MHGU_AOT_OK) {
+        return result;
+    }
+    if (!aot_perm_ok(perm)) {
+        return aot_res(MHGU_AOT_ERR_PERM, 0);
+    }
+    rc = aot_lock();
+    if (rc != 0) {
+        return aot_res(MHGU_AOT_ERR_KERNEL, rc);
+    }
+    cursor = (uint64_t)guest;
+    end = cursor + (uint64_t)size;
+    while (cursor < end) {
+        const aot_view *v = view_at((uint32_t)cursor);
+        const aot_backing *b;
+        uint64_t vstart, vfinish, frag_end;
+
+        if (v == NULL) {
+            return aot_finish(aot_res(MHGU_AOT_ERR_RANGE, 0)); /* a hole breaks whole coverage */
+        }
+        if (v->kind == AOT_VIEW_REVOKED) {
+            result = aot_res(MHGU_AOT_ERR_BUSY, 0);
+            result.detail = v->perm;
+            return aot_finish(result);
+        }
+        b = backing_of(v);
+        if (b->pins != 0u) {
+            result = aot_res(MHGU_AOT_ERR_BUSY, 0);
+            result.detail = b->pins;
+            return aot_finish(result);
+        }
+        vstart = (uint64_t)v->guest;
+        vfinish = vstart + (uint64_t)v->size;
+        frag_end = vfinish < end ? vfinish : end;
+        if (cursor > vstart || frag_end < vfinish) {
+            /* Only a real native-byte overlap (or the explicit MapMemory alias kind) refuses a
+             * subrange split; a split sibling has a disjoint native offset and is not an alias. */
+            if (view_shares_native_bytes(v) || v->kind == AOT_VIEW_MAP_ALIAS) {
+                result = aot_res(MHGU_AOT_ERR_PERM, 0);
+                result.detail = v->perm;
+                return aot_finish(result); /* no fake subrange protection across a real alias */
+            }
+            if (cursor > vstart) {
+                need++;
+            }
+            if (frag_end < vfinish) {
+                need++;
+            }
+        }
+        cursor = frag_end;
+    }
+    if (need > aot_count_free_views()) {
+        return aot_finish(aot_res(MHGU_AOT_ERR_FULL, 0));
+    }
+    cursor = (uint64_t)guest;
+    while (cursor < end) {
+        aot_view *v = view_at((uint32_t)cursor);
+        aot_backing *b = backing_of(v);
+        uint64_t vstart = (uint64_t)v->guest;
+        uint64_t vfinish = vstart + (uint64_t)v->size;
+        uint64_t frag_end = vfinish < end ? vfinish : end;
+
+        if (cursor > vstart) {
+            int slot = view_free_slot();
+            aot_view *left;
+
+            if (slot < 0) {
+                return aot_finish(aot_res(MHGU_AOT_ERR_FULL, 0)); /* preflight guarantees a slot */
+            }
+            left = &g_views[slot];
+            memset(left, 0, sizeof(*left));
+            left->used = 1u;
+            left->guest = v->guest;
+            left->size = (uint32_t)(cursor - vstart);
+            left->type = v->type;
+            left->perm = v->perm;
+            left->offset = v->offset;
+            left->backing = v->backing;
+            left->kind = AOT_VIEW_PLAIN;
+            v->offset += (uint32_t)(cursor - vstart);
+            v->guest = (uint32_t)cursor;
+            b->views++;
+        }
+        if (frag_end < vfinish) {
+            int slot = view_free_slot();
+            aot_view *right;
+
+            if (slot < 0) {
+                return aot_finish(aot_res(MHGU_AOT_ERR_FULL, 0)); /* preflight guarantees a slot */
+            }
+            right = &g_views[slot];
+            memset(right, 0, sizeof(*right));
+            right->used = 1u;
+            right->guest = (uint32_t)frag_end;
+            right->size = (uint32_t)(vfinish - frag_end);
+            right->type = v->type;
+            right->perm = v->perm;
+            right->offset = v->offset + (uint32_t)(frag_end - cursor);
+            right->backing = v->backing;
+            right->kind = AOT_VIEW_PLAIN;
+            b->views++;
+        }
+        v->size = (uint32_t)(frag_end - cursor);
+        v->perm = perm;
+        cursor = frag_end;
+    }
+    return aot_finish(aot_res(MHGU_AOT_OK, 0));
+}
+
+/* MapMemory: a real alias, never a copy.  [src, src+size) is split out of one live view, its
+ * permission becomes 0, and the destination view shares the same backing.  The pair record carries an
+ * explicit kind and every field the strict UnmapMemory needs (a source at guest 0 is legal). */
+mhgu_aot_result mhgu_aot_map_memory(uint32_t dst, uint32_t src, uint32_t size)
+{
+    aot_backing *backing;
+    aot_view *source;
+    aot_view *alias;
+    aot_map_record *record;
+    mhgu_aot_result result;
+    uint64_t src_end, view_end;
+    uint32_t old_guest, old_offset, old_perm, old_type;
+    uint32_t need;
+    int rslot, slot, rc;
+
+    if (g_state != AOT_READY) {
+        return aot_res(MHGU_AOT_ERR_NOT_INIT, 0);
+    }
+    result = aot_check_span(dst, size);
+    if (result.status != MHGU_AOT_OK) {
+        return result;
+    }
+    result = aot_check_span(src, size);
+    if (result.status != MHGU_AOT_OK) {
+        return result;
+    }
+    rc = aot_lock();
+    if (rc != 0) {
+        return aot_res(MHGU_AOT_ERR_KERNEL, rc);
+    }
+    if (aot_overlaps(dst, size) != 0) {
+        return aot_finish(aot_res(MHGU_AOT_ERR_OVERLAP, 0));
+    }
+    source = view_at(src);
+    if (source == NULL) {
+        return aot_finish(aot_res(MHGU_AOT_ERR_RANGE, 0));
+    }
+    src_end = (uint64_t)src + (uint64_t)size;
+    view_end = (uint64_t)source->guest + (uint64_t)source->size;
+    if (src_end > view_end) {
+        return aot_finish(aot_res(MHGU_AOT_ERR_RANGE, 0)); /* the source must be one contiguous view */
+    }
+    if (source->kind != AOT_VIEW_PLAIN) {
+        result = aot_res(MHGU_AOT_ERR_BUSY, 0);
+        result.detail = source->kind;
+        return aot_finish(result); /* a revoked source or a MapMemory alias is not a source */
+    }
+    backing = backing_of(source);
+    if (backing->pins != 0u) {
+        result = aot_res(MHGU_AOT_ERR_BUSY, 0);
+        result.detail = backing->pins;
+        return aot_finish(result);
+    }
+    if ((uint64_t)source->offset + ((uint64_t)src - (uint64_t)source->guest) + (uint64_t)size >
+        (uint64_t)backing->nbyte) {
+        return aot_finish(aot_res(MHGU_AOT_ERR_RANGE, 0));
+    }
+    rslot = aot_map_free_slot();
+    if (rslot < 0) {
+        return aot_finish(aot_res(MHGU_AOT_ERR_FULL, 0));
+    }
+    need = 1u; /* the destination alias view */
+    if ((uint64_t)src > (uint64_t)source->guest) {
+        need++;
+    }
+    if (src_end < view_end) {
+        need++;
+    }
+    if (need > aot_count_free_views()) {
+        return aot_finish(aot_res(MHGU_AOT_ERR_FULL, 0));
+    }
+    old_guest = source->guest;
+    old_offset = source->offset;
+    old_perm = source->perm;
+    old_type = source->type;
+    if (src > old_guest) {
+        aot_view *left;
+
+        slot = view_free_slot();
+        if (slot < 0) {
+            return aot_finish(aot_res(MHGU_AOT_ERR_FULL, 0)); /* preflight guarantees a slot */
+        }
+        left = &g_views[slot];
+        memset(left, 0, sizeof(*left));
+        left->used = 1u;
+        left->guest = old_guest;
+        left->size = src - old_guest;
+        left->type = old_type;
+        left->perm = old_perm;
+        left->offset = old_offset;
+        left->backing = source->backing;
+        left->kind = AOT_VIEW_PLAIN;
+        backing->views++;
+    }
+    source->guest = src;
+    source->size = size;
+    source->offset = old_offset + (src - old_guest);
+    source->perm = 0u;
+    source->kind = AOT_VIEW_REVOKED;
+    if (src_end < view_end) {
+        aot_view *right;
+
+        slot = view_free_slot();
+        if (slot < 0) {
+            return aot_finish(aot_res(MHGU_AOT_ERR_FULL, 0)); /* preflight guarantees a slot */
+        }
+        right = &g_views[slot];
+        memset(right, 0, sizeof(*right));
+        right->used = 1u;
+        right->guest = (uint32_t)src_end;
+        right->size = (uint32_t)(view_end - src_end);
+        right->type = old_type;
+        right->perm = old_perm;
+        right->offset = source->offset + size;
+        right->backing = source->backing;
+        right->kind = AOT_VIEW_PLAIN;
+        backing->views++;
+    }
+    slot = view_free_slot();
+    if (slot < 0) {
+        return aot_finish(aot_res(MHGU_AOT_ERR_FULL, 0)); /* preflight guarantees a slot */
+    }
+    alias = &g_views[slot];
+    memset(alias, 0, sizeof(*alias));
+    alias->used = 1u;
+    alias->guest = dst;
+    alias->size = size;
+    alias->type = 0xBu; /* the guest-visible region tag the original MapMemory registered */
+    alias->perm = MHGU_AOT_PERM_R | MHGU_AOT_PERM_W;
+    alias->offset = source->offset;
+    alias->backing = source->backing;
+    alias->kind = AOT_VIEW_MAP_ALIAS;
+    backing->views++;
+    record = &g_maps[rslot];
+    memset(record, 0, sizeof(*record));
+    record->used = AOT_MAP_LIVE;
+    record->dst = dst;
+    record->src = src;
+    record->size = size;
+    record->src_perm = old_perm;
+    record->offset = source->offset;
+    record->backing = source->backing;
+    record->revokes = 1u;
+    return aot_finish(aot_res(MHGU_AOT_OK, 0));
+}
+
+/* UnmapMemory: only the exact pair recorded by mhgu_aot_map_memory restores the source permission
+ * and retires the destination alias.  A mismatched dst/src/size/backing offset changes nothing. */
+mhgu_aot_result mhgu_aot_unmap_memory(uint32_t dst, uint32_t src, uint32_t size)
+{
+    aot_map_record *record;
+    aot_view *alias, *revoked;
+    aot_backing *backing;
+    mhgu_aot_result result;
+    int rc;
+
+    if (g_state != AOT_READY) {
+        return aot_res(MHGU_AOT_ERR_NOT_INIT, 0);
+    }
+    result = aot_check_span(dst, size);
+    if (result.status != MHGU_AOT_OK) {
+        return result;
+    }
+    result = aot_check_span(src, size);
+    if (result.status != MHGU_AOT_OK) {
+        return result;
+    }
+    rc = aot_lock();
+    if (rc != 0) {
+        return aot_res(MHGU_AOT_ERR_KERNEL, rc);
+    }
+    record = aot_map_find(dst, src, size);
+    if (record == NULL) {
+        return aot_finish(aot_res(MHGU_AOT_ERR_RANGE, 0));
+    }
+    alias = view_at(dst);
+    revoked = view_at(src);
+    if (alias == NULL || revoked == NULL) {
+        return aot_finish(aot_res(MHGU_AOT_ERR_RANGE, 0));
+    }
+    if (alias->guest != dst || alias->size != size || alias->kind != AOT_VIEW_MAP_ALIAS ||
+        alias->backing != record->backing || alias->offset != record->offset) {
+        return aot_finish(aot_res(MHGU_AOT_ERR_RANGE, 0));
+    }
+    if (revoked->guest != src || revoked->size != size || revoked->kind != AOT_VIEW_REVOKED ||
+        revoked->backing != record->backing || revoked->offset != record->offset ||
+        revoked->perm != 0u) {
+        return aot_finish(aot_res(MHGU_AOT_ERR_RANGE, 0)); /* the pair no longer matches: no restore */
+    }
+    if (record->revokes != 1u) {
+        result = aot_res(MHGU_AOT_ERR_BUSY, 0);
+        result.detail = record->revokes;
+        return aot_finish(result);
+    }
+    backing = backing_of(revoked);
+    if (backing->pins != 0u) {
+        result = aot_res(MHGU_AOT_ERR_BUSY, 0);
+        result.detail = backing->pins;
+        return aot_finish(result);
+    }
+    /* Commit: restore the source permission and retire the alias view.  The source view still holds
+     * the backing, so no block is freed and no native UID is dropped here. */
+    revoked->perm = record->src_perm;
+    revoked->kind = AOT_VIEW_PLAIN;
+    memset(alias, 0, sizeof(*alias));
+    backing->views--;
+    record->revokes = 0u;
+    record->used = AOT_MAP_FREE;
+    return aot_finish(aot_res(MHGU_AOT_OK, 0));
+}
+
+/* Shrink one view's logical size.  Whole tail views are freed by mhgu_aot_unmap; this keeps the last
+ * view's Sce block, SceUID and nbyte, so query_budget keeps counting the physical bytes. */
+mhgu_aot_result mhgu_aot_shrink_view(uint32_t guest, uint32_t new_size)
+{
+    aot_view *view;
+    aot_backing *backing;
+    mhgu_aot_result result;
+    int rc;
+
+    if (g_state != AOT_READY) {
+        return aot_res(MHGU_AOT_ERR_NOT_INIT, 0);
+    }
+    if (new_size == 0u) {
+        return aot_res(MHGU_AOT_ERR_SIZE, 0); /* freeing a whole view is mhgu_aot_unmap's job */
+    }
+    rc = aot_lock();
+    if (rc != 0) {
+        return aot_res(MHGU_AOT_ERR_KERNEL, rc);
+    }
+    view = view_at(guest);
+    if (view == NULL || view->guest != guest) {
+        return aot_finish(aot_res(MHGU_AOT_ERR_RANGE, 0));
+    }
+    if (new_size > view->size) {
+        return aot_finish(aot_res(MHGU_AOT_ERR_SIZE, 0));
+    }
+    if (view->kind != AOT_VIEW_PLAIN) {
+        result = aot_res(MHGU_AOT_ERR_BUSY, 0);
+        result.detail = view->kind;
+        return aot_finish(result);
+    }
+    backing = backing_of(view);
+    if (backing->pins != 0u) {
+        result = aot_res(MHGU_AOT_ERR_BUSY, 0);
+        result.detail = backing->pins;
+        return aot_finish(result);
+    }
+    if (view_shares_native_bytes(view)) {
+        return aot_finish(aot_res(MHGU_AOT_ERR_BUSY, 0)); /* a true alias cannot lose its tail */
+    }
+    if (new_size != view->size) {
+        view->size = new_size; /* logical only; uid/nbyte/block stay alive */
+    }
     return aot_finish(aot_res(MHGU_AOT_OK, 0));
 }
 

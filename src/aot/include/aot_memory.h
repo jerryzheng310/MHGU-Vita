@@ -11,8 +11,9 @@
  *   Not a guest MMU: guest permissions are source metadata and the real CPU memory is USER_RW, so no
  *   execute/write protection is claimed and nothing is JIT.  mhgu_aot_protect_view finalizes only a
  *   view's guest permission metadata; the real block stays USER_RW.  Not the whole runtime either:
- *   src/aot/runtime/loader.c now maps main and sdk through this API, while the Kernel call sites and
- *   the final entry point are still external, so "mapped" here only means what a caller actually mapped.
+ *   src/aot/runtime/loader.c maps main and sdk through this API, and src/aot/runtime/kernel.c is now
+ *   the real Kernel caller (heap, stack, TLS, range and MapMemory operations); the boot/entry point,
+ *   HLE and the IPC services are still external, so "mapped" here only means what a caller mapped.
  *
  * ERROR DOMAIN
  *   mhgu_aot_status is this bridge's own native status (0 = nothing was attempted, success is non-zero).
@@ -76,8 +77,11 @@ typedef enum mhgu_aot_status {
 typedef struct mhgu_aot_result {
     mhgu_aot_status status;
     int platform_error;        /* raw native code, 0 unless status is KERNEL or UNLOCK */
-    uint32_t bytes_completed;  /* read/write: bytes really copied before any failure (0 elsewhere) */
-    uint32_t detail;           /* per call: live views / pins / matching view count (0 elsewhere) */
+    uint32_t bytes_completed;  /* read/write: bytes really copied before any failure; unmap: the logical
+                                  guest bytes of the view whose metadata removal committed, kept even
+                                  when the last block free or the final unlock then fails; 0 otherwise */
+    uint32_t detail;           /* per-call diagnostic: live views/pins, or the failing view kind/perm or
+                                  MapMemory live-revocation count (0 otherwise) */
 } mhgu_aot_result;
 
 /* Free memory as the kernel just reported it, plus this bridge's own bookkeeping.  size_user is a snapshot
@@ -123,7 +127,10 @@ mhgu_aot_result mhgu_aot_query_budget(mhgu_aot_budget *out);
  * existing span - the source span must lie inside one live view, i.e. one contiguous backing - and shares
  * that backing under its reference count; alias never clears memory.  unmap drops one view: the block is
  * freed only by the last reference and only when the kernel confirms it; while any borrow pins the backing
- * the unmap is BUSY and nothing changes.  query reports a mapped address only. */
+ * the unmap is BUSY and nothing changes.  query reports a mapped address only.  unmap commits removal of
+ * exactly one view's metadata before any final block free; when that commit happens result.bytes_completed
+ * carries the view's logical size even if the free or the final unlock then fails (a pending owned block is
+ * kept for shutdown, never rebuilt). */
 mhgu_aot_result mhgu_aot_map(uint32_t guest, uint32_t size, uint32_t type, uint32_t perm);
 mhgu_aot_result mhgu_aot_alias(uint32_t dst, uint32_t src, uint32_t size, uint32_t type, uint32_t perm);
 mhgu_aot_result mhgu_aot_unmap(uint32_t guest);
@@ -137,6 +144,32 @@ mhgu_aot_result mhgu_aot_query(uint32_t guest, mhgu_aot_region_info *out);
  * (text R|X, rodata R; data stays R|W).  A future svcControlMemory range protect must be adapted
  * separately, because this call refuses a range that is not exactly one view. */
 mhgu_aot_result mhgu_aot_protect_view(uint32_t guest, uint32_t size, uint32_t perm);
+
+/* ---- range operations used by the AArch32 SVC layer ------------------------------------------------
+ * These are the only mutations that may split a view.  The whole request is preflighted under the one
+ * bridge lock (complete coverage, no overflow, free view slots, permissions, no live pin) before any
+ * metadata changes, so a failed call leaves the table untouched.  A split keeps the backing offset and
+ * the backing reference count exact and never reallocates host metadata, so live borrow pointers stay
+ * valid.  A subrange split is refused only when another live view really covers the same native bytes
+ * (a true alias) or the view is the explicit MapMemory alias; split siblings have disjoint offsets.
+ * Guest permissions remain per-view software metadata; the real block stays USER_RW. */
+mhgu_aot_result mhgu_aot_protect_range(uint32_t guest, uint32_t size, uint32_t perm);
+/* MapMemory: dst is a real alias of [src, src+size), never a copy.  The source span is split out of one
+ * live view and its permission becomes 0 (revoked) until the exact mhgu_aot_unmap_memory pair restores
+ * the recorded permission and retires the destination view.  While revoked, protect/shrink/unmap of the
+ * source fail closed; the pair record carries an explicit kind (a source at guest 0 is legal). */
+mhgu_aot_result mhgu_aot_map_memory(uint32_t dst, uint32_t src, uint32_t size);
+mhgu_aot_result mhgu_aot_unmap_memory(uint32_t dst, uint32_t src, uint32_t size);
+/* Shrink one view's logical size.  The last view of an owned backing keeps its physical block, SceUID
+ * and nbyte (query_budget keeps counting it); borrows, revoked views and views whose native bytes are
+ * really shared with another live view (a true alias; split siblings are disjoint) refuse with BUSY. */
+mhgu_aot_result mhgu_aot_shrink_view(uint32_t guest, uint32_t new_size);
+/* QueryMemory's source of truth: 1 = a live view covers guest (out filled); 0 = no view, and the
+ * enclosing gap is [*gap_base, *gap_base + *gap_size) with 64-bit endpoints, so the whole 4 GiB space
+ * is representable instead of truncating to 0; <0 = -(mhgu_aot_status).  Derived from the live view
+ * table only, never from a second region list. */
+int mhgu_aot_query_map(uint32_t guest, mhgu_aot_region_info *out, uint32_t *gap_base,
+                       uint64_t *gap_size);
 
 /* ---- bulk copy, width-aware across adjacent logical regions ---------------------------------------
  * A span may cross region boundaries that are physically discontiguous: each fragment is copied through its

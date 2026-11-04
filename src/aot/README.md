@@ -37,12 +37,19 @@ realm tables (non-NULL, ABI 1, six table pointers, compile-time GAMELIB_EXPECTED
 second dispatch. A known original Nintendo media subsdk0 is recognized by its full 32-byte id and only
 logged, never mapped or executed; native media HLE is still required, while unknown ids/subsdk1..9/NRO/plugin
 inputs are explicitly rejected and there is no interpreter.
-The Loader API is new, but no production boot caller invokes memoryInit/gamelibLoad/loaderLoad/kernelInit/
-dispatchInit/nn::init::Start yet, and the other borrow callers (SVC/HLE/kernel map paths) are still unwired,
-so the guest address space is not populated at startup. A partial relocatable SDK link resolves the real
-Sysmem imports and libgcc emutls / pthread dependencies; it is not a final ELF/VPK or an executed allocation.
-Only the memory backend uses -femulated-tls to match the VitaSDK runtime. There is no dummyMain or
-interpreter in this archive. rt_*, neon_*, hook symbols and the TLS runtime references remain external;
+The Loader API is new, and runtime/kernel.c and runtime/dispatch.c now implement the VM query/protect/map
+path, heap grow/shrink accounting, TLS, pthread-backed guest threads, static dispatch and Ticks; all are
+compiled into the archive and keep the upstream copyright/MIT. No production boot caller invokes
+memoryInit/gamelibLoad/loaderLoad/kernelInit/dispatchInit/nn::init::Start yet, so the guest address space is
+not populated at startup and the production entry is still the old decoder. Service HLE and IPC object
+registration are not implemented; unbound HLE/guest entries fail closed rather than returning 0.
+Shared/transfer/physical mappings are not leased to native memory yet, so the related SVCs return non-success
+without fake handles. A partial relocatable SDK link (kernel-sdk-rel-v1/game-kernel-sdk.rel.o) resolves
+actual-referenced libpthread APIs, libgcc emutls and SceKernel sysmem symbols; it is not a final ELF/VPK or an
+executed allocation. All Native TUs use the POSIX feature macros, and the strict sources
+(memory/loader/gamelib_static/kernel/dispatch) use -Wall -Wextra -Werror -femulated-tls; GEN_CFLAGS for
+generated functions add neither POSIX nor bits flags. There is no dummyMain or interpreter in this archive.
+neon_*, rt_parallel, rt_sel, rt_usad8, HLE/IPC/services/CRT/math and TLS runtime references remain external;
 the actual partial-link symbol list and current build results are in
-[implementation status](../../docs/implementation-status.md). Kernel memory tables/budget/heap growth/TLS/
-threads/IPC, runtime/HLE/CRT closure and device execution remain separate work.
+[implementation status](../../docs/implementation-status.md). Device execution, HLE/IPC services, boot wiring
+and final link remain separate work.
