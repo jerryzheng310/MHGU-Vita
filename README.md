@@ -1,12 +1,14 @@
 # MHGU-Vita — 基于静态重编译的 PS Vita 移植
 
-**代码基准是 `references/MHGURecomp` 的 AOT 静态重编译**（Switch MHGU 1.4.0，32 位 ARM→C，Windows／Linux／Android ＋ Vulkan）。本项目**优先复用**基准的生成管线与原函数，只补 Vita 侧适配；基准地图见 [基准复用地图](docs/mhgu-recomp-reuse.md)。
+**代码基准是 `references/MHGURecomp` 的 AOT 静态重编译**（只读，审阅版本 `c25f1c88f3acb1eb0d44b15aabf95c0833b20168`：Switch MHGU 1.4.0 的 32 位 ARM（AArch32）→C）。本项目直接复用其生成器、runtime 与原函数，只补 Vita 侧适配，目标处理器是 VitaSDK 的 ARMv7-A／Cortex-A9；基准地图见 [基准复用地图](docs/mhgu-recomp-reuse.md)。
 
-- **目标**：原版 CG → 原版菜单 → 选档 → 建角 → 进村，含 CG 音画同步、菜单／村庄 BGM 与必要音效。图形走 PSV GPU／原生 GXM，shader 本项目重写。
-- **真实现状**：Vita 生产入口仍编旧逐指令解码器（根 `Makefile` 的 `vita-runtime` → `tools/vita/build_runtime.py` → `src/runtime/Makefile`，入口 `src/app/vita_main.c`，其注释明确按 PC 解码执行）。`src/recompiled/` 手写切片只被 `tests/recompiled/Makefile` 引用，未接生产。本地没有 `generated/` 生成游戏 C。GXM、CG 音视频、菜单与五场景均未做设备验收。
+- **系统 API 只按 Switch 侧移植**：Horizon SVC、nnSDK 与基准 runtime kernel／HLE／services 对接 VitaSDK；图形按 Switch NVN 后端语义适配原生 GXM，shader 本项目自写；文件／线程／同步／时间／输入／音频按 Switch 接口语义接真实 Vita 能力。接缝索引见 [Switch API 适配](docs/compatibility/README.md)。
+- **输入已匹配**：`references/repacks/switch_pack/updated/exefs/{main,sdk,main.npdm}`（main 完整 BuildID `fb08f1d20fd1204fe7070672777f869b00000000000000000000000000000000`，元数据 `references/repacks/switch_pack/modules.json`），资源 `references/repacks/switch_pack/updated/romfs/nativeNX/`；用户原件保留不主动改删。
+- **目标**：原版 CG → 原版菜单 → 选档 → 建角 → 进村，含 CG 音画同步、菜单／村庄 BGM 与必要音效、Switch 原版单屏 UI 与真实 GPU。
+- **真实现状**：Vita 生产入口仍编旧逐指令解码器（`src/app/vita_main.c` → `src/runtime/Makefile`）；`src/recompiled/` 手写切片未接生产、停止扩写；本地没有生成的游戏 C，也没有 ARM 归档。构建入口候选 `tools/vita/gen_game.py` 与根 `Makefile` 的 `gen-game`／`vita-game` **已写未执行**，其产物是静态归档 `libmhgugame.a`，不是 ELF／VPK。GXM、CG 音视频、菜单与五场景均未做设备验收。
 - **下一节点**：原版 CG → 可操作原版菜单（带音效），由用户实机确认；不发按函数／指令停点的复测包。
-- **资源与交付**：资源根 `ux0:/data/mhxx/data`，日志 `ux0:data/mhxx`；程序 VPK 与纯资源 ZIP 分开，用户原始资源不进 VPK。
+- **资源与交付**：资源根 `ux0:/data/mhxx/data`，日志 `ux0:data/mhxx`（只是目录名）；程序 VPK 与纯资源 ZIP 分开，用户原始资源不进 VPK。
 
-索引：[文档入口](docs/README.md) · [要求](docs/requirements.md) · [当前计划](docs/psv-port-plan.md) · [实际状态](docs/implementation-status.md) · [基准复用](docs/mhgu-recomp-reuse.md) · [模块映射](docs/engine-layer-map.md) · [本机环境](docs/vita-environment.md) · [变动记录](docs/changes.md) · [AGENTS](AGENTS.md)
+索引：[文档入口](docs/README.md) · [要求](docs/requirements.md) · [当前计划](docs/psv-port-plan.md) · [实际状态](docs/implementation-status.md) · [基准复用](docs/mhgu-recomp-reuse.md) · [模块映射](docs/engine-layer-map.md) · [Switch API 适配](docs/compatibility/README.md) · [本机环境](docs/vita-environment.md) · [变动记录](docs/changes.md) · [AGENTS](AGENTS.md)
 
-父会话只做代码审查与必要编译／产物检查，功能验收由用户上机确认；不扩测试工程。原始资源、`references/`、用户 debug、历史证据与旧包不动。
+父会话只做代码审查与 Vita 交叉编译／产物检查，功能验收由用户上机确认；不扩测试工程，也不做基准 PC／Android 路线的重编译或运行对照。原始资源、`references/`、用户 debug、历史证据与旧包不动。

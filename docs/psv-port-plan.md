@@ -1,25 +1,25 @@
 # 当前实施计划（唯一有效队列）
 
-目标与验收见[要求](requirements.md)，事实盘面见[实际状态](implementation-status.md)，基准细节见[MHGURecomp 基准复用](mhgu-recomp-reuse.md)。本页只列当前有效任务；旧逐函数修补排程与证明计划已删除，历史留在 `evidence/` 与 Git。
+目标与验收见[要求](requirements.md)，事实盘面见[实际状态](implementation-status.md)，基准细节见[MHGURecomp 基准复用](mhgu-recomp-reuse.md)，系统接口角色见 [Switch API 适配](compatibility/README.md)。本页只列当前有效任务；历史留在 `evidence/` 与 Git。
 
 ## 任务队列
 
 | 序 | 工作 | 完成口径 |
 | --- | --- | --- |
-| 1 | **接基准入口与生成管线**：定位匹配版本输入，复用生成器产出 C，建立 Vita 编译目标与静态函数表接入点 | 检查生成 C 与 ARM 对象；结合第 2—3 项完成静态链接，不改只读参考工程，不提交游戏文件／生成 C |
-| 2 | **Vita 地址与内存规划**：替换基准的 `GUEST_BASE 0x10000000000`、2.5GB heap 与游戏码动态库（dlopen／LoadLibrary）形态 | 32 位 Vita 小内存下给出可运行的 guest 地址／堆／栈布局并落到代码 |
-| 3 | **平台层接入**：实现 `runtime/platform.h` 的 `plat_*`（reserve／commit／protect、now_ns、exe_path、user_dir、error_box、crash_handler）的 Vita 版；关闭／不链接 `runtime/interp.c` | Vita 生产产物无解释回退符号；SDL3／Vulkan／shaderc／VMA／FFmpeg／pthread 依赖各有明确替换或真实实现 |
-| 4 | **GXM ＋ 音／视／输入／文件**：原生 GXM 与本项目自写 shader；真实音频输出与同步；真实输入采样；原生文件与线程适配 | 审查接入代码、编译及产物；画面、声音与操作随第 5 项交用户实机确认 |
+| 1 | **生成游戏 C 与 ARM 归档**：用已匹配的 Switch 输入跑基准 `tools/gen.py`（入口候选 `tools/vita/gen_game.py` 与根 `Makefile` 的 `gen-game`／`vita-game`：`main` 基址 `0x200000`、`sdk` 基址 `0x2400000`、基准 `hle_symbols`，输出到 fresh build 目录），生成全部 main／sdk C 与静态函数表，连同基准 `tools/gamelib_entry.c` 编成 `libmhgugame.a` | 生成 C 与 ARM 静态归档实际存在并可检查；不改只读参考工程，不提交游戏文件／生成 C |
+| 2 | **32 位地址与内存静态接入**：替换基准的 `GUEST_BASE 0x10000000000`、2.5GB heap 与游戏码动态库（dlopen／LoadLibrary）形态 | 32 位 Vita 小内存下给出可运行的 guest 地址／堆／栈布局并落到代码；静态链接产物身份明确 |
+| 3 | **Switch 系统接口接 VitaSDK**：按 Switch Horizon SVC、nnSDK 与基准 runtime kernel／HLE／services 的语义接真实 Vita 能力（文件、线程、同步、时间、输入、音频）；`plat_*` 只补 OS 抽象的 Vita 实现体；关闭／不链接基准解释回退 | 以构建配置与产物符号证明生产不再链接旧解码后端与解释回退；各接口角色各有真实实现或明确缺口 |
+| 4 | **GXM 与音／视频**：按 Switch NVN 后端语义适配原生 GXM，本项目自写 shader；真实音频输出与同步、CG 呈现 | 审查接入代码、编译及产物；画面与声音随第 5 项交用户实机确认 |
 | 5 | **CG → 可操作原版菜单** | 用户实机确认：正常 CG 音画、可操作原版菜单带 BGM／音效。这是下一个正常实机节点 |
 | 6 | 后续：选档 → 建角 → 进村，及存档读写与所需模块／资源 | 逐项以真实画面、声音与操作验收 |
 
 ## 生产入口替换（贯穿第 1—3 项）
 
-当前根 `Makefile` 的 `vita-runtime` → `tools/vita/build_runtime.py` → `src/runtime/Makefile` 仍编 `backend_entry*`／`runtime_run*` 旧解码器，入口 `src/app/vita_main.c`。替换为基准生成函数后，须以实际构建配置与产物符号证明未再链接该后端；不以文档声明代替。
+当前根 `Makefile` 的 `vita-runtime` → `tools/vita/build_runtime.py` → `src/runtime/Makefile` 仍编旧解码执行器，入口 `src/app/vita_main.c`。替换为生成函数后，须以实际构建配置与产物符号证明未再链接该后端；不以文档声明代替。
 
 ## 边界
 
-- 复用优先：基准已有的原函数不在本项目重复手写；本项目既有手写模块的分类与保留理由见[基准复用](mhgu-recomp-reuse.md)，`references/` 始终只读。
-- 不换游戏输入版本、不宣称 Switch 与 3DS 资源可互换；需要匹配输入时由用户确认／提供。
+- 复用优先：基准已有的原函数不在本项目重复手写；本项目既有代码的分类与保留理由见[基准复用](mhgu-recomp-reuse.md)，`references/` 始终只读。
+- 输入按已匹配的 Switch pack 推进；所有用户原件保留，不主动改删。
 - 资源根 `ux0:/data/mhxx/data`、日志 `ux0:data/mhxx`、程序 VPK 与纯资源 ZIP 分开，本轮不变。
-- 只做当前功能必要的编译／链接／最小核验；不新建测试基座、不扩报告工程、不发按函数停点的复测包。
+- 只做当前功能必要的编译／链接／最小核验；不新建测试基座、不扩报告工程、不发按函数停点的复测包，也不做基准 PC／Android 路线的重编译或运行对照。

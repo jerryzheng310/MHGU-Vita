@@ -1,16 +1,15 @@
 # 变动记录
 
-## 当前方向调整
+## 当前方向
 
-- 以 `references/MHGURecomp` 为移植 Vita 的代码基准，直接复用其 AOT 生成器、runtime 与适用代码，不继续逐函数重复手写。
-- 开发侧负责代码审查、必要编译和产物检查；功能由用户上机确认，不再扩建功能测试、夹具或证明工程。
-- 重整 16 份活动文档，新增[基准复用地图](mhgu-recomp-reuse.md)，移除两份过时页面：`mhxx-3ds-vita-feasibility.md`、`reference-audit.md`。删除重复切片进度、旧任务队列与过程流水账，保留有用的[3DS 输入资料](mhxx-3ds-pack-analysis.md)。
-- 现有源码保留待审，未验收仲裁后端暂停；生产入口尚未替换，不把方向调整称作移植完成。目标、音频要求、资源路径与程序／资源分包约定不变。
+- 以 `references/MHGURecomp`（只读，审阅版本 `c25f1c88f3acb1eb0d44b15aabf95c0833b20168`）为代码基准，直接复用其 AOT 生成器、runtime 与适用代码，不继续逐函数重复手写。
+- **系统 API 统一为 Switch → VitaSDK 一条主线**：Switch MHGU 1.4.0 的 Horizon SVC 与 nnSDK（含基准 runtime kernel／HLE／services 的既有实现）对接 VitaSDK；图形按 Switch NVN 语义适配原生 GXM、shader 本项目自写；文件／线程／同步／时间／输入／音频按 Switch 接口语义接真实 Vita 能力。索引见 [Switch API 适配](compatibility/README.md)。
+- 匹配输入已找到：`references/repacks/switch_pack/updated/exefs/{main,sdk,main.npdm}` ＋ `modules.json`，资源 `updated/romfs/nativeNX/`；所有用户原件保留。
+- 本轮 docs 清理：活动页只保留 Switch 主线表述，移除历史系统路线的当前索引与旧输入等待确认口径（原件留在 `evidence/` 与 Git）。构建入口候选 `tools/vita/gen_game.py` 与根 `Makefile` 的 `gen-game`／`vita-game` **已写未执行**，尚无生成的 C 与 ARM 归档。
+- 开发侧负责代码审查、Vita 交叉编译与产物检查；功能由用户上机确认，不扩建功能测试、夹具或证明工程，也不做基准 PC／Android 路线的重编译或运行对照。生产入口尚未替换，不把方向调整称作移植完成。目标、音频要求、资源路径与程序／资源分包约定不变。
 
 ## 历史
 
-旧变动正文在 Git 历史中；原始输出、失败与设备记录保留于 `evidence/runtime/`、`evidence/static-native/` 及原构建目录，不再复制到当前计划。
-
-本轮实际文档原件保存在 `evidence/static-native/engine-entry-chain-v1/docs-rebase-mhgurecomp-preimage-v1/`、`docs-rebase-mhgurecomp-pack-preimage-v1/`；审查后修订前原件在 `docs-rebase-mhgurecomp-review-v1/`。源码、游戏输入、参考工程、资源与历史产物未作清理。
+旧变动正文在 Git 历史中；原始输出、失败与设备记录保留于 `evidence/runtime/`、`evidence/static-native/` 及原构建目录，不再复制到当前计划。本轮清理前的文档原件保存在 `evidence/static-native/engine-entry-chain-v1/switch-api-doc-cleanup-preimage-v1/`。源码、游戏输入、参考工程、资源与历史产物未作清理。
 
 当前任务见[计划](psv-port-plan.md)，真实盘面见[状态](implementation-status.md)。

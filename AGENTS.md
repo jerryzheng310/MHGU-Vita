@@ -4,16 +4,16 @@
 
 ## 1. 主线与代码基准
 
-- **移植基准是 `references/MHGURecomp`（只读）**：Nintendo Switch MHGU 1.4.0 的 32 位 ARM 代码静态重编译为 C —— AOT 生成器、宿主 runtime、`plat_*` OS 抽象与图形／输入等后端。本项目复用其生成管线与原函数，**复用优先，不重复手写基准已提供的原函数**；基准地图与保留评估见 [docs/mhgu-recomp-reuse.md](docs/mhgu-recomp-reuse.md)。
-- 判断“是不是解释器”看实际执行路径，不看外形：寄存器结构体、guest 地址访问、静态函数表都不构成解释器证据。生产仍禁止 JIT、运行时取指／解码、逐指令 PC 分派；旧 A32 后端只作历史／宿主对照，不再是产品主线。
-- 基准中可选的 `runtime/interp.c`（运行期改动代码／cheats、Forge 用）在 **Vita 生产必须不链接／关闭**；这是配置要求，不是否决基准 AOT 路线的理由。
-- 交付目标不变：**原版 CG → 原版菜单 → 选档 → 建角 → 进村**，含 CG 音画同步、菜单／村庄 BGM 与必要音效；图形由 PSV GPU／原生 GXM 承担，shader 本项目重写，不用 CPU 软件渲染或自制菜单冒充。
-- 资源根 `ux0:/data/mhxx/data`，日志／状态在父目录 `ux0:data/mhxx`；程序 VPK 与纯资源 ZIP 分开交付，用户原始资源不进 VPK。路径与打包边界本轮不改。
-- 本次采用**代码基准**：不擅自更换或删除用户现有的 3DS MHXX 游戏输入，不宣称 Switch 与 3DS 资源可互换；需要匹配输入时由用户确认／提供。
+- **代码基准是 `references/MHGURecomp`（只读，审阅版本 `c25f1c88f3acb1eb0d44b15aabf95c0833b20168`）**：Switch MHGU 1.4.0 的 32 位 ARM（AArch32）代码静态重编译为 C —— AOT 生成器、宿主 runtime、`plat_*` OS 抽象与图形／输入等后端。本项目直接复用其生成器、runtime 与代码，**复用优先，不重复手写基准已提供的原函数**；目标处理器是 VitaSDK 的 ARMv7-A／Cortex-A9。基准地图与保留评估见 [docs/mhgu-recomp-reuse.md](docs/mhgu-recomp-reuse.md)。
+- **系统 API 只按 Switch 侧移植**：Horizon SVC、nnSDK 以及基准 runtime kernel／HLE／services 的既有实现对接 VitaSDK；图形按 Switch NVN 后端语义适配原生 GXM、shader 本项目自写；文件、线程、同步、时间、输入、音频按 Switch 接口语义接真实 Vita 能力，保留 Switch 调用约定与对游戏可见的协议语义，句柄映射到实际 Vita 对象，不把客户机编号直接当作 Vita 内核值。接缝索引见 [Switch API 适配](docs/compatibility/README.md)。
+- **匹配的输入已经找到**：`references/repacks/switch_pack/updated/exefs/{main,sdk,main.npdm}`（main 完整 BuildID `fb08f1d20fd1204fe7070672777f869b00000000000000000000000000000000`，元数据 `references/repacks/switch_pack/modules.json`），资源在 `references/repacks/switch_pack/updated/romfs/nativeNX/`。所有用户原件保留，不主动改或删。
+- 判断“是不是解释器”看实际执行路径，不看外形：寄存器上下文、guest 地址访问、静态函数表属 AOT ABI，不构成解释器证据。生产禁止 JIT、运行时取指／解码、逐指令 PC 分派；基准里可选的 `runtime/interp.c` 回退在 **Vita 生产必须不链接／关闭**。现存的旧解码执行后端只是待替换产物，不再是产品主线。
+- 交付目标不变：**原版 CG → 原版菜单 → 选档 → 建角 → 进村**，含 CG 音画同步、菜单／村庄 BGM 与必要音效、原版 UI 与真实 GPU。图形由 PSV GPU／原生 GXM 承担，shader 本项目重写，不用 CPU 软件渲染或自制菜单冒充；以 Switch 原版单屏 UI 为基准，不自造 UI。
+- 资源根 `ux0:/data/mhxx/data`，日志／状态在父目录 `ux0:data/mhxx`（只是目录名，不表示任何外部系统依赖）；程序 VPK 与纯资源 ZIP 分开交付，用户原始资源不进 VPK。路径与打包边界本轮不改。
 
 ## 2. 分工与验收
 
-- 父会话只做**代码审查＋必要的编译／产物检查**；**功能验收由用户在实体 PSV 上确认**。不扩测试、不为充分证明堆夹具或写长报告另开工程。
+- 父会话只做**代码审查＋Vita 交叉编译与产物检查**；**功能验收由用户在实体 PSV 上确认**。不扩测试、不为充分证明堆夹具或写长报告另开工程。基准的 PC／Android 路线已有社区验证，本项目不做其重编译、运行对照或功能夹具；主机上运行基准原 `gen.py` 只是构建步骤，不算功能验收。
 - 下一正常实机节点：**原版 CG → 可操作原版菜单（含音效）**。不按单个 bug 或函数停点反复发包请用户测。
 - 每个任务明确唯一目标、绝对路径、可写范围与回传证据；子代理不再嵌套派发。同一目录只允许一个写者。
 - 编辑已有文件前先保存当前磁盘实际字节／SHA-256／mtime（不拿 Git 内容或改过的 `.pre` 冒充）；**再次修改需要 fresh 实际副本与事前 GO**；工具 partial 失败不自动重试、不回滚、不重构中间盘面。
@@ -23,7 +23,7 @@
 
 ## 3. 保留与环境边界
 
-- 不删除：用户原始游戏输入／资源、`references/`（含 `references/repacks/3ds_pack`）、用户 `debug/`、历史 evidence 与失败记录、旧构建包、现存 26 条 WIP 源码、暂停且未验收的 `src/platform/vita/native_arbiter.[ch]`。删除活动条目不等于删除历史证据。
+- 不删除：用户原始游戏输入与资源、`references/`、用户 `debug/`、历史 evidence 与失败记录、旧构建包、现存 WIP 源码、暂停且未验收的 `src/platform/vita/native_arbiter.[ch]`。历史盘面一律保留；删除活动条目不等于删除历史证据。
 - 调用环境仍只参考本机 VitaSDK 与 `/root/test/WineVita/biko3-vita`；`/root/test/WineVita/toolchains` 仅作离线 shader 构建工具、不进 VPK；不复制 biko3 的 `.cg`、GXP、内嵌程序数组或游戏逻辑。
 - 文档只写已核实事实、用户明确决定与真实状态。没有各自独立证据时，不写“功能已验收”“源码等价已证明”“SDK 最终链接成功”。原始失败与违规不因后续通过而改名或改判。
 - 源码大小：64KB 只是审查提示，不是硬限制；超阈值核实职责即可，不因此删注释或机械拆分。

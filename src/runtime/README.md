@@ -1,10 +1,10 @@
-# `src/runtime/` — 历史逐指令执行后端（非主线）
+# `src/runtime/` — 旧逐指令执行后端（待替换）
 
 本目录是**旧路线的执行／内存／调度实现**：`backend_entry*`（受限 ARM 执行、指令／路径边界、栈传送）、`guest_map*`（客体地址空间、权限、已知性）、`runtime_run*`（持久会话与结果报告）、`state_json.[ch]`（Vita／宿主共用生产 JSON）。它仍是**当前 Vita 构建实际链接的后端**：根 `Makefile` `vita-runtime` → `tools/vita/build_runtime.py` → 本目录 `Makefile`，入口 `src/app/vita_main.c`。
 
-**主线不是这里。** 当前移植基准是 `references/MHGURecomp` 的 AOT 静态重编译（见 [MHGURecomp 基准复用](../../docs/mhgu-recomp-reuse.md)、[模块映射](../../docs/engine-layer-map.md)）。本目录的逐指令解码／PC 分派属历史／宿主对照，不再作为产品主线扩展；替换完成后须以构建配置与产物符号证明未再链接它。
+**主线不是这里。** 当前移植基准是 `references/MHGURecomp` 的 AOT 静态重编译（见 [MHGURecomp 基准复用](../../docs/mhgu-recomp-reuse.md)、[模块映射](../../docs/engine-layer-map.md)）。本目录的逐指令解码／PC 分派属历史实现，不再作为产品主线扩展，也不再从这里派生系统接口任务；替换完成后须以构建配置与产物符号证明未再链接它。
 
-程序入口在 `src/app/`；3DS 用户态 HLE 桥在 `src/compat/3ds/`；Vita I/O 在 `src/platform/vita/`；宿主回归在 `tests/runtime/`，不进 VPK。
+程序入口在 `src/app/`；Vita 原生接口在 `src/platform/vita/`；宿主回归在 `tests/runtime/`，不进 VPK。
 
 ## 模型仍可复用，不必重新扩 CPU
 

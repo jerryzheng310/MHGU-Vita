@@ -167,6 +167,6 @@ python3 tools/mhxx/make_evidence.py
 - `docs/evidence/romfs-index-test.txt`、`docs/evidence/romfs-index.json`（RomFS 全量索引／内容交叉验证）
 - `docs/evidence/arc-safety-test.txt`（ARC 有界解压与提取命名回归）
 - `docs/evidence/input-verify-only-test.txt`（`--verify-only` 只读证明：7 项 unittest + 真实样本 + 前后 stat 对比）
-- `docs/evidence/cro-graph.json`、`docs/evidence/cro-graph.dot`、`docs/formats/cro.md`
+- `docs/evidence/cro-graph.json`、`docs/evidence/cro-graph.dot`
 - `docs/evidence/viewer-2026-10-27/`（tex/mod/lmt/render 摘要 + PNG）
 - `references/derived/3ds-baseline/manifest.json`

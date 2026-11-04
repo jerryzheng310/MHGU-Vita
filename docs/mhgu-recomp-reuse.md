@@ -1,41 +1,43 @@
 # MHGURecomp 基准复用地图与保留评估
 
-基准 `references/MHGURecomp` **始终只读**；本次代码审阅版本为 `c25f1c88f3acb1eb0d44b15aabf95c0833b20168`。
+基准 `references/MHGURecomp` **始终只读**；代码审阅版本 `c25f1c88f3acb1eb0d44b15aabf95c0833b20168`。
 
 > **复用优先。** 基准已有或可由其生成器产出的原函数，不在本项目重复手写。移植代码写在**本项目自己的可维护源**里（引用／移植／适配），不往 `references/` 里写，也不把改动回灌到参考工程。
 
 ## 1. path → 角色 → Vita 改造接缝
 
-| 基准路径 | 角色（已核对） | Vita 侧接缝／限制 |
+| 基准路径 | 角色（已核对） | Vita 侧接缝／状态 |
 | --- | --- | --- |
-| `README.md:30-32`、`docs/STATUS.md:9` | 口径：Switch MHGU 1.4.0、`NX-NXFP2-a32`、NintendoSDK 4.4.2、32 位 ARM→C、Windows／Linux／Android、Vulkan | 输入版本不同：基准是 Switch 1.4.0，本项目现有游戏输入是 3DS MHXX。只采用**代码基准**，不换／不删用户输入，不宣称资源互换 |
-| `Makefile`（`make gen GAME=`）、`tools/gen.py` | 生成器产 `generated/main_NNN.c`／`sdk_NNN.c`；仓库从不提交游戏文件与生成 C | 本机当前**没有 `generated/`**，不能说已有一整套可编游戏函数；“生成 → 静态链接进 Vita”是本项目要做的移植任务 |
-| `runtime/main.c` | `main → boot → gamelib_load → loader_load → kernel_init → dispatch_init → nn::init::Start` | 入口形态要改成 Vita 静态可执行；启动序与模块初始化按基准对齐后再补 Vita 能力 |
-| `runtime/gamelib.c`／`gamelib.h` | 游戏码以 `mhgugame.dll`／`.so` 动态库形态 dlopen／LoadLibrary，带 ABI／id 校验 | Vita 32 位小内存下不照搬动态库形态，改静态链接或自有加载方式 |
+| `README.md:30-32`、`docs/STATUS.md:9` | 口径：Switch MHGU 1.4.0、`NX-NXFP2-a32`、NintendoSDK 4.4.2、32 位 ARM（AArch32）→C、Windows／Linux／Android、Vulkan | **输入已匹配**：`references/repacks/switch_pack/updated/exefs/{main,sdk,main.npdm}`（main 完整 BuildID `fb08f1d20fd1204fe7070672777f869b00000000000000000000000000000000`）、元数据 `references/repacks/switch_pack/modules.json`、资源 `references/repacks/switch_pack/updated/romfs/nativeNX/`。所有用户原件保留，不主动改删 |
+| `Makefile`（`make gen GAME=`）、`tools/gen.py` | 生成器产 `generated/main_NNN.c`／`sdk_NNN.c`；仓库从不提交游戏文件与生成 C | 本机当前**没有 `generated/`**，不能说已有一整套可编游戏函数。构建入口候选 `tools/vita/gen_game.py` 与根 `Makefile` 的 `gen-game`／`vita-game` **已写未执行**，产物是静态归档 `libmhgugame.a`（不是 ELF／VPK） |
+| `runtime/main.c` | `main → boot → gamelib_load → loader_load → kernel_init → dispatch_init → nn::init::Start` | 入口形态改成 Vita 静态可执行；启动序与模块初始化按基准对齐后再补 Vita 能力 |
+| `runtime/gamelib.c`／`gamelib.h` | 游戏码以 `mhgugame.dll`／`.so` 动态库形态 dlopen／LoadLibrary，带 ABI／id 校验 | Vita 32 位小内存下不照搬动态库形态，改静态链接＋自有地址空间 |
 | `tools/gamelib_entry.c` | 编译期静态函数表 | 复用为生成函数接入点；**表的外形不是判断执行方式的依据** |
-| `runtime/cpu.h`、`runtime/rt.h` | AOT 执行约定：CPU 上下文、`GUEST_BASE 0x10000000000`、`LD*`／`ST*` guest 访存、guest 地址布局 | 属约定而非运行时解码；4GB 固定高基址与 2.5GB heap 不能照搬，须重做 32 位地址／内存规划 |
+| `runtime/cpu.h`、`runtime/rt.h` | AOT 执行约定：CPU 上下文、`GUEST_BASE 0x10000000000`、`LD*`／`ST*` guest 访存、guest 地址布局 | 属 AOT ABI 而非运行时解码；4GB 固定高基址与 2.5GB heap 不能照搬，32 位下截断不是正确映射，须重做地址／内存规划 |
+| 基准 runtime kernel／HLE／services | Switch Horizon SVC、nnSDK 服务，以及线程／同步／分派的既有实现 | 按 Switch 接口语义接 VitaSDK 真实能力，保留 Switch 调用约定及协议语义，句柄映射到实际 Vita 对象；角色索引见 [Switch API 适配](compatibility/README.md) |
+| 图形后端（NVN） | Switch 图形接口、shader 编译与显存分配（宿主 shaderc／VMA） | 按 NVN 语义适配原生 GXM，shader 本项目自写 |
+| 影片／音频／输入／线程后端 | 影片走宿主 FFmpeg（**基准也未重编译它**）、SDL3 输入、pthread 线程 | 真实音频与音画同步、PSV 真实输入、原生文件与线程 |
+| `runtime/platform.h` ＋ `runtime/platform/{windows,linux}.c` | OS 抽象 `plat_*`：reserve／commit／protect、now_ns、exe_path、user_dir、error_box、crash_handler | 本项目补 Vita 实现体（落点 `src/platform/vita/`）；`plat_*` 只是 OS 抽象，不是唯一后端 |
 | `runtime/interp.c` | 可选解释回退（运行期改动代码／cheats、Forge stub） | **Vita 生产必须不链接／关闭**；它是基准可选件，不构成否决基准 AOT |
-| `runtime/platform.h` ＋ `runtime/platform/{windows,linux}.c` | OS 抽象 `plat_*`：reserve／commit／protect、now_ns、exe_path、user_dir、error_box、crash_handler | 本项目补 Vita 实现体（落点 `src/platform/vita/`）。Android 侧已有 arm64 宿主层说明，**但我方未实测** |
-| 依赖 SDL3／Vulkan／shaderc／VMA／FFmpeg／pthread | 窗口输入、图形、shader 编译、显存分配、影片、线程 | PSV 换原生 GXM ＋本项目自写 shader、真实音频与同步、真实输入、原生文件与线程适配。基准的 subsdk0 影片本身**也未重编译**，走宿主 FFmpeg |
 
-**未成立的事**：完整移植没有完成；生成本地 C、Vita 地址规划、`plat_*` Vita 实现、GXM／音频／输入接入都还在[计划](psv-port-plan.md)的队列里。
+**未成立的事**：完整移植没有完成；本地生成 C、ARM 归档、Vita 地址规划、系统接口接入、GXM／音频／输入实现都还在[计划](psv-port-plan.md)的队列里。基准的 PC／Android 路线已有社区验证，本项目不做其重编译、运行对照或功能夹具；主机上运行原 `gen.py` 只是构建步骤。
 
-## 2. 本项目既有手写模块的分类（模块级，未逐函数审）
+## 2. 本项目既有代码的分类（模块级，未逐函数审）
 
-保留 **不等于**已整合、已兼容或已验收；下列均**未接生产**。
+保留 **不等于**已整合、已兼容或已验收；除 `vita_io` 外均**未接生产**。分类只看角色，不按名称建立等价关系。
 
 | 类别 | 模块 | 依据与状态 |
 | --- | --- | --- |
-| **平台适配候选** | `src/platform/vita/vita_io.[ch]`、`native_mutex.[ch]`、`native_arbiter.[ch]`（未验收、暂停）及 `src/recompiled/svc_platform.[ch]` | 文件、互斥与等待后端先核接口再复用；3DS SVC 封装不能直接充当 Switch 服务绑定 |
-| **暂停逐函数再造** | `worker_sync`／`worker_dispatch`／`job_worker`、`startup_registry`＋`application_hooks`、`type_registry`／`boot_driver`／`boot_context`／`boot_job` | 这些手写组件覆盖同步、启动登记、hooks、类型及 Job 流程。优先采用基准生成的游戏逻辑，不继续手工补同类原函数；是否有目标平台专用部分值得保留，由接口审查决定 |
-| **版本／ABI 需核对** | `application`、`boot_context`、类型登记及所有源自 3DS 的对象布局、服务常量和调用约定 | 按基准实际调用点审查，不按名称建立对应关系；DTI 类型登记也不等于 loader／REL 的模块符号解析 |
+| **直接复用基准** | 基准的 runtime 与生成器（生成的 C、静态函数表、入口表） | 主线来源；本项目不重复手写其原函数，也不往 `references/` 写改动 |
+| **通用 PSV SDK 叶（可选复用）** | `src/platform/vita/vita_io.[ch]`、`native_mutex.[ch]`、`native_arbiter.[ch]`（未验收、暂停） | 真实 Vita 文件／互斥叶：按新接口核实后复用，不直接搬原有语义 |
+| **遗留手写游戏函数：停止再造、保留历史** | `src/recompiled/`：`application`、`application_hooks`、`startup_registry`、`type_registry`、`boot_driver`、`boot_context`、`boot_job`、`job_worker`、`worker_sync`、`worker_dispatch`、`svc_platform` | 采用基准之前的逐函数还原产物，未接生产。新主线采用基准生成的游戏逻辑，不再手工补同类原函数；是否另有目标平台专用部分值得保留，由接口审查决定。`svc_platform` 属旧系统薄封装，不纳入 Switch 系统接口实现 |
 
-**必须避免的误读**：`startup_registry` 与基准的 `hle_register`／`ipc_connect_named_port` **只是名称相近，未证明等价**；不得把名称相似写成已证明的对应关系。现有手写函数**未逐个审阅**，因此不能声称“已全部判重／全部保留／全部删除”。
+**必须避免的误读**：名称相近不等于等价，不按名称建立对应关系；现有手写函数**未逐个审阅**，因此不能声称“已全部判重／全部保留／全部删除”。
 
 ## 3. 判断执行方式的纪律
 
-寄存器结构体、guest 地址访问、静态函数表都只是 AOT 的**外形**，不能据此判为解释器；反之，基准里确实存在可选解释器 `interp.c`，须按**实际链接与调用路径**判断。Vita 生产要求：无 JIT、无运行时取指／解码、不链接解释回退。
+寄存器上下文、guest 地址访问、静态函数表都只是 AOT ABI 的**外形**，不能据此判为解释器；反之，基准里确实存在可选解释器 `interp.c`，须按**实际链接与调用路径**判断。Vita 生产要求：无 JIT、无运行时取指／解码、不链接解释回退。
 
 ## 4. 其他参考页
 
-模块级映射见 [模块映射](engine-layer-map.md)；真实盘面见 [实际状态](implementation-status.md)；旧 3DS 输入的身份事实见 [3DS 输入简表](mhxx-3ds-pack-analysis.md)（历史资料，不是本基准的输入规格）。
+模块级映射见 [模块映射](engine-layer-map.md)；系统接口角色见 [Switch API 适配](compatibility/README.md)；真实盘面见 [实际状态](implementation-status.md)。
