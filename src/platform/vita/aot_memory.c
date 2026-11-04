@@ -34,6 +34,10 @@
  *   pin is held.  No performance is claimed, and nothing is re-entrant: mhgu_aot_init/shutdown belong to the
  *   caller alone with no guest thread running.  A failed unlock is reported (MHGU_AOT_ERR_UNLOCK) and never
  *   presented as a released lock; already-copied bytes and already-applied mutations are never rolled back.
+ *   The first failed unlock also poisons the bridge: later lock/unlock calls return that real native error
+ *   without entering the lwmutex again, so no thread can block on a lock that was never released.  The poison
+ *   is cleared only by a genuinely fresh init with no live mutex/block/view/pin/lease; shutdown never
+ *   pretends the old mutex or a pending block was released.
  *
  * THREADS
  *   The borrow list is real C11 thread storage (_Thread_local), not a fake thread id and not a global list:
@@ -50,6 +54,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
+#include <stdatomic.h>
 
 #include <psp2/kernel/sysmem.h>
 
@@ -60,17 +66,23 @@
 /* A live borrow record, so a stale or already-closed handle is detected instead of acting twice. */
 #define AOT_BORROW_LIVE 0x4c1b0000u
 #define AOT_BORROW_DEAD 0xdeadbeefu
+/* Native creator pins are a separate table from guest borrows and are not tied to a thread. */
+#define AOT_NATIVE_PIN_LIVE 0x4e500000u
+#define AOT_MAX_LEASES 64u
+#define AOT_MAX_NATIVE_PINS 256u
 
 typedef struct aot_backing {
     uint64_t uid;    /* the SceUID the kernel returned (0 is a valid UID); `used` records ownership */
     void *base;      /* sceKernelGetMemBlockBase result; NULL while the base is unknown */
     uint32_t nbyte;  /* physical bytes actually requested (page-rounded) */
     uint32_t views;  /* live views sharing this block (its reference count) */
-    uint32_t pins;   /* live borrows holding it */
+    uint32_t pins;   /* live guest borrows holding it */
+    uint32_t native_pins; /* live native creator pins holding it */
     uint8_t used;    /* slot in use */
+    uint8_t lease_owned; /* a live lease owns the block; never free it here */
 } aot_backing;
 
-enum aot_view_kind { AOT_VIEW_PLAIN = 0, AOT_VIEW_MAP_ALIAS = 1, AOT_VIEW_REVOKED = 2 };
+enum aot_view_kind { AOT_VIEW_PLAIN = 0, AOT_VIEW_MAP_ALIAS = 1, AOT_VIEW_REVOKED = 2, AOT_VIEW_SHARED = 3 };
 
 typedef struct aot_view {
     uint32_t guest;  /* guest base of this view */
@@ -81,6 +93,7 @@ typedef struct aot_view {
     int32_t backing; /* index into g_backings */
     uint8_t used;
     uint8_t kind;    /* AOT_VIEW_*: explicit, so a source at guest 0 needs no sentinel */
+    uint64_t lease_token; /* exact token for AOT_VIEW_SHARED; 0 otherwise */
 } aot_view;
 
 typedef struct mhgu_aot_borrow {
@@ -109,14 +122,42 @@ typedef struct aot_map_record {
     uint32_t revokes;  /* live revocations for this pair (1 while live, 0 once restored) */
 } aot_map_record;
 
+/* One native lease.  `used` and `gen` survive a drop so a recycled slot always gets a new generation. */
+typedef struct aot_lease {
+    uint64_t token;   /* 0 while free; slot+1 in the low 32 bits, generation in the high 32 */
+    uint32_t gen;     /* preserved across slot reuse so a stale token cannot name a later lease */
+    uint32_t size;
+    uint32_t guest_max_perm;
+    uint32_t refs;    /* live SHARED views of this lease (at most MHGU_AOT_MAX_SHARED_MAPS) */
+    int32_t backing;
+    uint8_t used;
+} aot_lease;
+
+/* One live native creator pin.  The value token is checked again on unpin; the pointer handed out with it
+ * is valid only while magic stays LIVE. */
+typedef struct aot_native_pin {
+    uint32_t magic;   /* AOT_NATIVE_PIN_LIVE while held */
+    uint32_t gen;     /* nonzero generation; UINT32_MAX retires the slot after its last use */
+    uint32_t offset;
+    uint32_t size;
+    uint32_t access;
+    uint64_t token;   /* the lease this pin belongs to */
+    int32_t backing;
+} aot_native_pin;
+
 enum aot_state { AOT_DOWN = 0, AOT_PARTIAL = 1, AOT_READY = 2 };
 
 static int g_state = AOT_DOWN;
+/* 0 while no unlock has failed; otherwise the real native unlock error.  Atomic so every thread sees the
+ * poison before it enters the lwmutex. */
+static _Atomic int g_lock_poison;
 static mhxx_native_mutex *g_mutex;
 static aot_backing g_backings[MHGU_AOT_MAX_BACKINGS];
 static aot_view g_views[MHGU_AOT_MAX_VIEWS];
 static aot_borrow g_borrows[MHGU_AOT_MAX_BORROWS];
 static aot_map_record g_maps[AOT_MAX_MAPS];
+static aot_lease g_leases[AOT_MAX_LEASES];
+static aot_native_pin g_native_pins[AOT_MAX_NATIVE_PINS];
 /* Real thread storage: the pins belong to the thread that opened them. */
 static _Thread_local aot_borrow *tls_borrows;
 /* The raw native code behind the last fast-path failure, printed by mhgu_aot_fatal.  The fast paths return a
@@ -134,11 +175,19 @@ static mhgu_aot_result aot_res(mhgu_aot_status status, int platform_error)
     return result;
 }
 
-/* A failed lock is a sceKernel* failure; a failed release is reported as such and never hidden. */
+/* A failed lock is a sceKernel* failure; a failed release is reported as such and never hidden.  Once a
+ * release fails, the mutex state is not trusted: both lock and unlock return the stored real native error
+ * without touching the lwmutex again. */
 static int aot_lock(void)
 {
     mhxx_native_mutex_result r;
+    int poison;
 
+    poison = atomic_load_explicit(&g_lock_poison, memory_order_acquire);
+    if (poison != 0) {
+        tls_platform_error = poison;
+        return poison;
+    }
     if (g_mutex == NULL) {
         return -1;
     }
@@ -153,14 +202,22 @@ static int aot_lock(void)
 static int aot_unlock(void)
 {
     mhxx_native_mutex_result r;
+    int poison, rc;
 
+    poison = atomic_load_explicit(&g_lock_poison, memory_order_acquire);
+    if (poison != 0) {
+        tls_platform_error = poison;
+        return poison;
+    }
     if (g_mutex == NULL) {
         return 0; /* never created: there is nothing to release */
     }
     r = mhxx_native_mutex_unlock(g_mutex);
     if (r.status != MHXX_NATIVE_MUTEX_OK) {
-        tls_platform_error = r.platform_error;
-        return r.platform_error < 0 ? r.platform_error : -1;
+        rc = r.platform_error < 0 ? r.platform_error : -1;
+        tls_platform_error = rc;
+        atomic_store_explicit(&g_lock_poison, rc, memory_order_release);
+        return rc;
     }
     return 0;
 }
@@ -306,6 +363,31 @@ static int backing_free_slot(void)
     return -1;
 }
 
+/* Best-effort active retry of a backing whose real Free failed earlier.  Call with the bridge lock held,
+ * before choosing a free backing slot.  Only a backing with no lease anchor, view, guest borrow or
+ * native pin is eligible; a failed retry keeps used/uid/nbyte exactly (budget and shutdown still count
+ * it) and never overwrites the caller's current error.  uid 0 is a valid SceUID. */
+static void aot_retry_pending_backings(void)
+{
+    uint32_t i;
+
+    for (i = 0u; i < MHGU_AOT_MAX_BACKINGS; i++) {
+        aot_backing *b = &g_backings[i];
+        int uid, rc;
+
+        if (b->used == 0u || b->lease_owned != 0u || b->views != 0u || b->pins != 0u ||
+            b->native_pins != 0u) {
+            continue;
+        }
+        uid = (int)(int64_t)b->uid;
+        rc = sceKernelFreeMemBlock(uid);
+        if (rc < 0) {
+            continue; /* keep the real pending record: uid/used/nbyte stay for budget and shutdown */
+        }
+        memset(b, 0, sizeof(*b));
+    }
+}
+
 static aot_borrow *borrow_free_slot(void)
 {
     uint32_t i;
@@ -353,6 +435,28 @@ static uint32_t aot_count_borrows(void)
     return n;
 }
 
+/* Call with the bridge lock held. */
+static uint32_t aot_count_leases(void)
+{
+    uint32_t i, n = 0u;
+
+    for (i = 0u; i < AOT_MAX_LEASES; i++) {
+        n += (g_leases[i].used != 0u) ? 1u : 0u;
+    }
+    return n;
+}
+
+/* Call with the bridge lock held. */
+static uint32_t aot_count_native_pins(void)
+{
+    uint32_t i, n = 0u;
+
+    for (i = 0u; i < AOT_MAX_NATIVE_PINS; i++) {
+        n += (g_native_pins[i].magic == AOT_NATIVE_PIN_LIVE) ? 1u : 0u;
+    }
+    return n;
+}
+
 static uint32_t aot_count_free_views(void)
 {
     uint32_t i, n = 0u;
@@ -388,16 +492,146 @@ static aot_map_record *aot_map_find(uint32_t dst, uint32_t src, uint32_t size)
     return NULL;
 }
 
+/* Call with the bridge lock held.  A slot whose generation reached UINT32_MAX is permanently retired:
+ * reusing it would wrap to generation 1 and could make an old token name a future lease. */
+static int lease_free_slot(void)
+{
+    uint32_t i;
+
+    for (i = 0u; i < AOT_MAX_LEASES; i++) {
+        if (g_leases[i].used == 0u && g_leases[i].gen != UINT32_MAX) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+/* Call with the bridge lock held.  The generation in the token is the ABA guard. */
+static aot_lease *lease_lookup(mhgu_aot_lease token)
+{
+    uint32_t slot;
+    aot_lease *lease;
+
+    if (token == 0u) {
+        return NULL;
+    }
+    slot = (uint32_t)(token & 0xffffffffu);
+    if (slot == 0u || slot > AOT_MAX_LEASES) {
+        return NULL;
+    }
+    lease = &g_leases[slot - 1u];
+    if (lease->used == 0u || lease->token != token) {
+        return NULL;
+    }
+    return lease;
+}
+
+/* A native pin token is slot+1 in the low 32 bits and a nonzero generation in the high 32, mirroring
+ * the lease token.  The value is copied by the caller; a stale copy names an old generation and is
+ * refused instead of unpinning a later window that reused the same slot. */
+static mhgu_aot_pin native_pin_token(int slot, uint32_t gen)
+{
+    return ((uint64_t)gen << 32) | (uint32_t)(slot + 1);
+}
+
+/* Call with the bridge lock held.  UINT32_MAX is the permanent-retire generation: a slot that reaches
+ * it is never handed out again, so no token can name a later pin. */
+static aot_native_pin *native_pin_free_slot(void)
+{
+    uint32_t i;
+
+    for (i = 0u; i < AOT_MAX_NATIVE_PINS; i++) {
+        if (g_native_pins[i].magic == 0u && g_native_pins[i].gen != UINT32_MAX) {
+            return &g_native_pins[i];
+        }
+    }
+    return NULL;
+}
+
+/* Call with the bridge lock held. */
+static aot_native_pin *native_pin_lookup(mhgu_aot_pin token)
+{
+    uint32_t slot, gen;
+    aot_native_pin *pin;
+
+    if (token == 0u) {
+        return NULL;
+    }
+    slot = (uint32_t)(token & 0xffffffffu);
+    gen = (uint32_t)(token >> 32);
+    if (slot == 0u || slot > AOT_MAX_NATIVE_PINS || gen == 0u) {
+        return NULL;
+    }
+    pin = &g_native_pins[slot - 1u];
+    if (pin->magic != AOT_NATIVE_PIN_LIVE || pin->gen != gen ||
+        native_pin_token((int)(slot - 1u), pin->gen) != token) {
+        return NULL;
+    }
+    return pin;
+}
+
 /* ---- lifecycle ---------------------------------------------------------------------------------- */
+
+/* Call only from init while g_state is DOWN: true when no mutex, block, view, borrow, lease, native pin
+ * or MapMemory record is still live.  Retired generation slots are metadata, not resources. */
+static int aot_no_live_resources(void)
+{
+    uint32_t i;
+
+    if (g_mutex != NULL) {
+        return 0;
+    }
+    for (i = 0u; i < MHGU_AOT_MAX_BACKINGS; i++) {
+        if (g_backings[i].used != 0u) {
+            return 0;
+        }
+    }
+    for (i = 0u; i < MHGU_AOT_MAX_VIEWS; i++) {
+        if (g_views[i].used != 0u) {
+            return 0;
+        }
+    }
+    for (i = 0u; i < MHGU_AOT_MAX_BORROWS; i++) {
+        if (g_borrows[i].magic != 0u) {
+            return 0;
+        }
+    }
+    for (i = 0u; i < AOT_MAX_LEASES; i++) {
+        if (g_leases[i].used != 0u) {
+            return 0;
+        }
+    }
+    for (i = 0u; i < AOT_MAX_NATIVE_PINS; i++) {
+        if (g_native_pins[i].magic != 0u) {
+            return 0;
+        }
+    }
+    for (i = 0u; i < AOT_MAX_MAPS; i++) {
+        if (g_maps[i].used != AOT_MAP_FREE) {
+            return 0;
+        }
+    }
+    return 1;
+}
 
 mhgu_aot_result mhgu_aot_init(void)
 {
     mhxx_native_mutex_result mr;
     SceKernelFreeMemorySizeInfo info;
-    int rc;
+    int poison, rc;
 
     if (g_state != AOT_DOWN) {
         return aot_res(MHGU_AOT_ERR_ALREADY, 0); /* a live or partially live bridge is kept as it is */
+    }
+    poison = atomic_load_explicit(&g_lock_poison, memory_order_acquire);
+    if (poison != 0) {
+        if (!aot_no_live_resources()) {
+            /* The old mutex/blocks are not proven released: never clear the poison or pretend. */
+            return aot_res(MHGU_AOT_ERR_STORAGE, poison);
+        }
+        /* A genuinely fresh bridge (no mutex, no block, no view/pin/lease) is the only place that may
+         * clear the poison; it cannot hide a live old mutex or a pending block. */
+        atomic_store_explicit(&g_lock_poison, 0, memory_order_release);
     }
     mr = mhxx_native_mutex_create(&g_mutex, AOT_MUTEX_NAME);
     if (mr.status != MHXX_NATIVE_MUTEX_OK) {
@@ -419,7 +653,7 @@ mhgu_aot_result mhgu_aot_init(void)
 
 mhgu_aot_result mhgu_aot_shutdown(void)
 {
-    uint32_t views, borrows, i;
+    uint32_t views, borrows, leases, native_pins, i;
     mhgu_aot_result result;
     int rc;
 
@@ -432,9 +666,11 @@ mhgu_aot_result mhgu_aot_shutdown(void)
     }
     views = aot_count_views();
     borrows = aot_count_borrows();
-    if (views != 0u || borrows != 0u) {
+    leases = aot_count_leases();
+    native_pins = aot_count_native_pins();
+    if (views != 0u || borrows != 0u || leases != 0u || native_pins != 0u) {
         result = aot_res(MHGU_AOT_ERR_BUSY, 0);
-        result.detail = views; /* bytes_completed stays 0: nothing was released */
+        result.detail = views + borrows + leases + native_pins; /* bytes_completed stays 0: nothing released */
         return aot_finish(result);
     }
     result = aot_res(MHGU_AOT_OK, 0);
@@ -444,6 +680,11 @@ mhgu_aot_result mhgu_aot_shutdown(void)
 
         if (b->used == 0u) {
             continue; /* uid 0 is a valid SceUID: only `used` says this slot owns a block */
+        }
+        if (b->lease_owned != 0u || b->pins != 0u || b->native_pins != 0u) {
+            result.status = MHGU_AOT_ERR_BUSY; /* defensive: the counts above already block this path */
+            result.detail += 1u;
+            continue;
         }
         uid = (int)(int64_t)b->uid;
         rc = sceKernelFreeMemBlock(uid);
@@ -507,22 +748,60 @@ mhgu_aot_result mhgu_aot_query_budget(mhgu_aot_budget *out)
         }
     }
     out->live_views = aot_count_views();
+    out->live_leases = aot_count_leases();
+    out->native_pins = aot_count_native_pins();
     return aot_finish(aot_res(MHGU_AOT_OK, 0));
 }
 
 /* ---- mapping ------------------------------------------------------------------------------------ */
 
-mhgu_aot_result mhgu_aot_map(uint32_t guest, uint32_t size, uint32_t type, uint32_t perm)
+/* Allocate one real USER_RW block and record its ownership before anything else can fail.  Caller holds
+ * the bridge lock; on success `backing` owns the block and its real base, on failure used/uid (and any
+ * base already obtained) stay recorded so shutdown can still free it. */
+static mhgu_aot_result aot_backing_alloc(int bslot, uint32_t nbyte, aot_backing *backing)
 {
     char name[24];
     SceKernelAllocMemBlockOpt opt;
+    void *base = NULL;
+    SceUID uid;
+    int rc;
+
+    (void)snprintf(name, sizeof(name), "mhgu_aot_b%03d", bslot);
+    memset(&opt, 0, sizeof(opt));
+    opt.size = (SceSize)sizeof(opt);
+    opt.attr = SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT;
+    opt.alignment = (SceSize)MHGU_AOT_PAGE_SIZE;
+    uid = sceKernelAllocMemBlock(name, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, (SceSize)nbyte, &opt);
+    if (uid < 0) {
+        return aot_res(MHGU_AOT_ERR_KERNEL, (int)uid);
+    }
+    memset(backing, 0, sizeof(*backing));
+    backing->used = 1u;
+    backing->uid = (uint64_t)(int64_t)uid;
+    backing->nbyte = nbyte;
+    rc = sceKernelGetMemBlockBase(uid, &base);
+    if (rc < 0) {
+        return aot_res(MHGU_AOT_ERR_KERNEL, rc); /* the raw kernel code, never invented */
+    }
+    if (base == NULL) {
+        /* Success with no native base: the backing is unusable, but the allocated block is already
+         * owned (used + uid are kept) and shutdown frees it.  This is not a kernel return of -1. */
+        return aot_res(MHGU_AOT_ERR_STORAGE, 0);
+    }
+    /* The real owned block is cleared once, before any view is published.  A SHARED lease map never
+     * clears it again. */
+    memset(base, 0, (size_t)nbyte);
+    backing->base = base;
+    return aot_res(MHGU_AOT_OK, 0);
+}
+
+mhgu_aot_result mhgu_aot_map(uint32_t guest, uint32_t size, uint32_t type, uint32_t perm)
+{
     aot_backing *backing;
     aot_view *view;
     mhgu_aot_result result;
     uint64_t physical;
     uint32_t nbyte;
-    void *base = NULL;
-    SceUID uid;
     int bslot, vslot, rc;
 
     if (g_state != AOT_READY) {
@@ -549,42 +828,18 @@ mhgu_aot_result mhgu_aot_map(uint32_t guest, uint32_t size, uint32_t type, uint3
     if (aot_overlaps(guest, size) != 0) {
         return aot_finish(aot_res(MHGU_AOT_ERR_OVERLAP, 0));
     }
+    aot_retry_pending_backings();
     bslot = backing_free_slot();
     vslot = view_free_slot();
     if (bslot < 0 || vslot < 0) {
         return aot_finish(aot_res(MHGU_AOT_ERR_FULL, 0)); /* a full table is not a kernel failure */
     }
+    result = aot_backing_alloc(bslot, nbyte, &g_backings[bslot]);
+    if (result.status != MHGU_AOT_OK) {
+        return aot_finish(result);
+    }
     backing = &g_backings[bslot];
     view = &g_views[vslot];
-
-    (void)snprintf(name, sizeof(name), "mhgu_aot_b%03d", bslot);
-    memset(&opt, 0, sizeof(opt));
-    opt.size = (SceSize)sizeof(opt);
-    opt.attr = SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT;
-    opt.alignment = (SceSize)MHGU_AOT_PAGE_SIZE;
-    uid = sceKernelAllocMemBlock(name, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, (SceSize)nbyte, &opt);
-    if (uid < 0) {
-        return aot_finish(aot_res(MHGU_AOT_ERR_KERNEL, (int)uid));
-    }
-    /* Record the ownership before anything else can fail: a block whose base is unknown must still be
-     * released by shutdown, so it is never dropped and never reported as a mapped region. */
-    memset(backing, 0, sizeof(*backing));
-    backing->used = 1u;
-    backing->uid = (uint64_t)(int64_t)uid;
-    backing->nbyte = nbyte;
-    rc = sceKernelGetMemBlockBase(uid, &base);
-    if (rc < 0) {
-        return aot_finish(aot_res(MHGU_AOT_ERR_KERNEL, rc)); /* the raw kernel code, never invented */
-    }
-    if (base == NULL) {
-        /* Success with no native base: the backing is unusable, but the allocated block is already
-         * owned (used + uid are kept) and shutdown frees it.  This is not a kernel return of -1. */
-        return aot_finish(aot_res(MHGU_AOT_ERR_STORAGE, 0));
-    }
-    /* The real owned block is cleared once, before the view is published.  Alias views never clear the
-     * shared data again. */
-    memset(base, 0, (size_t)nbyte);
-    backing->base = base;
     backing->views = 1u;
     memset(view, 0, sizeof(*view));
     view->used = 1u;
@@ -692,10 +947,10 @@ mhgu_aot_result mhgu_aot_unmap(uint32_t guest)
         return aot_finish(result);
     }
     backing = backing_of(view);
-    if (backing->pins != 0u) {
+    if (backing->pins != 0u || backing->native_pins != 0u || backing->lease_owned != 0u) {
         result = aot_res(MHGU_AOT_ERR_BUSY, 0);
-        result.detail = backing->pins;
-        return aot_finish(result); /* nothing changes while a borrow hands out pointers into the block */
+        result.detail = backing->pins + backing->native_pins + (backing->lease_owned != 0u ? 1u : 0u);
+        return aot_finish(result); /* a guest borrow, native pin or lease still owns the block */
     }
     removed = view->size; /* the logical guest bytes this metadata commit really retires */
     memset(view, 0, sizeof(*view));
@@ -778,6 +1033,11 @@ mhgu_aot_result mhgu_aot_protect_view(uint32_t guest, uint32_t size, uint32_t pe
     view = view_at(guest);
     if (view == NULL || view->guest != guest || view->size != size) {
         return aot_finish(aot_res(MHGU_AOT_ERR_RANGE, 0)); /* exactly one live view, never a subrange */
+    }
+    if (view->kind == AOT_VIEW_SHARED) {
+        result = aot_res(MHGU_AOT_ERR_BUSY, 0);
+        result.detail = view->kind;
+        return aot_finish(result); /* a lease view has no generic permission mutation path */
     }
     if (view->kind == AOT_VIEW_REVOKED) {
         result = aot_res(MHGU_AOT_ERR_BUSY, 0);
@@ -895,6 +1155,11 @@ mhgu_aot_result mhgu_aot_protect_range(uint32_t guest, uint32_t size, uint32_t p
 
         if (v == NULL) {
             return aot_finish(aot_res(MHGU_AOT_ERR_RANGE, 0)); /* a hole breaks whole coverage */
+        }
+        if (v->kind == AOT_VIEW_SHARED) {
+            result = aot_res(MHGU_AOT_ERR_BUSY, 0);
+            result.detail = v->kind;
+            return aot_finish(result); /* a lease view may not be split or have its perm changed */
         }
         if (v->kind == AOT_VIEW_REVOKED) {
             result = aot_res(MHGU_AOT_ERR_BUSY, 0);
@@ -1532,6 +1797,345 @@ mhgu_aot_result mhgu_aot_h2g(const void *p, uint32_t *out_guest)
         *out_guest = 0u; /* no owner and no bias is silently picked; use a borrow to disambiguate */
         return aot_finish(result);
     }
+    return aot_finish(aot_res(MHGU_AOT_OK, 0));
+}
+
+/* ---- native shared-memory leases ---------------------------------------------------------------- */
+
+mhgu_aot_result mhgu_aot_lease_create(uint32_t size, uint32_t guest_max_perm, mhgu_aot_lease *out_lease)
+{
+    aot_backing *backing;
+    aot_lease *lease;
+    mhgu_aot_result result;
+    uint64_t physical;
+    uint32_t nbyte, gen;
+    int bslot, lslot, rc;
+
+    if (out_lease == NULL) {
+        return aot_res(MHGU_AOT_ERR_PRECONDITION, 0);
+    }
+    *out_lease = 0u;
+    if (g_state != AOT_READY) {
+        return aot_res(MHGU_AOT_ERR_NOT_INIT, 0);
+    }
+    if (size == 0u) {
+        return aot_res(MHGU_AOT_ERR_SIZE, 0);
+    }
+    if ((size & (MHGU_AOT_PAGE_SIZE - 1u)) != 0u) {
+        return aot_res(MHGU_AOT_ERR_PRECONDITION, 0); /* whole-object 0x13 map needs a page-aligned size */
+    }
+    if (guest_max_perm != MHGU_AOT_PERM_R &&
+        guest_max_perm != (MHGU_AOT_PERM_R | MHGU_AOT_PERM_W)) {
+        return aot_res(MHGU_AOT_ERR_PERM, 0); /* guest max is R or RW; the native owner stays separate */
+    }
+    physical = (uint64_t)size + (uint64_t)(MHGU_AOT_PAGE_SIZE - 1u);
+    if (physical > (uint64_t)UINT32_MAX) {
+        return aot_res(MHGU_AOT_ERR_OVERFLOW, 0);
+    }
+    nbyte = (uint32_t)(physical & ~(uint64_t)(MHGU_AOT_PAGE_SIZE - 1u));
+
+    rc = aot_lock();
+    if (rc != 0) {
+        return aot_res(MHGU_AOT_ERR_KERNEL, rc);
+    }
+    aot_retry_pending_backings();
+    lslot = lease_free_slot();
+    bslot = backing_free_slot();
+    if (lslot < 0 || bslot < 0) {
+        return aot_finish(aot_res(MHGU_AOT_ERR_FULL, 0));
+    }
+    backing = &g_backings[bslot];
+    result = aot_backing_alloc(bslot, nbyte, backing);
+    if (result.status != MHGU_AOT_OK) {
+        /* The token is not issued; an already allocated block stays recorded (used + uid) for shutdown. */
+        return aot_finish(result);
+    }
+    lease = &g_leases[lslot];
+    gen = lease->gen + 1u;
+    if (gen == 0u) {
+        lease->gen = UINT32_MAX; /* defensive: retire this slot instead of reusing generation 1 */
+        return aot_finish(aot_res(MHGU_AOT_ERR_FULL, 0));
+    }
+    memset(lease, 0, sizeof(*lease));
+    lease->gen = gen;
+    lease->token = ((uint64_t)gen << 32) | (uint32_t)(lslot + 1);
+    lease->size = size;
+    lease->guest_max_perm = guest_max_perm;
+    lease->backing = (int32_t)bslot;
+    lease->used = 1u;
+    backing->views = 0u;      /* no guest view yet: the lease itself is a real owner */
+    backing->lease_owned = 1u;
+    *out_lease = lease->token;
+    return aot_finish(aot_res(MHGU_AOT_OK, 0));
+}
+
+mhgu_aot_result mhgu_aot_lease_map(mhgu_aot_lease token, uint32_t guest, uint32_t size, uint32_t type,
+                                   uint32_t perm)
+{
+    aot_lease *lease;
+    aot_backing *backing;
+    aot_view *view;
+    mhgu_aot_result result;
+    int vslot, rc;
+
+    if (g_state != AOT_READY) {
+        return aot_res(MHGU_AOT_ERR_NOT_INIT, 0);
+    }
+    result = aot_check_span(guest, size);
+    if (result.status != MHGU_AOT_OK) {
+        return result;
+    }
+    if ((guest & (MHGU_AOT_PAGE_SIZE - 1u)) != 0u ||
+        (size & (MHGU_AOT_PAGE_SIZE - 1u)) != 0u) {
+        return aot_res(MHGU_AOT_ERR_PRECONDITION, 0);
+    }
+    if (perm != MHGU_AOT_PERM_R && perm != (MHGU_AOT_PERM_R | MHGU_AOT_PERM_W)) {
+        return aot_res(MHGU_AOT_ERR_PERM, 0);
+    }
+    rc = aot_lock();
+    if (rc != 0) {
+        return aot_res(MHGU_AOT_ERR_KERNEL, rc);
+    }
+    lease = lease_lookup(token);
+    if (lease == NULL) {
+        return aot_finish(aot_res(MHGU_AOT_ERR_PRECONDITION, 0)); /* stale token/generation */
+    }
+    if (size != lease->size) {
+        return aot_finish(aot_res(MHGU_AOT_ERR_SIZE, 0)); /* whole object only, never a subrange */
+    }
+    if ((perm & ~lease->guest_max_perm) != 0u) {
+        return aot_finish(aot_res(MHGU_AOT_ERR_PERM, 0));
+    }
+    backing = &g_backings[lease->backing];
+    if (backing->used == 0u || backing->base == NULL) {
+        return aot_finish(aot_res(MHGU_AOT_ERR_STORAGE, 0));
+    }
+    if (lease->refs >= MHGU_AOT_MAX_SHARED_MAPS) {
+        return aot_finish(aot_res(MHGU_AOT_ERR_FULL, 0));
+    }
+    if (aot_overlaps(guest, size) != 0) {
+        return aot_finish(aot_res(MHGU_AOT_ERR_OVERLAP, 0));
+    }
+    vslot = view_free_slot();
+    if (vslot < 0) {
+        return aot_finish(aot_res(MHGU_AOT_ERR_FULL, 0));
+    }
+    view = &g_views[vslot];
+    memset(view, 0, sizeof(*view));
+    view->used = 1u;
+    view->guest = guest;
+    view->size = size;
+    view->type = type;
+    view->perm = perm;
+    view->offset = 0u; /* the whole lease object, never an interior alias */
+    view->backing = lease->backing;
+    view->kind = AOT_VIEW_SHARED;
+    view->lease_token = lease->token;
+    backing->views++;
+    lease->refs++;
+    result = aot_res(MHGU_AOT_OK, 0);
+    result.bytes_completed = size; /* the SHARED view committed even if the final unlock fails */
+    return aot_finish(result);
+}
+
+mhgu_aot_result mhgu_aot_lease_unmap_exact(mhgu_aot_lease token, uint32_t guest, uint32_t size,
+                                           uint32_t perm)
+{
+    aot_lease *lease;
+    aot_view *view;
+    aot_backing *backing;
+    mhgu_aot_result result;
+    uint32_t removed;
+    int rc;
+
+    if (g_state != AOT_READY) {
+        return aot_res(MHGU_AOT_ERR_NOT_INIT, 0);
+    }
+    result = aot_check_span(guest, size);
+    if (result.status != MHGU_AOT_OK) {
+        return result;
+    }
+    rc = aot_lock();
+    if (rc != 0) {
+        return aot_res(MHGU_AOT_ERR_KERNEL, rc);
+    }
+    lease = lease_lookup(token);
+    if (lease == NULL) {
+        return aot_finish(aot_res(MHGU_AOT_ERR_PRECONDITION, 0));
+    }
+    view = view_at(guest);
+    if (view == NULL || view->used == 0u || view->kind != AOT_VIEW_SHARED ||
+        view->guest != guest || view->size != size || view->offset != 0u ||
+        view->backing != lease->backing || view->lease_token != lease->token) {
+        return aot_finish(aot_res(MHGU_AOT_ERR_RANGE, 0)); /* no exact SHARED view identity */
+    }
+    if (view->perm != perm) {
+        result = aot_res(MHGU_AOT_ERR_PERM, 0);
+        result.detail = view->perm;
+        return aot_finish(result);
+    }
+    backing = backing_of(view);
+    if (backing->pins != 0u || backing->native_pins != 0u) {
+        result = aot_res(MHGU_AOT_ERR_BUSY, 0);
+        result.detail = backing->pins + backing->native_pins;
+        return aot_finish(result); /* a borrow or native window still owns the backing */
+    }
+    if (lease->refs == 0u) {
+        result = aot_res(MHGU_AOT_ERR_BUSY, 0);
+        return aot_finish(result);
+    }
+    removed = view->size;
+    memset(view, 0, sizeof(*view));
+    backing->views--;
+    lease->refs--;
+    result = aot_res(MHGU_AOT_OK, 0);
+    result.bytes_completed = removed; /* committed removal; the lease still owns the block */
+    return aot_finish(result);
+}
+
+mhgu_aot_result mhgu_aot_lease_pin(mhgu_aot_lease token, uint32_t offset, uint32_t size,
+                                   uint32_t access, mhgu_aot_pin *out_pin, void **out_ptr)
+{
+    aot_lease *lease;
+    aot_backing *backing;
+    aot_native_pin *pin;
+    uint32_t gen;
+    int rc;
+
+    if (out_pin == NULL || out_ptr == NULL) {
+        return aot_res(MHGU_AOT_ERR_PRECONDITION, 0);
+    }
+    *out_pin = 0u;
+    *out_ptr = NULL;
+    if (g_state != AOT_READY) {
+        return aot_res(MHGU_AOT_ERR_NOT_INIT, 0);
+    }
+    if (size == 0u) {
+        return aot_res(MHGU_AOT_ERR_SIZE, 0);
+    }
+    if ((uint64_t)offset + (uint64_t)size > MHGU_AOT_GUEST_LIMIT) {
+        return aot_res(MHGU_AOT_ERR_OVERFLOW, 0);
+    }
+    /* The native creator may read, write or both; this is independent of guest_max_perm. */
+    if (access == 0u || (access & ~(MHGU_AOT_PERM_R | MHGU_AOT_PERM_W)) != 0u) {
+        return aot_res(MHGU_AOT_ERR_PERM, 0);
+    }
+    rc = aot_lock();
+    if (rc != 0) {
+        return aot_res(MHGU_AOT_ERR_KERNEL, rc);
+    }
+    lease = lease_lookup(token);
+    if (lease == NULL) {
+        return aot_finish(aot_res(MHGU_AOT_ERR_PRECONDITION, 0));
+    }
+    backing = &g_backings[lease->backing];
+    if (backing->used == 0u || backing->base == NULL) {
+        return aot_finish(aot_res(MHGU_AOT_ERR_STORAGE, 0));
+    }
+    if ((uint64_t)offset + (uint64_t)size > (uint64_t)lease->size) {
+        return aot_finish(aot_res(MHGU_AOT_ERR_RANGE, 0));
+    }
+    pin = native_pin_free_slot();
+    if (pin == NULL) {
+        return aot_finish(aot_res(MHGU_AOT_ERR_FULL, 0));
+    }
+    gen = pin->gen + 1u; /* free_slot never returns UINT32_MAX, so this cannot wrap to 0 */
+    memset(pin, 0, sizeof(*pin));
+    pin->magic = AOT_NATIVE_PIN_LIVE;
+    pin->gen = gen;
+    pin->offset = offset;
+    pin->size = size;
+    pin->access = access;
+    pin->token = lease->token;
+    pin->backing = lease->backing;
+    backing->native_pins++;
+    *out_pin = native_pin_token((int)(pin - g_native_pins), gen);
+    *out_ptr = (void *)((char *)backing->base + (uintptr_t)offset);
+    return aot_finish(aot_res(MHGU_AOT_OK, 0));
+}
+
+mhgu_aot_result mhgu_aot_lease_unpin(mhgu_aot_lease token, mhgu_aot_pin *pin)
+{
+    aot_native_pin *record;
+    aot_backing *backing;
+    uint32_t gen;
+    int rc;
+
+    if (pin == NULL || *pin == 0u) {
+        return aot_res(MHGU_AOT_ERR_PRECONDITION, 0);
+    }
+    if (g_state != AOT_READY) {
+        return aot_res(MHGU_AOT_ERR_NOT_INIT, 0);
+    }
+    rc = aot_lock();
+    if (rc != 0) {
+        return aot_res(MHGU_AOT_ERR_KERNEL, rc); /* the caller's token is not consumed */
+    }
+    record = native_pin_lookup(*pin);
+    if (record == NULL || record->token != token ||
+        record->backing < 0 || record->backing >= (int32_t)MHGU_AOT_MAX_BACKINGS) {
+        return aot_finish(aot_res(MHGU_AOT_ERR_PRECONDITION, 0));
+    }
+    backing = &g_backings[record->backing];
+    if (backing->used == 0u) {
+        return aot_finish(aot_res(MHGU_AOT_ERR_PRECONDITION, 0));
+    }
+    if (backing->native_pins != 0u) {
+        backing->native_pins--;
+    }
+    gen = record->gen;
+    memset(record, 0, sizeof(*record));
+    record->gen = gen; /* preserve the generation; UINT32_MAX permanently retires the slot */
+    *pin = 0u; /* the unpin committed, even if the final unlock then fails */
+    return aot_finish(aot_res(MHGU_AOT_OK, 0));
+}
+
+mhgu_aot_result mhgu_aot_lease_drop(mhgu_aot_lease *token)
+{
+    aot_lease *lease;
+    aot_backing *backing;
+    mhgu_aot_result result;
+    uint32_t gen;
+    int uid, rc;
+
+    if (token == NULL || *token == 0u) {
+        return aot_res(MHGU_AOT_ERR_PRECONDITION, 0);
+    }
+    if (g_state != AOT_READY) {
+        return aot_res(MHGU_AOT_ERR_NOT_INIT, 0);
+    }
+    rc = aot_lock();
+    if (rc != 0) {
+        return aot_res(MHGU_AOT_ERR_KERNEL, rc); /* not consumed: the caller keeps the token */
+    }
+    lease = lease_lookup(*token);
+    if (lease == NULL) {
+        return aot_finish(aot_res(MHGU_AOT_ERR_PRECONDITION, 0));
+    }
+    backing = &g_backings[lease->backing];
+    if (backing->used == 0u) {
+        return aot_finish(aot_res(MHGU_AOT_ERR_PRECONDITION, 0));
+    }
+    if (lease->refs != 0u || backing->views != 0u || backing->pins != 0u ||
+        backing->native_pins != 0u) {
+        result = aot_res(MHGU_AOT_ERR_BUSY, 0);
+        result.detail = lease->refs + backing->views + backing->pins + backing->native_pins;
+        return aot_finish(result); /* the token is not consumed while a view or pin remains */
+    }
+    gen = lease->gen;
+    memset(lease, 0, sizeof(*lease));
+    lease->gen = gen; /* preserve the generation: the next lease on this slot gets gen+1 */
+    backing->lease_owned = 0u;
+    *token = 0u;      /* the drop committed before the native Free/unlock can fail */
+    uid = (int)(int64_t)backing->uid;
+    rc = sceKernelFreeMemBlock(uid);
+    if (rc < 0) {
+        /* The token is gone but the block stays owned (used + uid) so shutdown can retry; the raw
+         * kernel code is reported, not hidden. */
+        result = aot_res(MHGU_AOT_ERR_KERNEL, rc);
+        return aot_finish(result);
+    }
+    memset(backing, 0, sizeof(*backing));
     return aot_finish(aot_res(MHGU_AOT_OK, 0));
 }
 

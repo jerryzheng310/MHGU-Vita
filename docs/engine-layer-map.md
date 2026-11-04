@@ -16,7 +16,7 @@
 | 角色 | 基准位置 | 职责 | Vita 侧落点（除注明外均**待实现接入**） |
 | --- | --- | --- | --- |
 | AOT 执行约定 | `runtime/cpu.h`（CPU 上下文、`GUEST_BASE 0x10000000000`、`LD*`／`ST*`、`FN_ENTER`）、`runtime/rt.h`（guest 地址布局） | 生成函数访问 guest 内存与上下文的方式，**属 AOT ABI 而非运行时解码** | 本地 `src/aot/include/cpu.h`＋`aot_memory.h` 已把 LD／ST 做成宽度感知并分片、原子访存真实对齐、本地 CPU 路径不再用固定 `GUEST_BASE`；`src/aot/include/rt.h` 是维护副本，与本地 CPU 头同目录；原生 backend `src/platform/vita/aot_memory.c` 复用 SDK 叶（Sysmem／LibKernel／ThreadMgr／pthread／libgcc）——**已编入归档；Loader／Kernel／Dispatch 有实现但生产启动链未接**；Kernel QueryMemory 已从 backed views 派生（含 u64 gap），不再假设 2.5GB heap |
-| 内核与 HLE／services | `runtime/rt.h` 的服务／端口与 HLE 登记、`kernel_init`／`dispatch_init` | Switch Horizon SVC、nnSDK 服务、线程／同步与分派的既有实现 | 按 Switch 接口语义接 VitaSDK 真实能力，保留 Switch 调用约定及协议语义，句柄映射到实际 Vita 对象；**Kernel／Dispatch、HLE libc／AEABI、IPC transport（`sm:`＋`fsp-srv`）与 FS／ROMFS provider 已实现编入库**（QueryMemory／protect／map、heap grow／shrink 计账、TLS、pthread 线程、静态 dispatch／Ticks、guest libc、session 生命周期、真实 `sceIo*`），HID／时间／AM／audio 等未实现，FS 有显式限制，启动链未接 |
+| 内核与 HLE／services | `runtime/rt.h` 的服务／端口与 HLE 登记、`kernel_init`／`dispatch_init` | Switch Horizon SVC、nnSDK 服务、线程／同步与分派的既有实现 | 按 Switch 接口语义接 VitaSDK 真实能力，保留 Switch 调用约定及协议语义，句柄映射到实际 Vita 对象；**Kernel／Dispatch、HLE libc／AEABI、IPC transport（`sm:`＋`fsp-srv`）、FS／ROMFS provider 与 NativeService shared lease 已实现编入库**（QueryMemory／protect／map、heap grow／shrink 计账、TLS、pthread 线程、静态 dispatch／Ticks、guest libc、session 生命周期、真实 `sceIo*`、真实 USER_RW lease 与 Horizon 0x13／0x14），`GuestCreateSharedMemory`／`TransferMemory`／Physical 等仍不支持，HID／时间／AM／audio 等未实现，FS 有显式限制，启动链未接 |
 | OS 抽象 | `runtime/platform.h` 的 `plat_*` ＋ `runtime/platform/{windows,linux}.c` | reserve／commit／protect、now_ns、exe_path、user_dir、error_box、crash_handler | 本项目补 Vita 实现体：本地 `src/aot/include/platform.h` 与 `src/platform/vita/platform_vita.c` 已加入；**`plat_*` 只是 OS 抽象，不是唯一后端** |
 | 图形 | Switch **NVN** 后端 ＋ shaderc／VMA 等宿主依赖 | 命令流、shader 编译与加载、呈现 | 按 NVN 语义适配原生 GXM ＋ 本项目自写 shader；不复制 biko3 shader |
 | 影片／音频 | 原版 media（subsdk0 是 Nintendo nnMedia／OMX 媒体库；基准走媒体 HLE，影片侧用宿主 FFmpeg，**基准也未重编译它**） | CG 解码、音画同步 | 真实音频输出与按时间戳调度的 GPU 呈现；**Native media HLE 未实现**，已知原版 subsdk0 只识别、不 map／执行 |
@@ -26,4 +26,4 @@
 
 ## 3. 读法
 
-映射用于安排复用与平台适配，不表示已集成：除“输入已备”“生成 C ＋ ARM 静态归档已产出（含 Loader／静态表绑定、Kernel／Dispatch／VM／native 线程、HLE libc、IPC／SM 核心与 FS／ROMFS provider）”“CPU 访存桥／backing 已编译接入”外，上表启动链、HID／时间／AM／audio 等服务、FS 显式限制、图形／音视频／输入仍未完成；已编入部分生产入口没调用，归档不是最终链接，也不可运行。已知原版 media subsdk0 只识别不执行，Native media HLE 未实现；未知 mod／subsdk／NRO 明确拒绝。开发侧审查代码和编译产物，功能由用户上机确认；基准的 PC／Android 路线已有社区验证，本项目不做其重编译或运行对照。
+映射用于安排复用与平台适配，不表示已集成：除“输入已备”“生成 C ＋ ARM 静态归档已产出（含 Loader／静态表绑定、Kernel／Dispatch／VM／native 线程、HLE libc、IPC／SM 核心、FS／ROMFS provider 与 NativeService shared lease）”“CPU 访存桥／backing 已编译接入”外，上表启动链、HID／时间／AM／audio 等服务、FS 显式限制、图形／音视频／输入仍未完成；已编入部分生产入口没调用，归档不是最终链接，也不可运行。已知原版 media subsdk0 只识别不执行，Native media HLE 未实现；未知 mod／subsdk／NRO 明确拒绝。开发侧审查代码和编译产物，功能由用户上机确认；基准的 PC／Android 路线已有社区验证，本项目不做其重编译或运行对照。

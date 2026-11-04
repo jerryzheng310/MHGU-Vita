@@ -59,6 +59,34 @@ struct KThread {
     KThread *rnext;        // finalize retry list (g_klock)
 };
 
+/* One committed 0x13 map record.  `used` is explicit because guest address 0 is valid; `reserved` and
+ * `unmapping` are the in-flight reservation kinds. */
+typedef struct KShmemMap {
+    uint8_t used, reserved, unmapping, pad;
+    uint32_t guest, size, perm;
+} KShmemMap;
+
+/* A native-created shared-memory object.  obj.refs counts the native creator (until release_owner
+ * consumes it), every guest handle and every committed map record; obj.holds counts the kernel bridge
+ * reservation and each native creator window.  Only refs==0 && holds==0 drops the lease and frees the
+ * object.  `owner_held` is the one-shot native ownership flag and `inflight` serializes the guest_addr
+ * publication and the map records per object. */
+typedef struct KSharedMem {
+    KObject obj;
+    uint32_t size;
+    uint32_t guest_max_perm;
+    mhgu_aot_lease lease;
+    uint32_t guest_addr;  // last committed guest base; the map records are authoritative
+    bool owner_held;
+    bool inflight;
+    void (*on_map)(struct KSharedMem *s);  // mapping notification only; never under g_klock
+    KShmemMap maps[MHGU_AOT_MAX_SHARED_MAPS];
+    // An orphan whose lease drop did not commit stays on the kernel's independent pending_next list.
+    // It is never freed while lease != 0 and never re-linked while already parked (no cycle/double free).
+    bool pending_parked;
+    struct KSharedMem *pending_next;
+} KSharedMem;
+
 extern pthread_mutex_t g_klock;
 extern KThread *g_waitlist;
 
@@ -76,6 +104,18 @@ uint32_t kernel_current_thread_handle(void);
 Cpu *kernel_current_cpu(void);
 KThread *kernel_current_thread(void);
 KEvent *kernel_create_event_pair(uint32_t *writable, uint32_t *readable);
+/* Native-service shared memory: create returns the native owner pointer and one guest handle.  The
+ * owner release is one-shot and clears the caller's pointer only when the creator reference was
+ * consumed (a late Free/unlock failure still consumes it); map records keep the object alive after a
+ * handle closes.  native_begin/end is the only creator access window: a checked lease value-pin token,
+ * no raw lease base. */
+mhgu_aot_result kernel_create_shared_memory(uint32_t size, uint32_t guest_max_perm,
+                                            void (*on_map)(KSharedMem *), KSharedMem **out_owner,
+                                            uint32_t *out_handle);
+mhgu_aot_result kernel_shmem_release_owner(KSharedMem **owner);
+mhgu_aot_result kernel_shmem_native_begin(KSharedMem *s, uint32_t offset, uint32_t size,
+                                          uint32_t access, void **out_ptr, mhgu_aot_pin *out_pin);
+mhgu_aot_result kernel_shmem_native_end(KSharedMem *s, mhgu_aot_pin *pin);
 int kernel_stack_callers(uint32_t sp, char *line, size_t size);  // " addr addr ...": the game's calls, from the stack
 void kernel_log_guest_stack(const char *tag, const Cpu *c);       // logs tag, lr and those callers
 uint32_t kernel_heap_size(void);

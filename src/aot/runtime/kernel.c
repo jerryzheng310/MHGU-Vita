@@ -98,21 +98,37 @@ static bool handle_close(uint32_t h, KObject **orphan) {
         if (t->handle == h) t->handle = 0u;
         wake_syncwaiters_locked();
         thread_finalize_locked(t); /* may free t: nothing below touches it */
-    } else if (o->type == KOBJ_SESSION && o->refs == 0 && o->holds == 0) {
+    } else if ((o->type == KOBJ_SESSION || o->type == KOBJ_SHMEM) && o->refs == 0 && o->holds == 0) {
         *orphan = o;
     }
     return true;
 }
 
+static mhgu_aot_result kernel_shmem_destroy(KSharedMem *s);
+static void kernel_shmem_park(KSharedMem *s);
+
+/* Orphaned shared-memory objects whose lease drop could not commit are kept rooted here (never freed
+ * while their lease token is live) until a safe cleanup exists or the process exits. */
+static KSharedMem *g_shmem_pending;
+
+/* Release an object whose last guest handle and every in-flight hold are gone.  The bridge drop runs
+ * after g_klock: no g_klock -> bridge lock order and no callback under the kernel lock. */
+static void kernel_orphan_release(KObject *o) {
+    if (!o) return;
+    if (o->type == KOBJ_SESSION) ipc_session_release(o);
+    else if (o->type == KOBJ_SHMEM) (void)kernel_shmem_destroy((KSharedMem *)o);
+}
+
 /* IPC response cleanup: close a handle that this request created.  Detachment happens under g_klock;
- * an orphaned session is released only after the unlock, so its callbacks cannot deadlock. */
+ * an orphaned session or shared-memory object is released only after the unlock, so its callbacks
+ * cannot deadlock. */
 bool kernel_close_handle(uint32_t h) {
     KObject *orphan = NULL;
     bool closed;
     pthread_mutex_lock(&g_klock);
     closed = handle_close(h, &orphan);
     pthread_mutex_unlock(&g_klock);
-    if (orphan) ipc_session_release(orphan);
+    if (orphan) kernel_orphan_release(orphan);
     return closed;
 }
 
@@ -947,6 +963,161 @@ static bool guest_string(uint32_t addr, char *out, size_t cap) {
     return false;
 }
 
+/* 0x13 MapSharedMemory(handle, addr, size, perm): reserve an exact map record under g_klock, run the
+ * real bridge lease map without g_klock, then publish the record and notify on_map under the API hold.
+ * A bridge mutation is considered committed when bytes_completed == size, even if the final unlock
+ * failed; the record is then real and is never rolled back. */
+static uint32_t svc_map_shared(uint32_t handle, uint32_t addr, uint32_t size, uint32_t perm) {
+    KObject *o;
+    KSharedMem *s;
+    mhgu_aot_result mr;
+    uint32_t slot = MHGU_AOT_MAX_SHARED_MAPS, i;
+    bool committed, orphan;
+
+    if (size == 0u || (addr & (MHGU_AOT_PAGE_SIZE - 1u)) != 0u ||
+        (size & (MHGU_AOT_PAGE_SIZE - 1u)) != 0u ||
+        (uint64_t)addr + (uint64_t)size > MHGU_AOT_GUEST_LIMIT)
+        return R_INVALID_ADDRESS;
+    if (perm != MHGU_AOT_PERM_R && perm != (MHGU_AOT_PERM_R | MHGU_AOT_PERM_W))
+        return R_INVALID_STATE;
+    pthread_mutex_lock(&g_klock);
+    o = handle_get(handle);
+    if (o == NULL || o->type != KOBJ_SHMEM) {
+        pthread_mutex_unlock(&g_klock);
+        return R_INVALID_HANDLE;
+    }
+    s = (KSharedMem *)o;
+    if (s->inflight || size != s->size || (perm & ~s->guest_max_perm) != 0u) {
+        pthread_mutex_unlock(&g_klock);
+        return R_INVALID_STATE;
+    }
+    for (i = 0u; i < MHGU_AOT_MAX_SHARED_MAPS; i++) {
+        if (!s->maps[i].used && !s->maps[i].reserved && !s->maps[i].unmapping) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot == MHGU_AOT_MAX_SHARED_MAPS) {
+        pthread_mutex_unlock(&g_klock);
+        return R_OUT_OF_RESOURCE;
+    }
+    memset(&s->maps[slot], 0, sizeof(s->maps[slot]));
+    s->maps[slot].reserved = 1u;
+    s->maps[slot].guest = addr;
+    s->maps[slot].size = size;
+    s->maps[slot].perm = perm;
+    s->inflight = true;
+    s->obj.holds++; /* the reservation keeps the object alive across the bridge call and callback */
+    pthread_mutex_unlock(&g_klock);
+
+    mr = mhgu_aot_lease_map(s->lease, addr, size, 6u, perm); /* 6: the baseline 0x13 region_add type */
+    committed = (mr.bytes_completed == size);
+    if (!committed) {
+        pthread_mutex_lock(&g_klock);
+        memset(&s->maps[slot], 0, sizeof(s->maps[slot]));
+        s->inflight = false;
+        s->obj.holds--;
+        orphan = (s->obj.refs == 0 && s->obj.holds == 0);
+        pthread_mutex_unlock(&g_klock);
+        if (orphan) {
+            if (mr.status == MHGU_AOT_ERR_UNLOCK) kernel_shmem_park(s);
+            else (void)kernel_shmem_destroy(s);
+        }
+        return kernel_result(mr.status);
+    }
+    pthread_mutex_lock(&g_klock);
+    s->maps[slot].reserved = 0u;
+    s->maps[slot].used = 1u;
+    s->guest_addr = addr;
+    s->obj.refs++; /* one mapping reference, independent of every guest handle */
+    pthread_mutex_unlock(&g_klock);
+
+    /* A committed record stays real even when the final bridge unlock failed, but a poisoned bridge
+     * must not be re-entered from the mapping callback. */
+    if (s->on_map != NULL && mr.status != MHGU_AOT_ERR_UNLOCK) s->on_map(s);
+
+    pthread_mutex_lock(&g_klock);
+    s->inflight = false;
+    s->obj.holds--;
+    orphan = (s->obj.refs == 0 && s->obj.holds == 0);
+    pthread_mutex_unlock(&g_klock);
+    if (orphan) {
+        if (mr.status == MHGU_AOT_ERR_UNLOCK) kernel_shmem_park(s);
+        else (void)kernel_shmem_destroy(s);
+    }
+    return mr.status == MHGU_AOT_OK ? R_OK_ : R_INVALID_STATE;
+}
+
+/* 0x14 UnmapSharedMemory(handle, addr, size): the supplied handle, the exact guest address and the
+ * exact size must all name a committed record.  A closed handle or an address alone never unmaps. */
+static uint32_t svc_unmap_shared(uint32_t handle, uint32_t addr, uint32_t size) {
+    KObject *o;
+    KSharedMem *s;
+    mhgu_aot_result mr;
+    uint32_t slot = MHGU_AOT_MAX_SHARED_MAPS, i, perm;
+    bool committed, orphan;
+
+    pthread_mutex_lock(&g_klock);
+    o = handle_get(handle);
+    if (o == NULL || o->type != KOBJ_SHMEM) {
+        pthread_mutex_unlock(&g_klock);
+        return R_INVALID_HANDLE;
+    }
+    s = (KSharedMem *)o;
+    if (s->inflight) {
+        pthread_mutex_unlock(&g_klock);
+        return R_INVALID_STATE;
+    }
+    for (i = 0u; i < MHGU_AOT_MAX_SHARED_MAPS; i++) {
+        if (s->maps[i].used && s->maps[i].guest == addr && s->maps[i].size == size) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot == MHGU_AOT_MAX_SHARED_MAPS) {
+        pthread_mutex_unlock(&g_klock);
+        return R_INVALID_ADDRESS; /* exact handle+address+size record only: no addr-only unmap */
+    }
+    perm = s->maps[slot].perm;
+    s->maps[slot].unmapping = 1u;
+    s->inflight = true;
+    s->obj.holds++;
+    pthread_mutex_unlock(&g_klock);
+
+    mr = mhgu_aot_lease_unmap_exact(s->lease, addr, size, perm);
+    committed = (mr.bytes_completed == size);
+    if (!committed) {
+        pthread_mutex_lock(&g_klock);
+        s->maps[slot].unmapping = 0u;
+        s->inflight = false;
+        s->obj.holds--;
+        orphan = (s->obj.refs == 0 && s->obj.holds == 0);
+        pthread_mutex_unlock(&g_klock);
+        if (orphan) {
+            if (mr.status == MHGU_AOT_ERR_UNLOCK) kernel_shmem_park(s);
+            else (void)kernel_shmem_destroy(s);
+        }
+        return kernel_result(mr.status);
+    }
+    pthread_mutex_lock(&g_klock);
+    memset(&s->maps[slot], 0, sizeof(s->maps[slot]));
+    s->obj.refs--; /* the mapping reference this exact record held */
+    s->inflight = false;
+    s->obj.holds--;
+    orphan = (s->obj.refs == 0 && s->obj.holds == 0);
+    pthread_mutex_unlock(&g_klock);
+    if (orphan) {
+        if (mr.status == MHGU_AOT_ERR_UNLOCK) {
+            kernel_shmem_park(s); /* committed removal; keep the object/lease rooted, no re-entry */
+        } else {
+            mhgu_aot_result dr = kernel_shmem_destroy(s);
+            if (mr.status == MHGU_AOT_OK && dr.status != MHGU_AOT_OK)
+                return kernel_result(dr.status);
+        }
+    }
+    return mr.status == MHGU_AOT_OK ? R_OK_ : R_INVALID_STATE;
+}
+
 static int trace_svc = -1;
 static void svc_impl(Cpu *c, uint32_t imm, uint32_t pc);
 
@@ -1135,14 +1306,11 @@ static void svc_impl(Cpu *c, uint32_t imm, uint32_t pc) {
         pthread_mutex_unlock(&g_klock);
         break;
     }
-    case 0x13:  // MapSharedMemory(handle, addr, size, perm): no native shared-memory lease in this batch
-        LOG("[kernel] MapSharedMemory handle %x addr %08x size %x perm %x unsupported\n",
-            r[0], r[1], r[2], r[3]);
-        r[0] = R_INVALID_STATE;
+    case 0x13:  // MapSharedMemory(handle r0, addr r1, size r2, perm r3): real SHARED lease view
+        r[0] = svc_map_shared(r[0], r[1], r[2], r[3]);
         break;
-    case 0x14:  // UnmapSharedMemory
-        LOG("[kernel] UnmapSharedMemory addr %08x unsupported\n", r[1]);
-        r[0] = R_INVALID_STATE;
+    case 0x14:  // UnmapSharedMemory(handle r0, addr r1, size r2): exact record, never addr-only
+        r[0] = svc_unmap_shared(r[0], r[1], r[2]);
         break;
     case 0x15:  // CreateTransferMemory(_, addr r1, size r2, perm r3) -> r1 handle
         LOG("[kernel] CreateTransferMemory addr %08x size %x perm %x unsupported\n", r[1], r[2], r[3]);
@@ -1155,7 +1323,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint32_t pc) {
         pthread_mutex_lock(&g_klock);
         closed = handle_close(r[0], &orphan);
         pthread_mutex_unlock(&g_klock);
-        if (orphan) ipc_session_release(orphan);
+        if (orphan) kernel_orphan_release(orphan);
         r[0] = closed ? R_OK_ : R_INVALID_HANDLE;
         break;
     }
@@ -1339,4 +1507,206 @@ KEvent *kernel_create_event_pair(uint32_t *w, uint32_t *r) {
     *w = writable;
     *r = readable;
     return ev;
+}
+
+/* ---- native shared-memory object ---------------------------------------------------------------- */
+
+static mhgu_aot_result kshm_result(mhgu_aot_status status, int platform_error)
+{
+    mhgu_aot_result result;
+
+    result.status = status;
+    result.platform_error = platform_error;
+    result.bytes_completed = 0u;
+    result.detail = 0u;
+    return result;
+}
+
+/* Root an orphaned object whose lease was not consumed.  g_shmem_pending is a static root: no path
+ * frees the object while its lease token is still live; it stays until a safe cleanup or process exit. */
+static void kernel_shmem_park(KSharedMem *s)
+{
+    if (s == NULL) return;
+    pthread_mutex_lock(&g_klock);
+    if (!s->pending_parked) {
+        s->pending_parked = true;
+        s->pending_next = g_shmem_pending;
+        g_shmem_pending = s;
+    }
+    pthread_mutex_unlock(&g_klock);
+}
+
+static mhgu_aot_result kernel_shmem_destroy(KSharedMem *s)
+{
+    mhgu_aot_result dr;
+    bool parked;
+
+    if (s == NULL) {
+        return kshm_result(MHGU_AOT_ERR_PRECONDITION, 0);
+    }
+    pthread_mutex_lock(&g_klock);
+    parked = s->pending_parked;
+    pthread_mutex_unlock(&g_klock);
+    if (parked) {
+        return kshm_result(MHGU_AOT_ERR_BUSY, 0); /* already rooted: never touch the bridge again */
+    }
+    dr = mhgu_aot_lease_drop(&s->lease);
+    if (s->lease != 0u) {
+        /* The bridge did not consume the token (a real lock/precondition failure): keep the object
+         * reachable instead of losing the only root of a live lease.  No inout owner is left to retry,
+         * so this is logged, not faked. */
+        LOG("[kernel] shared memory lease drop not committed: status %d platform %d\n",
+            (int)dr.status, dr.platform_error);
+        kernel_shmem_park(s);
+        return dr;
+    }
+    free(s); /* the lease is consumed; a pending native Free stays owned by the bridge */
+    return dr;
+}
+
+mhgu_aot_result kernel_create_shared_memory(uint32_t size, uint32_t guest_max_perm,
+                                            void (*on_map)(KSharedMem *), KSharedMem **out_owner,
+                                            uint32_t *out_handle)
+{
+    KSharedMem *s;
+    mhgu_aot_result lr;
+    uint32_t handle;
+
+    if (out_owner == NULL || out_handle == NULL) {
+        return kshm_result(MHGU_AOT_ERR_PRECONDITION, 0);
+    }
+    *out_owner = NULL;
+    *out_handle = 0u;
+    if (size == 0u) {
+        return kshm_result(MHGU_AOT_ERR_SIZE, 0);
+    }
+    if ((size & (MHGU_AOT_PAGE_SIZE - 1u)) != 0u) {
+        return kshm_result(MHGU_AOT_ERR_PRECONDITION, 0); /* the handle must map as one whole object */
+    }
+    s = calloc(1, sizeof(*s));
+    if (s == NULL) {
+        return kshm_result(MHGU_AOT_ERR_STORAGE, 0);
+    }
+    lr = mhgu_aot_lease_create(size, guest_max_perm, &s->lease);
+    if (s->lease == 0u) {
+        free(s);
+        return lr; /* no token means the native ownership was not consumed */
+    }
+    s->obj.type = KOBJ_SHMEM;
+    s->obj.refs = 1; /* the native creator reference */
+    s->obj.holds = 0;
+    s->size = size;
+    s->guest_max_perm = guest_max_perm;
+    s->on_map = on_map;
+    s->owner_held = true;
+    s->inflight = false;
+    handle = kernel_new_handle(&s->obj); /* one guest handle: refs becomes 2 */
+    *out_owner = s;
+    *out_handle = handle;
+    return lr; /* OK, or ERR_UNLOCK with a committed owner/handle */
+}
+
+mhgu_aot_result kernel_shmem_release_owner(KSharedMem **owner)
+{
+    KSharedMem *s;
+    bool last;
+    mhgu_aot_result dr;
+
+    if (owner == NULL || *owner == NULL) {
+        return kshm_result(MHGU_AOT_ERR_PRECONDITION, 0);
+    }
+    s = *owner;
+    pthread_mutex_lock(&g_klock);
+    if (s->obj.type != KOBJ_SHMEM || !s->owner_held) {
+        pthread_mutex_unlock(&g_klock);
+        return kshm_result(MHGU_AOT_ERR_PRECONDITION, 0);
+    }
+    last = (s->obj.refs == 1 && s->obj.holds == 0);
+    if (last) {
+        s->owner_held = false; /* refuse new native windows while the drop runs */
+        s->obj.holds++;        /* keep the object and lease alive across the bridge call */
+        pthread_mutex_unlock(&g_klock);
+        dr = mhgu_aot_lease_drop(&s->lease);
+        if (s->lease != 0u) {
+            /* Not consumed: restore the creator ownership and keep the caller's pointer. */
+            pthread_mutex_lock(&g_klock);
+            s->owner_held = true;
+            s->obj.holds--;
+            pthread_mutex_unlock(&g_klock);
+            return dr;
+        }
+        pthread_mutex_lock(&g_klock);
+        s->obj.refs--;  /* the creator reference */
+        s->obj.holds--; /* the temporary drop hold */
+        pthread_mutex_unlock(&g_klock);
+        *owner = NULL;
+        free(s); /* the lease was consumed; a pending Free is owned by the bridge */
+        return dr;
+    }
+    s->owner_held = false;
+    s->obj.refs--;
+    pthread_mutex_unlock(&g_klock);
+    *owner = NULL;
+    return kshm_result(MHGU_AOT_OK, 0);
+}
+
+mhgu_aot_result kernel_shmem_native_begin(KSharedMem *s, uint32_t offset, uint32_t size,
+                                          uint32_t access, void **out_ptr, mhgu_aot_pin *out_pin)
+{
+    mhgu_aot_result pr;
+    bool orphan;
+
+    if (s == NULL || out_ptr == NULL || out_pin == NULL) {
+        return kshm_result(MHGU_AOT_ERR_PRECONDITION, 0);
+    }
+    *out_ptr = NULL;
+    *out_pin = 0u;
+    pthread_mutex_lock(&g_klock);
+    if (s->obj.type != KOBJ_SHMEM || !s->owner_held) {
+        pthread_mutex_unlock(&g_klock);
+        return kshm_result(MHGU_AOT_ERR_PRECONDITION, 0);
+    }
+    s->obj.holds++; /* the native window keeps the object and lease alive */
+    pthread_mutex_unlock(&g_klock);
+    pr = mhgu_aot_lease_pin(s->lease, offset, size, access, out_pin, out_ptr);
+    if (*out_pin == 0u) {
+        *out_ptr = NULL;
+        pthread_mutex_lock(&g_klock);
+        s->obj.holds--;
+        orphan = (s->obj.refs == 0 && s->obj.holds == 0);
+        pthread_mutex_unlock(&g_klock);
+        if (orphan) {
+            if (pr.status == MHGU_AOT_ERR_UNLOCK) kernel_shmem_park(s);
+            else (void)kernel_shmem_destroy(s);
+        }
+        return pr;
+    }
+    return pr; /* a live pin is returned even on ERR_UNLOCK; the caller must native_end it */
+}
+
+mhgu_aot_result kernel_shmem_native_end(KSharedMem *s, mhgu_aot_pin *pin)
+{
+    mhgu_aot_result pr;
+    bool orphan;
+
+    if (s == NULL || pin == NULL || *pin == 0u) {
+        return kshm_result(MHGU_AOT_ERR_PRECONDITION, 0);
+    }
+    pr = mhgu_aot_lease_unpin(s->lease, pin);
+    if (*pin != 0u) {
+        return pr; /* the pin is still live: keep the object hold for a retry */
+    }
+    pthread_mutex_lock(&g_klock);
+    s->obj.holds--;
+    orphan = (s->obj.refs == 0 && s->obj.holds == 0);
+    pthread_mutex_unlock(&g_klock);
+    if (orphan) {
+        if (pr.status == MHGU_AOT_ERR_UNLOCK) {
+            kernel_shmem_park(s); /* committed unpin; do not re-enter the poisoned bridge */
+        } else {
+            mhgu_aot_result dr = kernel_shmem_destroy(s);
+            if (pr.status == MHGU_AOT_OK) return dr;
+        }
+    }
+    return pr;
 }

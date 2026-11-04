@@ -46,6 +46,12 @@
 - FS／ROMFS 用真实 `sceIo*`（Pread／Pwrite／SceOff／st_size64、SetSize ChstatByFd＋SCE_CST_SIZE、Flush SyncByFd、GetSpace Devctl）；路径／descriptor／参数 checked，拒 ROOT 外／`..`／`:`／反斜杠／截断／无 NUL，readonly cmd 53 真只读，unknown／未实现非 0；Storage error／SHORT／RANGE／STATE 与 actualNativeError＋done 显式，owner 64 槽开前原子预留、失败 retry、锁外 callback、销毁顺序保 UID。
 - 存档 journal 沿暂存／commit marker／恢复路径，递归目录恢复、先旧 marker 再新 delete、失败留完整数据或真实 partial，rename guard 防 pending 祖先变更；**只代码与编译／链接审查通过，未设备／掉电执行**。显式限制：cmd22、临时文件 live 时 Commit、journal 递归 Delete/Clean、同 root 并行挂载均非 0；`RtFsRoots` 仅 API 约定、无 boot caller。当批归档 `switch-1.4-v8` 与 `fs-sdk-rel-v1` 已产出。
 
+## 本批：Native 共享内存 lease 与 SVC 0x13／0x14
+
+- `src/aot/include/aot_memory.h`、`src/platform/vita/aot_memory.c`、`src/aot/include/kernel.h`、`src/aot/runtime/kernel.c` 把 NativeService 创建的共享对象接到真实 `sceKernelAllocMemBlock(USER_RW)` lease，token／pin 代际槽、UID 0 有效；creator owner／Guest handle／map refs／holds 独立，Free 失败留 pending 重试，Unlock 错误 fail closed 不宣称恢复。
+- Horizon `MapSharedMemory`(0x13)／`UnmapSharedMemory`(0x14) 按匹配 sdk.nso 的公开 wrapper＋实际 `_UnmapEjPvj` PLT relocation 实现，校验 object／map record／token／size／perm，最多 4 映射；`GuestCreateSharedMemory`／`TransferMemory`／Physical 等仍非 0 不支持。时间／HID／clock／ring 未接，服务仍只有 `sm:`＋`fsp-srv`。
+- fresh `build/mhgu-gen/switch-1.4-v8` 生成、`build/vita-aot-game/switch-1.4-v9/libmhgugame.a` 与 `shmem-sdk-rel-v1` 已产出；0/5 场景未验收，无 GameVPK，下一步用该 lease 接真实时间／HID。
+
 ## 历史
 
 旧变动、失败、告警与设备记录保留在原始 `evidence/`、构建目录、实际文档备份与 Git 历史中，不再复制到当前任务表。源码、游戏输入、参考工程和资源原件未清理。

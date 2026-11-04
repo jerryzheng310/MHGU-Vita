@@ -77,11 +77,13 @@ typedef enum mhgu_aot_status {
 typedef struct mhgu_aot_result {
     mhgu_aot_status status;
     int platform_error;        /* raw native code, 0 unless status is KERNEL or UNLOCK */
-    uint32_t bytes_completed;  /* read/write: bytes really copied before any failure; unmap: the logical
-                                  guest bytes of the view whose metadata removal committed, kept even
-                                  when the last block free or the final unlock then fails; 0 otherwise */
-    uint32_t detail;           /* per-call diagnostic: live views/pins, or the failing view kind/perm or
-                                  MapMemory live-revocation count (0 otherwise) */
+    uint32_t bytes_completed;  /* read/write: bytes really copied before any failure; unmap and
+                                  lease_unmap_exact: the logical guest bytes of the view whose metadata
+                                  removal committed; lease_map: the mapped size once the SHARED view
+                                  committed; all kept even when a later block free or the final unlock
+                                  fails; 0 otherwise */
+    uint32_t detail;           /* per-call diagnostic: live views/pins/leases, or the failing view
+                                  kind/perm or MapMemory live-revocation count (0 otherwise) */
 } mhgu_aot_result;
 
 /* Free memory as the kernel just reported it, plus this bridge's own bookkeeping.  size_user is a snapshot
@@ -93,6 +95,8 @@ typedef struct mhgu_aot_budget {
     uint64_t backing_bytes;/* physical bytes of the blocks this bridge owns right now */
     uint32_t live_views;
     uint32_t live_backings;
+    uint32_t live_leases;  /* native lease tokens whose real block is still owned */
+    uint32_t native_pins;  /* live native creator pins (distinct from guest borrows) */
 } mhgu_aot_budget;
 
 /* One mapped guest range as this bridge actually knows it. */
@@ -116,10 +120,59 @@ typedef struct mhgu_aot_borrow mhgu_aot_borrow;
  * init really creates the kernel mutex and really calls sceKernelGetFreeMemorySize before reporting
  * READY.  A repeated init is refused; a partially initialised bridge keeps its resources (the live mutex,
  * any allocated block) so shutdown can release them.  shutdown refuses with BUSY while a view or a borrow
- * is alive, and only then starts releasing.  Neither rolls anything back. */
+ * is alive, and only then starts releasing.  Neither rolls anything back.  A failed unlock poisons the
+ * bridge: later calls return the real native error without re-entering the mutex; only a genuinely fresh
+ * init with no live mutex/block/view/pin/lease can clear that poison. */
 mhgu_aot_result mhgu_aot_init(void);
 mhgu_aot_result mhgu_aot_shutdown(void);
 mhgu_aot_result mhgu_aot_query_budget(mhgu_aot_budget *out);
+
+/* ---- native shared-memory leases ---------------------------------------------------------------
+ * A lease owns one real USER_RW block with no guest view.  create returns a nonzero opaque token only
+ * after AllocMemBlock, GetBase and the one real zeroing of that block all succeeded; a failure before
+ * that point keeps the allocated block recorded (used + uid) for shutdown and issues no token.  The
+ * token is an internal slot+generation value, never a guest handle, a SceUID or a process id, and a
+ * recycled slot gets a new generation so a stale token cannot name a later lease.  create accepts only
+ * a nonzero page-aligned size, so the 0x13 whole-object map can always publish it; a zero size is
+ * ERR_SIZE and a non-page size is ERR_PRECONDITION before any block is allocated.
+ *
+ * lease_map publishes the whole object at offset 0 as a SHARED view of the same backing: it never
+ * copies or clears live bytes, and generic map/alias/protect/shrink/MapMemory/unmap calls refuse a
+ * SHARED view.  Up to MHGU_AOT_MAX_SHARED_MAPS guest bases may share one lease; a duplicate or
+ * overlapping base, a subrange (size != the lease size), a misaligned span or a permission outside the
+ * factory guest_max_perm is refused before any table entry changes.  Guest map permission is only R or
+ * RW and is a subset of guest_max_perm; the native creator's R/W/RW window is independent of that
+ * guest maximum (RW native access is not widened to the guest).
+ *
+ * lease_unmap_exact removes only the whole-object SHARED view whose token/generation, backing, offset 0,
+ * size and permission all match.  A live guest borrow or native pin on that backing makes it BUSY and
+ * changes nothing.  It never frees the block: lease_drop does that after no view, guest pin or native pin
+ * remains.  lease_map and lease_unmap_exact set result.bytes_completed to the mapped/removed size when
+ * their view mutation committed, even if the final bridge unlock then fails, so a caller never treats a
+ * committed mutation as absent or rolls it back.
+ *
+ * lease_pin is the native creator window: it returns a value pin token (slot + generation, never a
+ * pointer) plus a native pointer that is valid only while that pin is held; no raw lease base is
+ * exposed.  A stale copy of the token names an old generation and is refused by lease_unpin, so it can
+ * never end a later window that reused the same slot.  lease_unpin ends the window.  A token or pin
+ * inout is cleared exactly when the drop/unpin committed, including when a late native Free or unlock
+ * then fails; a pre-commit error leaves it untouched and does not consume the ownership.  These calls
+ * never replace a guest borrow and never share one across threads. */
+#define MHGU_AOT_MAX_SHARED_MAPS 4u
+typedef uint64_t mhgu_aot_lease; /* 0 invalid; opaque slot+generation, never a guest handle/SceUID */
+/* A native pin token: low 32 bits are slot+1, high 32 bits are a nonzero generation; 0 is invalid.  It is
+ * a value, not a pointer: a stale copy is detected by the generation and cannot unpin a later window.
+ * Generations are never reused; a slot that exhausts its generation is retired. */
+typedef uint64_t mhgu_aot_pin;
+mhgu_aot_result mhgu_aot_lease_create(uint32_t size, uint32_t guest_max_perm, mhgu_aot_lease *out_lease);
+mhgu_aot_result mhgu_aot_lease_map(mhgu_aot_lease lease, uint32_t guest, uint32_t size, uint32_t type,
+                                   uint32_t perm);
+mhgu_aot_result mhgu_aot_lease_unmap_exact(mhgu_aot_lease lease, uint32_t guest, uint32_t size,
+                                           uint32_t perm);
+mhgu_aot_result mhgu_aot_lease_pin(mhgu_aot_lease lease, uint32_t offset, uint32_t size, uint32_t access,
+                                   mhgu_aot_pin *out_pin, void **out_ptr);
+mhgu_aot_result mhgu_aot_lease_unpin(mhgu_aot_lease lease, mhgu_aot_pin *pin);
+mhgu_aot_result mhgu_aot_lease_drop(mhgu_aot_lease *lease);
 
 /* ---- mapping ------------------------------------------------------------
  * map takes a fresh USER_RW block (page-rounded size, explicit HAS_ALIGNMENT + alignment), zeroes the real
@@ -130,7 +183,8 @@ mhgu_aot_result mhgu_aot_query_budget(mhgu_aot_budget *out);
  * the unmap is BUSY and nothing changes.  query reports a mapped address only.  unmap commits removal of
  * exactly one view's metadata before any final block free; when that commit happens result.bytes_completed
  * carries the view's logical size even if the free or the final unlock then fails (a pending owned block is
- * kept for shutdown, never rebuilt). */
+ * kept for shutdown, never rebuilt).  A SHARED lease view is refused by alias/unmap/protect/shrink/
+ * MapMemory; only the exact lease API removes it. */
 mhgu_aot_result mhgu_aot_map(uint32_t guest, uint32_t size, uint32_t type, uint32_t perm);
 mhgu_aot_result mhgu_aot_alias(uint32_t dst, uint32_t src, uint32_t size, uint32_t type, uint32_t perm);
 mhgu_aot_result mhgu_aot_unmap(uint32_t guest);
