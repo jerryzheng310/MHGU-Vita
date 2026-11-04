@@ -20,7 +20,7 @@ help:
 	@echo '  vita-runtime-hosttest 运行时便携核心的主机单测（隔离 glibc 头，需干净 CPATH）'
 	@echo '  vita-runtime-check    核验 vita-runtime 产物（ELF/ARM、SELF、TITLE_ID、VPK 内容）'
 	@echo '  gen-game        调用本项目维护的 AOT 生成器（tools/aot/gen.py，维护自 references/MHGURecomp/tools；唯一差异是 lifter 的 LDRD/STRD Rt=r15 边界）生成 main/sdk 的 C 与 fn 表（主机构建步骤，非 PC 版游戏；输出目录必须全新）'
-	@echo '  vita-game       用 Clang ARM 前端（MHGU_CC，默认 clang；VitaSDK gcc10 不认 musttail/bitreverse）+ VitaSDK sysroot/头/arm-vita-eabi-ar 把上述 C + gamelib_entry.c 编成 libmhgugame.a（静态 archive，非 ELF/VPK，输出目录必须全新）'
+	@echo '  vita-game       用 Clang ARM 前端（MHGU_CC，默认 clang；VitaSDK gcc10 不认 musttail/bitreverse）+ VitaSDK sysroot/头/arm-vita-eabi-ar 把上述 C + gamelib_entry.c + 真实 native 访存桥 src/platform/vita/aot_memory.c 与既有内核叶 src/platform/vita/native_mutex.c 编成 libmhgugame.a（静态 archive，非 ELF/VPK，输出目录必须全新；guest 内存已走真实 memblock 桥，不是 GUEST_BASE 偏置，仍未接 Loader/Kernel 调用点与最终入口）'
 
 tools-test:
 	$(PYTHON) -m unittest discover -s tools/mhxx -p 'test_*.py' -v
@@ -71,6 +71,14 @@ vita-runtime-check:
 # byte-identical, lifter.py carries only the Rt=r15 doubleword guard).  gen_game.py resolves those
 # four paths to tools/aot and still reads the runtime headers, gamelib_entry.c and
 # hle_symbols.txt from $(MHGU_REF); gamelib_id hashes exactly that mixed, actually-used set.
+# The runtime headers the generated C really compiles against are this project's copies under
+# src/aot/include (cpu.h / vfp.h / neon_rt.h / gamelib.h + the new aot_memory.h); gen_game.py resolves
+# those through the same resolver the id uses, so the id covers aot_memory.h too.  Guest memory has no
+# GUEST_BASE bias any more: the generated code reaches it via that bridge, whose implementation
+# src/platform/vita/aot_memory.c (plus the existing kernel mutex leaf src/platform/vita/native_mutex.c)
+# is compiled into the SAME ARM archive with no -Wno-* suppression on the bridge.  That archive is still
+# only objects: no final link/ELF/VPK, no dummyMain, and the original Loader/Kernel call sites and the
+# final entry point do not call the bridge yet, so this is not "the game runs".
 MHGU_REF       ?= $(CURDIR)/references/MHGURecomp
 MHGU_GAME      ?= $(CURDIR)/references/repacks/switch_pack/updated
 MHGU_GEN_OUT   ?= $(CURDIR)/build/mhgu-gen/game-v1

@@ -358,10 +358,10 @@ class Lifter:
         if bits(w, 23, 1) == 0:  # SWP / SWPB (deprecated)
             B = bit(w, 22)
             if B:
-                return Insn('op', f'{{ uint32_t a = {R(rn, pc)}; uint32_t v = __atomic_exchange_n((uint8_t *)G2H(a), '
-                                  f'(uint8_t){R(rt2, pc)}, __ATOMIC_SEQ_CST); {W(rt, "v")} }}')
-            return Insn('op', f'{{ uint32_t a = {R(rn, pc)}; uint32_t v = __atomic_exchange_n((uint32_t *)G2H(a), '
-                              f'{R(rt2, pc)}, __ATOMIC_SEQ_CST); {W(rt, "v")} }}')
+                return Insn('op', f'{{ uint32_t a = {R(rn, pc)}; uint8_t nv = (uint8_t){R(rt2, pc)}, v; aot_mem_check(a, 1u, '
+                                  f'mhgu_aot_atomic_exchange(a, 1u, &nv, &v), "swpb"); {W(rt, "(uint32_t)v")} }}')
+            return Insn('op', f'{{ uint32_t a = {R(rn, pc)}; uint32_t nv = {R(rt2, pc)}, v; aot_mem_check(a, 4u, '
+                              f'mhgu_aot_atomic_exchange(a, 4u, &nv, &v), "swp"); {W(rt, "v")} }}')
         L, sz, kind = bit(w, 20), bits(w, 21, 2), bits(w, 8, 2)
         a = R(rn, pc)
         if kind == 0:  # LDA / STL (ARMv8)

@@ -10,6 +10,8 @@
 
 **一行现状**：`gen-game`／`vita-game` 已实际跑通，项目维护的基准生成器副本已产出 main／sdk C 与 ARM 静态归档 `libmhgugame.a`，但**无最终链接、无 ELF／VPK、无运行**；Vita 生产入口仍链接旧解码执行器（`src/app/vita_main.c`），`src/recompiled/` 手写模块未接生产；CG／菜单／GXM／音频均未设备验收。产物、通用发射修复与待接入边界只写在[实际状态](implementation-status.md)。下一实机节点是原版 CG → 可操作原版菜单（含音效）。
 
+**本批 CPU 桥**：`src/aot/include/` 的访存约定与原生后端 `src/platform/vita/aot_memory.c` 已编进归档（宽度感知 LD／ST、真实 SDK 内存块、partial SDK REL），但**未最终链接、Loader／Kernel map 与静态入口未接、未上机**，见[实际状态](implementation-status.md)。
+
 | 文档 | 用途 |
 | --- | --- |
 | [要求](requirements.md) | 目标、边界、验收与分工 |
