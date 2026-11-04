@@ -10,7 +10,7 @@
 
 **一行现状**：`gen-game`／`vita-game` 已实际跑通，项目维护的基准生成器副本已产出 main／sdk C 与 ARM 静态归档 `libmhgugame.a`，但**无最终链接、无 ELF／VPK、无运行**；Vita 生产入口仍链接旧解码执行器（`src/app/vita_main.c`），`src/recompiled/` 手写模块未接生产；CG／菜单／GXM／音频均未设备验收。产物、通用发射修复与待接入边界只写在[实际状态](implementation-status.md)。下一实机节点是原版 CG → 可操作原版菜单（含音效）。
 
-**本批 Kernel／Dispatch／VM／原生线程**：`kernel.c`／`dispatch.c` 与扩展的 guest 内存、native 线程实现已编入 ARM 归档（391 对象、零警告）；QueryMemory／protect／map、静态 dispatch 与 Ticks 等为真实实现，未知入口 fail closed。**仍无 boot caller**，生产入口是旧解码器，HLE／IPC 服务未实现；产物与边界见[实际状态](implementation-status.md)。
+**本批 HLE／libc 与 IPC／SM 核心**：`src/aot/hle/{libc,abort}.c`、`src/aot/runtime/{ipc,simd_int,neon}.c` 与本地 `hle.h`／`ipc.h` 已真实实现并编入 ARM 归档（ARMv7／VFP、零警告）；guest libc／AEABI、IPC transport 与仅 `sm:` 的服务注册、Kernel session 生命周期为真实实现，未知 service／cmd 返回有效 SFCO 非 0。**仍无 boot caller**，生产入口是旧解码器，其他服务与启动链待接；产物与边界见[实际状态](implementation-status.md)。
 
 | 文档 | 用途 |
 | --- | --- |

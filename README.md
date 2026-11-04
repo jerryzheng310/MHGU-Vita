@@ -6,8 +6,8 @@
 - **输入已匹配**：`references/repacks/switch_pack/updated/exefs/{main,sdk,main.npdm}`（main 完整 BuildID `fb08f1d20fd1204fe7070672777f869b00000000000000000000000000000000`，元数据 `references/repacks/switch_pack/modules.json`），资源 `references/repacks/switch_pack/updated/romfs/nativeNX/`；用户原件保留不主动改删。
 - **目标**：原版 CG → 原版菜单 → 选档 → 建角 → 进村，含 CG 音画同步、菜单／村庄 BGM 与必要音效、Switch 原版单屏 UI 与真实 GPU。
 - **真实现状**：`gen-game`／`vita-game` **已实际跑通** —— 项目维护的基准副本 `tools/aot/gen.py` 生成全部 main／sdk C，Clang 的 ARM 前端＋VitaSDK sysroot／ABI 编出静态归档 `libmhgugame.a`（ARMv7 硬浮点对象，不是 ELF／VPK，无最终链接、不可运行）；Vita 生产入口仍编旧逐指令解码器（`src/app/vita_main.c` → `src/runtime/Makefile`），`src/recompiled/` 手写切片未接生产、停止扩写。GXM、CG 音视频、菜单与五场景均未做设备验收，**仍没有可运行的游戏**。产物路径／SHA、通用发射修复与待接入边界只写在[实际状态](docs/implementation-status.md)。
-- **本批 Kernel／Dispatch／VM 与原生线程**：维护副本 `src/aot/runtime/kernel.c`／`dispatch.c`、本地 `kernel.h`／`platform.h`、`src/platform/vita/platform_vita.c` 及扩展的 guest 内存／native 线程实现已编进 ARM 归档（391 对象、零警告）：QueryMemory／protect／map、静态 dispatch、Ticks 与 pthread 线程路径为真实实现，未知入口 fail closed；**仍无 boot caller，生产入口是旧解码器，HLE／IPC 服务未实现**。完整产物身份与边界只在[实际状态](docs/implementation-status.md)。
-- **下一节点**：直接复用 HLE／libc 与 IPC 注册、真实服务域，接启动链后再到原版 CG → 可操作原版菜单（带音效）由用户实机确认；不手写 game 函数、不发按函数／指令停点的复测包。
+- **本批 HLE／libc 与 IPC／SM 核心**：维护副本新增 `src/aot/hle/{libc,abort}.c`、`src/aot/runtime/{ipc,simd_int,neon}.c` 与本地 `hle.h`／`ipc.h`；guest libc／AEABI、IPC transport 与仅 `sm:` 的服务注册、Kernel session 生命周期已真实实现并编入 ARM 归档（ARMv7／VFP、零警告）。**仍无 boot caller**，生产入口是旧解码器；FS／HID／时间等实际服务与启动链待接。完整产物身份与边界只在[实际状态](docs/implementation-status.md)。
+- **下一节点**：接真实服务域（先 FS／时间／输入等按实际依赖）与原启动链、GXM／AV，再到原版 CG → 可操作原版菜单（带音效）由用户实机确认；不手写 game 函数、不写 fake Main／空 handler、不发按函数／指令停点的复测包。
 - **资源与交付**：资源根 `ux0:/data/mhxx/data`，日志 `ux0:data/mhxx`（只是目录名）；程序 VPK 与纯资源 ZIP 分开，用户原始资源不进 VPK。
 
 索引：[文档入口](docs/README.md) · [要求](docs/requirements.md) · [当前计划](docs/psv-port-plan.md) · [实际状态](docs/implementation-status.md) · [基准复用](docs/mhgu-recomp-reuse.md) · [模块映射](docs/engine-layer-map.md) · [Switch API 适配](docs/compatibility/README.md) · [本机环境](docs/vita-environment.md) · [变动记录](docs/changes.md) · [AGENTS](AGENTS.md)

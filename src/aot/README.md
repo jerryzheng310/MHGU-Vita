@@ -39,17 +39,21 @@ logged, never mapped or executed; native media HLE is still required, while unkn
 inputs are explicitly rejected and there is no interpreter.
 The Loader API is new, and runtime/kernel.c and runtime/dispatch.c now implement the VM query/protect/map
 path, heap grow/shrink accounting, TLS, pthread-backed guest threads, static dispatch and Ticks; all are
-compiled into the archive and keep the upstream copyright/MIT. No production boot caller invokes
-memoryInit/gamelibLoad/loaderLoad/kernelInit/dispatchInit/nn::init::Start yet, so the guest address space is
-not populated at startup and the production entry is still the old decoder. Service HLE and IPC object
-registration are not implemented; unbound HLE/guest entries fail closed rather than returning 0.
+compiled into the archive and keep the upstream copyright/MIT. Since this batch the archive also holds the
+guest libc/abort HLE (include/hle.h, hle/libc.c, hle/abort.c) and the IPC core with only the `sm:` service
+registered (include/ipc.h, runtime/ipc.c), plus portable-C DSP/CRC/NEON AES (runtime/simd_int.c,
+runtime/neon.c, byte-identical to the reference): these are not a JIT, interpreter or rewritten game
+functions. No production boot caller invokes memoryInit/gamelibLoad/loaderLoad/kernelInit/dispatchInit/
+nn::init::Start yet, so the guest address space is not populated at startup and the production entry is
+still the old decoder. FS/HID/time/AM/audio services, resource/save access, GXM/AV and input remain
+unimplemented; unbound HLE/guest entries fail closed rather than returning 0.
 Shared/transfer/physical mappings are not leased to native memory yet, so the related SVCs return non-success
-without fake handles. A partial relocatable SDK link (kernel-sdk-rel-v1/game-kernel-sdk.rel.o) resolves
-actual-referenced libpthread APIs, libgcc emutls and SceKernel sysmem symbols; it is not a final ELF/VPK or an
+without fake handles. A partial relocatable SDK link (hle-ipc-sdk-rel-v1/game-hle-ipc-sdk.rel.o) resolves
+actual-referenced libpthread APIs, libgcc emutls and SceKernel symbols; it is not a final ELF/VPK or an
 executed allocation. All Native TUs use the POSIX feature macros, and the strict sources
-(memory/loader/gamelib_static/kernel/dispatch) use -Wall -Wextra -Werror -femulated-tls; GEN_CFLAGS for
-generated functions add neither POSIX nor bits flags. There is no dummyMain or interpreter in this archive.
-neon_*, rt_parallel, rt_sel, rt_usad8, HLE/IPC/services/CRT/math and TLS runtime references remain external;
-the actual partial-link symbol list and current build results are in
-[implementation status](../../docs/implementation-status.md). Device execution, HLE/IPC services, boot wiring
-and final link remain separate work.
+(memory/loader/gamelib_static/kernel/dispatch plus this batch's libc/abort/ipc/simd_int/neon) use
+-Wall -Wextra -Werror -femulated-tls; GEN_CFLAGS for generated functions add neither POSIX nor bits flags.
+There is no dummyMain or interpreter in this archive. CRT/math, optional graphics/game hook configuration
+and the final ELF section boundary remain external/separate; the actual partial-link symbol list and current
+build results are in [implementation_status](../../docs/implementation-status.md). Device execution, the
+remaining services, boot wiring and final link remain separate work.

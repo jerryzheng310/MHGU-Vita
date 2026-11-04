@@ -16,7 +16,7 @@
 
 实际编译器组合：`MHGU_CC=/usr/bin/clang`，即 **Clang 23.1.3 作 ARM C 前端**，而目标 ABI、sysroot、头与 `arm-vita-eabi-ar` 全来自 VitaSDK（仍是 Vita 交叉构建，不是 PC 游戏）。VitaSDK 自带 GCC 10 编不了生成 C（上游 `__attribute__((musttail))` return 与 `__builtin_bitreverse32`），未因此改上游代码。
 
-两个 target 都拒绝已存在的输出目录，重跑必须给**新的**目录；当前真实产物是生成 `build/mhgu-gen/switch-1.4-v7` 与归档 `build/vita-aot-game/switch-1.4-v6`（391 对象），旧 v6 生成／v5 归档与 e3d2b41 memory 批次保留，不要覆盖：
+两个 target 都拒绝已存在的输出目录，重跑必须给**新的**目录；当前真实产物仍是生成 `build/mhgu-gen/switch-1.4-v7` 与归档 `build/vita-aot-game/switch-1.4-v7`（对象数／SHA 见[状态](implementation-status.md)），旧 v6 生成／v5 归档与 e3d2b41／memory 批次保留，不要覆盖：
 
 ```bash
 make gen-game  PYTHON=/root/MHGU-Vita/build/vita-aot-deps/python-v1/bin/python MHGU_GEN_OUT=<NEW_GEN_OUT>
@@ -31,9 +31,9 @@ SDK 提供 `psp2/gxm.h` 及 GXM stub。参考工程使用 `SceDisplay_stub`、`S
 
 ## 当前接入状态
 
-系统 API 只按 Switch 侧接：Horizon SVC、nnSDK 与基准 runtime kernel／HLE／services 对接 VitaSDK，角色索引见 [Switch API 适配](compatibility/README.md)，当前 Loader／静态表绑定与 Kernel／Dispatch／VM／native 线程已有实现并编入归档，但服务 HLE／IPC 与启动链仍待接入，也没有 boot caller 调用 memoryInit／gamelibLoad／loaderLoad／kernelInit／dispatchInit／nn::init::Start。`plat_*` 是 OS 抽象接口；图形、音视频和输入还有各自后端，不能只实现 `platform.h` 就称移植完成。基准的 SDL3、Vulkan、shaderc、VMA、FFmpeg、pthread 依赖需按 Vita 能力适配；其 PC／Android 路线已有社区验证，本项目不做重编译或运行对照。
+系统 API 只按 Switch 侧接：Horizon SVC、nnSDK 与基准 runtime kernel／HLE／services 对接 VitaSDK，角色索引见 [Switch API 适配](compatibility/README.md)，当前 Loader／静态表绑定、Kernel／Dispatch／VM／native 线程、HLE libc 与 IPC／SM 核心已有实现并编入归档，但 FS／HID／时间等其他实际服务与启动链仍待接入，也没有 boot caller 调用 memoryInit／gamelibLoad／loaderLoad／kernelInit／dispatchInit／nn::init::Start。`plat_*` 是 OS 抽象接口；图形、音视频和输入还有各自后端，不能只实现 `platform.h` 就称移植完成。基准的 SDL3、Vulkan、shaderc、VMA、FFmpeg、pthread 依赖需按 Vita 能力适配；其 PC／Android 路线已有社区验证，本项目不做重编译或运行对照。
 
-Native 编译统一带 `-D_POSIX_C_SOURCE=200809L -include bits/posix_opt.h`，真实 newlib overlay 用 `-isystem` 保留；strict 源为 memory／loader／gamelib_static／kernel／dispatch，加 `-Wall -Wextra -Werror -femulated-tls`（真实 libgcc emutls，重定位无 `R_ARM_TLS_LE32`），前置四 core 严格 Clang ARM 全 0；`native_mutex`／platform 走普通编译。生成函数 `GEN_CFLAGS` 不加 POSIX／bits flag，不用 SDK fake types／`-Wno-*`。LSP 仍缺 sysroot／标准 `sys.executable`，不称 lint clean。新的 partial SDK REL `build/vita-aot-game/kernel-sdk-rel-v1/game-kernel-sdk.rel.o` 按 actual referenced strong 定义 libpthread API、libgcc emutls 与 SceKernel（含 4 个 sysmem）；剩余 `neon_*`／`rt_parallel`／`rt_sel`／`rt_usad8`、HLE／IPC／services／CRT／math 等未闭合，清单在 report；**不是最终 ELF／VPK**，是可重定位链接检查，且没有 boot caller、未在设备执行。已知原版 Nintendo media subsdk0 只识别、LOG、不 map／执行，Native media HLE 未实现；未知 id／subsdk1..9／NRO／plugin 明确拒绝，无解释器。
+Native 编译统一带 `-D_POSIX_C_SOURCE=200809L -include bits/posix_opt.h`，真实 newlib overlay 用 `-isystem` 保留；strict 源为 memory／loader／gamelib_static／kernel／dispatch 及本批 libc／abort／ipc／simd_int／neon，加 `-Wall -Wextra -Werror -femulated-tls`（真实 libgcc emutls，重定位无 `R_ARM_TLS_LE32`），前置四 core 与本批 6 TU 严格 Clang ARM 全 0；`native_mutex`／platform 走普通编译。生成函数 `GEN_CFLAGS` 不加 POSIX／bits flag，不用 SDK fake types／`-Wno-*`。LSP 仍缺 sysroot／标准 `sys.executable`，不称 lint clean。新的 partial SDK REL `build/vita-aot-game/hle-ipc-sdk-rel-v1/game-hle-ipc-sdk.rel.o` 按 actual referenced strong 定义 libpthread API、libgcc emutls 与 SceKernel；此前 `hle_*`／neon AES／CRC tables／`rt_parallel`／`rt_sel`／`rt_usad8`／`ipc_*` 已定义，不再列为未闭合；真实剩余 CRT／math、可选图形／游戏 hook 配置与最终 ELF section boundary 清单在 report；**不是最终 ELF／VPK**，是可重定位链接检查，且没有 boot caller、未在设备执行。已知原版 Nintendo media subsdk0 只识别、LOG、不 map／执行，Native media HLE 未实现；未知 id／subsdk1..9／NRO／plugin 明确拒绝，无解释器。
 
 当前生产仍是旧解码执行器，尚未接入基准生成代码，见[状态](implementation-status.md)。原始 SDK 环境记录见[原记录](evidence/runtime/requirements-gpu-environment-v1/environment-observed-v1.json)。
 

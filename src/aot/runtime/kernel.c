@@ -8,18 +8,8 @@
 
 #include "aot_memory.h"
 #include "kernel.h"
+#include "ipc.h"
 #include "platform.h"
-
-// ------------------------------------------------------------------ results
-#define R_OK_ 0
-#define R_TIMEOUT 0xEA01
-#define R_CANCELLED 0xEC01
-#define R_INVALID_HANDLE 0xE401
-#define R_INVALID_STATE 0xFA01
-#define R_INVALID_ADDRESS 0xCC01
-#define R_NOT_FOUND 0xF201
-#define R_INVALID_ENUM 0xF001
-#define R_OUT_OF_RESOURCE 0xD001
 
 #define PSEUDO_THREAD 0xFFFF8000u
 #define PSEUDO_PROCESS 0xFFFF8001u
@@ -62,14 +52,44 @@ uint32_t kernel_new_handle(KObject *o) {
     return h;
 }
 
+KObject *kernel_session_acquire(uint32_t h) {
+    KObject *o;
+    pthread_mutex_lock(&g_klock);
+    o = handle_get(h);
+    if (!o || o->type != KOBJ_SESSION) {
+        pthread_mutex_unlock(&g_klock);
+        return NULL;
+    }
+    o->holds++;
+    pthread_mutex_unlock(&g_klock);
+    return o;
+}
+
+void kernel_session_release(KObject *o) {
+    bool orphan = false;
+    if (o == NULL) return;
+    pthread_mutex_lock(&g_klock);
+    if (o->type != KOBJ_SESSION || o->holds <= 0) {
+        pthread_mutex_unlock(&g_klock);
+        FATAL("kernel_session_release: not a held session\n");
+    }
+    o->holds--;
+    if (o->refs == 0 && o->holds == 0) orphan = true;
+    pthread_mutex_unlock(&g_klock);
+    if (orphan) ipc_session_release(o);
+}
+
 static void wake_syncwaiters_locked(void);
 static void thread_finalize_locked(KThread *t);
 
 /* Caller holds g_klock.  A close removes the table entry and, for a thread, wakes waiting
  * WaitSynchronization callers so they re-read the table instead of sleeping on a dead handle.  Only
- * the unified finalize condition may free the KThread. */
-static bool handle_close(uint32_t h) {
-    KObject *o = handle_get(h);
+ * the unified finalize condition may free the KThread.  A SESSION is handed back as orphan only when
+ * its last guest handle and every request hold are gone; ipc_session_release runs after this unlock. */
+static bool handle_close(uint32_t h, KObject **orphan) {
+    KObject *o;
+    *orphan = NULL;
+    o = handle_get(h);
     if (!o || h == PSEUDO_THREAD) return false;
     handles[h - 0x100] = NULL;
     o->refs--;
@@ -78,8 +98,22 @@ static bool handle_close(uint32_t h) {
         if (t->handle == h) t->handle = 0u;
         wake_syncwaiters_locked();
         thread_finalize_locked(t); /* may free t: nothing below touches it */
+    } else if (o->type == KOBJ_SESSION && o->refs == 0 && o->holds == 0) {
+        *orphan = o;
     }
     return true;
+}
+
+/* IPC response cleanup: close a handle that this request created.  Detachment happens under g_klock;
+ * an orphaned session is released only after the unlock, so its callbacks cannot deadlock. */
+bool kernel_close_handle(uint32_t h) {
+    KObject *orphan = NULL;
+    bool closed;
+    pthread_mutex_lock(&g_klock);
+    closed = handle_close(h, &orphan);
+    pthread_mutex_unlock(&g_klock);
+    if (orphan) ipc_session_release(orphan);
+    return closed;
 }
 
 // Threads blocked in WaitSynchronization; object signals wake only these (caller holds g_klock).
@@ -1117,9 +1151,11 @@ static void svc_impl(Cpu *c, uint32_t imm, uint32_t pc) {
         break;
     case 0x16: {  // CloseHandle
         bool closed;
+        KObject *orphan = NULL;
         pthread_mutex_lock(&g_klock);
-        closed = handle_close(r[0]);
+        closed = handle_close(r[0], &orphan);
         pthread_mutex_unlock(&g_klock);
+        if (orphan) ipc_session_release(orphan);
         r[0] = closed ? R_OK_ : R_INVALID_HANDLE;
         break;
     }
@@ -1164,13 +1200,9 @@ static void svc_impl(Cpu *c, uint32_t imm, uint32_t pc) {
         break;
     }
     case 0x21: r[0] = (uint32_t)ipc_handle_request(c, r[0]); break;  // SendSyncRequest
-    case 0x22: {  // SendSyncRequestWithUserBuffer(buf, size, handle)
-        uint32_t saved = c->tpidruro;
-        c->tpidruro = r[0];
-        r[0] = (uint32_t)ipc_handle_request(c, r[2]);
-        c->tpidruro = saved;
+    case 0x22:  // SendSyncRequestWithUserBuffer(buf, size, handle)
+        r[0] = (uint32_t)ipc_handle_request_buffer(c, r[2], r[0], r[1]);
         break;
-    }
     case 0x24: r[0] = R_OK_; r[1] = 0x81; r[2] = 0; break;  // GetProcessId
     case 0x25: {  // GetThreadId(_, handle r1) -> r1:r2
         KObject *o;

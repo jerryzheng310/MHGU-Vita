@@ -5,6 +5,17 @@
 
 #include "rt.h"
 
+// ------------------------------------------------------------------ results
+#define R_OK_ 0u
+#define R_TIMEOUT 0xEA01
+#define R_CANCELLED 0xEC01
+#define R_INVALID_HANDLE 0xE401
+#define R_INVALID_STATE 0xFA01
+#define R_INVALID_ADDRESS 0xCC01
+#define R_NOT_FOUND 0xF201
+#define R_INVALID_ENUM 0xF001
+#define R_OUT_OF_RESOURCE 0xD001
+
 typedef struct KThread KThread;
 
 typedef enum { KOBJ_THREAD = 1, KOBJ_EVENT, KOBJ_SESSION, KOBJ_SHMEM, KOBJ_TMEM } KType;
@@ -13,6 +24,7 @@ typedef enum { WAIT_NONE = 0, WAIT_MUTEX, WAIT_CONDVAR, WAIT_ARBITER } WaitKind;
 typedef struct KObject {
     KType type;
     int refs;
+    int holds;  // in-flight IPC request holds (g_klock): a last-handle close waits for them
     bool signaled;
 } KObject;
 
@@ -48,6 +60,10 @@ extern KThread *g_waitlist;
 
 KObject *handle_get(uint32_t h);
 uint32_t kernel_new_handle(KObject *o);
+bool kernel_close_handle(uint32_t h);  // close one handle: orphaned SESSION is released after g_klock
+KObject *kernel_session_acquire(uint32_t h);  // g_klock: handle lookup + one request hold, SESSION only
+void kernel_session_release(KObject *o);      // drop the hold; last ref+hold detaches outside g_klock
+void ipc_session_release(KObject *o);         // ipc.c: free a session with no guest handle and no hold
 void kernel_signal(KObject *o);  // caller holds g_klock
 void kernel_init(void);
 KThread *kernel_create_main_thread(uint32_t entry, uint32_t stack_size, int prio);
