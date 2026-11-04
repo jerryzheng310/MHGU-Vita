@@ -9,9 +9,10 @@
  *
  * WHAT THIS IS NOT
  *   Not a guest MMU: guest permissions are source metadata and the real CPU memory is USER_RW, so no
- *   execute/write protection is claimed and nothing is JIT.  Not the whole runtime either: the original
- *   Loader/Kernel call sites and the final entry point are not wired to this API yet, so "mapped" here only
- *   means what a caller actually mapped through these functions.
+ *   execute/write protection is claimed and nothing is JIT.  mhgu_aot_protect_view finalizes only a
+ *   view's guest permission metadata; the real block stays USER_RW.  Not the whole runtime either:
+ *   src/aot/runtime/loader.c now maps main and sdk through this API, while the Kernel call sites and
+ *   the final entry point are still external, so "mapped" here only means what a caller actually mapped.
  *
  * ERROR DOMAIN
  *   mhgu_aot_status is this bridge's own native status (0 = nothing was attempted, success is non-zero).
@@ -127,6 +128,15 @@ mhgu_aot_result mhgu_aot_map(uint32_t guest, uint32_t size, uint32_t type, uint3
 mhgu_aot_result mhgu_aot_alias(uint32_t dst, uint32_t src, uint32_t size, uint32_t type, uint32_t perm);
 mhgu_aot_result mhgu_aot_unmap(uint32_t guest);
 mhgu_aot_result mhgu_aot_query(uint32_t guest, mhgu_aot_region_info *out);
+/* Finalize the guest permission metadata of ONE existing view.  (guest, size) must be exactly the base
+ * and logical size of one live view: no subrange, no span across views, no split/merge.  perm must be a
+ * non-zero R|W|X mask.  A live borrow pin on the backing makes it BUSY and changes nothing.  Only
+ * view->perm is rewritten: the underlying USER_RW block, its type, offset and reference count are
+ * untouched, no CPU-level execute/write protection is created, and no rollback is attempted.  loader.c
+ * uses it once, after relocations and before any guest thread, for the same three kernel_init regions
+ * (text R|X, rodata R; data stays R|W).  A future svcControlMemory range protect must be adapted
+ * separately, because this call refuses a range that is not exactly one view. */
+mhgu_aot_result mhgu_aot_protect_view(uint32_t guest, uint32_t size, uint32_t perm);
 
 /* ---- bulk copy, width-aware across adjacent logical regions ---------------------------------------
  * A span may cross region boundaries that are physically discontiguous: each fragment is copied through its

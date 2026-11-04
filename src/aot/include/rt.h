@@ -1,0 +1,86 @@
+// Runtime-internal declarations for the Vita AOT slice: the NSO loader and the static game-code
+// binding.  Ported from MHGURecomp runtime/rt.h (MIT License, Copyright (c) 2026 Rokk); adapted so a
+// guest address is a bridge view, never GUEST_BASE + guest.  platform.h and the desktop-only
+// declarations are deliberately not pulled in.
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+
+#include "cpu.h"  // local src/aot/include/cpu.h: LD32/ST32 reach the real aot_memory bridge
+
+#define LOG(...) fprintf(stderr, __VA_ARGS__)
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// The real fatal reporter is still supplied by the external dispatch/runtime port; not stubbed here.
+void rt_fatal_trace(void) __attribute__((noreturn));
+
+#define FATAL(...) (fprintf(stderr, "FATAL: " __VA_ARGS__), rt_fatal_trace())
+
+// Guest load addresses of the two modules this slice loads.  They are guest virtual addresses, not
+// host pointers; each module's text/rodata/data become three bridge views below.
+#define MAIN_BASE 0x00200000u
+#define SDK_BASE  0x02400000u
+// Fake guest addresses of host-implemented functions, used only to recognize an unresolved import in
+// the relocation log.  HLE and its guest region remain external; loader.c maps no HLE view.
+#define HLE_BASE  0x03000000u
+#define HLE_SIZE  0x00100000u
+// Heap/stack/alias/TLS/plugin guest ranges belong to the later kernel/plugin port.  They are not
+// defined here, so no fixed base or 2.5 GB capacity can leak back into this loader slice.
+
+// ---- loader.c
+typedef struct Module {
+    const char *name;
+    uint32_t base, size;
+    uint32_t text_off, text_size, ro_off, ro_size, data_off, data_size;
+    uint32_t dynamic, init, fini, init_array, init_array_sz, fini_array, fini_array_sz;
+    uint32_t symtab, strtab, strsz, nsyms;
+    uint32_t tls_off, tls_size;  // plugin __thread block (the NRO path is unsupported in this slice)
+    uint32_t bss_size;           // (the end of data_size)
+    // A mod's subsdk expected by the game's layout; 0: at its own base.  Kept for the relocation
+    // algorithm; this slice loads no subsdks.
+    uint32_t expected;
+    const char *mod;  // native mod name of a subsdk, else NULL (no mods in this slice)
+} Module;
+
+#define MAX_MODULES 128  // main + sdk in this slice; the bound stays for the later complete port
+extern Module g_modules[MAX_MODULES];
+extern int g_nmodules;
+extern int g_nexefs;  // 2 after loader_load in this slice (main, sdk)
+
+// Map main and sdk through src/aot/runtime/loader.c, relocate them, then finalize the same three views
+// the upstream kernel_init registers (text R|X, rodata R, data R|W).  The caller must have
+// mhgu_aot_init()ed the bridge and must run this on the boot thread with no guest thread alive.  An
+// exefs/subsdk0..9 input is a hard unsupported failure, never a silent skip.  Kernel, dispatch, entry
+// point and HLE stay external; kernel_init must consume these three views, not re-add them.
+void loader_load(const char *exefs_dir);
+// A mod's subsdk not where the game's layout puts it: the relocation algorithm is retained, but this
+// slice has no modules past index 1, so it reports false.
+bool loader_moved(uint32_t addr, uint32_t slack, int32_t *shift);
+uint32_t loader_find_symbol(const char *name);
+// NRO/plugin modules (Forge) are not supported in this slice: logs an explicit diagnostic and returns
+// NULL without publishing a Module.  The full NRO port comes with the plugin/interpreter slice.
+Module *loader_load_nro(const char *name, const uint8_t *data, size_t len, uint32_t base);
+uint32_t loader_module_symbol(const Module *m, const char *name);  // a symbol this module defines, or 0
+// Real plugin TLS (-mtp=soft / R_ARM_TLS_TPOFF32) is 0 here because no plugin is loaded; the relocation
+// algorithm and its bounds remain in loader.c for the complete port.
+uint32_t loader_tls_block_size(void);
+// Copy the symbol name at addr into name (NUL-terminated) instead of returning a pointer into guest
+// memory after the borrow closes.  false: no symbol; the caller's buffer is then empty.  Internal ABI
+// change: a future dispatch/kernel caller passes its own buffer, not the old const char * return.
+bool loader_symbol_at(uint32_t addr, uint32_t *offset, char *name, size_t name_size);
+
+typedef void (*HostFn)(Cpu *c);
+// Real external HLE dependencies of symbol resolution: not stubs.  hle_register must copy `name`
+// (upstream strdups it), because loader.c passes a pointer inside a borrow that closes on return.
+uint32_t hle_register(const char *name, HostFn fn);  // returns a fake guest address
+HostFn hle_lookup_impl(const char *name);
+
+#ifdef __cplusplus
+}
+#endif

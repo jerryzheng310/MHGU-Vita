@@ -16,7 +16,7 @@
 
 实际编译器组合：`MHGU_CC=/usr/bin/clang`，即 **Clang 23.1.3 作 ARM C 前端**，而目标 ABI、sysroot、头与 `arm-vita-eabi-ar` 全来自 VitaSDK（仍是 Vita 交叉构建，不是 PC 游戏）。VitaSDK 自带 GCC 10 编不了生成 C（上游 `__attribute__((musttail))` return 与 `__builtin_bitreverse32`），未因此改上游代码。
 
-两个 target 都拒绝已存在的输出目录，重跑必须给**新的**目录；当前真实产物是生成 `build/mhgu-gen/switch-1.4-v5` 与归档 `build/vita-aot-game/switch-1.4-v4`，旧 v4 生成／v3 归档保留，不要覆盖：
+两个 target 都拒绝已存在的输出目录，重跑必须给**新的**目录；当前真实产物是生成 `build/mhgu-gen/switch-1.4-v6` 与归档 `build/vita-aot-game/switch-1.4-v5`（388 对象），旧 v5 生成／v4 归档与 e3d2b41 memory 批次保留，不要覆盖：
 
 ```bash
 make gen-game  PYTHON=/root/MHGU-Vita/build/vita-aot-deps/python-v1/bin/python MHGU_GEN_OUT=<NEW_GEN_OUT>
@@ -31,9 +31,9 @@ SDK 提供 `psp2/gxm.h` 及 GXM stub。参考工程使用 `SceDisplay_stub`、`S
 
 ## 当前接入状态
 
-系统 API 只按 Switch 侧接：Horizon SVC、nnSDK 与基准 runtime kernel／HLE／services 对接 VitaSDK，角色索引见 [Switch API 适配](compatibility/README.md)，当前**全部待实现接入**。`plat_*` 是 OS 抽象接口；图形、音视频和输入还有各自后端，不能只实现 `platform.h` 就称移植完成。基准的 SDL3、Vulkan、shaderc、VMA、FFmpeg、pthread 依赖需按 Vita 能力适配；其 PC／Android 路线已有社区验证，本项目不做重编译或运行对照。
+系统 API 只按 Switch 侧接：Horizon SVC、nnSDK 与基准 runtime kernel／HLE／services 对接 VitaSDK，角色索引见 [Switch API 适配](compatibility/README.md)，当前 Loader／静态表绑定已有实现并编入归档，但 runtime kernel／HLE／services 与启动链仍待接入，也没有 boot caller 调用 memoryInit／gamelibLoad／loaderLoad／kernelInit／dispatchInit／nn::init::Start。`plat_*` 是 OS 抽象接口；图形、音视频和输入还有各自后端，不能只实现 `platform.h` 就称移植完成。基准的 SDL3、Vulkan、shaderc、VMA、FFmpeg、pthread 依赖需按 Vita 能力适配；其 PC／Android 路线已有社区验证，本项目不做重编译或运行对照。
 
-本轮只在 `src/platform/vita/aot_memory.c` 的 NATIVE 编译加 `-femulated-tls`：真实 libgcc emutls，重定位无 `R_ARM_TLS_LE32`，可写一条真实的 SDK runtime 依赖，但不表示 PSV 多线程运行已验证。另有 partial SDK REL `build/vita-aot-game/memory-sdk-rel-v1/game-memory-sdk.rel.o`（installed Sysmem／LibKernel／ThreadMgr stub＋libgcc＋真实 libpthread），只解析出 SDK 叶，**不是最终 ELF／VPK**，Loader／Kernel map 与静态入口未接。
+本轮仍只在 `src/platform/vita/aot_memory.c` 的 NATIVE 编译加 `-femulated-tls`：真实 libgcc emutls，重定位无 `R_ARM_TLS_LE32`，可写一条真实的 SDK runtime 依赖，但不表示 PSV 多线程运行已验证。新的 partial SDK REL `build/vita-aot-game/loader-sdk-rel-v1/game-loader-sdk.rel.o`（installed Sysmem／LibKernel／ThreadMgr stub＋libgcc＋真实 libpthread）真实解析 libgccemutls／pthread 8 与 Sysmem 4，Loader／staticBinder／protect 符号已定义，剩余 HLE／runtime／CRT／math／dispatch／kernel 未闭合；**不是最终 ELF／VPK**，且没有 boot caller，Loader 尚未在设备加载任何模块。已知原版 Nintendo media subsdk0 只识别、LOG、不 map／执行，Native media HLE 未实现；未知 id／subsdk1..9／NRO／plugin 本批明确拒绝，无解释器。
 
 当前生产仍是旧解码执行器，尚未接入基准生成代码，见[状态](implementation-status.md)。原始 SDK 环境记录见[原记录](evidence/runtime/requirements-gpu-environment-v1/environment-observed-v1.json)。
 

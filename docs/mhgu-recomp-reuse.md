@@ -10,17 +10,18 @@
 | --- | --- | --- |
 | `README.md:30-32`、`docs/STATUS.md:9` | 口径：Switch MHGU 1.4.0、`NX-NXFP2-a32`、NintendoSDK 4.4.2、32 位 ARM（AArch32）→C、Windows／Linux／Android、Vulkan | **输入已匹配**：`references/repacks/switch_pack/updated/exefs/{main,sdk,main.npdm}`（main 完整 BuildID `fb08f1d20fd1204fe7070672777f869b00000000000000000000000000000000`）、元数据 `references/repacks/switch_pack/modules.json`、资源 `references/repacks/switch_pack/updated/romfs/nativeNX/`。所有用户原件保留，不主动改删 |
 | `Makefile`（`make gen GAME=`）、`tools/gen.py` | 生成器产 `generated/main_NNN.c`／`sdk_NNN.c`；仓库从不提交游戏文件与生成 C | 基准仓库自身的 `generated/` 仍不存在也不需存在；本项目维护副本位于 `tools/aot/`，保留 MIT 许可；gen／neon／nso 原样复用，lifter 增加寄存器对越界检查。`tools/vita/gen_game.py` 的 `gen-game` 已使用该副本**实际生成成功**，输出在 `build/` 下的 fresh 目录且不提交，`references/` 只读不回灌。产物是静态归档 `libmhgugame.a`（不是 ELF／VPK），产物事实见[实际状态](implementation-status.md) |
-| `runtime/main.c` | `main → boot → gamelib_load → loader_load → kernel_init → dispatch_init → nn::init::Start` | 入口形态改成 Vita 静态可执行；启动序与模块初始化按基准对齐后再补 Vita 能力 |
-| `runtime/gamelib.c`／`gamelib.h` | 游戏码以 `mhgugame.dll`／`.so` 动态库形态 dlopen／LoadLibrary，带 ABI／id 校验 | Vita 32 位小内存下不照搬动态库形态，改静态链接＋自有地址空间 |
+| `runtime/main.c` | `main → boot → gamelib_load → loader_load → kernel_init → dispatch_init → nn::init::Start` | 入口形态改成 Vita 静态可执行；`loader_load`／`gamelib_load` 已有实现，但从 `main` 到 `nn::init::Start` 还没有 Vita boot caller 串起来，启动序与模块初始化仍待接 |
+| `runtime/gamelib.c`／`gamelib.h` | 游戏码以 `mhgugame.dll`／`.so` 动态库形态 dlopen／LoadLibrary，带 ABI／id 校验 | Vita 32 位小内存下不照搬动态库形态：`src/aot/runtime/gamelib_static.c` 直接绑定 realm `hgugame_tables`，校验非 NULL／ABI 1／六个表指针与编译期 `GAMELIB_EXPECTED_ID`，不 dlopen、不建第二套 dispatch；已编入归档，未接启动链 |
 | `tools/gamelib_entry.c` | 编译期静态函数表 | 复用为生成函数接入点：**已与生成 C 一同编入 `libmhgugame.a`**（已归档、已核导出符号，未链接、未运行）；**表的外形不是判断执行方式的依据** |
-| `runtime/cpu.h`、`runtime/rt.h` | AOT 执行约定：CPU 上下文、`GUEST_BASE 0x10000000000`、`LD*`／`ST*` guest 访存、guest 地址布局 | 属 AOT ABI 而非运行时解码。本项目在 `src/aot/include/{cpu.h,vfp.h,neon_rt.h,gamelib.h,aot_memory.h}` 维护这组头（vfp／neon／gamelib 与基准逐字节一致并保留 MIT，`Cpu` 布局与 4 条 offsetof 断言未动），SDK-backed backend 落 `src/platform/vita/aot_memory.c` 复用真实 SDK 叶（Sysmem／LibKernel／ThreadMgr／pthread／libgcc），互斥复用既有 `native_mutex`。**已编译进归档，未 finalLoad、未运行**；基准 `runtime/` 的 2.5GB heap 与高基址仍在未移植引用里 |
+| `runtime/loader.c` | NSO／MOD0 装载：dynamic／hash／sym、REL／ABS32／GLOB_DAT／JUMP_SLOT／RELATIVE／TLS | 维护副本 `src/aot/runtime/loader.c` 用真实 guest 内存与三个 native 视图装载 main／sdk（text→`ro_off`、ro→`data_off`、data→imageEnd，含 gaps／bss／page pad），RW 填充与重定位后关 pin，再按 exact view protect text RX／ro R／data RW；已编入归档，未接启动链。新 `mhgu_aot_protect_view` 只写 guest metadata，不宣称 native USER_RW 变为可执行保护，不支持通用 SVC 子区间 split |
+| `runtime/cpu.h`、`runtime/rt.h` | AOT 执行约定：CPU 上下文、`GUEST_BASE 0x10000000000`、`LD*`／`ST*` guest 访存、guest 地址布局 | 属 AOT ABI 而非运行时解码。本项目在 `src/aot/include/{cpu.h,vfp.h,neon_rt.h,gamelib.h,aot_memory.h}` 维护这组头（vfp／neon／gamelib 与基准逐字节一致并保留 MIT，`Cpu` 布局与 4 条 offsetof 断言未动），`src/aot/include/rt.h` 维护副本与本地 CPU 头同目录；SDK-backed backend 落 `src/platform/vita/aot_memory.c` 复用真实 SDK 叶（Sysmem／LibKernel／ThreadMgr／pthread／libgcc），互斥复用既有 `native_mutex`。**已编译进归档；Loader 有实现但启动链未接，未运行**；基准 `runtime/` 的 2.5GB heap 与高基址仍在未移植引用里 |
 | 基准 runtime kernel／HLE／services | Switch Horizon SVC、nnSDK 服务，以及线程／同步／分派的既有实现 | 按 Switch 接口语义接 VitaSDK 真实能力，保留 Switch 调用约定及协议语义，句柄映射到实际 Vita 对象；角色索引见 [Switch API 适配](compatibility/README.md) |
 | 图形后端（NVN） | Switch 图形接口、shader 编译与显存分配（宿主 shaderc／VMA） | 按 NVN 语义适配原生 GXM，shader 本项目自写 |
 | 影片／音频／输入／线程后端 | 影片走宿主 FFmpeg（**基准也未重编译它**）、SDL3 输入、pthread 线程 | 真实音频与音画同步、PSV 真实输入、原生文件与线程 |
 | `runtime/platform.h` ＋ `runtime/platform/{windows,linux}.c` | OS 抽象 `plat_*`：reserve／commit／protect、now_ns、exe_path、user_dir、error_box、crash_handler | 本项目补 Vita 实现体（落点 `src/platform/vita/`）；`plat_*` 只是 OS 抽象，不是唯一后端 |
 | `runtime/interp.c` | 可选解释回退（运行期改动代码／cheats、Forge stub） | **Vita 生产必须不链接／关闭**；它是基准可选件，不构成否决基准 AOT |
 
-**未成立的事**：完整移植没有完成。本地生成 C 与 ARM 静态归档**已实际存在并可检查**，CPU 访存桥与 SDK-backed backing 也已编译接入，但 Loader／Kernel 的执行期 map 调用与静态入口还没接、未最终链接、未上机，归档仍有 runtime／HLE／数学／CRT 等外部符号，GXM／音频／输入实现仍在[计划](psv-port-plan.md)的队列里；归档不等于可运行游戏，未映射访问会 fault。剩余符号清单见[实际状态](implementation-status.md)链接的报告。基准的 PC／Android 路线已有社区验证，本项目不做其重编译、运行对照或功能夹具；主机上运行原 `gen.py` 只是构建步骤。
+**未成立的事**：完整移植没有完成。本地生成 C 与 ARM 静态归档**已实际存在并可检查**，CPU 访存桥、SDK-backed backing、真实 NSO loader 与静态 gamelib binder 都已编译进归档。但**没有 boot caller** 调用 memoryInit／gamelibLoad／loaderLoad／kernelInit／dispatchInit／nn::init::Start，Kernel 内存表／预算／TLS／线程／IPC／HLE／dispatch 与最终入口仍未接、未最终链接、未上机；归档仍有 runtime／HLE／数学／CRT 等外部符号，GXM／音频／输入实现仍在[计划](psv-port-plan.md)的队列里，归档不等于可运行游戏，未映射访问会 fault。已知原版 media subsdk0 只按完整 id 识别、不 map／执行，Native media HLE 未实现；未知 mod／subsdk／NRO 明确拒绝。剩余符号清单见[实际状态](implementation-status.md)链接的报告。基准的 PC／Android 路线已有社区验证，本项目不做其重编译、运行对照或功能夹具；主机上运行原 `gen.py` 只是构建步骤。
 
 ## 2. 本项目既有代码的分类（模块级，未逐函数审）
 
@@ -36,7 +37,7 @@
 
 ## 3. 判断执行方式的纪律
 
-寄存器上下文、guest 地址访问、静态函数表都只是 AOT ABI 的**外形**，不能据此判为解释器；反之，基准里确实存在可选解释器 `interp.c`，须按**实际链接与调用路径**判断。Vita 生产要求：无 JIT、无运行时取指／解码、不链接解释回退。
+寄存器上下文、guest 地址访问、静态函数表都只是 AOT ABI 的**外形**，不能据此判为解释器；反之，基准里确实存在可选解释器 `interp.c`，须按**实际链接与调用路径**判断。Vita 生产要求：无 JIT、无运行时取指／解码、不链接解释回退。未知强导入必须显式 FATAL 并关闭 borrow，不用 `hle_register(name,NULL)` 的默认 0 假成功；ELF weak 未定义按合法 0 保留。
 
 ## 4. 其他参考页
 

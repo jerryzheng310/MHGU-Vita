@@ -655,6 +655,41 @@ mhgu_aot_result mhgu_aot_query(uint32_t guest, mhgu_aot_region_info *out)
     return aot_finish(aot_res(MHGU_AOT_OK, 0));
 }
 
+mhgu_aot_result mhgu_aot_protect_view(uint32_t guest, uint32_t size, uint32_t perm)
+{
+    aot_view *view;
+    aot_backing *backing;
+    mhgu_aot_result result;
+    int rc;
+
+    if (g_state != AOT_READY) {
+        return aot_res(MHGU_AOT_ERR_NOT_INIT, 0);
+    }
+    result = aot_check_span(guest, size);
+    if (result.status != MHGU_AOT_OK) {
+        return result;
+    }
+    if (!aot_perm_ok(perm)) {
+        return aot_res(MHGU_AOT_ERR_PERM, 0);
+    }
+    rc = aot_lock();
+    if (rc != 0) {
+        return aot_res(MHGU_AOT_ERR_KERNEL, rc);
+    }
+    view = view_at(guest);
+    if (view == NULL || view->guest != guest || view->size != size) {
+        return aot_finish(aot_res(MHGU_AOT_ERR_RANGE, 0)); /* exactly one live view, never a subrange */
+    }
+    backing = backing_of(view);
+    if (backing->pins != 0u) {
+        result = aot_res(MHGU_AOT_ERR_BUSY, 0);
+        result.detail = backing->pins;
+        return aot_finish(result); /* nothing changes while a borrow hands out pointers */
+    }
+    view->perm = perm;
+    return aot_finish(aot_res(MHGU_AOT_OK, 0));
+}
+
 /* ---- bulk copy, one fragment per view ---------------------------------------------------------------- */
 
 /* Copy between a guest span and a caller buffer.  `dst` non-NULL copies out of the guest, `src` non-NULL

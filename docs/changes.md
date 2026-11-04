@@ -21,6 +21,13 @@
 - CPU 的 LD／ST 改为按宽度读写并分片，EXCL／LDA／STL／SWP 按真实对齐 pin 原子；本地 CPU 路径已移除 `GUEST_BASE` 固定偏置。原生后端 `src/platform/vita/aot_memory.c` 用真实 `sceKernelAllocMemBlock` 等 SDK 叶，互斥复用 `native_mutex`。归档 386 对象、零警告。
 - 已做 partial SDK REL（Sysmem／emutls／pthread 叶），并修掉若干后端确定缺陷（raw 保留）。**未最终链接、Loader／Kernel map 与静态入口未接、未上机**，产物与边界见[状态](implementation-status.md)。
 
+## 本批：Loader 与静态表绑定
+
+- 新增 `src/aot/runtime/loader.c`（真实 NSO／MOD0、dynamic／hash／sym、REL／ABS32／GLOB_DAT／JUMP_SLOT／RELATIVE／TLS；main／sdk 三视图映射、RW 填充与重定位、关 pin 后 exact-view protect text RX／ro R／data RW）与 `src/aot/runtime/gamelib_static.c`（realm `hgugame_tables`、ABI 1、六表指针、编译期 gid 校验，无 dlopen、无第二套 dispatch）；`rt.h` 维护副本与本地 CPU 同目录。
+- 已知原版 Nintendo media subsdk0 按完整 32 字节 id 识别但只记录、不 map／执行，Native media HLE 仍待实现；未知 id／subsdk1..9／NRO／plugin 明确拒绝，无解释器；未知强导入显式失败而非假成功。
+- 新归档 `build/vita-aot-game/switch-1.4-v5/libmhgugame.a`（388 对象、零警告）与真实 partial SDK REL `loader-sdk-rel-v1/game-loader-sdk.rel.o` 已产出；**生产启动链仍未接**：没有 boot caller 调用 Loader／Kernel／Dispatch，Kernel 内存表／预算／TLS／线程／IPC 仍待 port。完整产物身份见[状态](implementation-status.md)。
+- `tools/vita/gen_game.py` 仅修正清单 `note` 人读文字；编译输入、id、metadata 哈希逻辑不变，旧 archive 的 raw 记录保留。
+
 ## 历史
 
 旧变动、失败、告警与设备记录保留在原始 `evidence/`、构建目录、实际文档备份与 Git 历史中，不再复制到当前任务表。源码、游戏输入、参考工程和资源原件未清理。

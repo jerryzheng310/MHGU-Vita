@@ -27,12 +27,22 @@ copies and table changes; a block whose base the kernel never returned, or whose
 owned until mhgu_aot_shutdown. Guest permissions are source metadata; the real memory is USER_RW.
 
 ## Not wired yet
-The game and native memory sources build into an ARM archive. A partial relocatable SDK link also
-resolves the real Sysmem imports and libgcc emutls / pthread dependencies; it is not a final ELF/VPK or
-an executed allocation. Only the memory backend uses -femulated-tls to match the VitaSDK runtime.
-There is no dummyMain or interpreter in this archive. The original Loader/Kernel call sites (module mapping, HLE gstr and bulk callers, the SVC entry)
-do not call this API yet, so nothing here claims the guest address space is populated -- each future
-caller must pass an explicit size and borrow. rt_*, neon_*, hook symbols and the TLS runtime references
-remain external in the archive; the actual partial-link symbol list and current build results are in
-[implementation status](../../docs/implementation-status.md). Runtime/HLE/CRT closure and device execution
-remain separate work.
+The game and native memory sources build into an ARM archive. The real NSO/MOD0 loader (runtime/loader.c)
+and the static game-code binder (runtime/gamelib_static.c) are compiled in: the loader maps main+sdk through
+this bridge into the same three native views kernel_init uses (text -> ro_off, ro -> data_off, data ->
+imageEnd, gaps/bss/page padding included), fills RW, relocates, closes the borrow pins and protects the exact
+views text RX / ro R / data RW. mhgu_aot_protect_view only records guest metadata; it does not turn native
+USER_RW into executable protection, and there is no generic SVC sub-range split. gamelib_static validates the
+realm tables (non-NULL, ABI 1, six table pointers, compile-time GAMELIB_EXPECTED_ID) without dlopen or a
+second dispatch. A known original Nintendo media subsdk0 is recognized by its full 32-byte id and only
+logged, never mapped or executed; native media HLE is still required, while unknown ids/subsdk1..9/NRO/plugin
+inputs are explicitly rejected and there is no interpreter.
+The Loader API is new, but no production boot caller invokes memoryInit/gamelibLoad/loaderLoad/kernelInit/
+dispatchInit/nn::init::Start yet, and the other borrow callers (SVC/HLE/kernel map paths) are still unwired,
+so the guest address space is not populated at startup. A partial relocatable SDK link resolves the real
+Sysmem imports and libgcc emutls / pthread dependencies; it is not a final ELF/VPK or an executed allocation.
+Only the memory backend uses -femulated-tls to match the VitaSDK runtime. There is no dummyMain or
+interpreter in this archive. rt_*, neon_*, hook symbols and the TLS runtime references remain external;
+the actual partial-link symbol list and current build results are in
+[implementation status](../../docs/implementation-status.md). Kernel memory tables/budget/heap growth/TLS/
+threads/IPC, runtime/HLE/CRT closure and device execution remain separate work.

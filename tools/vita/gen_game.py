@@ -22,8 +22,10 @@ Two stages, one per invocation, each writing into a guaranteed-fresh directory:
              --sysroot, the newlib/runtime headers and the archiver all stay the VitaSDK ones, so
              this is a Vita ARM cross build and not a PC/host build of the game.  Besides the game C,
              this stage compiles this project's real native memory bridge
-             (src/platform/vita/aot_memory.c) and the kernel mutex leaf it locks
-             (src/platform/vita/native_mutex.c) into the same archive.
+             (src/platform/vita/aot_memory.c), the kernel mutex leaf it locks
+             (src/platform/vita/native_mutex.c), the bridge-based NSO loader
+             (src/aot/runtime/loader.c) and the static game-code binder
+             (src/aot/runtime/gamelib_static.c) into the same archive.
              A static archive only: no link, no SDL/Vulkan/interpreter,
              no desktop runtime, no old A32 code, no VPK.  It is not a final ELF.
 
@@ -37,10 +39,11 @@ Limits this archive does NOT lift (do not read it as "the game runs"):
     src/platform/vita/aot_memory.c -- one real sceKernelAllocMemBlock USER_RW block per mapped region,
     alias views sharing one backing under a reference count, size-aware copies across adjacent but
     physically discontiguous regions, explicit pins keeping a native pointer stable, all of it under the
-    real kernel mutex of src/platform/vita/native_mutex.[ch].  The bridge is compiled into this archive;
-    what is NOT wired to it yet is the original Loader/Kernel side that would map the game's own regions
-    and the final entry point, so a built archive does not mean the guest address space is populated.
-    Graphics, audio and the platform are still open too.
+    real kernel mutex of src/platform/vita/native_mutex.[ch].  The bridge and the loader are compiled into
+    this archive: loader.c maps main + sdk through it, relocates them and finalizes the same three
+    kernel_init views (text R|X, rodata R, data R|W).  The Kernel call sites, HLE, dispatch, the final
+    entry point and every subsdk/mod/plugin port are still external, so a built archive does not mean the
+    guest starts.  Graphics, audio and the platform are still open too.
   * rt_*, neon_*, profiling and hook symbols (g_fnprof, g_fnhook, fnhook_enter, ...) stay
     undefined here, as upstream leaves them for the runtime.  The memory bridge's _Thread_local borrow
     list adds the target's own TLS runtime references, kept undefined rather than faked.  No stub is
@@ -106,6 +109,10 @@ AOT_MEMORY_HEADER = 'aot/aot_memory.h'
 GAMELIB_SRCS = ('tools/gen.py', 'tools/lifter.py', 'tools/neon.py', 'tools/nso.py', 'tools/gamelib_entry.c',
                 'runtime/hle/hle_symbols.txt', 'runtime/cpu.h', 'runtime/vfp.h', 'runtime/neon_rt.h',
                 'runtime/gamelib.h', AOT_MEMORY_HEADER)
+# aot_memory.h is a real generated-C header and stays in GAMELIB_SRCS, so editing its declaration changes
+# GAMELIB_ID naturally (the parent regenerates).  rt.h, loader.c and gamelib_static.c are runtime-native
+# inputs, not generated-C inputs: they are recorded by path/hash in the archive manifest, never inserted
+# into this tuple to fake the identity.
 # The GAMELIB_SRCS entries this project maintains; every other entry is read from --reference.
 AOT_TOOLS = ('tools/gen.py', 'tools/lifter.py', 'tools/neon.py', 'tools/nso.py')
 # The runtime headers THIS build compiles are this project's copies under src/aot/include: byte-copied from
@@ -114,11 +121,14 @@ AOT_TOOLS = ('tools/gen.py', 'tools/lifter.py', 'tools/neon.py', 'tools/nso.py')
 # comparable, and src_path() resolves them -- and the new aot_memory.h -- to the files that actually
 # compile, so the id never hashes a header the build did not use.
 AOT_HEADERS = ('runtime/cpu.h', 'runtime/vfp.h', 'runtime/neon_rt.h', 'runtime/gamelib.h')
-# Real native C compiled into the same ARM archive next to the game code: the guest memory bridge and the
-# kernel mutex leaf it locks.  Not in GAMELIB_SRCS (they do not affect the generated C), never stubbed.
-NATIVE_SRCS = ('src/platform/vita/aot_memory.c', 'src/platform/vita/native_mutex.c')
-# This project's own bridge C gets no warning suppression at all: -Wall -Wextra -Werror, no -Wno-*, no
-# NDEBUG.  native_mutex.c keeps the plain flags it was always built with.
+# Real native C compiled into the same ARM archive next to the game code: the guest memory bridge, the
+# kernel mutex leaf it locks, the NSO loader that maps through the bridge, and the static game-code
+# binder.  These are runtime inputs, not generated C: they stay out of GAMELIB_SRCS and are recorded by
+# their real bytes/paths in the archive manifest.  Never stubbed.
+NATIVE_SRCS = ('src/platform/vita/aot_memory.c', 'src/platform/vita/native_mutex.c',
+               'src/aot/runtime/loader.c', 'src/aot/runtime/gamelib_static.c')
+# This project's own bridge/loader/static-binder C gets no warning suppression at all: -Wall -Wextra
+# -Werror, no -Wno-*, no NDEBUG.  native_mutex.c keeps the plain flags it was always built with.
 # The one flag in the tuple that is not about warnings is the bridge's TLS ABI, and it too applies to
 # NATIVE_STRICT alone: -femulated-tls.  aot_memory.c really has thread storage (tls_borrows,
 # tls_platform_error), and Clang on the bare-metal --target=armv7a-none-eabihf does not emulate TLS by
@@ -130,7 +140,10 @@ NATIVE_SRCS = ('src/platform/vita/aot_memory.c', 'src/platform/vita/native_mutex
 # __emutls_* / TLS stub, fake thread owner or __exidx_* bound is defined here -- those references stay
 # undefined for the parent's real link.
 NATIVE_CFLAGS = ('-Wall', '-Wextra', '-Werror', '-femulated-tls')
-NATIVE_STRICT = 'src/platform/vita/aot_memory.c'
+NATIVE_STRICT = ('src/platform/vita/aot_memory.c', 'src/aot/runtime/loader.c',
+                 'src/aot/runtime/gamelib_static.c')
+GAMELIB_STATIC = 'src/aot/runtime/gamelib_static.c'
+RUNTIME_HEADERS = ('src/aot/include/rt.h',)
 
 
 def repo_root() -> str:
@@ -408,6 +421,8 @@ def stage_archive(a: argparse.Namespace) -> None:
         need_file(src_path(ref, relf), 'AOT runtime header')
     for rel_src in NATIVE_SRCS:
         need_file(native_path(rel_src), 'native archive source')
+    for rel_src in RUNTIME_HEADERS:
+        need_file(native_path(rel_src), 'runtime native header')
     sources: list[tuple[str, str]] = []
     counts = {}
     for name, _sub, _base, _hle in MODULES:
@@ -448,10 +463,12 @@ def stage_archive(a: argparse.Namespace) -> None:
     for module, fn in sources:
         units.append((os.path.join(gen_dir, module, fn), os.path.join(out, 'obj', module, fn[:-2] + '.o'), [], []))
     units.append((entry, os.path.join(out, 'obj', 'gamelib_entry.o'), [f'-DGAMELIB_ID="{gid}"'], []))
-    for rel_src in NATIVE_SRCS:  # GAMELIB_ID is a string, ABI stays 1; the bridge gets -Wall -Wextra -Werror
-        extra: list[str] = list(NATIVE_CFLAGS) if rel_src == NATIVE_STRICT else []
+    for rel_src in NATIVE_SRCS:  # strict native C; the static binder gets the same gid as the entry
+        extra: list[str] = list(NATIVE_CFLAGS) if rel_src in NATIVE_STRICT else []
+        defines: list[str] = ([f'-DGAMELIB_EXPECTED_ID="{gid}"'] if rel_src == GAMELIB_STATIC else [])
         units.append((native_path(rel_src),
-                      os.path.join(out, 'obj', 'native', os.path.basename(rel_src)[:-2] + '.o'), [], extra))
+                      os.path.join(out, 'obj', 'native', os.path.basename(rel_src)[:-2] + '.o'),
+                      defines, extra))
     objs = []
     for src, obj, defines, extra in units:
         os.makedirs(os.path.dirname(obj), exist_ok=True)
@@ -472,16 +489,24 @@ def stage_archive(a: argparse.Namespace) -> None:
                                                                         'VitaSDK',
         'sysroot': rel(sysroot), 'archiver': rel(ar),
         'newlib_headers': rel(newlib),
-        'c_files': counts | {'gamelib_entry.c': 1, 'aot_memory.c': 1, 'native_mutex.c': 1},
-        'native_sources': list(NATIVE_SRCS), 'native_cflags': list(NATIVE_CFLAGS),
+        'c_files': counts | {'gamelib_entry.c': 1, 'aot_memory.c': 1, 'native_mutex.c': 1,
+                              'loader.c': 1, 'gamelib_static.c': 1},
+        'native_sources': list(NATIVE_SRCS),
+        'native_source_sha256': {rel_src: sha256_file(native_path(rel_src)) for rel_src in NATIVE_SRCS},
+        'runtime_headers': list(RUNTIME_HEADERS),
+        'runtime_header_sha256': {rel_src: sha256_file(native_path(rel_src)) for rel_src in RUNTIME_HEADERS},
+        'native_cflags': list(NATIVE_CFLAGS),
         'cflags': GEN_CFLAGS, 'includes': includes,
         'gamelib_id': gid, 'gamelib_id_text': id_text, 'gamelib_abi': 1,
         'objects': len(objs), 'archive': rel(archive), 'archive_bytes': os.path.getsize(archive),
         'archive_sha256': sha256_file(archive),
-        'note': 'static ARM archive only: undefined rt_*/neon_*/hook/TLS symbols remain, '
-                'no final link, no ELF/VPK; guest memory goes through the real aot_memory.c '
-                'bridge (no GUEST_BASE bias), while the Loader/Kernel call sites and the '
-                'final entry point are not wired to it yet',
+        'note': 'static ARM archive only: undefined rt_*/neon_*/hook/TLS/HLE symbols remain, '
+                'no final link, no ELF/VPK; loader.c maps main+sdk through the real aot_memory.c '
+                'bridge (no GUEST_BASE bias) and finalizes the three kernel_init views; a known '
+                'original Nintendo media subsdk0 is recognized by its full 32-byte id but is NOT '
+                'mapped or executed, and native media HLE is still required; unknown mod/subsdk/NRO '
+                'inputs are rejected, with no interpreter; the Kernel call sites, HLE, dispatch and '
+                'the final entry point are not wired',
     })
     print(f'gen_game: {rel(archive)} ({len(objs)} objects, GAMELIB_ID {gid})')
 
