@@ -1,0 +1,415 @@
+#!/usr/bin/env python3
+"""Build orchestrator for the Switch game code: AOT generation, then a Vita ARM archive.
+
+Two stages, one per invocation, each writing into a guaranteed-fresh directory:
+
+  generate   call the reference AOT generator as it is (references/MHGURecomp/tools/gen.py)
+             over the repacked exefs modules {main, sdk} into a private output directory.
+             The lifter is neither copied nor forked nor re-implemented here.  Running
+             this host Python generator is a BUILD step: it is not a PC/Android build of
+             the game and nothing here compiles or runs a host game binary (the host and
+             Android builds are already validated upstream and are out of scope).
+
+  archive    cross-compile that generated C -- every main/sdk chunk AND both *_table.c --
+             plus the upstream tools/gamelib_entry.c with an ARM C front end (--cc, clang by
+             default) into libmhgugame.a.  Clang is only the front end: the target triple, the
+             --sysroot, the newlib/runtime headers and the archiver all stay the VitaSDK ones, so
+             this is a Vita ARM cross build and not a PC/host build of the game.
+             A static archive only: no link, no SDL/Vulkan/interpreter,
+             no desktop runtime, no old A32 code, no VPK.  It is not a final ELF.
+
+Inputs (game files, generator, runtime headers) are read-only.  Nothing is deleted,
+cleaned, overwritten or retried: the first failing command ends the run and its partial
+output directory is left in place for the parent to inspect.
+
+Limits this archive does NOT lift (do not read it as "the game runs"):
+  * cpu.h maps guest memory through G2H(), which truncates GUEST_BASE + a to uintptr_t;
+    on ARM32 that only makes the C compile, it is not a valid guest == host mapping.  The
+    32-bit G2H/H2G adaptation is the next batch, as are graphics, audio and the platform.
+  * rt_*, neon_*, profiling and hook symbols (g_fnprof, g_fnhook, fnhook_enter, ...) stay
+    undefined here, as upstream leaves them for the runtime.  No stub is invented to hide
+    them, and no claim is made that they are all that remains -- only a real nm can say.
+
+usage: gen_game.py generate [--reference DIR] [--game DIR] [--out DIR]
+       gen_game.py archive  [--reference DIR] [--generated DIR] [--out DIR]
+                            [--vitasdk DIR] [--newlib-headers DIR]
+
+Exit codes: 0 done, 90 an input or safety refusal (no build command ran; a --out created just
+before the refusal is left in place, nothing is cleaned up), 91 a build command failed,
+92 a tool could not be started.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+from typing import NoReturn
+
+EXIT_REFUSED, EXIT_FAILED, EXIT_SPAWN = 90, 91, 92
+DESCRIPTION = 'Generate the Switch game code with the upstream AOT generator, then cross-compile it into a Vita ARM archive with the Clang ARM front end against the VitaSDK sysroot.'
+# The wrapper and the generator it calls run on one and the same real interpreter, so the lz4
+# importlib check below and tools/gen.py see the same site-packages.  Nothing here resolves
+# python3 off PATH: an external venv that invoked `make` stays the interpreter of record.
+PYTHON = sys.executable or 'python3'
+
+# Guest load addresses, as used by the upstream `make gen` recipe.
+MODULES = (('main', 'exefs/main', 0x00200000, False), ('sdk', 'exefs/sdk', 0x02400000, True))
+# Upstream supports exactly one game version: runtime/main.c reads exefs/main's build id prefix
+# (NSO header +0x40, 8 bytes) and requires 1.4.0.  Only main has a stated rule; nothing is
+# invented for the other modules, whose header still has to match the metadata byte for byte.
+SUPPORTED_BUILD_ID = {'main': 'fb08f1d20fd1204f'}
+# Target CPU semantics for the Vita (ARMv7-A / Cortex-A9), spelled out because the front end is
+# Clang and not the VitaSDK gcc: --target=armv7a-none-eabihf, -mthumb, -mfpu=neon and
+# -mfloat-abi=hard repeat what the VitaSDK toolchain reports as its own defaults (see the
+# mhgu-aot-toolchain-scope-v1 evidence, actual `gcc -Q` output), so no part of the ABI is guessed
+# here.  They are part of the list on purpose: the real target semantics belong in gamelib_id.
+# The --sysroot is derived from --vitasdk per command and stays out of the list, exactly like the
+# include directories, so the id does not move with the checkout path.  Upstream semantics kept:
+# C11, -O1, -fno-strict-aliasing, -ffp-contract=off, -fno-math-errno.  No -march=x86-64-v3, no
+# -fPIC or -shared, no desktop loader flags, no -Wno-* suppression and no fake definition to hide
+# an error: __attribute__((musttail)) return, __builtin_bitreverse32 and the cpu.h static
+# assertions are compiled as generated -- only the front end changed, never the game code.
+GEN_CFLAGS = ['--target=armv7a-none-eabihf', '-std=c11', '-march=armv7-a', '-mtune=cortex-a9',
+              '-mthumb', '-mfpu=neon', '-mfloat-abi=hard', '-O1', '-fno-strict-aliasing',
+              '-ffp-contract=off', '-fno-math-errno']
+# Same source set the upstream Makefile hashes for GAMELIB_ID (its GAMELIB_SRCS).
+GAMELIB_SRCS = ('tools/gen.py', 'tools/lifter.py', 'tools/neon.py', 'tools/nso.py', 'tools/gamelib_entry.c',
+                'runtime/hle/hle_symbols.txt', 'runtime/cpu.h', 'runtime/vfp.h', 'runtime/neon_rt.h',
+                'runtime/gamelib.h')
+
+
+def repo_root() -> str:
+    """The REAL path of the checkout: every containment check below compares directories as they
+    actually are, not as a path string happens to look."""
+    return os.path.realpath(os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
+
+
+def die(code: int, msg: str) -> NoReturn:
+    os.write(2, f'gen_game: {msg}\n'.encode())
+    raise SystemExit(code)
+
+
+def ap(path: str) -> str:
+    """Absolute AND real: a symlink inside build/ that points into references/ or into the game
+    files must not turn a --out into a write inside an input tree."""
+    return os.path.realpath(os.path.expanduser(path))
+
+
+def rel(path: str) -> str:
+    root = repo_root()
+    return os.path.relpath(path, root) if path.startswith(root + os.sep) else path
+
+
+def need_file(path: str, what: str) -> None:
+    if not os.path.isfile(path):
+        die(EXIT_REFUSED, f'missing {what}: {path}')
+
+
+def fresh_out(out: str, protected: list[str]) -> str:
+    """Exclusive mkdir of a directory that must not exist and must not sit in an input tree."""
+    build = os.path.join(repo_root(), 'build')
+    try:  # real containment, not string prefixing: build/../x, buildfoo and build itself all fail
+        inside = out != build and os.path.commonpath([out, build]) == build
+    except ValueError:
+        inside = False
+    if not inside:
+        die(EXIT_REFUSED, f'--out must be a directory under {build} (references and game files are never written): {out}')
+    for p in protected:
+        p = ap(p)
+        if out == p or out.startswith(p + os.sep) or p.startswith(out + os.sep):
+            die(EXIT_REFUSED, f'--out may not overlap an input directory: {out} vs {p}')
+    if os.path.lexists(out):
+        die(EXIT_REFUSED, f'--out already exists and is never reused or cleaned: {out}')
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    try:
+        os.mkdir(out)
+    except OSError as e:
+        die(EXIT_REFUSED, f'cannot create --out: {e}')
+    return out
+
+
+def sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for blk in iter(lambda: f.read(1 << 20), b''):
+            h.update(blk)
+    return h.hexdigest()
+
+
+def nso_build_id(path: str) -> str:
+    """The build id straight from the NSO header (same offset as tools/nso.py: 0x40, 32 bytes)."""
+    with open(path, 'rb') as f:
+        head = f.read(0x60)
+    if len(head) < 0x60:
+        die(EXIT_REFUSED, f'{path}: too small to be an NSO')
+    if head[:4] != b'NSO0':
+        die(EXIT_REFUSED, f'{path}: not an NSO0 module (magic {head[:4]!r})')
+    return head[0x40:0x60].hex()  # all 32 bytes, never trimmed
+
+
+def check_build_id(name: str, nso: str, modules_json: str) -> dict:
+    """Compare the module header against the repack metadata; a mismatch is a refusal, not a warning.
+
+    Both sides are the full 32-byte build id field: nothing is trimmed, so metadata that only
+    carries a prefix -- or a header differing in the tail -- is refused.  On top of that, main must
+    be the version upstream's runtime/main.c supports (1.4.0): a self-consistent pair from some
+    other version is not accepted, because the recompiled code is 1.4.0's.
+    """
+    with open(modules_json) as f:
+        meta = json.load(f)
+    entry = next((m for m in meta if m.get('name') == name), None)
+    if entry is None or 'build_id' not in entry:
+        die(EXIT_REFUSED, f'{modules_json}: no build_id for module {name}')
+    want = str(entry['build_id']).lower()
+    if len(want) != 64 or any(c not in '0123456789abcdef' for c in want):
+        die(EXIT_REFUSED, f'{modules_json}: build_id for {name} is not 32 bytes of hex: {entry["build_id"]}')
+    got = nso_build_id(nso)
+    if got != want:
+        die(EXIT_REFUSED, f'{nso}: build id {got} does not match {modules_json} ({entry["build_id"]})')
+    supported = SUPPORTED_BUILD_ID.get(name)
+    if supported is not None and not got.startswith(supported):
+        die(EXIT_REFUSED, f'{nso}: build id {got} is not the version upstream supports '
+                          f'(runtime/main.c: MHGU 1.4.0, exefs/main build id starting {supported})')
+    return {'metadata_build_id': entry['build_id'], 'header_build_id': got}
+
+
+def run(argv: list[str], cwd: str, stdout_log: str, stderr_log: str | None = None,
+        env: dict[str, str] | None = None) -> int:
+    """One subprocess, no shell, no timeout, no retry; both streams kept raw and separate."""
+    stderr_log = stderr_log or stdout_log
+    cmd = ('$ ' + ' '.join(argv) + '\n').encode()
+    try:
+        p = subprocess.run(argv, cwd=cwd, env=env, capture_output=True)
+    except OSError as e:
+        with open(stdout_log, 'ab') as f:
+            f.write(cmd + f'spawn failed: {e}\n'.encode())
+        die(EXIT_SPAWN, f'cannot run {argv[0]}: {e}')
+    same = stdout_log == stderr_log
+    with open(stdout_log, 'ab') as f:
+        f.write(cmd + p.stdout)
+    with open(stderr_log, 'ab') as f:
+        if not same:
+            f.write(cmd)
+        f.write(p.stderr)
+    return p.returncode
+
+
+def write_record(out: str, rec: dict) -> None:
+    with open(os.path.join(out, 'manifest.json'), 'w', newline='\n') as f:
+        json.dump(rec, f, indent=2, sort_keys=True)
+        f.write('\n')
+
+
+def read_generation_manifest(gen_dir: str) -> dict:
+    """The manifest a generate run left behind.  The archive stage trusts that, not the mere
+    presence of .c files, so a failed or half-done generation is never compiled as if it worked."""
+    path = os.path.join(gen_dir, 'manifest.json')
+    need_file(path, 'generation manifest (run the generate stage first)')
+    try:
+        with open(path) as f:
+            gen = json.load(f)
+    except ValueError as e:
+        die(EXIT_REFUSED, f'{path}: not readable JSON ({e})')
+    if not isinstance(gen, dict) or gen.get('stage') != 'generate':
+        die(EXIT_REFUSED, f'{path}: not a generate manifest')
+    return gen
+
+
+def stage_generate(a: argparse.Namespace) -> None:
+    ref, game = ap(a.reference), ap(a.game)
+    gen = os.path.join(ref, 'tools', 'gen.py')
+    need_file(gen, 'reference generator')
+    for relf in GAMELIB_SRCS:  # every one of them: gamelib_id hashes them all, gamelib_entry.c included
+        need_file(os.path.join(ref, relf), 'generator input')
+    npdm = os.path.join(game, 'exefs', 'main.npdm')
+    need_file(npdm, 'main.npdm')
+    modules_json = os.path.join(os.path.dirname(game), 'modules.json')
+    need_file(modules_json, 'repack module metadata (build ids)')
+    if importlib.util.find_spec('lz4') is None:
+        die(EXIT_REFUSED, 'tools/nso.py needs the lz4 module for the compressed NSOs; it is not importable')
+    out = fresh_out(ap(a.out), [ref, game])
+    # The generator imports siblings; keep its __pycache__ out of the read-only reference.
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')
+    gid, _id_text = gamelib_id(ref)  # the source set this run generated against; archive re-derives it
+    rec = {'stage': 'generate', 'reference': rel(ref), 'game': rel(game), 'out': rel(out),
+           'generator': rel(gen), 'python': PYTHON, 'gamelib_id': gid, 'modules': []}
+    for name, sub, base, use_hle in MODULES:
+        nso = os.path.join(game, sub)
+        need_file(nso, f'{name} NSO')
+        mod = {'name': name, 'nso': rel(nso), 'nso_bytes': os.path.getsize(nso),
+               'nso_sha256': sha256_file(nso), 'base': hex(base)}
+        mod.update(check_build_id(name, nso, modules_json))
+        odir = os.path.join(out, name)
+        os.mkdir(odir)
+        rec['modules'].append(mod)  # in the record BEFORE it runs: a failing module keeps its entry
+        argv = [PYTHON, gen, name, nso, hex(base), odir]
+        if use_hle:
+            argv += ['--hle', os.path.join(ref, 'runtime', 'hle', 'hle_symbols.txt')]
+        mod['argv'] = argv
+        mod['rc'] = None  # None = did not finish; written now so a spawn failure stays visible
+        write_record(out, rec)
+        rc = run(argv, os.path.join(ref, 'tools'), os.path.join(out, f'{name}-gen.stdout.log'),
+                 os.path.join(out, f'{name}-gen.stderr.log'), env)
+        mod['rc'] = rc
+        if rc:
+            write_record(out, rec)
+            die(EXIT_FAILED, f'{name} generation failed (rc {rc}); see {rel(out)}/{name}-gen.stderr.log')
+        cs = sorted(f for f in os.listdir(odir) if f.endswith('.c'))
+        mod['chunks'] = len(cs) - 1  # the chunks, not counting <name>_table.c
+        mod['table'] = f'{name}_table.c' in cs
+        mod['c_bytes'] = sum(os.path.getsize(os.path.join(odir, f)) for f in cs)
+        if not mod['table']:
+            write_record(out, rec)
+            die(EXIT_FAILED, f'{name}: {odir} has no {name}_table.c (the function tables are required)')
+    write_record(out, rec)
+    print(f'gen_game: generated under {rel(out)}')
+
+
+def gamelib_id(ref: str) -> tuple[str, str]:
+    """Upstream's id rule: sha256 over its GAMELIB_SRCS plus the flag line, first 16 hex chars.
+
+    The flag line here is THIS build's semantic flags (include directories and the sysroot are
+    left out, so the id does not move with the checkout path).  Computed with hashlib, never by
+    shell or git.
+    """
+    id_text = ' '.join(GEN_CFLAGS) + ' -Iruntime'
+    h = hashlib.sha256()
+    for relf in GAMELIB_SRCS:
+        with open(os.path.join(ref, relf), 'rb') as f:
+            h.update(f.read())
+    h.update(id_text.encode() + b'\n')
+    return h.hexdigest()[:16], id_text
+
+
+def resolve_cc(spec: str) -> str:
+    """The ARM C front end for the archive stage: a bare name is looked up off PATH with
+    shutil.which, a full path is taken as given, and either way it must be a real executable.
+
+    VitaSDK gcc 10 cannot compile the generated C: it has no __builtin_bitreverse32 and rejects
+    `__attribute__((musttail)) return` (build/vita-aot-game/switch-1.4-v1/archive.log).  Neither
+    the attribute nor the intrinsic is dropped, faked or silenced -- the front end changes instead.
+    Clang brings only the front end; the target ABI, sysroot, headers and archive stay VitaSDK's.
+    """
+    cc = spec if os.path.isabs(os.path.expanduser(spec)) else shutil.which(spec)
+    if cc is None:
+        die(EXIT_REFUSED, f'--cc {spec!r} is not an executable on PATH; install it or pass a full path')
+    cc = ap(cc)
+    need_file(cc, 'C compiler (--cc)')
+    if not os.access(cc, os.X_OK):
+        die(EXIT_REFUSED, f'--cc is not executable: {cc}')
+    return cc
+
+
+def stage_archive(a: argparse.Namespace) -> None:
+    ref, gen_dir, vitasdk = ap(a.reference), ap(a.generated), ap(a.vitasdk)
+    cc = resolve_cc(a.cc)
+    ar = os.path.join(vitasdk, 'bin', 'arm-vita-eabi-ar')
+    need_file(ar, 'VitaSDK archiver')
+    # The SDK's own target root, straight from --vitasdk (never from the compiler's install dir):
+    # --cc supplies the front end, VitaSDK supplies the ABI, the headers and the libraries, so no
+    # desktop runtime, no SDK library path and no include hack is invented for the C stage.
+    sysroot = os.path.join(vitasdk, 'arm-vita-eabi')
+    if not os.path.isdir(sysroot):
+        die(EXIT_REFUSED, f'missing VitaSDK sysroot for --cc: {sysroot}')
+    newlib = ap(a.newlib_headers)
+    if not os.path.isdir(newlib):
+        die(EXIT_REFUSED, f'missing local newlib header override: {newlib}')
+    entry = os.path.join(ref, 'tools', 'gamelib_entry.c')
+    need_file(entry, 'upstream game library entry')
+    runtime_hdr = os.path.join(ref, 'runtime')
+    need_file(os.path.join(runtime_hdr, 'cpu.h'), 'runtime header')
+    sources: list[tuple[str, str]] = []
+    counts = {}
+    for name, _sub, _base, _hle in MODULES:
+        d = os.path.join(gen_dir, name)
+        if not os.path.isdir(d):
+            die(EXIT_REFUSED, f'no generated {name} directory (run the generate stage first): {d}')
+        cs = sorted(f for f in os.listdir(d) if f.endswith('.c'))
+        if not cs:
+            die(EXIT_REFUSED, f'{d} holds no generated C')
+        need_file(os.path.join(d, f'{name}_table.c'), f'{name} function table')
+        counts[name] = len(cs)
+        sources += [(name, f) for f in cs]
+    gen = read_generation_manifest(gen_dir)
+    if gen.get('reference') != rel(ref) or gen.get('out') != rel(gen_dir):
+        die(EXIT_REFUSED, f'{gen_dir}: manifest is from reference {gen.get("reference")!r} into '
+                          f'{gen.get("out")!r}, not from {rel(ref)!r} into this directory')
+    recorded = {m.get('name'): m for m in gen.get('modules') or [] if isinstance(m, dict)}
+    for name, _sub, _base, _hle in MODULES:
+        m = recorded.get(name)
+        if m is None:
+            die(EXIT_REFUSED, f'{gen_dir}: manifest records no {name} module; that run never got to it')
+        if m.get('rc') != 0 or m.get('table') is not True:
+            die(EXIT_REFUSED, f'{gen_dir}: {name} did not complete (rc {m.get("rc")}, table '
+                              f'{m.get("table")}); a failed generation is never archived')
+    gid, id_text = gamelib_id(ref)  # what THIS reference tree would compile against now
+    if gen.get('gamelib_id') != gid:
+        die(EXIT_REFUSED, f'{gen_dir}: generated against a different generator/runtime source set '
+                          f'(manifest {gen.get("gamelib_id")}, current {gid}); regenerate before archiving')
+    out = fresh_out(ap(a.out), [ref, gen_dir, vitasdk])
+    includes = ['-isystem', newlib, '-I', runtime_hdr]
+    log = os.path.join(out, 'archive.log')
+    objs = []
+    for module, fn in sources + [(None, entry)]:
+        src = os.path.join(gen_dir, module, fn) if module else entry
+        obj = os.path.join(out, 'obj', module, fn[:-2] + '.o') if module else os.path.join(out, 'obj', 'gamelib_entry.o')
+        os.makedirs(os.path.dirname(obj), exist_ok=True)
+        defines = [] if module else [f'-DGAMELIB_ID="{gid}"']  # GAMELIB_ID is a string, ABI stays 1
+        rc = run([cc] + GEN_CFLAGS + [f'--sysroot={sysroot}'] + includes + defines + ['-c', src, '-o', obj],
+                 repo_root(), log)
+        objs.append(obj)
+        if rc:
+            die(EXIT_FAILED, f'{rel(src)} failed to compile (rc {rc}); see {rel(log)}')
+    archive = os.path.join(out, 'libmhgugame.a')
+    rc = run([ar, 'rcs', archive] + objs, repo_root(), log)
+    if rc or not os.path.isfile(archive) or os.path.getsize(archive) == 0:
+        die(EXIT_FAILED, f'libmhgugame.a was not produced (rc {rc}); see {rel(log)}')
+    write_record(out, {
+        'stage': 'archive', 'generated': rel(gen_dir), 'out': rel(out), 'reference': rel(ref),
+        'vitasdk': rel(vitasdk), 'compiler': rel(cc), 'compiler_role': 'Clang ARM C front end; '
+                                                                        'target ABI, sysroot, '
+                                                                        'headers and ar are '
+                                                                        'VitaSDK',
+        'sysroot': rel(sysroot), 'archiver': rel(ar),
+        'newlib_headers': rel(newlib), 'c_files': counts | {'gamelib_entry.c': 1},
+        'cflags': GEN_CFLAGS, 'includes': includes,
+        'gamelib_id': gid, 'gamelib_id_text': id_text, 'gamelib_abi': 1,
+        'objects': len(objs), 'archive': rel(archive), 'archive_bytes': os.path.getsize(archive),
+        'archive_sha256': sha256_file(archive),
+        'note': 'static ARM archive only: undefined rt_*/neon_*/hook symbols remain, '
+                'no final link, no ELF/VPK, GUEST_BASE mapping not adapted yet',
+    })
+    print(f'gen_game: {rel(archive)} ({len(objs)} objects, GAMELIB_ID {gid})')
+
+
+def main() -> int:
+    root = repo_root()
+    p = argparse.ArgumentParser(description=DESCRIPTION)
+    sub = p.add_subparsers(dest='stage', required=True)
+    g = sub.add_parser('generate', help='run the reference AOT generator into a fresh directory')
+    a = sub.add_parser('archive', help='cross-compile generated C into a fresh libmhgugame.a')
+    for s in (g, a):
+        s.add_argument('--reference', default=os.path.join(root, 'references', 'MHGURecomp'))
+        s.add_argument('--out', default=os.path.join(root, 'build', 'mhgu-gen', 'game-v1'))
+    g.add_argument('--game', default=os.path.join(root, 'references', 'repacks', 'switch_pack', 'updated'))
+    a.set_defaults(out=os.path.join(root, 'build', 'vita-aot-game', 'game-v1'))
+    a.add_argument('--generated', default=os.path.join(root, 'build', 'mhgu-gen', 'game-v1'))
+    a.add_argument('--vitasdk', default=os.environ.get('VITASDK', '/usr/local/vitasdk'))
+    a.add_argument('--newlib-headers',
+                   default=os.path.join(root, 'build', 'vita-local-deps', 'vita-newlib-headers-0da3cb1dbdb8'))
+    a.add_argument('--cc', default='clang',
+                   help='ARM C front end for this stage: a bare name is resolved off PATH, a full path '
+                        'is used as given. VitaSDK gcc 10 cannot build the generated C (musttail, '
+                        '__builtin_bitreverse32); the sysroot, headers and arm-vita-eabi-ar stay VitaSDK.')
+    args = p.parse_args()
+    (stage_generate if args.stage == 'generate' else stage_archive)(args)
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

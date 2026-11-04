@@ -4,14 +4,24 @@
 
 - VitaSDK：`/usr/local/vitasdk`，使用其 `arm-vita-eabi-gcc`、`vita-elf-create`、`vita-make-fself`、`vita-mksfoex`、`vita-pack-vpk`。
 - 项目局部真实 newlib 头覆盖：`build/vita-local-deps/vita-newlib-headers-0da3cb1dbdb8/`。编译使用显式工具路径，不改全局 SDK，不把宿主 glibc 头带入 ARM 构建。
+- 项目局部构建 Python：`build/vita-aot-deps/python-v1`，**只装生成器实际需要的 `lz4`**（参考生成器的 NSO 解压需要）；`capstone`／`unicorn` 等属其他用途，未安装。不改全局 Python／SDK／模型配置，依赖不进 VPK。
 - 代码基准：只读的 `references/MHGURecomp`（Switch MHGU 1.4.0 的 32 位 ARM→C），见[复用地图](mhgu-recomp-reuse.md)。其桌面／Android 依赖不能直接当作已具备的 Vita 能力。
 - 游戏输入与资源（只读、原件不动）：`references/repacks/switch_pack/updated/exefs/{main,sdk,main.npdm}`、`references/repacks/switch_pack/modules.json`、资源 `references/repacks/switch_pack/updated/romfs/nativeNX/`。
 - GXM 调用与构建方式可参考 `/root/test/WineVita/biko3-vita`；不复制其 shader、GXP、内嵌程序数组或游戏逻辑。
 - `/root/test/WineVita/toolchains` 仅作离线工具，不进入 VPK，不扩展其他项目参考。
 
-## 生成与构建入口（候选，未执行）
+## 生成与构建入口（已实际执行）
 
-`tools/vita/gen_game.py` 与根 `Makefile` 的 `gen-game`／`vita-game` 调用基准原 `gen.py`，在 fresh build 目录外置输出全部生成的 C 与静态函数表，并连同基准 `tools/gamelib_entry.c` 编成 `libmhgugame.a`（静态归档，不是 ELF／VPK）。**尚未运行，既无本地生成的 C，也无 ARM 归档，不称已通过。** 主机 Python 只是构建步骤，不是功能验收。
+`tools/vita/gen_game.py` 与根 `Makefile` 的 `gen-game`／`vita-game` 调用基准原 `gen.py`，在 fresh build 目录外置输出全部生成的 C 与静态函数表，并连同基准 `tools/gamelib_entry.c` 编成 `libmhgugame.a`（静态归档，不是 ELF／VPK）。两步均已真实跑通，产物与告警见[状态](implementation-status.md)；主机 Python 只是构建步骤，不是功能验收。
+
+实际编译器组合：`MHGU_CC=/usr/bin/clang`，即 **Clang 23.1.3 作 ARM C 前端**，而目标 ABI、sysroot、头与 `arm-vita-eabi-ar` 全来自 VitaSDK（仍是 Vita 交叉构建，不是 PC 游戏）。VitaSDK 自带 GCC 10 编不了生成 C（上游 `__attribute__((musttail))` return 与 `__builtin_bitreverse32`），未因此改上游代码。
+
+两个 target 都拒绝已存在的输出目录，重跑必须给**新的**目录；已有的 `build/mhgu-gen/switch-1.4-v3` 与 `build/vita-aot-game/switch-1.4-v2` 是真实产物，不要覆盖：
+
+```bash
+make gen-game  PYTHON=/root/MHGU-Vita/build/vita-aot-deps/python-v1/bin/python MHGU_GEN_OUT=<NEW_GEN_OUT>
+make vita-game PYTHON=/root/MHGU-Vita/build/vita-aot-deps/python-v1/bin/python MHGU_GEN_OUT=<NEW_GEN_OUT> MHGU_GAME_OUT=<NEW_ARM_OUT> MHGU_CC=/usr/bin/clang
+```
 
 ## GXM 与 shader
 

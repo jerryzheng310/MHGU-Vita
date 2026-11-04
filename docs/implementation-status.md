@@ -8,8 +8,12 @@
 | --- | --- |
 | 代码基准 | `references/MHGURecomp` 存在且只读，审阅版本 `c25f1c88f3acb1eb0d44b15aabf95c0833b20168`；按其 AOT 路线（32 位 ARM→C→VitaSDK ARMv7-A／Cortex-A9）移植 |
 | 游戏输入 | **已找到匹配 Switch 输入**：`references/repacks/switch_pack/updated/exefs/{main,sdk,main.npdm}`（main 完整 BuildID `fb08f1d20fd1204fe7070672777f869b00000000000000000000000000000000`）、元数据 `modules.json`、资源 `updated/romfs/nativeNX/`；原件保留未动，不再等待另行提供 |
-| 生成的游戏 C 与 ARM 归档 | **本地都没有。** 基准仓库不提交游戏文件与生成 C；`libmhgugame.a` 尚未产出，不能称已有一整套可编的本地生成游戏函数 |
-| 生成／ARM 构建入口 | **候选已写未执行**：`tools/vita/gen_game.py` 与根 `Makefile` 的 `gen-game`／`vita-game`（调用基准原 `gen.py`，fresh 目录外置输出；产物是静态归档，不是 ELF／VPK）。未编译、未运行，不称已通过 |
+| 生成的游戏 C | **实际生成成功**：`make gen-game` 调用基准原 `gen.py`，产出 `main`／`sdk` 全部 chunk C 与两张函数表（gamelib id `2fb783d264799f58`），输出 `build/mhgu-gen/switch-1.4-v3`。基准仓库从不提交游戏文件与生成 C，本项目也不提交；文件数量只是产物事实，不是进度指标 |
+| ARM 静态归档 | **实际编译归档成功**：`build/vita-aot-game/switch-1.4-v2/libmhgugame.a`，83,075,980 字节，SHA-256 `82e24278bdd8b87149528d54956504eb7c572ed49ef47d7c346bfb87e4e8ffb8`；384 个对象（main 308／sdk 75／`gamelib_entry` 1）经 `arm-vita-eabi-readelf` 全部为 ELF32／ARM／`Tag_CPU_arch: v7`／`Tag_ABI_VFP_args: VFP registers`，`ar t` 与 `nm` 均 exit 0；`main_fn_addrs`／`main_fn_ptrs`／`main_fn_count`／`sdk_fn_addrs`／`sdk_fn_ptrs`／`sdk_fn_count`／`mhgugame_tables` 七个导出已定义。**这只是游戏码归档，不是最终链接的 ELF，不是可运行 VPK，系统 API 未接入**。证据入口：`docs/evidence/static-native/engine-entry-chain-v1/` 的 `mhgu-aot-generate-v3`、`mhgu-aot-arm-archive-v2`、`mhgu-aot-arm-artifacts-v1/artifact-report.json`、`mhgu-aot-deps-install-v1` |
+| 编译器与 SDK 边界 | 实际用**现有 Clang 23.1.3 的 ARM 交叉前端**＋VitaSDK 的 sysroot／头／`arm-vita-eabi-ar`／目标 ABI：`--target=armv7a-none-eabihf -march=armv7-a -mtune=cortex-a9 -mthumb -mfpu=neon -mfloat-abi=hard -std=c11 -O1 -fno-strict-aliasing -ffp-contract=off -fno-math-errno`（hard／neon／thumb 是 SDK `-Q --help=target` 的默认值，非推测）。VitaSDK 自带 GCC 10 首次 ARM 归档**真实失败**于上游 `__attribute__((musttail))` return 与 `__builtin_bitreverse32`；**没有为了编过删 musttail／assert 或伪造 `rbit`**。这不是 PC 游戏编译 |
+| 生成代码的 2 条真实告警 | `build/mhgu-gen/switch-1.4-v3/sdk/sdk_011.c:16680` 与 `build/mhgu-gen/switch-1.4-v3/sdk/sdk_048.c:8326`：LDRD 式发射写 `c->r[15]` 与 `c->r[16]`，而 `Cpu.r` 长度只有 16，**是真正越界的生成代码**。未关告警、未改原函数或参考头；仅读到是尾部条件块，**可达性与成因尚未判定**（不称假阳性，也不称已修复），列为后续源代码审查修复项。构建工具产物完成不等于全部游戏源码正确／可运行 |
+| 归档内未解决外部符号 | 扣除归档内已定义后仍剩 **67 个**：`rt_*`、`hle_*`、`neon_*`、hook／数学／配置变量等，**不是只剩 rt／neon**。它们是下表系统接口与 runtime 接入的实际缺口 |
+| 生成／ARM 构建入口 | **已实际执行**（见上方两行）：`tools/vita/gen_game.py` 与根 `Makefile` 的 `gen-game`／`vita-game`，均要求 fresh 输出目录；产物是静态归档，不是 ELF／VPK。命令与占位输出目录见[环境](vita-environment.md) |
 | Vita 生产入口 | **仍是旧解码执行器**：根 `Makefile` `vita-runtime` → `tools/vita/build_runtime.py` → `src/runtime/Makefile`，入口 `src/app/vita_main.c`，仍按 PC 解码执行原指令流 |
 | `src/recompiled/` 手写模块 | **未接生产**，且不再沿旧函数链扩展；用途与保留分类见[组件说明](../src/recompiled/README.md) |
 | 地址与内存映射 | 未完成：基准 4GB 高基址与 2.5GB heap 须在 32 位 Vita 下重做；高基址截断不是正确映射 |

@@ -9,10 +9,10 @@
 | 基准路径 | 角色（已核对） | Vita 侧接缝／状态 |
 | --- | --- | --- |
 | `README.md:30-32`、`docs/STATUS.md:9` | 口径：Switch MHGU 1.4.0、`NX-NXFP2-a32`、NintendoSDK 4.4.2、32 位 ARM（AArch32）→C、Windows／Linux／Android、Vulkan | **输入已匹配**：`references/repacks/switch_pack/updated/exefs/{main,sdk,main.npdm}`（main 完整 BuildID `fb08f1d20fd1204fe7070672777f869b00000000000000000000000000000000`）、元数据 `references/repacks/switch_pack/modules.json`、资源 `references/repacks/switch_pack/updated/romfs/nativeNX/`。所有用户原件保留，不主动改删 |
-| `Makefile`（`make gen GAME=`）、`tools/gen.py` | 生成器产 `generated/main_NNN.c`／`sdk_NNN.c`；仓库从不提交游戏文件与生成 C | 本机当前**没有 `generated/`**，不能说已有一整套可编游戏函数。构建入口候选 `tools/vita/gen_game.py` 与根 `Makefile` 的 `gen-game`／`vita-game` **已写未执行**，产物是静态归档 `libmhgugame.a`（不是 ELF／VPK） |
+| `Makefile`（`make gen GAME=`）、`tools/gen.py` | 生成器产 `generated/main_NNN.c`／`sdk_NNN.c`；仓库从不提交游戏文件与生成 C | 基准仓库自身的 `generated/` 仍不存在也不需存在；本机的生成已由 `tools/vita/gen_game.py` 的 `gen-game` **实际执行成功**，输出在 `build/` 下的 fresh 目录且不提交，`references/` 只读不回灌。产物是静态归档 `libmhgugame.a`（不是 ELF／VPK），产物事实见[实际状态](implementation-status.md) |
 | `runtime/main.c` | `main → boot → gamelib_load → loader_load → kernel_init → dispatch_init → nn::init::Start` | 入口形态改成 Vita 静态可执行；启动序与模块初始化按基准对齐后再补 Vita 能力 |
 | `runtime/gamelib.c`／`gamelib.h` | 游戏码以 `mhgugame.dll`／`.so` 动态库形态 dlopen／LoadLibrary，带 ABI／id 校验 | Vita 32 位小内存下不照搬动态库形态，改静态链接＋自有地址空间 |
-| `tools/gamelib_entry.c` | 编译期静态函数表 | 复用为生成函数接入点；**表的外形不是判断执行方式的依据** |
+| `tools/gamelib_entry.c` | 编译期静态函数表 | 复用为生成函数接入点：**已与生成 C 一同编入 `libmhgugame.a`**（已归档、已核导出符号，未链接、未运行）；**表的外形不是判断执行方式的依据** |
 | `runtime/cpu.h`、`runtime/rt.h` | AOT 执行约定：CPU 上下文、`GUEST_BASE 0x10000000000`、`LD*`／`ST*` guest 访存、guest 地址布局 | 属 AOT ABI 而非运行时解码；4GB 固定高基址与 2.5GB heap 不能照搬，32 位下截断不是正确映射，须重做地址／内存规划 |
 | 基准 runtime kernel／HLE／services | Switch Horizon SVC、nnSDK 服务，以及线程／同步／分派的既有实现 | 按 Switch 接口语义接 VitaSDK 真实能力，保留 Switch 调用约定及协议语义，句柄映射到实际 Vita 对象；角色索引见 [Switch API 适配](compatibility/README.md) |
 | 图形后端（NVN） | Switch 图形接口、shader 编译与显存分配（宿主 shaderc／VMA） | 按 NVN 语义适配原生 GXM，shader 本项目自写 |
@@ -20,7 +20,7 @@
 | `runtime/platform.h` ＋ `runtime/platform/{windows,linux}.c` | OS 抽象 `plat_*`：reserve／commit／protect、now_ns、exe_path、user_dir、error_box、crash_handler | 本项目补 Vita 实现体（落点 `src/platform/vita/`）；`plat_*` 只是 OS 抽象，不是唯一后端 |
 | `runtime/interp.c` | 可选解释回退（运行期改动代码／cheats、Forge stub） | **Vita 生产必须不链接／关闭**；它是基准可选件，不构成否决基准 AOT |
 
-**未成立的事**：完整移植没有完成；本地生成 C、ARM 归档、Vita 地址规划、系统接口接入、GXM／音频／输入实现都还在[计划](psv-port-plan.md)的队列里。基准的 PC／Android 路线已有社区验证，本项目不做其重编译、运行对照或功能夹具；主机上运行原 `gen.py` 只是构建步骤。
+**未成立的事**：完整移植没有完成。本地生成 C 与 ARM 静态归档**已实际存在并可检查**，但 Vita 地址规划、最终静态链接、系统接口接入（归档内仍剩 67 个未解决外部符号）、GXM／音频／输入实现仍在[计划](psv-port-plan.md)的队列里；归档不等于可运行游戏。基准的 PC／Android 路线已有社区验证，本项目不做其重编译、运行对照或功能夹具；主机上运行原 `gen.py` 只是构建步骤。
 
 ## 2. 本项目既有代码的分类（模块级，未逐函数审）
 

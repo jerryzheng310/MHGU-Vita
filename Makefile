@@ -1,11 +1,11 @@
-# MHGU-Vita 根入口：测试汇总与只读验证（不下载、不部署、不装依赖、不打包原始资源）
+# MHGU-Vita 根入口：唯一主线 = 以 Switch MHGU1.4 / Horizon SVC / nnSDK 系统 API 为基准，复用上游 AOT 生成 AArch32 C 并在 Vita ARMv7-A 上交叉编译（gen-game 生成 → vita-game 出 libmhgugame.a 静态 archive）；tools-test / host-test / sanitize / verify-inputs / ivfc / romfs / vita-runtime* 仅为历史测试与旧引导 targets，不是并列主线（3DS APT/SRV/CRO 不再移植，历史源码不删；不下载、不部署、不装依赖、不打包原始资源）
 PYTHON   ?= python3
 HOSTCC   ?= gcc
 VITASDK  ?= /usr/local/vitasdk
 IVFC_REPORT  := docs/evidence/ivfc-full.json
 ROMFS_REPORT := docs/evidence/romfs-index.json
 
-.PHONY: help tools-test host-test sanitize test verify-inputs ivfc romfs vita-runtime vita-runtime-hosttest vita-runtime-check
+.PHONY: help tools-test host-test sanitize test verify-inputs ivfc romfs vita-runtime vita-runtime-hosttest vita-runtime-check gen-game vita-game
 
 help:
 	@echo 'Targets:'
@@ -19,6 +19,8 @@ help:
 	@echo '  vita-runtime      PSV 运行时引导 ARM 交叉构建 + VPK（TITLE_ID=MHXXPORT1，非游戏）'
 	@echo '  vita-runtime-hosttest 运行时便携核心的主机单测（隔离 glibc 头，需干净 CPATH）'
 	@echo '  vita-runtime-check    核验 vita-runtime 产物（ELF/ARM、SELF、TITLE_ID、VPK 内容）'
+	@echo '  gen-game        调用参考 AOT 生成器（references/MHGURecomp/tools/gen.py）生成 main/sdk 的 C 与 fn 表（主机构建步骤，非 PC 版游戏；输出目录必须全新）'
+	@echo '  vita-game       用 Clang ARM 前端（MHGU_CC，默认 clang；VitaSDK gcc10 不认 musttail/bitreverse）+ VitaSDK sysroot/头/arm-vita-eabi-ar 把上述 C + gamelib_entry.c 编成 libmhgugame.a（静态 archive，非 ELF/VPK，输出目录必须全新）'
 
 tools-test:
 	$(PYTHON) -m unittest discover -s tools/mhxx -p 'test_*.py' -v
@@ -58,3 +60,28 @@ vita-runtime-hosttest:
 
 vita-runtime-check:
 	$(PYTHON) tools/vita/check_artifacts.py $(PSV_RUNTIME_OUT)
+
+# --- Switch game code AOT (generator reuse + Vita ARM static archive) ---------
+# Two independent mainline targets, both driven by tools/vita/gen_game.py, which
+# refuses an existing --out instead of reusing or cleaning one, so a rerun needs a
+# fresh MHGU_GEN_OUT / MHGU_GAME_OUT. The generator and the game files are only ever
+# read; the archive is not the runtime's VPK and vita-runtime stays untouched.
+MHGU_REF       ?= $(CURDIR)/references/MHGURecomp
+MHGU_GAME      ?= $(CURDIR)/references/repacks/switch_pack/updated
+MHGU_GEN_OUT   ?= $(CURDIR)/build/mhgu-gen/game-v1
+MHGU_GAME_OUT  ?= $(CURDIR)/build/vita-aot-game/game-v1
+NEWLIB_HDRS    ?= $(CURDIR)/build/vita-local-deps/vita-newlib-headers-0da3cb1dbdb8
+# ARM C front end for the vita-game stage only: VitaSDK gcc 10 cannot compile the generated C
+# (upstream __attribute__((musttail)) return + __builtin_bitreverse32). A bare name is resolved off
+# PATH by gen_game.py; an absolute path works too. The target ABI, sysroot, headers and
+# arm-vita-eabi-ar still all come from $(VITASDK), so this stays a Vita cross build.
+MHGU_CC        ?= clang
+
+# Host Python AOT generation of main + sdk (both function tables included).
+gen-game:
+	"$(PYTHON)" tools/vita/gen_game.py generate --reference "$(MHGU_REF)" --game "$(MHGU_GAME)" --out "$(MHGU_GEN_OUT)"
+
+# ARM objects + libmhgugame.a from that directory, compiled by the Clang ARM front end ($(MHGU_CC))
+# against the VitaSDK sysroot; no link, no VPK, no device run.
+vita-game:
+	"$(PYTHON)" tools/vita/gen_game.py archive --reference "$(MHGU_REF)" --generated "$(MHGU_GEN_OUT)" --out "$(MHGU_GAME_OUT)" --vitasdk "$(VITASDK)" --newlib-headers "$(NEWLIB_HDRS)" --cc "$(MHGU_CC)"
