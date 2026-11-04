@@ -19,7 +19,7 @@ help:
 	@echo '  vita-runtime      PSV 运行时引导 ARM 交叉构建 + VPK（TITLE_ID=MHXXPORT1，非游戏）'
 	@echo '  vita-runtime-hosttest 运行时便携核心的主机单测（隔离 glibc 头，需干净 CPATH）'
 	@echo '  vita-runtime-check    核验 vita-runtime 产物（ELF/ARM、SELF、TITLE_ID、VPK 内容）'
-	@echo '  gen-game        调用参考 AOT 生成器（references/MHGURecomp/tools/gen.py）生成 main/sdk 的 C 与 fn 表（主机构建步骤，非 PC 版游戏；输出目录必须全新）'
+	@echo '  gen-game        调用本项目维护的 AOT 生成器（tools/aot/gen.py，维护自 references/MHGURecomp/tools；唯一差异是 lifter 的 LDRD/STRD Rt=r15 边界）生成 main/sdk 的 C 与 fn 表（主机构建步骤，非 PC 版游戏；输出目录必须全新）'
 	@echo '  vita-game       用 Clang ARM 前端（MHGU_CC，默认 clang；VitaSDK gcc10 不认 musttail/bitreverse）+ VitaSDK sysroot/头/arm-vita-eabi-ar 把上述 C + gamelib_entry.c 编成 libmhgugame.a（静态 archive，非 ELF/VPK，输出目录必须全新）'
 
 tools-test:
@@ -66,6 +66,11 @@ vita-runtime-check:
 # refuses an existing --out instead of reusing or cleaning one, so a rerun needs a
 # fresh MHGU_GEN_OUT / MHGU_GAME_OUT. The generator and the game files are only ever
 # read; the archive is not the runtime's VPK and vita-runtime stays untouched.
+# The AOT generator is this project's maintained copy under tools/aot (copied from
+# references/MHGURecomp/tools, upstream MIT LICENSE kept alongside; gen.py/neon.py/nso.py stay
+# byte-identical, lifter.py carries only the Rt=r15 doubleword guard).  gen_game.py resolves those
+# four paths to tools/aot and still reads the runtime headers, gamelib_entry.c and
+# hle_symbols.txt from $(MHGU_REF); gamelib_id hashes exactly that mixed, actually-used set.
 MHGU_REF       ?= $(CURDIR)/references/MHGURecomp
 MHGU_GAME      ?= $(CURDIR)/references/repacks/switch_pack/updated
 MHGU_GEN_OUT   ?= $(CURDIR)/build/mhgu-gen/game-v1

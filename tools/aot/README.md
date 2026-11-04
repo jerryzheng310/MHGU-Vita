@@ -1,0 +1,15 @@
+# tools/aot — 本项目维护的 AOT 生成器副本 / maintained AOT generator copies
+
+- 来源 / source: `references/MHGURecomp` @ `c25f1c8`（`tools/gen.py`、`tools/lifter.py`、`tools/neon.py`、`tools/nso.py`、`LICENSE`）。
+- `LICENSE` 是上游 MIT 原文，随副本原样保留，未改动。
+- `gen.py` / `neon.py` / `nso.py` 与参考原件逐字节相同，本切片未改。
+- `lifter.py` 唯一改动：`extra_ldst` 的 LDRD / STRD（`L==0`）分支中 `rt` 只有 4 位，`rt == 15` 时
+  `rt+1` 会发射不存在的 `c->r16`；现在在发射任何 LD/ST/写寄存器之前 `raise Unsupported(...)`，
+  由 `gen.py` 既有的捕获逻辑落成 `rt_udf` trap。不扩 `Cpu.r`、不用 `-Wno-*` 掩盖、不新增“成功返回”。
+- 该 guard 只覆盖这一处明确的双字数组越界：不改 signed byte/half、不改 PC literal folding，
+  也不宣称 literal pool、全部 ARM 指令合法性或 noreturn 边界已经解决。
+- `references/` 仍然只读：生成阶段的输入（runtime 头、`gamelib_entry.c`、`hle_symbols.txt`）继续从参考树读取。
+- 构建入口 / build entry: `tools/vita/gen_game.py` 从本目录的 `gen.py` 生成（`make gen-game` → `make vita-game`）；
+  `gamelib_id` 哈希的是本目录这 4 个工具的真实字节 + 参考树的 entry/headers/hle，即“实际被使用的那份”。
+- 这里运行 Python 只是主机构建步骤：没有 PC/Android 对照编译，没有设备运行测试；
+  生成的 C 与 ARM 静态 archive 不等于最终 ELF/VPK，游戏可用性由用户在设备上确认。

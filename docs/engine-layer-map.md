@@ -7,7 +7,7 @@
 | 阶段 | 基准位置 | 产物／作用 | Vita 侧归属（状态） |
 | --- | --- | --- | --- |
 | 输入 | Switch MHGU 1.4.0 游戏码（`README.md:30-32`；`docs/STATUS.md:9` 记 `NX-NXFP2-a32`／NintendoSDK 4.4.2，ARM 态） | 32 位 ARM（AArch32）原函数 | **已备**：`references/repacks/switch_pack/updated/exefs/{main,sdk,main.npdm}` ＋ `references/repacks/switch_pack/modules.json`，资源 `updated/romfs/nativeNX/` |
-| 生成 | `Makefile` 的 `gen:` → `tools/gen.py` | `generated/main_NNN.c`、`sdk_NNN.c`（每 chunk 头 `#include "cpu.h"`，声明 `void f_<addr>(Cpu *c)`） | 本机生成**已实际执行成功**（`gen-game`，输出到 `build/` 下的 fresh 目录，生成 C 不提交）；产物已接进 ARM 归档一步，产物事实见[实际状态](implementation-status.md) |
+| 生成 | 基准 `tools/gen.py` → 项目维护副本 `tools/aot/` | `generated/main_NNN.c`、`sdk_NNN.c`（每 chunk 头 `#include "cpu.h"`，声明 `void f_<addr>(Cpu *c)`） | 本机生成**已实际执行成功**（`gen-game`，输出到 `build/` 下的 fresh 目录，生成 C 不提交）；产物已接进 ARM 归档一步，通用寄存器对边界修复及当前产物见[实际状态](implementation-status.md) |
 | 入口表 | `tools/gamelib_entry.c` | 编译期静态函数表 | 生成函数的接入点，已与生成 C 一起编成静态归档 `libmhgugame.a`（**已产出并核过符号，未链接、未运行**）；表外形不用于判断执行方式 |
 | 加载 | `runtime/main.c` `main → boot → gamelib_load → loader_load → kernel_init → dispatch_init → nn::init::Start`；`runtime/gamelib.c` dlopen／LoadLibrary | 以动态库形态装载重编译后的游戏码 | Vita 改静态可执行＋自有地址空间；动态库形态与 4GB 高基址／2.5GB heap 不照搬（**待实现**） |
 

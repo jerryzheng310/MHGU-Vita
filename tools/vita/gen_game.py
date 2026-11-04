@@ -3,9 +3,13 @@
 
 Two stages, one per invocation, each writing into a guaranteed-fresh directory:
 
-  generate   call the reference AOT generator as it is (references/MHGURecomp/tools/gen.py)
-             over the repacked exefs modules {main, sdk} into a private output directory.
-             The lifter is neither copied nor forked nor re-implemented here.  Running
+  generate   call this project's maintained AOT generator copy -- tools/aot/gen.py, ported from
+             the upstream references/MHGURecomp/tools/gen.py -- over the repacked exefs modules
+             {main, sdk} into a private output directory.  The four tools under tools/aot are the
+             copies this project owns (upstream MIT LICENSE kept beside them); lifter.py differs
+             from upstream by one guard only -- LDRD/STRD with Rt=r15, whose Rt2 would be a
+             nonexistent r16, raises Unsupported and lifts to the existing rt_udf trap.  No game
+             function is copied, forked or re-implemented here.  Running
              this host Python generator is a BUILD step: it is not a PC/Android build of
              the game and nothing here compiles or runs a host game binary (the host and
              Android builds are already validated upstream and are out of scope).
@@ -77,16 +81,36 @@ SUPPORTED_BUILD_ID = {'main': 'fb08f1d20fd1204f'}
 GEN_CFLAGS = ['--target=armv7a-none-eabihf', '-std=c11', '-march=armv7-a', '-mtune=cortex-a9',
               '-mthumb', '-mfpu=neon', '-mfloat-abi=hard', '-O1', '-fno-strict-aliasing',
               '-ffp-contract=off', '-fno-math-errno']
-# Same source set the upstream Makefile hashes for GAMELIB_ID (its GAMELIB_SRCS).
+# Same source set the upstream Makefile hashes for GAMELIB_ID (its GAMELIB_SRCS), resolved through
+# src_path() below: the four AOT tools are THIS project's copies under tools/aot (gen/neon/nso are
+# byte-identical to the reference, lifter.py carries the one Rt=r15 doubleword guard), everything
+# else is still the read-only reference tree.  gen_game.py itself is deliberately NOT in the list:
+# it is the orchestrator, not an input to the generated C.
 GAMELIB_SRCS = ('tools/gen.py', 'tools/lifter.py', 'tools/neon.py', 'tools/nso.py', 'tools/gamelib_entry.c',
                 'runtime/hle/hle_symbols.txt', 'runtime/cpu.h', 'runtime/vfp.h', 'runtime/neon_rt.h',
                 'runtime/gamelib.h')
+# The GAMELIB_SRCS entries this project maintains; every other entry is read from --reference.
+AOT_TOOLS = ('tools/gen.py', 'tools/lifter.py', 'tools/neon.py', 'tools/nso.py')
 
 
 def repo_root() -> str:
     """The REAL path of the checkout: every containment check below compares directories as they
     actually are, not as a path string happens to look."""
     return os.path.realpath(os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
+
+
+def aot_dir() -> str:
+    """The REAL directory holding the maintained AOT generator copies (repo tools/aot)."""
+    return os.path.join(repo_root(), 'tools', 'aot')
+
+
+def src_path(ref: str, relf: str) -> str:
+    """The actual file behind one GAMELIB_SRCS entry: the tools/aot copy for the four AOT tools,
+    the reference tree for everything else.  Input checks AND gamelib_id both go through here, so
+    the id hashes exactly the files that run -- no reference-original shortcut."""
+    if relf in AOT_TOOLS:
+        return os.path.join(aot_dir(), relf[len('tools/'):])
+    return os.path.join(ref, relf)
 
 
 def die(code: int, msg: str) -> NoReturn:
@@ -222,10 +246,10 @@ def read_generation_manifest(gen_dir: str) -> dict:
 
 def stage_generate(a: argparse.Namespace) -> None:
     ref, game = ap(a.reference), ap(a.game)
-    gen = os.path.join(ref, 'tools', 'gen.py')
-    need_file(gen, 'reference generator')
-    for relf in GAMELIB_SRCS:  # every one of them: gamelib_id hashes them all, gamelib_entry.c included
-        need_file(os.path.join(ref, relf), 'generator input')
+    gen = os.path.join(aot_dir(), 'gen.py')  # THIS project's generator copy, not the reference one
+    need_file(gen, 'AOT generator copy (tools/aot/gen.py)')
+    for relf in GAMELIB_SRCS:  # every one, resolved as gamelib_id hashes them: tools/aot + reference
+        need_file(src_path(ref, relf), 'generator input')
     npdm = os.path.join(game, 'exefs', 'main.npdm')
     need_file(npdm, 'main.npdm')
     modules_json = os.path.join(os.path.dirname(game), 'modules.json')
@@ -233,7 +257,8 @@ def stage_generate(a: argparse.Namespace) -> None:
     if importlib.util.find_spec('lz4') is None:
         die(EXIT_REFUSED, 'tools/nso.py needs the lz4 module for the compressed NSOs; it is not importable')
     out = fresh_out(ap(a.out), [ref, game])
-    # The generator imports siblings; keep its __pycache__ out of the read-only reference.
+    # The generator imports its siblings (lifter/neon/nso) from tools/aot; keep their __pycache__
+    # out of the maintained copies.
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')
     gid, _id_text = gamelib_id(ref)  # the source set this run generated against; archive re-derives it
     rec = {'stage': 'generate', 'reference': rel(ref), 'game': rel(game), 'out': rel(out),
@@ -253,7 +278,7 @@ def stage_generate(a: argparse.Namespace) -> None:
         mod['argv'] = argv
         mod['rc'] = None  # None = did not finish; written now so a spawn failure stays visible
         write_record(out, rec)
-        rc = run(argv, os.path.join(ref, 'tools'), os.path.join(out, f'{name}-gen.stdout.log'),
+        rc = run(argv, aot_dir(), os.path.join(out, f'{name}-gen.stdout.log'),
                  os.path.join(out, f'{name}-gen.stderr.log'), env)
         mod['rc'] = rc
         if rc:
@@ -274,13 +299,15 @@ def gamelib_id(ref: str) -> tuple[str, str]:
     """Upstream's id rule: sha256 over its GAMELIB_SRCS plus the flag line, first 16 hex chars.
 
     The flag line here is THIS build's semantic flags (include directories and the sysroot are
-    left out, so the id does not move with the checkout path).  Computed with hashlib, never by
-    shell or git.
+    left out, so the id does not move with the checkout path).  The four AOT tools are hashed as
+    the tools/aot copies that actually run (src_path), the runtime headers, gamelib_entry.c and
+    hle_symbols.txt as the reference files.  Computed with hashlib, never by shell or git; the
+    generate and archive stages call this same function, so a stale generated tree is refused.
     """
     id_text = ' '.join(GEN_CFLAGS) + ' -Iruntime'
     h = hashlib.sha256()
     for relf in GAMELIB_SRCS:
-        with open(os.path.join(ref, relf), 'rb') as f:
+        with open(src_path(ref, relf), 'rb') as f:
             h.update(f.read())
     h.update(id_text.encode() + b'\n')
     return h.hexdigest()[:16], id_text
@@ -391,7 +418,7 @@ def main() -> int:
     root = repo_root()
     p = argparse.ArgumentParser(description=DESCRIPTION)
     sub = p.add_subparsers(dest='stage', required=True)
-    g = sub.add_parser('generate', help='run the reference AOT generator into a fresh directory')
+    g = sub.add_parser('generate', help='run the maintained tools/aot AOT generator into a fresh directory')
     a = sub.add_parser('archive', help='cross-compile generated C into a fresh libmhgugame.a')
     for s in (g, a):
         s.add_argument('--reference', default=os.path.join(root, 'references', 'MHGURecomp'))

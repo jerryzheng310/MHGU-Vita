@@ -5,7 +5,7 @@
 - **系统 API 只按 Switch 侧移植**：Horizon SVC、nnSDK 与基准 runtime kernel／HLE／services 对接 VitaSDK；图形按 Switch NVN 后端语义适配原生 GXM，shader 本项目自写；文件／线程／同步／时间／输入／音频按 Switch 接口语义接真实 Vita 能力。接缝索引见 [Switch API 适配](docs/compatibility/README.md)。
 - **输入已匹配**：`references/repacks/switch_pack/updated/exefs/{main,sdk,main.npdm}`（main 完整 BuildID `fb08f1d20fd1204fe7070672777f869b00000000000000000000000000000000`，元数据 `references/repacks/switch_pack/modules.json`），资源 `references/repacks/switch_pack/updated/romfs/nativeNX/`；用户原件保留不主动改删。
 - **目标**：原版 CG → 原版菜单 → 选档 → 建角 → 进村，含 CG 音画同步、菜单／村庄 BGM 与必要音效、Switch 原版单屏 UI 与真实 GPU。
-- **真实现状**：`gen-game`／`vita-game` **已实际跑通** —— 基准原 `gen.py` 生成全部 main／sdk C，Clang 的 ARM 前端＋VitaSDK sysroot／ABI 编出静态归档 `libmhgugame.a`（ARMv7 硬浮点对象，不是 ELF／VPK，无最终链接、不可运行）；Vita 生产入口仍编旧逐指令解码器（`src/app/vita_main.c` → `src/runtime/Makefile`），`src/recompiled/` 手写切片未接生产、停止扩写。GXM、CG 音视频、菜单与五场景均未做设备验收，**仍没有可运行的游戏**。产物路径／SHA、编译器边界与遗留告警只写在[实际状态](docs/implementation-status.md)。
+- **真实现状**：`gen-game`／`vita-game` **已实际跑通** —— 项目维护的基准副本 `tools/aot/gen.py` 生成全部 main／sdk C，Clang 的 ARM 前端＋VitaSDK sysroot／ABI 编出静态归档 `libmhgugame.a`（ARMv7 硬浮点对象，不是 ELF／VPK，无最终链接、不可运行）；Vita 生产入口仍编旧逐指令解码器（`src/app/vita_main.c` → `src/runtime/Makefile`），`src/recompiled/` 手写切片未接生产、停止扩写。GXM、CG 音视频、菜单与五场景均未做设备验收，**仍没有可运行的游戏**。产物路径／SHA、通用发射修复与待接入边界只写在[实际状态](docs/implementation-status.md)。
 - **下一节点**：原版 CG → 可操作原版菜单（带音效），由用户实机确认；不发按函数／指令停点的复测包。
 - **资源与交付**：资源根 `ux0:/data/mhxx/data`，日志 `ux0:data/mhxx`（只是目录名）；程序 VPK 与纯资源 ZIP 分开，用户原始资源不进 VPK。
 

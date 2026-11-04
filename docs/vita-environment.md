@@ -12,11 +12,11 @@
 
 ## 生成与构建入口（已实际执行）
 
-`tools/vita/gen_game.py` 与根 `Makefile` 的 `gen-game`／`vita-game` 调用基准原 `gen.py`，在 fresh build 目录外置输出全部生成的 C 与静态函数表，并连同基准 `tools/gamelib_entry.c` 编成 `libmhgugame.a`（静态归档，不是 ELF／VPK）。两步均已真实跑通，产物与告警见[状态](implementation-status.md)；主机 Python 只是构建步骤，不是功能验收。
+`tools/vita/gen_game.py` 与根 `Makefile` 的 `gen-game`／`vita-game` 调用项目维护的基准副本 `tools/aot/gen.py`（保留 MIT 许可；仅 lifter 有通用寄存器对边界修复），在 fresh build 目录外置输出全部生成的 C 与静态函数表，并连同基准 `tools/gamelib_entry.c` 编成 `libmhgugame.a`（静态归档，不是 ELF／VPK）。两步均已真实跑通，产物与告警见[状态](implementation-status.md)；主机 Python 只是构建步骤，不是功能验收。
 
 实际编译器组合：`MHGU_CC=/usr/bin/clang`，即 **Clang 23.1.3 作 ARM C 前端**，而目标 ABI、sysroot、头与 `arm-vita-eabi-ar` 全来自 VitaSDK（仍是 Vita 交叉构建，不是 PC 游戏）。VitaSDK 自带 GCC 10 编不了生成 C（上游 `__attribute__((musttail))` return 与 `__builtin_bitreverse32`），未因此改上游代码。
 
-两个 target 都拒绝已存在的输出目录，重跑必须给**新的**目录；已有的 `build/mhgu-gen/switch-1.4-v3` 与 `build/vita-aot-game/switch-1.4-v2` 是真实产物，不要覆盖：
+两个 target 都拒绝已存在的输出目录，重跑必须给**新的**目录；已有的 `build/mhgu-gen/switch-1.4-v4` 与 `build/vita-aot-game/switch-1.4-v3` 是真实产物，不要覆盖：
 
 ```bash
 make gen-game  PYTHON=/root/MHGU-Vita/build/vita-aot-deps/python-v1/bin/python MHGU_GEN_OUT=<NEW_GEN_OUT>

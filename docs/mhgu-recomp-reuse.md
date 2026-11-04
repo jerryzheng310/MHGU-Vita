@@ -9,7 +9,7 @@
 | 基准路径 | 角色（已核对） | Vita 侧接缝／状态 |
 | --- | --- | --- |
 | `README.md:30-32`、`docs/STATUS.md:9` | 口径：Switch MHGU 1.4.0、`NX-NXFP2-a32`、NintendoSDK 4.4.2、32 位 ARM（AArch32）→C、Windows／Linux／Android、Vulkan | **输入已匹配**：`references/repacks/switch_pack/updated/exefs/{main,sdk,main.npdm}`（main 完整 BuildID `fb08f1d20fd1204fe7070672777f869b00000000000000000000000000000000`）、元数据 `references/repacks/switch_pack/modules.json`、资源 `references/repacks/switch_pack/updated/romfs/nativeNX/`。所有用户原件保留，不主动改删 |
-| `Makefile`（`make gen GAME=`）、`tools/gen.py` | 生成器产 `generated/main_NNN.c`／`sdk_NNN.c`；仓库从不提交游戏文件与生成 C | 基准仓库自身的 `generated/` 仍不存在也不需存在；本机的生成已由 `tools/vita/gen_game.py` 的 `gen-game` **实际执行成功**，输出在 `build/` 下的 fresh 目录且不提交，`references/` 只读不回灌。产物是静态归档 `libmhgugame.a`（不是 ELF／VPK），产物事实见[实际状态](implementation-status.md) |
+| `Makefile`（`make gen GAME=`）、`tools/gen.py` | 生成器产 `generated/main_NNN.c`／`sdk_NNN.c`；仓库从不提交游戏文件与生成 C | 基准仓库自身的 `generated/` 仍不存在也不需存在；本项目维护副本位于 `tools/aot/`，保留 MIT 许可；gen／neon／nso 原样复用，lifter 增加寄存器对越界检查。`tools/vita/gen_game.py` 的 `gen-game` 已使用该副本**实际生成成功**，输出在 `build/` 下的 fresh 目录且不提交，`references/` 只读不回灌。产物是静态归档 `libmhgugame.a`（不是 ELF／VPK），产物事实见[实际状态](implementation-status.md) |
 | `runtime/main.c` | `main → boot → gamelib_load → loader_load → kernel_init → dispatch_init → nn::init::Start` | 入口形态改成 Vita 静态可执行；启动序与模块初始化按基准对齐后再补 Vita 能力 |
 | `runtime/gamelib.c`／`gamelib.h` | 游戏码以 `mhgugame.dll`／`.so` 动态库形态 dlopen／LoadLibrary，带 ABI／id 校验 | Vita 32 位小内存下不照搬动态库形态，改静态链接＋自有地址空间 |
 | `tools/gamelib_entry.c` | 编译期静态函数表 | 复用为生成函数接入点：**已与生成 C 一同编入 `libmhgugame.a`**（已归档、已核导出符号，未链接、未运行）；**表的外形不是判断执行方式的依据** |
@@ -28,7 +28,7 @@
 
 | 类别 | 模块 | 依据与状态 |
 | --- | --- | --- |
-| **直接复用基准** | 基准的 runtime 与生成器（生成的 C、静态函数表、入口表） | 主线来源；本项目不重复手写其原函数，也不往 `references/` 写改动 |
+| **直接复用基准** | 基准 runtime、`tools/aot/` 维护副本及其生成的 C／静态函数表／入口表 | 主线来源；本项目不重复手写其原函数，也不往 `references/` 写改动 |
 | **通用 PSV SDK 叶（可选复用）** | `src/platform/vita/vita_io.[ch]`、`native_mutex.[ch]`、`native_arbiter.[ch]`（未验收、暂停） | 真实 Vita 文件／互斥叶：按新接口核实后复用，不直接搬原有语义 |
 | **遗留手写游戏函数：停止再造、保留历史** | `src/recompiled/`：`application`、`application_hooks`、`startup_registry`、`type_registry`、`boot_driver`、`boot_context`、`boot_job`、`job_worker`、`worker_sync`、`worker_dispatch`、`svc_platform` | 采用基准之前的逐函数还原产物，未接生产。新主线采用基准生成的游戏逻辑，不再手工补同类原函数；是否另有目标平台专用部分值得保留，由接口审查决定。`svc_platform` 属旧系统薄封装，不纳入 Switch 系统接口实现 |
 

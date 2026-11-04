@@ -8,7 +8,7 @@
 
 **第一版目标**：原版 CG → 原版菜单 → 选档 → 建角 → 进村，含 CG 音画同步、菜单／村庄 BGM 与必要音效、Switch 原版单屏 UI 与真实 GPU。资源根 `ux0:/data/mhxx/data`，程序 VPK 与纯资源 ZIP 分开。
 
-**一行现状**：`gen-game`／`vita-game` 已实际跑通，生成的 main／sdk C 与 ARM 静态归档 `libmhgugame.a` 真实存在，但**无最终链接、无 ELF／VPK、无运行**；Vita 生产入口仍链接旧解码执行器（`src/app/vita_main.c`），`src/recompiled/` 手写模块未接生产；CG／菜单／GXM／音频均未设备验收。产物、编译器边界与遗留告警只写在[实际状态](implementation-status.md)。下一实机节点是原版 CG → 可操作原版菜单（含音效）。
+**一行现状**：`gen-game`／`vita-game` 已实际跑通，项目维护的基准生成器副本已产出 main／sdk C 与 ARM 静态归档 `libmhgugame.a`，但**无最终链接、无 ELF／VPK、无运行**；Vita 生产入口仍链接旧解码执行器（`src/app/vita_main.c`），`src/recompiled/` 手写模块未接生产；CG／菜单／GXM／音频均未设备验收。产物、通用发射修复与待接入边界只写在[实际状态](implementation-status.md)。下一实机节点是原版 CG → 可操作原版菜单（含音效）。
 
 | 文档 | 用途 |
 | --- | --- |
