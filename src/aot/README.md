@@ -28,6 +28,8 @@ owned until mhgu_aot_shutdown. Guest permissions are source metadata; the real m
 
 Time and copy handles: the real Vita time provider is wired (RTC64, steady, random source ID, native NetworkTick) and registers sm:/fsp-srv/time:u/a/s. The input HLE keeps the 30 original nn::hid names and takes real sceCtrl samples (only port 0 / Npad0 FullKey; other styles/ids are 0/noSample; keyboard is noSample; no sensor/actuator handles, so consumers fail closed); the original HID IPC/shared ring is still not registered. Shared cmd20 returns one immutable snapshot only after local/steady/network are all truly initialised and the native pin has been consumed; network-not-ready is explicit non-zero, local/steady stay independent and later network-dependent requests resample, and the clock snapshot does not claim external RTC changes or periodic refresh. Native creator-only owner plus IPC response object hold; a fresh copy guest handle is allocated only after capacity confirmation and its copy descriptor kept; failure reclaims only that batch's fresh copies/holds, never a private template number or delivered copies/maps, and a full table is non-FATAL with partial owners still reachable. MyRule converts from the real RTC, cmd101 needs actual AppUtil DST init, and LocationName/explicit Nintendo opaque rules/admin are unsupported non-zero.
 
+Native event copy handles: the factory can publish an owner-only event with out_readable=NULL (real calloc, no Guest template); only an event with a live Native producer/response hold is retainable, the typed response hold stays separate from shared-memory holds (no KSharedMem cast or numeric template), and the IPC encoder publishes one fresh Guest-readable copy handle after its shape/need check while a full table is non-fatal non-zero. The matching SDK's HipcMessageReader stores copy/move word offsets at reader+0x34/+0x38; the caller reads the copy offset at sp+0x38 from reader base sp+4. This adapter emits the minimal 1 copy/0 move reply; the 4-byte wire handle is separate from the client NativeHandle object (at least 5 bytes); AM is not registered and SDK-init/device acceptance remains absent, with the current V15 archive and native-event-copy SDK REL linked from [implementation_status](../../docs/implementation-status.md).
+
 ## FS/ROMFS provider
 runtime/fs.c, runtime/romfs.c and include/romfs.h are maintained copies under MIT. The original nn::fs guest
 SDK path goes through fsp-srv to a virtual RomFS; no new FS HLE is added. The virtual RomFS keeps the original
@@ -50,12 +52,13 @@ rt_fs_set_roots and does not call rt_fs_ready; rt_boot_start itself has no produ
 ux0:/data/mhxx/{data/romfs,save,sdcard} roots remain an API contract, not a deployed package. SendPid uses
 the kernel's existing guest virtual PID 0x81 only with the PID flag; fsp SetCurrentProcess checks the 8-byte
 span/trusted PID before Service.state, placeholder 0 is legal and a repeated legal PID is idempotent,
-missing/uninitialized is non-zero. The current archive is switch-1.4-v14 (401 objects, zero
-warnings) with the normal-check reuse of the switch-1.4-v8 generation, and the partial SDK REL is
-jobs4-sdk-rel-v1/game-jobs4-sdk.rel.o, re-linked for V14 with bytes identical to the V13 REL; there rt_boot_start/rt_boot_query/rt_boot_release,
-kernel_main_owner_finished/kernel_main_owner_release, the NPDM sceIoOpen/sceIoRead/sceIoClose and the four real
+missing/uninitialized is non-zero. The current archive is switch-1.4-v15 (401 objects, zero
+warnings) with the normal-check reuse of the switch-1.4-v8 generation, and the partial real-SDK REL is
+native-event-copy-sdk-rel-v1/game-native-event-copy-sdk.rel.o; there rt_boot_start/rt_boot_query/rt_boot_release,
+kernel_main_owner_finished/kernel_main_owner_release, the NPDM sceIoOpen/sceIoRead/sceIoClose, the four real
 affinity/CPU APIs sceKernelGetThreadId/sceKernelGetThreadCpuAffinityMask/sceKernelChangeThreadCpuAffinityMask/sceKernelGetCpuId
-resolve to real strong definitions. The archive stage also takes `--jobs 1..4` (default 1) for ARM C compile workers only; `generate` has no
+and the four native-event-copy APIs kernel_retain_response_event/kernel_allocate_guest_handle_from_held_event/kernel_release_response_event/ipc_return_native_event
+resolve to real strong definitions. The earlier V14 archive and jobs4-sdk-rel-v1 REL remain historical. The archive stage also takes `--jobs 1..4` (default 1) for ARM C compile workers only; `generate` has no
 such option, each TU keeps its own stdout/stderr logs, and archive.log plus the ar members stay in source
 order. Both are relocatable/link checks, not an executed file operation or a final ELF/VPK. See [implementation_status](../../docs/implementation-status.md)
 for bytes/SHA/gid.

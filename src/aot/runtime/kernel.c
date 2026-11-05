@@ -1,6 +1,7 @@
 // A small Horizon kernel for an AArch32 process: handles, threads, synchronization, memory, and the SVC
 // dispatcher. Register usage follows the 32-bit SVC ABI (the SDK's svc stubs: 64-bit values in register pairs,
 // fifth and later arguments in r4+).
+#include <limits.h>
 #include <sched.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1777,29 +1778,40 @@ KEvent *kernel_create_event_pair(uint32_t *w, uint32_t *r) {
 }
 
 /* A native-service event: one KOBJ_EVENT whose only guest handle is the READABLE end, held by the native
- * producer through obj.holds instead of a private writable handle nobody uses.  Nothing here is fatal: a
- * failed allocation or a full table is a real Result with no handle, no reference and nothing lost, and
- * the object is created outside g_klock and published inside it (refs++ and the slot in one section).
- * The readable-only restriction lives on the object, not on the hold count, so the Guest still cannot
- * signal its handle after the producer is gone.  The old event pair above keeps its existing semantics. */
+ * producer through obj.holds instead of a private writable handle nobody uses.  out_readable == NULL
+ * creates the real object owner-only (holds 1, refs 0, no Guest template handle): the future event-copy
+ * provider uses that shape and lets the response encoder publish the one readable handle.  Allocation and
+ * a full handle table stay non-fatal Results with no handle, no reference and nothing lost; the object is
+ * created outside g_klock and, when a handle is requested, published inside it with a checked lock/unlock
+ * (a real failure is FATAL with the actual pthread rc, never papered over).  The readable-only restriction
+ * lives on the object, not on the hold count, so the Guest still cannot signal its handle after the
+ * producer is gone.  The old two-out call and the event pair above keep their existing semantics. */
 uint32_t kernel_create_native_event(KEvent **out_producer, uint32_t *out_readable) {
     KEvent *ev;
     uint32_t readable = 0u;
     bool published;
+    int rc;
 
-    if (out_producer == NULL || out_readable == NULL) return R_INVALID_ADDRESS;
+    if (out_producer == NULL) return R_INVALID_ADDRESS;
     *out_producer = NULL;
-    *out_readable = 0u;
+    if (out_readable) *out_readable = 0u;
     ev = calloc(1, sizeof *ev);
     if (ev == NULL) return R_OUT_OF_RESOURCE;
     ev->type = KOBJ_EVENT;
     ev->refs = 0;
-    ev->holds = 1;  /* the native producer: the only non-guest reference this object will ever have */
+    ev->holds = 1;  /* the native producer; each response hold adds one, never a guest template */
     ev->signaled = false;
     ev->native_event_readable_only = true;
-    pthread_mutex_lock(&g_klock);
+    if (out_readable == NULL) {
+        /* owner-only: no private Guest template number, no table slot, refs stays 0 */
+        *out_producer = ev;
+        return R_OK_;
+    }
+    rc = pthread_mutex_lock(&g_klock);
+    if (rc != 0) FATAL("kernel_create_native_event: g_klock lock failed (%d)\n", rc);
     published = handle_try_alloc_locked(ev, &readable);
-    pthread_mutex_unlock(&g_klock);
+    rc = pthread_mutex_unlock(&g_klock);
+    if (rc != 0) FATAL("kernel_create_native_event: g_klock unlock failed (%d)\n", rc);
     if (!published) {
         free(ev); /* never published: the producer hold was never observable, so nothing leaks */
         return R_OUT_OF_RESOURCE;
@@ -1810,25 +1822,30 @@ uint32_t kernel_create_native_event(KEvent **out_producer, uint32_t *out_readabl
 }
 
 /* Consume the caller's native producer hold exactly once.  The orphan decision and the wake run under
- * g_klock and the free runs after the unlock, so no Native callback or deallocation runs under the kernel
- * lock; the caller's pointer is cleared only when the hold really went away, and a repeated call is a
- * plain Result instead of a double free.  A guest handle that outlives this keeps the object alive, and
- * its own close is then what orphans and frees it. */
+ * g_klock and the free runs after the unlock, so no Native deallocation runs under the kernel lock; the
+ * caller's pointer is cleared only when the hold really went away, and a repeated call on that cleared
+ * inout is a plain Result instead of a double free.  A guest handle that outlives this keeps the object
+ * alive, and its own close is then what orphans and frees it.  The lock/unlock is checked: a real failure
+ * is FATAL with the actual pthread rc, never treated as a consumed hold or an orphan decision. */
 uint32_t kernel_release_native_event(KEvent **producer) {
     KEvent *ev;
     bool orphan;
+    int rc;
 
     if (producer == NULL || *producer == NULL) return R_INVALID_ADDRESS;
     ev = *producer;
-    pthread_mutex_lock(&g_klock);
+    rc = pthread_mutex_lock(&g_klock);
+    if (rc != 0) FATAL("kernel_release_native_event: g_klock lock failed (%d)\n", rc);
     if (ev->type != KOBJ_EVENT || ev->holds <= 0) {
-        pthread_mutex_unlock(&g_klock);
+        rc = pthread_mutex_unlock(&g_klock);
+        if (rc != 0) FATAL("kernel_release_native_event: g_klock unlock failed (%d)\n", rc);
         return R_INVALID_STATE;
     }
     ev->holds--;
     orphan = (ev->refs == 0 && ev->holds == 0);
     if (orphan) wake_syncwaiters_locked(); /* no handle and no producer: nothing may keep waiting */
-    pthread_mutex_unlock(&g_klock);
+    rc = pthread_mutex_unlock(&g_klock);
+    if (rc != 0) FATAL("kernel_release_native_event: g_klock unlock failed (%d)\n", rc);
     *producer = NULL;
     if (orphan) free(ev);
     return R_OK_;
@@ -2104,4 +2121,88 @@ void kernel_release_response_shared(KSharedMem *s)
     orphan = (s->obj.refs == 0 && s->obj.holds == 0);
     pthread_mutex_unlock(&g_klock);
     if (orphan) (void)kernel_shmem_destroy(s); /* logs/parks an uncommitted lease drop */
+}
+
+/* Native response hold for one copied event.  The caller must still own a live producer or response hold:
+ * only a KOBJ_EVENT carrying native_event_readable_only with holds > 0 is accepted, so a Guest-refs-only
+ * object is not resurrected and an ordinary writable pair event or a thread is refused (false, nothing
+ * retained) instead of sharing its lifecycle.  A hold-count saturation is refused instead of wrapping.
+ * A lock or unlock that really fails is hit with FATAL and the actual pthread rc, following the
+ * main-owner API: no object work may continue on an unsafe lock state. */
+bool kernel_retain_response_event(KEvent *ev)
+{
+    bool ok = false;
+    int rc;
+    if (ev == NULL) return false;
+    rc = pthread_mutex_lock(&g_klock);
+    if (rc != 0) FATAL("kernel_retain_response_event: g_klock lock failed (%d)\n", rc);
+    if (ev->type == KOBJ_EVENT && ev->native_event_readable_only && ev->holds > 0 &&
+        ev->holds < INT_MAX) {
+        ev->holds++;
+        ok = true;
+    }
+    rc = pthread_mutex_unlock(&g_klock);
+    if (rc != 0) FATAL("kernel_retain_response_event: g_klock unlock failed (%d)\n", rc);
+    return ok;
+}
+
+/* Encoder export: publish a fresh Guest READABLE handle for the same event while the response hold is
+ * live.  The clear/signal restriction is the object's native_event_readable_only flag, so the copy stays
+ * read-only for the Guest after the producer is gone while ClearEvent/ResetSignal stay legal.  A full
+ * table is a real Result, not a FATAL and not a lost object. */
+uint32_t kernel_allocate_guest_handle_from_held_event(KEvent *ev, uint32_t *out)
+{
+    uint32_t h = 0u;
+    int rc;
+    if (out == NULL) return R_INVALID_ADDRESS;
+    *out = 0u;
+    if (ev == NULL) return R_INVALID_STATE;
+    rc = pthread_mutex_lock(&g_klock);
+    if (rc != 0) FATAL("kernel_allocate_guest_handle_from_held_event: g_klock lock failed (%d)\n", rc);
+    if (ev->type != KOBJ_EVENT || !ev->native_event_readable_only || ev->holds <= 0) {
+        rc = pthread_mutex_unlock(&g_klock);
+        if (rc != 0) FATAL("kernel_allocate_guest_handle_from_held_event: g_klock unlock failed (%d)\n", rc);
+        return R_INVALID_STATE;
+    }
+    if (!handle_try_alloc_locked(ev, &h)) {
+        rc = pthread_mutex_unlock(&g_klock);
+        if (rc != 0) FATAL("kernel_allocate_guest_handle_from_held_event: g_klock unlock failed (%d)\n", rc);
+        return R_OUT_OF_RESOURCE;
+    }
+    rc = pthread_mutex_unlock(&g_klock);
+    if (rc != 0) FATAL("kernel_allocate_guest_handle_from_held_event: g_klock unlock failed (%d)\n", rc);
+    *out = h;
+    return R_OK_;
+}
+
+/* Drop the one response hold this response took.  The caller must own a live response hold and call this
+ * exactly once; IPC clears the response slot before calling, so the same hold is never released twice.
+ * A still-live object whose counter is already zero is logged and left untouched (no resurrection); a
+ * raw pointer whose object was already freed is a caller contract violation this function cannot detect.
+ * Wake runs under g_klock and the free after the unlock, so no deallocation runs under the kernel lock;
+ * a guest handle that outlives this keeps the object alive. */
+void kernel_release_response_event(KEvent *ev)
+{
+    bool orphan;
+    int rc;
+    if (ev == NULL) return;
+    rc = pthread_mutex_lock(&g_klock);
+    if (rc != 0) FATAL("kernel_release_response_event: g_klock lock failed (%d)\n", rc);
+    if (ev->type != KOBJ_EVENT || !ev->native_event_readable_only) {
+        rc = pthread_mutex_unlock(&g_klock);
+        if (rc != 0) FATAL("kernel_release_response_event: g_klock unlock failed (%d)\n", rc);
+        FATAL("kernel_release_response_event: not a native-factory readable event\n");
+    }
+    if (ev->holds <= 0) {
+        rc = pthread_mutex_unlock(&g_klock);
+        if (rc != 0) FATAL("kernel_release_response_event: g_klock unlock failed (%d)\n", rc);
+        LOG("[kernel] response event release without a live hold\n");
+        return;
+    }
+    ev->holds--;
+    orphan = (ev->refs == 0 && ev->holds == 0);
+    if (orphan) wake_syncwaiters_locked();
+    rc = pthread_mutex_unlock(&g_klock);
+    if (rc != 0) FATAL("kernel_release_response_event: g_klock unlock failed (%d)\n", rc);
+    if (orphan) free(ev);
 }

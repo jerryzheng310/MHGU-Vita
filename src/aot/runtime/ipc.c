@@ -103,6 +103,8 @@ void ipc_return_object(IpcResp *resp, Service *s) {
 
 bool ipc_return_shared_memory(IpcResp *resp, KSharedMem *s) {
     if (!resp || !s || resp->ncopy < 0 || resp->ncopy >= IPC_MAX_BUFS) return false;
+    // One copy index carries at most one typed source: never stack a shared object and an event.
+    if (resp->held_copy_sources[resp->ncopy] || resp->held_event_sources[resp->ncopy]) return false;
     kernel_retain_response_shared(s);
     // Temporary internal placeholder: the encoder allocates the real guest handle only after the
     // whole Need/shape check, so a 0 here is never written to the guest.
@@ -112,13 +114,30 @@ bool ipc_return_shared_memory(IpcResp *resp, KSharedMem *s) {
     return true;
 }
 
-// Every response exit runs this once: clear the response slot before dropping its kernel hold, so a
-// late error cannot release the same shared object twice.
+bool ipc_return_native_event(IpcResp *resp, KEvent *ev) {
+    if (!resp || !ev || resp->ncopy < 0 || resp->ncopy >= IPC_MAX_BUFS) return false;
+    if (resp->held_copy_sources[resp->ncopy] || resp->held_event_sources[resp->ncopy]) return false;
+    if (!kernel_retain_response_event(ev)) return false;  // wrong source: nothing retained, slot untouched
+    // Same placeholder contract as the shared path: the encoder allocates the only Guest readable
+    // handle after the Need/shape check, so a 0 here is never written to the guest.
+    resp->copy_handles[resp->ncopy] = 0u;
+    resp->held_event_sources[resp->ncopy] = ev;
+    resp->ncopy++;
+    return true;
+}
+
+// Every response exit runs this once over the whole fixed copy window, never over resp.ncopy: clear a
+// typed slot before dropping its kernel hold, so a late error cannot release the same source twice, and
+// a malformed or mixed response can neither miss a hold nor index past the arrays.  A slot carries at
+// most one typed source, and a NULL slot releases nothing.
 static void release_held_copy_sources(IpcResp *resp) {
-    for (int i = 0; i < resp->ncopy; i++) {
+    for (int i = 0; i < IPC_MAX_BUFS; i++) {
         KSharedMem *s = resp->held_copy_sources[i];
+        KEvent *e = resp->held_event_sources[i];
         resp->held_copy_sources[i] = NULL;
+        resp->held_event_sources[i] = NULL;
         if (s) kernel_release_response_shared(s);
+        if (e) kernel_release_response_event(e);
     }
     resp->ncopy = 0;
 }
@@ -661,17 +680,26 @@ write_response:;
         resp.nobjects = 0;
     }
 
-    /* Copy descriptors name either a response-held native shared object or a legacy numeric handle the
-     * service holds.  After the whole response shape and Need are known to fit, give the guest its own
-     * reference: a held source exports a fresh guest handle from that same object (capacity was checked
-     * above, so no copy exists before this point), while the legacy path keeps kernel_duplicate_handle.
-     * Only this response's value changes; the copy descriptor opcode and the source are untouched.  A
-     * failure takes the common fail path, which reclaims the copies made so far plus any just-published
-     * domain objects and releases the response holds once, before anything is written to the guest. */
+    /* Copy descriptors name a response-held native event, a response-held native shared object, or a
+     * legacy numeric shared handle the service holds.  After the whole response shape and Need are known
+     * to fit, give the guest its own reference: a held source exports a fresh guest handle from that same
+     * object (capacity was checked above, so no copy exists before this point), while the legacy path
+     * keeps kernel_duplicate_handle.  A slot with both typed sources is an illegal double source and
+     * fails without picking a type for it; neither typed pointer is ever cast to the other.  Only this
+     * response's value changes; the copy descriptor opcode and the source are untouched.  A failure takes
+     * the common fail path, which reclaims the copies made so far plus any just-published domain objects
+     * and releases the response holds once, before anything is written to the guest. */
     for (int i = 0; i < resp.ncopy; i++) {
         uint32_t dup = 0;
         uint32_t dr;
-        if (resp.held_copy_sources[i] != NULL)
+        if (resp.held_copy_sources[i] != NULL && resp.held_event_sources[i] != NULL) {
+            LOG("[ipc] copy slot %d names both a shared object and an event\n", i);
+            fail_result = R_INVALID_STATE;  // illegal double source: no type is guessed
+            goto fail;
+        }
+        if (resp.held_event_sources[i] != NULL)
+            dr = kernel_allocate_guest_handle_from_held_event(resp.held_event_sources[i], &dup);
+        else if (resp.held_copy_sources[i] != NULL)
             dr = kernel_allocate_guest_handle_from_held_shared(resp.held_copy_sources[i], &dup);
         else
             dr = kernel_duplicate_handle(resp.copy_handles[i], &dup);

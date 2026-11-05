@@ -134,14 +134,18 @@ Cpu *kernel_current_cpu(void);
 KThread *kernel_current_thread(void);
 KEvent *kernel_create_event_pair(uint32_t *writable, uint32_t *readable);
 /* Native-service event: one KOBJ_EVENT whose only guest handle is the READABLE end, published with the
- * native producer's own hold in obj.holds and never with a private writable handle.  Non-fatal: a failed
- * allocation or a full handle table is an existing Result (R_OUT_OF_RESOURCE) with no handle, no reference
- * and no lost object, and a NULL out parameter is R_INVALID_ADDRESS; both out values stay 0 on failure.
- * The Guest may clear or reset its readable end but may not signal it, because the producer is Native.
- * kernel_release_native_event consumes the caller's producer hold exactly once (a second call is a plain
- * Result, never a double free), clears the caller's pointer only when that hold really went away, decides
- * the orphan under g_klock and frees outside it; a guest handle that outlives the release keeps the object
- * alive for the Guest alone, and no Native callback runs under g_klock. */
+ * native producer's own hold in obj.holds and never with a private writable handle.  out_readable may be
+ * NULL: the factory then allocates a real owner-only object (holds 1, refs 0, calloc'd) and no private
+ * Guest template handle, which is the shape the response-held copy path uses.  Allocation and a full
+ * handle table stay non-fatal Results (R_OUT_OF_RESOURCE) with no handle, no reference and no lost
+ * object, and a NULL out_producer is R_INVALID_ADDRESS; every value written stays 0 on failure.  A
+ * published handle takes g_klock with checked lock/unlock and a real failure is FATAL with the pthread
+ * rc.  The Guest may clear or reset its readable end but may not signal it, because the producer is
+ * Native.  kernel_release_native_event consumes the caller's producer hold exactly once (a repeated call
+ * on the cleared inout is a plain Result, never a double free), clears the caller's pointer only when
+ * that hold really went away, decides the orphan under g_klock and frees outside it; a guest handle that
+ * outlives the release keeps the object alive for the Guest alone, and no Native callback runs under
+ * g_klock.  The old two-out call keeps its exact behavior. */
 uint32_t kernel_create_native_event(KEvent **out_producer, uint32_t *out_readable);
 uint32_t kernel_release_native_event(KEvent **producer);
 /* Native-service shared memory: out_owner is required; out_handle == NULL creates the native
@@ -171,6 +175,22 @@ mhgu_aot_result kernel_shmem_native_end(KSharedMem *s, mhgu_aot_pin *pin);
 void kernel_retain_response_shared(KSharedMem *s);
 uint32_t kernel_allocate_guest_handle_from_held_shared(KSharedMem *s, uint32_t *out);
 void kernel_release_response_shared(KSharedMem *s);
+/* Native response holds for one copied event, the typed counterpart of the shared-memory block above.
+ * retain: true only when ev is a KOBJ_EVENT carrying native_event_readable_only, still has a live hold
+ * (holds > 0) and one response hold was taken under g_klock; NULL, a non-event, an ordinary writable
+ * pair event, or an object kept alive only by Guest refs is refused with nothing retained and no cast.
+ * A hold-count saturation is refused instead of wrapping and invents no new Result.
+ * allocate_guest_handle_from_held_event: while that response hold is live, publish a fresh Guest
+ * READABLE handle for the same object (refs++ and the slot in one g_klock section); a full table is
+ * R_OUT_OF_RESOURCE (non-fatal, *out stays 0), never a FATAL and never a 0 handle.  release: drop exactly
+ * one response hold under g_klock, wake under the lock, and free the object only when refs and holds are
+ * both gone, outside g_klock.  The caller must own a live response hold and call release exactly once;
+ * the IPC response clears its slot before calling, so no hold is released twice, and a raw pointer whose
+ * object was already freed is a caller contract violation, not something this function can detect.
+ * Lock/unlock failures are FATAL with the real rc, like the main-owner API. */
+bool kernel_retain_response_event(KEvent *ev);
+uint32_t kernel_allocate_guest_handle_from_held_event(KEvent *ev, uint32_t *out);
+void kernel_release_response_event(KEvent *ev);
 int kernel_stack_callers(uint32_t sp, char *line, size_t size);  // " addr addr ...": the game's calls, from the stack
 void kernel_log_guest_stack(const char *tag, const Cpu *c);       // logs tag, lr and those callers
 uint32_t kernel_heap_size(void);

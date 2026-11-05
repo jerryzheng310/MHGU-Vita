@@ -30,9 +30,11 @@ typedef struct IpcResp {
     uint32_t copy_handles[8], move_handles[8];
     int ncopy, nmove;
     // Native-only source holds for copy descriptors (not part of the guest wire format).  A non-NULL
-    // entry is a shared object this response keeps alive until the encoder exports a fresh guest
-    // handle or every failure path releases it; copy_handles[] stays a temporary internal placeholder.
+    // entry in either parallel array is a real object this response keeps alive until the encoder
+    // exports a fresh guest handle or every failure path releases it; one copy index carries at most
+    // one typed source (shared map or native event), and copy_handles[] stays a temporary placeholder.
     KSharedMem *held_copy_sources[8];
+    KEvent *held_event_sources[8];
     Service *objects[8];
     int nobjects;
     bool failed;  // malformed request or response encode failure: no legal SFCO response
@@ -85,6 +87,13 @@ void ipc_return_object(IpcResp *resp, Service *s);
  * take one kernel response hold, and append a temporary copy slot whose guest handle is allocated only
  * by the encoder after the Need/shape check.  false: full response or NULL, nothing was retained. */
 bool ipc_return_shared_memory(IpcResp *resp, KSharedMem *s);
+/* The typed event counterpart: resp/ev are required and the caller must still own a real producer or
+ * live hold on ev; capacity and slot-type are checked before one kernel response hold is taken, and the
+ * slot carries the KEvent* itself - never a numeric readable handle and never a KSharedMem cast.  The
+ * encoder publishes the one fresh Guest readable handle after its own Need/shape check.  false: full
+ * response, NULL, a non-native-readable event, an object with no live hold, or an occupied copy slot,
+ * and nothing was retained. */
+bool ipc_return_native_event(IpcResp *resp, KEvent *ev);
 int ipc_handle_request(Cpu *c, uint32_t handle);
 int ipc_handle_request_buffer(Cpu *c, uint32_t handle, uint32_t guest, uint32_t size);
 
