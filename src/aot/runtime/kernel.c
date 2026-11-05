@@ -6,6 +6,10 @@
 #include <string.h>
 #include <time.h>
 
+// The real Vita SDK thread-affinity APIs live here only: kernel.h, cpu.h and gamelib headers stay SDK-free.
+#include <psp2/kernel/cpu.h>
+#include <psp2/kernel/threadmgr/thread.h>
+
 #include "aot_memory.h"
 #include "kernel.h"
 #include "ipc.h"
@@ -542,18 +546,82 @@ mhgu_aot_result kernel_main_owner_release(KThread **owner) {
     return main_owner_result(MHGU_AOT_OK, 0);
 }
 
+// The only affinity this adapter can really represent: one guest logical core 0..2 and the Vita user core
+// of the same number.  A fourth core, the system core, an empty or multi-core mask, the high 32 bits or a
+// negative special core has no proven equivalent here: it is refused with a non-zero result, never clamped
+// and never remembered as a preference that was "applied".
+static int native_affinity_mask(int core) {
+    switch (core) {
+    case 0: return SCE_KERNEL_CPU_MASK_USER_0;
+    case 1: return SCE_KERNEL_CPU_MASK_USER_1;
+    case 2: return SCE_KERNEL_CPU_MASK_USER_2;
+    default: return -1;
+    }
+}
+
+// The inverse of the above on the raw mask the Native SDK reports for a live UID: a single user bit names
+// the same logical core.  SCE_KERNEL_THREAD_CPU_AFFINITY_MASK_DEFAULT (0), USER_ALL, the system core or an
+// unknown bit is a legal Native answer we cannot express, so it stays a non-zero result instead of a mask.
+static int native_core_from_mask(int mask) {
+    switch (mask) {
+    case SCE_KERNEL_CPU_MASK_USER_0: return 0;
+    case SCE_KERNEL_CPU_MASK_USER_1: return 1;
+    case SCE_KERNEL_CPU_MASK_USER_2: return 2;
+    default: return -1;
+    }
+}
+
+// g_klock with the real code on failure, for the affinity paths only: a kernel lock that cannot be taken
+// or released is not something the affinity policy can paper over, and no other lock site is changed.
+static void affinity_gk_lock(const char *where) {
+    int rc = pthread_mutex_lock(&g_klock);
+
+    if (rc != 0) FATAL("%s: g_klock lock failed (%d)\n", where, rc);
+}
+
+static void affinity_gk_unlock(const char *where) {
+    int rc = pthread_mutex_unlock(&g_klock);
+
+    if (rc != 0) FATAL("%s: g_klock unlock failed (%d)\n", where, rc);
+}
+
 static void *thread_main(void *arg) {
     KThread *t = arg;
+    int uid, core, mask, nrc;
 
+    uid = sceKernelGetThreadId();  // only the running thread can name its own UID: no pthread_t cast
+    affinity_gk_lock("thread_main");
+    core = t->core;  // read once under g_klock: the reports below never re-read t after the unlock
+    if (uid < 0) {
+        t->native_affinity_rc = uid;  // the real Native code; a negative UID is never handed to the SDK
+        affinity_gk_unlock("thread_main");
+        FATAL("thread core %d got native uid %d: no affinity call, no guest entry\n", core, uid);
+    }
+    mask = native_affinity_mask(core);
+    if (mask < 0) {
+        affinity_gk_unlock("thread_main");  // no Native call happened, so no raw return code is invented
+        FATAL("thread core %d has no Vita user core: no native call, no guest entry\n", core);
+    }
+    t->native_uid = uid;  // the real UID is recorded, but it only owns the thread once the set returned 0
+    nrc = sceKernelChangeThreadCpuAffinityMask(uid, mask);  // this thread's own UID, so no UID can be reused
+    t->native_affinity_rc = nrc;
+    if (nrc == 0) {
+        t->native_uid_valid = true;  // UID 0 is legal: this flag, not the value, says who owns the thread
+        t->applied_core = core;
+        t->native_affinity_mask = mask;
+    }
+    affinity_gk_unlock("thread_main");
+    if (nrc != 0) FATAL("thread core %d native affinity failed (%d): no guest entry\n", core, nrc);
     t_cur = t;
     if (!setjmp(t->unwind)) guest_call(&t->cpu, t->entry);
     t_cur = NULL;  /* no self-use remains: a finalize from here may really free t */
-    pthread_mutex_lock(&g_klock);
+    affinity_gk_lock("thread_main exit");
+    t->native_uid_valid = false;  // the UID dies here: a finished UID is never applied to another thread
     t->cpu.thread = NULL;  /* the Cpu self pointer is dead after the guest call */
     kernel_signal(&t->obj);
     t->finished = true;
     thread_finalize_locked(t);
-    pthread_mutex_unlock(&g_klock);
+    affinity_gk_unlock("thread_main exit");  // nothing reads t below: the finalize above may have freed it
     return NULL;  /* the native pthread is detached; the SDK reclaims its stack and TCB */
 }
 
@@ -567,7 +635,12 @@ static KThread *thread_new(uint32_t entry, uint32_t arg, uint32_t stack_top, int
     t->obj.type = KOBJ_THREAD;
     t->entry = entry;
     t->prio = prio;
-    t->core = core < 0 ? 0 : core;
+    t->core = core;          // the request as the guest named it (caller validates; no silent clamp)
+    t->applied_core = -1;    // nothing is applied before the Native SDK accepts it or a real Get reads it back
+    t->native_uid = 0;
+    t->native_uid_valid = false;  // no native pthread yet: SVC 0x0E/0x0F must refuse, not store and answer OK
+    t->native_affinity_mask = 0;
+    t->native_affinity_rc = 0;
     t->cpu.r[0] = arg;
     t->cpu.r[13] = stack_top & ~7u;
     t->cpu.excl_addr = ~0u;
@@ -1303,8 +1376,14 @@ static void svc_impl(Cpu *c, uint32_t imm, uint32_t pc) {
         plat_exit(0);
         break;
     case 0x08: {  // CreateThread(prio r0, entry r1, arg r2, stack_top r3, core r4) -> r1 handle
-        KThread *t = thread_new(r[1], r[2], r[3], (int)r[0], (int)r[4]);
+        KThread *t;
         uint32_t handle;
+        if (native_affinity_mask((int)r[4]) < 0) {
+            r[0] = R_INVALID_ENUM;  // no Vita user core for that ideal core: refused before any allocation
+            r[1] = 0;
+            break;
+        }
+        t = thread_new(r[1], r[2], r[3], (int)r[0], (int)r[4]);
         if (t == NULL) {
             r[0] = R_OUT_OF_RESOURCE;  // calloc/condvar/TLS room failed: no handle is published
             r[1] = 0;
@@ -1381,42 +1460,105 @@ static void svc_impl(Cpu *c, uint32_t imm, uint32_t pc) {
         r[0] = ok ? R_OK_ : R_INVALID_HANDLE;
         break;
     }
-    case 0x0E: {  // GetThreadCoreMask(_, _, handle r2) -> r1 core, r2:r3 mask
+    case 0x0E: {  // GetThreadCoreMask(core out r0, mask out r1, handle r2) -> r1 core, r2:r3 mask
         KObject *o;
-        uint32_t core = 0u;
-        bool ok;
+        KThread *t;
+        int gmask, core;
 
-        pthread_mutex_lock(&g_klock);
+        affinity_gk_lock("svc GetThreadCoreMask");
         o = handle_get(r[2]);
-        ok = o != NULL && o->type == KOBJ_THREAD;
-        if (ok) core = (uint32_t)((KThread *)o)->core;
-        pthread_mutex_unlock(&g_klock);
-        if (!ok) {
+        if (o == NULL || o->type != KOBJ_THREAD) {
+            affinity_gk_unlock("svc GetThreadCoreMask");
             r[0] = R_INVALID_HANDLE;
             r[1] = 0;
             r[2] = 0;
             r[3] = 0;
             break;
         }
+        t = (KThread *)o;
+        if (!t->started || t->finished || !t->native_uid_valid) {
+            affinity_gk_unlock("svc GetThreadCoreMask");
+            r[0] = R_INVALID_STATE;  // no live native thread behind the handle: nothing to read back
+            r[1] = 0;
+            r[2] = 0;
+            r[3] = 0;
+            break;
+        }
+        gmask = sceKernelGetThreadCpuAffinityMask(t->native_uid);  // the real Native answer, never a stored wish
+        t->native_affinity_rc = gmask;  // raw return code: a positive mask is a good answer, not an error
+        if (gmask < 0) {
+            affinity_gk_unlock("svc GetThreadCoreMask");  // the last known mask is kept exactly as it was
+            r[0] = R_INVALID_STATE;
+            r[1] = 0;
+            r[2] = 0;
+            r[3] = 0;
+            break;
+        }
+        t->native_affinity_mask = gmask;  // only a non-negative answer is a mask the Native SDK really has
+        core = native_core_from_mask(gmask);
+        if (core < 0) {
+            t->applied_core = -1;  // DEFAULT 0, USER_ALL, the system core or an unknown bit: no known singleton
+            affinity_gk_unlock("svc GetThreadCoreMask");
+            r[0] = R_INVALID_ENUM;
+            r[1] = 0;
+            r[2] = 0;
+            r[3] = 0;
+            break;
+        }
+        t->applied_core = core;  // the Native singleton is what is applied; t->core (the request) is untouched
+        affinity_gk_unlock("svc GetThreadCoreMask");
         r[0] = R_OK_;
-        r[1] = core;
-        r[2] = 0xF;
+        r[1] = (uint32_t)core;
+        r[2] = 1u << core;
         r[3] = 0;
         break;
     }
-    case 0x0F: {  // SetThreadCoreMask(handle r0, core r1, mask r2:r3): guest-visible state only
+    case 0x0F: {  // SetThreadCoreMask(handle r0, core r1, mask lo r2, mask hi r3): the real Native SDK set
         KObject *o;
-        bool ok;
+        KThread *t;
+        uint64_t mask;
+        int nmask, nrc;
 
-        pthread_mutex_lock(&g_klock);
+        affinity_gk_lock("svc SetThreadCoreMask");
         o = handle_get(r[0]);
-        ok = o != NULL && o->type == KOBJ_THREAD;
-        if (ok) ((KThread *)o)->core = (int)r[1];
-        pthread_mutex_unlock(&g_klock);
-        r[0] = ok ? R_OK_ : R_INVALID_HANDLE;
+        if (o == NULL || o->type != KOBJ_THREAD) {
+            affinity_gk_unlock("svc SetThreadCoreMask");
+            r[0] = R_INVALID_HANDLE;  // a bad handle keeps its own result, whatever the mask asked for
+            break;
+        }
+        t = (KThread *)o;
+        mask = ((uint64_t)r[3] << 32) | (uint64_t)r[2];  // the full 64-bit mask the guest asked for
+        nmask = native_affinity_mask((int)r[1]);  // evaluated first, so the shift below is never out of range
+        if (nmask < 0 || mask != (1ull << (unsigned)(int)r[1])) {
+            affinity_gk_unlock("svc SetThreadCoreMask");
+            r[0] = R_INVALID_ENUM;  // empty, multi-core, bit 3, the high half or an unusable core: refused
+            break;
+        }
+        if (!t->started || t->finished || !t->native_uid_valid) {
+            affinity_gk_unlock("svc SetThreadCoreMask");
+            r[0] = R_INVALID_STATE;  // not started, finished or no live UID: the setting is not applied
+            break;
+        }
+        nrc = sceKernelChangeThreadCpuAffinityMask(t->native_uid, nmask);
+        t->native_affinity_rc = nrc;
+        if (nrc == 0) {
+            t->core = (int)r[1];
+            t->applied_core = (int)r[1];
+            t->native_affinity_mask = nmask;
+            r[0] = R_OK_;
+        } else {
+            r[0] = R_INVALID_STATE;  // the known state is kept; the Native code is never the guest result
+        }
+        affinity_gk_unlock("svc SetThreadCoreMask");
         break;
     }
-    case 0x10: r[0] = t_cur ? (uint32_t)t_cur->core : 0; break;  // GetCurrentProcessorNumber
+    case 0x10: {  // GetCurrentProcessorNumber: the real Vita user core, never a stored preference
+        int cpu = sceKernelGetCpuId();
+        if (cpu < 0 || cpu > 2)
+            FATAL("sceKernelGetCpuId returned %d: outside this adapter's 0..2 user cores\n", cpu);
+        r[0] = (uint32_t)cpu;  // the SDK documents no return domain: 0..2 is this adapter's own policy
+        break;
+    }
     case 0x11: case 0x12: case 0x17: {  // SignalEvent / ClearEvent / ResetSignal
         pthread_mutex_lock(&g_klock);
         KObject *o = handle_get(r[0]);

@@ -48,7 +48,14 @@ struct KThread {
     uint32_t entry, tls;
     uint64_t id;
     uint32_t handle;
-    int prio, core;
+    int prio, core;            // guest request, logical 0..2: never clamped, never overwritten by a read-back
+    int applied_core;          // -1 until the Native SDK accepted it or a real Get named that singleton; not a
+                               // measured "running on this cpu" claim (only SVC 0x10 reads the real CPU id)
+    int native_uid;            // this thread's own id from sceKernelGetThreadId; UID 0 is a legal UID
+    bool native_uid_valid;     // g_klock: true only while that native thread lives (published on start, cleared
+                               // before it signals finished), so a stale UID is never reused
+    int native_affinity_mask;  // raw mask the Native SDK last reported for this UID (diagnostics)
+    int native_affinity_rc;    // raw Native return code (diagnostics; never handed to the guest as a result)
     bool cancel, in_sync_wait;
     uint32_t sync_handles, sync_count;  // (debug dump) what WaitSynchronization waits on
     // wait state (protected by g_klock)
