@@ -130,7 +130,7 @@ void kernel_session_release(KObject *o) {
 }
 
 static void wake_syncwaiters_locked(void);
-static void thread_finalize_locked(KThread *t);
+static int thread_finalize_locked(KThread *t);
 
 /* Caller holds g_klock.  A close removes the table entry and, for a thread or an event, wakes waiting
  * WaitSynchronization callers so they re-read the table instead of sleeping on a dead handle.  Only
@@ -467,22 +467,79 @@ static void thread_discard_locked(KThread *t) {
  * never started, a creation is not still publishing it, and it is in neither wait queue.  The TLS
  * slot is reused only after the real condvar teardown succeeds; on a real destroy failure the object
  * stays on g_reap_pending instead of being lost or reported as released.  Caller holds g_klock. */
-static void thread_finalize_locked(KThread *t) {
-    if (t->reap_pending || t->constructing || t->obj.refs != 0 || !(t->finished || !t->started) ||
-        t->in_sync_wait || t->wait_kind != WAIT_NONE)
-        return;
+static int thread_finalize_locked(KThread *t) {
+    int rc;
+    if (t->reap_pending || t->constructing || t->obj.refs != 0 || t->obj.holds != 0 ||
+        !(t->finished || !t->started) || t->in_sync_wait || t->wait_kind != WAIT_NONE)
+        return 0;
     thread_reap_pending_locked();
     waitlist_remove(t);
     syncwaiters_remove(t);
     thread_unlink_locked(t);
-    if (pthread_cond_destroy(&t->cond) != 0) {
+    rc = pthread_cond_destroy(&t->cond);
+    if (rc != 0) {
         t->reap_pending = true;
         t->rnext = g_reap_pending;
         g_reap_pending = t;
-        return;
+        return rc;
     }
     tls_free_locked(t->tls);
     free(t);
+    return 0;
+}
+
+static mhgu_aot_result main_owner_result(mhgu_aot_status status, int platform_error) {
+    mhgu_aot_result r = {0};
+    r.status = status;
+    r.platform_error = platform_error;
+    return r;
+}
+
+mhgu_aot_result kernel_main_owner_finished(const KThread *owner, bool *out_finished) {
+    int rc;
+    if (owner == NULL || out_finished == NULL)
+        return main_owner_result(MHGU_AOT_ERR_PRECONDITION, 0);
+    *out_finished = false;
+    rc = pthread_mutex_lock(&g_klock);
+    if (rc != 0) FATAL("kernel_main_owner_finished: g_klock lock failed (%d)\n", rc);
+    if (!owner->native_main_owner) {
+        rc = pthread_mutex_unlock(&g_klock);
+        if (rc != 0) FATAL("kernel_main_owner_finished: g_klock unlock failed (%d)\n", rc);
+        return main_owner_result(MHGU_AOT_ERR_PRECONDITION, 0);
+    }
+    *out_finished = owner->finished;
+    rc = pthread_mutex_unlock(&g_klock);
+    if (rc != 0) FATAL("kernel_main_owner_finished: g_klock unlock failed (%d)\n", rc);
+    return main_owner_result(MHGU_AOT_OK, 0);
+}
+
+mhgu_aot_result kernel_main_owner_release(KThread **owner) {
+    KThread *t;
+    int rc;
+    int frc;
+    if (owner == NULL || *owner == NULL)
+        return main_owner_result(MHGU_AOT_ERR_PRECONDITION, 0);
+    t = *owner;
+    rc = pthread_mutex_lock(&g_klock);
+    if (rc != 0) FATAL("kernel_main_owner_release: g_klock lock failed (%d)\n", rc);
+    if (!t->native_main_owner) {
+        rc = pthread_mutex_unlock(&g_klock);
+        if (rc != 0) FATAL("kernel_main_owner_release: g_klock unlock failed (%d)\n", rc);
+        return main_owner_result(MHGU_AOT_ERR_PRECONDITION, 0);
+    }
+    if (!t->finished) {
+        rc = pthread_mutex_unlock(&g_klock);
+        if (rc != 0) FATAL("kernel_main_owner_release: g_klock unlock failed (%d)\n", rc);
+        return main_owner_result(MHGU_AOT_ERR_BUSY, 0);
+    }
+    t->native_main_owner = false;
+    t->obj.holds--;
+    *owner = NULL;
+    frc = thread_finalize_locked(t);
+    rc = pthread_mutex_unlock(&g_klock);
+    if (rc != 0) FATAL("kernel_main_owner_release: g_klock unlock failed (%d)\n", rc);
+    if (frc != 0) return main_owner_result(MHGU_AOT_ERR_KERNEL, frc);
+    return main_owner_result(MHGU_AOT_OK, 0);
 }
 
 static void *thread_main(void *arg) {
@@ -580,9 +637,13 @@ KThread *kernel_create_main_thread(uint32_t entry, uint32_t stack_size, int prio
               (int)mr.status, mr.platform_error);
     t = thread_new(entry, 0, stack + stack_size, prio, 0);
     if (t == NULL) FATAL("main thread object creation failed\n");
-    pthread_mutex_lock(&g_klock);
+    int rc = pthread_mutex_lock(&g_klock);
+    if (rc != 0) FATAL("kernel_create_main_thread: g_klock lock failed (%d)\n", rc);
+    t->native_main_owner = true;
+    t->obj.holds++;
     (void)thread_publish_locked(t);
-    pthread_mutex_unlock(&g_klock);
+    rc = pthread_mutex_unlock(&g_klock);
+    if (rc != 0) FATAL("kernel_create_main_thread: g_klock unlock failed (%d)\n", rc);
     return t;
 }
 

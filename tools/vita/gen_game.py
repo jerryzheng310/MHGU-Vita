@@ -142,7 +142,8 @@ NATIVE_SRCS = ('src/platform/vita/aot_memory.c', 'src/platform/vita/native_mutex
                'src/aot/runtime/neon.c', 'src/aot/runtime/ipc.c',
                'src/aot/runtime/time.c',
                'src/aot/runtime/fs.c', 'src/aot/runtime/romfs.c',
-               'src/aot/hle/libc.c', 'src/aot/hle/abort.c', 'src/aot/hle/input.c')
+               'src/aot/hle/libc.c', 'src/aot/hle/abort.c', 'src/aot/hle/input.c',
+               'src/aot/runtime/boot.c')
 # This project's own bridge/loader/static-binder/kernel/dispatch C gets no warning suppression at all:
 # -Wall -Wextra -Werror, no -Wno-*, no NDEBUG.  platform_vita.c and native_mutex.c keep the plain flags
 # they were always built with.
@@ -163,7 +164,8 @@ NATIVE_STRICT = ('src/platform/vita/aot_memory.c', 'src/aot/runtime/loader.c',
                  'src/aot/runtime/neon.c', 'src/aot/runtime/ipc.c',
                  'src/aot/runtime/time.c',
                  'src/aot/runtime/fs.c', 'src/aot/runtime/romfs.c',
-                 'src/aot/hle/libc.c', 'src/aot/hle/abort.c', 'src/aot/hle/input.c')
+                 'src/aot/hle/libc.c', 'src/aot/hle/abort.c', 'src/aot/hle/input.c',
+                 'src/aot/runtime/boot.c')
 GAMELIB_STATIC = 'src/aot/runtime/gamelib_static.c'
 # The SDK's real bits/posix_opt.h, pre-included before the first header of every native TU.  The SDK
 # pthread.h reaches pte_types.h -> sys/types.h (the FIRST include of the single-guard sys/_pthreadtypes.h)
@@ -191,7 +193,8 @@ def native_extra_flags(rel_src: str) -> list[str]:
     flags: list[str] = list(NATIVE_CFLAGS) if rel_src in NATIVE_STRICT else []
     return flags + list(NATIVE_DEFINES) + list(NATIVE_PREINCLUDE)
 RUNTIME_HEADERS = ('src/aot/include/rt.h', 'src/aot/include/kernel.h', 'src/aot/include/platform.h',
-                   'src/aot/include/hle.h', 'src/aot/include/ipc.h', 'src/aot/include/romfs.h')
+                   'src/aot/include/hle.h', 'src/aot/include/ipc.h', 'src/aot/include/romfs.h',
+                   'src/aot/include/boot.h')
 
 
 def repo_root() -> str:
@@ -539,7 +542,7 @@ def stage_archive(a: argparse.Namespace) -> None:
         'newlib_headers': rel(newlib),
         'c_files': counts | {'gamelib_entry.c': 1, 'aot_memory.c': 1, 'native_mutex.c': 1,
                               'loader.c': 1, 'gamelib_static.c': 1, 'platform_vita.c': 1,
-                              'kernel.c': 1, 'dispatch.c': 1, 'simd_int.c': 1, 'neon.c': 1,
+                              'kernel.c': 1, 'boot.c': 1, 'dispatch.c': 1, 'simd_int.c': 1, 'neon.c': 1,
                               'ipc.c': 1, 'time.c': 1, 'fs.c': 1, 'romfs.c': 1, 'libc.c': 1,
                               'abort.c': 1, 'input.c': 1},
         'native_sources': list(NATIVE_SRCS),

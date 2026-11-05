@@ -45,14 +45,16 @@ marker and recovery path (recursive directory restore, old marker before new del
 partial on failure, rename guard for pending ancestor paths); code and compile/link review only, so a complete
 transactional/atomic save is not claimed. Limits: cmd22 unsupported non-zero; Commit with live temporary IFile
 non-zero; journal mount with recursive Delete/Clean non-zero; concurrent same-root journal mount non-zero.
-Normal existing-path read/write is implemented. RtFsRoots/rt_fs_set_roots/rt_fs_ready are declared without a
-boot caller; ux0:/data/mhxx/{data/romfs,save,sdcard} are an API contract, not a deployed package. SendPid uses
+Normal existing-path read/write is implemented. RtFsRoots is a configuration struct: rt_boot_start passes it to
+rt_fs_set_roots and does not call rt_fs_ready; rt_boot_start itself has no production caller yet, so these
+ux0:/data/mhxx/{data/romfs,save,sdcard} roots remain an API contract, not a deployed package. SendPid uses
 the kernel's existing guest virtual PID 0x81 only with the PID flag; fsp SetCurrentProcess checks the 8-byte
 span/trusted PID before Service.state, placeholder 0 is legal and a repeated legal PID is idempotent,
-missing/uninitialized is non-zero. The current archive is switch-1.4-v11 (400 objects, zero
+missing/uninitialized is non-zero. The current archive is switch-1.4-v12 (401 objects, zero
 warnings) with the normal-check reuse of the switch-1.4-v8 generation, and the partial SDK REL is
-input-sdk-rel-v1/game-input-sdk.rel.o; both are relocatable/link checks, not
-an executed file operation or a final ELF/VPK. See [implementation_status](../../docs/implementation-status.md)
+boot-sdk-rel-v1/game-boot-sdk.rel.o; there rt_boot_start/rt_boot_query/rt_boot_release and
+kernel_main_owner_finished/kernel_main_owner_release, plus the NPDM sceIoOpen/sceIoRead/sceIoClose, resolve to real
+strong definitions. Both are relocatable/link checks, not an executed file operation or a final ELF/VPK. See [implementation_status](../../docs/implementation-status.md)
 for bytes/SHA/gid.
 
 ## Not wired yet
@@ -74,20 +76,26 @@ HLE (include/hle.h, hle/libc.c, hle/abort.c), the input HLE (hle/input.c; 30 ori
 real sceCtrl sampling), the IPC core (`sm:` + `fsp-srv`; include/ipc.h, runtime/ipc.c),
 the FS/ROMFS provider (runtime/fs.c, runtime/romfs.c, include/romfs.h) and portable-C DSP/CRC/NEON AES
 (runtime/simd_int.c, runtime/neon.c, byte-identical to the reference): these are not a JIT, interpreter or
-rewritten game functions. No production boot caller invokes memoryInit/gamelibLoad/loaderLoad/kernelInit/
-dispatchInit/fsRoots/nn::init::Start yet, so the guest address space is not populated at startup and the
-production entry is still the old decoder. The input HLE is only partial (port 0 / Npad0 FullKey; other controllers and sensors are not faked); the
+rewritten game functions. runtime/boot.c wires memoryInit/gamelibLoad/loaderLoad/kernelInit/dispatchInit/the real fsRoots, the Native time
+and input init, the real NPDM read and the original nn::init::Start plus its two rtld callbacks (DT_INIT first, else
+init_array) inside this library, and it is compiled into the archive; no production entry calls rt_boot_start yet, so
+the guest address space is still not populated at startup and the production entry is still the old decoder. The boot start is
+one-shot (the first real resource startup attempt, not restartable once it failed), while release consumes each owned
+hold once: a BUSY result keeps the owner and a retained NPDM descriptor can be closed by a later release call. Release
+is still not a memory, FS, module, TLS, stack or provider shutdown and does not claim that every Native thread's
+resources are freed. The input HLE is only partial (port 0 / Npad0 FullKey; other controllers and sensors are not faked); the
 original HID IPC/shared ring, AM/audio services, media HLE, GXM/AV and real save
 end-to-end remain unimplemented; unbound HLE/guest entries fail closed rather than returning 0.
 NativeService-created shared objects now have the real lease and SVC 0x13/0x14 (see Backing model);
 GuestCreateSharedMemory/TransferMemory/physical mappings still return non-success without fake handles.
-The real time provider is wired (RTC64/steady/random source ID/native NetworkTick; time:u/a/s); the input HLE keeps the 30 original names and samples real sceCtrl (port 0 / Npad0 FullKey only), while the original HID IPC/shared ring is still not registered and its control ring is not filled. Next, wire the real boot chain and SDK init, then fill the remaining services by actual calls plus GXM/AV; no dummyMain or empty-success stub. A partial relocatable SDK link (input-sdk-rel-v1/game-input-sdk.rel.o) resolves
-actual-referenced SceIo, SceCtrl, SceRtc, SceAppUtil, libpthread, libgcc emutls and SceKernel symbols; it is not a final ELF/VPK or an
-executed file operation. All Native TUs use the POSIX feature macros, and the strict sources
-(memory/loader/gamelib_static/kernel/dispatch/libc/abort/ipc/simd_int/neon/time/fs/romfs/input, 14 total) use
+The real time provider is wired (RTC64/steady/random source ID/native NetworkTick; time:u/a/s); the input HLE keeps the 30 original names and samples real sceCtrl (port 0 / Npad0 FullKey only), while the original HID IPC/shared ring is still not registered and its control ring is not filled. Next, call this boot library from the real production Native entry and close the final link, then fill the genuinely missing services by actual SDK init plus GXM/AV; no dummyMain, empty-success stub, fake HID ring, fake TLS/exidx or fabricated KEEP symbols. A partial relocatable SDK link (boot-sdk-rel-v1/game-boot-sdk.rel.o) resolves
+actual-referenced SceIo, SceCtrl, SceRtc, SceAppUtil, libpthread, libgcc emutls and SceKernel symbols, plus the boot
+and main-owner exports above; the two rtld callbacks are registered dynamically and add no static HLE name. It is not
+a final ELF/VPK or an executed file operation. All Native TUs use the POSIX feature macros, and the strict sources
+(memory/loader/gamelib_static/kernel/dispatch/libc/abort/ipc/simd_int/neon/time/fs/romfs/input/boot, 15 total) use
 -Wall -Wextra -Werror -femulated-tls; GEN_CFLAGS for generated functions add neither POSIX nor bits flags.
 There is no dummyMain or interpreter in this archive. CRT/math, optional graphics/game hook configuration
 and the final ELF section boundary remain external/separate; the actual partial-link symbol list and current
-build results are in [implementation_status](../../docs/implementation-status.md). Device execution, the real Vita input backend, boot
-wiring and final link remain separate work; CG/menu/save/create/village are 0/5 device-accepted and there
+build results are in [implementation_status](../../docs/implementation-status.md). Device execution, on-device input acceptance (the sceCtrl-backed input HLE exists but is not
+device-verified), the production invocation of this boot library and the final link remain unverified/separate work; CG/menu/save/create/village are 0/5 device-accepted and there
 is no runnable GameVPK.

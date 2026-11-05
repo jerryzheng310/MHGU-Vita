@@ -60,6 +60,7 @@ struct KThread {
     pthread_cond_t cond;   // each thread sleeps on its own condition; wakers signal it directly
     jmp_buf unwind;        // svcExitThread: back to thread_main
     bool started, finished;
+    bool native_main_owner;  // Native boot's own main-owner hold; does not depend on a Guest handle
     bool constructing;     // thread_new is still publishing this object (g_klock): never finalize early
     bool reap_pending;     // cond destroy failed: owned by the retry list, not freed
     KThread *anext;        // every thread (g_klock)
@@ -114,6 +115,13 @@ void kernel_signal(KObject *o);  // caller holds g_klock
 void kernel_init(void);
 KThread *kernel_create_main_thread(uint32_t entry, uint32_t stack_size, int prio);
 void kernel_run_main(KThread *t, uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3);
+/* Native boot's own main-owner hold: created before run and independent of the Guest handle.
+ * finished: OK with *out_finished; release: OK consumes the hold, BUSY keeps it while the main
+ * thread is unfinished, PRECONDITION means this pointer owns nothing.  Release never closes a
+ * Guest handle and does not free while Guest references remain; a real condvar teardown failure
+ * is KERNEL with its pthread rc and leaves the object on the existing pending root. */
+mhgu_aot_result kernel_main_owner_finished(const KThread *owner, bool *out_finished);
+mhgu_aot_result kernel_main_owner_release(KThread **owner);
 uint32_t kernel_current_thread_handle(void);
 Cpu *kernel_current_cpu(void);
 KThread *kernel_current_thread(void);
