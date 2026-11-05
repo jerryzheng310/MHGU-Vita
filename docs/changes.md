@@ -88,6 +88,12 @@
 - owner-only不占Guest模板句柄；401对象零警告，真实SDK部分链接通过，身份见[实现状态](implementation-status.md)。
 - AM服务尚未注册，未证明SDK初始化或实机进场；无新游戏VPK，实机场景仍0/5。
 
+## 本批：Native AppUtil启动前置
+
+- 启动库新增真实`sceAppUtilInit`前置，严格检查返回码并公开本次尝试状态。
+- 401对象零警告，四worker编译与真实SDK部分链接通过；身份见[实现状态](implementation-status.md)。
+- 仅补Native库启动条件，AM与生产入口仍未接通；无新游戏VPK，实机场景仍0/5。
+
 ## 历史
 
 旧变动、失败、告警与设备记录保留在原始 `evidence/`、构建目录、实际文档备份与 Git 历史中，不再复制到当前任务表。源码、游戏输入、参考工程和资源原件未清理。

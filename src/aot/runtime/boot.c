@@ -2,6 +2,7 @@
 // fs roots, Native providers, the original nn::init::Start and its two rtld callbacks.
 #include "boot.h"
 
+#include <psp2/apputil.h>
 #include <psp2/io/fcntl.h>
 #include <psp2/types.h>
 #include <stdio.h>
@@ -29,6 +30,11 @@ typedef struct BootState {
     char save[RT_BOOT_PATH_MAX];
     char sdcard[RT_BOOT_PATH_MAX];
     char npdm[RT_BOOT_PATH_MAX + 16u];
+    SceAppUtilInitParam apputil_init_param;
+    SceAppUtilBootParam apputil_boot_param;
+    bool apputil_init_attempted;
+    bool apputil_init_succeeded;
+    int apputil_init_rc;
 } BootState;
 
 static BootState g_boot = {
@@ -174,6 +180,17 @@ mhgu_aot_result rt_boot_start(const RtBootPaths *paths) {
     g_boot.stage = RT_BOOT_STARTING;
     g_boot.last_result = boot_result(MHGU_AOT_OK, 0, 0u);
 
+    /* One-shot real AppUtil init: both OUT structs start zeroed; only rc 0 succeeds.  This records
+     * this boot's own call, not prior global state, external initialization, or UI/event readiness. */
+    memset(&g_boot.apputil_init_param, 0, sizeof g_boot.apputil_init_param);
+    memset(&g_boot.apputil_boot_param, 0, sizeof g_boot.apputil_boot_param);
+    g_boot.apputil_init_attempted = true;
+    g_boot.apputil_init_rc =
+        sceAppUtilInit(&g_boot.apputil_init_param, &g_boot.apputil_boot_param);
+    if (g_boot.apputil_init_rc != 0)
+        return boot_fail_result(boot_result(MHGU_AOT_ERR_KERNEL, g_boot.apputil_init_rc, 0u));
+    g_boot.apputil_init_succeeded = true;
+
     r = mhgu_aot_init();
     if (r.status != MHGU_AOT_OK) return boot_fail_result(r);
 
@@ -232,6 +249,9 @@ mhgu_aot_result rt_boot_query(RtBootInfo *out) {
     out->owner_held = g_boot.owner_held;
     out->npdm_fd_owned = g_boot.npdm_fd_owned;
     out->npdm_close_error = g_boot.npdm_close_error;
+    out->apputil_init_attempted = g_boot.apputil_init_attempted;
+    out->apputil_init_succeeded = g_boot.apputil_init_succeeded;
+    out->apputil_init_rc = g_boot.apputil_init_rc;
     if (g_boot.owner_held && g_boot.main_owner != NULL) {
         mhgu_aot_result r = kernel_main_owner_finished(g_boot.main_owner, &finished);
         if (r.status != MHGU_AOT_OK) return r;

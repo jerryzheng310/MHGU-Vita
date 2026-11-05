@@ -33,12 +33,21 @@ typedef struct RtBootInfo {
     bool owner_held;
     bool npdm_fd_owned;
     int npdm_close_error;  // real sceIoClose rc when a pending NPDM close failed
+    bool apputil_init_attempted;  // true once this boot called the real sceAppUtilInit
+    bool apputil_init_succeeded;  // true only when that call returned exactly 0; process-lifetime
+    int apputil_init_rc;          // raw sceAppUtilInit rc; check attempted first
 } RtBootInfo;
 
-/* Start copies the paths, loads the real main/sdk and launches the original nn::init::Start on
- * its Native thread.  Success only means that thread was launched: no NintendoSDK initialization,
- * CG or menu result is claimed.  Release consumes only the boot-owned Native main hold and pending
- * NPDM descriptor; it is not a memory/FS/provider shutdown. */
+/* Start copies the paths, makes one real sceAppUtilInit attempt (zeroed OUT params; only rc 0
+ * succeeds), loads the real main/sdk and launches the original nn::init::Start on its Native
+ * thread.  Before that attempt the three AppUtil fields are false/false/0; rc is this call's raw
+ * result, not exclusive process-wide ownership (an external caller may already have initialized
+ * AppUtil), and callers must not Shutdown/reinit it concurrently while Guest workers may use it.
+ * A successful AppUtil attempt means only rc 0; other AppUtil calls (including SystemParamGetInt)
+ * may still fail.  rt_boot_start success still means the original Native thread was launched, not
+ * NintendoSDK initialization, AM/focus/LibraryApplet/UI readiness, CG/menu or device acceptance.
+ * Release consumes only the boot-owned Native main hold and pending NPDM descriptor; it never
+ * calls sceAppUtilShutdown and never clears the recorded AppUtil state (process-lifetime). */
 mhgu_aot_result rt_boot_start(const RtBootPaths *paths);
 mhgu_aot_result rt_boot_query(RtBootInfo *out);
 mhgu_aot_result rt_boot_release(void);
