@@ -69,6 +69,7 @@ before the refusal is left in place, nothing is cleaned up), 91 a build command 
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import hashlib
 import importlib.util
 import json
@@ -520,14 +521,115 @@ def stage_archive(a: argparse.Namespace) -> None:
         units.append((native_path(rel_src),
                       os.path.join(out, 'obj', 'native', os.path.basename(rel_src)[:-2] + '.o'),
                       defines, extra))
-    objs = []
-    for src, obj, defines, extra in units:
-        os.makedirs(os.path.dirname(obj), exist_ok=True)
-        rc = run([cc] + GEN_CFLAGS + [f'--sysroot={sysroot}'] + includes + extra + defines + ['-c', src, '-o', obj],
-                 repo_root(), log)
-        objs.append(obj)
-        if rc:
-            die(EXIT_FAILED, f'{rel(src)} failed to compile (rc {rc}); see {rel(log)}')
+    jobs = a.jobs
+    objs = [obj for _src, obj, _defines, _extra in units]  # archive order: the source list, never completion
+    obj_root = os.path.join(out, 'obj')
+    report_path = os.path.join(out, 'compile-report.json')
+    report: dict = {'stage': 'archive-compile', 'generated': rel(gen_dir), 'out': rel(out), 'jobs': jobs,
+                    'units': len(units), 'dispatched': 0, 'compile': [], 'failure': None, 'driverExit': None}
+
+    def write_compile_report() -> None:
+        # Only the driver thread calls this; each worker owns just its two per-TU stream logs.
+        report['completed'] = len(report['compile'])
+        ordered = dict(report, compile=sorted(report['compile'], key=lambda r: r['index']))
+        with open(report_path, 'w', newline='\n') as f:
+            json.dump(ordered, f, indent=2, sort_keys=True)
+            f.write('\n')
+
+    def unit_logs(i: int) -> tuple[list[str], str, str]:
+        src, obj, defines, extra = units[i]
+        argv = [cc] + GEN_CFLAGS + [f'--sysroot={sysroot}'] + includes + extra + defines + ['-c', src, '-o', obj]
+        stem = os.path.splitext(os.path.relpath(obj, obj_root))[0]  # keep main/sdk/native subdirs, no basename collision
+        return argv, os.path.join(out, 'logs', stem + '.stdout.log'), os.path.join(out, 'logs', stem + '.stderr.log')
+
+    def compile_one(i: int) -> tuple[int, int, list[str], str, str]:
+        argv, stdout_log, stderr_log = unit_logs(i)
+        os.makedirs(os.path.dirname(units[i][1]), exist_ok=True)
+        os.makedirs(os.path.dirname(stdout_log), exist_ok=True)
+        rc = run(argv, repo_root(), stdout_log, stderr_log)  # no shell/timeout/retry; both raw streams stay separate
+        with open(stdout_log, 'ab') as f:  # this TU's worker is the only writer of these two logs
+            f.write(f'rc {rc}\n'.encode())
+        return i, rc, argv, stdout_log, stderr_log
+
+    first: tuple[int, int] | None = None
+    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+        futures: dict[concurrent.futures.Future, int] = {}
+        next_i = 0
+
+        def submit(i: int) -> None:
+            futures[pool.submit(compile_one, i)] = i
+            report['dispatched'] += 1
+
+        while next_i < len(units) and len(futures) < jobs:  # bounded window: never queue all 401
+            submit(next_i)
+            next_i += 1
+        write_compile_report()
+        while futures:
+            done, _pending = concurrent.futures.wait(futures, return_when=concurrent.futures.FIRST_COMPLETED)
+            for fut in done:
+                i = futures.pop(fut)
+                failure_code = None
+                detail = None
+                try:
+                    _i, rc, argv, stdout_log, stderr_log = fut.result()
+                except SystemExit as e:  # run() refused to spawn: the compiler never ran
+                    rc = None
+                    argv, stdout_log, stderr_log = unit_logs(i)
+                    code = e.code if isinstance(e.code, int) and e.code != 0 else EXIT_FAILED
+                    state = 'spawn-failed' if code == EXIT_SPAWN else 'driver-exit'
+                    failure_code = code
+                    detail = f'SystemExit({e.code!r})'
+                except Exception as e:  # an unexpected driver failure is a failure, never success
+                    rc = None
+                    argv, stdout_log, stderr_log = unit_logs(i)
+                    state = f'future-error:{type(e).__name__}'
+                    failure_code = EXIT_FAILED
+                    detail = f'{type(e).__name__}: {e}'
+                else:
+                    state = 'ok' if rc == 0 else 'failed'
+                    if rc:
+                        failure_code = EXIT_FAILED
+                rec = {'index': i, 'source': rel(units[i][0]), 'object': rel(units[i][1]),
+                       'argv': argv, 'stdout': rel(stdout_log), 'stderr': rel(stderr_log),
+                       'state': state, 'compilerRc': rc, 'detail': detail}
+                report['compile'].append(rec)
+                if failure_code is not None and (first is None or i < first[0]):
+                    first = (i, failure_code)
+                    report['driverExit'] = failure_code
+                    report['failure'] = {'index': i, 'source': rec['source'], 'state': state,
+                                         'compilerRc': rc, 'driverExit': failure_code,
+                                         'detail': detail}
+                write_compile_report()
+            # A failure stops every new TU; already-started TUs finish naturally and keep their logs/objects.
+            while first is None and next_i < len(units) and len(futures) < jobs:
+                submit(next_i)
+                next_i += 1
+    report['dispatched'] = next_i
+    write_compile_report()
+    with open(log, 'wb') as dst:  # driver thread only, after drain, in units source order
+        dst.write(f'# archive compile: {len(units)} units, {jobs} jobs, {report["dispatched"]} dispatched, '
+                  f'{report["completed"]} completed, driverExit={report["driverExit"]}\n'.encode())
+        for rec in sorted(report['compile'], key=lambda r: r['index']):
+            dst.write(f'\n===== {rec["source"]} [{rec["state"]}] =====\n'.encode())
+            for stream in ('stdout', 'stderr'):
+                path = rec[stream]
+                if not os.path.isabs(path):
+                    path = os.path.join(repo_root(), path)
+                if os.path.isfile(path):
+                    dst.write(f'--- {stream} ---\n'.encode())
+                    with open(path, 'rb') as src:
+                        shutil.copyfileobj(src, dst)
+                else:
+                    dst.write(f'--- {stream}: missing ---\n'.encode())
+        if report['dispatched'] < len(units):
+            dst.write(f'\n# {len(units) - report["dispatched"]} units not dispatched after failure\n'.encode())
+            for i in range(report['dispatched'], len(units)):
+                dst.write(f'# not dispatched: {rel(units[i][0])}\n'.encode())
+    if first is not None:
+        i, code = first
+        die(code, f'{rel(units[i][0])} failed ({report["failure"]["state"]}, compilerRc '
+                  f'{report["failure"]["compilerRc"]}, driverExit {code}, jobs {jobs}); '
+                  f'see {rel(report_path)} and {rel(log)}')
     archive = os.path.join(out, 'libmhgugame.a')
     rc = run([ar, 'rcs', archive] + objs, repo_root(), log)
     if rc or not os.path.isfile(archive) or os.path.getsize(archive) == 0:
@@ -556,6 +658,8 @@ def stage_archive(a: argparse.Namespace) -> None:
         'native_cflags': list(NATIVE_CFLAGS),
         'cflags': GEN_CFLAGS, 'includes': includes,
         'gamelib_id': gid, 'gamelib_id_text': id_text, 'gamelib_abi': 1,
+        'jobs': jobs, 'compile_report': rel(report_path),
+        'compile': sorted(report['compile'], key=lambda r: r['index']),
         'objects': len(objs), 'archive': rel(archive), 'archive_bytes': os.path.getsize(archive),
         'archive_sha256': sha256_file(archive),
         'note': 'static ARM archive only: HLE libc/abort, IPC core/sm and the CPU/NEON/CRC helpers are '
@@ -598,6 +702,9 @@ def main() -> int:
                    help='ARM C front end for this stage: a bare name is resolved off PATH, a full path '
                         'is used as given. VitaSDK gcc 10 cannot build the generated C (musttail, '
                         '__builtin_bitreverse32); the sysroot, headers and arm-vita-eabi-ar stay VitaSDK.')
+    a.add_argument('--jobs', type=int, choices=range(1, 5), default=1,
+                   help='ARM C compile workers for this archive (1..4, default 1); each TU keeps its own '
+                        'stdout/stderr logs and ar member order stays the source-list order')
     args = p.parse_args()
     (stage_generate if args.stage == 'generate' else stage_archive)(args)
     return 0
