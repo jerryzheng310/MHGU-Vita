@@ -92,6 +92,14 @@ MODULES = (('main', 'exefs/main', 0x00200000, False), ('sdk', 'exefs/sdk', 0x024
 # (NSO header +0x40, 8 bytes) and requires 1.4.0.  Only main has a stated rule; nothing is
 # invented for the other modules, whose header still has to match the metadata byte for byte.
 SUPPORTED_BUILD_ID = {'main': 'fb08f1d20fd1204f'}
+# The generation instruction policy of every generate run this orchestrator starts: emit the
+# original lifted instructions and keep the known-site expected-word checks, but do not inject
+# the upstream runtime C replacements (gen.py PATCHES).  The flag is passed explicitly to both
+# modules; a direct local gen.py run without it keeps the reference generator behaviour.  The
+# policy is written into the generate manifest and is part of gamelib_id, so the same generator
+# sources in two policies cannot share an identity; archive refuses a manifest whose policy is
+# missing or different.
+INSTRUCTION_POLICY = 'original-instructions'
 # Target CPU semantics for the Vita (ARMv7-A / Cortex-A9), spelled out because the front end is
 # Clang and not the VitaSDK gcc: --target=armv7a-none-eabihf, -mthumb, -mfpu=neon and
 # -mfloat-abi=hard repeat what the VitaSDK toolchain reports as its own defaults (see the
@@ -378,9 +386,10 @@ def stage_generate(a: argparse.Namespace) -> None:
     # The generator imports its siblings (lifter/neon/nso) from tools/aot; keep their __pycache__
     # out of the maintained copies.
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')
-    gid, _id_text = gamelib_id(ref)  # the source set this run generated against; archive re-derives it
+    gid, _id_text = gamelib_id(ref, INSTRUCTION_POLICY)  # the source set this run generated against; archive re-derives it
     rec = {'stage': 'generate', 'reference': rel(ref), 'game': rel(game), 'out': rel(out),
-           'generator': rel(gen), 'python': PYTHON, 'gamelib_id': gid, 'modules': []}
+           'generator': rel(gen), 'python': PYTHON, 'gamelib_id': gid,
+           'instruction_policy': INSTRUCTION_POLICY, 'modules': []}
     for name, sub, base, use_hle in MODULES:
         nso = os.path.join(game, sub)
         need_file(nso, f'{name} NSO')
@@ -390,7 +399,7 @@ def stage_generate(a: argparse.Namespace) -> None:
         odir = os.path.join(out, name)
         os.mkdir(odir)
         rec['modules'].append(mod)  # in the record BEFORE it runs: a failing module keeps its entry
-        argv = [PYTHON, gen, name, nso, hex(base), odir]
+        argv = [PYTHON, gen, name, nso, hex(base), odir, '--original-instructions']
         if use_hle:
             argv += ['--hle', os.path.join(ref, 'runtime', 'hle', 'hle_symbols.txt')]
         mod['argv'] = argv
@@ -413,17 +422,18 @@ def stage_generate(a: argparse.Namespace) -> None:
     print(f'gen_game: generated under {rel(out)}')
 
 
-def gamelib_id(ref: str) -> tuple[str, str]:
+def gamelib_id(ref: str, instruction_policy: str) -> tuple[str, str]:
     """Upstream's id rule: sha256 over its GAMELIB_SRCS plus the flag line, first 16 hex chars.
 
     The flag line here is THIS build's semantic flags (the sysroot and every absolute path stay out, and
     the include directories are spelled by their repo-relative -I name only, so the id does not move with
-    the checkout path).  The four AOT tools are hashed as
-    the tools/aot copies that actually run (src_path), the runtime headers, gamelib_entry.c and
+    the checkout path).  It carries the generation instruction policy too, so the same generator sources
+    run with and without the upstream runtime patches cannot share an identity.  The four AOT tools are
+    hashed as the tools/aot copies that actually run (src_path), the runtime headers, gamelib_entry.c and
     hle_symbols.txt as the reference files.  Computed with hashlib, never by shell or git; the
     generate and archive stages call this same function, so a stale generated tree is refused.
     """
-    id_text = ' '.join(GEN_CFLAGS) + ' -Isrc/aot/include -Iruntime'
+    id_text = ' '.join(GEN_CFLAGS) + f' -Isrc/aot/include -Iruntime instruction-policy={instruction_policy}'
     h = hashlib.sha256()
     for relf in GAMELIB_SRCS:
         with open(src_path(ref, relf), 'rb') as f:
@@ -499,7 +509,12 @@ def stage_archive(a: argparse.Namespace) -> None:
         if m.get('rc') != 0 or m.get('table') is not True:
             die(EXIT_REFUSED, f'{gen_dir}: {name} did not complete (rc {m.get("rc")}, table '
                               f'{m.get("table")}); a failed generation is never archived')
-    gid, id_text = gamelib_id(ref)  # what THIS reference tree would compile against now
+    policy = gen.get('instruction_policy')
+    if policy != INSTRUCTION_POLICY:
+        die(EXIT_REFUSED, f'{gen_dir}: manifest records instruction policy {policy!r}, not '
+                          f'{INSTRUCTION_POLICY!r}; a generation without this policy (old artifact) is '
+                          f'not archived as this mode')
+    gid, id_text = gamelib_id(ref, policy)  # what THIS reference tree would compile against now
     if gen.get('gamelib_id') != gid:
         die(EXIT_REFUSED, f'{gen_dir}: generated against a different generator/runtime source set '
                           f'(manifest {gen.get("gamelib_id")}, current {gid}); regenerate before archiving')
@@ -658,6 +673,7 @@ def stage_archive(a: argparse.Namespace) -> None:
         'native_cflags': list(NATIVE_CFLAGS),
         'cflags': GEN_CFLAGS, 'includes': includes,
         'gamelib_id': gid, 'gamelib_id_text': id_text, 'gamelib_abi': 1,
+        'instruction_policy': policy,
         'jobs': jobs, 'compile_report': rel(report_path),
         'compile': sorted(report['compile'], key=lambda r: r['index']),
         'objects': len(objs), 'archive': rel(archive), 'archive_bytes': os.path.getsize(archive),

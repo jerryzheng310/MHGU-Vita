@@ -2,7 +2,8 @@
 
 - 来源 / source: `references/MHGURecomp` @ `c25f1c8`（`tools/gen.py`、`tools/lifter.py`、`tools/neon.py`、`tools/nso.py`、`LICENSE`）。
 - `LICENSE` 是上游 MIT 原文，随副本原样保留，未改动。
-- `gen.py` / `neon.py` / `nso.py` 与参考原件逐字节相同，本切片未改。
+- `neon.py` / `nso.py` 与参考原件逐字节相同，本切片未改。
+- `gen.py` 增加显式原指令策略 `--original-instructions`（默认 False，保持 reference 默认行为）：Lifter 照常先解原 word，44 个已知 site 始终校验 expected word／原 kind／cond，仅 `ins.code=patch[1]` replacement 条件化；原 PATCHES／EMJUMP 地址表不新增 case，不手写游戏函数、不改 GenC，`Unsupported`→`rt_udf`、invalid 寄存器对 guard、musttail／intrinsics／CPU 布局／assert／SDK `--hle` 入口保持；原指令执行与上游注入 patch／HLE 不同。参考源不动，MIT 保留。
 - `lifter.py` 的通用越界修复：`extra_ldst` 的 LDRD / STRD（`L==0`）分支中 `rt` 只有 4 位，`rt == 15` 时
   `rt+1` 会发射不存在的 `c->r16`；现在在发射任何 LD/ST/写寄存器之前 `raise Unsupported(...)`，
   由 `gen.py` 既有的捕获逻辑落成 `rt_udf` trap。不扩 `Cpu.r`、不用 `-Wno-*` 掩盖、不新增“成功返回”。

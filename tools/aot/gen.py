@@ -96,8 +96,9 @@ for _a, _kind, _axis, _jerk in EMJUMP:
 
 
 class Module:
-    def __init__(self, name, path, base):
+    def __init__(self, name, path, base, original_instructions=False):
         self.name = name
+        self.original_instructions = original_instructions
         self.nso = Nso(path)
         self.base = base
         n = self.nso
@@ -136,7 +137,9 @@ class Module:
             if patch:
                 if w != patch[0] or ins.kind != 'op' or ins.cond:
                     sys.exit(f'{self.name} {a:x}: patch expects {patch[0]:08x}, found {w:08x} (another game version?)')
-                ins.code = patch[1]
+                # the expected word above is checked in every mode; only the replacement is optional
+                if not self.original_instructions:
+                    ins.code = patch[1]
             lits = self.lit_refs(w, a)
             ins.reads_pc_table = lits
             self.cache[a] = ins
@@ -505,6 +508,10 @@ def main():
     ap.add_argument('base', type=lambda s: int(s, 0))
     ap.add_argument('outdir')
     ap.add_argument('--hle')
+    ap.add_argument('--original-instructions', action='store_true',
+                    help='emit the original lifted instruction at each known patch site: the expected '
+                         'word is still checked, but the runtime C replacement is not injected '
+                         '(default: the reference generator behaviour)')
     ap.add_argument('--chunk', type=int, default=1500)
     ap.add_argument('--chunk-bytes', type=int, default=1200000)
     ap.add_argument('--big-fn', type=int, default=100000)
@@ -513,7 +520,7 @@ def main():
     args = ap.parse_args()
 
     t0 = time.time()
-    m = Module(args.name, args.nso, args.base)
+    m = Module(args.name, args.nso, args.base, args.original_instructions)
     starts = m.boundaries()
     hle = {}
     if args.hle and os.path.exists(args.hle):
