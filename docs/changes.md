@@ -100,6 +100,12 @@
 - 全新V9与V17四worker归档核对通过，401对象零警告，真实SDK部分链接通过；身份见[实现状态](implementation-status.md)。
 - 仅生成策略与身份校验变化，非截图、帧同步或图形音频验收；无新游戏VPK，实机场景仍0/5。
 
+## 本批：生产 Native 入口、短枚举 ABI 与 link 子命令
+
+- 新增生产 Native 入口：真实调用 `rt_boot_start`，并按实际主线程完成与 boot 资源所有权状态等待／释放；不替换原游戏入口。
+- 统一生成 C、Native 运行时和入口的 VitaSDK 短枚举 ABI，保留 `Cpu` 布局／断言及 `original-instructions` 策略；四工作线程全量归档通过。
+- 新增受输入／GID／ABI 校验约束的 `link` 子命令，使用真实 SDK CRT／库完成 ELF 链接和静态核查；未制作 SELF／VPK、未上机，AM／GXM／音视频仍未闭合。
+
 ## 历史
 
 旧变动、失败、告警与设备记录保留在原始 `evidence/`、构建目录、实际文档备份与 Git 历史中，不再复制到当前任务表。源码、游戏输入、参考工程和资源原件未清理。

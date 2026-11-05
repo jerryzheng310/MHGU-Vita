@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Build orchestrator for the Switch game code: AOT generation, then a Vita ARM archive.
 
-Two stages, one per invocation, each writing into a guaranteed-fresh directory:
+Three stages, one per invocation, each writing into a guaranteed-fresh directory:
+generate, archive, and link (link binds the fresh archive to the separate production Native entry).
 
   generate   call this project's maintained AOT generator copy -- tools/aot/gen.py, ported from
              the upstream references/MHGURecomp/tools/gen.py -- over the repacked exefs modules
@@ -61,6 +62,8 @@ Limits this archive does NOT lift (do not read it as "the game runs"):
 usage: gen_game.py generate [--reference DIR] [--game DIR] [--out DIR]
        gen_game.py archive  [--reference DIR] [--generated DIR] [--out DIR]
                             [--vitasdk DIR] [--newlib-headers DIR]
+       gen_game.py link     [--reference DIR] --archive-dir DIR --out DIR
+                            [--vitasdk DIR] [--newlib-headers DIR] [--cc PATH]
 
 Exit codes: 0 done, 90 an input or safety refusal (no build command ran; a --out created just
 before the refusal is left in place, nothing is cleaned up), 91 a build command failed,
@@ -80,7 +83,7 @@ import sys
 from typing import NoReturn
 
 EXIT_REFUSED, EXIT_FAILED, EXIT_SPAWN = 90, 91, 92
-DESCRIPTION = 'Generate the Switch game code with the upstream AOT generator, then cross-compile it into a Vita ARM archive with the Clang ARM front end against the VitaSDK sysroot.'
+DESCRIPTION = 'Generate the Switch game code with the upstream AOT generator, cross-compile it into a Vita ARM archive with the Clang ARM front end against the VitaSDK sysroot, then link that archive with the separate production Native entry and the real VitaSDK CRT/libs into an intermediate game ELF (no SELF/VPK).'
 # The wrapper and the generator it calls run on one and the same real interpreter, so the lz4
 # importlib check below and tools/gen.py see the same site-packages.  Nothing here resolves
 # python3 off PATH: an external venv that invoked `make` stays the interpreter of record.
@@ -113,7 +116,7 @@ INSTRUCTION_POLICY = 'original-instructions'
 # assertions are compiled as generated -- only the front end changed, never the game code.
 GEN_CFLAGS = ['--target=armv7a-none-eabihf', '-std=c11', '-march=armv7-a', '-mtune=cortex-a9',
               '-mthumb', '-mfpu=neon', '-mfloat-abi=hard', '-O1', '-fno-strict-aliasing',
-              '-ffp-contract=off', '-fno-math-errno']
+              '-ffp-contract=off', '-fno-math-errno', '-fshort-enums']
 # Same source set the upstream Makefile hashes for GAMELIB_ID (its GAMELIB_SRCS), resolved through
 # src_path() below: the four AOT tools are THIS project's copies under tools/aot (gen/neon/nso are
 # byte-identical to the reference, lifter.py carries the one Rt=r15 doubleword guard), everything
@@ -204,6 +207,26 @@ def native_extra_flags(rel_src: str) -> list[str]:
 RUNTIME_HEADERS = ('src/aot/include/rt.h', 'src/aot/include/kernel.h', 'src/aot/include/platform.h',
                    'src/aot/include/hle.h', 'src/aot/include/ipc.h', 'src/aot/include/romfs.h',
                    'src/aot/include/boot.h')
+
+# The link stage is not part of the archive/GID source set: it binds the accepted archive to the
+# separate production Native entry and the real VitaSDK CRT/libs.  These are the real SDK start/end
+# files, the explicit libraries the accepted REL already proved, and the current SDK gcc's automatic
+# stub names used only for recording/resolving actual files (the raw -dumpspecs output is kept too;
+# the final map, not this list, proves what the linker really used).
+LINK_ENTRY = 'src/platform/vita/aot_main.c'
+LINK_CFLAGS = ('-march=armv7-a', '-mtune=cortex-a9', '-mthumb', '-mfpu=neon', '-mfloat-abi=hard')
+LINK_FORCE_PTHREAD = ('pthread_cancel', 'pthread_getspecific', 'pthread_key_create',
+                      'pthread_mutex_init', 'pthread_mutex_lock', 'pthread_mutex_unlock',
+                      'pthread_once', 'pthread_setspecific')
+LINK_EXPLICIT_STUBS = ('libSceSysmem_stub.a', 'libSceLibKernel_stub.a',
+                       'libSceKernelThreadMgr_stub.a', 'libSceIofilemgr_stub.a',
+                       'libSceRtc_stub.a', 'libSceAppUtil_stub.a', 'libSceCtrl_stub.a')
+LINK_AUTO_STUBS = ('libSceRtc_stub.a', 'libSceSysmem_stub.a', 'libSceKernelThreadMgr_stub.a',
+                   'libSceKernelModulemgr_stub.a', 'libSceIofilemgr_stub.a',
+                   'libSceProcessmgr_stub.a', 'libSceLibKernel_stub.a', 'libSceNet_stub.a',
+                   'libSceNetCtl_stub.a', 'libSceSysmodule_stub.a')
+LINK_STARTFILES = ('crti.o', 'crtbegin.o', 'crt0.o')
+LINK_ENDFILES = ('crtend.o', 'crtn.o')
 
 
 def repo_root() -> str:
@@ -699,6 +722,473 @@ def stage_archive(a: argparse.Namespace) -> None:
     print(f'gen_game: {rel(archive)} ({len(objs)} objects, GAMELIB_ID {gid})')
 
 
+class LinkError(Exception):
+    """A real link-stage failure: the report keeps the step, child rc, spawn error and raw logs."""
+
+    def __init__(self, state: str, step: str, child_rc: int | None, argv: list[str],
+                 stdout: str, stderr: str, spawn_error: str | None, detail: str):
+        super().__init__(detail)
+        self.state = state
+        self.step = step
+        self.child_rc = child_rc
+        self.argv = argv
+        self.stdout = stdout
+        self.stderr = stderr
+        self.spawn_error = spawn_error
+        self.detail = detail
+
+
+def canonical(path: str) -> str:
+    return os.path.realpath(os.path.abspath(path))
+
+
+def write_report_file(path: str, rec: dict) -> None:
+    with open(path, 'w', newline='\n') as f:
+        json.dump(rec, f, indent=2, sort_keys=True)
+        f.write('\n')
+
+
+def write_report_or_stop(path: str, rec: dict, step: str, child_rc: int | None) -> None:
+    try:
+        write_report_file(path, rec)
+    except OSError as e:
+        os.write(2, f'gen_game link report write failed: step={step} childRc={child_rc!r} '
+                    f'errno={e.errno}: {e}\n'.encode())
+        die(EXIT_FAILED, f'{step}: cannot write {path}: errno={e.errno}: {e}; childRc={child_rc!r}')
+
+
+def run_logged(argv: list[str], stdout_log: str, stderr_log: str,
+               state: str, step: str) -> tuple[int | None, str, str | None]:
+    """One real child; a log-IO failure keeps the actual child rc, and only a subprocess OSError is spawn."""
+    cmd = ('$ ' + ' '.join(argv) + '\n').encode()
+    try:
+        p = subprocess.run(argv, cwd=repo_root(), capture_output=True)
+    except OSError as e:
+        spawn = f'errno={e.errno}: {e}'
+        try:
+            with open(stdout_log, 'ab') as f:
+                f.write(cmd + f'spawn failed: {spawn}\n'.encode())
+            with open(stderr_log, 'ab') as f:
+                f.write(cmd + f'spawn failed: {spawn}\n'.encode())
+        except OSError as le:
+            raise LinkError(state, step, None, argv, stdout_log, stderr_log, spawn,
+                            f'spawn failed: {spawn}; log write also failed: errno={le.errno}: {le}')
+        return None, '', spawn
+    try:
+        with open(stdout_log, 'ab') as f:
+            f.write(cmd)
+            f.write(p.stdout)
+        with open(stderr_log, 'ab') as f:
+            f.write(cmd)
+            f.write(p.stderr)
+    except OSError as e:
+        raise LinkError(state, step, p.returncode, argv, stdout_log, stderr_log, None,
+                        f'log write failed after child rc {p.returncode}: errno={e.errno}: {e}')
+    return p.returncode, p.stdout.decode('utf-8', 'replace'), None
+
+
+def size_or_refuse(path: str, what: str) -> int:
+    try:
+        return os.path.getsize(path)
+    except OSError as e:
+        die(EXIT_REFUSED, f'{what}: cannot stat {path}: errno={e.errno}: {e}')
+
+
+def sha256_or_refuse(path: str, what: str) -> str:
+    try:
+        return sha256_file(path)
+    except OSError as e:
+        die(EXIT_REFUSED, f'{what}: cannot hash {path}: errno={e.errno}: {e}')
+
+
+def sha256_link(path: str, state: str, step: str, argv: list[str],
+                stdout: str, stderr: str, child_rc: int | None) -> str:
+    try:
+        return sha256_file(path)
+    except OSError as e:
+        raise LinkError(state, step, child_rc, argv, stdout, stderr, None,
+                        f'cannot hash {path}: errno={e.errno}: {e}')
+
+
+def sdk_file(gcc: str, name: str, logs: str, libgcc: bool = False) -> str:
+    argv = [gcc] + list(LINK_CFLAGS) + (
+        ['-print-libgcc-file-name'] if libgcc else [f'-print-file-name={name}'])
+    stdout = os.path.join(logs, 'sdk.stdout.log')
+    stderr = os.path.join(logs, 'sdk.stderr.log')
+    rc, text, spawn = run_logged(argv, stdout, stderr, 'preflight-failed', f'sdk-path:{name}')
+    if rc is None:
+        raise LinkError('preflight-failed', f'sdk-path:{name}', None, argv, stdout, stderr,
+                        spawn, f'cannot spawn {argv[0]} while resolving {name}')
+    if rc != 0:
+        raise LinkError('preflight-failed', f'sdk-path:{name}', rc, argv, stdout, stderr, None,
+                        f'{name}: gcc -print-file-name returned rc {rc}')
+    path = text.strip()
+    if not path or not os.path.isfile(path):
+        raise LinkError('preflight-failed', f'sdk-path:{name}', rc, argv, stdout, stderr, None,
+                        f'{name}: SDK path not found: {path!r}')
+    return os.path.abspath(path)
+
+
+def resolve_sdk_inputs(gcc: str, logs: str) -> tuple[list[dict], dict[str, str]]:
+    wanted = [(n, 'startfile') for n in LINK_STARTFILES] + [(n, 'endfile') for n in LINK_ENDFILES]
+    wanted += [('libc.a', 'lib'), ('libm.a', 'lib'), ('libgcc.a', 'libgcc'),
+               ('libpthread.a', 'explicit-lib')]
+    wanted += [(n, 'explicit-lib') for n in LINK_EXPLICIT_STUBS]
+    wanted += [(n, 'auto-lib') for n in LINK_AUTO_STUBS]
+    entries: dict[str, dict] = {}
+    by_key: dict[str, str] = {}
+    stdout = os.path.join(logs, 'sdk.stdout.log')
+    stderr = os.path.join(logs, 'sdk.stderr.log')
+    for name, role in wanted:
+        path = sdk_file(gcc, name, logs, libgcc=(name == 'libgcc.a'))
+        by_key.setdefault(name, path)
+        try:
+            size = os.path.getsize(path)
+            sha = sha256_file(path)
+            mtime = os.stat(path).st_mtime_ns
+        except OSError as e:
+            raise LinkError('preflight-failed', f'sdk-hash:{name}', None, [], stdout, stderr,
+                            None, f'{name}: cannot hash {path}: errno={e.errno}: {e}')
+        entry = entries.setdefault(path, {'key': name, 'path': rel(path), 'roles': [],
+                                          'bytes': size, 'sha256': sha, 'mtime_ns': mtime})
+        if role not in entry['roles']:
+            entry['roles'].append(role)
+    return sorted(entries.values(), key=lambda item: item['path']), by_key
+
+
+def stage_link(a: argparse.Namespace) -> None:
+    """Bind the accepted AOT archive to the separate production Native entry and the real SDK CRT.
+
+    The archive/GID source set is not changed: the entry is a separate strict Native TU compiled
+    here, never added to NATIVE_SRCS or the archive.  The SDK gcc supplies its ordinary automatic
+    crti/crtbegin/crt0 ... crtend/crtn start/end files and its automatic libc/stub group; this stage
+    only adds the explicit group the accepted REL already proved and records what really ran.
+    """
+    ref, archive_dir = ap(a.reference), ap(a.archive_dir)
+    vitasdk = ap(a.vitasdk)
+    cc = resolve_cc(a.cc)
+    gcc = canonical(os.path.join(vitasdk, 'bin', 'arm-vita-eabi-gcc'))
+    ar = canonical(os.path.join(vitasdk, 'bin', 'arm-vita-eabi-ar'))
+    readelf = canonical(os.path.join(vitasdk, 'bin', 'arm-vita-eabi-readelf'))
+    for path, what in ((gcc, 'VitaSDK gcc'), (ar, 'VitaSDK ar'), (readelf, 'VitaSDK readelf')):
+        need_file(path, what)
+    sysroot = os.path.join(vitasdk, 'arm-vita-eabi')
+    if not os.path.isdir(sysroot):
+        die(EXIT_REFUSED, f'missing VitaSDK sysroot: {sysroot}')
+    newlib = ap(a.newlib_headers)
+    if not os.path.isdir(newlib):
+        die(EXIT_REFUSED, f'missing local newlib header override: {newlib}')
+    archive = os.path.join(archive_dir, 'libmhgugame.a')
+    manifest = os.path.join(archive_dir, 'manifest.json')
+    need_file(archive, 'V17 AOT archive')
+    need_file(manifest, 'archive manifest')
+    try:
+        with open(manifest) as f:
+            am = json.load(f)
+    except ValueError as e:
+        die(EXIT_REFUSED, f'{manifest}: not readable JSON ({e})')
+    if not isinstance(am, dict) or am.get('stage') != 'archive':
+        die(EXIT_REFUSED, f'{manifest}: stage is not archive')
+    policy = am.get('instruction_policy')
+    if policy != INSTRUCTION_POLICY:
+        die(EXIT_REFUSED, f'{manifest}: instruction policy {policy!r}, not {INSTRUCTION_POLICY!r}')
+    gid, id_text = gamelib_id(ref, policy)
+    if am.get('gamelib_id') != gid or am.get('gamelib_id_text') != id_text:
+        die(EXIT_REFUSED, f'{manifest}: gid/flag text does not match the current source set')
+    if am.get('gamelib_abi') != 1:
+        die(EXIT_REFUSED, f'{manifest}: gamelib ABI {am.get("gamelib_abi")!r}, not 1')
+    old_archive = am.get('archive')
+    if not isinstance(old_archive, str) or canonical(old_archive) != canonical(archive):
+        die(EXIT_REFUSED, f'{manifest}: archive path does not name {rel(archive)}')
+    archive_bytes = size_or_refuse(archive, 'archive')
+    archive_sha = sha256_or_refuse(archive, 'archive')
+    if am.get('archive_bytes') != archive_bytes:
+        die(EXIT_REFUSED, f'{manifest}: archive bytes do not match {rel(archive)}')
+    if am.get('archive_sha256') != archive_sha:
+        die(EXIT_REFUSED, f'{manifest}: archive sha256 does not match {rel(archive)}')
+    for key, now in (('reference', ref), ('vitasdk', vitasdk), ('sysroot', sysroot),
+                     ('newlib_headers', newlib), ('compiler', cc), ('archiver', ar)):
+        old = am.get(key)
+        if not isinstance(old, str) or canonical(old) != canonical(now):
+            die(EXIT_REFUSED, f'{manifest}: {key} {old!r} is not the actual {rel(now)}')
+    gen_raw = am.get('generated')
+    if not isinstance(gen_raw, str) or not gen_raw:
+        die(EXIT_REFUSED, f'{manifest}: no generated path')
+    gen_dir = ap(gen_raw)
+    if canonical(gen_raw) != canonical(gen_dir) or not os.path.isdir(gen_dir):
+        die(EXIT_REFUSED, f'{manifest}: generated directory is missing: {gen_raw!r}')
+    if am.get('cflags') != GEN_CFLAGS:
+        die(EXIT_REFUSED, f'{manifest}: cflags do not match this build')
+    if am.get('native_cflags') != list(NATIVE_CFLAGS):
+        die(EXIT_REFUSED, f'{manifest}: native cflags do not match this build')
+    if am.get('native_defines') != list(NATIVE_DEFINES):
+        die(EXIT_REFUSED, f'{manifest}: native defines do not match this build')
+    if am.get('native_preinclude_cflags') != list(NATIVE_PREINCLUDE):
+        die(EXIT_REFUSED, f'{manifest}: native preinclude does not match this build')
+    if am.get('native_strict_sources') != list(NATIVE_STRICT):
+        die(EXIT_REFUSED, f'{manifest}: strict native source set does not match this build')
+    if am.get('native_sources') != list(NATIVE_SRCS):
+        die(EXIT_REFUSED, f'{manifest}: native source set does not match this build')
+    if am.get('runtime_headers') != list(RUNTIME_HEADERS):
+        die(EXIT_REFUSED, f'{manifest}: runtime header set does not match this build')
+    expected_extra = {rel_src: native_extra_flags(rel_src) for rel_src in NATIVE_SRCS}
+    if am.get('native_cflags_by_source') != expected_extra:
+        die(EXIT_REFUSED, f'{manifest}: per-source native flags do not match this build')
+    expected_native_sha = {rel_src: sha256_or_refuse(native_path(rel_src), rel_src) for rel_src in NATIVE_SRCS}
+    if am.get('native_source_sha256') != expected_native_sha:
+        die(EXIT_REFUSED, f'{manifest}: native source hashes do not match the current files')
+    expected_hdr_sha = {rel_src: sha256_or_refuse(native_path(rel_src), rel_src) for rel_src in RUNTIME_HEADERS}
+    if am.get('runtime_header_sha256') != expected_hdr_sha:
+        die(EXIT_REFUSED, f'{manifest}: runtime header hashes do not match the current files')
+    runtime_hdr = os.path.join(ref, 'runtime')
+    aot_hdr = aot_include()
+    includes = ['-isystem', newlib, '-I', aot_hdr, '-I', runtime_hdr]
+    if am.get('includes') != includes:
+        die(EXIT_REFUSED, f'{manifest}: include/flag context does not match this build')
+    entry_src = native_path(LINK_ENTRY)
+    need_file(entry_src, 'production Native entry')
+    need_file(os.path.join(aot_hdr, 'boot.h'), 'boot.h')
+    need_file(os.path.join(aot_hdr, 'aot_memory.h'), 'aot_memory.h')
+    gen = read_generation_manifest(gen_dir)
+    if gen.get('reference') != rel(ref) or gen.get('out') != rel(gen_dir):
+        die(EXIT_REFUSED, f'{gen_dir}: generation manifest is for another reference/out')
+    recorded = {m.get('name'): m for m in gen.get('modules') or [] if isinstance(m, dict)}
+    for name, _sub, _base, _hle in MODULES:
+        m = recorded.get(name)
+        if m is None or m.get('rc') != 0 or m.get('table') is not True:
+            die(EXIT_REFUSED, f'{gen_dir}: {name} generation is incomplete')
+    if gen.get('instruction_policy') != policy or gen.get('gamelib_id') != gid:
+        die(EXIT_REFUSED, f'{gen_dir}: policy/gid does not match the archive and current sources')
+    game_raw = gen.get('game')
+    if not isinstance(game_raw, str) or not game_raw:
+        die(EXIT_REFUSED, f'{gen_dir}: generation manifest has no game path')
+    game = ap(game_raw)
+    if canonical(game_raw) != canonical(game) or not os.path.isdir(game):
+        die(EXIT_REFUSED, f'{gen_dir}: game directory is missing: {game_raw!r}')
+    modules_json = os.path.join(os.path.dirname(game), 'modules.json')
+    need_file(modules_json, 'repack module metadata (build ids)')
+    for name, sub, base, _hle in MODULES:
+        m = recorded[name]
+        nso = os.path.join(game, sub)
+        need_file(nso, f'{name} NSO')
+        if m.get('nso') != rel(nso) or m.get('base') != hex(base):
+            die(EXIT_REFUSED, f'{gen_dir}: {name} input path/base does not match the current game tree')
+        if m.get('nso_bytes') != os.path.getsize(nso) or m.get('nso_sha256') != sha256_or_refuse(nso, f'{name} NSO'):
+            die(EXIT_REFUSED, f'{gen_dir}: {name} NSO bytes/sha256 do not match the current input')
+        now = check_build_id(name, nso, modules_json)
+        if m.get('metadata_build_id') != now.get('metadata_build_id') or m.get('header_build_id') != now.get('header_build_id'):
+            die(EXIT_REFUSED, f'{gen_dir}: {name} build id record does not match the current input')
+    sources: list[tuple[str, str]] = []
+    for name, _sub, _base, _hle in MODULES:
+        d = os.path.join(gen_dir, name)
+        if not os.path.isdir(d):
+            die(EXIT_REFUSED, f'{gen_dir}: no generated {name} directory')
+        cs = sorted(f for f in os.listdir(d) if f.endswith('.c'))
+        if not cs:
+            die(EXIT_REFUSED, f'{d}: no generated C')
+        need_file(os.path.join(d, f'{name}_table.c'), f'{name} function table')
+        sources += [(name, f) for f in cs]
+    entry = os.path.join(ref, 'tools', 'gamelib_entry.c')
+    need_file(entry, 'upstream game library entry')
+    expected = [rel(os.path.join(gen_dir, module, fn)) for module, fn in sources]
+    expected.append(rel(entry))
+    expected += [rel(native_path(rel_src)) for rel_src in NATIVE_SRCS]
+    recs = am.get('compile')
+    if not isinstance(recs, list) or len(recs) != am.get('objects') or am.get('objects') != len(expected):
+        die(EXIT_REFUSED, f'{manifest}: compile record count/source set does not match the archive')
+    if [r.get('source') for r in recs] != expected:
+        die(EXIT_REFUSED, f'{manifest}: compile record source order does not match the current tree')
+    if any(r.get('state') != 'ok' or r.get('compilerRc') != 0 for r in recs):
+        die(EXIT_REFUSED, f'{manifest}: a compile record is not ok/rc0')
+    driver_path = os.path.abspath(__file__)
+    driver_sha = sha256_or_refuse(driver_path, 'driver')
+    cc_sha = sha256_or_refuse(cc, 'compiler')
+    entry_bytes = size_or_refuse(entry_src, 'entry')
+    entry_sha = sha256_or_refuse(entry_src, 'entry')
+    out = fresh_out(ap(a.out), [ref, archive_dir, gen_dir, vitasdk, newlib])
+    logs = os.path.join(out, 'logs')
+    report_path = os.path.join(out, 'link-report.json')
+    elf = os.path.join(out, 'mhgugame-native.elf')
+    map_path = os.path.join(out, 'mhgugame-native.map')
+    report: dict = {
+        'stage': 'link', 'state': 'started', 'out': rel(out),
+        'archive': rel(archive), 'archive_bytes': archive_bytes,
+        'archive_sha256': archive_sha, 'gamelib_id': gid, 'gamelib_id_text': id_text,
+        'instruction_policy': policy, 'gamelib_abi': 1,
+        'driver': {'path': rel(driver_path), 'sha256': driver_sha},
+        'compiler': {'path': rel(cc), 'sha256': cc_sha,
+                     'note': 'current compiler binary hash; the archive manifest records the path, not this hash'},
+        'entry': {'path': rel(entry_src), 'bytes': entry_bytes,
+                  'sha256': entry_sha, 'argv': None,
+                  'stdout': None, 'stderr': None, 'rc': None},
+        'link': {'argv': None, 'stdout': None, 'stderr': None, 'rc': None},
+        'sdk_inputs': [], 'sdk_specs': None,
+        'outputs': {'elf': rel(elf), 'map': rel(map_path), 'report': rel(report_path)},
+        'checks': {'policy': policy, 'gid': gid, 'archive_sha256': archive_sha,
+                   'source_set': True, 'flags': True, 'nsos': True,
+                   'sdk_inputs': False, 'archive_members': False, 'abi': False},
+        'postlink': {'owner': 'parent', 'required': [
+            'nm -g --format=posix: no strong U; _start/main defined; __start/__stop_{services,hle_impls} defined',
+            'readelf -SW: combined hle_impls=560, services=40, .ARM.exidx size>0; no separate input-240 section claim',
+            'readelf -sW: __exidx_start/__exidx_end defined and ordered',
+            'nm/readelf relocs: the 30 input entries are a real subset of the combined 69+8B anchor',
+            'objdump -d --disassemble=main: real call to rt_boot_start',
+            'map: crti/crtbegin/crt0/crtend/crtn and all libs recorded',
+        ]},
+        'failure': None,
+        'boundaries': ['NoSELFNoVPKNoDeviceOrGameRun', 'NoGCNoDummySymbolsOrEmptyRegistries',
+                       'AutomaticSdkStartfilesNoManualCrt0OrNostdlib',
+                       'ExplicitGroupMirrorsAcceptedREL', 'GccAutoStubsRecordedNotManuallyAdded',
+                       'LinkedStateMeansLdRc0Only_NotAcceptedOrPlayable'],
+    }
+    write_report_or_stop(report_path, report, 'started', None)
+    try:
+        try:
+            os.makedirs(logs, exist_ok=True)
+        except OSError as e:
+            raise LinkError('preflight-failed', 'mkdir-logs', None, [], '', '', None,
+                            f'cannot create {logs}: errno={e.errno}: {e}')
+        sdk_entries, sdk_by_key = resolve_sdk_inputs(gcc, logs)
+        report['sdk_inputs'] = sdk_entries
+        report['checks']['sdk_inputs'] = True
+        specs_stdout = os.path.join(logs, 'sdk-specs.stdout.log')
+        specs_stderr = os.path.join(logs, 'sdk-specs.stderr.log')
+        specs_argv = [gcc] + list(LINK_CFLAGS) + ['-dumpspecs']
+        rc, _specs_text, spawn = run_logged(specs_argv, specs_stdout, specs_stderr,
+                                            'preflight-failed', 'sdk-specs')
+        if rc is None:
+            raise LinkError('preflight-failed', 'sdk-specs', None, specs_argv, specs_stdout,
+                            specs_stderr, spawn, 'gcc -dumpspecs could not be spawned')
+        if rc != 0:
+            raise LinkError('preflight-failed', 'sdk-specs', rc, specs_argv, specs_stdout,
+                            specs_stderr, None, f'gcc -dumpspecs rc {rc}')
+        report['sdk_specs'] = {
+            'argv': specs_argv, 'stdout': rel(specs_stdout),
+            'sha256': sha256_link(specs_stdout, 'preflight-failed', 'sdk-specs-hash',
+                                  specs_argv, specs_stdout, specs_stderr, rc),
+            'gcc': {'path': rel(gcc),
+                    'sha256': sha256_link(gcc, 'preflight-failed', 'gcc-hash',
+                                          specs_argv, specs_stdout, specs_stderr, rc)},
+            'auto_stub_resolution': 'fixed current-SDK list only; the final map proves actual participation',
+        }
+        members_stdout = os.path.join(logs, 'archive-members.stdout.log')
+        members_stderr = os.path.join(logs, 'archive-members.stderr.log')
+        members_argv = [ar, 't', archive]
+        rc, members_text, spawn = run_logged(members_argv, members_stdout, members_stderr,
+                                             'preflight-failed', 'archive-members')
+        if rc is None:
+            raise LinkError('preflight-failed', 'archive-members', None, members_argv,
+                            members_stdout, members_stderr, spawn, 'ar t could not be spawned')
+        if rc != 0:
+            raise LinkError('preflight-failed', 'archive-members', rc, members_argv,
+                            members_stdout, members_stderr, None, f'ar t rc {rc}')
+        members = [line for line in members_text.splitlines() if line]
+        expected_members = [os.path.basename(str(r.get('object', ''))) for r in recs]
+        if members != expected_members:
+            raise LinkError('preflight-failed', 'archive-members', rc, members_argv,
+                            members_stdout, members_stderr, None,
+                            'archive member order/set does not match the manifest compile records')
+        report['checks']['archive_members'] = True
+        abi_stdout = os.path.join(logs, 'archive-abi.stdout.log')
+        abi_stderr = os.path.join(logs, 'archive-abi.stderr.log')
+        abi_argv = [readelf, '-h', '-A', archive]
+        rc, abi_text, spawn = run_logged(abi_argv, abi_stdout, abi_stderr,
+                                         'preflight-failed', 'archive-abi')
+        if rc is None:
+            raise LinkError('preflight-failed', 'archive-abi', None, abi_argv, abi_stdout,
+                            abi_stderr, spawn, 'readelf could not be spawned')
+        if rc != 0:
+            raise LinkError('preflight-failed', 'archive-abi', rc, abi_argv, abi_stdout,
+                            abi_stderr, None, f'readelf rc {rc}')
+        abi_lines = abi_text.splitlines()
+        n_elf32 = sum(1 for line in abi_lines if 'Class:' in line and 'ELF32' in line)
+        n_v7 = sum(1 for line in abi_lines if 'Tag_CPU_arch:' in line and 'v7' in line)
+        n_vfp = sum(1 for line in abi_lines if 'Tag_ABI_VFP_args:' in line and 'VFP registers' in line)
+        if (n_elf32, n_v7, n_vfp) != (am['objects'],) * 3:
+            raise LinkError('preflight-failed', 'archive-abi', rc, abi_argv, abi_stdout,
+                            abi_stderr, None,
+                            f'ABI counts ELF32={n_elf32} v7={n_v7} VFP={n_vfp}, expected {am["objects"]} each')
+        report['checks']['abi'] = {'elf32': n_elf32, 'v7': n_v7, 'vfp': n_vfp}
+        entry_obj = os.path.join(out, 'obj', 'aot_main.o')
+        entry_stdout = os.path.join(logs, 'aot_main.stdout.log')
+        entry_stderr = os.path.join(logs, 'aot_main.stderr.log')
+        compile_argv = ([cc] + GEN_CFLAGS + [f'--sysroot={sysroot}'] + includes +
+                        list(NATIVE_CFLAGS) + list(NATIVE_DEFINES) + list(NATIVE_PREINCLUDE) +
+                        ['-c', entry_src, '-o', entry_obj])
+        try:
+            os.makedirs(os.path.dirname(entry_obj), exist_ok=True)
+        except OSError as e:
+            raise LinkError('compile-failed', 'mkdir-obj', None, compile_argv,
+                            entry_stdout, entry_stderr, None,
+                            f'cannot create {os.path.dirname(entry_obj)}: errno={e.errno}: {e}')
+        link_argv = ([gcc] + list(LINK_CFLAGS) +
+                     ['-Wl,-q', '-Wl,--no-gc-sections', f'-Wl,-Map,{map_path}', '-o', elf, entry_obj,
+                      '-Wl,--whole-archive', archive, '-Wl,--no-whole-archive'] +
+                     [f'-Wl,-u,{sym}' for sym in LINK_FORCE_PTHREAD] +
+                     ['-Wl,--start-group', sdk_by_key['libpthread.a']] +
+                     [sdk_by_key[name] for name in LINK_EXPLICIT_STUBS] +
+                     ['-lc', '-lm', '-lgcc', '-Wl,--end-group'])
+        report['entry']['argv'] = compile_argv
+        report['link']['argv'] = link_argv
+        report['entry']['stdout'] = rel(entry_stdout)
+        report['entry']['stderr'] = rel(entry_stderr)
+        report['state'] = 'preflight'
+        write_report_or_stop(report_path, report, 'preflight', None)
+        rc, _entry_out, spawn = run_logged(compile_argv, entry_stdout, entry_stderr,
+                                           'compile-failed', 'compile')
+        report['entry']['rc'] = rc
+        if rc is None:
+            raise LinkError('compile-failed', 'compile', None, compile_argv, entry_stdout,
+                            entry_stderr, spawn, 'entry compiler could not be spawned')
+        if rc != 0:
+            raise LinkError('compile-failed', 'compile', rc, compile_argv, entry_stdout,
+                            entry_stderr, None, f'entry compile rc {rc}')
+        report['state'] = 'compiled'
+        write_report_or_stop(report_path, report, 'compiled', rc)
+        link_stdout = os.path.join(logs, 'link.stdout.log')
+        link_stderr = os.path.join(logs, 'link.stderr.log')
+        report['link']['stdout'] = rel(link_stdout)
+        report['link']['stderr'] = rel(link_stderr)
+        rc, _link_out, spawn = run_logged(link_argv, link_stdout, link_stderr,
+                                          'link-failed', 'link')
+        report['link']['rc'] = rc
+        if rc is None:
+            raise LinkError('link-failed', 'link', None, link_argv, link_stdout,
+                            link_stderr, spawn, 'SDK gcc link could not be spawned')
+        if rc != 0:
+            raise LinkError('link-failed', 'link', rc, link_argv, link_stdout,
+                            link_stderr, None, f'SDK gcc link rc {rc}')
+        if not os.path.isfile(elf):
+            raise LinkError('link-failed', 'elf-missing', rc, link_argv, link_stdout,
+                            link_stderr, None, 'link rc 0 but no ELF was produced')
+        try:
+            elf_bytes = os.path.getsize(elf)
+        except OSError as e:
+            raise LinkError('link-failed', 'elf-stat', rc, link_argv, link_stdout,
+                            link_stderr, None, f'cannot stat {elf}: errno={e.errno}: {e}')
+        if elf_bytes == 0:
+            raise LinkError('link-failed', 'elf-empty', rc, link_argv, link_stdout,
+                            link_stderr, None, 'link rc 0 but the ELF is empty')
+        report['outputs']['elf_bytes'] = elf_bytes
+        report['outputs']['elf_sha256'] = sha256_link(elf, 'link-failed', 'elf-hash',
+                                                      link_argv, link_stdout, link_stderr, rc)
+        report['state'] = 'linked'
+        write_report_or_stop(report_path, report, 'linked', rc)
+        print(f'gen_game: {rel(elf)} (link rc 0; not accepted/playable; no SELF/VPK/device run)')
+    except LinkError as e:
+        if e.step == 'compile':
+            report['entry']['rc'] = e.child_rc
+        elif e.step == 'link':
+            report['link']['rc'] = e.child_rc
+        report['state'] = e.state
+        report['failure'] = {'step': e.step, 'childRc': e.child_rc, 'spawnError': e.spawn_error,
+                             'argv': e.argv, 'stdout': e.stdout, 'stderr': e.stderr,
+                             'detail': e.detail}
+        write_report_or_stop(report_path, report, e.step, e.child_rc)
+        code = EXIT_SPAWN if e.child_rc is None and e.spawn_error is not None else EXIT_FAILED
+        die(code, f'{e.step}: {e.detail}; see {rel(report_path)}')
+
+
 def main() -> int:
     root = repo_root()
     p = argparse.ArgumentParser(description=DESCRIPTION)
@@ -721,8 +1211,25 @@ def main() -> int:
     a.add_argument('--jobs', type=int, choices=range(1, 5), default=1,
                    help='ARM C compile workers for this archive (1..4, default 1); each TU keeps its own '
                         'stdout/stderr logs and ar member order stays the source-list order')
+    l = sub.add_parser('link', help='link the fresh archive with the separate production Native entry into an intermediate game ELF')
+    l.add_argument('--reference', default=os.path.join(root, 'references', 'MHGURecomp'))
+    l.add_argument('--archive-dir', required=True,
+                   help='directory holding the accepted libmhgugame.a and its manifest.json')
+    l.add_argument('--out', required=True,
+                   help='fresh directory for the intermediate ELF, map and link report')
+    l.add_argument('--vitasdk', default=os.environ.get('VITASDK', '/usr/local/vitasdk'))
+    l.add_argument('--newlib-headers',
+                   default=os.path.join(root, 'build', 'vita-local-deps', 'vita-newlib-headers-0da3cb1dbdb8'))
+    l.add_argument('--cc', default='clang',
+                   help='ARM C front end for the separate production Native entry; the link itself is '
+                        'the real VitaSDK gcc with its ordinary automatic startfiles')
     args = p.parse_args()
-    (stage_generate if args.stage == 'generate' else stage_archive)(args)
+    if args.stage == 'generate':
+        stage_generate(args)
+    elif args.stage == 'archive':
+        stage_archive(args)
+    else:
+        stage_link(args)
     return 0
 
 
