@@ -140,6 +140,7 @@ NATIVE_SRCS = ('src/platform/vita/aot_memory.c', 'src/platform/vita/native_mutex
                'src/platform/vita/platform_vita.c', 'src/aot/runtime/kernel.c',
                'src/aot/runtime/dispatch.c', 'src/aot/runtime/simd_int.c',
                'src/aot/runtime/neon.c', 'src/aot/runtime/ipc.c',
+               'src/aot/runtime/time.c',
                'src/aot/runtime/fs.c', 'src/aot/runtime/romfs.c',
                'src/aot/hle/libc.c', 'src/aot/hle/abort.c')
 # This project's own bridge/loader/static-binder/kernel/dispatch C gets no warning suppression at all:
@@ -160,6 +161,7 @@ NATIVE_STRICT = ('src/platform/vita/aot_memory.c', 'src/aot/runtime/loader.c',
                  'src/aot/runtime/gamelib_static.c', 'src/aot/runtime/kernel.c',
                  'src/aot/runtime/dispatch.c', 'src/aot/runtime/simd_int.c',
                  'src/aot/runtime/neon.c', 'src/aot/runtime/ipc.c',
+                 'src/aot/runtime/time.c',
                  'src/aot/runtime/fs.c', 'src/aot/runtime/romfs.c',
                  'src/aot/hle/libc.c', 'src/aot/hle/abort.c')
 GAMELIB_STATIC = 'src/aot/runtime/gamelib_static.c'
@@ -538,7 +540,8 @@ def stage_archive(a: argparse.Namespace) -> None:
         'c_files': counts | {'gamelib_entry.c': 1, 'aot_memory.c': 1, 'native_mutex.c': 1,
                               'loader.c': 1, 'gamelib_static.c': 1, 'platform_vita.c': 1,
                               'kernel.c': 1, 'dispatch.c': 1, 'simd_int.c': 1, 'neon.c': 1,
-                              'ipc.c': 1, 'fs.c': 1, 'romfs.c': 1, 'libc.c': 1, 'abort.c': 1},
+                              'ipc.c': 1, 'time.c': 1, 'fs.c': 1, 'romfs.c': 1, 'libc.c': 1,
+                              'abort.c': 1},
         'native_sources': list(NATIVE_SRCS),
         'native_source_sha256': {rel_src: sha256_file(native_path(rel_src)) for rel_src in NATIVE_SRCS},
         'native_strict_sources': list(NATIVE_STRICT),
@@ -560,7 +563,10 @@ def stage_archive(a: argparse.Namespace) -> None:
                 'tables, hooks and profiler; a known original Nintendo media subsdk0 is recognized by its '
                 'full 32-byte id but is NOT mapped or executed, and native media HLE is still required; '
                 'unknown mod/subsdk/NRO inputs are rejected, with no interpreter; there is no boot/main '
-                'caller and no hid/time/audio/AM service; the fsp-srv RomFS/save/SD file systems are '
+                'caller and no hid/audio/AM service; time.c is a real RTC/RNG/steady provider, but its '
+                'shared clock is published only after the local, steady and genuine network contexts were '
+                'all initialized from native samples, so offline Network time is not claimed and the local/'
+                'steady services stay independent; the fsp-srv RomFS/save/SD file systems are '
                 'compiled in but their native roots are never set here, so the archive is not a playable game',
     })
     print(f'gen_game: {rel(archive)} ({len(objs)} objects, GAMELIB_ID {gid})')

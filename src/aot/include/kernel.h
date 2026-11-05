@@ -92,6 +92,13 @@ extern KThread *g_waitlist;
 
 KObject *handle_get(uint32_t h);
 uint32_t kernel_new_handle(KObject *o);
+/* IPC copy descriptors: add one reference to a shared-memory object and publish it as a fresh
+ * opaque guest handle.  The source lookup, the empty-slot precheck, refs++ and the publication are
+ * one g_klock critical section; only KOBJ_SHMEM is copyable in this slice, so THREAD/SESSION/EVENT
+ * copies are refused instead of sharing a lifecycle.  Returns the existing Result codes
+ * (R_INVALID_HANDLE, R_INVALID_STATE, R_OUT_OF_RESOURCE, R_INVALID_ADDRESS), never a bool and never
+ * a FATAL; on failure *out stays 0, no reference is added and no slot is taken. */
+uint32_t kernel_duplicate_handle(uint32_t src, uint32_t *out);
 bool kernel_close_handle(uint32_t h);  // close one handle: orphaned SESSION is released after g_klock
 KObject *kernel_session_acquire(uint32_t h);  // g_klock: handle lookup + one request hold, SESSION only
 void kernel_session_release(KObject *o);      // drop the hold; last ref+hold detaches outside g_klock
@@ -104,11 +111,15 @@ uint32_t kernel_current_thread_handle(void);
 Cpu *kernel_current_cpu(void);
 KThread *kernel_current_thread(void);
 KEvent *kernel_create_event_pair(uint32_t *writable, uint32_t *readable);
-/* Native-service shared memory: create returns the native owner pointer and one guest handle.  The
- * owner release is one-shot and clears the caller's pointer only when the creator reference was
- * consumed (a late Free/unlock failure still consumes it); map records keep the object alive after a
- * handle closes.  native_begin/end is the only creator access window: a checked lease value-pin token,
- * no raw lease base. */
+/* Native-service shared memory: out_owner is required; out_handle == NULL creates the native
+ * owner/lease only (no guest template handle), while a non-NULL out_handle requests both the owner and
+ * one guest handle.  If the requested guest handle cannot be published after the lease and creator
+ * reference were committed, this returns MHGU_AOT_ERR_FULL with *out_owner still valid and *out_handle
+ * 0; the caller must release that owner like any committed owner, so the native ownership/lease is
+ * never lost.  On other failures *out_owner is NULL.  The owner release is one-shot and clears the
+ * caller's pointer only when the creator reference was consumed (a late Free/unlock failure still
+ * consumes it); map records keep the object alive after a handle closes.  native_begin/end is the only
+ * creator access window: a checked lease value-pin token, no raw lease base. */
 mhgu_aot_result kernel_create_shared_memory(uint32_t size, uint32_t guest_max_perm,
                                             void (*on_map)(KSharedMem *), KSharedMem **out_owner,
                                             uint32_t *out_handle);
@@ -116,6 +127,17 @@ mhgu_aot_result kernel_shmem_release_owner(KSharedMem **owner);
 mhgu_aot_result kernel_shmem_native_begin(KSharedMem *s, uint32_t offset, uint32_t size,
                                           uint32_t access, void **out_ptr, mhgu_aot_pin *out_pin);
 mhgu_aot_result kernel_shmem_native_end(KSharedMem *s, mhgu_aot_pin *pin);
+/* Native response holds for copy descriptors.  retain: the caller's creator reference or live hold
+ * keeps the KSharedMem* valid while g_klock increments obj.holds; only KOBJ_SHMEM is accepted.
+ * allocate_guest_handle_from_held_shared: while that response hold is live, scan the handle table,
+ * refs++ and publish a fresh opaque guest handle for the same shared object in one g_klock section; a
+ * full table is R_OUT_OF_RESOURCE (non-fatal, *out stays 0), never a FATAL.  release: drop exactly one
+ * response hold under g_klock; the last ref+hold follows the accepted destroy/pending path outside
+ * g_klock, so no Native callback runs under the lock; a destroy failure is logged/parked by that path
+ * (the helper cannot fail a response that already committed). */
+void kernel_retain_response_shared(KSharedMem *s);
+uint32_t kernel_allocate_guest_handle_from_held_shared(KSharedMem *s, uint32_t *out);
+void kernel_release_response_shared(KSharedMem *s);
 int kernel_stack_callers(uint32_t sp, char *line, size_t size);  // " addr addr ...": the game's calls, from the stack
 void kernel_log_guest_stack(const char *tag, const Cpu *c);       // logs tag, lr and those callers
 uint32_t kernel_heap_size(void);

@@ -120,6 +120,27 @@ typedef struct RtFsRoots {
 bool rt_fs_set_roots(const RtFsRoots *roots);
 bool rt_fs_ready(void);
 
+// ---- time.c: real RTC/RNG/steady provider (deliberately no boot caller)
+// init/ready/shutdown and the network/uuid availability are separate: ready() means the local device
+// RTC, the SDK tick resolution, the 1970 epoch tick, the steady clock and the real random uuid were
+// initialized; a network failure leaves that base usable but network_ready() false.  network_ready()
+// means a real positive network tick sample was initialized; it never claims the network is online.
+// A first successful init returns 0 even when the optional network sample failed (a real SDK failure
+// stays visible through last_error()); calling init again while ready retries the real network sample
+// and returns its raw native error when it still fails.  cmd20 and the network clock retry the sample
+// under the time lock instead of encoding a zero or ordinary-RTC network context.  init/shutdown
+// return 0 on success, a raw VitaSDK code (<0) from the failing sceRtc*/sceKernelGetRandomNumber call,
+// or an mhgu_aot_status (>0) from the time provider or its bridge.  last_error returns only the raw
+// SDK code (<0) of the last real sceRtc*/sceKernelGetRandomNumber/sceAppUtilSystemParamGetInt
+// failure and is sticky: internal validation/bridge statuses never write it, a later success does
+// not clear it, guest input/result errors never write it, and 0 only means no native failure has
+// occurred.  It is not a latest-operation status.
+int rt_time_init(void);
+bool rt_time_ready(void);
+bool rt_time_network_ready(void);
+int rt_time_last_error(void);
+int rt_time_shutdown(void);
+
 #ifdef __cplusplus
 }
 #endif

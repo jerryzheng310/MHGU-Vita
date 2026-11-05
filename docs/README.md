@@ -10,7 +10,7 @@
 
 **一行现状**：`gen-game`／`vita-game` 已实际跑通，项目维护的基准生成器副本已产出 main／sdk C 与 ARM 静态归档 `libmhgugame.a`，但**无最终链接、无 ELF／VPK、无运行**；Vita 生产入口仍链接旧解码执行器（`src/app/vita_main.c`），`src/recompiled/` 手写模块未接生产；CG／菜单／GXM／音频均未设备验收。产物、通用发射修复与待接入边界只写在[实际状态](implementation-status.md)。下一实机节点是原版 CG → 可操作原版菜单（含音效）。
 
-**本批 Native 共享内存 lease**：`src/aot/include/{aot_memory.h,kernel.h}` 与 `src/platform/vita/aot_memory.c`、`src/aot/runtime/kernel.c` 把 NativeService 创建的共享对象接到真实 `sceKernelAllocMemBlock(USER_RW)` lease；Horizon `MapSharedMemory`(0x13)／`UnmapSharedMemory`(0x14) 按匹配 sdk.nso 的公开 wrapper＋实际 `_UnmapEjPvj` PLT relocation 的真实 ABI 实现。`GuestCreateSharedMemory`／`TransferMemory`／Physical 等仍非 0 不支持；服务注册仍只有 `sm:`＋`fsp-srv`，时间／HID 未注册、clock／context／ring 未填。FS 的 cmd22、临时文件 live 时 Commit、journal 递归 Delete/Clean、同 root 并行挂载限制不变。**仍无 boot caller**，生产入口是旧解码器。产物与证据见[实际状态](implementation-status.md)。
+**本批 Native 共享内存 lease**：`src/aot/include/{aot_memory.h,kernel.h}` 与 `src/platform/vita/aot_memory.c`、`src/aot/runtime/kernel.c` 把 NativeService 创建的共享对象接到真实 `sceKernelAllocMemBlock(USER_RW)` lease；Horizon `MapSharedMemory`(0x13)／`UnmapSharedMemory`(0x14) 按匹配 sdk.nso 的公开 wrapper＋实际 `_UnmapEjPvj` PLT relocation 的真实 ABI 实现。`GuestCreateSharedMemory`／`TransferMemory`／Physical 等仍非 0 不支持；服务注册现有 `sm:`／`fsp-srv`／`time:u`／`time:a`／`time:s`，时间已接真 RTC64／steady／随机 source ID／原生 NetworkTick，HID 仍未注册、ctrl ring 未填。FS 的 cmd22、临时文件 live 时 Commit、journal 递归 Delete/Clean、同 root 并行挂载限制不变。**仍无 boot caller**，生产入口是旧解码器。产物与证据见[实际状态](implementation-status.md)。
 
 | 文档 | 用途 |
 | --- | --- |

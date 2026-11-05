@@ -101,6 +101,28 @@ void ipc_return_object(IpcResp *resp, Service *s) {
     resp->objects[resp->nobjects++] = s;
 }
 
+bool ipc_return_shared_memory(IpcResp *resp, KSharedMem *s) {
+    if (!resp || !s || resp->ncopy < 0 || resp->ncopy >= IPC_MAX_BUFS) return false;
+    kernel_retain_response_shared(s);
+    // Temporary internal placeholder: the encoder allocates the real guest handle only after the
+    // whole Need/shape check, so a 0 here is never written to the guest.
+    resp->copy_handles[resp->ncopy] = 0u;
+    resp->held_copy_sources[resp->ncopy] = s;
+    resp->ncopy++;
+    return true;
+}
+
+// Every response exit runs this once: clear the response slot before dropping its kernel hold, so a
+// late error cannot release the same shared object twice.
+static void release_held_copy_sources(IpcResp *resp) {
+    for (int i = 0; i < resp->ncopy; i++) {
+        KSharedMem *s = resp->held_copy_sources[i];
+        resp->held_copy_sources[i] = NULL;
+        if (s) kernel_release_response_shared(s);
+    }
+    resp->ncopy = 0;
+}
+
 static void release_objects(IpcResp *resp) {
     for (int i = 0; i < resp->nobjects; i++) service_release(resp->objects[i]);
     resp->nobjects = 0;
@@ -281,7 +303,8 @@ int ipc_handle_request_buffer(Cpu *c, uint32_t handle, uint32_t guest, uint32_t 
     _Alignas(16) uint32_t msg[IPC_BUF_MAX / 4];
     uint8_t *msg8 = (uint8_t *)msg;
     int fail_result = R_INVALID_STATE;
-    uint32_t fresh_handles[IPC_MAX_BUFS] = {0};
+    // Copy duplicates plus move handles: 8 copy + 8 move descriptors is the shape-checked maximum.
+    uint32_t fresh_handles[2 * IPC_MAX_BUFS] = {0};
     int nfresh_handles = 0;
     Service *fresh_domain_objs[IPC_MAX_BUFS] = {0};
     uint32_t fresh_domain_ids[IPC_MAX_BUFS] = {0};
@@ -559,6 +582,7 @@ write_response:;
         release_objects(&resp);
         discard_response_resources(dom_ptr, fresh_handles, &nfresh_handles,
                                    fresh_domain_objs, fresh_domain_ids, &nfresh_domain);
+        release_held_copy_sources(&resp);
         kernel_session_release(o);
         return R_INVALID_STATE;
     }
@@ -637,6 +661,29 @@ write_response:;
         resp.nobjects = 0;
     }
 
+    /* Copy descriptors name either a response-held native shared object or a legacy numeric handle the
+     * service holds.  After the whole response shape and Need are known to fit, give the guest its own
+     * reference: a held source exports a fresh guest handle from that same object (capacity was checked
+     * above, so no copy exists before this point), while the legacy path keeps kernel_duplicate_handle.
+     * Only this response's value changes; the copy descriptor opcode and the source are untouched.  A
+     * failure takes the common fail path, which reclaims the copies made so far plus any just-published
+     * domain objects and releases the response holds once, before anything is written to the guest. */
+    for (int i = 0; i < resp.ncopy; i++) {
+        uint32_t dup = 0;
+        uint32_t dr;
+        if (resp.held_copy_sources[i] != NULL)
+            dr = kernel_allocate_guest_handle_from_held_shared(resp.held_copy_sources[i], &dup);
+        else
+            dr = kernel_duplicate_handle(resp.copy_handles[i], &dup);
+        if (dr != R_OK_) {
+            LOG("[ipc] copy descriptor %x export failed: %x\n", resp.copy_handles[i], dr);
+            fail_result = (int)dr;  // the specific KernelResult: a non-zero transport failure
+            goto fail;
+        }
+        resp.copy_handles[i] = dup;
+        fresh_handles[nfresh_handles++] = dup;
+    }
+
     memset(msg, 0, size);
     uint32_t *w = msg;
     int ndomain_out = dom ? out_objects : 0;
@@ -678,12 +725,15 @@ write_response:;
         // possibly partial guest bytes are not rolled back and the response is invalid.
         discard_response_resources(dom_ptr, fresh_handles, &nfresh_handles,
                                    fresh_domain_objs, fresh_domain_ids, &nfresh_domain);
+        release_held_copy_sources(&resp);
         kernel_session_release(o);
         return R_INVALID_ADDRESS;
     }
     // The response is delivered: these new handles/IDs are now the guest's, so nothing is closed.
+    // The response holds end here; the fresh guest refs keep each exported shared object alive.
     nfresh_handles = 0;
     nfresh_domain = 0;
+    release_held_copy_sources(&resp);
     kernel_session_release(o);
     return R_OK_;
 
@@ -691,6 +741,7 @@ fail:
     release_objects(&resp);
     discard_response_resources(dom_ptr, fresh_handles, &nfresh_handles,
                                fresh_domain_objs, fresh_domain_ids, &nfresh_domain);
+    release_held_copy_sources(&resp);
     kernel_session_release(o);
     return fail_result;
 }

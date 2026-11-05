@@ -29,6 +29,10 @@ typedef struct IpcResp {
     uint32_t data_size;
     uint32_t copy_handles[8], move_handles[8];
     int ncopy, nmove;
+    // Native-only source holds for copy descriptors (not part of the guest wire format).  A non-NULL
+    // entry is a shared object this response keeps alive until the encoder exports a fresh guest
+    // handle or every failure path releases it; copy_handles[] stays a temporary internal placeholder.
+    KSharedMem *held_copy_sources[8];
     Service *objects[8];
     int nobjects;
     bool failed;  // malformed request or response encode failure: no legal SFCO response
@@ -77,6 +81,10 @@ static inline IpcBuf *in_buf(IpcReq *req, int i) {
 Service *service_new(const char *name, ServiceHandler h, void *state);
 Service *service_lookup(const char *name);
 void ipc_return_object(IpcResp *resp, Service *s);
+/* Native response copy descriptor for a shared object the handler already owns: capacity-check first,
+ * take one kernel response hold, and append a temporary copy slot whose guest handle is allocated only
+ * by the encoder after the Need/shape check.  false: full response or NULL, nothing was retained. */
+bool ipc_return_shared_memory(IpcResp *resp, KSharedMem *s);
 int ipc_handle_request(Cpu *c, uint32_t handle);
 int ipc_handle_request_buffer(Cpu *c, uint32_t handle, uint32_t guest, uint32_t size);
 

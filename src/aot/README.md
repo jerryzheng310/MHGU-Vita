@@ -26,6 +26,8 @@ stable across a call. One real kernel mutex from src/platform/vita/native_mutex.
 copies and table changes; a block whose base the kernel never returned, or whose last free failed, stays
 owned until mhgu_aot_shutdown. Guest permissions are source metadata; the real memory is USER_RW. NativeService-created shared objects use a real USER_RW lease: sceKernelAllocMemBlock/GetBase and zeroing must succeed before a token is issued (64 generations x 64 slots, native pins 64 values x 256 slots, UID 0 valid); native creator owner, guest handle, map refs and API/access holds are independent, close order does not free live blocks, and native pointers are stable only inside explicit begin/end pins, not a cross-thread guest borrow. Horizon MapSharedMemory (0x13) takes handle/addr/size/perm and UnmapSharedMemory (0x14) r0 handle, r1 address, r2 size, matching the sdk.nso nn::os wrapper and the actual `_UnmapEjPvj` PLT relocation; the same object handle and exact map record/backing/token/size/perm are checked, guest VA 0 is legal when used, whole-object offset 0, at most four guest maps with different bases, guest perms 1/3 as a subset of the factory GuestMax, and other/partial/duplicate maps are non-zero. Release/close/unmap consume the real inout result once; native pins report BUSY; a failed free keeps the original UID/used/nbyte pending for a later allocation activity, NativeError stays separate from SwitchResult, and committed Map/Unmap record bytes_completed; an unlock error is non-zero fail closed with the actual native error stored and unsafe onmap/destructor skipped, without claiming recovery or cleaned resources.
 
+Time and copy handles: the real Vita time provider is wired (RTC64, steady, random source ID, native NetworkTick) and registers sm:/fsp-srv/time:u/a/s, while HID is not registered. Shared cmd20 returns one immutable snapshot only after local/steady/network are all truly initialised and the native pin has been consumed; network-not-ready is explicit non-zero, local/steady stay independent and later network-dependent requests resample, and the clock snapshot does not claim external RTC changes or periodic refresh. Native creator-only owner plus IPC response object hold; a fresh copy guest handle is allocated only after capacity confirmation and its copy descriptor kept; failure reclaims only that batch's fresh copies/holds, never a private template number or delivered copies/maps, and a full table is non-FATAL with partial owners still reachable. MyRule converts from the real RTC, cmd101 needs actual AppUtil DST init, and LocationName/explicit Nintendo opaque rules/admin are unsupported non-zero.
+
 ## FS/ROMFS provider
 runtime/fs.c, runtime/romfs.c and include/romfs.h are maintained copies under MIT. The original nn::fs guest
 SDK path goes through fsp-srv to a virtual RomFS; no new FS HLE is added. The virtual RomFS keeps the original
@@ -47,9 +49,9 @@ Normal existing-path read/write is implemented. RtFsRoots/rt_fs_set_roots/rt_fs_
 boot caller; ux0:/data/mhxx/{data/romfs,save,sdcard} are an API contract, not a deployed package. SendPid uses
 the kernel's existing guest virtual PID 0x81 only with the PID flag; fsp SetCurrentProcess checks the 8-byte
 span/trusted PID before Service.state, placeholder 0 is legal and a repeated legal PID is idempotent,
-missing/uninitialized is non-zero. The current archive is switch-1.4-v9 (398 objects, no new TU this batch, zero
-warnings) with a fresh switch-1.4-v8 generation, and the partial SDK REL is
-shmem-sdk-rel-v1/game-shmem-sdk.rel.o; both are relocatable/link checks, not
+missing/uninitialized is non-zero. The current archive is switch-1.4-v10 (399 objects, zero
+warnings) with the normal-check reuse of the switch-1.4-v8 generation, and the partial SDK REL is
+time-sdk-rel-v1/game-time-sdk.rel.o; both are relocatable/link checks, not
 an executed file operation or a final ELF/VPK. See [implementation_status](../../docs/implementation-status.md)
 for bytes/SHA/gid.
 
@@ -73,18 +75,18 @@ the FS/ROMFS provider (runtime/fs.c, runtime/romfs.c, include/romfs.h) and porta
 (runtime/simd_int.c, runtime/neon.c, byte-identical to the reference): these are not a JIT, interpreter or
 rewritten game functions. No production boot caller invokes memoryInit/gamelibLoad/loaderLoad/kernelInit/
 dispatchInit/fsRoots/nn::init::Start yet, so the guest address space is not populated at startup and the
-production entry is still the old decoder. HID/time/AM/audio services, media HLE, GXM/AV, input and real save
+production entry is still the old decoder. HID/AM/audio services, media HLE, GXM/AV, input and real save
 end-to-end remain unimplemented; unbound HLE/guest entries fail closed rather than returning 0.
 NativeService-created shared objects now have the real lease and SVC 0x13/0x14 (see Backing model);
 GuestCreateSharedMemory/TransferMemory/physical mappings still return non-success without fake handles.
-Time/HID services are not registered and clock/context/ring are not filled; the next step is a real
-time/HID provider on this lease, then the remaining services/GXM AV and boot wiring. A partial relocatable SDK link (fs-sdk-rel-v1/game-fs-sdk.rel.o) resolves
-actual-referenced SceIo, libpthread, libgcc emutls and SceKernel symbols; it is not a final ELF/VPK or an
+The real time provider is wired (RTC64/steady/random source ID/native NetworkTick; time:u/a/s), HID is not registered and its control ring is not filled. Next, reuse the upstream input HLE
+with real Vita sampling, then the remaining services/GXM AV and boot wiring. A partial relocatable SDK link (time-sdk-rel-v1/game-time-sdk.rel.o) resolves
+actual-referenced SceIo, SceRtc, SceAppUtil, libpthread, libgcc emutls and SceKernel symbols; it is not a final ELF/VPK or an
 executed file operation. All Native TUs use the POSIX feature macros, and the strict sources
-(memory/loader/gamelib_static/kernel/dispatch/libc/abort/ipc/simd_int/neon/fs/romfs, 12 total) use
+(memory/loader/gamelib_static/kernel/dispatch/libc/abort/ipc/simd_int/neon/time/fs/romfs, 13 total) use
 -Wall -Wextra -Werror -femulated-tls; GEN_CFLAGS for generated functions add neither POSIX nor bits flags.
 There is no dummyMain or interpreter in this archive. CRT/math, optional graphics/game hook configuration
 and the final ELF section boundary remain external/separate; the actual partial-link symbol list and current
-build results are in [implementation_status](../../docs/implementation-status.md). Device execution, a real time/HID provider on the shared lease, boot
+build results are in [implementation_status](../../docs/implementation-status.md). Device execution, the real Vita input backend, boot
 wiring and final link remain separate work; CG/menu/save/create/village are 0/5 device-accepted and there
 is no runnable GameVPK.

@@ -39,6 +39,21 @@ static uint32_t handle_alloc(KObject *o) {
     FATAL("out of handles\n");
 }
 
+/* Caller holds g_klock.  Non-fatal publication used by the native shared-memory factory and the
+ * response-held export: a full table returns false and leaves refs/table untouched.  Ordinary
+ * kernel_new_handle/thread/session creation keeps its existing FATAL contract. */
+static bool handle_try_alloc_locked(KObject *o, uint32_t *out) {
+    for (int i = 1; i < MAX_HANDLES; i++) {
+        if (!handles[i]) {
+            handles[i] = o;
+            o->refs++;
+            *out = 0x100u + (uint32_t)i;
+            return true;
+        }
+    }
+    return false;
+}
+
 KObject *handle_get(uint32_t h) {
     if (h == PSEUDO_THREAD) return t_cur ? &t_cur->obj : NULL;
     if (h < 0x101 || h >= 0x100 + MAX_HANDLES) return NULL;
@@ -50,6 +65,41 @@ uint32_t kernel_new_handle(KObject *o) {
     uint32_t h = handle_alloc(o);
     pthread_mutex_unlock(&g_klock);
     return h;
+}
+
+/* Copy a guest handle for the IPC copy-descriptor path: the guest gets its own reference to a
+ * native shared-memory template.  Lookup, empty-slot precheck, refs++ and publication are one
+ * g_klock critical section, and no callback or bridge call runs under the lock.  Only KOBJ_SHMEM is
+ * supported here; a THREAD/SESSION/EVENT source is refused, never silently shared.  The source slot
+ * stays occupied, so the new numeric handle cannot equal src.  A full table is R_OUT_OF_RESOURCE,
+ * not kernel_new_handle's FATAL, and every failure leaves refs and the table untouched (*out is 0). */
+uint32_t kernel_duplicate_handle(uint32_t src, uint32_t *out) {
+    KObject *o;
+    uint32_t h = 0;
+    if (out == NULL) return R_INVALID_ADDRESS;
+    *out = 0;
+    pthread_mutex_lock(&g_klock);
+    o = handle_get(src);
+    if (!o) {
+        pthread_mutex_unlock(&g_klock);
+        return R_INVALID_HANDLE;
+    }
+    if (o->type != KOBJ_SHMEM) {
+        pthread_mutex_unlock(&g_klock);
+        return R_INVALID_STATE;
+    }
+    for (int i = 1; i < MAX_HANDLES; i++) {
+        if (!handles[i]) {
+            o->refs++;
+            handles[i] = o;
+            h = 0x100u + (uint32_t)i;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_klock);
+    if (h == 0u) return R_OUT_OF_RESOURCE;
+    *out = h;
+    return R_OK_;
 }
 
 KObject *kernel_session_acquire(uint32_t h) {
@@ -1570,13 +1620,12 @@ mhgu_aot_result kernel_create_shared_memory(uint32_t size, uint32_t guest_max_pe
 {
     KSharedMem *s;
     mhgu_aot_result lr;
-    uint32_t handle;
 
-    if (out_owner == NULL || out_handle == NULL) {
+    if (out_owner == NULL) {
         return kshm_result(MHGU_AOT_ERR_PRECONDITION, 0);
     }
     *out_owner = NULL;
-    *out_handle = 0u;
+    if (out_handle != NULL) *out_handle = 0u;
     if (size == 0u) {
         return kshm_result(MHGU_AOT_ERR_SIZE, 0);
     }
@@ -1600,9 +1649,22 @@ mhgu_aot_result kernel_create_shared_memory(uint32_t size, uint32_t guest_max_pe
     s->on_map = on_map;
     s->owner_held = true;
     s->inflight = false;
-    handle = kernel_new_handle(&s->obj); /* one guest handle: refs becomes 2 */
+    if (out_handle != NULL) {
+        uint32_t handle = 0u;
+        bool got;
+        pthread_mutex_lock(&g_klock);
+        got = handle_try_alloc_locked(&s->obj, &handle);
+        pthread_mutex_unlock(&g_klock);
+        if (!got) {
+            /* The lease and creator reference are committed: keep the owner reachable and return a
+             * real non-zero status.  The caller must release this owner (it is the only root). */
+            *out_owner = s;
+            LOG("[kernel] shared memory owner kept without a guest handle: handle table full\n");
+            return kshm_result(MHGU_AOT_ERR_FULL, 0);
+        }
+        *out_handle = handle;
+    }
     *out_owner = s;
-    *out_handle = handle;
     return lr; /* OK, or ERR_UNLOCK with a committed owner/handle */
 }
 
@@ -1709,4 +1771,62 @@ mhgu_aot_result kernel_shmem_native_end(KSharedMem *s, mhgu_aot_pin *pin)
         }
     }
     return pr;
+}
+
+/* Native response hold: the caller's creator reference or live hold keeps s valid across this
+ * g_klock increment.  No callback and no bridge call run under the lock. */
+void kernel_retain_response_shared(KSharedMem *s)
+{
+    if (s == NULL) return;
+    pthread_mutex_lock(&g_klock);
+    if (s->obj.type != KOBJ_SHMEM) {
+        pthread_mutex_unlock(&g_klock);
+        FATAL("kernel_retain_response_shared: not shared memory\n");
+    }
+    s->obj.holds++;
+    pthread_mutex_unlock(&g_klock);
+}
+
+/* Encoder export: publish a fresh guest handle for the same shared object while the response hold is
+ * live.  A full table is a real Result, not a FATAL and not a lost owner/lease. */
+uint32_t kernel_allocate_guest_handle_from_held_shared(KSharedMem *s, uint32_t *out)
+{
+    uint32_t h = 0u;
+    if (out == NULL) return R_INVALID_ADDRESS;
+    *out = 0u;
+    if (s == NULL) return R_INVALID_STATE;
+    pthread_mutex_lock(&g_klock);
+    if (s->obj.type != KOBJ_SHMEM || s->obj.holds <= 0) {
+        pthread_mutex_unlock(&g_klock);
+        return R_INVALID_STATE;
+    }
+    if (!handle_try_alloc_locked(&s->obj, &h)) {
+        pthread_mutex_unlock(&g_klock);
+        return R_OUT_OF_RESOURCE;
+    }
+    pthread_mutex_unlock(&g_klock);
+    *out = h;
+    return R_OK_;
+}
+
+/* Drop exactly one response hold.  The last ref+hold follows the accepted destroy/pending path
+ * outside g_klock; a drop that cannot commit is logged/parked there instead of being faked away. */
+void kernel_release_response_shared(KSharedMem *s)
+{
+    bool orphan;
+    if (s == NULL) return;
+    pthread_mutex_lock(&g_klock);
+    if (s->obj.type != KOBJ_SHMEM) {
+        pthread_mutex_unlock(&g_klock);
+        FATAL("kernel_release_response_shared: not shared memory\n");
+    }
+    if (s->obj.holds <= 0) {
+        pthread_mutex_unlock(&g_klock);
+        LOG("[kernel] response shared release without a live hold\n");
+        return;
+    }
+    s->obj.holds--;
+    orphan = (s->obj.refs == 0 && s->obj.holds == 0);
+    pthread_mutex_unlock(&g_klock);
+    if (orphan) (void)kernel_shmem_destroy(s); /* logs/parks an uncommitted lease drop */
 }
