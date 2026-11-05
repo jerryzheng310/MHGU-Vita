@@ -58,6 +58,12 @@
 - Horizon `MapSharedMemory`(0x13)／`UnmapSharedMemory`(0x14) 按匹配 sdk.nso 的公开 wrapper＋实际 `_UnmapEjPvj` PLT relocation 实现，校验 object／map record／token／size／perm，最多 4 映射；`GuestCreateSharedMemory`／`TransferMemory`／Physical 等仍非 0 不支持。时间／HID／clock／ring 未接，服务仍只有 `sm:`＋`fsp-srv`。
 - fresh `build/mhgu-gen/switch-1.4-v8` 生成、`build/vita-aot-game/switch-1.4-v9/libmhgugame.a` 与 `shmem-sdk-rel-v1` 已产出；0/5 场景未验收，无 GameVPK，下一步用该 lease 接真实时间／HID。
 
+## 本批：真实Vita输入HLE与Native事件
+
+- 保留30个原输入HLE名称并接真实SceCtrl采样；当前只映射Npad0 FullKey，不伪造其它控制器或传感器能力。
+- Native事件与Guest托管句柄分离；400对象零警告、真实SDK SceCtrl部分链接通过，身份见[实现状态](implementation-status.md)。
+- 原始HID IPC／共享ring、启动及GXM／音视频仍待接线；无游戏VPK，实机场景验收0/5。
+
 ## 历史
 
 旧变动、失败、告警与设备记录保留在原始 `evidence/`、构建目录、实际文档备份与 Git 历史中，不再复制到当前任务表。源码、游戏输入、参考工程和资源原件未清理。

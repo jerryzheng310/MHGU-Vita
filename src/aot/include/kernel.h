@@ -28,8 +28,15 @@ typedef enum { WAIT_NONE = 0, WAIT_MUTEX, WAIT_CONDVAR, WAIT_ARBITER } WaitKind;
 typedef struct KObject {
     KType type;
     int refs;
-    int holds;  // in-flight IPC request holds (g_klock): a last-handle close waits for them
+    int holds;  // in-flight IPC request holds and a native producer's own hold (g_klock): a last-handle
+                // close waits for both, so an object never dies while a request or its producer is live
     bool signaled;
+    // Set by the native event factory on an object whose only guest handle is the READABLE end: its
+    // producer is Native, so a guest SignalEvent is refused while ClearEvent and ResetSignal - the calls
+    // the real Guest SDK actually makes on such an event - stay legal.  This is an object flag, not a
+    // hold test: it keeps the readable end read-only for the Guest even after the producer released its
+    // hold.  Every older object (the event pair, sessions, shared memory) keeps it false.
+    bool native_event_readable_only;
 } KObject;
 
 typedef KObject KEvent;
@@ -111,6 +118,17 @@ uint32_t kernel_current_thread_handle(void);
 Cpu *kernel_current_cpu(void);
 KThread *kernel_current_thread(void);
 KEvent *kernel_create_event_pair(uint32_t *writable, uint32_t *readable);
+/* Native-service event: one KOBJ_EVENT whose only guest handle is the READABLE end, published with the
+ * native producer's own hold in obj.holds and never with a private writable handle.  Non-fatal: a failed
+ * allocation or a full handle table is an existing Result (R_OUT_OF_RESOURCE) with no handle, no reference
+ * and no lost object, and a NULL out parameter is R_INVALID_ADDRESS; both out values stay 0 on failure.
+ * The Guest may clear or reset its readable end but may not signal it, because the producer is Native.
+ * kernel_release_native_event consumes the caller's producer hold exactly once (a second call is a plain
+ * Result, never a double free), clears the caller's pointer only when that hold really went away, decides
+ * the orphan under g_klock and frees outside it; a guest handle that outlives the release keeps the object
+ * alive for the Guest alone, and no Native callback runs under g_klock. */
+uint32_t kernel_create_native_event(KEvent **out_producer, uint32_t *out_readable);
+uint32_t kernel_release_native_event(KEvent **producer);
 /* Native-service shared memory: out_owner is required; out_handle == NULL creates the native
  * owner/lease only (no guest template handle), while a non-NULL out_handle requests both the owner and
  * one guest handle.  If the requested guest handle cannot be published after the lease and creator

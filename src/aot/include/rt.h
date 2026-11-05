@@ -141,6 +141,21 @@ bool rt_time_network_ready(void);
 int rt_time_last_error(void);
 int rt_time_shutdown(void);
 
+// ---- input.c: the real SceCtrl-backed nn::hid provider (deliberately no boot caller)
+// rt_input_init() performs the one real sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG) call, which is also
+// what the first hid HLE call reaches lazily; that SDK call returns the PREVIOUS mode, so a non-negative
+// value is a success (0 included) and only a negative one is a failure.  ready() is that sampling-mode
+// latch: it says the provider was really initialized, never that a game called InitializeNpad.  A call
+// while ready returns 0.  last_error() returns only the raw VitaSDK code (<0) of the last failed sceCtrl*
+// call and is sticky: a later success does not clear it, guest-facing validation and this provider's own
+// states never write it, and 0 means no native failure has happened.  shutdown() is terminal: it releases
+// the native event producers, never closes a readable handle the Guest SDK owns, and no getter restarts
+// the provider afterwards - a later hid call fails closed instead.
+int rt_input_init(void);
+bool rt_input_ready(void);
+int rt_input_last_error(void);
+int rt_input_shutdown(void);
+
 #ifdef __cplusplus
 }
 #endif

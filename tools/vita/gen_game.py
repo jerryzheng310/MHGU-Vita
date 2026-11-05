@@ -142,7 +142,7 @@ NATIVE_SRCS = ('src/platform/vita/aot_memory.c', 'src/platform/vita/native_mutex
                'src/aot/runtime/neon.c', 'src/aot/runtime/ipc.c',
                'src/aot/runtime/time.c',
                'src/aot/runtime/fs.c', 'src/aot/runtime/romfs.c',
-               'src/aot/hle/libc.c', 'src/aot/hle/abort.c')
+               'src/aot/hle/libc.c', 'src/aot/hle/abort.c', 'src/aot/hle/input.c')
 # This project's own bridge/loader/static-binder/kernel/dispatch C gets no warning suppression at all:
 # -Wall -Wextra -Werror, no -Wno-*, no NDEBUG.  platform_vita.c and native_mutex.c keep the plain flags
 # they were always built with.
@@ -163,7 +163,7 @@ NATIVE_STRICT = ('src/platform/vita/aot_memory.c', 'src/aot/runtime/loader.c',
                  'src/aot/runtime/neon.c', 'src/aot/runtime/ipc.c',
                  'src/aot/runtime/time.c',
                  'src/aot/runtime/fs.c', 'src/aot/runtime/romfs.c',
-                 'src/aot/hle/libc.c', 'src/aot/hle/abort.c')
+                 'src/aot/hle/libc.c', 'src/aot/hle/abort.c', 'src/aot/hle/input.c')
 GAMELIB_STATIC = 'src/aot/runtime/gamelib_static.c'
 # The SDK's real bits/posix_opt.h, pre-included before the first header of every native TU.  The SDK
 # pthread.h reaches pte_types.h -> sys/types.h (the FIRST include of the single-guard sys/_pthreadtypes.h)
@@ -541,7 +541,7 @@ def stage_archive(a: argparse.Namespace) -> None:
                               'loader.c': 1, 'gamelib_static.c': 1, 'platform_vita.c': 1,
                               'kernel.c': 1, 'dispatch.c': 1, 'simd_int.c': 1, 'neon.c': 1,
                               'ipc.c': 1, 'time.c': 1, 'fs.c': 1, 'romfs.c': 1, 'libc.c': 1,
-                              'abort.c': 1},
+                              'abort.c': 1, 'input.c': 1},
         'native_sources': list(NATIVE_SRCS),
         'native_source_sha256': {rel_src: sha256_file(native_path(rel_src)) for rel_src in NATIVE_SRCS},
         'native_strict_sources': list(NATIVE_STRICT),
@@ -563,7 +563,11 @@ def stage_archive(a: argparse.Namespace) -> None:
                 'tables, hooks and profiler; a known original Nintendo media subsdk0 is recognized by its '
                 'full 32-byte id but is NOT mapped or executed, and native media HLE is still required; '
                 'unknown mod/subsdk/NRO inputs are rejected, with no interpreter; there is no boot/main '
-                'caller and no hid/audio/AM service; time.c is a real RTC/RNG/steady provider, but its '
+                'caller and no hid/audio/AM service: input.c is a real nn::hid HLE provider on the VitaSDK '
+                'SceCtrl port 0 (the builtin pad and its FullKey style only, with no sensor, actuator, '
+                'touch or external device, no HID service and no hid shared-memory page), so the game hid '
+                'imports bind to it and to nothing else while any SDK-side init stays unproven; '
+                'time.c is a real RTC/RNG/steady provider, but its '
                 'shared clock is published only after the local, steady and genuine network contexts were '
                 'all initialized from native samples, so offline Network time is not claimed and the local/'
                 'steady services stay independent; the fsp-srv RomFS/save/SD file systems are '

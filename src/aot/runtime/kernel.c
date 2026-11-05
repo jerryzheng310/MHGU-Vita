@@ -132,10 +132,12 @@ void kernel_session_release(KObject *o) {
 static void wake_syncwaiters_locked(void);
 static void thread_finalize_locked(KThread *t);
 
-/* Caller holds g_klock.  A close removes the table entry and, for a thread, wakes waiting
+/* Caller holds g_klock.  A close removes the table entry and, for a thread or an event, wakes waiting
  * WaitSynchronization callers so they re-read the table instead of sleeping on a dead handle.  Only
  * the unified finalize condition may free the KThread.  A SESSION is handed back as orphan only when
- * its last guest handle and every request hold are gone; ipc_session_release runs after this unlock. */
+ * its last guest handle and every request hold are gone; ipc_session_release runs after this unlock.  An
+ * EVENT follows the same rule with the native producer's hold in place of a request hold, so a Native
+ * producer that still owns the event keeps it alive while the Guest handle is merely closed. */
 static bool handle_close(uint32_t h, KObject **orphan) {
     KObject *o;
     *orphan = NULL;
@@ -148,6 +150,13 @@ static bool handle_close(uint32_t h, KObject **orphan) {
         if (t->handle == h) t->handle = 0u;
         wake_syncwaiters_locked();
         thread_finalize_locked(t); /* may free t: nothing below touches it */
+    } else if (o->type == KOBJ_EVENT) {
+        /* WaitSynchronization holds no object pointer across its sleep (it looks the handle up again on
+         * every wake), so waking the waiters here is enough: they re-read the table and get
+         * R_INVALID_HANDLE.  The object is only orphaned once the native producer hold is gone too, and
+         * kernel_orphan_release frees it after this unlock. */
+        wake_syncwaiters_locked();
+        if (o->refs == 0 && o->holds == 0) *orphan = o;
     } else if ((o->type == KOBJ_SESSION || o->type == KOBJ_SHMEM) && o->refs == 0 && o->holds == 0) {
         *orphan = o;
     }
@@ -167,6 +176,7 @@ static void kernel_orphan_release(KObject *o) {
     if (!o) return;
     if (o->type == KOBJ_SESSION) ipc_session_release(o);
     else if (o->type == KOBJ_SHMEM) (void)kernel_shmem_destroy((KSharedMem *)o);
+    else if (o->type == KOBJ_EVENT) free(o);  /* a plain object: no callback, no bridge, no lock held */
 }
 
 /* IPC response cleanup: close a handle that this request created.  Detachment happens under g_klock;
@@ -1350,6 +1360,10 @@ static void svc_impl(Cpu *c, uint32_t imm, uint32_t pc) {
         pthread_mutex_lock(&g_klock);
         KObject *o = handle_get(r[0]);
         if (!o || o->type != KOBJ_EVENT) r[0] = R_INVALID_HANDLE;
+        // A native-produced event has no writable guest end: the Guest must not signal it.  Clear (0x12)
+        // and ResetSignal (0x17) stay legal because the real Guest SDK calls exactly those two on a
+        // readable SystemEventType handle.  Native signals go through kernel_signal, not this SVC.
+        else if (imm == 0x11 && o->native_event_readable_only) r[0] = R_INVALID_HANDLE;
         else if (imm == 0x11) { kernel_signal(o); r[0] = R_OK_; }
         else if (imm == 0x17 && !o->signaled) r[0] = R_INVALID_STATE;
         else { o->signaled = false; r[0] = R_OK_; }
@@ -1557,6 +1571,64 @@ KEvent *kernel_create_event_pair(uint32_t *w, uint32_t *r) {
     *w = writable;
     *r = readable;
     return ev;
+}
+
+/* A native-service event: one KOBJ_EVENT whose only guest handle is the READABLE end, held by the native
+ * producer through obj.holds instead of a private writable handle nobody uses.  Nothing here is fatal: a
+ * failed allocation or a full table is a real Result with no handle, no reference and nothing lost, and
+ * the object is created outside g_klock and published inside it (refs++ and the slot in one section).
+ * The readable-only restriction lives on the object, not on the hold count, so the Guest still cannot
+ * signal its handle after the producer is gone.  The old event pair above keeps its existing semantics. */
+uint32_t kernel_create_native_event(KEvent **out_producer, uint32_t *out_readable) {
+    KEvent *ev;
+    uint32_t readable = 0u;
+    bool published;
+
+    if (out_producer == NULL || out_readable == NULL) return R_INVALID_ADDRESS;
+    *out_producer = NULL;
+    *out_readable = 0u;
+    ev = calloc(1, sizeof *ev);
+    if (ev == NULL) return R_OUT_OF_RESOURCE;
+    ev->type = KOBJ_EVENT;
+    ev->refs = 0;
+    ev->holds = 1;  /* the native producer: the only non-guest reference this object will ever have */
+    ev->signaled = false;
+    ev->native_event_readable_only = true;
+    pthread_mutex_lock(&g_klock);
+    published = handle_try_alloc_locked(ev, &readable);
+    pthread_mutex_unlock(&g_klock);
+    if (!published) {
+        free(ev); /* never published: the producer hold was never observable, so nothing leaks */
+        return R_OUT_OF_RESOURCE;
+    }
+    *out_producer = ev;
+    *out_readable = readable;
+    return R_OK_;
+}
+
+/* Consume the caller's native producer hold exactly once.  The orphan decision and the wake run under
+ * g_klock and the free runs after the unlock, so no Native callback or deallocation runs under the kernel
+ * lock; the caller's pointer is cleared only when the hold really went away, and a repeated call is a
+ * plain Result instead of a double free.  A guest handle that outlives this keeps the object alive, and
+ * its own close is then what orphans and frees it. */
+uint32_t kernel_release_native_event(KEvent **producer) {
+    KEvent *ev;
+    bool orphan;
+
+    if (producer == NULL || *producer == NULL) return R_INVALID_ADDRESS;
+    ev = *producer;
+    pthread_mutex_lock(&g_klock);
+    if (ev->type != KOBJ_EVENT || ev->holds <= 0) {
+        pthread_mutex_unlock(&g_klock);
+        return R_INVALID_STATE;
+    }
+    ev->holds--;
+    orphan = (ev->refs == 0 && ev->holds == 0);
+    if (orphan) wake_syncwaiters_locked(); /* no handle and no producer: nothing may keep waiting */
+    pthread_mutex_unlock(&g_klock);
+    *producer = NULL;
+    if (orphan) free(ev);
+    return R_OK_;
 }
 
 /* ---- native shared-memory object ---------------------------------------------------------------- */
