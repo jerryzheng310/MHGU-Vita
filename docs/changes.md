@@ -112,6 +112,12 @@
 - 按匹配原 SDK 的条件回退与实际 ARM 产物核对；保持 Gen V10、原指令策略、GID 与 CPU 布局不变，新归档及真实 SDK ELF 链接通过。
 - 未新增 VI／AM 服务，未执行 ELF 或上机；Native GXM／音视频与原场景验收仍未闭合。
 
+## 本批：Native GXM context 资源所有权
+
+- 新增真实 SDK GXM 初始化、五私有块、GPU／USSE 映射与 context owner；调用方须给真实回调，不暴露 context／提交 GPU，全局初始化保留至进程结束，失败保留实际根，UID 0／offset 0 独立合法。
+- V20 四工作线程归档通过：402 对象、16 strict、804 独立流日志、零警告；真实 SDK ELF 静态核查通过，完整身份见[实现状态](implementation-status.md)。
+- 尚未接原游戏 NVN 消费者，无新 VI／AM 服务、窗口、渲染器或 shader；未执行 ELF／上机，无 SELF／VPK，原场景验收仍 0/5。
+
 ## 历史
 
 旧变动、失败、告警与设备记录保留在原始 `evidence/`、构建目录、实际文档备份与 Git 历史中，不再复制到当前任务表。源码、游戏输入、参考工程和资源原件未清理。

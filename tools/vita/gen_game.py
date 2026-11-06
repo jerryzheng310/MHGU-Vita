@@ -148,6 +148,7 @@ AOT_HEADERS = ('runtime/cpu.h', 'runtime/vfp.h', 'runtime/neon_rt.h', 'runtime/g
 # and are recorded by their real bytes/paths in
 # the archive manifest.  Never stubbed.
 NATIVE_SRCS = ('src/platform/vita/aot_memory.c', 'src/platform/vita/native_mutex.c',
+               'src/platform/vita/native_gxm.c',
                'src/aot/runtime/loader.c', 'src/aot/runtime/gamelib_static.c',
                'src/platform/vita/platform_vita.c', 'src/aot/runtime/kernel.c',
                'src/aot/runtime/dispatch.c', 'src/aot/runtime/simd_int.c',
@@ -170,7 +171,8 @@ NATIVE_SRCS = ('src/platform/vita/aot_memory.c', 'src/platform/vita/native_mutex
 # TLS stub, fake thread owner or __exidx_* bound is defined here -- those references stay undefined for
 # the parent's real link.
 NATIVE_CFLAGS = ('-Wall', '-Wextra', '-Werror', '-femulated-tls')
-NATIVE_STRICT = ('src/platform/vita/aot_memory.c', 'src/aot/runtime/loader.c',
+NATIVE_STRICT = ('src/platform/vita/aot_memory.c', 'src/platform/vita/native_gxm.c',
+                 'src/aot/runtime/loader.c',
                  'src/aot/runtime/gamelib_static.c', 'src/aot/runtime/kernel.c',
                  'src/aot/runtime/dispatch.c', 'src/aot/runtime/simd_int.c',
                  'src/aot/runtime/neon.c', 'src/aot/runtime/ipc.c',
@@ -206,6 +208,7 @@ def native_extra_flags(rel_src: str) -> list[str]:
     return flags + list(NATIVE_DEFINES) + list(NATIVE_PREINCLUDE)
 RUNTIME_HEADERS = ('src/aot/include/rt.h', 'src/aot/include/kernel.h', 'src/aot/include/platform.h',
                    'src/aot/include/hle.h', 'src/aot/include/ipc.h', 'src/aot/include/romfs.h',
+                   'src/platform/vita/native_gxm.h',
                    'src/aot/include/boot.h')
 
 # The link stage is not part of the archive/GID source set: it binds the accepted archive to the
@@ -218,7 +221,7 @@ LINK_CFLAGS = ('-march=armv7-a', '-mtune=cortex-a9', '-mthumb', '-mfpu=neon', '-
 LINK_FORCE_PTHREAD = ('pthread_cancel', 'pthread_getspecific', 'pthread_key_create',
                       'pthread_mutex_init', 'pthread_mutex_lock', 'pthread_mutex_unlock',
                       'pthread_once', 'pthread_setspecific')
-LINK_EXPLICIT_STUBS = ('libSceSysmem_stub.a', 'libSceLibKernel_stub.a',
+LINK_EXPLICIT_STUBS = ('libSceSysmem_stub.a', 'libSceLibKernel_stub.a', 'libSceGxm_stub.a',
                        'libSceKernelThreadMgr_stub.a', 'libSceIofilemgr_stub.a',
                        'libSceRtc_stub.a', 'libSceAppUtil_stub.a', 'libSceCtrl_stub.a')
 LINK_AUTO_STUBS = ('libSceRtc_stub.a', 'libSceSysmem_stub.a', 'libSceKernelThreadMgr_stub.a',
@@ -681,6 +684,7 @@ def stage_archive(a: argparse.Namespace) -> None:
         'sysroot': rel(sysroot), 'archiver': rel(ar),
         'newlib_headers': rel(newlib),
         'c_files': counts | {'gamelib_entry.c': 1, 'aot_memory.c': 1, 'native_mutex.c': 1,
+                              'native_gxm.c': 1,
                               'loader.c': 1, 'gamelib_static.c': 1, 'platform_vita.c': 1,
                               'kernel.c': 1, 'boot.c': 1, 'dispatch.c': 1, 'simd_int.c': 1, 'neon.c': 1,
                               'ipc.c': 1, 'time.c': 1, 'fs.c': 1, 'romfs.c': 1, 'libc.c': 1,

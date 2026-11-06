@@ -28,7 +28,7 @@ owned until mhgu_aot_shutdown. Guest permissions are source metadata; the real m
 
 Time and copy handles: the real Vita time provider is wired (RTC64, steady, random source ID, native NetworkTick) and registers sm:/fsp-srv/time:u/a/s. The input HLE keeps the 30 original nn::hid names and takes real sceCtrl samples (only port 0 / Npad0 FullKey; other styles/ids are 0/noSample; keyboard is noSample; no sensor/actuator handles, so consumers fail closed); the original HID IPC/shared ring is still not registered. Shared cmd20 returns one immutable snapshot only after local/steady/network are all truly initialised and the native pin has been consumed; network-not-ready is explicit non-zero, local/steady stay independent and later network-dependent requests resample, and the clock snapshot does not claim external RTC changes or periodic refresh. Native creator-only owner plus IPC response object hold; a fresh copy guest handle is allocated only after capacity confirmation and its copy descriptor kept; failure reclaims only that batch's fresh copies/holds, never a private template number or delivered copies/maps, and a full table is non-FATAL with partial owners still reachable. MyRule converts from the real RTC, cmd101 needs actual AppUtil DST init, and LocationName/explicit Nintendo opaque rules/admin are unsupported non-zero.
 
-Native event copy handles: the factory can publish an owner-only event with out_readable=NULL (real calloc, no Guest template); only an event with a live Native producer/response hold is retainable, the typed response hold stays separate from shared-memory holds (no KSharedMem cast or numeric template), and the IPC encoder publishes one fresh Guest-readable copy handle after its shape/need check while a full table is non-fatal non-zero. The matching SDK's HipcMessageReader stores copy/move word offsets at reader+0x34/+0x38; the caller reads the copy offset at sp+0x38 from reader base sp+4. This adapter emits the minimal 1 copy/0 move reply; the 4-byte wire handle is separate from the client NativeHandle object (at least 5 bytes); AM is not registered and SDK-init/device acceptance remains absent, with the current V17 archive and original-instructions SDK REL linked from [implementation_status](../../docs/implementation-status.md).
+Native event copy handles: the factory can publish an owner-only event with out_readable=NULL (real calloc, no Guest template); only an event with a live Native producer/response hold is retainable, the typed response hold stays separate from shared-memory holds (no KSharedMem cast or numeric template), and the IPC encoder publishes one fresh Guest-readable copy handle after its shape/need check while a full table is non-fatal non-zero. The matching SDK's HipcMessageReader stores copy/move word offsets at reader+0x34/+0x38; the caller reads the copy offset at sp+0x38 from reader base sp+4. This adapter emits the minimal 1 copy/0 move reply; the 4-byte wire handle is separate from the client NativeHandle object (at least 5 bytes); AM is not registered and SDK-init/device acceptance remains absent, with the historical V17 archive and original-instructions SDK REL linked from [implementation_status](../../docs/implementation-status.md).
 
 ## FS/ROMFS provider
 runtime/fs.c, runtime/romfs.c and include/romfs.h are maintained copies under MIT. The original nn::fs guest
@@ -52,7 +52,7 @@ rt_fs_set_roots and does not call rt_fs_ready; the AOT production entry src/plat
 ux0:/data/mhxx/{data/romfs,save,sdcard} roots remain an API contract, not a deployed package. SendPid uses
 the kernel's existing guest virtual PID 0x81 only with the PID flag; fsp SetCurrentProcess checks the 8-byte
 span/trusted PID before Service.state, placeholder 0 is legal and a repeated legal PID is idempotent,
-missing/uninitialized is non-zero. The current archive is switch-1.4-v19 (401 objects, 15 strict, zero warnings) under the unified -fshort-enums ABI, built
+missing/uninitialized is non-zero. The current archive is switch-1.4-v20 (402 objects, 16 strict, zero warnings) under the unified -fshort-enums ABI, built
 from the fresh switch-1.4-v10 generation under the explicit original-instructions policy
 (identity in the linked implementation status); the historical V17 partial real-SDK REL is
 original-instructions-sdk-rel-v1/game-original-instructions-sdk.rel.o; there rt_boot_start/rt_boot_query/rt_boot_release,
@@ -63,6 +63,19 @@ resolve to real strong definitions. The earlier V16 archive (switch-1.4-v8 gener
 such option, each TU keeps its own stdout/stderr logs, and archive.log plus the ar members stay in source
 order. Both are relocatable/link checks, not an executed file operation or a final ELF/VPK. See [implementation_status](../../docs/implementation-status.md)
 for bytes/SHA/gid.
+
+## Native GXM context resources (not a renderer)
+../platform/vita/native_gxm.[ch] owns real SDK initialization, five private kernel blocks,
+three GPU maps plus a fragment USSE map/offset, and the native context lifecycle. The Native
+caller must provide a real display callback and explicit size/type/alignment/attribute policy;
+no empty callback or guessed window is supplied. UID 0 and offset 0 use independent flags.
+Unknown Create/Destroy outcomes keep the private pointer and ring roots; an uncertain Map
+requires a real Unmap 0 before that block is freed. Busy queries expose only busy_op with an
+invalid snapshot. Global initialization and callback dependencies have process lifetime;
+release does not Terminate or claim full shutdown. No context pointer is exported and no GPU
+work is submitted; future borrow/submit needs pin/in-flight/wait first. This strict Native TU
+and its actual SDK imports linked into the ELF, but the original NVN consumer is not wired,
+and no VI/AM service, presentation path, renderer or shader was added. Nothing ran on-device.
 
 ## Not wired yet
 The game and native memory sources build into an ARM archive. The real NSO/MOD0 loader (runtime/loader.c)
@@ -91,7 +104,7 @@ one-shot (the first real resource startup attempt, not restartable once it faile
 hold once: a BUSY result keeps the owner and a retained NPDM descriptor can be closed by a later release call. Release
 is still not a memory, FS, module, TLS, stack or provider shutdown and does not claim that every Native thread's
 resources are freed. The input HLE is only partial (port 0 / Npad0 FullKey; other controllers and sensors are not faked); the
-original HID IPC/shared ring, AM/audio services, media HLE, GXM/AV and real save
+original HID IPC/shared ring, AM/audio services, media HLE, complete NVN/GXM rendering and AV, and real save
 end-to-end remain unimplemented; unbound HLE/guest entries fail closed rather than returning 0.
 NativeService-created shared objects now have the real lease and SVC 0x13/0x14 (see Backing model);
 GuestCreateSharedMemory/TransferMemory/physical mappings still return non-success without fake handles.
@@ -99,7 +112,7 @@ The real time provider is wired (RTC64/steady/random source ID/native NetworkTic
 actual-referenced SceIo, SceCtrl, SceRtc, SceAppUtil, libpthread, libgcc emutls and SceKernel symbols, plus the boot
 and main-owner exports above; the two rtld callbacks are registered dynamically and add no static HLE name. It is not
 a final ELF/VPK or an executed file operation. All Native TUs use the POSIX feature macros, and the strict sources
-(memory/loader/gamelib_static/kernel/dispatch/libc/abort/ipc/simd_int/neon/time/fs/romfs/input/boot, 15 total) use
+(memory/native_gxm/loader/gamelib_static/kernel/dispatch/libc/abort/ipc/simd_int/neon/time/fs/romfs/input/boot, 16 total) use
 -Wall -Wextra -Werror -femulated-tls; GEN_CFLAGS for generated functions add neither POSIX nor bits flags.
 SM GetServiceHandle returns the local SM service-not-registered result 0x1015 for a missing service,
 not Kernel R_NOT_FOUND (0xF201). The original VI SDK accepts only that masked error for its conditional
