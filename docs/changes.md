@@ -106,6 +106,12 @@
 - 统一生成 C、Native 运行时和入口的 VitaSDK 短枚举 ABI，保留 `Cpu` 布局／断言及 `original-instructions` 策略；四工作线程全量归档通过。
 - 新增受输入／GID／ABI 校验约束的 `link` 子命令，使用真实 SDK CRT／库完成 ELF 链接和静态核查；未制作 SELF／VPK、未上机，AM／GXM／音视频仍未闭合。
 
+## 本批：SM 未注册服务结果域
+
+- 修正 `sm:GetServiceHandle` 未注册服务的结果域：返回 `0x1015`，Kernel 的 `R_NOT_FOUND=0xF201` 与其他 IPC 分支不变。
+- 按匹配原 SDK 的条件回退与实际 ARM 产物核对；保持 Gen V10、原指令策略、GID 与 CPU 布局不变，新归档及真实 SDK ELF 链接通过。
+- 未新增 VI／AM 服务，未执行 ELF 或上机；Native GXM／音视频与原场景验收仍未闭合。
+
 ## 历史
 
 旧变动、失败、告警与设备记录保留在原始 `evidence/`、构建目录、实际文档备份与 Git 历史中，不再复制到当前任务表。源码、游戏输入、参考工程和资源原件未清理。

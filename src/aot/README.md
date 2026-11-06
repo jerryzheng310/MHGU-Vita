@@ -52,7 +52,7 @@ rt_fs_set_roots and does not call rt_fs_ready; the AOT production entry src/plat
 ux0:/data/mhxx/{data/romfs,save,sdcard} roots remain an API contract, not a deployed package. SendPid uses
 the kernel's existing guest virtual PID 0x81 only with the PID flag; fsp SetCurrentProcess checks the 8-byte
 span/trusted PID before Service.state, placeholder 0 is legal and a repeated legal PID is idempotent,
-missing/uninitialized is non-zero. The current archive is switch-1.4-v18 (401 objects, 15 strict, zero warnings) under the unified -fshort-enums ABI, built
+missing/uninitialized is non-zero. The current archive is switch-1.4-v19 (401 objects, 15 strict, zero warnings) under the unified -fshort-enums ABI, built
 from the fresh switch-1.4-v10 generation under the explicit original-instructions policy
 (identity in the linked implementation status); the historical V17 partial real-SDK REL is
 original-instructions-sdk-rel-v1/game-original-instructions-sdk.rel.o; there rt_boot_start/rt_boot_query/rt_boot_release,
@@ -101,7 +101,10 @@ and main-owner exports above; the two rtld callbacks are registered dynamically 
 a final ELF/VPK or an executed file operation. All Native TUs use the POSIX feature macros, and the strict sources
 (memory/loader/gamelib_static/kernel/dispatch/libc/abort/ipc/simd_int/neon/time/fs/romfs/input/boot, 15 total) use
 -Wall -Wextra -Werror -femulated-tls; GEN_CFLAGS for generated functions add neither POSIX nor bits flags.
-There is no dummyMain or interpreter in this archive. The production ELF resolves its strong CRT/math dependencies through the real SDK and has actual
+SM GetServiceHandle returns the local SM service-not-registered result 0x1015 for a missing service,
+not Kernel R_NOT_FOUND (0xF201). The original VI SDK accepts only that masked error for its conditional
+fallback; other IPC branches and the Kernel result remain unchanged. No VI/AM service was added,
+and no runtime VI initialization was tested. There is no dummyMain or interpreter in this archive. The production ELF resolves its strong CRT/math dependencies through the real SDK and has actual
 registry/unwind boundaries. Historical partial-link symbols and current ELF metadata are in [implementation_status](../../docs/implementation-status.md). Compile/link commands and ELF static checks have run; the ELF and its guest startup have not been executed.
 On-device input acceptance remains unverified (no SELF/VPK, no deploy/device run); CG/menu/save/create/village are 0/5 device-accepted and there
 is no runnable GameVPK.

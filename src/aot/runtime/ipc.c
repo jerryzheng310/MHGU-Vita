@@ -282,6 +282,10 @@ uint32_t ipc_connect_named_port(const char *name) {
 
 // ------------------------------------------------------------------ sm:
 SERVICE("sm:", sm_handler) {
+    // SM result domain, not Kernel R_NOT_FOUND (0xF201): that value blocks the original SDK's
+    // conditional fallback, which accepts only (Result & 0x3fffff) == 0x1015 for this
+    // service-not-registered result; any other non-zero result aborts.
+    enum { SM_RESULT_SERVICE_NOT_REGISTERED = 0x1015u };
     (void)s;
     switch (req->cmd) {
     case 0: break;  // RegisterClient
@@ -296,7 +300,7 @@ SERVICE("sm:", sm_handler) {
         LOG("[sm] GetService %s\n", name);
         Service *target = service_lookup(name);
         if (!target) {
-            resp->result = R_NOT_FOUND;  // valid SFCO service error, not a transport failure
+            resp->result = SM_RESULT_SERVICE_NOT_REGISTERED;  // valid SFCO service error, not a transport failure
             resp_size(resp, 4);
             break;
         }

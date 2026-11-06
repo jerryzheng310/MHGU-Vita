@@ -16,14 +16,14 @@
 
 实际编译器组合：`MHGU_CC=/usr/bin/clang`，即 **Clang 23.1.3 作 ARM C 前端**，而目标 ABI、sysroot、头与 `arm-vita-eabi-ar` 全来自 VitaSDK（仍是 Vita 交叉构建，不是 PC 游戏）。VitaSDK 自带 GCC 10 编不了生成 C（上游 `__attribute__((musttail))` return 与 `__builtin_bitreverse32`），未因此改上游代码。
 
-两个 target 都拒绝已存在的输出目录，重跑必须给**新的**目录；当前真实产物是 fresh 生成目录 `build/mhgu-gen/switch-1.4-v10`（policy `original-instructions`）、归档 `build/vita-aot-game/switch-1.4-v18` 与下述 production ELF；V9／V17 及其 `original-instructions-sdk-rel-v1` partial REL 仅作历史保留（字节／SHA／gid 见[状态](implementation-status.md)），旧 v7／v8 生成、v8～v16 归档、更早 v6／v5 与 e3d2b41／memory 批次保留，不要覆盖：
+两个 target 都拒绝已存在的输出目录，重跑必须给**新的**目录；当前真实产物是 fresh 生成目录 `build/mhgu-gen/switch-1.4-v10`（policy `original-instructions`）、归档 `build/vita-aot-game/switch-1.4-v19` 与下述 production ELF；V9／V17 及其 `original-instructions-sdk-rel-v1` partial REL 仅作历史保留（字节／SHA／gid 见[状态](implementation-status.md)），旧 v7／v8 生成、v8～v16 归档、更早 v6／v5 与 e3d2b41／memory 批次保留，不要覆盖：
 
 ```bash
 make gen-game  PYTHON=/root/MHGU-Vita/build/vita-aot-deps/python-v1/bin/python MHGU_GEN_OUT=build/mhgu-gen/new-original-example
 make vita-game PYTHON=/root/MHGU-Vita/build/vita-aot-deps/python-v1/bin/python MHGU_GEN_OUT=build/mhgu-gen/new-original-example MHGU_GAME_OUT=build/vita-aot-game/new-original-make-example MHGU_CC=/usr/bin/clang
 ```
 
-`archive` 直接调用可用 `--jobs 1..4`（默认 1，实际 CLI 写 `--jobs 4`）；`generate` 没有该参数，并行只在 archive 子命令，根 `make -j4` 只并行 make 自身、不等于 4 个 Python worker，根 Makefile 未新增 jobs 变量。示例归档读取同一新生成目录；下面的直接 archive 与上面的 make vita-game 是两种归档方式，各用独立新输出目录：`make gen-game ... MHGU_GEN_OUT=build/mhgu-gen/new-original-example`，archive `--generated build/mhgu-gen/new-original-example --out build/vita-aot-game/new-jobs4-example`；两者均未运行，运行前须确认目录不存在；每次运行仍需全新目录，当前 V18 与既有 V17／V16／V15／V14 均不覆盖：
+`archive` 直接调用可用 `--jobs 1..4`（默认 1，实际 CLI 写 `--jobs 4`）；`generate` 没有该参数，并行只在 archive 子命令，根 `make -j4` 只并行 make 自身、不等于 4 个 Python worker，根 Makefile 未新增 jobs 变量。示例归档读取同一新生成目录；下面的直接 archive 与上面的 make vita-game 是两种归档方式，各用独立新输出目录：`make gen-game ... MHGU_GEN_OUT=build/mhgu-gen/new-original-example`，archive `--generated build/mhgu-gen/new-original-example --out build/vita-aot-game/new-jobs4-example`；两者均未运行，运行前须确认目录不存在；每次运行仍需全新目录，当前 V19 与既有 V18／V17／V16／V15／V14 均不覆盖：
 
 ```bash
 /usr/bin/python3 tools/vita/gen_game.py archive --generated build/mhgu-gen/new-original-example --out build/vita-aot-game/new-jobs4-example --vitasdk /usr/local/vitasdk --cc /usr/bin/clang --jobs 4
@@ -32,10 +32,10 @@ make vita-game PYTHON=/root/MHGU-Vita/build/vita-aot-deps/python-v1/bin/python M
 `GEN_CFLAGS` 只增 `-fshort-enums`，生成 C、Native 运行时与入口统一按同一短枚举 ABI 编。`link` 子命令（无 `--jobs`）把单独严格编译的入口对象与 `--whole-archive` 归档、真实 SDK CRT／库链接成 production ELF，只做静态核查：
 
 ```bash
-/usr/bin/python3 tools/vita/gen_game.py link --archive-dir build/vita-aot-game/switch-1.4-v18 --out build/vita-aot-game/production-native-short-enums-link-v2 --cc /usr/bin/clang --vitasdk /usr/local/vitasdk --newlib-headers build/vita-local-deps/vita-newlib-headers-0da3cb1dbdb8
+/usr/bin/python3 tools/vita/gen_game.py link --archive-dir build/vita-aot-game/switch-1.4-v19 --out build/vita-aot-game/production-native-sm-notregistered-link-v2 --cc /usr/bin/clang --vitasdk /usr/local/vitasdk --newlib-headers build/vita-local-deps/vita-newlib-headers-0da3cb1dbdb8
 ```
 
-上面 `switch-1.4-v18` 是已有归档（只读使用）。未来示例名均未运行、当前不存在：生成 `build/mhgu-gen/switch-1.4-v11`、归档 `build/vita-aot-game/switch-1.4-v19`、链接 `build/vita-aot-game/production-native-short-enums-link-v2`；现有真实产物 V10／V18 与本轮 production ELF 不覆盖，运行前先确认 `--out` 不存在。旧 GID 归档在 fresh `--out` 前正常拒绝，不能用旧 V17 直接 link；`link-report` 只记 `linked`／linker rc 0，final nm／readelf／map／objdump 属外部验收，失败即停不重试。
+上面 `switch-1.4-v19` 是已有归档（只读使用）。未来示例名均未运行、当前不存在：生成 `build/mhgu-gen/switch-1.4-v11`、归档 `build/vita-aot-game/switch-1.4-v20`、链接 `build/vita-aot-game/production-native-sm-notregistered-link-v2`；现有 V10／V19、历史 V18 与各 ELF 不覆盖，运行前先确认 `--out` 不存在。旧 GID 或 Native 源哈希不匹配均在 fresh `--out` 前拒绝，旧 V18 不能用当前源码直接 link；`link-report` 的 `linked` 仅指 linker rc 0，最终符号／区段／map／反汇编另行核查，失败即停不重试。
 
 ## GXM 与 shader
 
