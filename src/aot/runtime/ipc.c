@@ -4,6 +4,7 @@
 
 #include "hle.h"
 #include "ipc.h"
+#include "trace.h"
 
 // ELF: the linker brackets the one real service section (SERVICE entries in ipc.h).
 extern const ServiceDef __start_services[], __stop_services[];
@@ -13,6 +14,9 @@ extern const ServiceDef __start_services[], __stop_services[];
 #define IPC_TLS_SIZE 0x100u
 #define IPC_BUF_MAX  0x100u
 #define IPC_MAX_BUFS 8
+
+// The two bounded counters of the request trace below (ipc.c's own budget, not trace.c's per-name one).
+static unsigned g_ipc_trace_in, g_ipc_trace_out;
 
 static uint16_t rd16(const uint8_t *p) { uint16_t v; memcpy(&v, p, sizeof v); return v; }
 static uint32_t rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, sizeof v); return v; }
@@ -526,7 +530,17 @@ int ipc_handle_request_buffer(Cpu *c, uint32_t handle, uint32_t guest, uint32_t 
             goto fail;
         }
         if (ENV("MHGU_TRACE_IPC")) LOG("[ipc] %s cmd %u\n", target->name, req.cmd);
+        // Bounded trace: which service/cmd entered and whether the handler returned.  A request whose
+        // enter has no exit is the request the guest never got an answer for.
+        if (g_ipc_trace_in < 60u) {
+            g_ipc_trace_in++;
+            trace_event("ipc %s cmd %u enter", target->name, req.cmd);
+        }
         target->handler(target, &req, &resp);
+        if (g_ipc_trace_out < 60u) {
+            g_ipc_trace_out++;
+            trace_event("ipc %s cmd %u exit", target->name, req.cmd);
+        }
         service_release(target);
     } else {
         if ((uint64_t)payload_off + 12u > raw_end) goto fail;

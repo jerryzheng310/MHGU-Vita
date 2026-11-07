@@ -2,7 +2,7 @@
 
 **代码基准是 `references/MHGURecomp` 的 AOT 静态重编译**（只读，审阅版本 `c25f1c88f3acb1eb0d44b15aabf95c0833b20168`：Switch MHGU 1.4.0 的 32 位 ARM（AArch32）→C）。本项目直接复用其生成器、runtime 与原函数，只补 Vita 侧适配，目标处理器是 VitaSDK 的 ARMv7-A／Cortex-A9；基准地图见 [基准复用地图](docs/mhgu-recomp-reuse.md)。
 
-- **系统 API 只按 Switch 侧移植**：Horizon SVC、nnSDK 与基准 runtime kernel／HLE／services 对接 VitaSDK；图形按 Switch NVN 后端语义适配原生 GXM，shader 本项目自写；文件／线程／同步／时间／输入／音频按 Switch 接口语义接真实 Vita 能力。接缝索引见 [Switch API 适配](docs/compatibility/README.md)。
+- **系统 API 只按 Switch 侧移植**：Horizon SVC、nnSDK 与基准 runtime kernel／HLE／services 对接 VitaSDK；图形不做 NVN 翻译：NVN 入口只作场景提取，渲染能力按 3DS 级自建、shader 项目自写并用 open-shacccg 离线编 GXP，纹理离线预转 ETC1；文件／线程／同步／时间／输入／音频按 Switch 接口语义接真实 Vita 能力。接缝索引见 [Switch API 适配](docs/compatibility/README.md)。
 - **输入已匹配**：`references/repacks/switch_pack/updated/exefs/{main,sdk,main.npdm}`（main 完整 BuildID `fb08f1d20fd1204fe7070672777f869b00000000000000000000000000000000`，元数据 `references/repacks/switch_pack/modules.json`），资源 `references/repacks/switch_pack/updated/romfs/nativeNX/`；用户原件保留不主动改删。
 - **目标**：原版 CG → 原版菜单 → 选档 → 建角 → 进村，含 CG 音画同步、菜单／村庄 BGM 与必要音效、Switch 原版单屏 UI 与真实 GPU。
 - **真实现状**：`gen-game`／`vita-game` **已实际跑通** —— 项目维护的基准副本 `tools/aot/gen.py` 生成全部 main／sdk C，Clang 的 ARM 前端＋VitaSDK sysroot／ABI 编出静态归档 `libmhgugame.a`（ARMv7 硬浮点对象），并由 `link` 子命令用真实 SDK CRT／库链出 production ELF（只静态核查，不是 SELF／VPK、未部署未执行）；AOT 生产入口是独立的 `src/platform/vita/aot_main.c`（含一次真实 `rt_boot_start` 调用＋主线程监督，单独严格 TU，不进 archive），根 `Makefile` 的 `vita-runtime` → `src/runtime/Makefile` → `src/app/vita_main.c` 旧解码路径未改、不是本路线；`src/recompiled/` 手写切片未接生产、停止扩写。GXM、CG 音视频、菜单与五场景均未做设备验收，**仍没有可运行的游戏**。产物路径／SHA、通用发射修复与待接入边界只写在[实际状态](docs/implementation-status.md)。

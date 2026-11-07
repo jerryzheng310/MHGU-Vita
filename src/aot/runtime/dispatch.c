@@ -9,6 +9,7 @@
 #include "gamelib.h"
 #include "kernel.h"
 #include "platform.h"
+#include "trace.h"  // bounded diagnostic: the last HLE calls before a crash (ux0:data/mhxx/trace.log)
 
 typedef struct { const uint32_t *addrs; const GuestFn *fns; uint32_t count, lo, hi; } FnTable;
 static FnTable tables[2];
@@ -192,6 +193,10 @@ static GuestFn dispatch_slow(Cpu *c) {
     if (pc >= HLE_BASE && pc < HLE_BASE + HLE_SIZE) {
         rt_unwind_point();
         int i = (int)((pc - HLE_BASE) / 16);
+        char slot_name[16];  // trace only: an unbound slot has no name, so it reports its number
+        trace_hle(i >= 0 && i < hle_count && hle_slots[i].name != NULL
+                      ? hle_slots[i].name
+                      : ((void)snprintf(slot_name, sizeof slot_name, "slot%d", i), slot_name));
         if (i < hle_count && hle_slots[i].fn) return hle_slots[i].fn;
         FATAL("no bound HLE function at %x (slot %d of %d)\n", pc, i, hle_count);
     }

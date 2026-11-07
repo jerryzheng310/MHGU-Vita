@@ -15,6 +15,7 @@
 #include "kernel.h"
 #include "ipc.h"
 #include "platform.h"
+#include "trace.h"  // bounded diagnostic: the last SVCs and owner queries before a crash (ux0:data/mhxx/trace.log)
 
 #define PSEUDO_THREAD 0xFFFF8000u
 #define PSEUDO_PROCESS 0xFFFF8001u
@@ -27,6 +28,8 @@
 #define MHGU_HOST_STACK_SIZE (1u << 20)
 
 pthread_mutex_t g_klock = PTHREAD_MUTEX_INITIALIZER;
+static unsigned g_block_trace;  // bounded count of the wait diagnostics below
+static unsigned g_svc_result_trace;  // bounded count of the SVC result diagnostics below
 static __thread KThread *t_cur;
 
 // ------------------------------------------------------------------ handle table
@@ -604,15 +607,17 @@ static void *thread_main(void *arg) {
         FATAL("thread core %d has no Vita user core: no native call, no guest entry\n", core);
     }
     t->native_uid = uid;  // the real UID is recorded, but it only owns the thread once the set returned 0
+    // The real call answers the PREVIOUS mask on success (a positive USER_n bit) and a negative code on
+    // failure, so only a negative value is a failure: 0x00010000 means core 0 was already set.
     nrc = sceKernelChangeThreadCpuAffinityMask(uid, mask);  // this thread's own UID, so no UID can be reused
     t->native_affinity_rc = nrc;
-    if (nrc == 0) {
+    if (nrc >= 0) {
         t->native_uid_valid = true;  // UID 0 is legal: this flag, not the value, says who owns the thread
         t->applied_core = core;
         t->native_affinity_mask = mask;
     }
     affinity_gk_unlock("thread_main");
-    if (nrc != 0) FATAL("thread core %d native affinity failed (%d): no guest entry\n", core, nrc);
+    if (nrc < 0) FATAL("thread core %d native affinity failed (%d): no guest entry\n", core, nrc);
     t_cur = t;
     if (!setjmp(t->unwind)) guest_call(&t->cpu, t->entry);
     t_cur = NULL;  /* no self-use remains: a finalize from here may really free t */
@@ -796,6 +801,13 @@ static uint32_t block_current(int64_t timeout_ns) {
     KThread *t = t_cur;
     struct timespec ts;
     if (t == NULL) return R_INVALID_STATE;
+    // Diagnostic only, bounded: the first blocks name the wait a hang sits in.  No control flow, no
+    // lock and no wait state is changed here; later blocks are not written.
+    if (g_block_trace < 32u) {
+        g_block_trace++;
+        trace_event("block kind=%d addr=%08x timeout=%lld", (int)t->wait_kind, (unsigned)t->wait_addr,
+                    (long long)timeout_ns);
+    }
     if (timeout_ns >= 0) deadline(&ts, timeout_ns);
     waitlist_add(t);
     while (t->wait_kind != WAIT_NONE) {
@@ -1313,13 +1325,17 @@ static uint32_t svc_unmap_shared(uint32_t handle, uint32_t addr, uint32_t size) 
     return mr.status == MHGU_AOT_OK ? R_OK_ : R_INVALID_STATE;
 }
 
-static int trace_svc = -1;
+// MHGU_TRACE_SVC switch, resolved once.  (Named svc_log_env, not trace_svc: trace_svc is the bounded
+// file-trace hook of trace.h, called by svc_impl below.)
+static int svc_log_env = -1;
 static void svc_impl(Cpu *c, uint32_t imm, uint32_t pc);
 
 void rt_svc(Cpu *c, uint32_t imm, uint32_t pc) {
+    bool trace_result = g_svc_result_trace < 160u;  // read before dispatch, logged after it
+
     rt_unwind_point();
-    if (trace_svc < 0) trace_svc = getenv("MHGU_TRACE_SVC") != NULL;
-    if (!trace_svc) {
+    if (svc_log_env < 0) svc_log_env = getenv("MHGU_TRACE_SVC") != NULL;
+    if (!svc_log_env) {
         svc_impl(c, imm, pc);
     } else {
         uint32_t in[5] = {c->r[0], c->r[1], c->r[2], c->r[3], c->r[4]};
@@ -1327,11 +1343,18 @@ void rt_svc(Cpu *c, uint32_t imm, uint32_t pc) {
         LOG("[svc] %02x(%x, %x, %x, %x, %x) -> %x %x %x  @%x lr=%x\n", imm, in[0], in[1], in[2], in[3], in[4],
             c->r[0], c->r[1], c->r[2], pc, c->r[14]);
     }
+    // Diagnostic only, bounded: the result of the first SVCs, so a guest that aborts right after a call
+    // shows which result it saw.  The value is read after the handler ran; nothing here changes it.
+    if (trace_result) {
+        g_svc_result_trace++;
+        trace_event("svc %02x -> %08x", imm, c->r[0]);
+    }
     rt_unwind_point();
 }
 
 static void svc_impl(Cpu *c, uint32_t imm, uint32_t pc) {
     uint32_t *r = c->r;
+    trace_svc(imm, r[0], r[1], r[2], r[3]);  // trace only: the last SVCs and their arguments, before the switch
     switch (imm) {
     case 0x01: {  // SetHeapSize(size r1) -> r1 address
         uint32_t size = r[1];
@@ -1536,18 +1559,25 @@ static void svc_impl(Cpu *c, uint32_t imm, uint32_t pc) {
             break;
         }
         if (!t->started || t->finished || !t->native_uid_valid) {
+            LOG("[kernel] SetThreadCoreMask refused: started=%d finished=%d uid_valid=%d uid=%d core=%d mask=%08x%08x\n",
+                (int)t->started, (int)t->finished, (int)t->native_uid_valid, (int)t->native_uid,
+                (int)t->core, (unsigned)r[3], (unsigned)r[2]);
             affinity_gk_unlock("svc SetThreadCoreMask");
             r[0] = R_INVALID_STATE;  // not started, finished or no live UID: the setting is not applied
             break;
         }
+        // Success is any non-negative answer: the SDK returns the PREVIOUS mask (a USER_n bit such as
+        // 0x00010000 for core 0) and only a negative value is a real error.
         nrc = sceKernelChangeThreadCpuAffinityMask(t->native_uid, nmask);
         t->native_affinity_rc = nrc;
-        if (nrc == 0) {
+        if (nrc >= 0) {
             t->core = (int)r[1];
             t->applied_core = (int)r[1];
             t->native_affinity_mask = nmask;
             r[0] = R_OK_;
         } else {
+            LOG("[kernel] SetThreadCoreMask: native affinity call failed rc=%d uid=%d core=%d\n", nrc,
+                (int)t->native_uid, (int)r[1]);
             r[0] = R_INVALID_STATE;  // the known state is kept; the Native code is never the guest result
         }
         affinity_gk_unlock("svc SetThreadCoreMask");

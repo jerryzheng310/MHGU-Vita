@@ -51,8 +51,17 @@
  * phase 0 is not valid UNSTARTED evidence.  Non-busy query reads full state under
  * the mutex and sets snapshot_valid=true.  Lock/unlock failure is FATAL, root kept.
  *
- * No SceGxmContext pointer is exported.  Future borrow/submit must add pin/in-flight/
- * wait; this no-submit release is not reusable after a context pointer is exposed.
+ * Borrow (this process only): ngx_borrow_begin exports the context pointer and pins it.
+ * It succeeds only in NGX_PHASE_CONTEXT_OWNED with no live borrow, so an uncertain or
+ * partial start is never handed out; a second borrow is MHGU_AOT_ERR_ALREADY.  While a
+ * borrow is live ngx_release returns MHGU_AOT_ERR_BUSY and touches nothing: the ring
+ * roots, the maps and the context stay exactly as Create left them.  ngx_borrow_end clears
+ * the pin only, never destroys or unmaps, and a later ngx_release is the only path that
+ * calls Destroy/Unmap/Free.  One borrow at a time, no ownership transfer and no submit or
+ * in-flight tracking: the borrower must finish every SceGxm use (sceGxmFinish, display
+ * queue drained) before borrow_end, which is exactly what the debug UI does.  No raw
+ * pointer is exported to a global and no phase is added.
+ *
  * sceGxmFinish is void in the SDK; this provider never fabricates an rc for it.
  */
 #ifndef MHGU_NATIVE_GXM_H
@@ -138,6 +147,7 @@ typedef struct NgxInfo {
     uint32_t mapped_mask; /* bit per NgxBlockId; real map0 only */
     uint32_t map_uncertain_mask; /* bit per NgxBlockId; non-zero Map/USSEMap attempt */
     bool usse_offset_known;
+    bool borrowed;     /* a live ngx_borrow_begin pins the context; release then is BUSY */
     int last_raw;
     NgxStep last_step;
     uint32_t last_block; /* NgxBlockId or NGX_BLOCK_NONE */
@@ -147,6 +157,11 @@ typedef struct NgxInfo {
 mhgu_aot_result ngx_start(const NgxConfig *cfg);
 mhgu_aot_result ngx_query(NgxInfo *out);
 mhgu_aot_result ngx_release(void);
+
+/* Controlled borrow of the owned context for one in-process consumer; see the header note.
+ * borrow_begin writes *ctx only on OK and leaves it untouched otherwise. */
+mhgu_aot_result ngx_borrow_begin(SceGxmContext **ctx);
+mhgu_aot_result ngx_borrow_end(void);
 
 #ifdef __cplusplus
 }

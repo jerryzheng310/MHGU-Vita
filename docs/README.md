@@ -2,7 +2,7 @@
 
 **代码基准：`references/MHGURecomp`（只读）的 AOT 静态重编译 —— Switch MHGU 1.4.0 的 32 位 ARM（AArch32）→C，复用优先，不重复手写基准已有的原函数。** 移植不做 JIT，运行时取指／解码与可选解释回退在 Vita 生产不链接。
 
-**系统 API 唯一主线是 Switch → VitaSDK**：Horizon SVC、nnSDK 与基准 runtime kernel／HLE／services 对接 VitaSDK；图形按 Switch NVN 后端语义适配原生 GXM、shader 本项目自写；文件／线程／同步／时间／输入／音频按 Switch 接口语义接真实 Vita 能力。索引见 [Switch API 适配](compatibility/README.md)。
+**系统 API 唯一主线是 Switch → VitaSDK**：Horizon SVC、nnSDK 与基准 runtime kernel／HLE／services 对接 VitaSDK；图形不做 NVN 翻译：NVN 入口只作场景提取，渲染能力按 3DS 级自建、shader 项目自写并用 open-shacccg 离线编 GXP，纹理离线预转 ETC1；文件／线程／同步／时间／输入／音频按 Switch 接口语义接真实 Vita 能力。索引见 [Switch API 适配](compatibility/README.md)。
 
 **匹配的输入已找到**：`references/repacks/switch_pack/updated/exefs/{main,sdk,main.npdm}` ＋ `references/repacks/switch_pack/modules.json`，资源 `references/repacks/switch_pack/updated/romfs/nativeNX/`；用户原件保留。
 
@@ -19,6 +19,7 @@
 | [实际状态](implementation-status.md) | 事实表：有什么、缺什么、未验收什么 |
 | [MHGURecomp 基准复用](mhgu-recomp-reuse.md) | 基准 path→角色→Vita 接缝，以及既有代码的保留分类 |
 | [模块映射](engine-layer-map.md) | 生成器→生成函数→runtime／HLE／平台／图形影片 的对应关系 |
+| [图形路线](graphics-architecture.md) | 3DS 级能力 + Switch 资产：分层、缺口、里程碑与验收口径 |
 | [Switch API 适配](compatibility/README.md) | Switch 系统接口角色 → Vita 侧落点与状态 |
 | [本机环境](vita-environment.md) | 已核实的 SDK、离线工具链与真实边界 |
 | [重大变动记录](changes.md) | 当前决定与历史入口 |

@@ -30,6 +30,7 @@ typedef struct NgxRoot {
     uint32_t mapped_mask;
     uint32_t map_uncertain_mask;
     bool usse_offset_known;
+    bool borrowed;
     unsigned int usse_offset;
     int last_raw;
     NgxStep last_step;
@@ -318,12 +319,55 @@ mhgu_aot_result ngx_query(NgxInfo *out) {
     out->mapped_mask = g_root.mapped_mask;
     out->map_uncertain_mask = g_root.map_uncertain_mask;
     out->usse_offset_known = g_root.usse_offset_known;
+    out->borrowed = g_root.borrowed;
     out->last_raw = g_root.last_raw;
     out->last_step = g_root.last_step;
     out->last_block = g_root.last_block;
     out->bytes_owned = g_root.bytes_owned;
     ngx_unlock();
     return ngx_result(MHGU_AOT_OK, 0, NGX_STEP_QUERY, NGX_BLOCK_NONE);
+}
+
+mhgu_aot_result ngx_borrow_begin(SceGxmContext **ctx) {
+    if (ctx == NULL) {
+        return ngx_result(MHGU_AOT_ERR_PRECONDITION, 0, NGX_STEP_NONE, NGX_BLOCK_NONE);
+    }
+    ngx_lock();
+    if (g_root.busy_op != NGX_BUSY_NONE) {
+        ngx_unlock();
+        return ngx_result(MHGU_AOT_ERR_BUSY, 0, NGX_STEP_NONE, NGX_BLOCK_NONE);
+    }
+    if (g_root.borrowed) {
+        ngx_unlock();
+        return ngx_result(MHGU_AOT_ERR_ALREADY, 0, NGX_STEP_NONE, NGX_BLOCK_NONE);
+    }
+    if (g_root.phase != NGX_PHASE_CONTEXT_OWNED || !g_root.context_owned ||
+        g_root.context == NULL) {
+        /* START_PARTIAL, START_FAILED, CONTEXT_UNCERTAIN, RELEASE_* and UNSTARTED all
+         * refuse: only an owned, non-NULL context is ever exported. */
+        ngx_unlock();
+        return ngx_result(MHGU_AOT_ERR_PRECONDITION, 0, NGX_STEP_NONE, NGX_BLOCK_NONE);
+    }
+    g_root.borrowed = true;
+    g_root.last_raw = 0;
+    g_root.last_step = NGX_STEP_CREATE;
+    g_root.last_block = NGX_BLOCK_NONE;
+    *ctx = g_root.context;
+    ngx_unlock();
+    return ngx_result(MHGU_AOT_OK, 0, NGX_STEP_CREATE, NGX_BLOCK_NONE);
+}
+
+mhgu_aot_result ngx_borrow_end(void) {
+    ngx_lock();
+    if (!g_root.borrowed) {
+        ngx_unlock();
+        return ngx_result(MHGU_AOT_ERR_NO_BORROW, 0, NGX_STEP_NONE, NGX_BLOCK_NONE);
+    }
+    /* Clears the pin only; the phase and every ring root stay exactly as Create left them. */
+    g_root.borrowed = false;
+    g_root.last_raw = 0;
+    ngx_unlock();
+    return ngx_result(MHGU_AOT_OK, 0, NGX_STEP_NONE, NGX_BLOCK_NONE);
 }
 
 mhgu_aot_result ngx_release(void) {
@@ -353,6 +397,11 @@ mhgu_aot_result ngx_release(void) {
         return ngx_result(MHGU_AOT_ERR_PRECONDITION, 0, NGX_STEP_NONE, NGX_BLOCK_NONE);
     }
     if (g_root.uncertain || g_root.phase == NGX_PHASE_CONTEXT_UNCERTAIN) {
+        ngx_unlock();
+        return ngx_result(MHGU_AOT_ERR_BUSY, 0, NGX_STEP_NONE, NGX_BLOCK_NONE);
+    }
+    if (g_root.borrowed) {
+        /* A live borrow pins the context: no Destroy, no Unmap, no Free. */
         ngx_unlock();
         return ngx_result(MHGU_AOT_ERR_BUSY, 0, NGX_STEP_NONE, NGX_BLOCK_NONE);
     }

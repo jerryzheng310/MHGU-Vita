@@ -18,6 +18,7 @@
 #include "hle.h"
 #include "ipc.h"
 #include "romfs.h"
+#include "trace.h"
 
 #define FS_PATH_NOT_FOUND MAKE_RESULT(2, 1)
 #define FS_PATH_EXISTS MAKE_RESULT(2, 2)
@@ -26,6 +27,9 @@
 #define FS_INVALID_ARG MAKE_RESULT(2, 6001)
 
 #define FS_ROOT_MAX 1024
+
+// The bounded counters of the IFile lock trace in file() and of the allocation probe (fs.c's own budget).
+static unsigned g_file_trace_in, g_file_trace_locked, g_fs_alloc_trace;
 #define FS_PATH_MAX 2048
 #define FS_IO_CHUNK 65536u
 #define TMP_EXT ".mhgu-tmp"
@@ -34,6 +38,28 @@
 #define MAX_CLOSE_PENDING 64  // active + pending native owners share one fixed table
 #define MAX_JOURNAL_ROOTS 8
 #define RECOVER_MAX_DEPTH 32
+
+// One log line per interface/command, mirroring am_note in am.c: the first sight of a pair logs one
+// line, later calls stay silent. The neutral all-zero answer is the reference's "nothing to report"
+// value, not a claim that the command is implemented. The 64-entry table is the bound; a pair that
+// arrives after it is full is silent.
+typedef struct { uint32_t cmd; const char *iface; } FsSeen;
+#define FS_SEEN_MAX 64
+static FsSeen g_fs_seen[FS_SEEN_MAX];
+static int g_fs_seen_n;
+
+static void fs_note(const char *iface, uint32_t cmd) {
+    for (int i = 0; i < g_fs_seen_n; i++)
+        if (g_fs_seen[i].cmd == cmd && strcmp(g_fs_seen[i].iface, iface) == 0) return;
+    if (g_fs_seen_n < FS_SEEN_MAX) {
+        g_fs_seen[g_fs_seen_n].cmd = cmd;
+        g_fs_seen[g_fs_seen_n].iface = iface;
+        g_fs_seen_n++;
+    } else {
+        return;  // the bound is the contract: a new pair that no longer fits is not logged
+    }
+    LOG("[fs] %s cmd %u: neutral all-zero answer\n", iface, (unsigned)cmd);
+}
 
 // Checked scalar access to the request payload and the response buffer: memcpy, never an unaligned
 // direct cast, and every access is bounded by the declared window (the 0x200-byte response data area).
@@ -945,8 +971,18 @@ static bool fs_recover(const char *root) {
 static void file(Service *s, IpcReq *req, IpcResp *resp) {
     HostFile *f = s->state;
     retry_failed_closes();
+    // Bounded trace of the two locks this handler takes: an "enter" without a "locked" line is a block
+    // on f->lock or f->owner->lock, and the printed pointer is the object the caller actually handed in.
+    if (g_file_trace_in < 16u) {
+        g_file_trace_in++;
+        trace_event("file f=%08x cmd=%u", (unsigned)(uintptr_t)f, (unsigned)req->cmd);
+    }
     pthread_mutex_lock(&f->lock);
     pthread_mutex_lock(&f->owner->lock);  // IFile I/O and mount Commit share this order
+    if (g_file_trace_locked < 16u) {
+        g_file_trace_locked++;
+        trace_event("file f=%08x locked", (unsigned)(uintptr_t)f);
+    }
     switch (req->cmd) {
     case 0: {  // Read(option, offset, size) -> B
         int64_t off, size;
@@ -1487,6 +1523,11 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
             break;
         }
         HostFile *f = calloc(1, sizeof *f);
+        if (g_fs_alloc_trace < 24u) {
+            g_fs_alloc_trace++;
+            trace_event("fs alloc file=%08x size=%u lockoff=%u", (unsigned)(uintptr_t)f,
+                        (unsigned)sizeof *f, (unsigned)(uintptr_t)&f->lock - (uintptr_t)f);
+        }
         if (!f || pthread_mutex_init(&f->lock, NULL) != 0) {
             LOG("[fs] open %s: native object allocation failed\n", path);
             if (f) free(f);
@@ -1536,6 +1577,10 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
             break;
         }
         HostDir *d = calloc(1, sizeof *d);
+        if (g_fs_alloc_trace < 24u) {
+            g_fs_alloc_trace++;
+            trace_event("fs alloc dir=%08x size=%u", (unsigned)(uintptr_t)d, (unsigned)sizeof *d);
+        }
         if (!d || pthread_mutex_init(&d->lock, NULL) != 0) {
             LOG("[fs] opendir %s: native object allocation failed\n", path);
             if (d) free(d);
@@ -1596,9 +1641,11 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
             resp->result = result_for_failed_delete(path);
         }
         break;
-    case 14:
-        LOG("[fs] GetFileTimeStampRaw is unsupported: no proven timestamp ABI\n");
-        resp->result = FS_IO_ERROR;
+    case 14:  // GetFileTimeStampRaw: the 0x20 zero fill is the reference's answer for this title;
+        // a real timestamp ABI can replace it later
+        fs_note("IFileSystem", req->cmd);
+        memset(resp->data, 0, 0x20);
+        resp_size(resp, 0x20);
         break;
     default:
         LOG("[fs] IFileSystem cmd %u (unsupported)\n", req->cmd);
@@ -1684,6 +1731,11 @@ static Service *open_host_fs(const char *root, bool journal, bool readonly) {
     ClosePending *mount_owner = owner_reserve(false, path);
     if (!mount_owner) { LOG("[fs] mount %s: no native owner slot\n", path); return NULL; }
     HostFs *fs = calloc(1, sizeof *fs);
+    if (g_fs_alloc_trace < 24u) {
+        g_fs_alloc_trace++;
+        trace_event("fs alloc mount=%08x size=%u lockoff=%u", (unsigned)(uintptr_t)fs, (unsigned)sizeof *fs,
+                    fs ? (unsigned)((uintptr_t)&fs->lock - (uintptr_t)fs) : 0u);
+    }
     if (!fs) { LOG("[fs] out of memory for %s\n", path); owner_release(mount_owner); return NULL; }
     fs->owner_rec = mount_owner;
     snprintf(fs->root, sizeof fs->root, "%s", path);
@@ -1831,14 +1883,17 @@ SERVICE("fsp-srv", fsp_srv) {
         LOG("[fs] OpenDataStorageByDataId is unsupported\n");
         resp->result = MAKE_RESULT(2, 1001);
         break;
-    case 1005:  // GetGlobalAccessLogMode: no real access-log mode exists
-        LOG("[fs] GetGlobalAccessLogMode is unsupported\n");
-        resp->result = FS_IO_ERROR;
+    case 1005:  // GetGlobalAccessLogMode: this build keeps no access log, and 0 is that real mode
+        OUT(uint32_t, 0) = 0;
+        resp_size(resp, 4);
         break;
-    case 1003:
-    case 1004:
-    case 1006:
+    case 1003:  // the informational fsp-srv commands the reference answers with success; an unknown
+    case 1004:  // id still falls to the FS_IO_ERROR default below -- deliberately: a made-up success
+    case 1006:  // for a mutating command such as CreateFile would be worse than an honest error
     case 1011:
+        fs_note("fsp-srv", req->cmd);
+        resp_size(resp, 0x10);
+        break;
     default:
         LOG("[fs] fsp-srv cmd %u (unsupported)\n", req->cmd);
         resp->result = FS_IO_ERROR;

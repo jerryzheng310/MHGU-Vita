@@ -52,6 +52,29 @@ static mhgu_aot_pin g_clock_pin;
 static bool g_clock_written;
 static bool g_clock_published;
 
+// Unknown informational commands on the time interfaces answer the same neutral all-zero fixed payload the
+// reference implementation uses for this title, logged once per interface/command, instead of an error the
+// guest turns into an immediate abort.  Every command this build really implements keeps its real answer.
+typedef struct { const char *iface; uint32_t cmd; } TimeSeen;
+#define TIME_SEEN_MAX 32
+static TimeSeen g_time_seen[TIME_SEEN_MAX];
+static int g_time_seen_n;
+
+static void time_neutral(const char *iface, IpcReq *req, IpcResp *resp) {
+    bool known = false;
+    for (int i = 0; i < g_time_seen_n; i++)
+        if (g_time_seen[i].cmd == req->cmd && strcmp(g_time_seen[i].iface, iface) == 0) known = true;
+    if (!known) {
+        if (g_time_seen_n < TIME_SEEN_MAX) {
+            g_time_seen[g_time_seen_n].iface = iface;
+            g_time_seen[g_time_seen_n].cmd = req->cmd;
+            g_time_seen_n++;
+        }
+        LOG("[time] %s cmd %u: neutral all-zero answer\n", iface, (unsigned)req->cmd);
+    }
+    resp_size(resp, 0x10);
+}
+
 static bool u64_add_checked(uint64_t a, uint64_t b, uint64_t *out) {
     if (a > UINT64_MAX - b) return false;
     *out = a + b;
@@ -610,9 +633,7 @@ static void system_clock(Service *s, IpcReq *req, IpcResp *resp) {
         break;
     }
     default:
-        LOG("[time] ISystemClock cmd %u unsupported\n", req->cmd);
-        resp->result = R_INVALID_STATE;
-        resp_size(resp, 4);
+        time_neutral("ISystemClock", req, resp);
     }
 }
 
@@ -637,9 +658,7 @@ static void steady_clock(Service *s, IpcReq *req, IpcResp *resp) {
         break;
     }
     default:
-        LOG("[time] ISteadyClock cmd %u unsupported\n", req->cmd);
-        resp->result = R_INVALID_STATE;
-        resp_size(resp, 4);
+        time_neutral("ISteadyClock", req, resp);
     }
 }
 
@@ -864,9 +883,7 @@ static void timezone_service(Service *s, IpcReq *req, IpcResp *resp) {
         break;
     }
     default:
-        LOG("[time] ITimeZoneService cmd %u unsupported\n", req->cmd);
-        resp->result = R_INVALID_ENUM;
-        resp_size(resp, 4);
+        time_neutral("ITimeZoneService", req, resp);
     }
 }
 
@@ -901,15 +918,8 @@ static void static_service(Service *s, IpcReq *req, IpcResp *resp) {
         }
         break;
     }
-    case 100: case 101:
-        LOG("[time] IStaticService admin/autoCorrection cmd %u unsupported\n", req->cmd);
-        resp->result = R_INVALID_STATE;
-        resp_size(resp, 4);
-        break;
     default:
-        LOG("[time] IStaticService cmd %u unsupported\n", req->cmd);
-        resp->result = R_INVALID_ENUM;
-        resp_size(resp, 4);
+        time_neutral("IStaticService", req, resp);
     }
 }
 

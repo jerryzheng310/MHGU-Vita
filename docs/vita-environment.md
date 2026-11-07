@@ -39,6 +39,8 @@ make vita-game PYTHON=/root/MHGU-Vita/build/vita-aot-deps/python-v1/bin/python M
 
 ## GXM 与 shader
 
+图形路线已调整为**不做 NVN 翻译**（规范见[图形路线](graphics-architecture.md)）：渲染能力按 3DS 级自建，shader 项目用 Cg 写、由本机离线 open-shacccg 工具链编成 GXP（`/root/test/WineVita/toolchains/` 的 pinned 模块＋`biko3-vita/tools/assets/compile_gxp.py`，输入 `.cg`），工具链不进 VPK；纹理离线预转 ETC1（GXM 无 DXT／BCN／ASTC），运行时只上传 ETC1。
+
 `src/platform/vita/native_gxm.[ch]` 已以真实 SDK 实现初始化与私有 context 资源 owner，并作为严格 Native TU 编入 V20；真实 `SceGxm_stub` 参加完整 ELF 链接。调用方须给真实 display callback 与显式内存策略，不造空回调；UID 0／offset 0 独立标记，未知 Create／Destroy 及 map 失败保留根，需真实 Unmap 0 才释放对应块。全局 Init 保留至进程结束，不 Terminate、不导出 context、不提交 GPU；尚未接原游戏 NVN 消费者，不是窗口／渲染器实现，未在设备执行。
 
 SDK 提供 `psp2/gxm.h` 及 GXM stub。参考工程使用 `SceDisplay_stub`、`SceGxm_stub`，通过 shader patcher 注册／创建 vertex、fragment program 并绑定 uniform；本项目编写自己的 shader。

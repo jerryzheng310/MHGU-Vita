@@ -118,6 +118,18 @@
 - V20 四工作线程归档通过：402 对象、16 strict、804 独立流日志、零警告；真实 SDK ELF 静态核查通过，完整身份见[实现状态](implementation-status.md)。
 - 尚未接原游戏 NVN 消费者，无新 VI／AM 服务、窗口、渲染器或 shader；未执行 ELF／上机，无 SELF／VPK，原场景验收仍 0/5。
 
+## 本批：图形路线调整（3DS 级能力 + Switch 资产）
+
+- 决定不做 NVN 翻译：NVN 入口只作场景提取，渲染能力按 3DS／PICA200 级自建，shader 项目自写并用 open-shacccg 离线编 GXP，纹理离线预转 ETC1，资产仍用 Switch 资产。
+- 只读证据：main 解析 477 个 NVN proc 到两张表，名字→槽位已导出；按 GXM 能力分类 A229／B157／C89／U3。规范见[图形路线](graphics-architecture.md)。
+- 未写图形代码、未改源码、未执行；里程碑为 M1 只读清单 → M2 debug 场景（角色／武器／怪物，验证 uniform 逆向）→ M3 CG → M4 菜单／存档／建角／村庄。
+
+## 本批：启动失败可见化、fsp-srv 中性应答与资源包
+
+- 提示屏改为纯 CPU 路径：消息离线烘焙为一张 RGBA 图（`tools/vita/bake_res_screen.py`），运行时一次 `memcpy` + `sceDisplaySetFrameBuf`，不再依赖 GXM；设备上 CDRAM 帧缓冲返回 `0x80024309`（无空闲物理页）后主内存回退成功并真实显示。GXM 三次尝试的失败事实逐条记在 `res_screen.c` 顶部注释。
+- `src/aot/runtime/fs.c`：`IFileSystem` 14 与 `fsp-srv` 1003／1004／1006／1011 按参考实现给中性全零应答，新增 64 项一次一行的 `fs_note`；未知 id 仍回 `FS_IO_ERROR`（不对可能改数据的命令编造成功）。`gen_game.py` 的 21 处 I／O 失败统一走 `io_die`，输出具名步骤而非裸 traceback。
+- 新增 `tools/vita/make_resource_package.py`：产出 ux0 相对路径的 1.4.0 资源包，并在打包时预演运行时的 romfs 约束（深度 ≤32、段名 ≤254、ux0 路径 <2048、有点号前缀或大小写同名即拒绝）。当前归档 V46（409 对象／23 strict／零警告）、真实 SDK 链接 rc 0、诊断 VPK v28 与资源包身份见[实现状态](implementation-status.md)；场景验收仍 0/5。
+
 ## 历史
 
 旧变动、失败、告警与设备记录保留在原始 `evidence/`、构建目录、实际文档备份与 Git 历史中，不再复制到当前任务表。源码、游戏输入、参考工程和资源原件未清理。

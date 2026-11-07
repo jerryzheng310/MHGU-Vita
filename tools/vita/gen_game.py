@@ -87,7 +87,7 @@ DESCRIPTION = 'Generate the Switch game code with the upstream AOT generator, cr
 # The wrapper and the generator it calls run on one and the same real interpreter, so the lz4
 # importlib check below and tools/gen.py see the same site-packages.  Nothing here resolves
 # python3 off PATH: an external venv that invoked `make` stays the interpreter of record.
-PYTHON = sys.executable or 'python3'
+PYTHON = getattr(sys, 'executable', '') or 'python3'
 
 # Guest load addresses, as used by the upstream `make gen` recipe.
 MODULES = (('main', 'exefs/main', 0x00200000, False), ('sdk', 'exefs/sdk', 0x02400000, True))
@@ -149,13 +149,19 @@ AOT_HEADERS = ('runtime/cpu.h', 'runtime/vfp.h', 'runtime/neon_rt.h', 'runtime/g
 # the archive manifest.  Never stubbed.
 NATIVE_SRCS = ('src/platform/vita/aot_memory.c', 'src/platform/vita/native_mutex.c',
                'src/platform/vita/native_gxm.c',
+               'src/platform/vita/resource_check.c',
+               'src/platform/vita/res_screen.c',
                'src/aot/runtime/loader.c', 'src/aot/runtime/gamelib_static.c',
                'src/platform/vita/platform_vita.c', 'src/aot/runtime/kernel.c',
                'src/aot/runtime/dispatch.c', 'src/aot/runtime/simd_int.c',
+               'src/aot/runtime/trace.c',
                'src/aot/runtime/neon.c', 'src/aot/runtime/ipc.c',
                'src/aot/runtime/time.c',
                'src/aot/runtime/fs.c', 'src/aot/runtime/romfs.c',
                'src/aot/hle/libc.c', 'src/aot/hle/abort.c', 'src/aot/hle/input.c',
+               'src/aot/hle/movie.c',
+               'src/aot/hle/lm.c',
+               'src/aot/hle/am.c', 'src/aot/hle/misc.c',
                'src/aot/runtime/boot.c')
 # This project's own bridge/loader/static-binder/kernel/dispatch C gets no warning suppression at all:
 # -Wall -Wextra -Werror, no -Wno-*, no NDEBUG.  platform_vita.c and native_mutex.c keep the plain flags
@@ -172,13 +178,19 @@ NATIVE_SRCS = ('src/platform/vita/aot_memory.c', 'src/platform/vita/native_mutex
 # the parent's real link.
 NATIVE_CFLAGS = ('-Wall', '-Wextra', '-Werror', '-femulated-tls')
 NATIVE_STRICT = ('src/platform/vita/aot_memory.c', 'src/platform/vita/native_gxm.c',
+                 'src/platform/vita/resource_check.c',
+                 'src/platform/vita/res_screen.c',
                  'src/aot/runtime/loader.c',
                  'src/aot/runtime/gamelib_static.c', 'src/aot/runtime/kernel.c',
                  'src/aot/runtime/dispatch.c', 'src/aot/runtime/simd_int.c',
+                 'src/aot/runtime/trace.c',
                  'src/aot/runtime/neon.c', 'src/aot/runtime/ipc.c',
                  'src/aot/runtime/time.c',
                  'src/aot/runtime/fs.c', 'src/aot/runtime/romfs.c',
                  'src/aot/hle/libc.c', 'src/aot/hle/abort.c', 'src/aot/hle/input.c',
+                 'src/aot/hle/movie.c',
+                 'src/aot/hle/lm.c',
+                 'src/aot/hle/am.c', 'src/aot/hle/misc.c',
                  'src/aot/runtime/boot.c')
 GAMELIB_STATIC = 'src/aot/runtime/gamelib_static.c'
 # The SDK's real bits/posix_opt.h, pre-included before the first header of every native TU.  The SDK
@@ -208,7 +220,12 @@ def native_extra_flags(rel_src: str) -> list[str]:
     return flags + list(NATIVE_DEFINES) + list(NATIVE_PREINCLUDE)
 RUNTIME_HEADERS = ('src/aot/include/rt.h', 'src/aot/include/kernel.h', 'src/aot/include/platform.h',
                    'src/aot/include/hle.h', 'src/aot/include/ipc.h', 'src/aot/include/romfs.h',
+                   'src/aot/include/trace.h',
                    'src/platform/vita/native_gxm.h',
+                   'src/platform/vita/resource_check.h',
+                   'src/platform/vita/res_screen.h',
+                   'src/platform/vita/res_screen_image.h',
+                   'src/platform/vita/debug_ui_gxp.h',
                    'src/aot/include/boot.h')
 
 # The link stage is not part of the archive/GID source set: it binds the accepted archive to the
@@ -223,7 +240,8 @@ LINK_FORCE_PTHREAD = ('pthread_cancel', 'pthread_getspecific', 'pthread_key_crea
                       'pthread_once', 'pthread_setspecific')
 LINK_EXPLICIT_STUBS = ('libSceSysmem_stub.a', 'libSceLibKernel_stub.a', 'libSceGxm_stub.a',
                        'libSceKernelThreadMgr_stub.a', 'libSceIofilemgr_stub.a',
-                       'libSceRtc_stub.a', 'libSceAppUtil_stub.a', 'libSceCtrl_stub.a')
+                       'libSceRtc_stub.a', 'libSceAppUtil_stub.a', 'libSceCtrl_stub.a',
+                       'libSceDisplay_stub.a')
 LINK_AUTO_STUBS = ('libSceRtc_stub.a', 'libSceSysmem_stub.a', 'libSceKernelThreadMgr_stub.a',
                    'libSceKernelModulemgr_stub.a', 'libSceIofilemgr_stub.a',
                    'libSceProcessmgr_stub.a', 'libSceLibKernel_stub.a', 'libSceNet_stub.a',
@@ -270,6 +288,15 @@ def die(code: int, msg: str) -> NoReturn:
     raise SystemExit(code)
 
 
+def io_die(what: str, exc: BaseException) -> NoReturn:
+    """Turn one filesystem/JSON error into the usual refusal line instead of a bare traceback.
+
+    The build still stops on the first I/O problem - that is this script's contract - but it now
+    says which step failed, so a failed run never has to be reconstructed from a stack trace.
+    """
+    die(EXIT_REFUSED, f'{what}: {exc}')
+
+
 def ap(path: str) -> str:
     """Absolute AND real: a symlink inside build/ that points into references/ or into the game
     files must not turn a --out into a write inside an input tree."""
@@ -301,26 +328,32 @@ def fresh_out(out: str, protected: list[str]) -> str:
             die(EXIT_REFUSED, f'--out may not overlap an input directory: {out} vs {p}')
     if os.path.lexists(out):
         die(EXIT_REFUSED, f'--out already exists and is never reused or cleaned: {out}')
-    os.makedirs(os.path.dirname(out), exist_ok=True)
     try:
+        os.makedirs(os.path.dirname(out), exist_ok=True)
         os.mkdir(out)
     except OSError as e:
-        die(EXIT_REFUSED, f'cannot create --out: {e}')
+        io_die('cannot create --out', e)
     return out
 
 
 def sha256_file(path: str) -> str:
     h = hashlib.sha256()
-    with open(path, 'rb') as f:
-        for blk in iter(lambda: f.read(1 << 20), b''):
-            h.update(blk)
+    try:
+        with open(path, 'rb') as f:
+            for blk in iter(lambda: f.read(1 << 20), b''):
+                h.update(blk)
+    except OSError as e:
+        io_die(f'cannot hash {path}', e)
     return h.hexdigest()
 
 
 def nso_build_id(path: str) -> str:
     """The build id straight from the NSO header (same offset as tools/nso.py: 0x40, 32 bytes)."""
-    with open(path, 'rb') as f:
-        head = f.read(0x60)
+    try:
+        with open(path, 'rb') as f:
+            head = f.read(0x60)
+    except OSError as e:
+        io_die(f'cannot read {path}', e)
     if len(head) < 0x60:
         die(EXIT_REFUSED, f'{path}: too small to be an NSO')
     if head[:4] != b'NSO0':
@@ -336,8 +369,11 @@ def check_build_id(name: str, nso: str, modules_json: str) -> dict:
     be the version upstream's runtime/main.c supports (1.4.0): a self-consistent pair from some
     other version is not accepted, because the recompiled code is 1.4.0's.
     """
-    with open(modules_json) as f:
-        meta = json.load(f)
+    try:
+        with open(modules_json) as f:
+            meta = json.load(f)
+    except (OSError, ValueError) as e:
+        io_die(f'cannot read {modules_json}', e)
     entry = next((m for m in meta if m.get('name') == name), None)
     if entry is None or 'build_id' not in entry:
         die(EXIT_REFUSED, f'{modules_json}: no build_id for module {name}')
@@ -362,23 +398,32 @@ def run(argv: list[str], cwd: str, stdout_log: str, stderr_log: str | None = Non
     try:
         p = subprocess.run(argv, cwd=cwd, env=env, capture_output=True)
     except OSError as e:
-        with open(stdout_log, 'ab') as f:
-            f.write(cmd + f'spawn failed: {e}\n'.encode())
+        try:
+            with open(stdout_log, 'ab') as f:
+                f.write(cmd + f'spawn failed: {e}\n'.encode())
+        except OSError as log_exc:  # the spawn failure is the real reason, so it still wins
+            io_die('cannot write the command log', log_exc)
         die(EXIT_SPAWN, f'cannot run {argv[0]}: {e}')
     same = stdout_log == stderr_log
-    with open(stdout_log, 'ab') as f:
-        f.write(cmd + p.stdout)
-    with open(stderr_log, 'ab') as f:
-        if not same:
-            f.write(cmd)
-        f.write(p.stderr)
+    try:
+        with open(stdout_log, 'ab') as f:
+            f.write(cmd + p.stdout)
+        with open(stderr_log, 'ab') as f:
+            if not same:
+                f.write(cmd)
+            f.write(p.stderr)
+    except OSError as e:
+        io_die('cannot write the command log', e)
     return p.returncode
 
 
 def write_record(out: str, rec: dict) -> None:
-    with open(os.path.join(out, 'manifest.json'), 'w', newline='\n') as f:
-        json.dump(rec, f, indent=2, sort_keys=True)
-        f.write('\n')
+    try:
+        with open(os.path.join(out, 'manifest.json'), 'w', newline='\n') as f:
+            json.dump(rec, f, indent=2, sort_keys=True)
+            f.write('\n')
+    except OSError as e:
+        io_die('cannot write the stage manifest', e)
 
 
 def read_generation_manifest(gen_dir: str) -> dict:
@@ -423,7 +468,10 @@ def stage_generate(a: argparse.Namespace) -> None:
                'nso_sha256': sha256_file(nso), 'base': hex(base)}
         mod.update(check_build_id(name, nso, modules_json))
         odir = os.path.join(out, name)
-        os.mkdir(odir)
+        try:
+            os.mkdir(odir)
+        except OSError as e:
+            io_die(f'cannot create {odir}', e)
         rec['modules'].append(mod)  # in the record BEFORE it runs: a failing module keeps its entry
         argv = [PYTHON, gen, name, nso, hex(base), odir, '--original-instructions']
         if use_hle:
@@ -437,7 +485,10 @@ def stage_generate(a: argparse.Namespace) -> None:
         if rc:
             write_record(out, rec)
             die(EXIT_FAILED, f'{name} generation failed (rc {rc}); see {rel(out)}/{name}-gen.stderr.log')
-        cs = sorted(f for f in os.listdir(odir) if f.endswith('.c'))
+        try:
+            cs = sorted(f for f in os.listdir(odir) if f.endswith('.c'))
+        except OSError as e:
+            io_die(f'cannot list {odir}', e)
         mod['chunks'] = len(cs) - 1  # the chunks, not counting <name>_table.c
         mod['table'] = f'{name}_table.c' in cs
         mod['c_bytes'] = sum(os.path.getsize(os.path.join(odir, f)) for f in cs)
@@ -462,8 +513,11 @@ def gamelib_id(ref: str, instruction_policy: str) -> tuple[str, str]:
     id_text = ' '.join(GEN_CFLAGS) + f' -Isrc/aot/include -Iruntime instruction-policy={instruction_policy}'
     h = hashlib.sha256()
     for relf in GAMELIB_SRCS:
-        with open(src_path(ref, relf), 'rb') as f:
-            h.update(f.read())
+        try:
+            with open(src_path(ref, relf), 'rb') as f:
+                h.update(f.read())
+        except OSError as e:
+            io_die(f'cannot read {relf}', e)
     h.update(id_text.encode() + b'\n')
     return h.hexdigest()[:16], id_text
 
@@ -482,7 +536,11 @@ def resolve_cc(spec: str) -> str:
         die(EXIT_REFUSED, f'--cc {spec!r} is not an executable on PATH; install it or pass a full path')
     cc = ap(cc)
     need_file(cc, 'C compiler (--cc)')
-    if not os.access(cc, os.X_OK):
+    try:
+        executable = os.access(cc, os.X_OK)
+    except OSError as e:
+        io_die(f'cannot check {cc}', e)
+    if not executable:
         die(EXIT_REFUSED, f'--cc is not executable: {cc}')
     return cc
 
@@ -517,7 +575,10 @@ def stage_archive(a: argparse.Namespace) -> None:
         d = os.path.join(gen_dir, name)
         if not os.path.isdir(d):
             die(EXIT_REFUSED, f'no generated {name} directory (run the generate stage first): {d}')
-        cs = sorted(f for f in os.listdir(d) if f.endswith('.c'))
+        try:
+            cs = sorted(f for f in os.listdir(d) if f.endswith('.c'))
+        except OSError as e:
+            io_die(f'cannot list {d}', e)
         if not cs:
             die(EXIT_REFUSED, f'{d} holds no generated C')
         need_file(os.path.join(d, f'{name}_table.c'), f'{name} function table')
@@ -573,9 +634,12 @@ def stage_archive(a: argparse.Namespace) -> None:
         # Only the driver thread calls this; each worker owns just its two per-TU stream logs.
         report['completed'] = len(report['compile'])
         ordered = dict(report, compile=sorted(report['compile'], key=lambda r: r['index']))
-        with open(report_path, 'w', newline='\n') as f:
-            json.dump(ordered, f, indent=2, sort_keys=True)
-            f.write('\n')
+        try:
+            with open(report_path, 'w', newline='\n') as f:
+                json.dump(ordered, f, indent=2, sort_keys=True)
+                f.write('\n')
+        except OSError as e:
+            io_die('cannot write the compile report', e)
 
     def unit_logs(i: int) -> tuple[list[str], str, str]:
         src, obj, defines, extra = units[i]
@@ -585,11 +649,17 @@ def stage_archive(a: argparse.Namespace) -> None:
 
     def compile_one(i: int) -> tuple[int, int, list[str], str, str]:
         argv, stdout_log, stderr_log = unit_logs(i)
-        os.makedirs(os.path.dirname(units[i][1]), exist_ok=True)
-        os.makedirs(os.path.dirname(stdout_log), exist_ok=True)
+        try:  # the worker owns these two logs, so it also creates their directories
+            os.makedirs(os.path.dirname(units[i][1]), exist_ok=True)
+            os.makedirs(os.path.dirname(stdout_log), exist_ok=True)
+        except OSError as e:
+            io_die(f'cannot prepare the object directories for {units[i][0]}', e)
         rc = run(argv, repo_root(), stdout_log, stderr_log)  # no shell/timeout/retry; both raw streams stay separate
-        with open(stdout_log, 'ab') as f:  # this TU's worker is the only writer of these two logs
-            f.write(f'rc {rc}\n'.encode())
+        try:
+            with open(stdout_log, 'ab') as f:
+                f.write(f'rc {rc}\n'.encode())
+        except OSError as e:
+            io_die(f'cannot append the rc line to {stdout_log}', e)
         return i, rc, argv, stdout_log, stderr_log
 
     first: tuple[int, int] | None = None
@@ -647,25 +717,31 @@ def stage_archive(a: argparse.Namespace) -> None:
                 next_i += 1
     report['dispatched'] = next_i
     write_compile_report()
-    with open(log, 'wb') as dst:  # driver thread only, after drain, in units source order
-        dst.write(f'# archive compile: {len(units)} units, {jobs} jobs, {report["dispatched"]} dispatched, '
-                  f'{report["completed"]} completed, driverExit={report["driverExit"]}\n'.encode())
-        for rec in sorted(report['compile'], key=lambda r: r['index']):
-            dst.write(f'\n===== {rec["source"]} [{rec["state"]}] =====\n'.encode())
-            for stream in ('stdout', 'stderr'):
-                path = rec[stream]
-                if not os.path.isabs(path):
-                    path = os.path.join(repo_root(), path)
-                if os.path.isfile(path):
-                    dst.write(f'--- {stream} ---\n'.encode())
-                    with open(path, 'rb') as src:
-                        shutil.copyfileobj(src, dst)
-                else:
-                    dst.write(f'--- {stream}: missing ---\n'.encode())
-        if report['dispatched'] < len(units):
-            dst.write(f'\n# {len(units) - report["dispatched"]} units not dispatched after failure\n'.encode())
-            for i in range(report['dispatched'], len(units)):
-                dst.write(f'# not dispatched: {rel(units[i][0])}\n'.encode())
+    try:
+        with open(log, 'wb') as dst:  # driver thread only, after drain, in units source order
+            dst.write(f'# archive compile: {len(units)} units, {jobs} jobs, {report["dispatched"]} dispatched, '
+                      f'{report["completed"]} completed, driverExit={report["driverExit"]}\n'.encode())
+            for rec in sorted(report['compile'], key=lambda r: r['index']):
+                dst.write(f'\n===== {rec["source"]} [{rec["state"]}] =====\n'.encode())
+                for stream in ('stdout', 'stderr'):
+                    path = rec[stream]
+                    if not os.path.isabs(path):
+                        path = os.path.join(repo_root(), path)
+                    if os.path.isfile(path):
+                        dst.write(f'--- {stream} ---\n'.encode())
+                        try:
+                            with open(path, 'rb') as src:
+                                shutil.copyfileobj(src, dst)
+                        except OSError as e:
+                            io_die(f'cannot append {path} to the archive log', e)
+                    else:
+                        dst.write(f'--- {stream}: missing ---\n'.encode())
+            if report['dispatched'] < len(units):
+                dst.write(f'\n# {len(units) - report["dispatched"]} units not dispatched after failure\n'.encode())
+                for i in range(report['dispatched'], len(units)):
+                    dst.write(f'# not dispatched: {rel(units[i][0])}\n'.encode())
+    except OSError as e:
+        io_die('cannot write the archive log', e)
     if first is not None:
         i, code = first
         die(code, f'{rel(units[i][0])} failed ({report["failure"]["state"]}, compilerRc '
@@ -688,7 +764,7 @@ def stage_archive(a: argparse.Namespace) -> None:
                               'loader.c': 1, 'gamelib_static.c': 1, 'platform_vita.c': 1,
                               'kernel.c': 1, 'boot.c': 1, 'dispatch.c': 1, 'simd_int.c': 1, 'neon.c': 1,
                               'ipc.c': 1, 'time.c': 1, 'fs.c': 1, 'romfs.c': 1, 'libc.c': 1,
-                              'abort.c': 1, 'input.c': 1},
+                              'abort.c': 1, 'input.c': 1, 'movie.c': 1, 'lm.c': 1, 'am.c': 1, 'misc.c': 1, 'trace.c': 1},
         'native_sources': list(NATIVE_SRCS),
         'native_source_sha256': {rel_src: sha256_file(native_path(rel_src)) for rel_src in NATIVE_SRCS},
         'native_strict_sources': list(NATIVE_STRICT),
@@ -747,9 +823,12 @@ def canonical(path: str) -> str:
 
 
 def write_report_file(path: str, rec: dict) -> None:
-    with open(path, 'w', newline='\n') as f:
-        json.dump(rec, f, indent=2, sort_keys=True)
-        f.write('\n')
+    try:
+        with open(path, 'w', newline='\n') as f:
+            json.dump(rec, f, indent=2, sort_keys=True)
+            f.write('\n')
+    except OSError as e:
+        io_die('cannot write the link report', e)
 
 
 def write_report_or_stop(path: str, rec: dict, step: str, child_rc: int | None) -> None:
@@ -987,7 +1066,10 @@ def stage_link(a: argparse.Namespace) -> None:
         d = os.path.join(gen_dir, name)
         if not os.path.isdir(d):
             die(EXIT_REFUSED, f'{gen_dir}: no generated {name} directory')
-        cs = sorted(f for f in os.listdir(d) if f.endswith('.c'))
+        try:
+            cs = sorted(f for f in os.listdir(d) if f.endswith('.c'))
+        except OSError as e:
+            io_die(f'cannot list {d}', e)
         if not cs:
             die(EXIT_REFUSED, f'{d}: no generated C')
         need_file(os.path.join(d, f'{name}_table.c'), f'{name} function table')
