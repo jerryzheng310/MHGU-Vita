@@ -25,7 +25,8 @@
 | [重大变动记录](changes.md) | 当前决定与历史入口 |
 | [实机确认约定](vita-smoke-test.md) | 用户上机功能确认与资源复制方式 |
 | [单屏与输入](psv-interaction-spec.md) | 原版 UI／输入的边界 |
-| [资源格式](formats/arc-tex-mod-mrl-lmt.md) | 资源容器与贴图／模型格式笔记 |
+| [资源格式](formats/arc-tex-mod-mrl-lmt.md) | 3DS 资源容器与贴图／模型格式笔记 |
+| [Switch 资源格式](formats/switch-arc-tex-mod-gui.md) | Switch 1.4.0 实测：ARC 普查、TEX1、MOD 0xD4、GUI／GFD，含已证／未解判定法 |
 | [AGENTS.md](../AGENTS.md) | 项目规则：基准、分工、副本、提交 |
 
 历史运行记录、旧底座包与逐轮失败留在 `evidence/` 与 Git，不在当前页重复，也不作为当前规范。

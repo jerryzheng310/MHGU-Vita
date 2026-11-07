@@ -1,0 +1,121 @@
+# Switch MHGU 1.4.0 资源容器：实测笔记（ARC／TEX1／MOD 0xD4／GUI）
+
+**定位**：本文是**只读实测**记录，对象是 `references/repacks/switch_pack/updated/romfs/nativeNX/`（12,311,983,212 字节 / 35,531 个文件）。每一条都注明**证据强度**：`已证`＝在全量或大样本上逐字节成立；`倾向`＝多数样本成立但有反例；`未解`＝有候选但被反驳或无法区分。**没有一条是推测写成的结论**。3DS 侧格式见[3DS 资源格式](arc-tex-mod-mrl-lmt.md)；本文只写 Switch 侧差异。
+
+**权威格式枚举**：NVN 纹理／顶点格式的完整表在参考工程 `references/MHGURecomp/runtime/nvn/formats.c`（`0x00`–`0x9B`，按 `0x41`–`0x50` 为 BC1/BC3/BC4/BC5/BC6/BC7 族、`0x79`–`0x94` 为 ASTC）。**遇到格式号一律先查这张表**，不要从数据反推枚举。
+
+## 1. ARC 容器（已证）
+
+`ARC\0`、u16 version（实测全为 `0x11`）、u16 成员数、u32 padding，随后每成员 80 字节（`name[64]`、`type_hash`、压缩长度、`size + flags<<29`、偏移），成员体多为 zlib。
+
+全量普查（`tools/mhxx/asset_inventory.py --root …/romfs --sample 400`，证据 `aot-asset-inventory-v2`）：
+
+| 指标 | 值 |
+| --- | --- |
+| `.arc` 文件 | **14,511**（9,364,724,318 字节） |
+| 成员总数 | **258,272** |
+| 越界成员 | **0** |
+| `nativeNX/arc` | 10,595 包 / 186,054 成员（8,369,565,006 字节） |
+| 语言目录（chS/chT/eng/fre/ger/ita/spa） | 各 289 包 + 非 arc 文件 |
+| 松散非 arc 文件 | `.gmd` 11,999、`.gui` 1,972、`.qdl` 1,854、`.tex` 1,778、`.opus` 512 … |
+
+成员类型按 payload magic（`type_magic_table`，266 个 type_hash）：`TEX\0` 54,927、`GMD\0` 26,437、`MRL\0` 17,772、`MOD\0` 17,755、`FUP\0` 13,463、`XFS\0` 8,117+4,392、`EFL\0` 6,338、`EAN\0` 5,185、`GUI\0` 4,915。
+
+## 2. TEX1（已证容器、部分格式已证）
+
+`nn::g3d` TEX1：`word[0]='TEX\0'`、`word[1]=0x200080a0`、`word[4]=payload 字节数`、`word[2]` 低 8 位＝mip 层数。
+
+- **两种头**：无 mip 表 24 字节；有 mip 表 64 字节，`word[6..]` 为各层字节偏移（递增）。
+- **mip 递推已验证**：某成员 level0 = 1,048,576、level1 = 262,144、level2 = 65,536 … 精确四级递减，末层停在 512 字节。**这给出一条不依赖头字段的 bpp 判定法**：`bpp = level0 / (边长²)`，边长由 mip 链反推。
+- **`word[3]` 的位 8–15 是 format id**（倾向，500+ 样本相关）：`0x1f`→1.0 B/px 且后缀 `_NM`（117）；`0x17`→1.0 B/px 且 `_BM`（165）；`0x19`→0.5 B/px 且 `_BM+A`（104）；`0x13`→0.5 B/px 且 `_env_BM`（97）。
+- **`0x1f` = BC5：已证（数值，非目视）**。`em001_00_NM_MIRROR`（1024²，1.0 B/px）按 BC5 解码后，法线不变量 `nx²+ny² ≤ 1` 在 **99.8%** 像素成立；同样字节按 BC3 解码只有 **91.3%**。法线图的这个不变量是格式特有性质，能区分两种 1.0 B/px 候选。
+- **`0x17` 未解**：BC3 能按 1.0 B/px 解码（alpha 统计约 9% 全不透明 / 11% 全透明），BC7 无法在缺模式 0/2 时被排除；前 4096 块中 `byte0==0xFF` 占 5.3%（218 块），BC3 解释为 alpha 端点、BC7 须解释为保留模式块，**两种解释都未被排除**。判据缺口见第 6 节。
+- **BC7 模式 0/2 本机不可解**：`tools/mhxx/switch_tex.py` 实现模式 1/3/4/5/6/7 与 2 子集分区表（结构自检通过），模式 0/2 需要 3 子集分区表（64 行分区 + 64 对锚点）。**本机无任何 BC7 参考实现**（已 grep `/usr/include`、`/usr/share`、`/usr/lib/python3*`、`references/`、`/tmp`），因此显式 `SwitchTexError` 并给出块号，**不凭记忆填表**。
+
+## 3. MOD 0xD4（结构已证，顶点部分已证，放置未解）
+
+与 3DS MOD 同构，版本号 `0x00d4`。头部（实测两样本逐字段核对）：
+
+| 偏移 | 含义 | 证据 |
+| --- | --- | --- |
+| `+0x00` | `MOD\0` | 已证 |
+| `+0x04` | u16 version `0xd4` / u16 未解 | 已证 version |
+| `+0x08` | u16 primitiveCount / u16 materialCount | 已证 |
+| `+0x0C` | totalVertex | 已证（等于 Σprimitive.vertexCount） |
+| `+0x10` | totalIndex | 已证（等于 ΣfaceCount + primitiveCount） |
+| `+0x14` | totalPolygon | 已证 |
+| `+0x18` | vertexBufferSize | 已证（等于 Σ vertexCount×stride） |
+| `+0x20` | 节点数 | 倾向（mod_1 的 2 与变换块数一致；mod_0 的 11 与 292 不一致） |
+| `+0x28` | 六个递增 section 偏移 | 已证 |
+
+六个 section：**关节表**（32 B/条：`u32 id` + 3×u32 0 + `f32 xyz` + `f32 radius`）、**材质表**（128 B/条，与 3DS `MATERIAL_SIZE` 相同）、**原语表 + 变换块**、**顶点缓冲**、**索引缓冲**、末尾 4 字节。
+
+**四条独立等式在两个样本上精确成立**（`mod_0` 346,996 B，`mod_1` 7,136 B，证据 `aot-resource-package-v1` 相邻批次的 dump）：
+
+| 等式 | mod_0 | mod_1 |
+| --- | --- | --- |
+| `Σ primitive.vertexCount == totalVertex` | 7,221 ✓ | 205 ✓ |
+| `Σ (vertexCount × stride) == vertexBufferSize` | 266,784 ✓ | 5,740 ✓ |
+| `Σ faceCount == totalIndex − primitiveCount` | 13,676 = 13,713−37 ✓ | 302 = 341−... ✓ |
+| 索引缓冲字节 == `2×(totalIndex+1)` | 27,428 ✓ | 684 ✓ |
+
+**原语记录 48 字节**，字段顺序与 `tools/mhxx/mod.py` 的 `PRIMITIVE` 相同（flags u16、vertexCount u16、materialBits u32、u16、stride u8、vtype u8、vertexStart u32、vertexBufferOffset u32、u32、faceStart u32、faceCount u32、u32、mesh u32、u32、u32）。前 `primitiveCount` 条之后紧跟**变换块**。
+
+**索引缓冲**（已证）：u16 三角带，`0xFFFF` 为 strip 重启符，索引为绝对索引，读取时减去 `vertexStart`。首段实读 `0 1 2 3 / 2 4 2 5 / 0 65535 / 6 5 7 4 8 4 …`。
+
+**变换块 144 字节**（已证）：`[u32 id, 0, 0, 0]` + 8×`float4`，且 `row0=bbox 中心 xyz + 半径`、`row1=min xyz`、`row2=max xyz`、`row3..5=3×3 旋转`、`row6=平移`、`row7=半尺寸`。**校验方式**：全部 294 块（两样本）满足 `center == (min+max)/2`（容差 1e-2）且 `min ≤ max` 逐分量成立。
+
+**顶点解码（已证，能出图）**：
+- 未压缩原语：`f32 xyz @ +0`，已是模型空间坐标（`mod_1` 的 z 最大值 188.463 与变换块 `max.z` 逐位一致）。
+- 压缩原语：`s16 xyz × (1/256) @ +0`。
+- 证据：用该规则把 `arc/enemy/em027_00.arc` 的 MOD 渲染成图（`build/mhgu-inventory/mesh/mod0_body_s16.png`），得到一只有翼四足怪物，比例、左右对称、轮廓完整。
+
+**放置未解**：把 `arc/village/v03/a00.arc` 的 28 个 MOD 直接合并会散架；按头部 8 个 float 当 `center/radius` 平移后世界包围盒炸到 `y ∈ [−45125, 130]`。这与 3DS 笔记里「多个 chunk 相加会错位，每 chunk 的放置／joint 变换尚未应用」是同一条现象。**头部那 8 个 float 的语义被 28 个 chunk 反驳**，不再沿用。可用的强约束：相邻 chunk 的边界顶点应当重合，可据此反解放置矩阵并自动判对错。
+
+**`vtype` 语义未解**：实测值 `0x04`／`0x44`／`0xc4`，与 stride（12–44）组合决定属性集。候选解释（低位为"有位置"等位域，或指向 NVN 顶点格式号）**均未被证实**；按 NVN 表直接套 `vtype` 会落到 BC3 一类纹理格式上，明显不通，因此不采用。
+
+## 4. GUI / GFD（结构未解，节点名可用）
+
+`.gui` 共 1,972 个松散文件 + 4,915 个 `GUI\0` 成员。已确认：
+
+- `magic='GUI\0'`（4 字节）、`+0x08` == 文件长度（**207/207 样本**）、`+0x98/+0x9c` 为屏幕宽高（206/207，反例 `dbgResident.arc` 的 `developMessage` 为 400×240）。
+- 字符串表：`eng/GUI/03_title/menu.gui` 在 `0x8c60` 起为 NUL 分隔节点名，共 151 个，例如 `up_bg / attention_bg / attention / style / board / board_name / board_style / ctpl_A / ctpl_B / logo_bg / logo_bg_emb / logo_emb00 / logo_emb01 / logo_x00 / logo_x01 / logo_text00 … ResourceId / AnimationId / SequenceId / Speed`；`save.gui` 有 `button_L / cursor_L / DEFAULT / SELECT`。
+- **被反驳**：「`0xa4` 起为单调递增偏移表」在 **207/207** 样本上不成立（典型失败：`0x100` 处出现 `0x0`）。该假设已作废，不再作为结构依据。
+- `font_festa.gfd`：`+0x1C = 0x53E6 = 21478 = (429662 − 0x66) / 0x14` 精确，据此 20 字节字形格起始于 `0x66`（`0x74` 起算得 21477.3，被排除）。
+
+## 5. 方法学：哪些指标能判定、哪些不能
+
+这一节的教训是实测换来的，后续不要重犯：
+
+| 指标 | 判定力 | 实测依据 |
+| --- | --- | --- |
+| 结构恒等式（Σ 计数、缓冲尺寸、`2×(n+1)`） | **强，可直接证伪** | 四条等式两样本精确成立 |
+| 语义不变量（法线 `nx²+ny²≤1`） | **强，格式特有** | BC5 99.8% vs BC3 91.3% |
+| 退化三角形比例／sliver | **弱，会误导** | 三角带天然含合法退化连接符；已知正确的 f32 解码同样有 56% 退化 |
+| 边共享率（每条边被 2 个三角形共享） | **弱** | 已知正确解码 0.510，错误候选 0.496，分不开 |
+| 顶点 distinct 数 | 中（能抓"塌缩成一点"的错误） | f32 误读使 326 顶点塌成 1 点 |
+| 三角带相邻顶点距离比 | 中（需按 vtype 归一） | s16@0 在 `0x44` 上 0.621、`0xc4` 上 0.311 |
+| 出图目视 | **决定性**（人眼可判形状） | 怪物图一眼可辨 |
+
+## 6. 明确的缺口（不粉饰）
+
+1. `vtype` 语义：决定每个原语的属性集与偏移；未解则只能对"多数原语"解码。
+2. 村庄 chunk 放置矩阵：未解；候选（头部 center）已被反驳。
+3. TEX format id `0x17`：BC3 / BC7 未定；BC7 模式 0/2 缺 3 子集分区表。
+4. GUI 节点 → 几何／状态的结构关系：未解；已有一个被全量反驳的假设。
+5. 全部结论均为**离线**，场景验收仍 0/5。
+
+## 7. 工具与证据
+
+| 工具 | 作用 |
+| --- | --- |
+| `tools/mhxx/asset_inventory.py` | ARC 全量普查（表级，不解压）+ 步进采样 + `--selftest` |
+| `tools/mhxx/switch_tex.py` | TEX1 容器、BC1/3/4/5、BC7 模式 1/3/4/5/6/7、`--probe`、`--mode-histogram`、`--needs-tables` |
+| `tools/mhxx/switch_mod.py` | MOD 0xD4 规则表（逐条计分 + `CONTRADICTED_RULES` 保留被推翻的旧假设） |
+| `tools/mhxx/mod_render.py` | 顶点候选打分、`--verify`、`--render --png` |
+| `tools/mhxx/mod_decode.py` | 144 字节变换块、候选解码证伪、`--render-mod1` 基准图 |
+| `tools/mhxx/gui_gfd.py` | `.gui`／`.gfd` 字段与规则（`--fit` 逐规则判决） |
+
+证据目录（`docs/evidence/static-native/engine-entry-chain-v1/`）：`aot-asset-inventory-v1/v2`、`aot-resource-package-v1`、`aot-diagnostic-commit-v1/v2`。
+
+参考：本文的格式枚举依据 `references/MHGURecomp/runtime/nvn/formats.c`；3DS 侧同名格式见 [3DS 资源格式](arc-tex-mod-mrl-lmt.md)。

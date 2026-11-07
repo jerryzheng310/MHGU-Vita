@@ -124,6 +124,12 @@
 - 只读证据：main 解析 477 个 NVN proc 到两张表，名字→槽位已导出；按 GXM 能力分类 A229／B157／C89／U3。规范见[图形路线](graphics-architecture.md)。
 - 未写图形代码、未改源码、未执行；里程碑为 M1 只读清单 → M2 debug 场景（角色／武器／怪物，验证 uniform 逆向）→ M3 CG → M4 菜单／存档／建角／村庄。
 
+## 本批：Switch 资源格式实测（M1 只读普查）
+
+- 新增 6 个只读解析／验证工具（全部带 `--selftest`）：`asset_inventory.py`（ARC 表级普查）、`switch_tex.py`（TEX1 + BC1/3/4/5 + BC7 六模式 + `--probe`）、`switch_mod.py`（MOD 0xD4 规则逐条计分）、`mod_render.py`、`mod_decode.py`、`gui_gfd.py`。全量普查：**14,511 个 arc／258,272 成员／越界 0**，`TEX\0` 54,927、`MOD\0` 17,755、`GUI\0` 4,915。
+- MOD 0xD4 结构已证：四条恒等式（ΣvertexCount、Σ(vc×stride)、ΣfaceCount==totalIndex−primCount、索引缓冲 2×(totalIndex+1)）在两样本精确成立；144 字节变换块在 294 块上满足 `center==(min+max)/2`；顶点解码已能出图（s16×1/256 @+0 为压缩、f32 @+0 为未压缩）。TEX format `0x1f` = BC5 由法线不变量数值证明（99.8% vs 91.3%）。
+- 明确未解：`vtype` 语义、村庄 chunk 放置矩阵、TEX `0x17`（BC3/BC7）、GUI 节点→几何、BC7 模式 0/2（本机无三子集表，显式报错不编造）。方法学结论记入新文档：[Switch 资源格式](formats/switch-arc-tex-mod-gui.md)；场景验收仍 0/5。
+
 ## 本批：启动失败可见化、fsp-srv 中性应答与资源包
 
 - 提示屏改为纯 CPU 路径：消息离线烘焙为一张 RGBA 图（`tools/vita/bake_res_screen.py`），运行时一次 `memcpy` + `sceDisplaySetFrameBuf`，不再依赖 GXM；设备上 CDRAM 帧缓冲返回 `0x80024309`（无空闲物理页）后主内存回退成功并真实显示。GXM 三次尝试的失败事实逐条记在 `res_screen.c` 顶部注释。
