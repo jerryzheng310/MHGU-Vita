@@ -1,0 +1,30 @@
+/* Full GXM on-screen menu: the one real GXM text path in the port.  C only, no C++ guard.
+ *
+ * gxm_menu_show borrows the context owned by the native_gxm provider, draws the message with
+ * the precompiled GXP pair from debug_ui_gxp.h and the offline font mask from
+ * res_screen_font.h, and holds the frame on screen until L+R+Start is pressed together
+ * (edge-detected) or the frame budget runs out.  It unwinds exactly what it created and
+ * leaves the provider's rings and context exactly as the next consumer expects them.
+ *
+ * Every character is folded to uppercase and must lie in 32..95 (printable ASCII); anything
+ * else becomes a space, which breaks a glyph run.  At most 12 rows of at most 96 cells of
+ * 10x22 pixels are laid out, starting at a fixed margin. */
+#ifndef MHGU_GXM_MENU_H
+#define MHGU_GXM_MENU_H
+
+#include <stdbool.h>
+
+typedef enum { GXM_MENU_SHOWN = 0, GXM_MENU_UNAVAILABLE = 1 } GxmMenuStatus;
+
+/* True when one real sceCtrlPeekBufferPositive on port 0 reports LTRIGGER+RTRIGGER+START all
+ * set.  A failed peek is logged once and counts as not held, never as held. */
+bool gxm_menu_combo_held(void);
+
+/* Draws up to 12 lines (nlines is clamped to 12, NULL lines count as empty) on a real GXM
+ * frame, presented with sceGxmFinish + sceDisplaySetFrameBuf because the device refused the
+ * display queue, and returns once the combo is pressed together or 600 frames have passed.
+ * SHOWN means at least one frame was actually presented; UNAVAILABLE means a real setup
+ * failure was logged (the console record is the message, exactly as in res_screen). */
+GxmMenuStatus gxm_menu_show(const char *const *lines, unsigned int nlines);
+
+#endif /* MHGU_GXM_MENU_H */

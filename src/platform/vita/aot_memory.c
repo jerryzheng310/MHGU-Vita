@@ -62,6 +62,13 @@
 #include "aot_memory.h"
 #include "native_mutex.h"
 
+// Declared here rather than by including runtime headers: this translation unit is the platform memory bridge and
+// deliberately does not pull the guest runtime's headers (rt.h/cpu.h) into itself.
+extern __thread uint32_t g_dispatch_pc;  // runtime/dispatch.c: the guest call currently being dispatched
+// The guest heap size this port handed out (kernel.c).  A store through a null pointer is very often an
+// allocation that returned 0 there, so the fatal record states how much heap the game had been given.
+uint32_t kernel_heap_size(void);
+
 #define AOT_MUTEX_NAME "mhgu_aot_mem"
 /* A live borrow record, so a stale or already-closed handle is detected instead of acting twice. */
 #define AOT_BORROW_LIVE 0x4c1b0000u
@@ -2449,10 +2456,35 @@ uint32_t mhgu_aot_h2g_raw(const void *p)
     return guest;
 }
 
+// The diagnostics that name a bridge failure are declared at the top of this file (see the includes).
+
 _Noreturn void mhgu_aot_fatal(uint32_t guest, uint32_t width, int code, const char *op)
 {
-    (void)fprintf(stderr, "mhgu_aot: %s failed at guest 0x%08x width %u code %d native %d\n",
-                  op != NULL ? op : "?", (unsigned)guest, (unsigned)width, code, tls_platform_error);
+    (void)fprintf(stderr,
+                  "mhgu_aot: %s failed at guest 0x%08x width %u code %d native %d (in guest function 0x%08x)\n",
+                  op != NULL ? op : "?", (unsigned)guest, (unsigned)width, code, tls_platform_error,
+                  (unsigned)g_dispatch_pc);
+    (void)fflush(stderr);
+    (void)fprintf(stderr, "[heap] guest heap handed to the game: %u bytes (0x%x)\n",
+                  (unsigned)kernel_heap_size(), (unsigned)kernel_heap_size());
+    // The native return addresses below are the AOT call chain: generated guest functions are ordinary C calls, so
+    // each frame here is one guest function, and the addresses resolve to f_<guest address> symbols in the link map.
+    // Printed only on this path, so it costs nothing while the game runs.
+    // Depth >= 1 is "unsafe" in general because a frame may not have a caller this deep; that is acceptable here and
+    // only here, because this function never returns (it aborts), and the addresses are the last thing that can make
+    // the failure diagnosable.  The warning is suppressed locally for exactly these lines, not for the file.
+    (void)fprintf(stderr, "[stack] native frames, innermost first:\n");
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wframe-address"
+    (void)fprintf(stderr, "[stack]   0: %p\n", __builtin_extract_return_addr(__builtin_return_address(0)));
+    (void)fprintf(stderr, "[stack]   1: %p\n", __builtin_extract_return_addr(__builtin_return_address(1)));
+    (void)fprintf(stderr, "[stack]   2: %p\n", __builtin_extract_return_addr(__builtin_return_address(2)));
+    (void)fprintf(stderr, "[stack]   3: %p\n", __builtin_extract_return_addr(__builtin_return_address(3)));
+    (void)fprintf(stderr, "[stack]   4: %p\n", __builtin_extract_return_addr(__builtin_return_address(4)));
+    (void)fprintf(stderr, "[stack]   5: %p\n", __builtin_extract_return_addr(__builtin_return_address(5)));
+    (void)fprintf(stderr, "[stack]   6: %p\n", __builtin_extract_return_addr(__builtin_return_address(6)));
+    (void)fprintf(stderr, "[stack]   7: %p\n", __builtin_extract_return_addr(__builtin_return_address(7)));
+#pragma clang diagnostic pop
     (void)fflush(stderr);
     abort(); /* never return a zero or NULL to the game and let it run on */
 }

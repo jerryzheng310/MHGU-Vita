@@ -16,6 +16,7 @@
 #include <stdio.h>  // fflush(stderr) on the existing exit paths only: no stdio formatting, no fputs
 
 #include "boot.h"
+#include "gxm_menu.h"
 #include "res_screen.h"
 #include "resource_check.h"
 
@@ -169,12 +170,23 @@ int main(void)
                     AOT_EXEFS);
             {
                 // The screen is what the user sees on the device; the records above stay as the fallback
-                // when even the GPU setup cannot run.
+                // when even the GPU setup cannot run.  Two real paths exist on purpose: the plain frame
+                // buffer write (no GXM, cannot fail past its own logs) is the default, and holding
+                // L+R+Start at this instant asks for the real GXM menu instead, which is the only way to
+                // see the GXM setup results on a device before the game itself reaches a frame.
                 const char *reason = (rs == RES_EMPTY)    ? "ROMFS IS EMPTY"
                                      : (rs == RES_MISMATCH) ? "GAME IMAGE SIZE MISMATCH"
                                      : (rs == RES_MISSING)  ? "REQUIRED FILES ARE MISSING"
                                                             : "RESOURCE CHECK FAILED";
-                if (res_screen_show("RESOURCE CHECK FAILED", reason) != RES_SCREEN_SHOWN)
+                bool shown = false;
+                if (gxm_menu_combo_held()) {
+                    const char *const lines[4] = {"MHGU VITA - STARTUP STOPPED", reason,
+                                                  "SEE CONSOLE FOR THE REASON",
+                                                  "HOLD L+R+START TO LEAVE THE MENU"};
+                    aot_log("[aot-main] L+R+Start held: asking the GXM menu to draw the failure\n");
+                    shown = (gxm_menu_show(lines, 4u) == GXM_MENU_SHOWN);
+                }
+                if (!shown && res_screen_show("RESOURCE CHECK FAILED", reason) != RES_SCREEN_SHOWN)
                     aot_log("[aot-main] on-screen message unavailable: see the records above\n");
             }
             fflush(stderr);

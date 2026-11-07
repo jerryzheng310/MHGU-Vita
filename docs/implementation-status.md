@@ -140,7 +140,10 @@
 
 ## 当前编译产物
 
-- 归档（当前）：`build/vita-aot-game/switch-1.4-v46/libmhgugame.a`，164,670,882 字节，SHA-256 `0f01917b15470c3fd35b0c014f64876848864e6535ebef4c8b0604632703e6b3`，gamelib id `7a0d2ff5f685605a`，policy `original-instructions`，输入仍为 Gen V10；409 对象、23 strict Native、四编译工作线程、编译零警告（较 V20 多出 trace／lm／am／misc／movie／resource_check／res_screen 等 Native 源）。
+- 运行进度（设备，当前）：`[romfs] 35531 files, 2321 folders, image 12.3 GB` → sdk 105 + main 2334 个 init_array → `[sm]` 逐服务 → `[set] cmd 5 (language list): 18 of 18 entries written` → `main_started=1`；随后在 guest 函数 `0x009bc00c` 调用构造函数 `0x00a87810` 时以空 `this` 崩溃（`st32 failed at guest 0x0`），已确认为逻辑空对象而**非**堆耗尽（`[heap] guest heap handed to the game: 201326592 bytes`）。NVN 尚未被调用。
+- 归档（当前）：`build/vita-aot-game/switch-1.4-v58/libmhgugame.a`，gamelib id `7a0d2ff5f685605a`（头文件改动已还原，故与 Gen V10 同 gid）；412 对象、26 strict Native、编译零警告。
+- 诊断 VPK（当前）：`build/vita-vpk/experimental-v38/MHGU-Diagnostic39.vpk`，75,866,289 字节，SHA-256 `920af8963d5f0f36320e7c79264734e925c24fbcd4ca7741397fbb675dd9391e`，TITLE_ID `MHGU00038`。
+- 归档（V46 历史）：`build/vita-aot-game/switch-1.4-v46/libmhgugame.a`，164,670,882 字节，SHA-256 `0f01917b15470c3fd35b0c014f64876848864e6535ebef4c8b0604632703e6b3`，gamelib id `7a0d2ff5f685605a`，policy `original-instructions`，输入仍为 Gen V10；409 对象、23 strict Native、四编译工作线程、编译零警告（较 V20 多出 trace／lm／am／misc／movie／resource_check／res_screen 等 Native 源）。
 - 最终链接（当前）：`build/vita-aot-game/production-native-resscreen-link-v10/mhgugame-native.elf`，159,997,992 字节，SHA-256 `f10f673315465bf96f580c90ca3e2e5709c3c15a794e5fded48aec02e0b66b98`；入口严格编译 rc 0、真实 SDK 链接 rc 0（`LINK_EXPLICIT_STUBS` 已含 `libSceDisplay_stub.a`）。
 - 诊断 VPK（当前，已上机）：`build/vita-vpk/experimental-v27/MHGU-Diagnostic28.vpk`，75,809,869 字节，SHA-256 `8c03780eff57cb2743e37fad5147a77326bdff9881b3344afa164844ea795939`，TITLE_ID `MHGU00027`（标准 deflate 重包）。设备实运行：资源检查失败路径真实上屏（帧缓冲 CDRAM 失败 `0x80024309` → 主内存回退成功），无崩溃；romfs 仍空，未进入 `rt_boot_start`。
 - 资源包（当前）：`build/vita-deploy/mhxx-resources-1.4.0-v1/MHGU-resources-1.4.0.zip`，12,342,219,046 字节，SHA-256 `06fed50ceab92871cc25b16d6f4560c7a9e3635e00aae1a33e7e3cfaa923b9c5`，35,537 成员（35,531 个 romfs 文件共 12,311,983,212 字节 + 5 个 exefs + `MHGU-resources-manifest.json`），STORED 不压缩、CRC 全检通过；成员名以 `data/mhxx/data/` 为前缀，直接解到 `ux0/`。打包器 `tools/vita/make_resource_package.py` 在打包时已核过 romfs 深度／段名／ux0 路径长度／点号前缀／NTFS 大小写同名五项约束，全部通过。

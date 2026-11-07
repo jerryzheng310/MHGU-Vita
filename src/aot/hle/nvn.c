@@ -1,0 +1,2000 @@
+// NVN entry points for the AOT slice: the names the game asks for through nvnBootstrapLoader or
+// nvnDeviceGetProcAddress, bound to host functions that keep a real object graph and record what the game
+// asked the GPU to do.
+//
+// WHAT THIS IS.  A device, memory pools, buffers, textures, a window, syncs and command buffers, each with a
+// real lifetime: created by its Initialize, identified inside the guest by a handle, released by its Finalize.
+// Every call is counted, and the first call of each name is logged with its arguments, so the log states what
+// the game asked for rather than what this slice wishes it asked for.
+//
+// WHAT THIS IS NOT.  There is no NVN renderer here.  No command is encoded, no shader is compiled and no pixel
+// is produced; recording is captured host-side (see the command-buffer section).  Everything that needs a GPU
+// to exist is reported as missing once and then counted, never dressed up as working.
+//
+// WHY NO HOST POINTER IS EVER WRITTEN INTO GUEST MEMORY.  references/MHGURecomp/runtime/nvn/objects.c keeps
+// its host object inside the guest blob (SET_HOST / HOST) and finds it again with G2H.  That is right there: it
+// runs the game natively, so a guest address IS a host address.  It is wrong in this port.  Guest memory here
+// is a set of sceKernel blocks behind the bridge in src/aot/include/aot_memory.h: a guest address is not a
+// native address, it is only reachable through LD8/LD16/LD32/LD64 and ST8..ST64, or inside a borrow this
+// thread opened, and a raw host pointer left in a guest object is a pointer the guest would dereference.  So:
+//
+//   * A guest NVN object holds a HANDLE at offset 0 -- (kind << 24) | (slot + 1), never a pointer and never 0.
+//     It is written with one checked ST32 and read back with one checked LD32, and it is the only byte of the
+//     guest's object this file ever touches.
+//   * The state lives in the fixed static tables below, one per kind, never grown and never malloc'd:
+//     device 1, memory pool 64, buffer 256, texture 1024, window 4, sync 64, command buffer 8.  A full table is
+//     a logged failure and an honest 0 for the NVNboolean-returning Initialize, not an overrun.
+//   * A handle that does not validate (kind mismatch, slot past the table, slot not in use, or a value that is
+//     not the handle that slot was given) is a logged failure: the call is counted, nothing is dereferenced,
+//     and the entry point answers 0 / writes 0 through its out parameter rather than inventing a value.  The one
+//     deliberate exception is nvnDeviceGetInteger, whose answers are fixed driver constants that do not depend
+//     on any object (its own comment says so).
+//   * Builders are not objects and have no handle: they are the guest's own structs, written and read field by
+//     field with ST32/LD32/ST8/LD8 at the offsets the reference documents (device@0 flags@8 ...).  Only the low
+//     word of an address field is used, because every address on this guest is 32 bits; SetDefaults zeroes both
+//     halves first, so the high word is a real 0 and not stale guest bytes.
+//
+// Every NVN name in this file is spelled exactly as references/MHGURecomp/runtime/nvn/*.c spells it.  The names
+// the task asked for that the reference does NOT define (this title evidently never imports them; they are here
+// for the nvnDeviceGetProcAddress path) are: nvnDeviceBuilderCreate, nvnMemoryPoolBuilderCreate,
+// nvnBufferBuilderCreate, nvnBufferBuilderSetSize, nvnBufferBuilderSetFlags, nvnTextureBuilderCreate,
+// nvnTextureGetTextureID, nvnWindowBuilderCreate, nvnWindowBuilderSetNumBuffers, nvnWindowPresentTexture,
+// nvnSyncIncrement, nvnCommandBufferBindElementBuffer, nvnCommandBufferBindVertexAttribFormat.  Each of those
+// says in its own comment what it does and, where the reference's layout leaves no field to write, that the
+// value is recorded in the log only.  nvnDeviceBuilderSetGraphicsPriority / SetFeatures / SetDefault /
+// SetMaxTextureCount were asked for "if referenced": the reference references none of them (its device builder
+// is the single flags word at offset 0), so defining them would be inventing entry points for a name this title
+// never asks for; they are deliberately absent.  Likewise "nvnTextureBuilderSetSize" is the reference's three
+// real names SetSize1D / SetSize2D / SetSize3D, which is what is defined below.
+//
+// THE UNIMPLEMENTED STUB.  A proc name with no implementation in this build is bound to one shared static
+// nvn_unimplemented, which logs the name once and returns 0.  It exists because this project's hle_register is
+// FATAL on a NULL implementation (runtime/dispatch.c: "hle_register: NULL name or implementation"), and an
+// unimplemented proc is not a fatal condition; returning 0 for a getter we do not implement is the reference's
+// own behaviour for a name it has no implementation for.  The seen table is the 256-entry bound proc table
+// below: names are copied into it with a bounded byte copy, never strdup'd, and a name past its capacity is
+// counted.
+//
+// Logging policy: one line per entry point name (the first call, with its arguments), plus the first draw in
+// full detail and then every 1000th -- never every one, because a frame of this game is thousands of draws and
+// a per-draw line would make the log useless.  nvn_report() at the end of the file prints the counters; nothing
+// in this slice calls it, and nothing else may be changed to call it.
+#include <pthread.h>
+#include <string.h>
+
+#include "hle.h"
+
+// Exported for a debug caller elsewhere in the process; no caller exists in this slice by design.
+void nvn_report(void);
+
+// ---- capacities, kinds and the handle encoding ----------------------------------------------------------
+// A handle is what the guest keeps at offset 0 of its NVN object instead of a host pointer: the kind in the top
+// byte and a 1-based slot below it, so 0 means "no object" and no handle can ever look like a host address.
+#define NVN_HANDLE(kind, slot) (((uint32_t)(kind) << NVN_KIND_SHIFT) | ((uint32_t)(slot) + 1u))
+#define NVN_KIND_SHIFT 24u
+#define NVN_SLOT_MASK 0x00FFFFFFu
+
+#define NVN_KIND_DEVICE 1u
+#define NVN_KIND_POOL 2u
+#define NVN_KIND_BUFFER 3u
+#define NVN_KIND_TEXTURE 4u
+#define NVN_KIND_WINDOW 5u
+#define NVN_KIND_SYNC 6u
+#define NVN_KIND_CMDBUF 7u
+
+#define NVN_MAX_DEVICES 1u     // NVN has exactly one device, so one record, and a second Initialize is a re-init
+#define NVN_MAX_POOLS 64u
+#define NVN_MAX_BUFFERS 256u
+#define NVN_MAX_TEXTURES 1024u  // the game streams textures; 1024 live textures is the bound this build keeps
+#define NVN_MAX_WINDOWS 4u
+#define NVN_MAX_SYNCS 64u
+#define NVN_MAX_CMDBUFS 8u
+#define NVN_MAX_VSTREAMS 16u  // NVN's vertex stream bound; a bind past it is refused and logged
+#define NVN_MAX_WINDOW_TEX 8u
+#define NVN_DRAW_RING 64u  // the last draws kept for the record; the log prints 1 and every 1000th instead
+
+#define NVN_NAME_MAX 64u  // a proc name buffer: the longest NVN name this title asks for is well under this
+#define NVN_PROC_MAX 256u  // the seen table: one entry per distinct proc name, no strdup
+
+// ---- records (host-side; the guest never sees any of this) ----------------------------------------------
+// Every record starts with used / handle / guest / id, which is what the table helpers below rely on.  `guest`
+// is the address of the guest object blob this record was made for; it is an identity only and is never
+// dereferenced.
+typedef struct {
+    bool used;
+    uint32_t handle, guest;
+    uint64_t id;
+    uint32_t flags;  // nvnDeviceBuilderSetFlags's value, as the builder held it
+} NvnDevice;
+
+typedef struct {
+    bool used;
+    uint32_t handle, guest;
+    uint64_t id;
+    uint32_t device;  // the builder's device word, verbatim (identity only, never dereferenced)
+    uint32_t size, flags;
+    uint64_t storage;  // GPU address of the pool's storage: in this port that is the guest address it was given
+} NvnPool;
+
+typedef struct {
+    bool used;
+    uint32_t handle, guest;
+    uint64_t id;
+    uint32_t pool;  // the pool handle the builder named, as a handle (validated here, not at use)
+    uint32_t offset, size;
+    uint64_t address;  // GPU address == the pool's storage + offset (the reference's rule: GPU == guest address)
+} NvnBuffer;
+
+typedef struct {
+    bool used;
+    uint32_t handle, guest;
+    uint64_t id;
+    uint32_t target, format, flags, width, height, depth, levels, samples;
+    uint32_t pool, offset;
+    uint64_t address;
+} NvnTexture;
+
+typedef struct {
+    bool used;
+    uint32_t handle, guest;
+    uint64_t id;
+    uint32_t num, active, interval, next;
+    uint32_t textures[NVN_MAX_WINDOW_TEX];  // the guest texture pointers the builder's array held, verbatim
+    int32_t crop[4];
+} NvnWindow;
+
+typedef struct {
+    bool used;
+    uint32_t handle, guest;
+    uint64_t id;
+    bool signalled;
+    uint32_t increments;  // nvnSyncIncrement calls; nothing outside this file ever waits on them
+    uint32_t waits;       // nvnSyncWait calls
+} NvnSync;
+
+typedef struct {
+    bool used;
+    uint32_t handle, guest;
+    uint64_t id;
+    uint64_t cmd_mem;  // guest address of the command memory the game lent us (recorded, never written)
+    uint32_t cmd_mem_size;
+    uint64_t ctrl_mem;
+    uint32_t ctrl_mem_size;
+    uint32_t callback, callback_data;  // the out-of-memory callback: recorded, never called (nothing is written)
+    bool recording;
+    uint32_t program, texture;  // last bound, as handles
+    uint32_t attribs;           // attribute count declared by the last BindVertexAttrib*
+    uint64_t vb[NVN_MAX_VSTREAMS];
+    uint32_t streams;  // how many vertex stream slots this buffer has bound
+    uint32_t ib_addr, ib_format;
+    int32_t viewport[4], scissor[4];
+    bool viewport_set, scissor_set;
+} NvnCmdBuf;
+
+// One draw, as the draw log and the ring keep it.  `first` is the first vertex or index; the addresses are GPU
+// addresses, which in this port are 32-bit guest addresses.
+typedef struct {
+    uint32_t mode, count, first;
+    uint32_t ib_addr, ib_format;
+    uint32_t vb_addr, streams;
+} NvnDraw;
+
+static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t g_next_id = 1;  // the monotonically increasing debug id every record gets (1-based)
+
+// ---- the per-kind tables and their two accessors --------------------------------------------------------
+// FN(handle) validates kind, slot and identity and returns the record or NULL: a bad handle never reaches a
+// dereference.  NEWFN(guest) takes the first free slot, zeroes it, and stamps handle/guest/id under the lock.
+#define NVN_TABLE(T, NAME, N, KIND, FN, NEWFN)                                                 \
+    static T g_##NAME[N];                                                                      \
+    static T *FN(uint32_t handle) {                                                            \
+        uint32_t slot = (handle & NVN_SLOT_MASK) - 1u;                                         \
+        if ((handle >> NVN_KIND_SHIFT) != (KIND) || slot >= (N)) return NULL;                  \
+        return g_##NAME[slot].used && g_##NAME[slot].handle == handle ? &g_##NAME[slot] : NULL; \
+    }                                                                                          \
+    static T *NEWFN(uint32_t guest) {                                                          \
+        T *r = NULL;                                                                           \
+        pthread_mutex_lock(&g_lock);                                                           \
+        for (uint32_t i = 0; i < (N); i++)                                                     \
+            if (!g_##NAME[i].used) { r = &g_##NAME[i]; break; }                                \
+        if (r != NULL) {                                                                       \
+            memset(r, 0, sizeof *r);                                                            \
+            r->used = true;                                                                    \
+            r->handle = NVN_HANDLE((KIND), (uint32_t)(r - g_##NAME));                          \
+            r->guest = guest;                                                                  \
+            r->id = g_next_id++;                                                               \
+        }                                                                                      \
+        pthread_mutex_unlock(&g_lock);                                                         \
+        return r;                                                                              \
+    }
+
+NVN_TABLE(NvnDevice, devices, NVN_MAX_DEVICES, NVN_KIND_DEVICE, dev_of, dev_new)
+NVN_TABLE(NvnPool, pools, NVN_MAX_POOLS, NVN_KIND_POOL, pool_of, pool_new)
+NVN_TABLE(NvnBuffer, buffers, NVN_MAX_BUFFERS, NVN_KIND_BUFFER, buf_of, buf_new)
+NVN_TABLE(NvnTexture, textures, NVN_MAX_TEXTURES, NVN_KIND_TEXTURE, tex_of, tex_new)
+NVN_TABLE(NvnWindow, windows, NVN_MAX_WINDOWS, NVN_KIND_WINDOW, win_of, win_new)
+NVN_TABLE(NvnSync, syncs, NVN_MAX_SYNCS, NVN_KIND_SYNC, sync_of, sync_new)
+NVN_TABLE(NvnCmdBuf, cmdbufs, NVN_MAX_CMDBUFS, NVN_KIND_CMDBUF, cmd_of, cmd_new)
+
+// ---- counters and the once-per-name logging rule --------------------------------------------------------
+typedef enum {
+    FAM_BIND = 0,  // nvnBootstrapLoader / nvnDeviceGetProcAddress
+    FAM_DEVICE,
+    FAM_POOL,
+    FAM_BUFFER,
+    FAM_TEXTURE,
+    FAM_WINDOW,
+    FAM_SYNC,
+    FAM_CMDBUF,
+    FAM_DRAW,
+    FAM_COUNT
+} NvnFamily;
+
+static const char *const g_family_name[FAM_COUNT] = {
+    "bind", "device", "memory pool", "buffer", "texture", "window", "sync", "command buffer", "draw",
+};
+static uint32_t g_family_calls[FAM_COUNT];
+static uint32_t g_unimpl_calls;    // calls that landed on the shared stub (exact)
+static uint32_t g_unimpl_unknown;  // stub calls whose fake address is not one nvn_proc registered (exact count,
+                                   // first 8 named)
+static uint32_t g_log_only;        // calls recorded in the log only, because the layout has no field for them
+static uint32_t g_bad_handle;      // calls whose object handle did not validate (exact count, first 8 named)
+static uint32_t g_repeat;          // the two repeat-anomaly lines (high address word, active > buffers): an exact
+                                   // count of how often they happened, but only the first 16 are written
+
+// Counted under the one lock this file has (the same lock the tables use): a counter is only ever read by
+// nvn_report, but a torn increment would still be a wrong number in a report that claims to be honest, and the
+// critical section is one increment long.  Callers never hold g_lock when they call this.
+static uint32_t tally(NvnFamily f) {
+    uint32_t n;
+    pthread_mutex_lock(&g_lock);
+    n = ++g_family_calls[f];
+    pthread_mutex_unlock(&g_lock);
+    return n;
+}
+
+// Capped logging, the same idea as movie.c's spend(): the counter always counts, only the first `cap` lines are
+// written.  Used for the lines that describe a repeated anomaly, never for the once-per-name lines.
+static bool spend(uint32_t *counter, uint32_t cap) { return (*counter)++ < cap; }
+
+// One flag per entry point, at function scope: the first call of that name is logged with its arguments.  (A GNU
+// statement expression, the same construct hle.h's ENV() uses.)
+#define NVN_ONCE()                       \
+    ({                                   \
+        static bool once_;               \
+        bool first_ = !once_;            \
+        once_ = true;                    \
+        first_;                          \
+    })
+
+// ---- guest memory, touched only through the bridge ------------------------------------------------------
+// A guest string copied the way movie.c copies a metadata key: byte loads, bounded, never a borrow and never a
+// host pointer into guest memory.  A name longer than the buffer is truncated, and the truncated text simply
+// fails to match an implementation, which the stub then reports under that text.
+static void guest_name(uint32_t addr, char *buf, size_t size) {
+    size_t i = 0;
+    if (addr == 0u) {
+        buf[0] = '\0';
+        return;
+    }
+    for (; i + 1 < size; i++)
+        if ((buf[i] = (char)LD8(addr + (uint32_t)i)) == '\0') break;
+    buf[i] = '\0';
+}
+
+// A bounded name copy: explicit length, always NUL-terminated, no strdup and no format machinery (so a name that
+// fills the buffer is a documented truncation, not a surprise from a library call).
+static void copy_name(char *dst, size_t dst_size, const char *src) {
+    size_t i = 0;
+    for (; i + 1 < dst_size && src[i] != '\0'; i++) dst[i] = src[i];
+    dst[i] = '\0';
+}
+
+// Zero a guest builder field range.  The guest address is not a host pointer, so this is a short loop of checked
+// 32-bit stores, not memset.  Every range here is the size the reference zeroes (0x18 to 0x58) and a multiple of
+// four; anything larger is refused rather than walked off the end of a guest struct this file cannot size.
+static void guest_zero(uint32_t addr, uint32_t bytes) {
+    if (bytes > 0x100u || (bytes & 3u) != 0u) return;
+    for (uint32_t off = 0; off < bytes; off += 4u) ST32(addr + off, 0u);
+}
+
+// The one guest write an Initialize makes: the handle into the object blob's first word.  A 0 blob address is
+// refused up front in every Initialize below, so this never turns a bad pointer into a fatal bridge fault.
+static void publish(uint32_t guest, uint32_t handle) { ST32(guest, handle); }
+
+// A call this file could only record in words (the log), never in a field.  Counted under the lock so the report's
+// figure is exact.
+static void note_log_only(void) {
+    pthread_mutex_lock(&g_lock);
+    g_log_only++;
+    pthread_mutex_unlock(&g_lock);
+}
+
+// A GPU address arriving as a 64-bit argument: this guest's addresses are 32-bit, so the high word must be 0.
+// When it is not, the value is reported once instead of being silently truncated in the draw record.
+static uint32_t gpu_addr(uint64_t addr, const char *what) {
+    if (addr != (uint64_t)(uint32_t)addr && spend(&g_repeat, 16u))
+        LOG("[nvn] %s: address %016llx has a non-zero high word; this port's GPU addresses are 32-bit guest "
+            "addresses, so only the low word is recorded\n", what, (unsigned long long)addr);
+    return (uint32_t)addr;
+}
+
+// ---- the NVNformat table --------------------------------------------------------------------------------
+// The shape of one block: its size in bytes and its size in texels.  Transcribed from
+// references/MHGURecomp/runtime/nvn/formats.c, where these three numbers ARE the whole table (C(bpb) is a 1x1
+// block, B(bpb, w, h) a w-by-h one); the grouping and the comments are the source's.  A format id outside the
+// table is reported as unknown rather than guessed, so a wrong format shows up in the log instead of producing a
+// silent, plausible-looking storage size.
+typedef struct {
+    uint8_t bytes, bw, bh;
+} NvnFmt;
+
+static const NvnFmt g_formats[] = {
+    [0x00] = {0, 1, 1},
+    [0x01] = {1, 1, 1}, [0x02] = {1, 1, 1}, [0x03] = {1, 1, 1}, [0x04] = {1, 1, 1},  // R8
+    [0x05] = {2, 1, 1}, [0x06] = {2, 1, 1}, [0x07] = {2, 1, 1}, [0x08] = {2, 1, 1}, [0x09] = {2, 1, 1},  // R16
+    [0x0A] = {4, 1, 1}, [0x0B] = {4, 1, 1}, [0x0C] = {4, 1, 1},                                       // R32
+    [0x0D] = {2, 1, 1}, [0x0E] = {2, 1, 1}, [0x0F] = {2, 1, 1}, [0x10] = {2, 1, 1},                    // RG8
+    [0x11] = {4, 1, 1}, [0x12] = {4, 1, 1}, [0x13] = {4, 1, 1}, [0x14] = {4, 1, 1}, [0x15] = {4, 1, 1},  // RG16
+    [0x16] = {8, 1, 1}, [0x17] = {8, 1, 1}, [0x18] = {8, 1, 1},                                       // RG32
+    [0x19] = {3, 1, 1}, [0x1A] = {3, 1, 1}, [0x1B] = {3, 1, 1}, [0x1C] = {3, 1, 1},                    // RGB8
+    [0x1D] = {6, 1, 1}, [0x1E] = {6, 1, 1}, [0x1F] = {6, 1, 1}, [0x20] = {6, 1, 1}, [0x21] = {6, 1, 1},  // RGB16
+    [0x22] = {12, 1, 1}, [0x23] = {12, 1, 1}, [0x24] = {12, 1, 1},                                    // RGB32
+    [0x25] = {4, 1, 1}, [0x26] = {4, 1, 1}, [0x27] = {4, 1, 1}, [0x28] = {4, 1, 1},                    // RGBA8
+    [0x29] = {8, 1, 1}, [0x2A] = {8, 1, 1}, [0x2B] = {8, 1, 1}, [0x2C] = {8, 1, 1}, [0x2D] = {8, 1, 1},  // RGBA16
+    [0x2E] = {16, 1, 1}, [0x2F] = {16, 1, 1}, [0x30] = {16, 1, 1},                                    // RGBA32
+    [0x31] = {1, 1, 1},   // stencil8
+    [0x32] = {2, 1, 1},   // depth16
+    [0x33] = {4, 1, 1}, [0x34] = {4, 1, 1},  // depth
+    [0x35] = {4, 1, 1}, [0x36] = {8, 1, 1},  // depth-stencil
+    [0x37] = {4, 1, 1}, [0x38] = {4, 1, 1},  // RGBX8 / RGBA8 sRGB
+    [0x39] = {2, 1, 1}, [0x3A] = {2, 1, 1}, [0x3B] = {2, 1, 1}, [0x3C] = {2, 1, 1},  // RGBA4, RGB5, RGB5A1,
+                                                                                     // RGB565
+    [0x3D] = {4, 1, 1}, [0x3E] = {4, 1, 1}, [0x3F] = {4, 1, 1}, [0x40] = {4, 1, 1},  // RGB10A2(UI),
+                                                                                     // R11G11B10F, RGB9E5
+    [0x41] = {8, 4, 4}, [0x42] = {8, 4, 4}, [0x43] = {16, 4, 4}, [0x44] = {16, 4, 4},
+    [0x45] = {8, 4, 4}, [0x46] = {8, 4, 4}, [0x47] = {16, 4, 4}, [0x48] = {16, 4, 4},
+    [0x49] = {8, 4, 4}, [0x4A] = {8, 4, 4}, [0x4B] = {16, 4, 4}, [0x4C] = {16, 4, 4},
+    [0x4D] = {16, 4, 4}, [0x4E] = {16, 4, 4}, [0x4F] = {16, 4, 4}, [0x50] = {16, 4, 4},
+    // integer-to-float vertex formats
+    [0x51] = {1, 1, 1}, [0x52] = {1, 1, 1}, [0x53] = {2, 1, 1}, [0x54] = {2, 1, 1}, [0x55] = {4, 1, 1},
+    [0x56] = {4, 1, 1}, [0x57] = {2, 1, 1}, [0x58] = {2, 1, 1}, [0x59] = {4, 1, 1}, [0x5A] = {4, 1, 1},
+    [0x5B] = {8, 1, 1}, [0x5C] = {8, 1, 1}, [0x5D] = {3, 1, 1}, [0x5E] = {3, 1, 1}, [0x5F] = {6, 1, 1},
+    [0x60] = {6, 1, 1}, [0x61] = {12, 1, 1}, [0x62] = {12, 1, 1}, [0x63] = {4, 1, 1}, [0x64] = {4, 1, 1},
+    [0x65] = {8, 1, 1}, [0x66] = {8, 1, 1}, [0x67] = {16, 1, 1}, [0x68] = {16, 1, 1},
+    [0x69] = {4, 1, 1}, [0x6A] = {4, 1, 1}, [0x6B] = {4, 1, 1}, [0x6C] = {4, 1, 1},
+    [0x6D] = {4, 1, 1}, [0x6E] = {4, 1, 1}, [0x6F] = {4, 1, 1}, [0x70] = {4, 1, 1},  // RGBX8
+    [0x71] = {8, 1, 1}, [0x72] = {8, 1, 1}, [0x73] = {8, 1, 1}, [0x74] = {8, 1, 1}, [0x75] = {8, 1, 1},  // RGBX16
+    [0x76] = {16, 1, 1}, [0x77] = {16, 1, 1}, [0x78] = {16, 1, 1},                                    // RGBX32
+    // ASTC (linear then sRGB)
+    [0x79] = {16, 4, 4}, [0x7A] = {16, 5, 4}, [0x7B] = {16, 5, 5}, [0x7C] = {16, 6, 5}, [0x7D] = {16, 6, 6},
+    [0x7E] = {16, 8, 5}, [0x7F] = {16, 8, 6}, [0x80] = {16, 8, 8}, [0x81] = {16, 10, 5}, [0x82] = {16, 10, 6},
+    [0x83] = {16, 10, 8}, [0x84] = {16, 10, 10}, [0x85] = {16, 12, 10}, [0x86] = {16, 12, 12},
+    [0x87] = {16, 4, 4}, [0x88] = {16, 5, 4}, [0x89] = {16, 5, 5}, [0x8A] = {16, 6, 5}, [0x8B] = {16, 6, 6},
+    [0x8C] = {16, 8, 5}, [0x8D] = {16, 8, 6}, [0x8E] = {16, 8, 8}, [0x8F] = {16, 10, 5}, [0x90] = {16, 10, 6},
+    [0x91] = {16, 10, 8}, [0x92] = {16, 10, 10}, [0x93] = {16, 12, 10}, [0x94] = {16, 12, 12},
+    [0x95] = {2, 1, 1}, [0x96] = {2, 1, 1}, [0x97] = {2, 1, 1},  // BGR5, BGR5A1, A1BGR5
+    [0x98] = {4, 1, 1}, [0x99] = {4, 1, 1}, [0x9A] = {4, 1, 1}, [0x9B] = {4, 1, 1},  // BGRX8, BGRA8 (+sRGB)
+};
+#define NVN_FORMAT_COUNT (sizeof g_formats / sizeof *g_formats)
+
+// The table is a compile-time contract: one designator per NVNformat the reference defines.  A missing
+// designator would shorten the array and a negative array size is the compile error, so the count cannot drift
+// away from the source silently.
+typedef char nvn_format_table_check[sizeof g_formats / sizeof *g_formats == 0x9C ? 1 : -1];
+
+// NULL for a format id this table does not know (0x00 is a real entry: the reference's own zero-bit format).
+static const NvnFmt *fmt_of(uint32_t format) {
+    if (format >= NVN_FORMAT_COUNT) return NULL;
+    return g_formats[format].bw ? &g_formats[format] : NULL;
+}
+
+// ---- the device_integer table ---------------------------------------------------------------------------
+// Copied verbatim from the reference's objects.c.  These are fixed driver constants (API version, alignment and
+// limit figures the title reads at boot), not values derived from any device this build creates -- which is why
+// nvnDeviceGetInteger answers from it even when the device handle does not validate: the constants are still
+// true, and refusing to answer would withhold real information the guest can use.
+static uint32_t device_integer(uint32_t which) {
+    static const uint32_t v[] = {
+        [0] = 53, [1] = 207,  // API version
+        [2] = 14, [3] = 65536, [4] = 256, [5] = 8, [6] = 16, [7] = 4, [8] = 16, [9] = 32,
+        [10] = 16, [11] = 4, [12] = 4, [13] = 4, [14] = 16, [15] = 32, [16] = 32,
+        [17] = 256, [18] = 256,  // reserved texture / sampler descriptors
+        [19] = 4, [20] = 8, [21] = 0x10000, [22] = 0x1000,
+        [23] = 256, [24] = 256, [25] = 4096, [26] = 0x20000, [27] = 16,
+        [28] = 1536, [29] = 1024, [30] = 64, [31] = 1536,
+        [32] = 0x7FFFFFFF, [33] = 65535, [34] = 65535,
+        [35] = 8, [36] = 1048576, [37] = 4096, [38] = 16, [39] = 0x10000,
+        [40] = 1, [41] = 1, [42] = 1,  // min/max filtering, stencil8, ASTC
+        [43] = 0x40000, [44] = 15, [45] = 2048,
+        [46] = 1, [47] = 5, [48] = 1, [49] = 15,
+        [50] = 256, [51] = 1, [52] = 0, [53] = 0, [54] = 0, [55] = 256, [56] = 1, [57] = 0x1000,
+        [58] = 1, [59] = 1, [60] = 1, [61] = 1, [62] = 1, [63] = 1, [64] = 1,
+    };
+    return which < sizeof v / sizeof *v ? v[which] : 0;
+}
+
+// ---- the proc table: name -> fake address, and the one shared unimplemented stub -------------------------
+typedef struct {
+    char name[NVN_NAME_MAX];  // copied with the bounded copy_name below: no strdup, and the text never outlives
+                              // this table
+    uint32_t addr;            // the HLE_BASE + 16 * i address hle_register handed out for it
+    bool bound;               // true: an implementation in this file; false: the shared stub
+    bool logged;              // the stub has already named it once
+} NvnProc;
+
+static NvnProc g_procs[NVN_PROC_MAX];
+static uint32_t g_procs_n;      // slots used; guarded by g_lock
+static uint32_t g_proc_overflow;  // names past the table, counted and not remembered
+
+static NvnProc *proc_find_locked(const char *name) {
+    for (uint32_t i = 0; i < g_procs_n; i++)
+        if (strcmp(g_procs[i].name, name) == 0) return &g_procs[i];
+    return NULL;
+}
+
+// The one shared stub every name without an implementation is bound to.  It learns WHICH name it was called for
+// from c->pc: the dispatcher (runtime/dispatch.c) reads the slot at HLE_BASE + 16 * i and tail-calls the handler
+// with pc untouched, so the fake address is still this call's identity here.  Logged once per name, out of the
+// bounded table above; a fake address that is not one of ours is reported by number, also bounded.
+static void nvn_unimplemented(Cpu *c) {
+    char name[NVN_NAME_MAX];
+    bool log_now = false, known = false;
+
+    if (c->pc >= HLE_BASE)
+        snprintf(name, sizeof name, "slot%u", (unsigned)((c->pc - HLE_BASE) / 16u));
+    else
+        snprintf(name, sizeof name, "pc %08x", (unsigned)c->pc);
+    pthread_mutex_lock(&g_lock);
+    for (uint32_t i = 0; i < g_procs_n; i++)
+        if (!g_procs[i].bound && g_procs[i].addr == c->pc) {
+            copy_name(name, sizeof name, g_procs[i].name);
+            log_now = !g_procs[i].logged;
+            g_procs[i].logged = true;
+            known = true;
+            break;
+        }
+    g_unimpl_calls++;
+    pthread_mutex_unlock(&g_lock);
+    if (log_now)
+        LOG("[nvn] %s: no implementation in this build; the guest gets 0 and the call is counted (this line is "
+            "once per name)\n", name);
+    else if (!known && spend(&g_unimpl_unknown, 8u))
+        LOG("[nvn] unimplemented stub reached at %08x (%s), which is not a name nvn_proc bound; answering 0\n",
+            (unsigned)c->pc, name);
+    RET(0);
+}
+
+// name -> implementation, bounded.  The reference's nvn_proc is one line: hle_register(name,
+// hle_lookup_impl(name)).  The NULL case needs the stub here because this project's hle_register is FATAL on a
+// NULL implementation (runtime/dispatch.c: "hle_register: NULL name or implementation"), while an unimplemented
+// proc is not fatal: the guest asked for a name this build does not have, which is worth one log line and a 0.
+// That 0 is the reference's own behaviour for a name it has no implementation for.
+static uint32_t nvn_proc(const char *name) {
+    HostFn impl;
+    uint32_t addr;
+    bool first = false;
+    NvnProc *slot;
+
+    if (name == NULL || name[0] == '\0') return 0u;  // the reference answers an empty name with 0
+    impl = hle_lookup_impl(name);
+    if (impl == NULL) impl = nvn_unimplemented;
+    addr = hle_register(name, impl);  // copies the name (dispatch.c strdups it): our buffers stay ours
+    pthread_mutex_lock(&g_lock);
+    slot = proc_find_locked(name);
+    if (slot == NULL && g_procs_n < NVN_PROC_MAX) {
+        slot = &g_procs[g_procs_n++];
+        copy_name(slot->name, sizeof slot->name, name);
+        slot->addr = addr;
+        slot->bound = impl != nvn_unimplemented;
+        first = true;
+    } else if (slot == NULL) {
+        g_proc_overflow++;
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (first)
+        LOG("[nvn] proc \"%s\" -> %08x (%s)\n", name, (unsigned)addr,
+            slot->bound ? "implemented in this file" : "no implementation: shared stub, answers 0");
+    return addr;
+}
+
+// nvnBootstrapLoader(const char *): the name comes from guest memory, into a 64-byte stack buffer.  The proc
+// address returned is the fake HLE address hle_register assigned, which is what the guest will call through.
+HLE_FUNC("nvnBootstrapLoader", nvn_bootstrap_loader) {
+    char name[NVN_NAME_MAX];
+    tally(FAM_BIND);
+    guest_name(ARG(0), name, sizeof name);
+    RET(nvn_proc(name));
+}
+
+// void *nvnDeviceGetProcAddress(const NVNdevice *, const char *): the name is the SECOND argument (the device is
+// an identity this file does not need for a lookup, exactly as in the reference).
+HLE_FUNC("nvnDeviceGetProcAddress", nvn_device_get_proc_address) {
+    char name[NVN_NAME_MAX];
+    tally(FAM_BIND);
+    guest_name(ARG(1), name, sizeof name);
+    RET(nvn_proc(name));
+}
+
+// ---- device ---------------------------------------------------------------------------------------------
+// The builder is the guest's own struct and holds one word in the reference's layout: flags@0
+// (nvnDeviceBuilderSetDefaults writes 0 there and nothing else in it).  Read back here with LD32 at Initialize.
+HLE_FUNC("nvnDeviceBuilderSetDefaults", nvn_device_builder_set_defaults) {
+    uint32_t b = ARG(0);
+    tally(FAM_DEVICE);
+    ST32(b, 0u);
+    if (NVN_ONCE()) LOG("[nvn] nvnDeviceBuilderSetDefaults(%08x): flags := 0\n", (unsigned)b);
+    RET(0u);  // void in NVN; r0 still holds the first argument on entry, so it is cleared rather than left
+}
+
+HLE_FUNC("nvnDeviceBuilderSetFlags", nvn_device_builder_set_flags) {
+    uint32_t b = ARG(0), flags = ARG(1);
+    tally(FAM_DEVICE);
+    ST32(b, flags);
+    if (NVN_ONCE()) LOG("[nvn] nvnDeviceBuilderSetFlags(%08x, %#x): flags recorded\n", (unsigned)b, (unsigned)flags);
+    RET(0u);
+}
+
+// void nvnDeviceBuilderCreate(NVNdeviceBuilder *): not in the reference (this title never asks for it), kept for
+// the proc-address path.  Real NVN's Create finalises the builder; every Set* above already writes the guest
+// struct field by field, so there is nothing left to do but say so once.
+HLE_FUNC("nvnDeviceBuilderCreate", nvn_device_builder_create) {
+    tally(FAM_DEVICE);
+    if (NVN_ONCE()) LOG("[nvn] nvnDeviceBuilderCreate(%08x): the builder's fields are already in guest memory\n",
+                        (unsigned)ARG(0));
+    RET(0u);
+}
+
+// NVNboolean nvnDeviceInitialize(NVNdevice *, const NVNdeviceBuilder *): plants the handle in the device blob and
+// reports success.  It does NOT create a GPU device: no NVN renderer exists in this slice, and the Vita GPU path
+// is src/platform/vita/native_gxm (a different layer that owns its own context), so the log states exactly what
+// was made -- a device record -- and claims nothing about hardware.
+HLE_FUNC("nvnDeviceInitialize", nvn_device_initialize) {
+    uint32_t guest = ARG(0), builder = ARG(1);
+    uint32_t flags = builder ? LD32(builder) : 0u;
+    NvnDevice *d;
+    bool fresh;
+
+    tally(FAM_DEVICE);
+    if (guest == 0u) {
+        if (NVN_ONCE()) LOG("[nvn] nvnDeviceInitialize(NULL): no object to initialize; answering false\n");
+        RET(0u);
+        return;
+    }
+    pthread_mutex_lock(&g_lock);
+    {
+        NvnDevice *old = dev_of(LD32(guest));
+        fresh = old == NULL;
+        if (old != NULL && old->guest != guest) {  // the one slot is taken by another blob: a real failure
+            pthread_mutex_unlock(&g_lock);
+            if (NVN_ONCE())
+                LOG("[nvn] nvnDeviceInitialize(%08x): device %08x already exists and NVN has exactly one; "
+                    "answering false\n", (unsigned)guest, (unsigned)old->guest);
+            RET(0u);
+            return;
+        }
+        d = old;
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (d == NULL) d = dev_new(guest);  // takes the lock itself; a second call finds the record above
+    if (d == NULL) {
+        if (NVN_ONCE()) LOG("[nvn] nvnDeviceInitialize(%08x): no device record; answering false\n", (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    d->flags = flags;
+    publish(guest, d->handle);
+    if (NVN_ONCE())
+        LOG("[nvn] nvnDeviceInitialize(%08x, %08x): device %u (debug id %llu) with builder flags %#x, %s; no GPU "
+            "device is created here, only this record\n", (unsigned)guest, (unsigned)builder, (unsigned)d->handle,
+            (unsigned long long)d->id, (unsigned)flags, fresh ? "first initialization of this blob" : "re-initialization");
+    RET(1u);  // NVNboolean true
+}
+
+HLE_FUNC("nvnDeviceFinalize", nvn_device_finalize) {
+    uint32_t guest = ARG(0);
+    NvnDevice *d = guest ? dev_of(LD32(guest)) : NULL;
+
+    tally(FAM_DEVICE);
+    if (d == NULL) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnDeviceFinalize(%08x): no live device handle there; nothing to release\n", (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    pthread_mutex_lock(&g_lock);
+    d->used = false;
+    pthread_mutex_unlock(&g_lock);
+    ST32(guest, 0u);  // a later use of the same blob is then "no handle", not a stale one
+    if (NVN_ONCE())
+        LOG("[nvn] nvnDeviceFinalize(%08x): device %u (debug id %llu) released\n", (unsigned)guest,
+            (unsigned)d->handle, (unsigned long long)d->id);
+    RET(0u);
+}
+
+// void nvnDeviceGetInteger(NVNdevice *, NVNdeviceInfo, int *): answered from the fixed driver table above.  The
+// `which` value is checked, and an index past the table writes 0 exactly as the reference does; an unknown device
+// handle is reported once but still answered, because the constants do not depend on the record.
+HLE_FUNC("nvnDeviceGetInteger", nvn_device_get_integer) {
+    uint32_t device = ARG(0), which = ARG(1), out = ARG(2);
+    uint32_t value = device_integer(which);
+    bool known = device != 0u && dev_of(LD32(device)) != NULL;
+
+    tally(FAM_DEVICE);
+    if (!known && NVN_ONCE())
+        LOG("[nvn] nvnDeviceGetInteger(%08x, %u, %08x): no live device record there; the answer comes from the "
+            "fixed driver table anyway, it does not depend on the device\n", (unsigned)device, (unsigned)which,
+            (unsigned)out);
+    if (out == 0u) {
+        if (NVN_ONCE()) LOG("[nvn] nvnDeviceGetInteger: null out parameter; nothing written\n");
+        RET(0u);
+        return;
+    }
+    ST32(out, value);
+    if (NVN_ONCE())
+        LOG("[nvn] nvnDeviceGetInteger(%u) -> %u (fixed driver constant, %s)\n", (unsigned)which, (unsigned)value,
+            which < 0x41u ? "in the reference's table" : "past the reference's table: 0 by its own rule");
+    RET(0u);  // void in NVN
+}
+
+// ---- memory pools ---------------------------------------------------------------------------------------
+// Builder layout, from the reference: device@0 flags@8 storage@0x10 size@0x18 (0x20 bytes).  Only the low words
+// are written, because every address and size on this guest is 32 bits; SetDefaults zeroes both halves.
+HLE_FUNC("nvnMemoryPoolBuilderSetDefaults", nvn_memory_pool_builder_set_defaults) {
+    uint32_t b = ARG(0);
+    tally(FAM_POOL);
+    guest_zero(b, 0x20u);
+    ST32(b + 8u, 9u);  // the reference's default flags word, copied verbatim rather than reinterpreted
+    if (NVN_ONCE()) LOG("[nvn] nvnMemoryPoolBuilderSetDefaults(%08x): zeroed, flags := 0x9\n", (unsigned)b);
+    RET(0u);
+}
+
+HLE_FUNC("nvnMemoryPoolBuilderSetDevice", nvn_memory_pool_builder_set_device) {
+    uint32_t b = ARG(0), device = ARG(1);
+    tally(FAM_POOL);
+    ST32(b, device);
+    if (NVN_ONCE()) LOG("[nvn] nvnMemoryPoolBuilderSetDevice(%08x, device %08x)\n", (unsigned)b, (unsigned)device);
+    RET(0u);
+}
+
+HLE_FUNC("nvnMemoryPoolBuilderSetStorage", nvn_memory_pool_builder_set_storage) {
+    uint32_t b = ARG(0), memory = ARG(1), size = ARG(2);
+    tally(FAM_POOL);
+    ST32(b + 0x10u, memory);
+    ST32(b + 0x18u, size);
+    if (NVN_ONCE())
+        LOG("[nvn] nvnMemoryPoolBuilderSetStorage(%08x, %08x, %u)\n", (unsigned)b, (unsigned)memory,
+            (unsigned)size);
+    RET(0u);
+}
+
+HLE_FUNC("nvnMemoryPoolBuilderSetFlags", nvn_memory_pool_builder_set_flags) {
+    uint32_t b = ARG(0), flags = ARG(1);
+    tally(FAM_POOL);
+    ST32(b + 8u, flags);
+    if (NVN_ONCE()) LOG("[nvn] nvnMemoryPoolBuilderSetFlags(%08x, %#x)\n", (unsigned)b, (unsigned)flags);
+    RET(0u);
+}
+
+// void nvnMemoryPoolBuilderCreate(NVNmemoryPoolBuilder *): not in the reference (kept for the proc-address
+// path); the Set* calls already wrote the guest struct.
+HLE_FUNC("nvnMemoryPoolBuilderCreate", nvn_memory_pool_builder_create) {
+    tally(FAM_POOL);
+    if (NVN_ONCE()) LOG("[nvn] nvnMemoryPoolBuilderCreate(%08x): the builder's fields are already in guest memory\n",
+                        (unsigned)ARG(0));
+    RET(0u);
+}
+
+// NVNboolean nvnMemoryPoolInitialize(NVNmemoryPool *, const NVNmemoryPoolBuilder *): the pool's storage is the
+// guest address the builder was given, and every GPU address this file hands out is exactly that address -- the
+// reference's rule ("GPU address == guest address"), which holds here because there is no separate GPU space.
+HLE_FUNC("nvnMemoryPoolInitialize", nvn_memory_pool_initialize) {
+    uint32_t guest = ARG(0), builder = ARG(1);
+    NvnPool *p;
+
+    tally(FAM_POOL);
+    if (guest == 0u || builder == 0u) {
+        if (NVN_ONCE()) LOG("[nvn] nvnMemoryPoolInitialize(%08x, %08x): null object or builder; answering false\n",
+                            (unsigned)guest, (unsigned)builder);
+        RET(0u);
+        return;
+    }
+    p = pool_new(guest);
+    if (p == NULL) {
+        if (NVN_ONCE()) LOG("[nvn] nvnMemoryPoolInitialize(%08x): all %u pool records are in use; answering false\n",
+                            (unsigned)guest, (unsigned)NVN_MAX_POOLS);
+        RET(0u);
+        return;
+    }
+    p->device = LD32(builder);
+    p->flags = LD32(builder + 8u);
+    p->storage = LD32(builder + 0x10u);
+    p->size = LD32(builder + 0x18u);
+    publish(guest, p->handle);
+    if (NVN_ONCE())
+        LOG("[nvn] nvnMemoryPoolInitialize(%08x): pool %u (debug id %llu) storage %08x size %u flags %#x%s\n",
+            (unsigned)guest, (unsigned)p->handle, (unsigned long long)p->id, (unsigned)p->storage, (unsigned)p->size,
+            (unsigned)p->flags, p->storage == 0u ? " -- WARNING: storage address 0, every buffer in it will "
+                                                   "answer 0" : "");
+    RET(1u);  // NVNboolean true
+}
+
+// NVNbufferAddress nvnMemoryPoolGetBufferAddress(const NVNmemoryPool *): a 64-bit GPU address, so RET64.
+HLE_FUNC("nvnMemoryPoolGetBufferAddress", nvn_memory_pool_get_buffer_address) {
+    uint32_t guest = ARG(0);
+    NvnPool *p = guest ? pool_of(LD32(guest)) : NULL;
+
+    tally(FAM_POOL);
+    if (p == NULL) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnMemoryPoolGetBufferAddress(%08x): no live pool handle there; answering 0\n",
+                (unsigned)guest);
+        RET64(0u);
+        return;
+    }
+    if (NVN_ONCE())
+        LOG("[nvn] nvnMemoryPoolGetBufferAddress(%08x) -> %08x (pool %u)\n", (unsigned)guest,
+            (unsigned)p->storage, (unsigned)p->handle);
+    RET64(p->storage);
+}
+
+HLE_FUNC("nvnMemoryPoolFinalize", nvn_memory_pool_finalize) {
+    uint32_t guest = ARG(0);
+    NvnPool *p = guest ? pool_of(LD32(guest)) : NULL;
+
+    tally(FAM_POOL);
+    if (p == NULL) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnMemoryPoolFinalize(%08x): no live pool handle there; nothing to release\n",
+                (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    pthread_mutex_lock(&g_lock);
+    p->used = false;
+    pthread_mutex_unlock(&g_lock);
+    ST32(guest, 0u);
+    if (NVN_ONCE())
+        LOG("[nvn] nvnMemoryPoolFinalize(%08x): pool %u (debug id %llu) released\n", (unsigned)guest,
+            (unsigned)p->handle, (unsigned long long)p->id);
+    RET(0u);
+}
+
+// ---- buffers --------------------------------------------------------------------------------------------
+// Builder layout, from the reference: device@0 pool@8 offset@0x10 size@0x18 (0x20 bytes).
+HLE_FUNC("nvnBufferBuilderSetDefaults", nvn_buffer_builder_set_defaults) {
+    uint32_t b = ARG(0);
+    tally(FAM_BUFFER);
+    guest_zero(b + 8u, 0x18u);  // the device word at 0 is left alone, as the reference leaves it
+    if (NVN_ONCE()) LOG("[nvn] nvnBufferBuilderSetDefaults(%08x): pool/offset/size zeroed\n", (unsigned)b);
+    RET(0u);
+}
+
+HLE_FUNC("nvnBufferBuilderSetDevice", nvn_buffer_builder_set_device) {
+    uint32_t b = ARG(0), device = ARG(1);
+    tally(FAM_BUFFER);
+    ST32(b, device);
+    if (NVN_ONCE()) LOG("[nvn] nvnBufferBuilderSetDevice(%08x, device %08x)\n", (unsigned)b, (unsigned)device);
+    RET(0u);
+}
+
+HLE_FUNC("nvnBufferBuilderSetStorage", nvn_buffer_builder_set_storage) {
+    uint32_t b = ARG(0), pool = ARG(1), offset = ARG(2), size = ARG(3);
+    tally(FAM_BUFFER);
+    ST32(b + 8u, pool);
+    ST32(b + 0x10u, offset);
+    ST32(b + 0x18u, size);
+    if (NVN_ONCE())
+        LOG("[nvn] nvnBufferBuilderSetStorage(%08x, pool %08x, offset %u, size %u)\n", (unsigned)b, (unsigned)pool,
+            (unsigned)offset, (unsigned)size);
+    RET(0u);
+}
+
+// void nvnBufferBuilderSetSize(NVNbufferBuilder *, size_t): not in the reference (kept for the proc-address
+// path); it writes the one size word the reference's builder keeps at 0x18, the same word SetStorage writes.
+HLE_FUNC("nvnBufferBuilderSetSize", nvn_buffer_builder_set_size) {
+    uint32_t b = ARG(0), size = ARG(1);
+    tally(FAM_BUFFER);
+    ST32(b + 0x18u, size);
+    if (NVN_ONCE()) LOG("[nvn] nvnBufferBuilderSetSize(%08x, %u)\n", (unsigned)b, (unsigned)size);
+    RET(0u);
+}
+
+// void nvnBufferBuilderSetFlags(NVNbufferBuilder *, int): not in the reference, and the reference's buffer
+// builder has no flags word at all -- device@0, pool@8, offset@0x10, size@0x18 fill its 0x20 bytes, and writing
+// one more word would corrupt a guest struct this file cannot size.  The value is therefore recorded in the log
+// only and counted in g_log_only, which nvn_report prints.
+HLE_FUNC("nvnBufferBuilderSetFlags", nvn_buffer_builder_set_flags) {
+    uint32_t b = ARG(0), flags = ARG(1);
+    tally(FAM_BUFFER);
+    note_log_only();
+    if (NVN_ONCE())
+        LOG("[nvn] nvnBufferBuilderSetFlags(%08x, %#x): the reference's buffer builder has no flags field, so this "
+            "is recorded in the log only and has no effect\n", (unsigned)b, (unsigned)flags);
+    RET(0u);
+}
+
+// void nvnBufferBuilderCreate(NVNbufferBuilder *): not in the reference (kept for the proc-address path).
+HLE_FUNC("nvnBufferBuilderCreate", nvn_buffer_builder_create) {
+    tally(FAM_BUFFER);
+    if (NVN_ONCE()) LOG("[nvn] nvnBufferBuilderCreate(%08x): the builder's fields are already in guest memory\n",
+                        (unsigned)ARG(0));
+    RET(0u);
+}
+
+// NVNboolean nvnBufferInitialize(NVNbuffer *, const NVNbufferBuilder *): the address is the pool's storage plus
+// the builder's offset, computed once here so a later bind cannot disagree with it.
+HLE_FUNC("nvnBufferInitialize", nvn_buffer_initialize) {
+    uint32_t guest = ARG(0), builder = ARG(1);
+    NvnBuffer *buf;
+
+    tally(FAM_BUFFER);
+    if (guest == 0u || builder == 0u) {
+        if (NVN_ONCE()) LOG("[nvn] nvnBufferInitialize(%08x, %08x): null object or builder; answering false\n",
+                            (unsigned)guest, (unsigned)builder);
+        RET(0u);
+        return;
+    }
+    buf = buf_new(guest);
+    if (buf == NULL) {
+        if (NVN_ONCE()) LOG("[nvn] nvnBufferInitialize(%08x): all %u buffer records are in use; answering false\n",
+                            (unsigned)guest, (unsigned)NVN_MAX_BUFFERS);
+        RET(0u);
+        return;
+    }
+    buf->pool = LD32(builder + 8u);
+    buf->offset = LD32(builder + 0x10u);
+    buf->size = LD32(builder + 0x18u);
+    {
+        NvnPool *p = buf->pool ? pool_of(buf->pool) : NULL;
+        buf->address = p != NULL ? p->storage + buf->offset : 0u;
+        if (p == NULL && NVN_ONCE())
+            LOG("[nvn] nvnBufferInitialize(%08x): the builder names pool handle %08x, which is not live; the buffer "
+                "address stays 0\n", (unsigned)guest, (unsigned)buf->pool);
+    }
+    publish(guest, buf->handle);
+    if (NVN_ONCE())
+        LOG("[nvn] nvnBufferInitialize(%08x): buffer %u (debug id %llu) address %08x size %u from pool %08x "
+            "offset %u\n", (unsigned)guest, (unsigned)buf->handle, (unsigned long long)buf->id,
+            (unsigned)buf->address, (unsigned)buf->size, (unsigned)buf->pool, (unsigned)buf->offset);
+    RET(1u);  // NVNboolean true
+}
+
+// NVNbufferAddress nvnBufferGetAddress(const NVNbuffer *): the 64-bit GPU address recorded at Initialize.
+HLE_FUNC("nvnBufferGetAddress", nvn_buffer_get_address) {
+    uint32_t guest = ARG(0);
+    NvnBuffer *buf = guest ? buf_of(LD32(guest)) : NULL;
+
+    tally(FAM_BUFFER);
+    if (buf == NULL) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnBufferGetAddress(%08x): no live buffer handle there; answering 0\n", (unsigned)guest);
+        RET64(0u);
+        return;
+    }
+    RET64(buf->address);
+}
+
+HLE_FUNC("nvnBufferGetSize", nvn_buffer_get_size) {
+    uint32_t guest = ARG(0);
+    NvnBuffer *buf = guest ? buf_of(LD32(guest)) : NULL;
+
+    tally(FAM_BUFFER);
+    if (buf == NULL) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnBufferGetSize(%08x): no live buffer handle there; answering 0\n", (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    RET(buf->size);
+}
+
+HLE_FUNC("nvnBufferFinalize", nvn_buffer_finalize) {
+    uint32_t guest = ARG(0);
+    NvnBuffer *buf = guest ? buf_of(LD32(guest)) : NULL;
+
+    tally(FAM_BUFFER);
+    if (buf == NULL) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnBufferFinalize(%08x): no live buffer handle there; nothing to release\n",
+                (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    pthread_mutex_lock(&g_lock);
+    buf->used = false;
+    pthread_mutex_unlock(&g_lock);
+    ST32(guest, 0u);
+    if (NVN_ONCE())
+        LOG("[nvn] nvnBufferFinalize(%08x): buffer %u (debug id %llu) released\n", (unsigned)guest,
+            (unsigned)buf->handle, (unsigned long long)buf->id);
+    RET(0u);
+}
+
+// ---- textures -------------------------------------------------------------------------------------------
+// Texture builder layout, from the reference: device@0 flags@8 target@0xC width@0x10 height@0x14 depth@0x18
+// levels@0x1C format@0x20 samples@0x24 swizzle@0x28 depth-stencil mode@0x2C stride@0x30 pool@0x38 offset@0x40
+// (0x58 bytes after the device word).
+HLE_FUNC("nvnTextureBuilderSetDefaults", nvn_texture_builder_set_defaults) {
+    uint32_t b = ARG(0);
+    tally(FAM_TEXTURE);
+    guest_zero(b + 8u, 0x58u);
+    ST32(b + 0x0Cu, 1u);  // 2D
+    ST32(b + 0x10u, 1u);
+    ST32(b + 0x14u, 1u);
+    ST32(b + 0x18u, 1u);
+    ST32(b + 0x1Cu, 1u);  // one level
+    ST8(b + 0x28u, 2u);   // the reference's default swizzle: R, G, B, A
+    ST8(b + 0x29u, 3u);
+    ST8(b + 0x2Au, 4u);
+    ST8(b + 0x2Bu, 5u);
+    if (NVN_ONCE())
+        LOG("[nvn] nvnTextureBuilderSetDefaults(%08x): 2D 1x1x1, 1 level, swizzle 2,3,4,5\n", (unsigned)b);
+    RET(0u);
+}
+
+HLE_FUNC("nvnTextureBuilderSetDevice", nvn_texture_builder_set_device) {
+    uint32_t b = ARG(0), device = ARG(1);
+    tally(FAM_TEXTURE);
+    ST32(b, device);
+    if (NVN_ONCE()) LOG("[nvn] nvnTextureBuilderSetDevice(%08x, device %08x)\n", (unsigned)b, (unsigned)device);
+    RET(0u);
+}
+
+HLE_FUNC("nvnTextureBuilderSetTarget", nvn_texture_builder_set_target) {
+    uint32_t b = ARG(0), target = ARG(1);
+    tally(FAM_TEXTURE);
+    ST32(b + 0x0Cu, target);
+    if (NVN_ONCE()) LOG("[nvn] nvnTextureBuilderSetTarget(%08x, %u)\n", (unsigned)b, (unsigned)target);
+    RET(0u);
+}
+
+HLE_FUNC("nvnTextureBuilderSetSize1D", nvn_texture_builder_set_size1d) {
+    uint32_t b = ARG(0), width = ARG(1);
+    tally(FAM_TEXTURE);
+    ST32(b + 0x10u, width);
+    ST32(b + 0x14u, 1u);
+    ST32(b + 0x18u, 1u);
+    if (NVN_ONCE()) LOG("[nvn] nvnTextureBuilderSetSize1D(%08x, %u)\n", (unsigned)b, (unsigned)width);
+    RET(0u);
+}
+
+HLE_FUNC("nvnTextureBuilderSetSize2D", nvn_texture_builder_set_size2d) {
+    uint32_t b = ARG(0), width = ARG(1), height = ARG(2);
+    tally(FAM_TEXTURE);
+    ST32(b + 0x10u, width);
+    ST32(b + 0x14u, height);
+    ST32(b + 0x18u, 1u);
+    if (NVN_ONCE())
+        LOG("[nvn] nvnTextureBuilderSetSize2D(%08x, %u, %u)\n", (unsigned)b, (unsigned)width, (unsigned)height);
+    RET(0u);
+}
+
+HLE_FUNC("nvnTextureBuilderSetSize3D", nvn_texture_builder_set_size3d) {
+    uint32_t b = ARG(0), width = ARG(1), height = ARG(2), depth = ARG(3);
+    tally(FAM_TEXTURE);
+    ST32(b + 0x10u, width);
+    ST32(b + 0x14u, height);
+    ST32(b + 0x18u, depth);
+    if (NVN_ONCE())
+        LOG("[nvn] nvnTextureBuilderSetSize3D(%08x, %u, %u, %u)\n", (unsigned)b, (unsigned)width, (unsigned)height,
+            (unsigned)depth);
+    RET(0u);
+}
+
+HLE_FUNC("nvnTextureBuilderSetFormat", nvn_texture_builder_set_format) {
+    uint32_t b = ARG(0), format = ARG(1);
+    tally(FAM_TEXTURE);
+    ST32(b + 0x20u, format);
+    if (NVN_ONCE()) LOG("[nvn] nvnTextureBuilderSetFormat(%08x, %#x)\n", (unsigned)b, (unsigned)format);
+    RET(0u);
+}
+
+HLE_FUNC("nvnTextureBuilderSetLevels", nvn_texture_builder_set_levels) {
+    uint32_t b = ARG(0), levels = ARG(1);
+    tally(FAM_TEXTURE);
+    ST32(b + 0x1Cu, levels);
+    if (NVN_ONCE()) LOG("[nvn] nvnTextureBuilderSetLevels(%08x, %u)\n", (unsigned)b, (unsigned)levels);
+    RET(0u);
+}
+
+HLE_FUNC("nvnTextureBuilderSetStorage", nvn_texture_builder_set_storage) {
+    uint32_t b = ARG(0), pool = ARG(1), offset = ARG(2);
+    tally(FAM_TEXTURE);
+    ST32(b + 0x38u, pool);
+    ST32(b + 0x40u, offset);
+    if (NVN_ONCE())
+        LOG("[nvn] nvnTextureBuilderSetStorage(%08x, pool %08x, offset %u)\n", (unsigned)b, (unsigned)pool,
+            (unsigned)offset);
+    RET(0u);
+}
+
+// void nvnTextureBuilderCreate(NVNtextureBuilder *): not in the reference (kept for the proc-address path).
+HLE_FUNC("nvnTextureBuilderCreate", nvn_texture_builder_create) {
+    tally(FAM_TEXTURE);
+    if (NVN_ONCE()) LOG("[nvn] nvnTextureBuilderCreate(%08x): the builder's fields are already in guest memory\n",
+                        (unsigned)ARG(0));
+    RET(0u);
+}
+
+// NVNboolean nvnTextureInitialize(NVNtexture *, const NVNtextureBuilder *): records target, size, levels and
+// format, then reports the format against the NVNformat table's block shape and the level-0 byte count it
+// implies.  That is the line that makes a wrong format visible: a format the table does not know, or one whose
+// block shape cannot produce the storage the game allocated, is stated instead of being papered over.
+HLE_FUNC("nvnTextureInitialize", nvn_texture_initialize) {
+    uint32_t guest = ARG(0), builder = ARG(1);
+    NvnTexture *t;
+
+    tally(FAM_TEXTURE);
+    if (guest == 0u || builder == 0u) {
+        if (NVN_ONCE()) LOG("[nvn] nvnTextureInitialize(%08x, %08x): null object or builder; answering false\n",
+                            (unsigned)guest, (unsigned)builder);
+        RET(0u);
+        return;
+    }
+    t = tex_new(guest);
+    if (t == NULL) {
+        if (NVN_ONCE()) LOG("[nvn] nvnTextureInitialize(%08x): all %u texture records are in use; answering false\n",
+                            (unsigned)guest, (unsigned)NVN_MAX_TEXTURES);
+        RET(0u);
+        return;
+    }
+    t->flags = LD32(builder + 8u);
+    t->target = LD32(builder + 0x0Cu);
+    t->width = LD32(builder + 0x10u);
+    t->height = LD32(builder + 0x14u);
+    t->depth = LD32(builder + 0x18u);
+    t->levels = LD32(builder + 0x1Cu) ? LD32(builder + 0x1Cu) : 1u;  // 0 levels means one, as the reference says
+    t->format = LD32(builder + 0x20u);
+    t->samples = LD32(builder + 0x24u);
+    t->pool = LD32(builder + 0x38u);
+    t->offset = LD32(builder + 0x40u);
+    {
+        NvnPool *p = t->pool ? pool_of(t->pool) : NULL;
+        t->address = p != NULL ? p->storage + t->offset : 0u;
+        if (p == NULL && NVN_ONCE())
+            LOG("[nvn] nvnTextureInitialize(%08x): the builder names pool handle %08x, which is not live; the "
+                "texture address stays 0\n", (unsigned)guest, (unsigned)t->pool);
+    }
+    publish(guest, t->handle);
+    if (NVN_ONCE()) {
+        const NvnFmt *f = fmt_of(t->format);
+        uint32_t depth = t->depth ? t->depth : 1u;
+        if (f != NULL) {
+            uint64_t bx = (t->width + f->bw - 1u) / f->bw, by = (t->height + f->bh - 1u) / f->bh;
+            LOG("[nvn] nvnTextureInitialize(%08x): texture %u (debug id %llu) fmt %#x = %ux%u block of %u bytes, "
+                "%ux%ux%u target %u levels %u flags %#x samples %u -> level 0 %llu bytes for %llu levels; address "
+                "%08x\n", (unsigned)guest, (unsigned)t->handle, (unsigned long long)t->id, (unsigned)t->format,
+                (unsigned)f->bw, (unsigned)f->bh, (unsigned)f->bytes, (unsigned)t->width, (unsigned)t->height,
+                (unsigned)depth, (unsigned)t->target, (unsigned)t->levels, (unsigned)t->flags, (unsigned)t->samples,
+                (unsigned long long)(bx * by * f->bytes * depth),
+                (unsigned long long)(bx * by * f->bytes * depth * (t->levels ? t->levels : 1u)),
+                (unsigned)t->address);
+        } else {
+            LOG("[nvn] nvnTextureInitialize(%08x): texture %u (debug id %llu) fmt %#x is NOT in the NVN format "
+                "table, so its block size is unknown and no storage size is computed; %ux%ux%u target %u levels %u "
+                "address %08x\n", (unsigned)guest, (unsigned)t->handle, (unsigned long long)t->id,
+                (unsigned)t->format, (unsigned)t->width, (unsigned)t->height, (unsigned)depth, (unsigned)t->target,
+                (unsigned)t->levels, (unsigned)t->address);
+        }
+    }
+    RET(1u);  // NVNboolean true
+}
+
+// uint32_t nvnTextureGetTextureID(const NVNtexture *): not in the reference, which returns the same counter
+// through nvnTextureGetDebugID as a 64-bit value; the 32-bit texture id here is the low word of that one
+// monotonically increasing debug id, so the two never disagree about which texture they name.
+HLE_FUNC("nvnTextureGetTextureID", nvn_texture_get_texture_id) {
+    uint32_t guest = ARG(0);
+    NvnTexture *t = guest ? tex_of(LD32(guest)) : NULL;
+
+    tally(FAM_TEXTURE);
+    if (t == NULL) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnTextureGetTextureID(%08x): no live texture handle there; answering 0\n",
+                (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    RET((uint32_t)t->id);
+}
+
+HLE_FUNC("nvnTextureFinalize", nvn_texture_finalize) {
+    uint32_t guest = ARG(0);
+    NvnTexture *t = guest ? tex_of(LD32(guest)) : NULL;
+
+    tally(FAM_TEXTURE);
+    if (t == NULL) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnTextureFinalize(%08x): no live texture handle there; nothing to release\n",
+                (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    pthread_mutex_lock(&g_lock);
+    t->used = false;
+    pthread_mutex_unlock(&g_lock);
+    ST32(guest, 0u);
+    if (NVN_ONCE())
+        LOG("[nvn] nvnTextureFinalize(%08x): texture %u (debug id %llu) released; no renderer-side resource "
+            "exists to destroy\n", (unsigned)guest, (unsigned)t->handle, (unsigned long long)t->id);
+    RET(0u);
+}
+
+// ---- window ---------------------------------------------------------------------------------------------
+// Window builder layout, from the reference: device@0 native@8 num@0x10 textures@0x18 interval@0x20 active@0x24.
+HLE_FUNC("nvnWindowBuilderSetDefaults", nvn_window_builder_set_defaults) {
+    uint32_t b = ARG(0);
+    tally(FAM_WINDOW);
+    guest_zero(b + 8u, 0x20u);
+    ST32(b + 0x20u, 1u);  // present interval 1, the reference's default
+    if (NVN_ONCE()) LOG("[nvn] nvnWindowBuilderSetDefaults(%08x): zeroed, present interval 1\n", (unsigned)b);
+    RET(0u);
+}
+
+HLE_FUNC("nvnWindowBuilderSetDevice", nvn_window_builder_set_device) {
+    uint32_t b = ARG(0), device = ARG(1);
+    tally(FAM_WINDOW);
+    ST32(b, device);
+    if (NVN_ONCE()) LOG("[nvn] nvnWindowBuilderSetDevice(%08x, device %08x)\n", (unsigned)b, (unsigned)device);
+    RET(0u);
+}
+
+// void nvnWindowBuilderSetNumBuffers(NVNwindowBuilder *, int): not in the reference; it writes the count field the
+// reference keeps at num@0x10 (the same word nvnWindowBuilderSetTextures writes), so a builder that sets only the
+// count still reports that count at Initialize.
+HLE_FUNC("nvnWindowBuilderSetNumBuffers", nvn_window_builder_set_num_buffers) {
+    uint32_t b = ARG(0), num = ARG(1);
+    tally(FAM_WINDOW);
+    ST32(b + 0x10u, num);
+    if (NVN_ONCE()) LOG("[nvn] nvnWindowBuilderSetNumBuffers(%08x, %u)\n", (unsigned)b, (unsigned)num);
+    RET(0u);
+}
+
+HLE_FUNC("nvnWindowBuilderSetTextures", nvn_window_builder_set_textures) {
+    uint32_t b = ARG(0), num = ARG(1), textures = ARG(2);
+    tally(FAM_WINDOW);
+    ST32(b + 0x10u, num);
+    ST32(b + 0x18u, textures);
+    if (NVN_ONCE())
+        LOG("[nvn] nvnWindowBuilderSetTextures(%08x, %u, %08x): the array holds 32-bit guest texture pointers\n",
+            (unsigned)b, (unsigned)num, (unsigned)textures);
+    RET(0u);
+}
+
+// void nvnWindowBuilderCreate(NVNwindowBuilder *): not in the reference (kept for the proc-address path).
+HLE_FUNC("nvnWindowBuilderCreate", nvn_window_builder_create) {
+    tally(FAM_WINDOW);
+    if (NVN_ONCE()) LOG("[nvn] nvnWindowBuilderCreate(%08x): the builder's fields are already in guest memory\n",
+                        (unsigned)ARG(0));
+    RET(0u);
+}
+
+// NVNboolean nvnWindowInitialize(NVNwindow *, const NVNwindowBuilder *): the texture list is copied out of the
+// guest array with LD32, one 32-bit guest pointer per slot, bounded to NVN_MAX_WINDOW_TEX (the reference's bound).
+HLE_FUNC("nvnWindowInitialize", nvn_window_initialize) {
+    uint32_t guest = ARG(0), builder = ARG(1);
+    NvnWindow *w;
+    uint32_t i;
+
+    tally(FAM_WINDOW);
+    if (guest == 0u || builder == 0u) {
+        if (NVN_ONCE()) LOG("[nvn] nvnWindowInitialize(%08x, %08x): null object or builder; answering false\n",
+                            (unsigned)guest, (unsigned)builder);
+        RET(0u);
+        return;
+    }
+    w = win_new(guest);
+    if (w == NULL) {
+        if (NVN_ONCE()) LOG("[nvn] nvnWindowInitialize(%08x): all %u window records are in use; answering false\n",
+                            (unsigned)guest, (unsigned)NVN_MAX_WINDOWS);
+        RET(0u);
+        return;
+    }
+    w->num = LD32(builder + 0x10u);
+    if (w->num > NVN_MAX_WINDOW_TEX) w->num = NVN_MAX_WINDOW_TEX;
+    w->interval = LD32(builder + 0x20u);
+    w->active = LD32(builder + 0x24u) ? LD32(builder + 0x24u) : w->num;
+    {
+        uint32_t arr = LD32(builder + 0x18u);
+        for (i = 0; i < w->num; i++) w->textures[i] = arr ? LD32(arr + 4u * i) : 0u;
+    }
+    publish(guest, w->handle);
+    if (NVN_ONCE())
+        LOG("[nvn] nvnWindowInitialize(%08x): window %u (debug id %llu) with %u texture(s), %u active, present "
+            "interval %u; nothing is ever scanned out from here\n", (unsigned)guest, (unsigned)w->handle,
+            (unsigned long long)w->id, (unsigned)w->num, (unsigned)w->active, (unsigned)w->interval);
+    RET(1u);  // NVNboolean true
+}
+
+HLE_FUNC("nvnWindowSetNumActiveTextures", nvn_window_set_num_active_textures) {
+    uint32_t guest = ARG(0), n = ARG(1);
+    NvnWindow *w = guest ? win_of(LD32(guest)) : NULL;
+
+    tally(FAM_WINDOW);
+    if (w == NULL) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnWindowSetNumActiveTextures(%08x, %u): no live window handle there; nothing changed\n",
+                (unsigned)guest, (unsigned)n);
+        RET(0u);
+        return;
+    }
+    w->active = n;
+    if (NVN_ONCE()) LOG("[nvn] nvnWindowSetNumActiveTextures(%08x, %u)\n", (unsigned)guest, (unsigned)n);
+    RET(0u);
+}
+
+// NVNwindowAcquireTextureResult nvnWindowAcquireTexture(NVNwindow *, NVNsync *, int *): the reference's own
+// behaviour -- the sync the window signals is marked signalled, the slot index goes through the out parameter, the
+// slot advances modulo the active count, and 0 is returned (NVN_WINDOW_ACQUIRE_TEXTURE_RESULT_SUCCESS).  That slot
+// index IS the number the reference hands the game; there is no other.
+HLE_FUNC("nvnWindowAcquireTexture", nvn_window_acquire_texture) {
+    uint32_t guest = ARG(0), sync = ARG(1), out = ARG(2);
+    NvnWindow *w = guest ? win_of(LD32(guest)) : NULL;
+    NvnSync *s = sync ? sync_of(LD32(sync)) : NULL;
+    uint32_t adv, slot;
+
+    tally(FAM_WINDOW);
+    if (w == NULL) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnWindowAcquireTexture(%08x): no live window handle there; answering 0 without an index\n",
+                (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    if (s != NULL) s->signalled = true;
+    else if (sync != 0u && spend(&g_bad_handle, 8u))
+        LOG("[nvn] nvnWindowAcquireTexture(%08x): sync %08x is not a live sync handle; nothing signalled\n",
+            (unsigned)guest, (unsigned)sync);
+    adv = w->active ? w->active : 1u;
+    slot = w->next;
+    if (out == 0u) {
+        if (NVN_ONCE())
+            LOG("[nvn] nvnWindowAcquireTexture(%08x): null index out parameter; slot %u was not handed over, but "
+                "the slot still advanced\n", (unsigned)guest, (unsigned)slot);
+    } else {
+        ST32(out, slot);
+    }
+    w->next = (slot + 1u) % adv;
+    if (NVN_ONCE())
+        LOG("[nvn] nvnWindowAcquireTexture(%08x): slot %u %s, next %u (active %u of %u)\n", (unsigned)guest,
+            (unsigned)slot, out ? "handed over" : "not handed over", (unsigned)w->next, (unsigned)w->active,
+            (unsigned)w->num);
+    if (w->active > w->num && spend(&g_repeat, 16u))
+        LOG("[nvn] nvnWindowAcquireTexture: %u active texture(s) but only %u exist on this window\n",
+            (unsigned)w->active, (unsigned)w->num);
+    RET(0u);  // NVN_WINDOW_ACQUIRE_TEXTURE_RESULT_SUCCESS
+}
+
+// void nvnWindowPresentTexture(NVNwindow *, int): not in the reference (it presents through
+// nvnQueuePresentTexture -> backend_present).  There is no display path in this file: the renderer submits
+// through src/platform/vita/native_gxm, not through here, so the call is recorded and counted and NOTHING is
+// claimed to have reached a screen.
+HLE_FUNC("nvnWindowPresentTexture", nvn_window_present_texture) {
+    uint32_t guest = ARG(0), index = ARG(1);
+    NvnWindow *w = guest ? win_of(LD32(guest)) : NULL;
+
+    tally(FAM_WINDOW);
+    if (w == NULL) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnWindowPresentTexture(%08x, %u): no live window handle there; nothing presented\n",
+                (unsigned)guest, (unsigned)index);
+        RET(0u);
+        return;
+    }
+    if (NVN_ONCE())
+        LOG("[nvn] nvnWindowPresentTexture(%08x, slot %u): recorded; this build has no display path, so no frame "
+            "reaches a screen from here\n", (unsigned)guest, (unsigned)index);
+    // void in NVN, so nobody is supposed to read r0; it is left holding the slot index that was presented (the same
+    // number nvnWindowAcquireTexture handed over) instead of a 0 that would say nothing either way.
+    RET(index);
+}
+
+// void nvnWindowSetCrop(NVNwindow *, int, int, int, int): kept in the window record and nothing else -- a crop is
+// applied by the display pipeline, which this build does not have.
+HLE_FUNC("nvnWindowSetCrop", nvn_window_set_crop) {
+    uint32_t guest = ARG(0);
+    NvnWindow *w = guest ? win_of(LD32(guest)) : NULL;
+
+    tally(FAM_WINDOW);
+    if (w == NULL) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnWindowSetCrop(%08x): no live window handle there; nothing stored\n", (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    w->crop[0] = (int32_t)ARG(1);
+    w->crop[1] = (int32_t)ARG(2);
+    w->crop[2] = (int32_t)ARG(3);
+    w->crop[3] = (int32_t)ARG(4);
+    if (NVN_ONCE())
+        LOG("[nvn] nvnWindowSetCrop(%08x, %d, %d, %d, %d)\n", (unsigned)guest, w->crop[0], w->crop[1], w->crop[2],
+            w->crop[3]);
+    RET(0u);
+}
+
+HLE_FUNC("nvnWindowFinalize", nvn_window_finalize) {
+    uint32_t guest = ARG(0);
+    NvnWindow *w = guest ? win_of(LD32(guest)) : NULL;
+
+    tally(FAM_WINDOW);
+    if (w == NULL) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnWindowFinalize(%08x): no live window handle there; nothing to release\n",
+                (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    pthread_mutex_lock(&g_lock);
+    w->used = false;
+    pthread_mutex_unlock(&g_lock);
+    ST32(guest, 0u);
+    if (NVN_ONCE())
+        LOG("[nvn] nvnWindowFinalize(%08x): window %u (debug id %llu) released\n", (unsigned)guest,
+            (unsigned)w->handle, (unsigned long long)w->id);
+    RET(0u);
+}
+
+// ---- sync -----------------------------------------------------------------------------------------------
+HLE_FUNC("nvnSyncInitialize", nvn_sync_initialize) {
+    uint32_t guest = ARG(0);
+    NvnSync *s;
+
+    tally(FAM_SYNC);
+    if (guest == 0u) {
+        if (NVN_ONCE()) LOG("[nvn] nvnSyncInitialize(NULL): no object to initialize; answering false\n");
+        RET(0u);
+        return;
+    }
+    s = sync_new(guest);
+    if (s == NULL) {
+        if (NVN_ONCE()) LOG("[nvn] nvnSyncInitialize(%08x): all %u sync records are in use; answering false\n",
+                            (unsigned)guest, (unsigned)NVN_MAX_SYNCS);
+        RET(0u);
+        return;
+    }
+    publish(guest, s->handle);
+    if (NVN_ONCE())
+        LOG("[nvn] nvnSyncInitialize(%08x): sync %u (debug id %llu), unsignalled; no GPU submission exists to "
+            "signal it\n", (unsigned)guest, (unsigned)s->handle, (unsigned long long)s->id);
+    RET(1u);  // NVNboolean true
+}
+
+HLE_FUNC("nvnSyncFinalize", nvn_sync_finalize) {
+    uint32_t guest = ARG(0);
+    NvnSync *s = guest ? sync_of(LD32(guest)) : NULL;
+
+    tally(FAM_SYNC);
+    if (s == NULL) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnSyncFinalize(%08x): no live sync handle there; nothing to release\n", (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    pthread_mutex_lock(&g_lock);
+    s->used = false;
+    pthread_mutex_unlock(&g_lock);
+    ST32(guest, 0u);
+    if (NVN_ONCE()) LOG("[nvn] nvnSyncFinalize(%08x): sync %u released after %u increment(s)\n", (unsigned)guest,
+                        (unsigned)s->handle, (unsigned)s->increments);
+    RET(0u);
+}
+
+// NVNsyncWaitResult nvnSyncWait(NVNsync *, uint64_t): never blocks, and 0 -- what the reference returns -- says
+// the wait was already signalled.  The 64-bit timeout is the second argument, so AAPCS puts it in the even/odd
+// pair r2:r3 (r1 is padding); only the log uses it, because nothing here can time out: there is no GPU fence to
+// wait for.
+HLE_FUNC("nvnSyncWait", nvn_sync_wait) {
+    uint32_t guest = ARG(0);
+    uint64_t timeout = ((uint64_t)ARG(3) << 32) | ARG(2);
+    NvnSync *s = guest ? sync_of(LD32(guest)) : NULL;
+
+    tally(FAM_SYNC);
+    if (s == NULL) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnSyncWait(%08x): no live sync handle there; answering 0 (already signalled) anyway, since "
+                "this call never blocks\n", (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    s->waits++;
+    if (NVN_ONCE())
+        LOG("[nvn] nvnSyncWait(%08x, timeout %llu): answered 0 (already signalled) without waiting; no fence "
+            "exists here to wait on\n", (unsigned)guest, (unsigned long long)timeout);
+    RET(0u);  // NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED, as the reference answers
+}
+
+// void nvnSyncIncrement(NVNsync *): not in the reference (which signals syncs from the queue and from window
+// acquire).  Here it marks the record signalled and counts, which is all a sync can mean without a submission.
+HLE_FUNC("nvnSyncIncrement", nvn_sync_increment) {
+    uint32_t guest = ARG(0);
+    NvnSync *s = guest ? sync_of(LD32(guest)) : NULL;
+
+    tally(FAM_SYNC);
+    if (s == NULL) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnSyncIncrement(%08x): no live sync handle there; nothing signalled\n", (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    s->increments++;
+    s->signalled = true;
+    if (NVN_ONCE())
+        LOG("[nvn] nvnSyncIncrement(%08x): sync %u marked signalled (increment %u); no submission was involved\n",
+            (unsigned)guest, (unsigned)s->handle, (unsigned)s->increments);
+    RET(0u);
+}
+
+// ---- command buffer and draw capture --------------------------------------------------------------------
+// RECORDING IS CAPTURED HOST-SIDE, AND NOTHING IS ENCODED INTO THE GUEST'S COMMAND MEMORY.  The reference writes
+// CmdRec records into the memory the game lends it, because it replays that stream through a real backend.  This
+// build has no NVN backend to replay into: the renderer submits through src/platform/vita/native_gxm.h, which
+// owns its own GXM context and command lists.  So the command memory is only LOOKED AT -- its address and size
+// are recorded, no byte of it is read or written -- and the state that matters for the log (bindings, the draws)
+// is kept here.  A guest that inspects its own command memory after EndRecording sees it untouched, which is
+// honest: nothing was recorded into it.
+HLE_FUNC("nvnCommandBufferInitialize", nvn_command_buffer_initialize) {
+    uint32_t guest = ARG(0);
+    NvnCmdBuf *cb;
+
+    tally(FAM_CMDBUF);
+    if (guest == 0u) {
+        if (NVN_ONCE()) LOG("[nvn] nvnCommandBufferInitialize(NULL): no object to initialize; answering false\n");
+        RET(0u);
+        return;
+    }
+    cb = cmd_new(guest);
+    if (cb == NULL) {
+        if (NVN_ONCE())
+            LOG("[nvn] nvnCommandBufferInitialize(%08x): all %u command-buffer records are in use; answering "
+                "false\n", (unsigned)guest, (unsigned)NVN_MAX_CMDBUFS);
+        RET(0u);
+        return;
+    }
+    publish(guest, cb->handle);
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferInitialize(%08x): command buffer %u (debug id %llu); recording is captured "
+            "host-side\n", (unsigned)guest, (unsigned)cb->handle, (unsigned long long)cb->id);
+    RET(1u);  // NVNboolean true
+}
+
+HLE_FUNC("nvnCommandBufferFinalize", nvn_command_buffer_finalize) {
+    uint32_t guest = ARG(0);
+    NvnCmdBuf *cb = guest ? cmd_of(LD32(guest)) : NULL;
+
+    tally(FAM_CMDBUF);
+    if (cb == NULL) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnCommandBufferFinalize(%08x): no live command buffer handle there; nothing to release\n",
+                (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    pthread_mutex_lock(&g_lock);
+    cb->used = false;
+    pthread_mutex_unlock(&g_lock);
+    ST32(guest, 0u);
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferFinalize(%08x): command buffer %u (debug id %llu) released\n", (unsigned)guest,
+            (unsigned)cb->handle, (unsigned long long)cb->id);
+    RET(0u);
+}
+
+// void nvnCommandBufferAddCommandMemory(NVNcommandBuffer *, const NVNmemoryPool *, ptrdiff_t, size_t): records
+// where the game's command memory is.  Its address is the pool's storage plus the offset, the same rule the
+// reference uses, so a later reader of this record sees the same address the reference would have written into.
+HLE_FUNC("nvnCommandBufferAddCommandMemory", nvn_command_buffer_add_command_memory) {
+    uint32_t guest = ARG(0), pool = ARG(1), offset = ARG(2), size = ARG(3);
+    NvnCmdBuf *cb = guest ? cmd_of(LD32(guest)) : NULL;
+
+    tally(FAM_CMDBUF);
+    if (cb == NULL) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnCommandBufferAddCommandMemory(%08x): no live command buffer handle there; nothing "
+                "recorded\n", (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    {
+        NvnPool *p = pool ? pool_of(pool) : NULL;
+        cb->cmd_mem = p != NULL ? p->storage + offset : 0u;
+        cb->cmd_mem_size = size;
+    }
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferAddCommandMemory(%08x, pool %08x, offset %u, size %u) -> command memory at "
+            "%08x; not one byte of it is written\n", (unsigned)guest, (unsigned)pool, (unsigned)offset,
+            (unsigned)size, (unsigned)cb->cmd_mem);
+    RET(0u);
+}
+
+// void nvnCommandBufferAddControlMemory(NVNcommandBuffer *, void *, size_t): recorded only (the reference ignores
+// it as well: its control memory is the game's, and it encodes nothing into it).
+HLE_FUNC("nvnCommandBufferAddControlMemory", nvn_command_buffer_add_control_memory) {
+    uint32_t guest = ARG(0), memory = ARG(1), size = ARG(2);
+    NvnCmdBuf *cb = guest ? cmd_of(LD32(guest)) : NULL;
+
+    tally(FAM_CMDBUF);
+    if (cb == NULL) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnCommandBufferAddControlMemory(%08x): no live command buffer handle there; nothing "
+                "recorded\n", (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    cb->ctrl_mem = memory;
+    cb->ctrl_mem_size = size;
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferAddControlMemory(%08x, %08x, %u): recorded; this build writes no control "
+            "stream\n", (unsigned)guest, (unsigned)memory, (unsigned)size);
+    RET(0u);
+}
+
+// void nvnCommandBufferSetMemoryCallback(NVNcommandBuffer *, NVNcommandBufferMemoryCallback): recorded and NEVER
+// called, because this file never runs out of command memory -- it writes nothing into it in the first place.  A
+// callback that is stored but never invoked is stated here rather than left to be discovered.
+HLE_FUNC("nvnCommandBufferSetMemoryCallback", nvn_command_buffer_set_memory_callback) {
+    uint32_t guest = ARG(0), callback = ARG(1);
+    NvnCmdBuf *cb = guest ? cmd_of(LD32(guest)) : NULL;
+
+    tally(FAM_CMDBUF);
+    if (cb == NULL) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnCommandBufferSetMemoryCallback(%08x): no live command buffer handle there; nothing "
+                "recorded\n", (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    cb->callback = callback;
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferSetMemoryCallback(%08x, %08x): stored; it will never be called, because this "
+            "build consumes no command memory\n", (unsigned)guest, (unsigned)callback);
+    RET(0u);
+}
+
+HLE_FUNC("nvnCommandBufferSetMemoryCallbackData", nvn_command_buffer_set_memory_callback_data) {
+    uint32_t guest = ARG(0), data = ARG(1);
+    NvnCmdBuf *cb = guest ? cmd_of(LD32(guest)) : NULL;
+
+    tally(FAM_CMDBUF);
+    if (cb == NULL) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnCommandBufferSetMemoryCallbackData(%08x): no live command buffer handle there; nothing "
+                "recorded\n", (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    cb->callback_data = data;
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferSetMemoryCallbackData(%08x, %08x)\n", (unsigned)guest, (unsigned)data);
+    RET(0u);
+}
+
+HLE_FUNC("nvnCommandBufferBeginRecording", nvn_command_buffer_begin_recording) {
+    uint32_t guest = ARG(0);
+    NvnCmdBuf *cb = guest ? cmd_of(LD32(guest)) : NULL;
+
+    tally(FAM_CMDBUF);
+    if (cb == NULL) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnCommandBufferBeginRecording(%08x): no live command buffer handle there\n", (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    cb->recording = true;
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferBeginRecording(%08x): recording is captured host-side; bindings are kept across "
+            "recordings, as NVN keeps its state on the command buffer, not on the recording\n", (unsigned)guest);
+    RET(0u);
+}
+
+// NVNcommandHandle nvnCommandBufferEndRecording(NVNcommandBuffer *): the reference returns the guest address of
+// the list it recorded.  Nothing was recorded into guest memory here, so there is no list and the handle is 0 --
+// stated in the log rather than filled with a plausible address that would replay as garbage.
+HLE_FUNC("nvnCommandBufferEndRecording", nvn_command_buffer_end_recording) {
+    uint32_t guest = ARG(0);
+    NvnCmdBuf *cb = guest ? cmd_of(LD32(guest)) : NULL;
+
+    tally(FAM_CMDBUF);
+    if (cb == NULL) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnCommandBufferEndRecording(%08x): no live command buffer handle there; answering a null "
+                "command handle\n", (unsigned)guest);
+        RET64(0u);
+        return;
+    }
+    cb->recording = false;
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferEndRecording(%08x): command handle 0 -- no command list exists in guest memory, "
+            "so there is nothing a renderer could replay\n", (unsigned)guest);
+    RET64(0u);
+}
+
+// void nvnCommandBufferClearColor(NVNcommandBuffer *, int, const float *, int): the four floats are read out of
+// the guest array with LDF (the bridge's sized load, then a bit copy) and named in the log, so a clear that asks
+// for something odd is visible.
+HLE_FUNC("nvnCommandBufferClearColor", nvn_command_buffer_clear_color) {
+    uint32_t guest = ARG(0), index = ARG(1), color = ARG(2), mask = ARG(3);
+    NvnCmdBuf *cb = guest ? cmd_of(LD32(guest)) : NULL;
+
+    tally(FAM_CMDBUF);
+    if (cb == NULL) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnCommandBufferClearColor(%08x): no live command buffer handle there; nothing recorded\n",
+                (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    if (NVN_ONCE()) {
+        float r = color ? LDF(color) : 0.0f, g = color ? LDF(color + 4u) : 0.0f;
+        float b = color ? LDF(color + 8u) : 0.0f, a = color ? LDF(color + 12u) : 0.0f;
+        LOG("[nvn] nvnCommandBufferClearColor(%08x, index %u, mask %#x): colour %g %g %g %g%s\n", (unsigned)guest,
+            (unsigned)index, (unsigned)mask, (double)r, (double)g, (double)b, (double)a,
+            color ? "" : " (null colour array: read as zero)");
+    }
+    RET(0u);
+}
+
+// void nvnCommandBufferClearDepthStencil(NVNcommandBuffer *, float, int, int, int): the depth value is the call's
+// only float argument, so AAPCS VFP-hard-float puts it in s0 and r1 carries the first integer argument, not a
+// second float.
+HLE_FUNC("nvnCommandBufferClearDepthStencil", nvn_command_buffer_clear_depth_stencil) {
+    uint32_t guest = ARG(0), depth_mask = ARG(1), stencil = ARG(2), mask = ARG(3);
+    NvnCmdBuf *cb = guest ? cmd_of(LD32(guest)) : NULL;
+
+    tally(FAM_CMDBUF);
+    if (cb == NULL) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnCommandBufferClearDepthStencil(%08x): no live command buffer handle there; nothing "
+                "recorded\n", (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferClearDepthStencil(%08x): depth %g, depth mask %d, stencil %d, stencil mask "
+            "%#x\n", (unsigned)guest, (double)ARGF(0), (int32_t)depth_mask, (int32_t)stencil, (unsigned)mask);
+    RET(0u);
+}
+
+HLE_FUNC("nvnCommandBufferSetViewport", nvn_command_buffer_set_viewport) {
+    uint32_t guest = ARG(0);
+    NvnCmdBuf *cb = guest ? cmd_of(LD32(guest)) : NULL;
+
+    tally(FAM_CMDBUF);
+    if (cb == NULL) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnCommandBufferSetViewport(%08x): no live command buffer handle there; nothing recorded\n",
+                (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    cb->viewport[0] = (int32_t)ARG(1);
+    cb->viewport[1] = (int32_t)ARG(2);
+    cb->viewport[2] = (int32_t)ARG(3);
+    cb->viewport[3] = (int32_t)ARG(4);
+    cb->viewport_set = true;
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferSetViewport(%08x, %d, %d, %d, %d)\n", (unsigned)guest, cb->viewport[0],
+            cb->viewport[1], cb->viewport[2], cb->viewport[3]);
+    RET(0u);
+}
+
+HLE_FUNC("nvnCommandBufferSetScissor", nvn_command_buffer_set_scissor) {
+    uint32_t guest = ARG(0);
+    NvnCmdBuf *cb = guest ? cmd_of(LD32(guest)) : NULL;
+
+    tally(FAM_CMDBUF);
+    if (cb == NULL) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnCommandBufferSetScissor(%08x): no live command buffer handle there; nothing recorded\n",
+                (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    cb->scissor[0] = (int32_t)ARG(1);
+    cb->scissor[1] = (int32_t)ARG(2);
+    cb->scissor[2] = (int32_t)ARG(3);
+    cb->scissor[3] = (int32_t)ARG(4);
+    cb->scissor_set = true;
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferSetScissor(%08x, %d, %d, %d, %d)\n", (unsigned)guest, cb->scissor[0],
+            cb->scissor[1], cb->scissor[2], cb->scissor[3]);
+    RET(0u);
+}
+
+// void nvnCommandBufferBindVertexBuffer(NVNcommandBuffer *, int, NVNbufferAddress, size_t): the 64-bit address is
+// the third argument, so AAPCS puts it in the even/odd pair r2:r3; the fourth argument then has no register left
+// (AAPCS32 has only r0-r3) and is the first stack word.
+HLE_FUNC("nvnCommandBufferBindVertexBuffer", nvn_command_buffer_bind_vertex_buffer) {
+    uint32_t guest = ARG(0), index = ARG(1);
+    uint64_t address = ARG64(2);
+    uint32_t size = STK(0);
+    NvnCmdBuf *cb = guest ? cmd_of(LD32(guest)) : NULL;
+
+    tally(FAM_CMDBUF);
+    if (cb == NULL) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnCommandBufferBindVertexBuffer(%08x): no live command buffer handle there; nothing "
+                "recorded\n", (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    if (index >= NVN_MAX_VSTREAMS) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnCommandBufferBindVertexBuffer: stream %u is past NVN's %u-stream bound; not recorded\n",
+                (unsigned)index, (unsigned)NVN_MAX_VSTREAMS);
+        RET(0u);
+        return;
+    }
+    cb->vb[index] = gpu_addr(address, "nvnCommandBufferBindVertexBuffer");
+    if (index + 1u > cb->streams) cb->streams = index + 1u;
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferBindVertexBuffer(%08x, stream %u, address %08x, size %u)\n", (unsigned)guest,
+            (unsigned)index, (unsigned)cb->vb[index], (unsigned)size);
+    RET(0u);
+}
+
+// void nvnCommandBufferBindVertexBuffers(NVNcommandBuffer *, int, int, const NVNbufferRange *): NVNbufferRange is
+// {u64 address, u64 size}, 16 bytes per stream, read out of the guest array with LD64.
+HLE_FUNC("nvnCommandBufferBindVertexBuffers", nvn_command_buffer_bind_vertex_buffers) {
+    uint32_t guest = ARG(0), first = ARG(1), count = ARG(2), ranges = ARG(3);
+    NvnCmdBuf *cb = guest ? cmd_of(LD32(guest)) : NULL;
+
+    tally(FAM_CMDBUF);
+    if (cb == NULL) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnCommandBufferBindVertexBuffers(%08x): no live command buffer handle there; nothing "
+                "recorded\n", (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    if (first >= NVN_MAX_VSTREAMS) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnCommandBufferBindVertexBuffers: first stream %u is past NVN's %u-stream bound; not "
+                "recorded\n", (unsigned)first, (unsigned)NVN_MAX_VSTREAMS);
+        RET(0u);
+        return;
+    }
+    for (uint32_t i = 0; i < count && first + i < NVN_MAX_VSTREAMS; i++) {
+        uint64_t addr = ranges ? LD64(ranges + 16u * i) : 0u;
+        cb->vb[first + i] = gpu_addr(addr, "nvnCommandBufferBindVertexBuffers");
+    }
+    if (first + count > cb->streams) cb->streams = first + count > NVN_MAX_VSTREAMS ? NVN_MAX_VSTREAMS : first + count;
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferBindVertexBuffers(%08x, first %u, count %u, ranges %08x): %u of %u stream(s) "
+            "recorded\n", (unsigned)guest, (unsigned)first, (unsigned)count, (unsigned)ranges, (unsigned)cb->streams,
+            (unsigned)count);
+    RET(0u);
+}
+
+// void nvnCommandBufferBindVertexAttribFormat(NVNcommandBuffer *, int, const NVNvertexAttribFormat *): NOT in the
+// reference -- this title's NVN passes per-attribute state through nvnCommandBufferBindVertexAttribState instead
+// -- so the size of one NVNvertexAttribFormat is not something this file can read, and the array is not touched.
+// What is recorded is the count, which is what the draw log reports as the declared attribute count.
+HLE_FUNC("nvnCommandBufferBindVertexAttribFormat", nvn_command_buffer_bind_vertex_attrib_format) {
+    uint32_t guest = ARG(0), count = ARG(1);
+    NvnCmdBuf *cb = guest ? cmd_of(LD32(guest)) : NULL;
+
+    tally(FAM_CMDBUF);
+    if (cb == NULL) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnCommandBufferBindVertexAttribFormat(%08x): no live command buffer handle there; nothing "
+                "recorded\n", (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    cb->attribs = count;
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferBindVertexAttribFormat(%08x, %u attribute(s), %08x): the count is recorded; the "
+            "reference has no such name, so NVNvertexAttribFormat's layout is not read here\n", (unsigned)guest,
+            (unsigned)count, (unsigned)ARG(2));
+    RET(0u);
+}
+
+// void nvnCommandBufferBindVertexAttribState(NVNcommandBuffer *, int, const NVNvertexAttribState *): the
+// reference's name for the same job; its records are 4 bytes each (it copies count * 4 bytes), so the count is
+// what this build records and the array is left in guest memory.
+HLE_FUNC("nvnCommandBufferBindVertexAttribState", nvn_command_buffer_bind_vertex_attrib_state) {
+    uint32_t guest = ARG(0), count = ARG(1), state = ARG(2);
+    NvnCmdBuf *cb = guest ? cmd_of(LD32(guest)) : NULL;
+
+    tally(FAM_CMDBUF);
+    if (cb == NULL) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnCommandBufferBindVertexAttribState(%08x): no live command buffer handle there; nothing "
+                "recorded\n", (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    cb->attribs = count;
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferBindVertexAttribState(%08x, %u attribute(s), %08x): count recorded (the "
+            "reference copies %u byte(s) of state per call)\n", (unsigned)guest, (unsigned)count, (unsigned)state,
+            (unsigned)(count * 4u));
+    RET(0u);
+}
+
+// void nvnCommandBufferBindElementBuffer(NVNcommandBuffer *, NVNbufferAddress): not in the reference, which passes
+// the index buffer per draw (DrawElements' fifth argument).  It is taken as one 64-bit address, which AAPCS puts
+// in the even/odd pair r2:r3 after the command-buffer pointer (r1 padding), and recorded for the draw log.
+HLE_FUNC("nvnCommandBufferBindElementBuffer", nvn_command_buffer_bind_element_buffer) {
+    uint32_t guest = ARG(0);
+    uint64_t address = ARG64(2);
+    NvnCmdBuf *cb = guest ? cmd_of(LD32(guest)) : NULL;
+
+    tally(FAM_CMDBUF);
+    if (cb == NULL) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnCommandBufferBindElementBuffer(%08x): no live command buffer handle there; nothing "
+                "recorded\n", (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    cb->ib_addr = gpu_addr(address, "nvnCommandBufferBindElementBuffer");
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferBindElementBuffer(%08x, %08x): recorded; the reference's DrawElements names its "
+            "index buffer per draw, so this is the fallback for a draw that names none\n", (unsigned)guest,
+            (unsigned)cb->ib_addr);
+    RET(0u);
+}
+
+// void nvnCommandBufferBindProgram(NVNcommandBuffer *, NVNshaderStageBits, NVNprogram *): the program pointer is
+// the third argument (the reference records x[1] = stage mask, x[2] = program) and is kept as the guest pointer it
+// is; nothing here compiles or validates it.
+HLE_FUNC("nvnCommandBufferBindProgram", nvn_command_buffer_bind_program) {
+    uint32_t guest = ARG(0), stage_mask = ARG(1), program = ARG(2);
+    NvnCmdBuf *cb = guest ? cmd_of(LD32(guest)) : NULL;
+
+    tally(FAM_CMDBUF);
+    if (cb == NULL) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnCommandBufferBindProgram(%08x): no live command buffer handle there; nothing recorded\n",
+                (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    cb->program = program;
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferBindProgram(%08x, stage mask %#x, program %08x): recorded, not compiled\n",
+            (unsigned)guest, (unsigned)stage_mask, (unsigned)program);
+    RET(0u);
+}
+
+// void nvnCommandBufferBindTexture(NVNcommandBuffer *, NVNshaderStage, int, NVNtextureHandle): the handle is 64-bit
+// (the reference's "iiil"), and with r0-r3 taken by the three packed arguments it is the first stacked argument.
+HLE_FUNC("nvnCommandBufferBindTexture", nvn_command_buffer_bind_texture) {
+    uint32_t guest = ARG(0), stage = ARG(1), index = ARG(2);
+    uint64_t handle = ((uint64_t)STK(1) << 32) | STK(0);
+    NvnCmdBuf *cb = guest ? cmd_of(LD32(guest)) : NULL;
+
+    tally(FAM_CMDBUF);
+    if (cb == NULL) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnCommandBufferBindTexture(%08x): no live command buffer handle there; nothing recorded\n",
+                (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    cb->texture = gpu_addr(handle, "nvnCommandBufferBindTexture");
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferBindTexture(%08x, stage %u, index %u, handle %016llx): low word recorded; no "
+            "descriptor is patched into guest memory\n", (unsigned)guest, (unsigned)stage, (unsigned)index,
+            (unsigned long long)handle);
+    RET(0u);
+}
+
+// ---- draws ----------------------------------------------------------------------------------------------
+static NvnDraw g_draw_ring[NVN_DRAW_RING];
+static uint32_t g_draw_next;  // ring cursor; the ring keeps the last NVN_DRAW_RING draws
+
+// Every draw lands here: one bounded ring entry, then a log line for the first draw and for every 1000th.  The
+// state read back from the command buffer is deliberately not locked against its owner -- a torn log line is the
+// whole cost, and nothing the guest can observe depends on it.
+static void draw_note(const char *what, const NvnCmdBuf *cb, const NvnDraw *d) {
+    uint32_t n = tally(FAM_DRAW);  // 1 for the first draw of the run
+
+    pthread_mutex_lock(&g_lock);
+    g_draw_ring[g_draw_next] = *d;
+    g_draw_next = (g_draw_next + 1u) % NVN_DRAW_RING;
+    pthread_mutex_unlock(&g_lock);
+    if (n != 1u && (n % 1000u) != 0u) return;  // the ring has it; the log does not, by design
+    LOG("[nvn] draw %u %s: mode %u count %u first %u | index buffer %08x fmt %u | stream 0 %08x, %u stream(s) "
+        "bound | program %08x texture %08x attributes %u\n", (unsigned)n, what, (unsigned)d->mode, (unsigned)d->count,
+        (unsigned)d->first, (unsigned)d->ib_addr, (unsigned)d->ib_format, (unsigned)d->vb_addr, (unsigned)d->streams,
+        cb ? (unsigned)cb->program : 0u, cb ? (unsigned)cb->texture : 0u, cb ? (unsigned)cb->attribs : 0u);
+    if (n == 1u && cb != NULL) {
+        uint32_t i;
+        for (i = 0; i < NVN_MAX_VSTREAMS && i < cb->streams; i++)
+            LOG("[nvn]   draw 1 stream %u: %08x\n", (unsigned)i, (unsigned)cb->vb[i]);
+        LOG("[nvn]   draw 1 viewport %d,%d %dx%d (%s), scissor %d,%d %dx%d (%s)\n", cb->viewport[0], cb->viewport[1],
+            cb->viewport[2], cb->viewport[3], cb->viewport_set ? "set" : "never set", cb->scissor[0], cb->scissor[1],
+            cb->scissor[2], cb->scissor[3], cb->scissor_set ? "set" : "never set");
+        LOG("[nvn]   draw 1 is captured host-side only: nothing is encoded into the guest's command memory, and the "
+            "renderer submits through src/platform/vita/native_gxm rather than replaying this stream\n");
+    }
+}
+
+// void nvnCommandBufferDrawArrays(NVNcommandBuffer *, NVNdrawPrimitives, int, int): mode, first, count.
+HLE_FUNC("nvnCommandBufferDrawArrays", nvn_command_buffer_draw_arrays) {
+    uint32_t guest = ARG(0);
+    NvnCmdBuf *cb = guest ? cmd_of(LD32(guest)) : NULL;
+    NvnDraw d;
+
+    memset(&d, 0, sizeof d);
+    d.mode = ARG(1);
+    d.first = ARG(2);
+    d.count = ARG(3);
+    d.ib_format = 0u;  // no index buffer: this is the arrays form
+    d.ib_addr = 0u;
+    if (cb != NULL) {
+        d.vb_addr = (uint32_t)cb->vb[0];
+        d.streams = cb->streams;
+    }
+    draw_note("DrawArrays", cb, &d);
+    RET(0u);
+}
+
+// void nvnCommandBufferDrawElements(NVNcommandBuffer *, NVNdrawPrimitives, NVNindexType, int, NVNbufferAddress): the
+// index buffer address is the 64-bit fifth argument, so it is the first stacked argument (r0-r3 carry the four
+// packed values).
+HLE_FUNC("nvnCommandBufferDrawElements", nvn_command_buffer_draw_elements) {
+    uint32_t guest = ARG(0), type = ARG(2);
+    uint64_t index_buffer = ((uint64_t)STK(1) << 32) | STK(0);
+    NvnCmdBuf *cb = guest ? cmd_of(LD32(guest)) : NULL;
+    NvnDraw d;
+
+    memset(&d, 0, sizeof d);
+    d.mode = ARG(1);
+    d.count = ARG(3);
+    d.first = 0u;  // DrawElements has no first-vertex argument; the index buffer carries the offsets
+    d.ib_format = type;
+    d.ib_addr = gpu_addr(index_buffer, "nvnCommandBufferDrawElements");
+    if (cb != NULL) {
+        if (d.ib_addr == 0u) d.ib_addr = cb->ib_addr;  // a draw that names no buffer uses the bound one
+        d.vb_addr = (uint32_t)cb->vb[0];
+        d.streams = cb->streams;
+    }
+    draw_note("DrawElements", cb, &d);
+    RET(0u);
+}
+
+// ---- the report -----------------------------------------------------------------------------------------
+// Exported and called from nowhere in this slice, on purpose: the task forbids changing another file to call it.
+// It prints what was bound, how many calls each family took (most calls first), and how many calls landed on the
+// shared unimplemented stub.
+void nvn_report(void) {
+    uint32_t bound = 0, unbound = 0, i, j;
+    uint32_t counts[FAM_COUNT];
+    int order[FAM_COUNT];
+
+    pthread_mutex_lock(&g_lock);
+    for (i = 0; i < g_procs_n; i++) {
+        if (g_procs[i].bound) bound++;
+        else unbound++;
+    }
+    for (i = 0; i < FAM_COUNT; i++) counts[i] = g_family_calls[i];
+    pthread_mutex_unlock(&g_lock);
+    for (i = 0; i < FAM_COUNT; i++) order[i] = (int)i;
+    for (i = 1; i < FAM_COUNT; i++) {  // insertion sort, most calls first; eight families, no qsort needed
+        int key = order[i];
+        for (j = i; j > 0 && counts[order[j - 1u]] < counts[key]; j--) order[j] = order[j - 1u];
+        order[j] = key;
+    }
+    LOG("[nvn] report: %u distinct proc name(s) asked for, %u bound to an implementation in this file, %u went to "
+        "the shared unimplemented stub (%u name(s) past the %u-entry table)\n", (unsigned)g_procs_n, (unsigned)bound,
+        (unsigned)unbound, (unsigned)g_proc_overflow, (unsigned)NVN_PROC_MAX);
+    LOG("[nvn] report: %u call(s) reached the stub, %u handle(s) did not validate, %u call(s) recorded in the log "
+        "only (no field to store them)\n", (unsigned)g_unimpl_calls, (unsigned)g_bad_handle, (unsigned)g_log_only);
+    LOG("[nvn] report: calls by family, most calls first:\n");
+    for (i = 0; i < FAM_COUNT; i++)
+        LOG("[nvn]   %-14s %u\n", g_family_name[order[i]], (unsigned)counts[order[i]]);
+    LOG("[nvn] report: %u draw(s) recorded; the ring keeps the last %u, the log printed draw 1 and every 1000th\n",
+        (unsigned)counts[FAM_DRAW], (unsigned)NVN_DRAW_RING);
+    if (counts[FAM_DRAW] > 0u) {
+        uint32_t last = (g_draw_next + NVN_DRAW_RING - 1u) % NVN_DRAW_RING;  // the newest ring entry
+        LOG("[nvn] report: last draw: mode %u count %u first %u, index buffer %08x fmt %u, stream 0 %08x, %u "
+            "stream(s)\n", (unsigned)g_draw_ring[last].mode, (unsigned)g_draw_ring[last].count,
+            (unsigned)g_draw_ring[last].first, (unsigned)g_draw_ring[last].ib_addr,
+            (unsigned)g_draw_ring[last].ib_format, (unsigned)g_draw_ring[last].vb_addr,
+            (unsigned)g_draw_ring[last].streams);
+    }
+}

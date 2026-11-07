@@ -115,6 +115,7 @@ static Dir *scan(const char *path, const char *name, int depth) {
     }
     dir->name = strdup(name);
     bool bad = dir->name == NULL;
+    if (bad) LOG("[romfs] out of memory for the name of %s\n", path);
     while (!bad) {
         SceIoDirent ent;
         memset(&ent, 0, sizeof ent);
@@ -125,24 +126,28 @@ static Dir *scan(const char *path, const char *name, int depth) {
         if (nl >= sizeof ent.d_name) { LOG("[romfs] %s: entry without a NUL name\n", path); bad = true; break; }
         if (nl == 0 || ent.d_name[0] == '.') continue;
         size_t plen = strlen(path);
-        if (plen > SIZE_MAX - nl - 2) { bad = true; break; }
+        if (plen > SIZE_MAX - nl - 2) { LOG("[romfs] %s: path length overflow\n", path); bad = true; break; }
         size_t need = plen + nl + 2;
         char *p = malloc(need);
-        if (!p) { bad = true; break; }
+        if (!p) { LOG("[romfs] out of memory for the path of %s/%s (%llu bytes)\n", path, ent.d_name,
+                       (unsigned long long)need); bad = true; break; }
         int w = snprintf(p, need, "%s/%s", path, ent.d_name);
-        if (w < 0 || (size_t)w >= need) { free(p); bad = true; break; }
+        if (w < 0 || (size_t)w >= need) { LOG("[romfs] %s: formatted path did not fit %zu bytes\n", path, need); free(p); bad = true; break; }
         if (SCE_S_ISDIR(ent.d_stat.st_mode)) {
             Dir *c = scan(p, ent.d_name, depth + 1);
             free(p);
-            if (!c || !add_dir(dir, c)) { free_tree(c); bad = true; break; }
+            if (!c) { LOG("[romfs] %s: subdirectory scan failed\n", ent.d_name); bad = true; break; }
+            if (!add_dir(dir, c)) { LOG("[romfs] out of memory growing the directory list of %s\n", path); free_tree(c); bad = true; break; }
         } else if (SCE_S_ISREG(ent.d_stat.st_mode)) {
             if (ent.d_stat.st_size < 0) { free(p); bad = true; break; }
             File *f = calloc(1, sizeof *f);
-            if (!f) { free(p); bad = true; break; }
+            if (!f) { LOG("[romfs] out of memory for %s\n", p); free(p); bad = true; break; }
             f->name = strdup(ent.d_name);
             f->path = p;
             f->size = (uint64_t)ent.d_stat.st_size;
-            if (!f->name || !add_file(dir, f)) {
+            if (!f->name) { LOG("[romfs] out of memory for the name of %s\n", p); free(f); free(p); bad = true; break; }
+            if (!add_file(dir, f)) {
+                LOG("[romfs] out of memory growing the file list of %s\n", path);
                 free(f->name);
                 free(f->path);
                 free(f);
@@ -375,9 +380,30 @@ bool romfs_open(const char *base_dir, const char *const *overlays, int noverlays
     dhash_off = (DATA_START + data + 3u) & ~3ull;
     if (!add64(dhash_off, 4ull * nbd, &dmeta_off) || !add64(dmeta_off, dsize, &fhash_off) ||
         !add64(fhash_off, 4ull * nbf, &fmeta_off) || !add64(fmeta_off, fsize, &tables_size)) goto out;
-    if (tables_size > SIZE_MAX) goto out;
-    tables = calloc(1, (size_t)tables_size);
-    if (!tables) { LOG("[romfs] out of memory for the image tables\n"); goto out; }
+    // tables_size is the VIRTUAL end offset (DATA_START + the byte sum of every file + metadata):
+    // 12.3 GB for this title, so it can never fit a 32-bit size_t, and the old
+    // `tables_size > SIZE_MAX` guard rejected every Switch build SILENTLY -- that is exactly why a
+    // boot stopped here with no [romfs] line at all.  What must fit in memory is the metadata tail.
+    if (tables_size <= dhash_off) {
+        LOG("[romfs] image layout degenerated (end %llu <= tables %llu)\n",
+            (unsigned long long)tables_size, (unsigned long long)dhash_off);
+        goto out;
+    }
+    // DATA_START + data is a VIRTUAL offset space: `data` is the byte sum of every romfs file
+    // (12.3 GB in this title), and the guest reads file content through the device path in
+    // read_file(), never out of this buffer.  Only the metadata tail [dhash_off, tables_size) is
+    // real memory, and every pointer below is derived as tables + (off - dhash_off), so tables IS
+    // the base at dhash_off.  Allocating tables_size instead asked for the whole 12.3 GB image and
+    // could not succeed on the Vita (512 MB); it also made the g_tables_size bound check at the
+    // read path meaningless, because that check compares against the length of this allocation.
+    uint64_t meta_size = tables_size - dhash_off;
+    if (meta_size > SIZE_MAX) {
+        LOG("[romfs] image metadata is out of range: %llu bytes\n", (unsigned long long)meta_size);
+        goto out;
+    }
+    tables = calloc(1, (size_t)meta_size);
+    if (!tables) { LOG("[romfs] out of memory for the image tables (%llu bytes of metadata)\n",
+                       (unsigned long long)meta_size); goto out; }
     uint32_t *dbuckets = (uint32_t *)tables;
     uint32_t *fbuckets = (uint32_t *)(tables + (size_t)(fhash_off - dhash_off));
     uint8_t *dtab = tables + (size_t)(dmeta_off - dhash_off);
@@ -423,7 +449,7 @@ bool romfs_open(const char *base_dir, const char *const *overlays, int noverlays
     memcpy(g_hdr, hdr, sizeof hdr);
     g_tables = tables;
     g_tables_off = dhash_off;
-    g_tables_size = tables_size;
+    g_tables_size = meta_size;  // the allocated length, not the virtual end offset (see the bounds check in read)
     g_size = fmeta_off + fsize;
     g_files = files;
     g_nfiles = (int)nf;
@@ -435,6 +461,11 @@ bool romfs_open(const char *base_dir, const char *const *overlays, int noverlays
 out:
     pthread_mutex_unlock(&g_lock);
     if (!ok) {
+        // A failure reaching this line without a specific [romfs] message above would be
+        // undiagnosable, and that is exactly how the 12.3 GB size guard cost a device run: it bailed
+        // out silently.  Report how far the build got and the numbers the later guards compare.
+        LOG("[romfs] image build failed: dirs=%llu files=%llu dsize=%u fsize=%u\n",
+            (unsigned long long)nd, (unsigned long long)nf, dsize, fsize);
         free_tree(root);
         free(dirs);
         free(files);

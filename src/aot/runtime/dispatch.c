@@ -216,7 +216,13 @@ static GuestFn dispatch_slow(Cpu *c) {
 }
 
 // Always tail-calls, so chains of indirect jumps don't grow the host stack.
+// The guest call being dispatched is remembered per thread: a failed bridge access (a store through a
+// pointer the guest computed) has no Cpu of its own, so mhgu_aot_fatal reports this to name the function
+// that faulted.  One plain store on the dispatch path: no lock, no allocation, no branch.
+__thread uint32_t g_dispatch_pc;
+
 void rt_dispatch(Cpu *c) {
+    g_dispatch_pc = c->pc;
     unsigned h = (c->pc >> 2) & (DCACHE - 1);
     // (an empty slot holds address 0: a jump to guest address 0 must not "hit" it)
     GuestFn f = dcache[h].addr == c->pc && dcache[h].fn ? dcache[h].fn : dispatch_slow(c);

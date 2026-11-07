@@ -124,6 +124,12 @@
 - 只读证据：main 解析 477 个 NVN proc 到两张表，名字→槽位已导出；按 GXM 能力分类 A229／B157／C89／U3。规范见[图形路线](graphics-architecture.md)。
 - 未写图形代码、未改源码、未执行；里程碑为 M1 只读清单 → M2 debug 场景（角色／武器／怪物，验证 uniform 逆向）→ M3 CG → M4 菜单／存档／建角／村庄。
 
+## 本批：romfs 12.3 GB 镜像、set 服务与 NVN 入口
+
+- `src/aot/runtime/romfs.c`：修掉两条叠加的移植缺陷——`tables_size` 是**虚拟末端偏移**（12.3 GB），旧代码按它 `calloc` 整幅镜像，且另有一条 `tables_size > SIZE_MAX` 的**静默** `goto out` 让 ARM32 上必然失败却没有任何日志。现在只分配元数据尾巴（约 2 MB），越界检查改用真实分配长度，`scan()` 的七条静默失败路径全部带路径与字节数，构建失败也留一行进度。设备结果：`[romfs] 35531 files, 2321 folders, image 12.3 GB`，`main_started=1`。
+- 新增 `src/aot/hle/set.c`（nn::settings：0/1/2/3/4/5/6/8 与 `set:sys` 3/4/23，命令表取自参考工程 `runtime/services/misc.c`，缓冲区经 b/c 描述符与 `ST8` 桥接写入）与 `src/aot/hle/nvn.c`（75 个 NVN 入口，guest 句柄 + 固定侧表，未实现入口计数并返回 0）；`gen_game.py` 接线。设备结果：`[set] cmd 5 (language list): 18 of 18 entries written`，`fsp-srv`／`set` 均通过。
+- 诊断：桥接致命日志现在带**当前 guest 函数地址**（`rt_dispatch` 每派发一次普通存储）与**实际发给游戏的堆大小**，并打印 native 返回地址栈供离线反查；一次「有人用空 `this` 调构造函数」的崩溃由此定位到 `0x00a87810`。纯粹的每调用开销（函数环形栈）已还原。当前 VPK 与归档身份见[实现状态](implementation-status.md)；场景验收仍 0/5。
+
 ## 本批：Switch 资源格式实测（M1 只读普查）
 
 - 新增 6 个只读解析／验证工具（全部带 `--selftest`）：`asset_inventory.py`（ARC 表级普查）、`switch_tex.py`（TEX1 + BC1/3/4/5 + BC7 六模式 + `--probe`）、`switch_mod.py`（MOD 0xD4 规则逐条计分）、`mod_render.py`、`mod_decode.py`、`gui_gfd.py`。全量普查：**14,511 个 arc／258,272 成员／越界 0**，`TEX\0` 54,927、`MOD\0` 17,755、`GUI\0` 4,915。
