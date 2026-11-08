@@ -10,16 +10,30 @@
 // its first Allocate answers 0 and the next constructor runs with this == 0 (device log: a fatal store
 // to guest 0x00000000 from the constructor reached from guest 0x00a6b40c).
 //
-// What this is not: it is not a success that hides the request.  Each block is a real view of real Vita
-// memory created by mhgu_aot_map in the alias region the port already advertises through GetInfo, it is
-// zeroed once by the bridge, guest loads and stores reach it through the same bridge as any other
-// region, and Free releases that same view.  A request that cannot be met returns a real Result and logs
-// the reason with the SDK status and platform code; it never answers 0 for the address and calls it OK.
+// What this is not: it is not a success that hides the request.  Each block is a real view of memory the
+// bridge really owns, created by mhgu_aot_map, zeroed once by it, reached by guest loads and stores through
+// the same bridge as any other region, and released by Free.  A request that cannot be met returns a real
+// Result and logs the reason with the SDK status and platform code; it never answers 0 for the address and
+// calls it OK.
 //
-// Addresses come from the alias window because that is the region this port tells the game is reserved
-// for this kind of memory (get_info id 2 and 3 answer ALIAS_BASE and ALIAS_SIZE), and because nothing
-// else is mapped there.  Blocks are 2 MiB aligned: the caller rounds every size up to 2 MiB, and real
-// hardware hands back blocks at that granularity, so the alignment is what the guest already assumes.
+// The hardware rule this file is written against: a Vita has 512 MB of RAM and 128 MB of VRAM, and this title
+// asks, as written for the Switch, for blocks of 500 MB and 891 MB (measured on the device).  Vita3K's host
+// memory is not a backstop: whatever is committed here has to fit a Vita, so the limit below comes from the
+// bridge's own measurement of free user memory rather than from an address window, and a request over it is
+// refused with the reason and the pools' real watermarks printed.  Refusing is not neutral either: a heap the
+// game registers and then cannot back keeps its mapped base null, and the next allocation from that heap is
+// the null `this` this file exists to prevent -- so the numbers printed at a refusal are the point of it:
+// they say how far the game got and how much of each pool it actually touched, which is what sizing the pools
+// (or committing them lazily, which this bridge cannot do yet: mhgu_aot_map commits and zeroes for real) has
+// to be decided from.
+//
+// Blocks come from the gap between the guest heap and the alias window, the only such gap: nothing is mapped
+// between the heap views (the heap reached 0x14000000 of the 0xA8000000 HEAP_MAX *logical* extent) and the
+// alias region the port advertises through GetInfo, and the bridge refuses a map onto an existing view, so a
+// later heap growth that reached this range would show up as a logged refusal rather than corruption.  That
+// range is address space only; the commit budget, not the range, is what binds.  Blocks are 2 MiB aligned:
+// the caller rounds every size up to 2 MiB, and real hardware hands back blocks at that granularity, so this
+// is what the guest assumes.
 #include <stdint.h>
 #include <pthread.h>
 
@@ -33,6 +47,9 @@
 #define OS_MEM_INVALID_STATE MAKE_RESULT(7, 34)
 
 #define OS_MEM_BLOCK_ALIGN 0x00200000u  // 2 MiB, the granularity the guest rounds its sizes to
+#define OS_MEM_WINDOW_BASE 0x20000000u  // above the modules, the HLE stubs, TLS and the heap as far as it grew
+#define OS_MEM_WINDOW_END ALIAS_BASE    // the alias window is the game's to ask for; this file never takes it
+#define OS_MEM_WINDOW_SIZE (OS_MEM_WINDOW_END - OS_MEM_WINDOW_BASE)
 #define OS_MEM_BLOCKS 32u
 
 typedef struct {
@@ -41,10 +58,16 @@ typedef struct {
 } OsMemBlock;
 
 static OsMemBlock g_blocks[OS_MEM_BLOCKS];
-static uint32_t g_next;  // the next 2 MiB-aligned candidate address, ALIAS_BASE to start
+static uint32_t g_next;  // the next 2 MiB-aligned candidate address, the window base to start
 static bool g_ready;
 static uint32_t g_alloced;      // bytes handed out, logged with every answer
 static uint32_t g_failures;     // requests refused, so a log line never looks like the first one
+// What the machine can really give, measured once from the bridge: free user memory less what the port still
+// needs for itself (its own views, the guest heap, stacks).  No host memory is treated as available.
+#define OS_MEM_KEEP_BACK 0x02000000u  // 2 MiB * 16: room left for the bridge, heap growth and thread stacks
+static uint64_t g_commit_budget;      // 0 until measured
+static uint64_t g_free_measured;      // the free user memory the bridge reported, printed with every refusal
+static bool g_budget_logged;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static uint32_t align_up_2m(uint32_t v, bool *overflow) {
@@ -67,6 +90,34 @@ static OsMemBlock *block_free_slot(void) {
     return NULL;
 }
 
+// How much of a live block the game has really used, as far as a sample can show it: the highest 64 KiB
+// region holding a non-zero word, sampling one word per 1 KiB.  That is a lower bound on the high-water mark
+// (a region the game filled with zeros reads as unused) and it is printed only where it can decide something:
+// a refusal, when the pools have to be sized.  The scan borrows the block through the bridge, so it never
+// assumes a host pointer into guest memory.
+static void block_watermark(const OsMemBlock *b, uint32_t *out_used) {
+    mhgu_aot_borrow *borrow = NULL;
+    void *base = NULL;
+    uint32_t region;
+    *out_used = 0u;
+    if (mhgu_aot_borrow_open(b->guest, b->size, MHGU_AOT_PERM_R, &borrow, &base).status != MHGU_AOT_OK) {
+        *out_used = 0xffffffffu;  // reported as "unknown" by the caller
+        return;
+    }
+    for (region = 0; region < b->size; region += 0x10000u) {
+        uint32_t off;
+        for (off = 0; off < 0x10000u; off += 0x400u) {
+            if (*(const volatile uint32_t *)((const uint8_t *)base + region + off) != 0u) {
+                *out_used = region + 0x10000u;
+                break;
+            }
+        }
+    }
+    if (mhgu_aot_borrow_close(&borrow).status != MHGU_AOT_OK) {
+        LOG("[os-mem] watermark borrow of %x closed badly; the size above may be short\n", b->guest);
+    }
+}
+
 // nn::os::AllocateMemoryBlock(u32 *out_address, u32 size)
 HLE_FUNC("_ZN2nn2os19AllocateMemoryBlockEPjj", os_allocate_memory_block) {
     uint32_t out = ARG(0), request = ARG(1);
@@ -75,7 +126,19 @@ HLE_FUNC("_ZN2nn2os19AllocateMemoryBlockEPjj", os_allocate_memory_block) {
     mhgu_aot_result r;
     OsMemBlock *slot;
     pthread_mutex_lock(&g_lock);
-    if (!g_ready) { g_next = ALIAS_BASE; g_ready = true; }
+    if (!g_ready) { g_next = OS_MEM_WINDOW_BASE; g_ready = true; }
+    if (!g_budget_logged) {
+        mhgu_aot_budget b;
+        g_budget_logged = true;
+        if (mhgu_aot_query_budget(&b).status == MHGU_AOT_OK && b.user_rw > OS_MEM_KEEP_BACK) {
+            g_free_measured = b.user_rw;
+            g_commit_budget = b.user_rw - OS_MEM_KEEP_BACK;
+        }
+        LOG("[os-mem] commit budget %llu bytes: the bridge measured %llu bytes of free user memory and %u "
+            "bytes are kept back for the port itself (a Vita has 512 MB of RAM, and host memory is not "
+            "borrowed)\n", (unsigned long long)g_commit_budget, (unsigned long long)g_free_measured,
+            OS_MEM_KEEP_BACK);
+    }
     if (out == 0u || request == 0u) {
         g_failures++;
         LOG("[os-mem] AllocateMemoryBlock refused: address pointer %x, requested %u bytes (failures %u)\n",
@@ -85,10 +148,10 @@ HLE_FUNC("_ZN2nn2os19AllocateMemoryBlockEPjj", os_allocate_memory_block) {
         return;
     }
     size = align_up_2m(request, &overflow);
-    if (overflow || size == 0u || size > ALIAS_SIZE) {
+    if (overflow || size == 0u || size > OS_MEM_WINDOW_SIZE) {
         g_failures++;
-        LOG("[os-mem] AllocateMemoryBlock refused: %u bytes does not fit a block (failures %u)\n",
-            request, g_failures);
+        LOG("[os-mem] AllocateMemoryBlock refused: %u bytes does not fit a block of the %u byte window "
+            "(failures %u)\n", request, OS_MEM_WINDOW_SIZE, g_failures);
         pthread_mutex_unlock(&g_lock);
         RET(OS_MEM_OUT_OF_RESOURCE);
         return;
@@ -96,11 +159,28 @@ HLE_FUNC("_ZN2nn2os19AllocateMemoryBlockEPjj", os_allocate_memory_block) {
     used = 0u;
     for (uint32_t k = 0; k < OS_MEM_BLOCKS; k++) used += (g_blocks[k].guest != 0u);
     slot = block_free_slot();
-    if (slot == NULL || g_next > ALIAS_BASE + ALIAS_SIZE - size) {
+    if (slot == NULL || g_next > OS_MEM_WINDOW_END - size ||
+        (g_commit_budget != 0ull && (uint64_t)g_alloced + size > g_commit_budget)) {
+        uint32_t i, shown = 0u;
         g_failures++;
-        LOG("[os-mem] AllocateMemoryBlock refused: %u bytes asked, %u bytes of the %u byte alias window "
-            "already handed out, %u of %u slots used (failures %u)\n",
-            size, g_alloced, ALIAS_SIZE, used, OS_MEM_BLOCKS, g_failures);
+        LOG("[os-mem] AllocateMemoryBlock refused: %u bytes asked, %llu of the %llu byte commit budget handed "
+            "out (%llu free measured, %u of %u slots used, window total %u of %u; failures %u)\n", size,
+            (unsigned long long)g_alloced, (unsigned long long)g_commit_budget,
+            (unsigned long long)g_free_measured, used, OS_MEM_BLOCKS, g_alloced, OS_MEM_WINDOW_SIZE,
+            g_failures);
+        for (i = 0; i < OS_MEM_BLOCKS && shown < 8u; i++) {
+            uint32_t used_bytes;
+            if (g_blocks[i].guest == 0u) continue;
+            block_watermark(&g_blocks[i], &used_bytes);
+            if (used_bytes == 0xffffffffu) {
+                LOG("[os-mem]   pool %x is %u bytes: watermark unknown, its borrow failed\n",
+                    g_blocks[i].guest, g_blocks[i].size);
+            } else {
+                LOG("[os-mem]   pool %x is %u bytes, at least %u of them touched\n", g_blocks[i].guest,
+                    g_blocks[i].size, used_bytes);
+            }
+            shown++;
+        }
         pthread_mutex_unlock(&g_lock);
         RET(OS_MEM_OUT_OF_RESOURCE);
         return;
@@ -121,8 +201,8 @@ HLE_FUNC("_ZN2nn2os19AllocateMemoryBlockEPjj", os_allocate_memory_block) {
     slot->size = size;
     g_next = taken + size;
     g_alloced += size;
-    LOG("[os-mem] AllocateMemoryBlock: %u bytes asked, %u bytes at guest %x (alias total %u of %u)\n",
-        request, size, taken, g_alloced, ALIAS_SIZE);
+    LOG("[os-mem] AllocateMemoryBlock: %u bytes asked, %u bytes at guest %x (budget used %llu of %llu)\n",
+        request, size, taken, (unsigned long long)g_alloced, (unsigned long long)g_commit_budget);
     pthread_mutex_unlock(&g_lock);
     {  // The address goes back through the bridge, not a host pointer: the guest owns only this word.
         mhgu_aot_result w = mhgu_aot_write(out, 4u, &taken);
@@ -163,8 +243,8 @@ HLE_FUNC("_ZN2nn2os15FreeMemoryBlockEjj", os_free_memory_block) {
         return;
     }
     g_alloced -= slot->size;
-    LOG("[os-mem] FreeMemoryBlock: %x (%u bytes) released, alias total %u of %u\n",
-        guest, slot->size, g_alloced, ALIAS_SIZE);
+    LOG("[os-mem] FreeMemoryBlock: %x (%u bytes) released, window total %u of %u\n",
+        guest, slot->size, g_alloced, OS_MEM_WINDOW_SIZE);
     slot->guest = 0u;
     slot->size = 0u;
     pthread_mutex_unlock(&g_lock);
