@@ -165,7 +165,7 @@ def main(argv: list[str]) -> int:
     # any combination of that many loads, and the number to look at before claiming residency is safe.
     heaviest = sorted((s['resident_mb_max'] for s in scenes), reverse=True)  # already megabytes, not bytes
     stress = [{'units': k, 'colour_mb': round(sum(heaviest[:k]), 2),
-               'with_alpha_mb': round(2 * sum(heaviest[:k]), 2)} for k in (1, 2, 3, 5)]
+               'with_alpha_mb': round((1 + args.alpha_share) * sum(heaviest[:k]), 2)} for k in (1, 2, 3, 5)]
 
     report = {
         'unit': args.unit,
