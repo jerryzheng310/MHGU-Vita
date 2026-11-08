@@ -71,6 +71,12 @@ def main(argv: list[str]) -> int:
     ap.add_argument('--max-side', type=int, default=960,
                     help='the agreed texture cap: 960, the panel width, so nothing larger can be shown '
                          '1:1; the bound below applies it')
+    ap.add_argument('--tier', action='append', default=[], metavar='CATEGORY=MAX_SIDE',
+                    help='per-category texture cap, e.g. --tier ui=960 --tier default=512; the accepted '
+                         'policy keeps only UI and text cards at the panel width, everything else at 512')
+    ap.add_argument('--alpha-share', type=float, default=1.0,
+                    help='fraction of textures that need a second map, 0..1; 1.0 (default) assumes every '
+                         'one does.  Measured from member names on Switch: 0.122 carry +A / _A')
     ap.add_argument('--unit', choices=('arc', 'scene'), default='arc',
                     help='what counts as one load: one .arc, which is what the game opens, or a whole arc '
                          'directory, which is a category rather than a load (kept as the pessimistic view)')
@@ -88,6 +94,24 @@ def main(argv: list[str]) -> int:
     if budget <= 0:
         _err('--reserve-mb must leave room under --budget-mb')
         return 2
+
+    # The agreed tier table, keyed by the arc category (the first path element under arc/).  Bytes scale with
+    # side squared, so the tier is the biggest single lever on residency and belongs in the gate, not a note.
+    tiers = {}
+    for item in args.tier:
+        name, _, side = item.partition('=')
+        if not name or not side.isdigit():
+            _err(f'--tier wants CATEGORY=MAX_SIDE, got {item!r}')
+            return 2
+        tiers[name] = int(side)
+    default_side = tiers.pop('default', args.max_side)
+    if not 0.0 <= args.alpha_share <= 1.0:
+        _err('--alpha-share is a fraction between 0 and 1')
+        return 2
+
+    def side_of(unit: str) -> int:
+        tail = unit.split('/arc/')[-1] if '/arc/' in unit else unit
+        return tiers.get(tail.split('/')[0], default_side)
 
     # One texture can appear in several arcs, and for residency that is correct: each scene that uses it has
     # to hold it.  Inside one scene it is counted once, which is what the content hash is for.
@@ -109,16 +133,16 @@ def main(argv: list[str]) -> int:
     scenes = []
     for scene, sizes in scene_bytes.items():
         payload = sum(sizes.values())
-        colour = sum(texture_bound(v, args.max_side) for v in sizes.values())
-        with_alpha = colour * 2           # the worst case: every texture carries a second map
+        colour = sum(texture_bound(v, side_of(scene)) for v in sizes.values())
+        with_alpha = colour * (1 + args.alpha_share)   # share 1.0 = every texture carries a second map
         if with_alpha <= budget:
             klass = 'fits'                # resident whichever formats these turn out to be
         elif colour <= budget:
             klass = 'undetermined'        # depends on which textures carry alpha
         else:
             klass = 'over'                # no allocation of alpha maps saves it
-        scenes.append({'scene': scene, 'textures': len(sizes), 'payload_mb': round(payload / MB, 2),
-                       'resident_mb_max': round(colour / MB, 2),
+        scenes.append({'scene': scene, 'textures': len(sizes), 'max_side': side_of(scene),
+                       'payload_mb': round(payload / MB, 2), 'resident_mb_max': round(colour / MB, 2),
                        'resident_mb_alpha': round(with_alpha / MB, 2), 'class': klass})
     scenes.sort(key=lambda s: -s['resident_mb_max'])
     counts = collections.Counter(s['class'] for s in scenes)
@@ -132,7 +156,7 @@ def main(argv: list[str]) -> int:
             if prev is None or size > prev:
                 groups[scene][sha] = size
     group_rows = sorted(({'group': g,
-                          'resident_mb_max': round(sum(texture_bound(v, args.max_side)
+                          'resident_mb_max': round(sum(texture_bound(v, side_of(g))
                                                        for v in val.values()) / MB, 2)}
                          for g, val in groups.items()), key=lambda r: -r['resident_mb_max'])[:20]
 
@@ -147,12 +171,14 @@ def main(argv: list[str]) -> int:
         'unit': args.unit,
         'combination_stress': stress,
         'budget_mb': args.budget_mb, 'reserve_mb': args.reserve_mb,
-        'texture_budget_mb': round(budget / MB, 2), 'max_side_agreed': args.max_side,
+        'texture_budget_mb': round(budget / MB, 2), 'max_side_default': default_side,
+        'tiers': tiers, 'alpha_share': args.alpha_share,
         'texture_rows': tex_rows, 'scenes': len(scenes),
         'class_counts': dict(counts),
         'worst_scenes': worst_scenes, 'worst_groups': group_rows,
-        'note': ('resident_mb_max is the colour-map bound with the texture cap applied and no alpha map; '
-                 'resident_mb_alpha doubles it for the worst case where every texture carries alpha. '
+        'note': ('resident_mb_max is the colour-map bound with the tier cap applied and no alpha map; '
+                 'resident_mb_alpha adds --alpha-share of it back, 1.0 being the worst case where every '
+                 'texture carries alpha. '
                  'fits means resident in that worst case, over means it fails even without alpha maps, and '
                  'undetermined is settled by which formats actually carry alpha -- not yet established '
                  'member by member. Sides are not read from TEX headers, so the cap is applied as a bound '
