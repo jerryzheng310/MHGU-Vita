@@ -31,3 +31,10 @@
 - 稀疏池的目标容量与是否需要逐出：按真机 `size_user` 实测值定，不再引用 Vita3K 的 248,512,512。
 - 主线顺序不变：稀疏提交切片 1（`mhgu_aot_reserve` + 64 KiB 块目录 + 首写落盘）→ NVN 经 `native_gxm` 出首帧
   → CG/菜单/存档/建角/村（0/5）。
+
+## v2 实况（提交 67c5df9）
+
+- v1 装机后 `ux0:` 没有 txt：失败只进控制台日志，真机看不见——这是 v1 的设计缺陷。
+- v2 因此：写盘按 `ux0:/` → `ux0:/data/MHGU00045/`（先 mkdir）→ `urfs0:/` 依次尝试并把每个结果记进报告；
+  同时用 `res_screen_show_lines()`（`res_screen.c` 新增，像素来自 `res_screen_font.h`）把关键数字画屏并保持 15 秒供拍照。
+- 产物：`build/memprobe/probe-v2/mhgu-memprobe.vpk`，37,294 字节，SHA-256 `1fd2aea8…`，TITLE_ID 仍为 MHGU00045（覆盖安装 v1）。
