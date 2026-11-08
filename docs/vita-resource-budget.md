@@ -62,3 +62,21 @@
 1. 加载期重定位临时峰值（RAM 侧最大未知）。
 2. GXM 初始化后 CDRAM 的实际占用（= 真实预留），用 `sceKernelGetFreeMemorySize` 在 `ngx_start` 前后各取一次。
 3. 32 MB 预留在真机的真实性——已由第 2 项覆盖。
+
+## 五、MSAA：明确关闭（决定，不是默认）
+
+MSAA **关闭**（`SCE_GXM_MULTISAMPLE_NONE`），由 `src/platform/vita/render_config.h` 单点定义，
+所有 render target 与 fragment program 共用该常量（两处必须一致，否则 GXM 拒绝）。
+
+理由是对 112 MiB 预算的算术，不是偏好：
+
+| | 单色 + 单深度 | 4× MSAA 的色 + 深 |
+| --- | --- | --- |
+| 每个表面 960×544×4 | 2.09 MB | 8.36 MB |
+| 一对（色+深） | **4.18 MB** | **16.72 MB** |
+| 预留（含双缓冲/暂存/GXM） | ~16 MiB | ~30 MiB |
+| 纹理预算 | **96 MiB** | **82 MiB** |
+| 最重场景模型（含 alpha 84.0 MB） | 通过，余 12 MB | **超 2 MB** |
+
+即 4× MSAA 会把纹理预算压到需求之下，所以不是"贵一点"，而是**直接不够**。要开 MSAA 必须先用
+`ngx_start` 前后空闲 CDRAM 差值测出真实预留并更新本文件，只改常量不算数。

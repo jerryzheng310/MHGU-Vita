@@ -234,6 +234,7 @@ RUNTIME_HEADERS = ('src/aot/include/rt.h', 'src/aot/include/kernel.h', 'src/aot/
                    'src/platform/vita/res_screen_image.h',
                    'src/platform/vita/res_screen_font.h',
                    'src/platform/vita/gxm_menu.h',
+                   'src/platform/vita/render_config.h',
                    'src/platform/vita/debug_ui_gxp.h',
                    'src/aot/include/boot.h')
 

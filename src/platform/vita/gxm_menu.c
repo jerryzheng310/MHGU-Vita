@@ -38,6 +38,7 @@
 #include "debug_ui_gxp.h"
 #include "gxm_menu.h"
 #include "native_gxm.h"
+#include "render_config.h"
 #include "res_screen_font.h"
 
 #define GXMM_W 960u
@@ -716,7 +717,7 @@ GxmMenuStatus gxm_menu_show(const char *const *lines, unsigned int nlines) {
     blend.alphaDst = SCE_GXM_BLEND_FACTOR_ZERO;
     rc = sceGxmShaderPatcherCreateFragmentProgram(s_patcher, fs_id,
                                                   SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
-                                                  SCE_GXM_MULTISAMPLE_NONE, &blend,
+                                                  MHGU_RENDER_MSAA, &blend,
                                                   sceGxmVertexProgramGetProgram(s_vp), &s_fp);
     if (rc != 0) {
         gm_log("[gxm-menu] create fragment program failed rc=0x%x", (unsigned)rc);
@@ -826,8 +827,12 @@ GxmMenuStatus gxm_menu_show(const char *const *lines, unsigned int nlines) {
     rt.width = (uint16_t)GXMM_W;
     rt.height = (uint16_t)GXMM_H;
     rt.scenesPerFrame = 1u;
-    rt.multisampleMode = SCE_GXM_MULTISAMPLE_NONE;
+    /* render_config.h owns this value and records why it is off: at 4x, one colour+depth pair costs
+       16.7 MB instead of 4.2 MB, which pushes the texture budget under the heaviest modelled scene. */
+    rt.multisampleMode = MHGU_RENDER_MSAA;
     rt.driverMemBlock = (SceUID)-1;
+    gm_log("[gxm-menu] render target %ux%u msaa=%d", (unsigned)GXMM_W, (unsigned)GXMM_H,
+           (int)MHGU_RENDER_MSAA);
     rc = sceGxmGetRenderTargetMemSize(&rt, &drv_size);
     if (rc != 0) {
         gm_log("[gxm-menu] render target mem size failed rc=0x%x", (unsigned)rc);
