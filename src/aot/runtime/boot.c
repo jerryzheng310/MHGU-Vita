@@ -207,6 +207,16 @@ mhgu_aot_result rt_boot_start(const RtBootPaths *paths) {
     loader_load(g_boot.exefs);
     kernel_init();
     dispatch_init();
+    // Targeted trace of the constructor this title reaches with a null `this` (device log: guest 0xa87810, entered
+    // after 0x9bc00c).  It logs the caller's return address and the first argument for the first 200 calls, then
+    // stops itself.  Declared here rather than in rt.h so the generator's header hash stays untouched; the profiler
+    // hook it drives already exists in FN_ENTER.
+    {
+        extern void fntrace_set(uint32_t lo, uint32_t hi, int n, uint32_t r0_lo, uint32_t r0_hi);
+        // One window only: fntrace_set has a single global range.  This is the container method that answered
+        // "not found" (it returns 0 when *(this+0x58) is null), and the trace prints that field for each call.
+        fntrace_set(0x9bc00cu, 0x9bc1ecu, 40, 0u, 0u);
+    }
 
     roots.romfs_base = g_boot.romfs;
     roots.save_root = g_boot.save;

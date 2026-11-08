@@ -134,6 +134,18 @@ static void storage(Service *s, IpcReq *req, IpcResp *resp) {
         }
         free(buf);
         if (!ok) { resp->result = FS_IO_ERROR; break; }
+        // The device has no environment, so the MHGU_LOG_FILES gate below can never fire there.  These sixteen lines
+        // are unconditional and bounded: they name the file and the range the game actually read, which is what
+        // decides whether a loader that later returns null was given the bytes it asked for.
+        {
+            static int reads;
+            if (reads < 16) {
+                const char *path = romfs_file_at(off);
+                LOG("[fs] read #%d %s +%llx %llu\n", reads, path ? path : "(unmapped)",
+                    (unsigned long long)off, (unsigned long long)size);
+                reads++;
+            }
+        }
         if (ENV("MHGU_LOG_FILES")) {
             const char *path = romfs_file_at(off);
             if (path) LOG("[fs] read %s\n", path);

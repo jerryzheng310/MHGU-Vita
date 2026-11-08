@@ -326,7 +326,16 @@ void fnprof_hit(uint32_t addr, uint32_t lr, uint32_t r0) {
         if (addr >= trace_lo && addr < trace_hi && trace_left > 0 &&
             (trace_r0_hi <= trace_r0_lo || (r0 >= trace_r0_lo && r0 < trace_r0_hi))) {
             trace_left--;
-            LOG("[fntrace] t%x %08x from %08x r0=%08x\n", kernel_current_thread_handle(), addr, lr, r0);
+            // Two fields of the object the traced method was called on: a method that answers "not found" because a
+            // member was never initialised looks exactly like one whose lookup missed, and these two words separate
+            // the two cases without a debugger.  Reads go through the bridge and a failure just reports -1.
+            uint32_t f58 = 0xffffffffu, f1c = 0xffffffffu;
+            if (r0 != 0u) {
+                if (mhgu_aot_read(r0 + 0x58u, 4u, &f58).status != MHGU_AOT_OK) f58 = 0xfffffffeu;
+                if (mhgu_aot_read(r0 + 0x1cu, 4u, &f1c).status != MHGU_AOT_OK) f1c = 0xfffffffeu;
+            }
+            LOG("[fntrace] t%x %08x from %08x r0=%08x [r0+58]=%08x [r0+1c]=%08x\n",
+                kernel_current_thread_handle(), addr, lr, r0, f58, f1c);
         }
         return;
     }

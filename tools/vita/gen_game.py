@@ -165,6 +165,7 @@ NATIVE_SRCS = ('src/platform/vita/aot_memory.c', 'src/platform/vita/native_mutex
                'src/aot/hle/lm.c',
                'src/aot/hle/am.c', 'src/aot/hle/misc.c',
                'src/aot/hle/set.c',
+               'src/aot/hle/os_mem.c',
                'src/aot/runtime/boot.c')
 # This project's own bridge/loader/static-binder/kernel/dispatch C gets no warning suppression at all:
 # -Wall -Wextra -Werror, no -Wno-*, no NDEBUG.  platform_vita.c and native_mutex.c keep the plain flags
