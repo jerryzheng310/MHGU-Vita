@@ -91,30 +91,60 @@ static OsMemBlock *block_free_slot(void) {
 }
 
 // How much of a live block the game has really used, as far as a sample can show it: the highest 64 KiB
-// region holding a non-zero word, sampling one word per 1 KiB.  That is a lower bound on the high-water mark
-// (a region the game filled with zeros reads as unused) and it is printed only where it can decide something:
-// a refusal, when the pools have to be sized.  The scan borrows the block through the bridge, so it never
-// assumes a host pointer into guest memory.
-static void block_watermark(const OsMemBlock *b, uint32_t *out_used) {
+// region holding a non-zero word, and how many of the sampled words are non-zero.  Sampling one word per
+// 1 KiB is a lower bound on both numbers (a region the game filled with zeros reads as unused), which is why
+// the fill count travels with the mark: a pool the game memset when it created it shows a full fill, a pool
+// whose head it only touches shows a few percent, and that difference is exactly what decides whether
+// committing a pool's pages on first touch saves anything at all.  The scan borrows the block through the
+// bridge, so it never assumes a host pointer into guest memory.
+static void block_watermark(const OsMemBlock *b, uint32_t *out_used, uint32_t *out_samples,
+                            uint32_t *out_filled) {
     mhgu_aot_borrow *borrow = NULL;
     void *base = NULL;
     uint32_t region;
     *out_used = 0u;
+    *out_samples = 0u;
+    *out_filled = 0u;
     if (mhgu_aot_borrow_open(b->guest, b->size, MHGU_AOT_PERM_R, &borrow, &base).status != MHGU_AOT_OK) {
         *out_used = 0xffffffffu;  // reported as "unknown" by the caller
         return;
     }
     for (region = 0; region < b->size; region += 0x10000u) {
         uint32_t off;
+        bool touched = false;
         for (off = 0; off < 0x10000u; off += 0x400u) {
+            (*out_samples)++;
             if (*(const volatile uint32_t *)((const uint8_t *)base + region + off) != 0u) {
-                *out_used = region + 0x10000u;
-                break;
+                (*out_filled)++;
+                touched = true;
             }
         }
+        if (touched) *out_used = region + 0x10000u;
     }
     if (mhgu_aot_borrow_close(&borrow).status != MHGU_AOT_OK) {
-        LOG("[os-mem] watermark borrow of %x closed badly; the size above may be short\n", b->guest);
+        LOG("[os-mem] watermark borrow of %x closed badly; its numbers may be short\n", b->guest);
+    }
+}
+
+// The live pools and what each has been used for, at the moments that can decide something: a refusal (the
+// pools have to be sized) and every eighth pool handed out (so the working set's growth is visible rather
+// than one instant of it).  Eight pools is the cap: this is a console line per pool on a handheld, not a
+// dump, and a capped report says so rather than looking complete.
+static void pools_report(const char *why) {
+    uint32_t i, shown = 0u;
+    LOG("[os-mem] pool usage (%s):\n", why);
+    for (i = 0; i < OS_MEM_BLOCKS && shown < 8u; i++) {
+        uint32_t used, samples, filled;
+        if (g_blocks[i].guest == 0u) continue;
+        block_watermark(&g_blocks[i], &used, &samples, &filled);
+        if (used == 0xffffffffu) {
+            LOG("[os-mem]   pool %x is %u bytes: usage unknown, its borrow failed\n", g_blocks[i].guest,
+                g_blocks[i].size);
+        } else {
+            LOG("[os-mem]   pool %x is %u bytes, used at least %u, %u of %u sampled words non-zero\n",
+                g_blocks[i].guest, g_blocks[i].size, used, filled, samples);
+        }
+        shown++;
     }
 }
 
@@ -161,26 +191,13 @@ HLE_FUNC("_ZN2nn2os19AllocateMemoryBlockEPjj", os_allocate_memory_block) {
     slot = block_free_slot();
     if (slot == NULL || g_next > OS_MEM_WINDOW_END - size ||
         (g_commit_budget != 0ull && (uint64_t)g_alloced + size > g_commit_budget)) {
-        uint32_t i, shown = 0u;
         g_failures++;
         LOG("[os-mem] AllocateMemoryBlock refused: %u bytes asked, %llu of the %llu byte commit budget handed "
             "out (%llu free measured, %u of %u slots used, window total %u of %u; failures %u)\n", size,
             (unsigned long long)g_alloced, (unsigned long long)g_commit_budget,
             (unsigned long long)g_free_measured, used, OS_MEM_BLOCKS, g_alloced, OS_MEM_WINDOW_SIZE,
             g_failures);
-        for (i = 0; i < OS_MEM_BLOCKS && shown < 8u; i++) {
-            uint32_t used_bytes;
-            if (g_blocks[i].guest == 0u) continue;
-            block_watermark(&g_blocks[i], &used_bytes);
-            if (used_bytes == 0xffffffffu) {
-                LOG("[os-mem]   pool %x is %u bytes: watermark unknown, its borrow failed\n",
-                    g_blocks[i].guest, g_blocks[i].size);
-            } else {
-                LOG("[os-mem]   pool %x is %u bytes, at least %u of them touched\n", g_blocks[i].guest,
-                    g_blocks[i].size, used_bytes);
-            }
-            shown++;
-        }
+        pools_report("a request was just refused");
         pthread_mutex_unlock(&g_lock);
         RET(OS_MEM_OUT_OF_RESOURCE);
         return;
@@ -203,6 +220,7 @@ HLE_FUNC("_ZN2nn2os19AllocateMemoryBlockEPjj", os_allocate_memory_block) {
     g_alloced += size;
     LOG("[os-mem] AllocateMemoryBlock: %u bytes asked, %u bytes at guest %x (budget used %llu of %llu)\n",
         request, size, taken, (unsigned long long)g_alloced, (unsigned long long)g_commit_budget);
+    if (((used + 1u) % 8u) == 0u) pools_report("every eighth pool");
     pthread_mutex_unlock(&g_lock);
     {  // The address goes back through the bridge, not a host pointer: the guest owns only this word.
         mhgu_aot_result w = mhgu_aot_write(out, 4u, &taken);
