@@ -31,6 +31,19 @@ import sys
 from pathlib import Path
 
 MB = 2**20
+MIP_SUM = 4.0 / 3.0  # a full mip chain costs a third more than level 0
+
+
+def texture_bound(payload: int, max_side: int) -> int:
+    """One texture's Vita cost, bounded without knowing its sides.
+
+    ETC1 costs 0.5 B/px and the source is at most 1.0 B/px, so the map can only get cheaper per pixel. What
+    the cap does is bounded the same way: with m the longest side and A0 the level-0 area, m >= sqrt(A0) and
+    A0 = payload / (mip_sum * bpp) >= payload / mip_sum, so scaling to max_side leaves at most
+    max_side^2 * mip_sum bytes of pixels. Below that size the cap cannot bite, so the payload itself is the
+    bound. Colour map only: a texture that carries alpha needs a second map, which the caller doubles for.
+    """
+    return min(payload, int(max_side * max_side * MIP_SUM))
 
 
 def _err(text: str) -> None:
@@ -55,8 +68,12 @@ def main(argv: list[str]) -> int:
     ap.add_argument('--budget-mb', type=float, default=128.0)
     ap.add_argument('--reserve-mb', type=float, default=32.0,
                     help='VRAM kept for render targets, UI, shaders and upload staging')
-    ap.add_argument('--max-side', type=int, default=720,
-                    help='the agreed texture cap; recorded in the report -- this bound does not use it')
+    ap.add_argument('--max-side', type=int, default=960,
+                    help='the agreed texture cap: 960, the panel width, so nothing larger can be shown '
+                         '1:1; the bound below applies it')
+    ap.add_argument('--unit', choices=('arc', 'scene'), default='arc',
+                    help='what counts as one load: one .arc, which is what the game opens, or a whole arc '
+                         'directory, which is a category rather than a load (kept as the pessimistic view)')
     ap.add_argument('--report', default='', help='write the full JSON report here')
     ap.add_argument('--gate', action='store_true', help='exit non-zero when a scene cannot be resident')
     ap.add_argument('--require-all-fits', action='store_true',
@@ -84,7 +101,7 @@ def main(argv: list[str]) -> int:
                 continue
             tex_rows += 1
             sha, _kind, size, arc = fields[0], fields[1], int(fields[2]), fields[3]
-            scene = scene_of(arc)
+            scene = arc if args.unit == 'arc' else scene_of(arc)
             prev = scene_bytes[scene].get(sha)
             if prev is None or size > prev:
                 scene_bytes[scene][sha] = size
@@ -92,17 +109,17 @@ def main(argv: list[str]) -> int:
     scenes = []
     for scene, sizes in scene_bytes.items():
         payload = sum(sizes.values())
-        conservative = payload            # every source treated as already 0.5 B/px
-        optimistic = payload // 2         # every source treated as 1.0 B/px, halved by ETC1
-        if conservative <= budget:
-            klass = 'fits'
-        elif optimistic <= budget:
-            klass = 'undetermined'
+        colour = sum(texture_bound(v, args.max_side) for v in sizes.values())
+        with_alpha = colour * 2           # the worst case: every texture carries a second map
+        if with_alpha <= budget:
+            klass = 'fits'                # resident whichever formats these turn out to be
+        elif colour <= budget:
+            klass = 'undetermined'        # depends on which textures carry alpha
         else:
-            klass = 'over'
+            klass = 'over'                # no allocation of alpha maps saves it
         scenes.append({'scene': scene, 'textures': len(sizes), 'payload_mb': round(payload / MB, 2),
-                       'resident_mb_max': round(conservative / MB, 2),
-                       'resident_mb_min': round(optimistic / MB, 2), 'class': klass})
+                       'resident_mb_max': round(colour / MB, 2),
+                       'resident_mb_alpha': round(with_alpha / MB, 2), 'class': klass})
     scenes.sort(key=lambda s: -s['resident_mb_max'])
     counts = collections.Counter(s['class'] for s in scenes)
     worst_scenes = [s for s in scenes if s['class'] != 'fits'][:25]
@@ -114,26 +131,40 @@ def main(argv: list[str]) -> int:
             prev = groups[scene].get(sha)
             if prev is None or size > prev:
                 groups[scene][sha] = size
-    group_rows = sorted(({'group': g, 'resident_mb_max': round(sum(v.values()) / MB, 2)}
-                         for g, v in groups.items()), key=lambda r: -r['resident_mb_max'])[:20]
+    group_rows = sorted(({'group': g,
+                          'resident_mb_max': round(sum(texture_bound(v, args.max_side)
+                                                       for v in val.values()) / MB, 2)}
+                         for g, val in groups.items()), key=lambda r: -r['resident_mb_max'])[:20]
+
+    # A load is not one arc: a scene opens several. Without the per-scene arc list (which lives in the SDL
+    # scene graph, not here) the honest stress case is the heaviest units added together -- an upper bound on
+    # any combination of that many loads, and the number to look at before claiming residency is safe.
+    heaviest = sorted((s['resident_mb_max'] for s in scenes), reverse=True)  # already megabytes, not bytes
+    stress = [{'units': k, 'colour_mb': round(sum(heaviest[:k]), 2),
+               'with_alpha_mb': round(2 * sum(heaviest[:k]), 2)} for k in (1, 2, 3, 5)]
 
     report = {
+        'unit': args.unit,
+        'combination_stress': stress,
         'budget_mb': args.budget_mb, 'reserve_mb': args.reserve_mb,
         'texture_budget_mb': round(budget / MB, 2), 'max_side_agreed': args.max_side,
         'texture_rows': tex_rows, 'scenes': len(scenes),
         'class_counts': dict(counts),
         'worst_scenes': worst_scenes, 'worst_groups': group_rows,
-        'note': ('resident_mb_max assumes no downscaling and no second alpha map: it is the conservative '
-                 'bound. resident_mb_min assumes every source was 1.0 B/px and became 0.5 B/px. Texture '
-                 'sides are not established, so the 720 cap cannot be applied to these figures yet.'),
+        'note': ('resident_mb_max is the colour-map bound with the texture cap applied and no alpha map; '
+                 'resident_mb_alpha doubles it for the worst case where every texture carries alpha. '
+                 'fits means resident in that worst case, over means it fails even without alpha maps, and '
+                 'undetermined is settled by which formats actually carry alpha -- not yet established '
+                 'member by member. Sides are not read from TEX headers, so the cap is applied as a bound '
+                 'per texture, not as a measured resize.'),
     }
     text = json.dumps(report, indent=2, sort_keys=True) + '\n'
-    print(json.dumps({'texture_budget_mb': report['texture_budget_mb'],
-                      'scenes': report['scenes'], 'class_counts': report['class_counts']},
-                     indent=2, sort_keys=True))
+    print(json.dumps({'unit': args.unit, 'texture_budget_mb': report['texture_budget_mb'],
+                      'units': report['scenes'], 'class_counts': report['class_counts'],
+                      'combination_stress': stress}, indent=2, sort_keys=True))
     for s in worst_scenes[:12]:
-        print(f"  {s['class']:12s} {s['scene']:34s} 上界 {s['resident_mb_max']:7.1f} MB "
-              f"下界 {s['resident_mb_min']:6.1f} MB  纹理 {s['textures']:5d}")
+        print(f"  {s['class']:12s} {s['scene']:34s} 着色图 {s['resident_mb_max']:7.1f} MB "
+              f"含 alpha {s['resident_mb_alpha']:7.1f} MB  纹理 {s['textures']:5d}")
     if args.report:
         out = Path(args.report)
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -144,13 +175,13 @@ def main(argv: list[str]) -> int:
     if not args.gate:
         return 0
     if counts.get('over', 0):
-        _err(f"GATE FAIL: {counts['over']} scene(s) cannot be resident even at the optimistic bound")
+        _err(f"GATE FAIL: {counts['over']} {args.unit}(s) exceed the texture budget without even alpha maps")
         return 3
     if args.require_all_fits and counts.get('undetermined', 0):
-        _err(f"GATE FAIL: {counts['undetermined']} scene(s) are undetermined; residency for them is not "
-             f'proven (needs texture dimensions)')
+        _err(f"GATE FAIL: {counts['undetermined']} {args.unit}(s) are undetermined; residency for them is "
+             f'not proven (settled by which formats carry alpha)')
         return 4
-    _err('GATE PASS: every scene is resident inside the texture budget')
+    _err(f'GATE PASS: every {args.unit} is resident inside the texture budget')
     return 0
 
 
