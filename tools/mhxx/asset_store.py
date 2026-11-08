@@ -31,6 +31,7 @@ import concurrent.futures
 import functools
 import hashlib
 import json
+import os
 import sys
 import zlib
 from collections import Counter
@@ -73,15 +74,24 @@ def write_blob(blob_root: Path, digest: str, data: bytes) -> bool:
     """Put one payload in the content-addressed store; True when it had to be written.
 
     The rename is the publish: a half-written blob is never visible under its final name, so an
-    interrupted run leaves a store that is small but correct rather than one that lies.
+    interrupted run leaves a store that is small but correct rather than one that lies.  The temporary name
+    carries the writer's pid, because two workers meeting the same digest at the same moment used to share
+    one .part path and the loser's rename then had no source left to move (measured: FileNotFoundError part
+    way through the texture extract).  With separate temporaries both renames land on the same final name,
+    which is fine here and only here: that name is the hash of the bytes, so the two writers cannot
+    disagree about the content.
     """
     dest = blob_root / digest[:2] / f'{digest}.bin'
     if dest.exists():
         return False
     dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_suffix('.part')
+    tmp = dest.with_suffix(f'.{os.getpid()}.part')
     tmp.write_bytes(data)
-    tmp.rename(dest)
+    try:
+        tmp.rename(dest)
+    except FileExistsError:  # a platform whose rename refuses to replace: the other writer's bytes are equal
+        tmp.unlink()
+        return False
     return True
 
 
