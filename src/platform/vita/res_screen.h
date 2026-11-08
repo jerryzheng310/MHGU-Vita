@@ -12,4 +12,12 @@ typedef enum {
  * success path: only a failed resource check reaches here. */
 ResScreenStatus res_screen_show(const char *line1, const char *line2);
 
+/* Draws up to RES_SCREEN_MAX_LINES text lines (generated DejaVu-free font in res_screen_font.h) over a
+ * dark frame and holds the frame so the numbers can be read or photographed.  Used by the memory probe,
+ * where no file system is trusted: what is on screen came from the same measurements as the file.  Lines
+ * longer than RES_SCREEN_MAX_COLS are truncated; NULL entries and a NULL array are drawn as empty. */
+#define RES_SCREEN_MAX_LINES 11
+#define RES_SCREEN_MAX_COLS  46
+ResScreenStatus res_screen_show_lines(const char *const *lines, int count);
+
 #endif /* MHGU_RES_SCREEN_H */

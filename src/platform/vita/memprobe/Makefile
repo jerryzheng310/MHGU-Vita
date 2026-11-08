@@ -35,10 +35,12 @@ SOURCE_DATE_EPOCH ?= 1700000000
 OVERLAY_FLAG := $(if $(wildcard $(OVERLAY)/sys/features.h),-isystem $(OVERLAY),)
 $(if $(OVERLAY_FLAG),,$(warning newlib overlay not found at $(OVERLAY)/sys: build will likely fail))
 
+PLATFORM_DIR := $(abspath ..)
+
 CFLAGS  := -std=c11 -O2 -marm -mcpu=cortex-a9 -fno-ident -ffile-prefix-map=$(ROOT)=. \
-           -Wall -Wextra -Werror $(OVERLAY_FLAG)
+           -I$(PLATFORM_DIR) -Wall -Wextra -Werror $(OVERLAY_FLAG)
 LDFLAGS := -Wl,-q
-LIBS    := -lSceIofilemgr_stub -lSceProcessmgr_stub
+LIBS    := -lSceIofilemgr_stub -lSceProcessmgr_stub -lSceDisplay_stub
 
 export LC_ALL := C
 export TZ := UTC
@@ -56,10 +58,16 @@ print-config:
 $(OUT):
 	@mkdir -p $(OUT)
 
-$(OUT)/main.o: $(SRC_DIR)/main.c | $(OUT)
+$(OUT)/main.o: $(SRC_DIR)/main.c $(PLATFORM_DIR)/res_screen.h | $(OUT)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(OUT)/mhgu-memprobe.elf: $(OUT)/main.o
+# The shared on-screen text path lives next to the port's other platform code; the probe builds it from
+# source instead of linking anything out of the game archive.
+$(OUT)/res_screen.o: $(PLATFORM_DIR)/res_screen.c $(PLATFORM_DIR)/res_screen.h \
+                     $(PLATFORM_DIR)/res_screen_image.h $(PLATFORM_DIR)/res_screen_font.h | $(OUT)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(OUT)/mhgu-memprobe.elf: $(OUT)/main.o $(OUT)/res_screen.o
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LIBS)
 
 $(OUT)/mhgu-memprobe.velf: $(OUT)/mhgu-memprobe.elf

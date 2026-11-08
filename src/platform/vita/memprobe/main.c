@@ -4,27 +4,63 @@
    figures, which memblock types are accepted, the largest single USER_RW block, the game's real pool
    requests (500 MB and 891,289,600 bytes), and how many 8 MB blocks can be held at the same time.
 
-   It runs no game code, touches no game resource, and allocates nothing before the measurements.  Every
-   SDK call is recorded by name and return code; the report goes to ux0:/mhgu_mem_probe.txt (the user
-   copies it back) and to the console log. */
+   It runs no game code and touches no game resource.  Every SDK call is recorded by name and return code.
+
+   Two output channels, because v1 proved one is not enough: the report is written to several candidate
+   paths (each attempt is recorded, success or rejection) and the headline numbers are drawn on screen and
+   held, so a device that cannot write a file still answers the question through a photograph. */
 
 #include <stdarg.h>
 #include <stddef.h>
 
 #include <psp2/io/fcntl.h>
+#include <psp2/io/stat.h>
 #include <psp2/kernel/clib.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/sysmem.h>
 
-#define REPORT_PATH   "ux0:/mhgu_mem_probe.txt"
-#define REPORT_CAP    4096
-#define BLOCK_PROBE   (8u * 1024u * 1024u)
-#define HOLD_MAX      96u                       /* 96 x 8 MB = 768 MB, above any Vita partition */
-#define GAME_POOL_A   500u * 1024u * 1024u      /* what the guest asked for on device (v44) */
-#define GAME_POOL_B   891289600u                /* the map that failed with NO_MEMORY in v44 */
+#include "../res_screen.h"   /* relative so the include resolves with or without -I flags */
+
+#define REPORT_CAP     4096
+#define BLOCK_PROBE    (8u * 1024u * 1024u)
+#define HOLD_MAX       96u                       /* 96 x 8 MB = 768 MB, above any Vita partition */
+#define GAME_POOL_A    (500u * 1024u * 1024u)    /* what the guest asked for on device (v44) */
+#define GAME_POOL_B    891289600u                /* the map that failed with NO_MEMORY in v44 */
+#define GAME_POOL_C    (64u * 1024u * 1024u)
+
+/* Tried in order; the parent directory is created first where one is needed. */
+#define TARGET_COUNT   3
+static const char *const g_target[TARGET_COUNT] = {
+    "ux0:/mhgu_mem_probe.txt",
+    "ux0:/data/MHGU00045/mhgu_mem_probe.txt",
+    "urfs0:/mhgu_mem_probe.txt",
+};
+static const char *const g_target_dir[TARGET_COUNT] = {
+    0,
+    "ux0:/data/MHGU00045",
+    0,
+};
+static int g_target_writable[TARGET_COUNT];
 
 static char g_report[REPORT_CAP];
 static int g_len;
+
+/* Headline lines, drawn on screen first so a photograph is enough. */
+#define HEAD_COUNT 5
+static char g_head[HEAD_COUNT][48];
+
+static void head_set(unsigned int row, const char *fmt, ...)
+{
+    va_list ap;
+
+    if (row >= HEAD_COUNT) {
+        return;
+    }
+    va_start(ap, fmt);
+    (void)sceClibVsnprintf(g_head[row], sizeof(g_head[row]), fmt, ap);
+    va_end(ap);
+    g_head[row][sizeof(g_head[row]) - 1] = '\0';
+}
 
 static void rep(const char *fmt, ...)
 {
@@ -33,7 +69,7 @@ static void rep(const char *fmt, ...)
     int n;
 
     if (g_len >= REPORT_CAP - 1) {
-        return;                               /* the file stays a prefix; the console keeps the rest */
+        return;                       /* the file stays a prefix; the console keeps the rest */
     }
     room = REPORT_CAP - 1 - g_len;
     va_start(ap, fmt);
@@ -49,27 +85,61 @@ static void rep(const char *fmt, ...)
     sceClibPrintf("%s", g_report + g_len - n);
 }
 
-static void report_flush(void)
+/* One open/write/close cycle.  Returns the number of bytes written, or the first negative SDK code. */
+static int write_path(const char *path, const char *data, int len)
 {
     SceUID fd;
     SceSSize written;
     int rc;
 
-    /* 0x1A4 is 0644 (rw-r--r--); hex because this project avoids octal literals. */
-    fd = sceIoOpen(REPORT_PATH, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0x1A4);
+    fd = sceIoOpen(path, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0x1A4 /* 0644 */);
     if (fd < 0) {
-        sceClibPrintf("[probe] sceIoOpen(%s) failed: 0x%08X\n", REPORT_PATH, (unsigned)fd);
-        return;
+        return (int)fd;
     }
-    written = sceIoWrite(fd, g_report, (SceSize)g_len);
+    written = sceIoWrite(fd, data, (SceSize)len);
     if (written < 0) {
-        sceClibPrintf("[probe] sceIoWrite failed: 0x%08X\n", (unsigned)written);
-    } else if ((int)written != g_len) {
-        sceClibPrintf("[probe] sceIoWrite wrote %d of %d bytes\n", (int)written, g_len);
+        rc = (int)written;
+        (void)sceIoClose(fd);
+        return rc;
     }
     rc = sceIoClose(fd);
     if (rc < 0) {
-        sceClibPrintf("[probe] sceIoClose failed: 0x%08X\n", (unsigned)rc);
+        return rc;
+    }
+    return (int)written;
+}
+
+static void targets_probe(void)
+{
+    int i;
+
+    for (i = 0; i < TARGET_COUNT; i++) {
+        int rc;
+
+        if (g_target_dir[i] != 0) {
+            (void)sceIoMkdir(g_target_dir[i], 0x1FF /* 0777 */);
+        }
+        rc = write_path(g_target[i], "-", 1);
+        g_target_writable[i] = (rc == 1) ? 1 : 0;
+        rep("write probe %-38s : %s\n", g_target[i],
+            g_target_writable[i] ? "writable" : "rejected");
+    }
+}
+
+static void targets_write_report(void)
+{
+    int i;
+
+    for (i = 0; i < TARGET_COUNT; i++) {
+        int rc;
+
+        if (!g_target_writable[i]) {
+            continue;
+        }
+        rc = write_path(g_target[i], g_report, g_len);
+        if (rc != g_len) {
+            rep("write final  %-38s : %d of %d bytes\n", g_target[i], rc, g_len);
+        }
     }
 }
 
@@ -99,12 +169,16 @@ static void probe_free(void)
     rc = sceKernelGetFreeMemorySize(&info);
     if (rc < 0) {
         rep("sceKernelGetFreeMemorySize FAILED 0x%08X\n", (unsigned)rc);
+        head_set(1, "GETFREE FAILED %08X", (unsigned)rc);
         return;
     }
     rep("free: user=%d B (%d MB)  cdram=%d B (%d MB)  phycont=%d B (%d MB)\n",
         info.size_user, info.size_user / (1024 * 1024),
         info.size_cdram, info.size_cdram / (1024 * 1024),
         info.size_phycont, info.size_phycont / (1024 * 1024));
+    head_set(1, "FREE USER=%dMB CDRAM=%dMB PHY=%dMB",
+             info.size_user / (1024 * 1024), info.size_cdram / (1024 * 1024),
+             info.size_phycont / (1024 * 1024));
 }
 
 static void probe_types(void)
@@ -121,10 +195,9 @@ static void probe_types(void)
     unsigned int i;
 
     rep("types accepted for %u B (SDK-declared types only):\n", BLOCK_PROBE);
-    for (i = 0; i < count; ++i) {
+    for (i = 0u; i < count; ++i) {
         int block = sceKernelAllocMemBlock("mhgu_type", kinds[i].type, BLOCK_PROBE, NULL);
-        rep("  %-18s : %s\n", kinds[i].name,
-            block >= 0 ? "ok" : "rejected");
+        rep("  %-18s : %s\n", kinds[i].name, block >= 0 ? "ok" : "rejected");
         if (block >= 0) {
             (void)sceKernelFreeMemBlock(block);
         }
@@ -142,15 +215,16 @@ static void probe_max_block(void)
         int block = sceKernelAllocMemBlock("mhgu_max", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, hi, NULL);
         if (block < 0) {
             fail = hi;
-            (void)block;
             break;
         }
         (void)sceKernelFreeMemBlock(block);
         best = hi;
         hi *= 2u;
     }
-    if (fail == 0) {
-        rep("largest single USER_RW block: >= %u MB (never failed up to 1 GB)\n", best / (1024 * 1024));
+    if (fail == 0u) {
+        rep("largest single USER_RW block: >= %u MB (never failed up to 1 GB)\n",
+            best / (1024 * 1024));
+        head_set(2, "MAX BLOCK >= %dMB (no fail <=1GB)", best / (1024 * 1024));
         return;
     }
     while (hi - lo > 1u * 1024u * 1024u) {
@@ -165,16 +239,17 @@ static void probe_max_block(void)
     }
     rep("largest single USER_RW block: %u MB (first failure at %u MB)\n",
         lo / (1024 * 1024), hi / (1024 * 1024));
+    head_set(2, "MAX BLOCK %dMB (FAIL AT %dMB)", lo / (1024 * 1024), hi / (1024 * 1024));
 }
 
 static void probe_hold(void)
 {
     int blocks[HOLD_MAX];
-    unsigned int held = 0;
+    unsigned int held = 0u;
     unsigned int i;
     int rc;
 
-    for (i = 0; i < HOLD_MAX; ++i) {
+    for (i = 0u; i < HOLD_MAX; ++i) {
         int block = sceKernelAllocMemBlock("mhgu_hold", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW,
                                            BLOCK_PROBE, NULL);
         if (block < 0) {
@@ -183,7 +258,8 @@ static void probe_hold(void)
         blocks[held++] = block;
     }
     rep("held at the same time: %u x 8 MB = %u MB\n", held, (held * BLOCK_PROBE) / (1024 * 1024));
-    for (i = 0; i < held; ++i) {
+    head_set(3, "HELD %dMB (%d X 8MB)", (held * BLOCK_PROBE) / (1024 * 1024), (int)held);
+    for (i = 0u; i < held; ++i) {
         rc = sceKernelFreeMemBlock(blocks[i]);
         if (rc < 0) {
             rep("  free[%u] failed 0x%08X\n", i, (unsigned)rc);
@@ -191,9 +267,42 @@ static void probe_hold(void)
     }
 }
 
+/* Splits the report in place into display lines and shows the headline block first. */
+static void show_screen(void)
+{
+    const char *lines[RES_SCREEN_MAX_LINES];
+    int n = 0;
+    int i;
+    ResScreenStatus st;
+
+    for (i = 0; i < HEAD_COUNT && n < RES_SCREEN_MAX_LINES; i++) {
+        if (g_head[i][0] != '\0') {
+            lines[n++] = g_head[i];
+        }
+    }
+    lines[n++] = "--- report ---";
+    {
+        char *p = g_report;
+        while (*p != '\0' && n < RES_SCREEN_MAX_LINES) {
+            char *nl;
+            lines[n++] = p;
+            for (nl = p; *nl != '\0' && *nl != '\n'; nl++) {
+            }
+            if (*nl == '\0') {
+                break;
+            }
+            *nl = '\0';
+            p = nl + 1;
+        }
+    }
+    st = res_screen_show_lines(lines, n);
+    sceClibPrintf("[probe] res_screen_show_lines -> %d\n", (int)st);
+}
+
 int main(void)
 {
-    rep("MHGU memory-budget probe (no game code, no game resources)\n");
+    head_set(0, "MHGU MEM PROBE");
+    rep("MHGU memory-budget probe v2 (no game code, no game resources)\n");
     rep("param.sfo declares no explicit partition/heap entry beyond the default attributes.\n\n");
 
     probe_free();
@@ -202,13 +311,19 @@ int main(void)
     rep("\n");
     hold_and_free(GAME_POOL_A, "guest 500 MB:");
     hold_and_free(GAME_POOL_B, "guest v44 map:");
-    hold_and_free(64u * 1024u * 1024u, "64 MB:");
+    hold_and_free(GAME_POOL_C, "64 MB:");
     rep("\n");
     probe_max_block();
     probe_hold();
-    rep("\ndone. copy " REPORT_PATH " to the PC and put it under debug/\n");
 
-    report_flush();
+    rep("\nfile targets:\n");
+    targets_probe();
+    head_set(4, "FILE TARGETS WRITABLE: SEE REPORT");
+    targets_write_report();
+    rep("\ndone.\n");
+    targets_write_report();                 /* the final bytes include the target results themselves */
+
+    show_screen();
     sceKernelExitProcess(0);
     return 0;
 }
