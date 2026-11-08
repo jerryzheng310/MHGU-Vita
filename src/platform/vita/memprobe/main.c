@@ -41,6 +41,7 @@ static const char *const g_target_dir[TARGET_COUNT] = {
     0,
 };
 static int g_target_writable[TARGET_COUNT];
+static int g_target_rc[TARGET_COUNT];
 
 static char g_report[REPORT_CAP];
 static int g_len;
@@ -102,15 +103,22 @@ static int write_path(const char *path, const char *data, int len)
         (void)sceIoClose(fd);
         return rc;
     }
+    /* A negative close does not undo a successful write: the payload reached the file, so the target is
+       writable.  v2 treated the close code as writability and switched the report channel off under
+       Vita3K, which is why the file there held only the 1-byte marker. */
     rc = sceIoClose(fd);
     if (rc < 0) {
-        return rc;
+        rep("  (sceIoClose %s rc=0x%08X, after %d bytes written)\n", path, (unsigned)rc, (int)written);
     }
     return (int)written;
 }
 
-static void targets_probe(void)
+/* Writes the report as it stands to every candidate path - no separate marker pass, so a path is only
+ * ever judged by the real payload.  The byte count is captured before the loop because every attempt is
+ * itself recorded in the report. */
+static void targets_write(const char *pass)
 {
+    int len = g_len;
     int i;
 
     for (i = 0; i < TARGET_COUNT; i++) {
@@ -119,26 +127,14 @@ static void targets_probe(void)
         if (g_target_dir[i] != 0) {
             (void)sceIoMkdir(g_target_dir[i], 0x1FF /* 0777 */);
         }
-        rc = write_path(g_target[i], "-", 1);
-        g_target_writable[i] = (rc == 1) ? 1 : 0;
-        rep("write probe %-38s : %s\n", g_target[i],
-            g_target_writable[i] ? "writable" : "rejected");
-    }
-}
-
-static void targets_write_report(void)
-{
-    int i;
-
-    for (i = 0; i < TARGET_COUNT; i++) {
-        int rc;
-
-        if (!g_target_writable[i]) {
-            continue;
-        }
-        rc = write_path(g_target[i], g_report, g_len);
-        if (rc != g_len) {
-            rep("write final  %-38s : %d of %d bytes\n", g_target[i], rc, g_len);
+        rc = write_path(g_target[i], g_report, len);
+        g_target_rc[i] = rc;
+        g_target_writable[i] = (rc == len) ? 1 : 0;
+        if (g_target_writable[i]) {
+            rep("write %s %-38s : ok, %d bytes\n", pass, g_target[i], rc);
+        } else {
+            rep("write %s %-38s : rejected (rc=0x%08X of %d bytes)\n", pass, g_target[i],
+                (unsigned)rc, len);
         }
     }
 }
@@ -302,7 +298,7 @@ static void show_screen(void)
 int main(void)
 {
     head_set(0, "MHGU MEM PROBE");
-    rep("MHGU memory-budget probe v2 (no game code, no game resources)\n");
+    rep("MHGU memory-budget probe v3 (no game code, no game resources)\n");
     rep("param.sfo declares no explicit partition/heap entry beyond the default attributes.\n\n");
 
     probe_free();
@@ -317,11 +313,11 @@ int main(void)
     probe_hold();
 
     rep("\nfile targets:\n");
-    targets_probe();
-    head_set(4, "FILE TARGETS WRITABLE: SEE REPORT");
-    targets_write_report();
+    targets_write("pass1");
+    head_set(4, "FILE RC UX=%X D=%X U=%X", (unsigned)g_target_rc[0], (unsigned)g_target_rc[1],
+             (unsigned)g_target_rc[2]);
     rep("\ndone.\n");
-    targets_write_report();                 /* the final bytes include the target results themselves */
+    targets_write("pass2");                 /* the final bytes include the target results themselves */
 
     show_screen();
     sceKernelExitProcess(0);
