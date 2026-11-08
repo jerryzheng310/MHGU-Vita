@@ -19,8 +19,6 @@
 #include <psp2/kernel/clib.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/sysmem.h>
-#include <psp2/notificationutil.h>
-#include <psp2/sysmodule.h>
 
 #include "../res_screen.h"   /* relative so the include resolves with or without -I flags */
 
@@ -63,25 +61,6 @@ static int g_len;
 #define HEAD_COUNT 5
 static char g_head[HEAD_COUNT][48];
 
-
-/* A system notification toast.  It is the only channel that needs neither a display nor a file system, so
- * it is what proves the process reached this line on hardware.  The text is UTF-16; ASCII is widened here
- * one character at a time and a non-ASCII byte is dropped rather than transliterated. */
-static int notif(const char *ascii)
-{
-    SceWChar16 wide[96];
-    size_t i = 0;
-    int rc;
-
-    while (ascii[i] != '\0' && i < (sizeof(wide) / sizeof(wide[0])) - 1u) {
-        wide[i] = (SceWChar16)(unsigned char)ascii[i];
-        i++;
-    }
-    wide[i] = 0;
-    rc = sceNotificationUtilSendNotification(wide);
-    sceClibPrintf("[probe] notif \"%s\" rc=0x%08X\n", ascii, (unsigned)rc);
-    return rc;
-}
 
 static void head_set(unsigned int row, const char *fmt, ...)
 {
@@ -330,28 +309,15 @@ static void show_screen(void)
 
 int main(void)
 {
-    char toast[96];
-    SceKernelFreeMemorySizeInfo mem;
-    int rc;
-
-    /* Toast first: if the process is alive at all, the user sees a notification even when the frame stays
-       black and no file can be written.  Module load is attempted and its code recorded, not assumed. */
-    rc = sceSysmoduleLoadModule(SCE_SYSMODULE_NOTIFICATION_UTIL);
-    sceClibPrintf("[probe] load NOTIFICATION_UTIL rc=0x%08X\n", (unsigned)rc);
-    (void)notif("MHGU probe alive");
-    (void)sceKernelDelayThread(600000u);
-
+    /* v5 called sceNotificationUtilSendNotification here as a channel that needs neither display nor file
+       system.  On hardware that call faults inside SceNotificationUtil at module offset 0xd4 and the process
+       dies before anything is drawn or written (two core dumps, same registers, same offset), so the
+       notification channel is removed: a probe must not crash the thing it is measuring. */
     head_set(0, "MHGU MEM PROBE");
-    rep("MHGU memory-budget probe v5 (no game code, no game resources)\n");
+    rep("MHGU memory-budget probe v6 (no game code, no game resources)\n");
     rep("param.sfo declares no explicit partition/heap entry beyond the default attributes.\n\n");
 
     probe_free();
-    if (sceKernelGetFreeMemorySize(&mem) == 0) {
-        (void)sceClibSnprintf(toast, sizeof(toast), "FREE user %dMB cdram %dMB",
-                              mem.size_user / (1024 * 1024), mem.size_cdram / (1024 * 1024));
-        (void)notif(toast);
-        (void)sceKernelDelayThread(600000u);
-    }
     rep("\n");
     probe_types();
     rep("\n");
@@ -360,11 +326,7 @@ int main(void)
     hold_and_free(GAME_POOL_C, "64 MB:");
     rep("\n");
     probe_max_block();
-    (void)notif(g_head[2][0] != '\0' ? g_head[2] : "max block: see report");
-    (void)sceKernelDelayThread(600000u);
     probe_hold();
-    (void)notif(g_head[3][0] != '\0' ? g_head[3] : "held: see report");
-    (void)sceKernelDelayThread(600000u);
 
     rep("\nfile targets:\n");
     targets_write("pass1");
@@ -372,10 +334,6 @@ int main(void)
              (unsigned)g_target_rc[2]);
     rep("\ndone.\n");
     targets_write("pass2");                 /* the final bytes include the target results themselves */
-    (void)sceClibSnprintf(toast, sizeof(toast), "file rc %X %X",
-                          (unsigned)g_target_rc[0], (unsigned)g_target_rc[1]);
-    (void)notif(toast);
-
     show_screen();
     sceKernelExitProcess(0);
     return 0;

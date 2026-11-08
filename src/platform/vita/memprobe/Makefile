@@ -40,7 +40,7 @@ PLATFORM_DIR := $(abspath ..)
 CFLAGS  := -std=c11 -O2 -marm -mcpu=cortex-a9 -fno-ident -ffile-prefix-map=$(ROOT)=. \
            -I$(PLATFORM_DIR) -Wall -Wextra -Werror $(OVERLAY_FLAG)
 LDFLAGS := -Wl,-q
-LIBS    := -lSceIofilemgr_stub -lSceProcessmgr_stub -lSceDisplay_stub -lSceCtrl_stub -lSceNotificationUtil_stub -lSceSysmodule_stub
+LIBS    := -lSceIofilemgr_stub -lSceProcessmgr_stub -lSceDisplay_stub -lSceCtrl_stub
 
 export LC_ALL := C
 export TZ := UTC

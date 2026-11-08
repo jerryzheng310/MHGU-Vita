@@ -49,3 +49,34 @@
 - 写盘候选从 3 条增到 4 条，加入 `savedata0:/`（普通 title 真正有写权限的设备）；
   本 SDK 没有 `sceAppUtilGetAppSaveDataRootPath`，所以不猜路径，只按设备名试并记录每条返回码。
 - 产物：`build/memprobe/probe-v4/mhgu-memprobe.vpk`，41,847 字节，SHA-256 `31403b90…`，TITLE_ID 仍 MHGU00045。
+
+## 真机答案已由两次崩溃转储给出（2026-11，提交随本段）
+
+两次实机运行崩溃，`psp2core-*.psp2dmp`（gzip + ELF CORE）解析结论：
+
+- **崩溃点**：`SceNotificationUtil` 模块内偏移 `0xd4`，两次寄存器完全同源
+  （`r14=0xffffffff`、`r12=0x01010101`、`r8=0xe002c2d4`）。dump2 `r15=0x81132274`、模块基址
+  `0x811321a0` → 偏移 `0xd4`；dump1 `r15=0x810d4bb4`、基址 `0x810d4ae0` → 同样 `0xd4`。
+  即 v5 新增的 `sceNotificationUtilSendNotification` 调用本身杀死进程，因此黑屏（未画帧）、
+  无文件（未写盘）两个现象同时成立。**v6 已删除该通道。**
+- **解析方法**（可复现）：`gunzip` 得到 ELF CORE；读 `PT_NOTE`：`MODULE_INFO` 给模块基址/段，
+  `THREAD_REG_INFO` 给 r0..r15+cpsr，`BUDGET_INFO` 给分区预算。`r0` 起于 word[4]，`cpsr` 在 word[20]。
+
+**分区预算（两次 dump 一致）**：
+
+| 分区 | 地址空间 | budget | 另一字段 |
+| --- | --- | --- | --- |
+| `ScePhyMemPartGame` | 1280 MiB | **256 MiB** | 232.6 MiB |
+| `ScePhyMemPartGameCdram` | 512 MiB | **112 MiB** | 75.25 MiB |
+| `ScePhyMemPartPhyCont` | 1062 MiB | 26 MiB | 26 MiB |
+| `ScePhyMemPartGameCDialog` | 1096 MiB | 9 MiB | 8.8 / 7.2 MiB |
+
+交叉验证：dump 的主存余量 232.6 MiB 与 Vita3K 报的 `user_rw` 空闲 237 MiB 相差 4 MiB，两个独立来源一致，
+因此 **256 MiB 主存预算 / ~232 MiB 可用** 可信。
+
+## 对显存门禁的修正（重要）
+
+此前账本按 **128 MB VRAM、96 MB 纹理预算** 计算（`docs/vita-texture-tiers.md`）。真机 CDRAM 预算实测为
+**112 MiB**，同样 32 MiB 预留下，纹理预算应为 **80 MiB**。最重场景模型（含 alpha）是 **84.0 MB**，
+即 **超 4 MB**：先前基于 96 MB 的"通过"结论作废，需按 80 MiB 重算（候选手段：常驻字卡重排图集已计入、
+shell 维持 512、必要时 `ui` 降到 720）。
