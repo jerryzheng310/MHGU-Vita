@@ -38,3 +38,14 @@
 - v2 因此：写盘按 `ux0:/` → `ux0:/data/MHGU00045/`（先 mkdir）→ `urfs0:/` 依次尝试并把每个结果记进报告；
   同时用 `res_screen_show_lines()`（`res_screen.c` 新增，像素来自 `res_screen_font.h`）把关键数字画屏并保持 15 秒供拍照。
 - 产物：`build/memprobe/probe-v2/mhgu-memprobe.vpk`，37,294 字节，SHA-256 `1fd2aea8…`，TITLE_ID 仍为 MHGU00045（覆盖安装 v1）。
+
+## v4 实况（提交 29b3f9a）
+
+- 真机「黑屏数秒后回 LiveArea」的根因是画字函数自己的范围判断写反了：
+  `if (ch < FIRST || (unsigned)ch < FIRST + 96) return;` 对任何可打印 ASCII 都成立，于是每行一个字都不画。
+  现改为「只在 32..127 内才画」。
+- 帧不再固定停 15 秒：`rs_wait_start()` 用 `sceCtrlReadBufferPositive` 等 START（上限 120 秒），
+  读不到手柄就退化成整段保持，返回码进日志。
+- 写盘候选从 3 条增到 4 条，加入 `savedata0:/`（普通 title 真正有写权限的设备）；
+  本 SDK 没有 `sceAppUtilGetAppSaveDataRootPath`，所以不猜路径，只按设备名试并记录每条返回码。
+- 产物：`build/memprobe/probe-v4/mhgu-memprobe.vpk`，41,847 字节，SHA-256 `31403b90…`，TITLE_ID 仍 MHGU00045。
