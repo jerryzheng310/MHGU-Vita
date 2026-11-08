@@ -41,6 +41,8 @@
 #include <string.h>
 
 #include "res_screen.h"
+#include <psp2/ctrl.h>
+
 #include "res_screen_image.h"
 #include "res_screen_font.h"
 
@@ -49,6 +51,7 @@
 #define RS_FB_BYTES (RS_W * RS_H * 4u)
 #define RS_HOLD_MICROS 2000000u /* the game cannot continue; hold, but do not hang */
 #define RS_TEXT_HOLD_MICROS 15000000u /* a probe frame is meant to be read or photographed */
+#define RS_TEXT_WAIT_MICROS 120000000u /* hold a probe frame up to 120 s, or until START is pressed */
 #define RS_BG 0x18u              /* the same dark grey as before */
 
 /* Console-first, exactly like the runtime trace: the device console gets the line before
@@ -187,7 +190,10 @@ static void rs_draw_char(unsigned char *base, unsigned int x, unsigned int y, un
     unsigned int col;
     unsigned int ink;
 
-    if (ch < (char)RES_FONT_FIRST || (unsigned int)ch < RES_FONT_FIRST + 96u) {
+    /* v2/v3 had the second test the wrong way round (`< FIRST + 96`), so every printable character was
+       skipped and the frame came out blank: the device showed black for a moment and returned to LiveArea.
+       The mask holds ASCII 32..127, so a character is drawable only inside that window. */
+    if ((unsigned int)ch < RES_FONT_FIRST || (unsigned int)ch >= RES_FONT_FIRST + 96u) {
         return;                             /* outside the generated mask: draw nothing */
     }
     cell = ((unsigned int)ch - RES_FONT_FIRST) * RES_FONT_CELL_W;
@@ -207,6 +213,33 @@ static void rs_draw_char(unsigned char *base, unsigned int x, unsigned int y, un
             }
         }
     }
+}
+
+/* Holds the frame until START is pressed, so the numbers can be read or photographed instead of flashing
+ * past.  Input is polled with the real call; if the pad is not available the frame is still held for the
+ * full budget, because a held frame is the fallback that costs nothing. */
+static int rs_wait_start(unsigned int budget_micros)
+{
+    SceCtrlData pad;
+    unsigned int waited = 0u;
+    int rc;
+
+    while (waited < budget_micros) {
+        rc = sceCtrlReadBufferPositive(0x300, &pad, 1);
+        if (rc < 0) {
+            rs_log("[res-screen] sceCtrlReadBufferPositive rc=0x%x, holding instead", (unsigned)rc);
+            return (int)sceKernelDelayThread(budget_micros);
+        }
+        if ((pad.buttons & SCE_CTRL_START) != 0u) {
+            return 0;
+        }
+        rc = (int)sceKernelDelayThread(50000u);
+        if (rc < 0) {
+            return rc;
+        }
+        waited += 50000u;
+    }
+    return 0;
 }
 
 ResScreenStatus res_screen_show_lines(const char *const *lines, int count)
@@ -256,12 +289,9 @@ ResScreenStatus res_screen_show_lines(const char *const *lines, int count)
     fb.height = RS_H;
     RS_STEP(sceDisplaySetFrameBuf(&fb, SCE_DISPLAY_SETBUF_NEXTFRAME), "SetFrameBuf(lines)");
 
-    rs_log("[res-screen] %d text lines shown (scale %u, hold %u us)", count, scale,
-           (unsigned)RS_TEXT_HOLD_MICROS);
-    rc = (int)sceKernelDelayThread(RS_TEXT_HOLD_MICROS);
-    if (rc < 0) {
-        rs_log("[res-screen] delay(lines) failed rc=0x%x", (unsigned)rc);
-    }
+    rs_log("[res-screen] %d text lines shown (scale %u), waiting for START", count, scale);
+    rc = rs_wait_start(RS_TEXT_WAIT_MICROS);
+    rs_log("[res-screen] wait finished with rc=0x%x", (unsigned)rc);
     rc = 0;
 
 out:

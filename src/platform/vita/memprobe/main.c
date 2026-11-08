@@ -28,16 +28,24 @@
 #define GAME_POOL_B    891289600u                /* the map that failed with NO_MEMORY in v44 */
 #define GAME_POOL_C    (64u * 1024u * 1024u)
 
-/* Tried in order; the parent directory is created first where one is needed. */
-#define TARGET_COUNT   3
+/* Candidate paths, tried in order; a parent directory is created first where one is needed.
+ *
+ * A real Vita does not let a normal title write the ux0: root, and ux0:/data/<TITLE_ID>/ sits outside that
+ * sandbox too.  savedata0: is the device the system mounts for the title's own save slot; urfs0: exists
+ * only when the usbfilefs plug-in is loaded.  Vita3K accepts the first path, which is why v1/v2 produced a
+ * file under emulation and nothing on hardware.  Every attempt's return code is recorded, so whichever
+ * channel survives tells us which of these the device really accepts. */
+#define TARGET_COUNT   4
 static const char *const g_target[TARGET_COUNT] = {
     "ux0:/mhgu_mem_probe.txt",
     "ux0:/data/MHGU00045/mhgu_mem_probe.txt",
+    "savedata0:/mhgu_mem_probe.txt",
     "urfs0:/mhgu_mem_probe.txt",
 };
 static const char *const g_target_dir[TARGET_COUNT] = {
     0,
     "ux0:/data/MHGU00045",
+    0,
     0,
 };
 static int g_target_writable[TARGET_COUNT];
@@ -49,6 +57,7 @@ static int g_len;
 /* Headline lines, drawn on screen first so a photograph is enough. */
 #define HEAD_COUNT 5
 static char g_head[HEAD_COUNT][48];
+
 
 static void head_set(unsigned int row, const char *fmt, ...)
 {
