@@ -267,6 +267,30 @@ Vita3K 游戏内、堆请求时刻实测空闲 **~200 MiB**（116 MiB AOT 代码
    或在 SetBuffer 路径上区分"要检查容量的池"与"不检查的池"。
 4. 终止判据不变：真机跑一次 v51，读第一行 `[os-mem] … free now`（口径）+ 堆水位行。
 
+## v51 断言解码（2026-11-09，v52 = 修复）：不是内存，是线程核号
+
+**断言来源已完整解码**（v51 的 `[abort] result 0000f001`）：
+- `0xF001` = `R_INVALID_ENUM`（`kernel.h:16`），唯一活跃来源是 **`svc 08 CreateThread` 的核号检查**
+  （`SetMemoryAttribute` 分支从未触发——日志零命中；整个 trace 里 **只有这一次 svc 08**）。
+- 调用参数（trace.log:357）：`CreateThread(prio=0x2c, entry=0x24a1f3c, arg=0x256000b0[500MB池内], stack=0xd484aff0)`。
+  **这是游戏的第一个 guest 线程**（水库 worker；t101 等是本移植自己的 boot worker，不走 svc 08）。
+- 调用链：`f_d86xxx → f_a6b3c4 → f_a6b0e4 → f_15f013c(分配) → svc 08 → 拒绝 → SDK 断言机 → AbortImpl`。
+- 拒绝原因：`native_affinity_mask` 只认 core 0/1/2，游戏要的核（第 4 核或 nn 的"无偏好"负值）落进 default。
+
+**修复（v52，提交 34e2b43）**：`native_affinity_mask` 增加 `case 3 / -1 / -2 → USER_2`
+（Switch 第 4 核折叠到 Vita 第 3 用户核，调度器共享；负值不用 USER_ALL——否则 `GetThreadCoreMask`
+的逆映射会以 `R_INVALID_ENUM` 失败，制造新断言）。拒绝分支现在**打印被拒核号**。
+单 TU 严格旗标 rc 0；stamp v12。
+
+**注意**：thread_new 的 guest 线程路径（entry/arg/stack 桥接）从未被真实执行过——v52 的这次
+CreateThread 是它第一次跑。若它有问题，日志会显示（成功日志 `[kernel] CreateThread entry=…`）。
+
+**下一轮读数**：
+1. `[kernel] CreateThread entry=24a1f3c arg=256000b0 stack=d484aff0 prio=44 core=? -> handle`——**成功日志**
+   （顺带告诉我们游戏真正要的核号）；
+2. 线程跑起来后 **500 MB 池的水位应开始增长**（worker 用它的池干活了）；
+3. 下一个停止点是什么（thread_new 首跑、或更深的服务调用）。
+
 ## 环境备忘
 
 - 内存探针（可独立装机）：`build/memprobe/probe-v6/mhgu-memprobe.vpk`（TITLE_ID `MHGU00045`，
