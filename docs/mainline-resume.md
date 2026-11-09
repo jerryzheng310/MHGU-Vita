@@ -374,6 +374,29 @@ zip 内复验：stamp v13 ×1、affinity 日志串 ×1。
 主线的 v54（OpenDataStorageByDataId 回答 romfs）构建完成但**未装机验证**：
 `build/vita-vpk/experimental-v54/MHGU-Diagnostic54.vpk`（闸门过，详见 /tmp/full54.log）。
 
+## 全量 corpus 完成＋etc1-v1 资源包（2026-11-09 晚，子代理 3789cedc 执行、父会话复核）
+
+**批处理结果**（4 分片并发，断点续跑，父会话机械复核 3/3 抽查字节精确）：
+- 22,289 唯一 tex blob：**22,163 转换成功 + 126 未解**（109 个 stage `_CM` 头变体 `unresolved-texparse`
+  ＋17 个稀有格式 id），闸门 a–d 全过（ok 行的 blob 全量核对 0 缺失、0 无引用、0 临时文件残留）
+- **账本（实测，非估算）**：颜色 1,549,782,952 B ＋ alpha 666,842,656 B ＝ **2,216,625,608 B**
+  （2.06 GiB）；alpha 实际份额 **30.1%**（名字法 0.122 的 2.5 倍，字体卡结论在全库成立）
+- 33,059 个 blob 文件（22,163 颜色 + 10,896 alpha 双图），磁盘字节数＝账本数逐字节相等
+- 子代理两处写入（均经授权/复核）：etc1_convert.py 的 texparse 拒绝报告补丁（11 行）、
+  新增 tools/vita/make_resource_package_v2.py（--etc1-store）
+
+**资源包**：`build/vita-deploy/mhxx-resources-1.4.0-etc1-v1/MHGU-resources-1.4.0-etc1-v1.zip`
+= **14,571,498,075 B**，sha256 `799af588e362f9e45addb6deac8d4d8c90041f5bf583cb7ede3e2f01dceb667b`，
+68,598 成员（exefs 5 + romfs 35,531 + blobs 33,059 + manifest/report 3），ZIP_STORED，zip 内重读
+manifest 重算 total＝report＝磁盘，TITLE_ID MHGU00054 读回验证。
+
+**VPK 注册表补录**：v54 = `MHGU-Diagnostic54.vpk` 75,408,191 B，sha256
+`e2ae7555d684c96dcacb405f6dc5d50468f791de3f50f8a7f5ffca45c3041e4f`（此前注册表只记到 v53；
+内容闸门 diagnostic-v14/OpenDataStorageByDataId/grantable to the heap 各 ×1 已验）。
+
+**上机验证清单**：装 v54 VPK + etc1-v1 资源包，观察（1）`[fs] OpenDataStorageByDataId storage_id
+data_id` 日志行与后续读（虚拟 romfs 层的首次实测）；（2）v53 的 `0007d202` 断言是否越过后出现下一堵墙。
+
 ## 决定（2026-11-09）：v54 不测，资源机制以解包为主重构
 
 用户决定：v54（OpenDataStorageByDataId 直接回答 romfs）不符合资源线方向，不装机。
