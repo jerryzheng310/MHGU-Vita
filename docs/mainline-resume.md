@@ -43,6 +43,14 @@
   （`ec5aab68eb5e3d01`），归档阶段会拒绝；而 v10 与 v11 的 `main/`、`sdk/` **逐字节相同**，所以内容无差别。
 - **链接**：`build/vita-aot-game/production-native-v67/mhgugame-native.elf` link rc 0，160,115,444 B，
   `.text` 111.5 / `.rodata` 1.1 / `.bss` 3.2 MiB；`mhgu_os_mem_pools` 已在符号表，新日志串在 ELF 内。
+- **包装错误（2026-11-09）**：`MHGU00047` 装的是 **v67 的 ELF**——重打包脚本由 v46 复制而来，
+  里面 `production-native-v67` 的路径没改。日志因此呈现旧行为（堆整块 192 MiB → 剩 491,520 B → 池 0 授予），
+  与 `v47 的 eboot.bin` 里 `SHORT GROWTH` 出现 **0 次**、v68 ELF 里出现 1 次互相印证。
+  **教训：打包脚本必须带内容闸门**（`strings eboot.bin | grep -c "SHORT GROWTH"` ≥1 才继续），
+  已固化在 v48 的打包流程里，且压缩包**再从 zip 里读回 eboot 复验**。
+- 正确件：`build/vita-vpk/experimental-v48/MHGU-Diagnostic48.vpk`，**75,407,392 B**，
+  SHA-256 `e6ad94a5ad12d9fafbebdb42a1bf6ee4581de0aaa6b03176ee58c4296b9fd23f`，TITLE_ID `MHGU00048`；
+  zip 内 eboot 复验：`SHORT GROWTH` 1 次、`grantable to the heap` 1 次；param.sfo 三处已核。
 - **VPK**：`build/vita-vpk/experimental-v46/MHGU-Diagnostic46.vpk`，**75,407,856 B**，
   SHA-256 `b4c82a7eb85ff207fcb3f18bf523fa83ad6137f8f8ba16448ae7c85b4ea81dcd`，TITLE_ID `MHGU00046`，
   条目 `eboot.bin` + `sce_sys/param.sfo`（deflate、flag 0，与 v44 同构，中央目录校验通过）。
