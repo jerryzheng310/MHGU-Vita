@@ -53,6 +53,42 @@
   上一轮"已撤回"的说法是错的：那次替换是空操作，当时链接报"头集不匹配"是因为我把它**重复**加了一遍）。
   v67 是新档，所以记录的是 17 项头文件的当前哈希。
 
+## 本轮结果之二（2026-11-09，堆的短授予）
+
+上一轮日志证明：`SetHeapSize 0xC000000`（192 MiB）整块交出后，第一次池请求时只剩 491,520 B、可提交 0。
+所以这一轮把同一策略用到堆上（`src/aot/runtime/kernel.c` `heap_grow`）：
+
+- **上限先于"装得下"判断**：先按"可提交额度 − 32 MiB keep-back"取 **3/4** 作为堆的份额（页对齐向下），
+  再判 `need > user_rw`（后者只作为真实边界保留，不再是主判断）。
+- 超出份额时**短增长**：`new_size = heap_size + share`，日志打 `SHORT GROWTH` 并同时给出"游戏记录的字节数"。
+  堆顶之上**不映射**，越界写由桥接报出**它自己的地址**。
+- 零份额才拒绝（`grantable to the heap`），与 `os_mem.c` 的一页底线同一角色。
+- 严格旗标单 TU 编译 rc 0。
+
+产物：`switch-1.4-v68`（413 对象 rc0，`GAMELIB_ID 7a0d2ff5f685605a`）→
+`production-native-v68/mhgugame-native.elf`（link rc 0，160,115,556 B，`.text` 111.5 / `.rodata` 1.1 / `.bss` 3.2 MiB，
+`SHORT GROWTH` 串在 ELF 内）→ `build/vita-vpk/experimental-v47/MHGU-Diagnostic47.vpk`
+（75,407,856 B，SHA-256 `e887a6e3e90790446a8c2b0aa76119a765a0e053942e2e3d524262db1d26cbed`，TITLE_ID `MHGU00047`）。
+
+**期望的下一步读数**：`[kernel] SetHeapSize SHORT GROWTH: … asked, … committed (heap becomes N bytes,
+while the game records 201326592)`；N 应在 **~144 MiB** 量级（237 − 115.8 ≈ 121，其中 3/4 ≈ 91 给堆，
+加上已交的 0 起点；实际取决于测量时刻）。随后第一次池请求应拿到非零授予并打 `SHORT GRANT`。
+
+## 内存机制的准确定名（2026-11-09 讨论结论）
+
+"稀疏内存缓存"（首次触摸才提交）**在 Vita 上不存在**：无按需分页、用户态无缺页/异常回调、AOT 裸指针访问
+⇒ 未映射访问即进程终止，没有补救机会。能实现"正常游戏"的机制是三件套，且**只能建在文件读取这一层**
+（游戏的资产读全部经过 `fs.c`/`romfs.c`）：
+
+| 杠杆 | 作用 |
+| --- | --- |
+| 额度上限（堆 3/4 份额 + 池份额，每次请求重算） | 机器不死 |
+| 守卫间隙（堆顶之上、池尾之后不映射） | 越界变成带地址的 fault，而不是踩坏邻居 |
+| **场景驻留**（清单决定哪些 arc 在 `ux0` 上可见；轻量资源包即第一次落地） | 把需求真的降到额度以内 |
+| 有界 blob 缓存（`(arc, member)` 键、上限几十 MB、LRU，挂在读盘层） | 减少重复读盘；**不冒充内存** |
+
+正名：**显式驻留集 + 有界 blob 缓存 + 额度上限与守卫间隙**，不是"稀疏内存"。
+
 ## 环境备忘
 
 - 内存探针（可独立装机）：`build/memprobe/probe-v6/mhgu-memprobe.vpk`（TITLE_ID `MHGU00045`，
