@@ -286,19 +286,51 @@ static int aot_width_ok(uint32_t width)
 
 /* ---- view / backing lookups (call with the lock held) ------------------------------------------- */
 
+/* The scan below is the rule the rest of the bridge was written against: the first live view whose half-open
+   [guest, guest + size) holds the address.  It is also a walk over every MHGU_AOT_MAX_VIEWS slot on a guest
+   access, and the nn::os pools are about to make that table long, so the answer gets remembered.  An entry
+   names the slot it came from and the base that slot had, and re-reads the slot before answering: it returns
+   that slot only while the slot is live, still based where the entry says, and still long enough to hold the
+   address.  Live views cannot overlap -- every publish point checks aot_overlaps first -- so when those
+   three hold the scan would return this same slot: the cached answer is the scan's answer, not a second
+   opinion on it.  Nothing here has to be told when the table changes, which is the point.  Twelve places
+   publish or withdraw a view, and a forgotten invalidation is how this optimization usually goes wrong
+   quietly; an entry that outlives its view simply fails its own re-read. */
+#define AOT_VIEW_CACHE_SLOTS 4u
+
+typedef struct {
+    uint32_t slot;  /* the g_views index the answer came from */
+    uint32_t guest; /* the base that slot had when the answer was taken */
+} aot_view_cache_entry;
+
+static aot_view_cache_entry g_view_cache[AOT_VIEW_CACHE_SLOTS];
+
 static aot_view *view_at(uint32_t guest)
 {
+    aot_view_cache_entry *e = &g_view_cache[(guest >> 16) & (AOT_VIEW_CACHE_SLOTS - 1u)];
     uint32_t i;
+
+    if (e->guest != 0u) {
+        aot_view *v = &g_views[e->slot];
+
+        if (v->used != 0u && v->guest == e->guest && (uint64_t)guest >= (uint64_t)v->guest &&
+            (uint64_t)guest < (uint64_t)v->guest + (uint64_t)v->size) {
+            return v;
+        }
+    }
 
     for (i = 0u; i < MHGU_AOT_MAX_VIEWS; i++) {
         aot_view *v = &g_views[i];
 
         if (v->used != 0u && (uint64_t)guest >= (uint64_t)v->guest &&
             (uint64_t)guest < (uint64_t)v->guest + (uint64_t)v->size) {
+            e->slot = i;
+            e->guest = v->guest;
             return v;
         }
     }
-    return NULL;
+    e->guest = 0u; /* drop the entry: a base of zero means "empty" here, so a view mapped at guest zero */
+    return NULL; /* would never be cached, which costs a walk and can never be wrong */
 }
 
 static aot_backing *backing_of(const aot_view *view)

@@ -62,11 +62,14 @@ static uint32_t g_next;  // the next 2 MiB-aligned candidate address, the window
 static bool g_ready;
 static uint32_t g_alloced;      // bytes handed out, logged with every answer
 static uint32_t g_failures;     // requests refused, so a log line never looks like the first one
-// What the machine can really give, measured once from the bridge: free user memory less what the port still
-// needs for itself (its own views, the guest heap, stacks).  No host memory is treated as available.
+// What the machine can really give, measured from the bridge on every request: the free user memory it
+// reports already excludes what the port has mapped, and what the port still needs for itself is kept back
+// on top of that.  No host memory is treated as available, and a request is never accepted because a
+// measurement could not be had -- the run says out loud when it could not.
 #define OS_MEM_KEEP_BACK 0x02000000u  // 2 MiB * 16: room left for the bridge, heap growth and thread stacks
-static uint64_t g_commit_budget;      // 0 until measured
+static uint64_t g_commit_budget;      // free less the keep-back, as of the measurement in g_free_measured
 static uint64_t g_free_measured;      // the free user memory the bridge reported, printed with every refusal
+static bool g_budget_known;           // false when the query failed: nothing is enforced, and that is said
 static bool g_budget_logged;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -157,17 +160,30 @@ HLE_FUNC("_ZN2nn2os19AllocateMemoryBlockEPjj", os_allocate_memory_block) {
     OsMemBlock *slot;
     pthread_mutex_lock(&g_lock);
     if (!g_ready) { g_next = OS_MEM_WINDOW_BASE; g_ready = true; }
-    if (!g_budget_logged) {
+    /* The bridge's free figure already excludes everything it has mapped, so each request is checked against
+       the memory measured right now.  Striking one budget at the first request went wrong on the device: by
+       then the game's own 192 MB heap and its loaded modules had taken the pool, the measurement came back
+       at or under the keep-back, a budget of zero read as "no limit", and the port handed out 1090519040
+       bytes on a 512 MB machine without saying so.  One syscall per request is nothing next to the mapping
+       that follows it. */
+    {
         mhgu_aot_budget b;
-        g_budget_logged = true;
-        if (mhgu_aot_query_budget(&b).status == MHGU_AOT_OK && b.user_rw > OS_MEM_KEEP_BACK) {
-            g_free_measured = b.user_rw;
-            g_commit_budget = b.user_rw - OS_MEM_KEEP_BACK;
+        mhgu_aot_result q = mhgu_aot_query_budget(&b);
+
+        g_budget_known = q.status == MHGU_AOT_OK;
+        g_free_measured = g_budget_known ? b.user_rw : 0ull;
+        g_commit_budget = (g_budget_known && b.user_rw > OS_MEM_KEEP_BACK) ? b.user_rw - OS_MEM_KEEP_BACK
+                                                                           : 0ull;
+        if (!g_budget_logged || !g_budget_known) {
+            g_budget_logged = true;
+            LOG("[os-mem] %llu bytes of user memory free now, %llu of them committable, %u kept back for the "
+                "port, %u bytes asked (a Vita has 512 MB of RAM and host memory is not borrowed): %s\n",
+                (unsigned long long)g_free_measured, (unsigned long long)g_commit_budget, OS_MEM_KEEP_BACK,
+                request,
+                g_budget_known ? "measured from the kernel, not assumed by the port"
+                               : "BUDGET UNKNOWN, nothing enforced: the query failed, so this run cannot "
+                                 "claim it fits a Vita");
         }
-        LOG("[os-mem] commit budget %llu bytes: the bridge measured %llu bytes of free user memory and %u "
-            "bytes are kept back for the port itself (a Vita has 512 MB of RAM, and host memory is not "
-            "borrowed)\n", (unsigned long long)g_commit_budget, (unsigned long long)g_free_measured,
-            OS_MEM_KEEP_BACK);
     }
     if (out == 0u || request == 0u) {
         g_failures++;
@@ -190,13 +206,12 @@ HLE_FUNC("_ZN2nn2os19AllocateMemoryBlockEPjj", os_allocate_memory_block) {
     for (uint32_t k = 0; k < OS_MEM_BLOCKS; k++) used += (g_blocks[k].guest != 0u);
     slot = block_free_slot();
     if (slot == NULL || g_next > OS_MEM_WINDOW_END - size ||
-        (g_commit_budget != 0ull && (uint64_t)g_alloced + size > g_commit_budget)) {
+        (g_budget_known && (uint64_t)size + OS_MEM_KEEP_BACK > g_free_measured)) {
         g_failures++;
-        LOG("[os-mem] AllocateMemoryBlock refused: %u bytes asked, %llu of the %llu byte commit budget handed "
-            "out (%llu free measured, %u of %u slots used, window total %u of %u; failures %u)\n", size,
-            (unsigned long long)g_alloced, (unsigned long long)g_commit_budget,
-            (unsigned long long)g_free_measured, used, OS_MEM_BLOCKS, g_alloced, OS_MEM_WINDOW_SIZE,
-            g_failures);
+        LOG("[os-mem] AllocateMemoryBlock refused: %u bytes asked against %llu bytes free (%llu handed out so "
+            "far, %u of %u slots used, window total %u of %u; failures %u)\n", size,
+            (unsigned long long)g_free_measured, (unsigned long long)g_alloced, used, OS_MEM_BLOCKS,
+            g_alloced, OS_MEM_WINDOW_SIZE, g_failures);
         pools_report("a request was just refused");
         pthread_mutex_unlock(&g_lock);
         RET(OS_MEM_OUT_OF_RESOURCE);
@@ -218,8 +233,9 @@ HLE_FUNC("_ZN2nn2os19AllocateMemoryBlockEPjj", os_allocate_memory_block) {
     slot->size = size;
     g_next = taken + size;
     g_alloced += size;
-    LOG("[os-mem] AllocateMemoryBlock: %u bytes asked, %u bytes at guest %x (budget used %llu of %llu)\n",
-        request, size, taken, (unsigned long long)g_alloced, (unsigned long long)g_commit_budget);
+    LOG("[os-mem] AllocateMemoryBlock: %u bytes asked, %u bytes at guest %x (%llu handed out so far, %llu "
+        "free measured before it)\n", request, size, taken, (unsigned long long)g_alloced,
+        (unsigned long long)g_free_measured);
     if (((used + 1u) % 8u) == 0u) pools_report("every eighth pool");
     pthread_mutex_unlock(&g_lock);
     {  // The address goes back through the bridge, not a host pointer: the guest owns only this word.
