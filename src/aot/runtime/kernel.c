@@ -601,6 +601,17 @@ static int native_affinity_mask(int core) {
     case 0: return SCE_KERNEL_CPU_MASK_USER_0;
     case 1: return SCE_KERNEL_CPU_MASK_USER_1;
     case 2: return SCE_KERNEL_CPU_MASK_USER_2;
+    /* The Switch has four cores and this game asks for the fourth: its first guest thread (svc 08, the
+       reservoir worker, entry 0x24a1f3c, arg inside the 500 MB pool) was refused here and the game
+       answered that refusal with its own assertion -- the abort that ended every run since v51.  The
+       Vita hands user code three cores, so the fourth Switch core folds onto the third Vita one and
+       the scheduler shares it.  The nn SDK's negative ideal-core ids ("no preference"/"default") get
+       the same single core rather than USER_ALL, because GetThreadCoreMask's inverse must answer with
+       a singleton bit or it fails with R_INVALID_ENUM -- a new abort for a thread that only asked not
+       to care.  Anything else stays refused, and that refusal is now logged with the value. */
+    case 3: return SCE_KERNEL_CPU_MASK_USER_2;
+    case -1: return SCE_KERNEL_CPU_MASK_USER_2;
+    case -2: return SCE_KERNEL_CPU_MASK_USER_2;
     default: return -1;
     }
 }

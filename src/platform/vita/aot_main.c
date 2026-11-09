@@ -157,7 +157,7 @@ int main(void)
 
     // The one line that separates "main was reached" from "nothing was seen at all": it is written
     // before rt_boot_start, so a boot that never enters main cannot be mistaken for a boot that failed.
-    aot_log("[aot-main] aot diagnostic-v11 before rt_boot_start\n");
+    aot_log("[aot-main] aot diagnostic-v12 before rt_boot_start\n");
     {
         // The game's inputs are the five exefs blobs and the romfs tree, and the VPK carries none of them.
         // A missing or wrong resource is answered here with the exact reason and a clean exit, instead of
