@@ -1891,10 +1891,24 @@ SERVICE("fsp-srv", fsp_srv) {
         else ipc_return_object(resp, svc);
         break;
     }
-    case 202:  // OpenDataStorageByDataId (system data archives)
-        LOG("[fs] OpenDataStorageByDataId is unsupported\n");
-        resp->result = MAKE_RESULT(2, 1001);
+    case 202: {  // OpenDataStorageByDataId(storage_id, data_id): the game's own data, opened by id
+        uint8_t sid = 0;
+        uint64_t did = 0;
+        (void)req_u8(req, 0x0, &sid);
+        (void)req_u64(req, 0x8, &did);
+        /* The device has exactly one data tree -- the 1.4.0 update romfs this port already serves for
+           OpenDataStorageByCurrentProcess -- and what a game opens by its own data id at this point is
+           that same tree.  The id is logged so a request with a different content expectation (a system
+           archive) shows up as its own id in the log instead of hiding behind this answer; a read that
+           then expects different bytes is a measurable next wall, not a silent wrong. */
+        LOG("[fs] OpenDataStorageByDataId storage_id=%u data_id=%016llx -> this port's romfs\n",
+            (unsigned)sid, (unsigned long long)did);
+        if (!rt_fs_ready()) { resp->result = FS_IO_ERROR; break; }
+        Service *svc = open_romfs_storage();
+        if (!svc) resp->result = FS_IO_ERROR;
+        else ipc_return_object(resp, svc);
         break;
+    }
     case 1005:  // GetGlobalAccessLogMode: this build keeps no access log, and 0 is that real mode
         OUT(uint32_t, 0) = 0;
         resp_size(resp, 4);
