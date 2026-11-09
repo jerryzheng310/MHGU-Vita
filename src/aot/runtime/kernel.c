@@ -1607,18 +1607,36 @@ static void svc_impl(Cpu *c, uint32_t imm, uint32_t pc) {
         }
         t = (KThread *)o;
         mask = ((uint64_t)r[3] << 32) | (uint64_t)r[2];  // the full 64-bit mask the guest asked for
-        nmask = native_affinity_mask((int)r[1]);  // evaluated first, so the shift below is never out of range
-        if (nmask < 0 || mask != (1ull << (unsigned)(int)r[1])) {
+        nmask = native_affinity_mask((int)r[1]);
+        {
+            /* The singleton the guest asked for, or 0 for a negative core id: a shift is only defined
+               for 0..63, and the fourth-core fold lets a negative id reach this check, so the shift is
+               guarded rather than assumed (the old comment saying nmask had already ruled those out
+               stopped being true when -1/-2 gained a mapping). */
+            uint64_t want = ((int)r[1] >= 0 && (int)r[1] < 64) ? (1ull << (unsigned)(int)r[1]) : 0ull;
+            if (nmask < 0 || mask != want) {
+                affinity_gk_unlock("svc SetThreadCoreMask");
+                r[0] = R_INVALID_ENUM;  // empty, multi-core, bit 3, the high half or an unusable core: refused
+                break;
+            }
+        }
+        if (!t->started && !t->finished) {
+            /* A set before StartThread is legal on the Switch and is this game's own pattern: it creates
+               the thread, pins the mask, then starts it.  There is no native thread to talk to yet and
+               none is needed -- thread_main reads t->core under this same lock at entry and applies it,
+               so recording the request here is the whole application.  Answering InvalidState here is
+               what ended the v52 run: the game checks the result and its own check aborted. */
+            t->core = (int)r[1];
             affinity_gk_unlock("svc SetThreadCoreMask");
-            r[0] = R_INVALID_ENUM;  // empty, multi-core, bit 3, the high half or an unusable core: refused
+            r[0] = R_OK_;
             break;
         }
-        if (!t->started || t->finished || !t->native_uid_valid) {
+        if (t->finished || !t->native_uid_valid) {
             LOG("[kernel] SetThreadCoreMask refused: started=%d finished=%d uid_valid=%d uid=%d core=%d mask=%08x%08x\n",
                 (int)t->started, (int)t->finished, (int)t->native_uid_valid, (int)t->native_uid,
                 (int)t->core, (unsigned)r[3], (unsigned)r[2]);
             affinity_gk_unlock("svc SetThreadCoreMask");
-            r[0] = R_INVALID_STATE;  // not started, finished or no live UID: the setting is not applied
+            r[0] = R_INVALID_STATE;  // mid-startup (no live UID yet) or finished: the setting is not applied
             break;
         }
         // Success is any non-negative answer: the SDK returns the PREVIOUS mask (a USER_n bit such as
