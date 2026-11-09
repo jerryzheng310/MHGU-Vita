@@ -83,9 +83,12 @@ static int read_quoted(const char *line, const char *key_quoted,
      * because the value is display-only. */
     const char *p = find_key(line, key_quoted);
     unsigned n = 0;
-    if (!p || *p != '"')
+    /* the key pattern already ends with the value's opening quote: p is the first
+     * value byte, and the scan ends at the closing quote.  (Requiring a second
+     * opening quote here made every quoted read fail; the host replica of the real
+     * manifest caught it after the device could not parse a single row.) */
+    if (!p)
         return -1;
-    p++;
     while (*p && *p != '"' && n + 1u < out_cap) {
         out[n++] = *p++;
     }
