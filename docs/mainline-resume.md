@@ -374,6 +374,27 @@ zip 内复验：stamp v13 ×1、affinity 日志串 ×1。
 主线的 v54（OpenDataStorageByDataId 回答 romfs）构建完成但**未装机验证**：
 `build/vita-vpk/experimental-v54/MHGU-Diagnostic54.vpk`（闸门过，详见 /tmp/full54.log）。
 
+## v15 转向：删 romfs 层，ETC1 原生验证（2026-11-09 深夜，用户指令）
+
+用户决定："不需要PSV处理romfs这一层，把处理romfs层删掉，直接处理etc1，相关资源包放到
+data/mhxx，我需要验证的是完整etc1功能"。架构变化：
+- **删掉 romfs 兼容层**：fs.c 不再向 guest 服务 romfs（case 200/202 显式拒绝）；romfs.c/h 删除；
+  v15 主流程**不再启动 rt_boot_start**（游戏链不在本验证范围）
+- **ETC1 原生资源层**：etc1store 装在 ux0:/data/mhxx/etc1store/（manifest+blobs）；
+  src/platform/vita/etc1_store.c/.h（父会话手写）：分块扫 manifest（无堆/无逐字节 IO）、
+  每行 ok 记账、按名+精确字节核对 blob、取样本
+- **aot_main.c v15**：验证流程＝扫描（行数/ok/unresolved/blob_missing/size_mismatch/
+  alpha_missing/ledger_bytes 全日志）→ 失配即屏显退 2 → CDRAM 块（256KiB 对齐）全字节加载
+  → gxm_menu_show_etc1 上屏（L+R+Start 退出）→ 退 0
+- **gxm_menu.h 固定接口**：gxm_menu_show_etc1(data,w,h,mip_count,label)；纹理用
+  sceGxmTextureInitSwizzled + SCE_GXM_TEXTURE_FORMAT_ETC1_1BGR；ETC1 需
+  SCE_GXM_INITIALIZE_FLAG_EXTENDED_FORMAT（gxm_menu.c 初始化标志须检查/补充并记录）；
+  mip_count=1（level0；GXM 侧 ETC1 mip 布局问题留待渲染边界，不虚报）
+- **产物**：VPK v55（stamp "aot diagnostic-v15"，门：diagnostic-v15/etc1store/romfs layer deleted
+  各 ≥1）＋ MHGU-etc1store-1.4.0-v1.zip（只含 etc1store，解压到 ux0:/data/mhxx/）
+- 子代理 a809d6bd 执行：gxm_menu.c 实现、fs.c/romfs 删除、full55.sh、v3 打包器、门与哈希
+- 上机验证即装：v55 VPK + etc1store 包到 ux0:/data/mhxx/，看屏显与 aot.log
+
 ## 全量 corpus 完成＋etc1-v1 资源包（2026-11-09 晚，子代理 3789cedc 执行、父会话复核）
 
 **批处理结果**（4 分片并发，断点续跑，父会话机械复核 3/3 抽查字节精确）：

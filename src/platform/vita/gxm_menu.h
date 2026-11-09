@@ -27,4 +27,17 @@ bool gxm_menu_combo_held(void);
  * failure was logged (the console record is the message, exactly as in res_screen). */
 GxmMenuStatus gxm_menu_show(const char *const *lines, unsigned int nlines);
 
+/* Diagnostic v15 -- the ETC1-native verification display: etc1_data points at a fully
+ * loaded, byte-exact ETC1 blob (level 0 first, the encoder's plain block stream) in
+ * GPU-reachable memory; w/h are the converted level-0 dims; mip_count is 1 for this
+ * build (the GPU-side ETC1 mip layout stays open until the render boundary lands).
+ * The texture is initialised with sceGxmTextureInitSwizzled and
+ * SCE_GXM_TEXTURE_FORMAT_ETC1_1BGR, drawn through the same GXP pair and font path as
+ * gxm_menu_show, with label (folded like any menu text) naming the source member.
+ * SHOWN means at least one frame with the texture was presented.  The GXM context
+ * must be initialised with SCE_GXM_INITIALIZE_FLAG_EXTENDED_FORMAT, which ETC1
+ * requires -- gxm_menu.c checks and reports this, never silently. */
+GxmMenuStatus gxm_menu_show_etc1(const void *etc1_data, int w, int h,
+                                 unsigned int mip_count, const char *label);
+
 #endif /* MHGU_GXM_MENU_H */
