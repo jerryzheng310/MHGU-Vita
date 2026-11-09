@@ -16,16 +16,22 @@
 // Result and logs the reason with the SDK status and platform code; it never answers 0 for the address and
 // calls it OK.
 //
-// The hardware rule this file is written against: a Vita has 512 MB of RAM and 128 MB of VRAM, and this title
-// asks, as written for the Switch, for blocks of 500 MB and 891 MB (measured on the device).  Vita3K's host
-// memory is not a backstop: whatever is committed here has to fit a Vita, so the limit below comes from the
-// bridge's own measurement of free user memory rather than from an address window, and a request over it is
-// refused with the reason and the pools' real watermarks printed.  Refusing is not neutral either: a heap the
-// game registers and then cannot back keeps its mapped base null, and the next allocation from that heap is
-// the null `this` this file exists to prevent -- so the numbers printed at a refusal are the point of it:
-// they say how far the game got and how much of each pool it actually touched, which is what sizing the pools
-// (or committing them lazily, which this bridge cannot do yet: mhgu_aot_map commits and zeroes for real) has
-// to be decided from.
+// The hardware rule this file is written against: a Vita gives this title 256 MB of main memory (measured:
+// 232.6 MB free at start, read out of a device crash dump's BUDGET_INFO), and this title asks, as written for
+// the Switch, for blocks of 524288000, 891289600 and 67108864 bytes -- 500, 850 and 64 MiB exactly.  Those are
+// hard-coded constants of the game, not figures it derived from GetInfo, so nothing the port reports can talk
+// it into asking for less, and Vita3K's host memory is not a backstop either.  The rule implemented here is
+// therefore "the game's allocation succeeds": a request bigger than the machine is granted as much as is
+// committable right now rather than refused, because refusing is not neutral -- a heap the game registers and
+// cannot back keeps its mapped base null, and the next allocation from that heap is the null `this` this file
+// exists to prevent.
+//
+// A short grant stays honest in two ways.  The log prints the requested and the mapped size together and says
+// so whenever they differ; nothing is reported as the size the game asked for.  And every pool is followed by
+// an unmapped guard gap, so a game that writes past what exists faults at a stated address instead of quietly
+// corrupting the neighbouring pool -- and that fault address is the measurement of how much of its reservoir
+// the game really uses, which is the number that decides whether the reservoir may stay small.  Refusal
+// survives only as the last safety net: a request that cannot be given even one 2 MiB page.
 //
 // Blocks come from the gap between the guest heap and the alias window, the only such gap: nothing is mapped
 // between the heap views (the heap reached 0x14000000 of the 0xA8000000 HEAP_MAX *logical* extent) and the
@@ -39,6 +45,7 @@
 
 #include "aot_memory.h"
 #include "hle.h"
+#include "os_mem.h"
 #include "rt.h"
 
 // The kernel's own "no resource" answer, so a refused block reads like the refusal the game gets from
@@ -54,7 +61,8 @@
 
 typedef struct {
     uint32_t guest;  // 0 when the slot is free
-    uint32_t size;   // the size the block was handed out with, kept so Free can check it
+    uint32_t size;   // the bytes really mapped: a write past guest + size faults in the guard gap
+    uint32_t asked;  // the size the game asked for, so the difference is never lost from the log
 } OsMemBlock;
 
 static OsMemBlock g_blocks[OS_MEM_BLOCKS];
@@ -67,6 +75,14 @@ static uint32_t g_failures;     // requests refused, so a log line never looks l
 // on top of that.  No host memory is treated as available, and a request is never accepted because a
 // measurement could not be had -- the run says out loud when it could not.
 #define OS_MEM_KEEP_BACK 0x02000000u  // 2 MiB * 16: room left for the bridge, heap growth and thread stacks
+// What one pool may take of what is committable right now.  Halved per pool: the first request gets half, the
+// next a quarter, and so on, so no single request can empty the machine for the ones after it while every pool
+// is given something while a page of budget is left.  This is the one constant to raise once the watermarks
+// say which pool needs more; it is not tuned on a guess about the game.
+#define OS_MEM_SHARE_SHIFT 1u
+// Address space left unmapped after every pool.  A store past the end of a short grant lands here and faults
+// at a stated address; four pages of it means a run has to overshoot by 4 MiB before it could reach anything.
+#define OS_MEM_GUARD 0x00400000u
 static uint64_t g_commit_budget;      // free less the keep-back, as of the measurement in g_free_measured
 static uint64_t g_free_measured;      // the free user memory the bridge reported, printed with every refusal
 static bool g_budget_known;           // false when the query failed: nothing is enforced, and that is said
@@ -141,21 +157,30 @@ static void pools_report(const char *why) {
         if (g_blocks[i].guest == 0u) continue;
         block_watermark(&g_blocks[i], &used, &samples, &filled);
         if (used == 0xffffffffu) {
-            LOG("[os-mem]   pool %x is %u bytes: usage unknown, its borrow failed\n", g_blocks[i].guest,
-                g_blocks[i].size);
+            LOG("[os-mem]   pool %x has %u bytes mapped (the game asked for %u): usage unknown, its borrow "
+                "failed\n", g_blocks[i].guest, g_blocks[i].size, g_blocks[i].asked);
         } else {
-            LOG("[os-mem]   pool %x is %u bytes, used at least %u, %u of %u sampled words non-zero\n",
-                g_blocks[i].guest, g_blocks[i].size, used, filled, samples);
+            LOG("[os-mem]   pool %x has %u bytes mapped (the game asked for %u), used at least %u, %u of %u "
+                "sampled words non-zero\n", g_blocks[i].guest, g_blocks[i].size, g_blocks[i].asked, used,
+                filled, samples);
         }
         shown++;
     }
+}
+
+// The pool report at a moment chosen outside this file; os_mem.h says why that moment matters and why nothing
+// calls it yet.  pools_report does not lock: every caller inside this file already holds g_lock.
+void mhgu_os_mem_pools(const char *why) {
+    pthread_mutex_lock(&g_lock);
+    pools_report(why);
+    pthread_mutex_unlock(&g_lock);
 }
 
 // nn::os::AllocateMemoryBlock(u32 *out_address, u32 size)
 HLE_FUNC("_ZN2nn2os19AllocateMemoryBlockEPjj", os_allocate_memory_block) {
     uint32_t out = ARG(0), request = ARG(1);
     bool overflow = false;
-    uint32_t size, taken, used;
+    uint32_t size, grant, taken, used;
     mhgu_aot_result r;
     OsMemBlock *slot;
     pthread_mutex_lock(&g_lock);
@@ -194,24 +219,26 @@ HLE_FUNC("_ZN2nn2os19AllocateMemoryBlockEPjj", os_allocate_memory_block) {
         return;
     }
     size = align_up_2m(request, &overflow);
-    if (overflow || size == 0u || size > OS_MEM_WINDOW_SIZE) {
-        g_failures++;
-        LOG("[os-mem] AllocateMemoryBlock refused: %u bytes does not fit a block of the %u byte window "
-            "(failures %u)\n", request, OS_MEM_WINDOW_SIZE, g_failures);
-        pthread_mutex_unlock(&g_lock);
-        RET(OS_MEM_OUT_OF_RESOURCE);
-        return;
-    }
+    if (overflow) size = UINT32_MAX;  // more than a 32-bit window holds: grant the largest share that fits
     used = 0u;
     for (uint32_t k = 0; k < OS_MEM_BLOCKS; k++) used += (g_blocks[k].guest != 0u);
+    /* Grant, do not refuse (see the file header): one pool takes at most its share of what is committable now.
+       When the budget could not be measured nothing is clamped, as before, and that run already said out loud
+       that it cannot claim to fit a Vita. */
+    grant = size;
+    if (g_budget_known) {
+        uint64_t share = (g_commit_budget >> OS_MEM_SHARE_SHIFT) & ~(uint64_t)(OS_MEM_BLOCK_ALIGN - 1u);
+        if (grant > share) grant = (uint32_t)(share > UINT32_MAX ? UINT32_MAX : share);
+    }
+    grant &= ~(uint32_t)(OS_MEM_BLOCK_ALIGN - 1u);
     slot = block_free_slot();
-    if (slot == NULL || g_next > OS_MEM_WINDOW_END - size ||
-        (g_budget_known && (uint64_t)size + OS_MEM_KEEP_BACK > g_free_measured)) {
+    if (grant == 0u || slot == NULL ||
+        (uint64_t)g_next + (uint64_t)grant + OS_MEM_GUARD > (uint64_t)OS_MEM_WINDOW_END) {
         g_failures++;
-        LOG("[os-mem] AllocateMemoryBlock refused: %u bytes asked against %llu bytes free (%llu handed out so "
-            "far, %u of %u slots used, window total %u of %u; failures %u)\n", size,
-            (unsigned long long)g_free_measured, (unsigned long long)g_alloced, used, OS_MEM_BLOCKS,
-            g_alloced, OS_MEM_WINDOW_SIZE, g_failures);
+        LOG("[os-mem] AllocateMemoryBlock refused (last safety net): %u bytes asked, %u grantable against "
+            "%llu bytes free (%llu handed out so far, %u of %u slots used, window total %u of %u; failures %u)\n",
+            request, grant, (unsigned long long)g_free_measured, (unsigned long long)g_alloced, used,
+            OS_MEM_BLOCKS, g_alloced, OS_MEM_WINDOW_SIZE, g_failures);
         pools_report("a request was just refused");
         pthread_mutex_unlock(&g_lock);
         RET(OS_MEM_OUT_OF_RESOURCE);
@@ -220,22 +247,32 @@ HLE_FUNC("_ZN2nn2os19AllocateMemoryBlockEPjj", os_allocate_memory_block) {
     taken = g_next;
     // type 5 is the writable-data view type the bridge already reports for the heap views, so a
     // QueryMemory on this address reads the same kind of region as the main heap does.
-    r = mhgu_aot_map(taken, size, 5u, MHGU_AOT_PERM_R | MHGU_AOT_PERM_W);
+    r = mhgu_aot_map(taken, grant, 5u, MHGU_AOT_PERM_R | MHGU_AOT_PERM_W);
     if (r.status != MHGU_AOT_OK) {
         g_failures++;
         LOG("[os-mem] AllocateMemoryBlock: map of %x (%u bytes) failed: status %d platform %d (failures %u)\n",
-            taken, size, (int)r.status, r.platform_error, g_failures);
+            taken, grant, (int)r.status, r.platform_error, g_failures);
         pthread_mutex_unlock(&g_lock);
         RET(OS_MEM_OUT_OF_RESOURCE);
         return;
     }
     slot->guest = taken;
-    slot->size = size;
-    g_next = taken + size;
-    g_alloced += size;
-    LOG("[os-mem] AllocateMemoryBlock: %u bytes asked, %u bytes at guest %x (%llu handed out so far, %llu "
-        "free measured before it)\n", request, size, taken, (unsigned long long)g_alloced,
-        (unsigned long long)g_free_measured);
+    slot->size = grant;
+    slot->asked = request;
+    g_next = taken + grant + OS_MEM_GUARD;  // the guard gap is address space only: it is never mapped
+    g_alloced += grant;
+    if (grant < size) {
+        LOG("[os-mem] AllocateMemoryBlock SHORT GRANT: %u bytes asked, %u mapped at guest %x.  The game records "
+            "%u bytes for this pool, so the first write past %x faults in the guard gap instead of landing in "
+            "its neighbour; that fault address is the measurement of how much of the reservoir it uses (%llu "
+            "handed out so far, %llu free measured before it)\n", request, grant, taken, size, taken + grant,
+            (unsigned long long)g_alloced, (unsigned long long)g_free_measured);
+        pools_report("a pool was granted short");
+    } else {
+        LOG("[os-mem] AllocateMemoryBlock: %u bytes asked, %u mapped at guest %x (%llu handed out so far, %llu "
+            "free measured before it)\n", request, grant, taken, (unsigned long long)g_alloced,
+            (unsigned long long)g_free_measured);
+    }
     if (((used + 1u) % 8u) == 0u) pools_report("every eighth pool");
     pthread_mutex_unlock(&g_lock);
     {  // The address goes back through the bridge, not a host pointer: the guest owns only this word.
@@ -277,10 +314,11 @@ HLE_FUNC("_ZN2nn2os15FreeMemoryBlockEjj", os_free_memory_block) {
         return;
     }
     g_alloced -= slot->size;
-    LOG("[os-mem] FreeMemoryBlock: %x (%u bytes) released, window total %u of %u\n",
-        guest, slot->size, g_alloced, OS_MEM_WINDOW_SIZE);
+    LOG("[os-mem] FreeMemoryBlock: %x released, %u bytes mapped (%u asked for it, window total %u of %u)\n",
+        guest, slot->size, slot->asked, g_alloced, OS_MEM_WINDOW_SIZE);
     slot->guest = 0u;
     slot->size = 0u;
+    slot->asked = 0u;
     pthread_mutex_unlock(&g_lock);
     RET(RES_OK);
 }

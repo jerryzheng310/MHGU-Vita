@@ -22,14 +22,35 @@
 
 ## 下一步（按顺序）
 
-1. **改 `src/aot/hle/os_mem.c` 授予策略**：超额请求从"拒绝"改为授予 `min(请求, 分片额度)`；
-   池间留**守卫间隙**（不映射，越界即 fault）；日志同时打印**请求值与授予值**；水位在场景切换时也打印。
-2. **重档**：`build/mhgu-gen/switch-1.4-v11`（75 个 `sdk/*.c` 已在）→ `build/vita-aot-game/switch-1.4-v67`，413 对象，
-   `gamelib_id` 应仍为 `7a0d2ff5f685605a`（原生源已改，v66 的 manifest 必然不匹配，**不要绕过链接守卫**）。
-3. **链接 + 打包**：`gen_game.py link --archive-dir …v67 --out build/vita-aot-game/production-native-v67`，
-   VPK `MHGU-Diagnostic46.vpk` / TITLE_ID `MHGU00046`。
+1. ~~改 `src/aot/hle/os_mem.c` 授予策略~~ **已做（见下"本轮结果"）**。
+2. ~~重档 → v67~~ **已做**。
+3. ~~链接 + 打包 → `MHGU00046`~~ **已做**。
 4. **流式架构**：loader 线程 + 有界环形暂存 + 按场景清单预取 + CG 播放期间暂停预取（见 `vita-resource-budget.md` 第八节）。
 5. **测每帧资产请求率**：IO 轨迹（哪个 arc、何时、多少字节），用于定预取窗口。
+
+## 本轮结果（2026-11-09，步骤 1–3）
+
+- **授予策略**（`src/aot/hle/os_mem.c`）：请求超过可提交额度时**不再拒绝**，改为授予
+  `min(请求, 当前可提交额度 >> OS_MEM_SHARE_SHIFT)`（每个池最多拿当前额度的一半：第一个拿 1/2、下一个 1/4……
+  所以第一个请求不会占空机器，只要还剩一页就没有池会被饿死）。日志同时打印**请求值与映射值**，
+  不同时打 `SHORT GRANT` 并说明"越过映射尾会落进守卫间隙"。每池之后留 `OS_MEM_GUARD = 4 MiB` **不映射**；
+  拒绝只剩"连一页都给不出"这一条安全网。`pools_report` 现在逐行打印"映射 N（游戏要 M）"。
+  新增 `mhgu_os_mem_pools(const char *why)`（`src/aot/include/os_mem.h`）给场景切换用；**当前无调用者**
+  （村庄还没到，场景切换不可观测），头文件里写明这点。
+- **归档 v67**：`build/vita-aot-game/switch-1.4-v67`，**413 对象全 rc0**，`libmhgugame.a` 164,810,928 B，
+  `GAMELIB_ID 7a0d2ff5f685605a`（**未变**）。
+  注意：生成树要用 **`switch-1.4-v10`**，不是 resume 原写的 v11——v11 是对着另一套 `GAMELIB_SRCS` 生成的
+  （`ec5aab68eb5e3d01`），归档阶段会拒绝；而 v10 与 v11 的 `main/`、`sdk/` **逐字节相同**，所以内容无差别。
+- **链接**：`build/vita-aot-game/production-native-v67/mhgugame-native.elf` link rc 0，160,115,444 B，
+  `.text` 111.5 / `.rodata` 1.1 / `.bss` 3.2 MiB；`mhgu_os_mem_pools` 已在符号表，新日志串在 ELF 内。
+- **VPK**：`build/vita-vpk/experimental-v46/MHGU-Diagnostic46.vpk`，**75,407,856 B**，
+  SHA-256 `b4c82a7eb85ff207fcb3f18bf523fa83ad6137f8f8ba16448ae7c85b4ea81dcd`，TITLE_ID `MHGU00046`，
+  条目 `eboot.bin` + `sce_sys/param.sfo`（deflate、flag 0，与 v44 同构，中央目录校验通过）。
+  打包流水线：`vita-elf-create` → `vita-make-fself` → 按 v44 的 sfo **等长改字节**（`MHGU00044→46`、
+  `Diagnostic 45→46`，偏移 712/764/892）→ python `zipfile` 直接出 VPK（`vita-pack-vpk` 的 data-descriptor
+  问题因此绕开）。
+- `RUNTIME_HEADERS` 现含 `src/aot/include/os_mem.h` 与 `src/platform/vita/render_config.h`（v67 是新档，
+  所以这两项不会与旧 manifest 冲突）。
 
 ## 环境备忘
 
