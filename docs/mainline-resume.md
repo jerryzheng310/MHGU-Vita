@@ -344,6 +344,33 @@ zip 内复验：stamp v13 ×1、affinity 日志串 ×1。
 **下一轮读数**：`[fs] OpenDataStorageByDataId storage_id=? data_id=?` 的具体 ID；该会话上的
 `[fs] read`（读的是什么、多大）；worker 与主线程谁先到下一堵墙。
 
+## 资源转换管线（2026-11-09，用户指令：解包到最细＋降档采样＋ETC1，彻底）
+
+**已落地并证明**：
+- `tools/mhxx/etc1enc.c`（`ddbd11d`）：C 编码器。三处真 bug 在互逆测试中抓出并修复——块内像素序
+  （列主序，标准 ETC1 编号）、像素高位索引位址（bit i+16，不是 i+15）、**负 delta 符号扩展**
+  （`(uint32_t)(-1)<<24` 把基色 OR 成全白——对称测试图恰好全正 delta 才漏网）。修后：圆盘 39.3 dB、
+  交叉 40.5、竖直 46.3、随机噪声 13.1（ETC1 诚实地板）。位布局与 `tex.py` 的 3DS 实证解码器
+  **逐位互逆**（mirror 测试），全图回验经线性→3DS 块序重排完成。
+- `tools/mhxx/etc1_convert.py`（`8db1fcc`）：驱动。arc→member→TEX→**边长=√(level0/bpp)**
+  （vram_exact 需要的修法，已验证）→档位（ui/字卡 960、shell 512、其余 512）→编码器→
+  `blobs/<sha16>.etc1`(+`.a.etc1`)＋`manifest.jsonl`（**确切字节**＝构建期账本的输入）＋report。
+  未解格式报告不猜。编码器由驱动自动编译（freestanding，宿主头残缺的对策）。
+- **证明运行**（`build/mhgu-etc1/convert-v1`）：10 张字卡 614,488 B/张（与预测逐字节一致）；
+  RGB 白字形零误差；**字卡 alpha 真实 → 双图，常驻成本 12.29 MiB（不是 5.9）**——名字法 0.122
+  对字卡失效，数据检测才是对的。4 个未解＝BC 映射开放（0x17/0x13）。
+
+**下一步（资源线）**：
+1. 定 0x13/0x17/0x19/0x1f → bc1/bc3/bc4/bc5/bc7 的映射（每 id 抽样若干张用
+   `switch_tex._probe_candidates` 的评分定 majority；或 `--format-map` 显式）。
+2. 全量批处理：所有 arc → convert（BC 解码在 Python，慢但可行；批后台跑）→ 全量 manifest＝账本。
+3. vram_exact.py 的边长修法照转换器实现改，重跑 census（4,461 未解应收编）。
+4. 档位决策：常驻字卡 12.29 MiB 超 8 MB 占位——上调配额或字模重排图集。
+5. 运行期接线（与 NVN→GXM 主线合流）：纹理经内容哈希查转换存储，设备不解码。
+
+主线的 v54（OpenDataStorageByDataId 回答 romfs）构建完成但**未装机验证**：
+`build/vita-vpk/experimental-v54/MHGU-Diagnostic54.vpk`（闸门过，详见 /tmp/full54.log）。
+
 ## 环境备忘
 
 - 内存探针（可独立装机）：`build/memprobe/probe-v6/mhgu-memprobe.vpk`（TITLE_ID `MHGU00045`，
