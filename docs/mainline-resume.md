@@ -299,6 +299,26 @@ zip 内复验：stamp v12 ×1、affinity 日志串 ×1。提交链：`34e2b43`�
 2. 线程跑起来后 **500 MB 池的水位应开始增长**（worker 用它的池干活了）；
 3. 下一个停止点是什么（thread_new 首跑、或更深的服务调用）。
 
+## v52 读数（2026-11-09 16:54）与 v53 修复（提交 b498f5a）
+
+**v52 成果**：`[kernel] CreateThread entry=24a1f3c arg=256000b0 stack=efec8ff0 prio=44 core=-2 -> 10c`
+——**guest 线程第一次真实创建成功**（游戏要的是 `core=-2`"默认核"，我们的折叠生效）。池/堆/容器
+全部按 v51 状态正常（9 池非空、[set] cmd 5 过、水位行在）。
+
+**新断言**：`result 0000fa01 (2001-0125)` = `R_INVALID_STATE`，链 `f_d86xxx → f_a6b3c4 → f_a6b0e4 →
+f_15effe0 → svc 0x0F`。trace 末行：`svc 0f r0=0000010c r1=00000002 r2=00000004` =
+**SetThreadCoreMask(handle=0x10c, core=2, mask=4)**，拒绝日志 `started=0 finished=0 uid_valid=0`。
+**根因：游戏用 Switch 的 Create→Set→Start 模式，我们要求线程已启动才能设亲和。**
+
+**v53 修复**（`b498f5a`，`kernel.c` case 0x0F）：
+1. **未启动的线程接受亲和设置**：记录 `t->core = r[1]` 即返回 OK——`thread_main` 在入口同一把锁下
+   读 `t->core` 并应用，记录即生效；`R_INVALID_STATE` 只留给"启动中无 UID"窗口与已结束线程。
+2. 顺带修 UB：负核号现在能过 affinity 检查（第 4 核折叠后），旧代码的 `1ull << (unsigned)-2`
+   移位无定义——改为 `want = (core 在 0..63) ? 1ull << core : 0` 后再比对。
+
+**下一轮读数**：`CreateThread` 成功后应见 `svc 09 StartThread` → worker（entry 0x24a1f3c）跑起来 →
+**500 MB 池水位应开始增长**（终止判据的关键测量）→ 下一个停止点。
+
 ## 环境备忘
 
 - 内存探针（可独立装机）：`build/memprobe/probe-v6/mhgu-memprobe.vpk`（TITLE_ID `MHGU00045`，
