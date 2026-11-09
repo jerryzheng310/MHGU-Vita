@@ -18,10 +18,42 @@
 
 /* -- tiny bounded value readers -------------------------------------------------- */
 
+/* Local substring search and length: the SDK's sceClibStrstr/sceClibStrnlen proved
+ * unreliable in the Vita3K HLE (the first v15 device run parsed 0 of 22,289 rows
+ * that the same logic in Python parses fully), so this file keeps no dependency on
+ * them.  sceClibMemset/Memcpy/Snprintf stay: the same run proved those work. */
+static const char *find_sub(const char *hay, const char *needle)
+{
+    const char n0 = needle[0];
+    if (n0 == 0)
+        return hay;
+    for (const char *p = hay; *p; p++) {
+        if (*p == n0) {
+            const char *q = p;
+            const char *r = needle;
+            while (*r && *q && *q == *r) {
+                q++;
+                r++;
+            }
+            if (*r == 0)
+                return p;
+        }
+    }
+    return NULL;
+}
+
+static unsigned local_strnlen(const char *s, unsigned cap)
+{
+    unsigned n = 0;
+    while (n < cap && s[n] != 0)
+        n++;
+    return n;
+}
+
 static const char *find_key(const char *line, const char *key_quoted)
 {
-    const char *p = sceClibStrstr(line, key_quoted);
-    return p ? p + sceClibStrnlen(key_quoted, 64) : NULL;
+    const char *p = find_sub(line, key_quoted);
+    return p ? p + local_strnlen(key_quoted, 64) : NULL;
 }
 
 static int read_number(const char *line, const char *key_quoted, SceSize *out)
@@ -68,10 +100,10 @@ static int read_quoted(const char *line, const char *key_quoted,
 static int row_parse(const char *line, Etc1Row *row)
 {
     char sha64[72];
-    if (sceClibStrstr(line, "\"status\": \"ok\"") == NULL)
+    if (find_sub(line, "\"status\": \"ok\"") == NULL)
         return -1;
     if (read_quoted(line, "\"sha256\": \"", sha64, sizeof sha64) != 0
-        || sceClibStrnlen(sha64, sizeof sha64) < ETC1_SHA16_LEN)
+        || local_strnlen(sha64, sizeof sha64) < ETC1_SHA16_LEN)
         return -1;
     if (read_number(line, "\"color_bytes\": ", &row->color_bytes) != 0
         || read_number(line, "\"alpha_bytes\": ", &row->alpha_bytes) != 0)
@@ -156,7 +188,7 @@ bool etc1_store_scan(const char *root, Etc1Totals *t, Etc1Row *sample,
 {
     char path[80];
     static char chunk[MANIFEST_CHUNK];
-    char line[384];
+    char line[640];
     SceUID fd;
     SceSize fill = 0;      /* bytes of the current partial line */
     SceSize carry = 0;     /* unconsumed bytes at the head of chunk */

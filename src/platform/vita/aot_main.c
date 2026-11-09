@@ -117,7 +117,7 @@ int main(void)
     SceSize cdram_bytes;
     const Etc1Row *first;
 
-    aot_log("[aot-main] aot diagnostic-v15 etc1 verification build (romfs layer deleted)\n");
+    aot_log("[aot-main] aot diagnostic-v16 etc1 verification build (local parser, CDRAM fallback)\n");
 
     if (!etc1_store_scan(ETC1_STORE_ROOT, &totals, sample, AOT_SAMPLE_WANT,
                          AOT_SAMPLE_MAX, &got)) {
@@ -130,7 +130,7 @@ int main(void)
             "size_mismatch=%u alpha_missing=%u ledger_bytes=%llu\n",
             (unsigned)totals.rows, (unsigned)totals.ok, (unsigned)totals.unresolved,
             (unsigned)totals.blob_missing, (unsigned)totals.size_mismatch,
-            (unsigned)totals.alpha_missing, totals.ok_bytes);
+            (unsigned)totals.alpha_missing, (unsigned)totals.ok_bytes);
     if (totals.ok == 0) {
         verify_failed("ETC1 STORE EMPTY", "manifest has no ok row", NULL);
         return 2;
@@ -161,9 +161,19 @@ int main(void)
     blk = sceKernelAllocMemBlock("etc1-sample", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
                                  cdram_bytes, NULL);
     if (blk < 0) {
-        aot_log("[aot-main] CDRAM alloc failed: rc=%d bytes=%u\n", (int)blk,
+        /* Vita3K was seen refusing one CDRAM request (res_screen logged 0x80024309
+         * and fell back itself); the menu's atlas proves USER_RW_UNCACHE works for
+         * GPU-read textures, so the sample falls back the same way, logged. */
+        aot_log("[aot-main] CDRAM alloc failed: rc=%d bytes=%u; falling back to USER_RW_UNCACHE\n",
+                (int)blk, (unsigned)cdram_bytes);
+        blk = sceKernelAllocMemBlock("etc1-sample",
+                                     SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+                                     cdram_bytes, NULL);
+    }
+    if (blk < 0) {
+        aot_log("[aot-main] texture-memory alloc failed: rc=%d bytes=%u\n", (int)blk,
                 (unsigned)cdram_bytes);
-        verify_failed("ETC1 VERIFY GPU MEMORY", "CDRAM block allocation failed", NULL);
+        verify_failed("ETC1 VERIFY GPU MEMORY", "texture block allocation failed", NULL);
         return 2;
     }
     {
