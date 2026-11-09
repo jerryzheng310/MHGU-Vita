@@ -26,10 +26,14 @@ from math import isqrt
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-sys.path.insert(0, str(ROOT / 'tools' / 'mhxx'))
 
-import arc as arcmod       # noqa: E402  (needs the sys.path line above)
-import switch_tex as stex  # noqa: E402
+
+def _load_local():
+    """Import the repo's own tools lazily (after extending sys.path inside main)."""
+    sys.path.insert(0, str(ROOT / 'tools' / 'mhxx'))
+    import arc as arcmod
+    import switch_tex as stex
+    return arcmod, stex
 
 FMT_BY_ID = {0x07: 'rgba8'}     # attested: the resident font cards and the raw members
 EXIT_REFUSED = 90
@@ -75,6 +79,7 @@ def parse_stdout(text: str) -> dict:
 
 
 def main(argv: list) -> int:
+    arcmod, stex = _load_local()
     ap = argparse.ArgumentParser()
     ap.add_argument('--arc', action='append', default=[], help='an .arc to convert (repeatable)')
     ap.add_argument('--out', required=True, help='output directory (must not exist)')

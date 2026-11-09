@@ -361,8 +361,11 @@ zip 内复验：stamp v13 ×1、affinity 日志串 ×1。
   对字卡失效，数据检测才是对的。4 个未解＝BC 映射开放（0x17/0x13）。
 
 **下一步（资源线）**：
-1. 定 0x13/0x17/0x19/0x1f → bc1/bc3/bc4/bc5/bc7 的映射（每 id 抽样若干张用
-   `switch_tex._probe_candidates` 的评分定 majority；或 `--format-map` 显式）。
+1. **映射进行中**（`tools/mhxx/fmt_map.py`，`/tmp/fmtmap1.log` 存证）：多数决按邻居 MAD。
+   已定：**0x13→bc1**（3/3，边距 3.6–6.3 vs 15–32）、**0x17→bc5**（3/3，6.0–16.1 vs 11–30.7）。
+   待采：0x19、0x1f（本轮样本未含）。**诚实疑点**：0x17 样本含 UI 名（button_festa），bc5 双通道
+   解码 RGB 会丢 B——MAD 量平滑度不量正确性；0x17=_NM=BC5 的普查证据支持 _NM 侧，UI 侧需扩样
+   （尤其找 0x17 的非 _NM 成员看 bc3 边距）再锁。
 2. 全量批处理：所有 arc → convert（BC 解码在 Python，慢但可行；批后台跑）→ 全量 manifest＝账本。
 3. vram_exact.py 的边长修法照转换器实现改，重跑 census（4,461 未解应收编）。
 4. 档位决策：常驻字卡 12.29 MiB 超 8 MB 占位——上调配额或字模重排图集。
