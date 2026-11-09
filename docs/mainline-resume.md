@@ -393,7 +393,20 @@ data/mhxx，我需要验证的是完整etc1功能"。架构变化：
 - **产物**：VPK v55（stamp "aot diagnostic-v15"，门：diagnostic-v15/etc1store/romfs layer deleted
   各 ≥1）＋ MHGU-etc1store-1.4.0-v1.zip（只含 etc1store，解压到 ux0:/data/mhxx/）
 - 子代理 a809d6bd 执行：gxm_menu.c 实现、fs.c/romfs 删除、full55.sh、v3 打包器、门与哈希
+- **产物（全部闸门过、父会话终验）**：
+  - VPK：`build/vita-vpk/experimental-v55/MHGU-Diagnostic55.vpk` 75,406,814 B，sha256
+    `1606e90ca9e6b3757739858247dcf75c886e5ec1ea86bdd26a36ea0d8729b9f3`（in-zip 门：
+    diagnostic-v15 1、etc1store 4、romfs layer deleted 4、MHGU00055）
+  - 资源包：`build/vita-deploy/mhxx-etc1store-v1/MHGU-etc1store-1.4.0-v1.zip` 2,228,895,740 B，
+    sha256 `072f210d1b8e625ab79c6b13ed010e17b55191b62491369dfe31a458da24d12c`，33,061 条目，
+    zip 内重读账本 2,216,625,608 逐字节吻合；**解压到 ux0:/data/mhxx/ 即装**
+  - EXTENDED_FORMAT 结论：原代码只允许 DEFAULT；已改为 DEFAULT|EXTENDED（0x10）透传
+    sceGxmInitialize，真机接受与否由 v15 的真实 rc 给出（v55 构建链 v77 archive）
+  - romfs.c/h 已删（git rm 随 e05d478 入库）；fs.c case 200/202 显式拒绝并记录；
+    gen_game.py NATIVE_SRCS 以 etc1_store.c 替换 romfs.c（v77：413 objects，GAMELIB_ID 不变）
 - 上机验证即装：v55 VPK + etc1store 包到 ux0:/data/mhxx/，看屏显与 aot.log
+  （期望日志：scan 行总数、blob_missing=0 size_mismatch=0、CDRAM 加载行、
+  gxm-menu 的 init flags=0x10 与 texture init rc、显示 SHOWN）
 
 ## 全量 corpus 完成＋etc1-v1 资源包（2026-11-09 晚，子代理 3789cedc 执行、父会话复核）
 
