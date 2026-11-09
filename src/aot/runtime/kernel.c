@@ -1456,6 +1456,8 @@ static void svc_impl(Cpu *c, uint32_t imm, uint32_t pc) {
         KThread *t;
         uint32_t handle;
         if (native_affinity_mask((int)r[4]) < 0) {
+            LOG("[kernel] CreateThread refused: ideal core %d (entry %x) has no Vita user core mapping\n",
+                (int)r[4], r[1]);
             r[0] = R_INVALID_ENUM;  // no Vita user core for that ideal core: refused before any allocation
             r[1] = 0;
             break;
