@@ -127,7 +127,7 @@ int main(void)
         return 2;
     }
     aot_log("[aot-main] etc1store scan: rows=%u ok=%u unresolved=%u blob_missing=%u "
-            "size_mismatch=%u alpha_missing=%u ledger_bytes=%llu\n",
+            "size_mismatch=%u alpha_missing=%u ledger_bytes=%u\n",
             (unsigned)totals.rows, (unsigned)totals.ok, (unsigned)totals.unresolved,
             (unsigned)totals.blob_missing, (unsigned)totals.size_mismatch,
             (unsigned)totals.alpha_missing, (unsigned)totals.ok_bytes);
