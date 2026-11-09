@@ -73,10 +73,20 @@ static uint32_t ngx_bit(unsigned int block) {
     return 1u << block;
 }
 
+/* The two flag sets the provider hands to sceGxmInitialize: the default set, and the
+default set plus EXTENDED_FORMAT (the ETC1 requirement).  Everything else is refused
+before any SDK call; the accepted value is passed through unchanged and the SDK's own
+rc is what records whether the device accepted it. */
+static bool ngx_init_flags_allowed(unsigned int flags) {
+    const unsigned int defaults = (unsigned int)SCE_GXM_INITIALIZE_FLAG_DEFAULT;
+    const unsigned int extended = (unsigned int)SCE_GXM_INITIALIZE_FLAG_EXTENDED_FORMAT;
+    return flags == defaults || flags == (defaults | extended);
+}
+
 static mhgu_aot_result ngx_validate(const NgxConfig *cfg) {
     unsigned int i;
     if (cfg == NULL ||
-        cfg->init.flags != (unsigned int)SCE_GXM_INITIALIZE_FLAG_DEFAULT ||
+        !ngx_init_flags_allowed(cfg->init.flags) ||
         cfg->init.displayQueueCallback == NULL ||
         cfg->init.displayQueueMaxPendingCount == 0u ||
         cfg->init.parameterBufferSize < NGX_PARAMETER_BUFFER_MIN ||
@@ -137,6 +147,9 @@ mhgu_aot_result ngx_start(const NgxConfig *cfg) {
     g_root.last_block = NGX_BLOCK_NONE;
     ngx_unlock();
 
+    /* The caller's flags go to the SDK unchanged (DEFAULT or DEFAULT|EXTENDED_FORMAT);
+       the entry point stays sceGxmInitialize, and whether the device accepts
+       EXTENDED_FORMAT is its real rc, recorded immediately below. */
     rc = sceGxmInitialize(&g_root.cfg.init);
 
     ngx_lock();

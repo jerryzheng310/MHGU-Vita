@@ -7,7 +7,11 @@
  * SDK rcs, never device-acceptance claims.
  *
  * Caller supplies real SceGxmInitializeParams and a real non-NULL display callback.
- * This provider requires flags == SCE_GXM_INITIALIZE_FLAG_DEFAULT, callback != NULL,
+ * This provider accepts flags == SCE_GXM_INITIALIZE_FLAG_DEFAULT or
+ * DEFAULT|SCE_GXM_INITIALIZE_FLAG_EXTENDED_FORMAT (the ETC1 requirement); the accepted
+ * value is passed to sceGxmInitialize unchanged and its real rc is recorded (a device
+ * that refuses EXTENDED_FORMAT shows up as that rc, never as a silent fallback).  Any
+ * other flag set is refused.  Also required: callback != NULL,
  * maxPending > 0, parameterBufferSize >= 0x40000, host >= SDK minimum, and non-zero
  * block bytes.  Callback/maxPending are provider policy, not SDK hard constraints;
  * no empty callback is installed.  Callback code/deps must live for the process.

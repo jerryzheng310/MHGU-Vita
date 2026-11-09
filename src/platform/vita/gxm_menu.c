@@ -50,6 +50,7 @@
 #define GXMM_MAX_COLS 96u /* 960 pixels / 10 pixel cells: the grid is exactly screen wide */
 #define GXMM_MARG_X 0u /* (960 - 96*10)/2; there is no room for a horizontal margin */
 #define GXMM_MARG_Y ((GXMM_H - GXMM_MAX_LINES * RES_FONT_CELL_H) / 2u) /* 140, fixed */
+#define GXMM_LABEL_Y 8u /* the ETC1 path's one text row sits at the top, over the quad */
 #define GXMM_MAX_QUADS (GXMM_MAX_LINES * GXMM_MAX_COLS)
 #define GXMM_VERT_BYTES (GXMM_MAX_QUADS * 4u * 24u)
 #define GXMM_IDX_BYTES (GXMM_MAX_QUADS * 4u * 2u)
@@ -121,6 +122,7 @@ static SceGxmColorSurface s_color;
 static SceGxmDepthStencilSurface s_depth;
 static const SceGxmValidRegion s_valid = {GXMM_W, GXMM_H};
 static SceGxmTexture s_tex;
+static SceGxmTexture s_etc1_tex; /* a descriptor over the caller's CDRAM; never freed here */
 static bool s_ctrl_fail_logged;
 
 /* The display queue was refused on the device (sceGxmDisplayQueueAddEntry returned
@@ -260,19 +262,21 @@ static unsigned int s_run_count;
  * py) lands exactly at (px/543, py/959), and the identity mvp in the shader passes the
  * position through untouched.  UVs are the glyph cell's exact slice of the 640x22 atlas
  * strip (u = cell/64 .. (cell+1)/64, v = 0..1), which the point filter samples without
- * bleeding past the cell. */
-static void gxmm_build_geometry(const char *const *lines, unsigned int nlines) {
+ * bleeding past the cell.  y_base places row 0 (the menu's fixed margin, or the ETC1
+ * label's top row) and vn_start/in_start let a caller append runs after geometry it
+ * already wrote (the ETC1 quad at indices 0..3). */
+static void gxmm_build_text(const char *const *lines, unsigned int nlines, unsigned int y_base,
+                            unsigned int vn_start, unsigned int in_start) {
     float *v = (float *)s_blks[B_VERTS].base;
     unsigned short *idx = (unsigned short *)s_blks[B_INDEX].base;
-    unsigned int vn = 0;
-    unsigned int in = 0;
+    unsigned int vn = vn_start;
+    unsigned int in = in_start;
     unsigned int row;
     unsigned int col;
     unsigned int run_vert;
     unsigned int run_idx;
     unsigned int run_count;
 
-    s_run_count = 0u;
     for (row = 0u; row < nlines; row++) {
         const char *line = (lines != NULL && lines[row] != NULL) ? lines[row] : "";
         run_vert = 0u;
@@ -307,7 +311,7 @@ static void gxmm_build_geometry(const char *const *lines, unsigned int nlines) {
             }
             cell = c - 32u; /* res_font_mask cell index: first character is 32 */
             x0 = (float)(GXMM_MARG_X + col * RES_FONT_CELL_W);
-            y0 = (float)(GXMM_MARG_Y + row * RES_FONT_CELL_H);
+            y0 = (float)(y_base + row * RES_FONT_CELL_H);
             u0 = (float)(cell * RES_FONT_CELL_W) / (float)RES_FONT_W;
             u1 = (float)(cell * RES_FONT_CELL_W + RES_FONT_CELL_W) / (float)RES_FONT_W;
             if (run_count == 0u) {
@@ -360,17 +364,68 @@ static void gxmm_build_geometry(const char *const *lines, unsigned int nlines) {
     }
 }
 
+/* The text menu: every row at the fixed margin, starting at vertex/index 0. */
+static void gxmm_build_geometry(const char *const *lines, unsigned int nlines) {
+    s_run_count = 0u;
+    gxmm_build_text(lines, nlines, GXMM_MARG_Y, 0u, 0u);
+}
+
+/* The ETC1 background: the whole screen as one triangle-strip quad, uv 0..1.  It uses
+   the same vertex/index tables and the same shader contract as the glyph quads (float4
+   position at offset 0, float2 uv at offset 16, stride 24), so it is the same geometry
+   mechanism with a different extent, not a second pipeline. */
+static void gxmm_build_etc1_quad(void) {
+    float *v = (float *)s_blks[B_VERTS].base;
+    unsigned short *idx = (unsigned short *)s_blks[B_INDEX].base;
+    static const float px[4] = {0.0f, (float)GXMM_W, (float)GXMM_W, 0.0f};
+    static const float py[4] = {0.0f, 0.0f, (float)GXMM_H, (float)GXMM_H};
+    static const float uu[4] = {0.0f, 1.0f, 1.0f, 0.0f};
+    static const float vv[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+    unsigned int k;
+
+    for (k = 0u; k < 4u; k++) {
+        v[k * 6u + 0u] = px[k] / 543.0f;
+        v[k * 6u + 1u] = py[k] / 959.0f;
+        v[k * 6u + 2u] = 0.0f;
+        v[k * 6u + 3u] = 1.0f;
+        v[k * 6u + 4u] = uu[k];
+        v[k * 6u + 5u] = vv[k];
+        idx[k] = (unsigned short)k;
+    }
+    s_runs[0].vert = 0u;
+    s_runs[0].idx = 0u;
+    s_runs[0].count = 4u;
+    s_run_count = 1u;
+}
+
+/* Quad first (run 0), then the label row at the top.  A NULL/empty label leaves the
+   quad alone: the texture is the message then. */
+static void gxmm_build_etc1_geometry(const char *label) {
+    gxmm_build_etc1_quad();
+    if (label != NULL && label[0] != '\0') {
+        gxmm_build_text(&label, 1u, GXMM_LABEL_Y, 4u, 4u);
+    }
+}
+
 /* Renders and presents one frame.  Returns the sceDisplaySetFrameBuf rc: 0 means the frame
-   was actually presented. */
-static int gxmm_render_frame(const char *const *lines, unsigned int nlines) {
+   was actually presented.  In ETC1 mode run 0 is the full-screen quad textured from the
+   ETC1 sampler; the label runs that follow are drawn with the font atlas, so the fragment
+   texture is switched between the two draws inside the one scene (scenesPerFrame is 1). */
+static int gxmm_render_frame(const char *const *lines, unsigned int nlines, bool etc1,
+                             const char *etc1_label) {
     int rc;
     unsigned int i;
+    unsigned int first_run = 0u;
     SceDisplayFrameBuf fb;
 
     /* The background fill is the CPU's job: the buffer is cleared before BeginScene and no
        clear call is needed as long as the target is memset. */
     memset(s_blks[B_COLOR].base, (int)GXMM_BG, GXMM_FB_BYTES);
-    gxmm_build_geometry(lines, nlines); /* rebuilding only the vertex (and index) data */
+    if (etc1) {
+        gxmm_build_etc1_geometry(etc1_label);
+    } else {
+        gxmm_build_geometry(lines, nlines); /* rebuilding only the vertex (and index) data */
+    }
 
     rc = sceGxmBeginScene(s_ctx, 0u, s_rt, &s_valid, NULL, NULL, &s_color, &s_depth);
     if (rc != 0) {
@@ -392,7 +447,30 @@ static int gxmm_render_frame(const char *const *lines, unsigned int nlines) {
     }
     /* One draw call per text run, always handed the real index pointer: Vita3K returned
        SCE_GXM_ERROR_INVALID_POINTER for a NULL indexData even when the count was implied. */
-    for (i = 0u; i < s_run_count; i++) {
+    if (etc1) {
+        rc = sceGxmSetFragmentTexture(s_ctx, 0u, &s_etc1_tex);
+        if (rc != 0) {
+            gm_log("[gxm-menu] set etc1 fragment texture failed rc=0x%x", (unsigned)rc);
+            return rc;
+        }
+        rc = sceGxmDraw(s_ctx, SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, SCE_GXM_INDEX_FORMAT_U16,
+                        (const unsigned short *)s_blks[B_INDEX].base + s_runs[0].idx,
+                        s_runs[0].count);
+        if (rc != 0) {
+            gm_log("[gxm-menu] draw etc1 quad failed rc=0x%x", (unsigned)rc);
+            return rc;
+        }
+        first_run = 1u;
+        if (first_run < s_run_count) {
+            /* The label: switch the same sampler back to the font atlas. */
+            rc = sceGxmSetFragmentTexture(s_ctx, 0u, &s_tex);
+            if (rc != 0) {
+                gm_log("[gxm-menu] set label fragment texture failed rc=0x%x", (unsigned)rc);
+                return rc;
+            }
+        }
+    }
+    for (i = first_run; i < s_run_count; i++) {
         rc = sceGxmDraw(s_ctx, SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, SCE_GXM_INDEX_FORMAT_U16,
                         (const unsigned short *)s_blks[B_INDEX].base + s_runs[i].idx,
                         s_runs[i].count);
@@ -510,7 +588,13 @@ static GxmMenuStatus gxmm_teardown(bool any_presented) {
     return any_presented ? GXM_MENU_SHOWN : GXM_MENU_UNAVAILABLE;
 }
 
-GxmMenuStatus gxm_menu_show(const char *const *lines, unsigned int nlines) {
+/* The shared body of gxm_menu_show and gxm_menu_show_etc1: one provider start, one
+   borrow, one block/patcher/GXP/font setup, one teardown.  etc1_data != NULL selects the
+   ETC1 texture and the quad; the text menu passes NULL and draws only glyph runs. */
+static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nlines,
+                                      const void *etc1_data, int etc1_w, int etc1_h,
+                                      unsigned int etc1_mip_count, const char *etc1_label) {
+    const bool etc1 = (etc1_data != NULL);
     NgxConfig cfg;
     NgxInfo info;
     mhgu_aot_result r;
@@ -537,7 +621,7 @@ GxmMenuStatus gxm_menu_show(const char *const *lines, unsigned int nlines) {
     bool combo_now;
     int rc;
 
-    if (lines == NULL) {
+    if (!etc1 && lines == NULL) {
         gm_log("[gxm-menu] null lines failed rc=0x%x", (unsigned)SCE_GXM_ERROR_INVALID_POINTER);
         return GXM_MENU_UNAVAILABLE;
     }
@@ -564,7 +648,19 @@ GxmMenuStatus gxm_menu_show(const char *const *lines, unsigned int nlines) {
        Both MHGU_AOT_OK and MHGU_AOT_ERR_ALREADY are usable: in the ALREADY case the provider
        already owns GXM and its own blocks are the live ones. */
     memset(&cfg, 0, sizeof cfg);
-    cfg.init.flags = (unsigned int)SCE_GXM_INITIALIZE_FLAG_DEFAULT;
+    /* Diagnostic v15 behaviour change, named in the log: the ETC1 path initializes GXM
+       with DEFAULT|EXTENDED_FORMAT (ETC1 requires EXTENDED_FORMAT), while the text menu
+       keeps DEFAULT.  The provider passes the accepted set to sceGxmInitialize unchanged
+       and records its real rc; a device that refuses EXTENDED_FORMAT shows up as that rc
+       instead of a silent fallback. */
+    cfg.init.flags = etc1
+        ? (unsigned int)(SCE_GXM_INITIALIZE_FLAG_DEFAULT |
+                         SCE_GXM_INITIALIZE_FLAG_EXTENDED_FORMAT)
+        : (unsigned int)SCE_GXM_INITIALIZE_FLAG_DEFAULT;
+    if (etc1) {
+        gm_log("[gxm-menu] etc1 init flags=0x%x (DEFAULT|EXTENDED_FORMAT for ETC1; text menu keeps 0x%x)",
+               (unsigned)cfg.init.flags, (unsigned)SCE_GXM_INITIALIZE_FLAG_DEFAULT);
+    }
     cfg.init.displayQueueMaxPendingCount = 2u;
     cfg.init.displayQueueCallback = gxmm_display_queue_cb;
     cfg.init.displayQueueCallbackDataSize = sizeof(void *);
@@ -594,6 +690,10 @@ GxmMenuStatus gxm_menu_show(const char *const *lines, unsigned int nlines) {
             gm_log("[gxm-menu] ngx_start failed rc=0x%x", (unsigned)r.platform_error);
         }
         return GXM_MENU_UNAVAILABLE;
+    }
+    if (r.status == MHGU_AOT_ERR_ALREADY && etc1) {
+        gm_log("[gxm-menu] provider was already initialized; ETC1 inherits that context's flags "
+               "(EXTENDED_FORMAT is not re-applied by this call)");
     }
 
     /* 2. Borrow the context.  From here on every exit path runs the full teardown, which
@@ -766,6 +866,44 @@ GxmMenuStatus gxm_menu_show(const char *const *lines, unsigned int nlines) {
         goto teardown;
     }
 
+    /* 6b. The ETC1 texture (diagnostic v15): a descriptor over the caller's fully-loaded,
+       byte-exact blob in CDRAM (aot_main owns that block and frees it after this call).
+       Swizzled layout, ETC1 1BGR, the converted level-0 dims and the caller's mip count,
+       then the same filter/address settings as the font atlas.  Every SDK rc is named; a
+       non-zero one takes the normal teardown path and returns UNAVAILABLE. */
+    if (etc1) {
+        memset(&s_etc1_tex, 0, sizeof s_etc1_tex);
+        gm_log("[gxm-menu] etc1 texture data=%08x %dx%d mips=%u format=ETC1_1BGR swizzled",
+               (unsigned)(uintptr_t)etc1_data, etc1_w, etc1_h, etc1_mip_count);
+        rc = sceGxmTextureInitSwizzled(&s_etc1_tex, etc1_data,
+                                       SCE_GXM_TEXTURE_FORMAT_ETC1_1BGR, (unsigned)etc1_w,
+                                       (unsigned)etc1_h, etc1_mip_count);
+        if (rc != 0) {
+            gm_log("[gxm-menu] etc1 texture init failed rc=0x%x", (unsigned)rc);
+            goto teardown;
+        }
+        rc = sceGxmTextureSetMinFilter(&s_etc1_tex, SCE_GXM_TEXTURE_FILTER_POINT);
+        if (rc != 0) {
+            gm_log("[gxm-menu] etc1 texture set min filter failed rc=0x%x", (unsigned)rc);
+            goto teardown;
+        }
+        rc = sceGxmTextureSetMagFilter(&s_etc1_tex, SCE_GXM_TEXTURE_FILTER_POINT);
+        if (rc != 0) {
+            gm_log("[gxm-menu] etc1 texture set mag filter failed rc=0x%x", (unsigned)rc);
+            goto teardown;
+        }
+        rc = sceGxmTextureSetUAddrMode(&s_etc1_tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
+        if (rc != 0) {
+            gm_log("[gxm-menu] etc1 texture set u addr failed rc=0x%x", (unsigned)rc);
+            goto teardown;
+        }
+        rc = sceGxmTextureSetVAddrMode(&s_etc1_tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
+        if (rc != 0) {
+            gm_log("[gxm-menu] etc1 texture set v addr failed rc=0x%x", (unsigned)rc);
+            goto teardown;
+        }
+    }
+
     /* 7. Uniforms through sceGxmSetUniformDataF: the vertex default buffer gets the
        identity mvp (resolved by name from the program, never guessed), the fragment default
        buffer gets the white tint.  The texture is a sampler parameter, and sampler slots
@@ -867,7 +1005,7 @@ GxmMenuStatus gxm_menu_show(const char *const *lines, unsigned int nlines) {
        release first) or the 600-frame budget runs out. */
     combo_was = gxm_menu_combo_held();
     for (unsigned int frame = 0u; frame < GXMM_FRAME_BUDGET; frame++) {
-        rc = gxmm_render_frame(lines, nlines);
+        rc = gxmm_render_frame(lines, nlines, etc1, etc1_label);
         if (rc == 0) {
             presented++;
         }
@@ -887,4 +1025,19 @@ GxmMenuStatus gxm_menu_show(const char *const *lines, unsigned int nlines) {
 
 teardown:
     return gxmm_teardown(presented > 0u);
+}
+
+GxmMenuStatus gxm_menu_show(const char *const *lines, unsigned int nlines) {
+    return gxmm_show_common(lines, nlines, NULL, 0, 0, 0u, NULL);
+}
+
+GxmMenuStatus gxm_menu_show_etc1(const void *etc1_data, int w, int h, unsigned int mip_count,
+                                 const char *label) {
+    if (etc1_data == NULL || w <= 0 || h <= 0 || mip_count == 0u) {
+        gm_log("[gxm-menu] etc1 invalid argument data=%08x %dx%d mips=%u rc=0x%x",
+               (unsigned)(uintptr_t)etc1_data, w, h, mip_count,
+               (unsigned)SCE_GXM_ERROR_INVALID_VALUE);
+        return GXM_MENU_UNAVAILABLE;
+    }
+    return gxmm_show_common(NULL, 0u, etc1_data, w, h, mip_count, label);
 }

@@ -1,4 +1,6 @@
-// fsp-srv: the RomFS as a real (virtual) storage image, save data and SD card backed by native files.
+// fsp-srv: save data and the SD card backed by native files.  The RomFS layer is deleted in this
+// build (diagnostic v15): no romfs image is built or served, and commands that would open one are
+// refused with the log line below instead of a silent empty storage.
 // Native I/O is the VitaSDK's sceIo interface (64-bit SceOff; SceUID 0 is a valid descriptor); a guest
 // buffer is only ever reached through mhgu_aot_read/write, never cast to a host pointer.
 #include <limits.h>
@@ -17,7 +19,6 @@
 
 #include "hle.h"
 #include "ipc.h"
-#include "romfs.h"
 #include "trace.h"
 
 #define FS_PATH_NOT_FOUND MAKE_RESULT(2, 1)
@@ -80,7 +81,6 @@ static bool resp_put(IpcResp *resp, uint32_t off, const void *src, uint32_t n) {
     return true;
 }
 static bool resp_u32(IpcResp *resp, uint32_t off, uint32_t v) { return resp_put(resp, off, &v, 4); }
-static bool resp_u64(IpcResp *resp, uint32_t off, uint64_t v) { return resp_put(resp, off, &v, 8); }
 static bool resp_i64(IpcResp *resp, uint32_t off, int64_t v) { return resp_put(resp, off, &v, 8); }
 
 // Guest buffers only through the real bridge; a failure is a real error, never a zero fill.
@@ -99,73 +99,6 @@ static bool guest_write(uint32_t addr, uint32_t n, const void *src) {
         return false;
     }
     return true;
-}
-
-// ------------------------------------------------------------------ IStorage (the RomFS image)
-static void storage(Service *s, IpcReq *req, IpcResp *resp) {
-    (void)s;
-    switch (req->cmd) {
-    case 0: {  // Read(offset, size) -> B buffer
-        uint64_t off, size;
-        if (!req_u64(req, 0, &off) || !req_u64(req, 8, &size)) { resp->result = FS_INVALID_ARG; break; }
-        IpcBuf *b = out_buf(req, 0);
-        if (!b || size > b->size || size > UINT32_MAX) { resp->result = FS_INVALID_ARG; break; }
-        if (!rt_fs_ready()) { resp->result = FS_IO_ERROR; break; }
-        uint64_t total = romfs_size();
-        if (off > total || size > total - off) { resp->result = FS_INVALID_ARG; break; }
-        uint8_t *buf = malloc(FS_IO_CHUNK);
-        if (!buf) { resp->result = FS_IO_ERROR; break; }
-        uint64_t done = 0;
-        bool ok = true;
-        while (done < size) {
-            uint64_t left = size - done;
-            uint32_t chunk = left > FS_IO_CHUNK ? FS_IO_CHUNK : (uint32_t)left;
-            RomfsIoResult r = romfs_read(buf, off + done, chunk);
-            if (r.status != ROMFS_IO_OK || r.done != chunk) {
-                LOG("[fs] romfs read +%llx %x: status %d native %d done %llu\n",
-                    (unsigned long long)(off + done), chunk, (int)r.status, r.native_error,
-                    (unsigned long long)r.done);
-                ok = false;
-                break;
-            }
-            uint64_t ga = b->addr + done;
-            if (ga > UINT32_MAX || !guest_write((uint32_t)ga, chunk, buf)) { ok = false; break; }
-            done += chunk;
-        }
-        free(buf);
-        if (!ok) { resp->result = FS_IO_ERROR; break; }
-        // The device has no environment, so the MHGU_LOG_FILES gate below can never fire there.  These sixteen lines
-        // are unconditional and bounded: they name the file and the range the game actually read, which is what
-        // decides whether a loader that later returns null was given the bytes it asked for.
-        {
-            static int reads;
-            if (reads < 16) {
-                const char *path = romfs_file_at(off);
-                LOG("[fs] read #%d %s +%llx %llu\n", reads, path ? path : "(unmapped)",
-                    (unsigned long long)off, (unsigned long long)size);
-                reads++;
-            }
-        }
-        if (ENV("MHGU_LOG_FILES")) {
-            const char *path = romfs_file_at(off);
-            if (path) LOG("[fs] read %s\n", path);
-        }
-        break;
-    }
-    case 4: {  // GetSize
-        if (!rt_fs_ready() || !resp_u64(resp, 0, romfs_size())) resp->result = FS_IO_ERROR;
-        break;
-    }
-    default:
-        LOG("[fs] IStorage cmd %u (unsupported)\n", req->cmd);
-        resp->result = FS_IO_ERROR;
-        break;
-    }
-}
-
-static Service *open_romfs_storage(void) {
-    if (!rt_fs_ready()) return NULL;
-    return service_new("IStorage(romfs)", storage, NULL);
 }
 
 // ------------------------------------------------------------------ native host-directory filesystem
@@ -1669,7 +1602,6 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
 
 static pthread_mutex_t g_root_lock = PTHREAD_MUTEX_INITIALIZER;
 static bool g_roots_ready;
-static char g_romfs_base[FS_ROOT_MAX];
 static char g_save_root[FS_ROOT_MAX];
 static char g_sdcard_root[FS_ROOT_MAX];
 
@@ -1681,10 +1613,18 @@ bool rt_fs_ready(void) {
 }
 
 bool rt_fs_set_roots(const RtFsRoots *roots) {
-    char romfs[FS_ROOT_MAX], save[FS_ROOT_MAX], sdcard[FS_ROOT_MAX];
-    if (!roots || !roots->romfs_base || !roots->save_root || !roots->sdcard_root) return false;
-    if (!canon_root(roots->romfs_base, romfs, sizeof romfs) ||
-        !canon_root(roots->save_root, save, sizeof save) ||
+    char save[FS_ROOT_MAX], sdcard[FS_ROOT_MAX];
+    static bool romfs_ignored;
+    if (!roots || !roots->save_root || !roots->sdcard_root) return false;
+    /* The RomFS layer is deleted in this build: roots->romfs_base is kept in the interface so
+       boot callers need no change, but it is accepted as-is and never stat'ed, scanned or
+       stored.  The one line below is the whole record of that decision. */
+    if (!romfs_ignored) {
+        romfs_ignored = true;
+        LOG("[fs] romfs layer deleted, root ignored (romfs_base=%s)\n",
+            roots->romfs_base ? roots->romfs_base : "(null)");
+    }
+    if (!canon_root(roots->save_root, save, sizeof save) ||
         !canon_root(roots->sdcard_root, sdcard, sizeof sdcard)) {
         LOG("[fs] native roots are not canonical device paths\n");
         return false;
@@ -1696,13 +1636,7 @@ bool rt_fs_set_roots(const RtFsRoots *roots) {
         return false;
     }
     bool ok = true;
-    SceIoStat st;
-    memset(&st, 0, sizeof st);
-    if (sceIoGetstat(romfs, &st) < 0 || !SCE_S_ISDIR(st.st_mode)) {
-        LOG("[fs] romfs base %s is missing or not a directory\n", romfs);
-        ok = false;
-    }
-    if (ok && !ensure_dir(save)) {
+    if (!ensure_dir(save)) {
         LOG("[fs] save root %s could not be created/verified\n", save);
         ok = false;
     }
@@ -1710,12 +1644,7 @@ bool rt_fs_set_roots(const RtFsRoots *roots) {
         LOG("[fs] sdcard root %s could not be created/verified\n", sdcard);
         ok = false;
     }
-    if (ok && !romfs_open(romfs, NULL, 0)) {
-        LOG("[fs] the base-only RomFS image could not be built from %s\n", romfs);
-        ok = false;
-    }
     if (ok) {
-        snprintf(g_romfs_base, sizeof g_romfs_base, "%s", romfs);
         snprintf(g_save_root, sizeof g_save_root, "%s", save);
         snprintf(g_sdcard_root, sizeof g_sdcard_root, "%s", sdcard);
         g_roots_ready = true;
@@ -1885,28 +1814,21 @@ SERVICE("fsp-srv", fsp_srv) {
     }
     case 200:
     case 203: {  // OpenDataStorageByCurrentProcess / OpenPatchDataStorageByCurrentProcess
-        if (!rt_fs_ready()) { resp->result = FS_IO_ERROR; break; }
-        Service *svc = open_romfs_storage();
-        if (!svc) resp->result = FS_IO_ERROR;
-        else ipc_return_object(resp, svc);
+        /* The RomFS layer is deleted: there is no storage to hand out, and a made-up service
+           would only move the failure to the first read.  The original error semantics
+           (FS_IO_ERROR) are kept; only the reason is now the deletion itself. */
+        LOG("[fs] romfs layer deleted: refusing IFileSystem cmd %u\n", (unsigned)req->cmd);
+        resp->result = FS_IO_ERROR;
         break;
     }
-    case 202: {  // OpenDataStorageByDataId(storage_id, data_id): the game's own data, opened by id
+    case 202: {  // OpenDataStorageByDataId(storage_id, data_id): no RomFS to answer with
         uint8_t sid = 0;
         uint64_t did = 0;
         (void)req_u8(req, 0x0, &sid);
         (void)req_u64(req, 0x8, &did);
-        /* The device has exactly one data tree -- the 1.4.0 update romfs this port already serves for
-           OpenDataStorageByCurrentProcess -- and what a game opens by its own data id at this point is
-           that same tree.  The id is logged so a request with a different content expectation (a system
-           archive) shows up as its own id in the log instead of hiding behind this answer; a read that
-           then expects different bytes is a measurable next wall, not a silent wrong. */
-        LOG("[fs] OpenDataStorageByDataId storage_id=%u data_id=%016llx -> this port's romfs\n",
-            (unsigned)sid, (unsigned long long)did);
-        if (!rt_fs_ready()) { resp->result = FS_IO_ERROR; break; }
-        Service *svc = open_romfs_storage();
-        if (!svc) resp->result = FS_IO_ERROR;
-        else ipc_return_object(resp, svc);
+        LOG("[fs] romfs layer deleted: refusing OpenDataStorageByDataId storage_id=%u "
+            "data_id=%016llx\n", (unsigned)sid, (unsigned long long)did);
+        resp->result = FS_IO_ERROR;
         break;
     }
     case 1005:  // GetGlobalAccessLogMode: this build keeps no access log, and 0 is that real mode

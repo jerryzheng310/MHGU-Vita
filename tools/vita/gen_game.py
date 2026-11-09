@@ -29,8 +29,8 @@ generate, archive, and link (link binds the fresh archive to the separate produc
              (src/aot/runtime/gamelib_static.c), the Vita platform leaves
              (src/platform/vita/platform_vita.c), the real kernel/dispatch
              runtime (src/aot/runtime/kernel.c, src/aot/runtime/dispatch.c) and
-             the fsp-srv file systems (src/aot/runtime/fs.c, src/aot/runtime/romfs.c)
-             into the same archive.
+             the fsp-srv save/SD filesystem (src/aot/runtime/fs.c) and the ETC1 store
+             (src/platform/vita/etc1_store.c) into the same archive.
              A static archive only: no link, no SDL/Vulkan/interpreter,
              no desktop runtime, no old A32 code, no VPK.  It is not a final ELF.
 
@@ -143,9 +143,9 @@ AOT_TOOLS = ('tools/gen.py', 'tools/lifter.py', 'tools/neon.py', 'tools/nso.py')
 AOT_HEADERS = ('runtime/cpu.h', 'runtime/vfp.h', 'runtime/neon_rt.h', 'runtime/gamelib.h')
 # Real native C compiled into the same ARM archive next to the game code: the guest memory bridge, the
 # kernel mutex leaf it locks, the NSO loader that maps through the bridge, the static game-code binder,
-# the Vita platform leaves, the kernel/dispatch/HLE/IPC runtime that drives the bridge, and the fsp-srv
-# file systems (fs.c/romfs.c).  These are runtime inputs, not generated C: they stay out of GAMELIB_SRCS
-# and are recorded by their real bytes/paths in
+# the Vita platform leaves, the kernel/dispatch/HLE/IPC runtime that drives the bridge, the fsp-srv
+# save/SD filesystem (fs.c) and the ETC1 store (etc1_store.c).  These are runtime inputs, not generated
+# C: they stay out of GAMELIB_SRCS and are recorded by their real bytes/paths in
 # the archive manifest.  Never stubbed.
 NATIVE_SRCS = ('src/platform/vita/aot_memory.c', 'src/platform/vita/native_mutex.c',
                'src/platform/vita/native_gxm.c',
@@ -158,7 +158,7 @@ NATIVE_SRCS = ('src/platform/vita/aot_memory.c', 'src/platform/vita/native_mutex
                'src/aot/runtime/trace.c',
                'src/aot/runtime/neon.c', 'src/aot/runtime/ipc.c',
                'src/aot/runtime/time.c',
-               'src/aot/runtime/fs.c', 'src/aot/runtime/romfs.c',
+               'src/aot/runtime/fs.c', 'src/platform/vita/etc1_store.c',
                'src/aot/hle/libc.c', 'src/aot/hle/abort.c', 'src/aot/hle/input.c',
                'src/aot/hle/movie.c',
                'src/aot/hle/nvn.c',
@@ -191,7 +191,7 @@ NATIVE_STRICT = ('src/platform/vita/aot_memory.c', 'src/platform/vita/native_gxm
                  'src/aot/runtime/trace.c',
                  'src/aot/runtime/neon.c', 'src/aot/runtime/ipc.c',
                  'src/aot/runtime/time.c',
-                 'src/aot/runtime/fs.c', 'src/aot/runtime/romfs.c',
+                 'src/aot/runtime/fs.c', 'src/platform/vita/etc1_store.c',
                  'src/aot/hle/libc.c', 'src/aot/hle/abort.c', 'src/aot/hle/input.c',
                  'src/aot/hle/movie.c',
                  'src/aot/hle/nvn.c',
@@ -227,8 +227,9 @@ def native_extra_flags(rel_src: str) -> list[str]:
     return flags + list(NATIVE_DEFINES) + list(NATIVE_PREINCLUDE)
 RUNTIME_HEADERS = ('src/aot/include/rt.h', 'src/aot/include/kernel.h', 'src/aot/include/platform.h',
                    'src/aot/include/os_mem.h',
-                   'src/aot/include/hle.h', 'src/aot/include/ipc.h', 'src/aot/include/romfs.h',
+                   'src/aot/include/hle.h', 'src/aot/include/ipc.h',
                    'src/aot/include/trace.h',
+                   'src/platform/vita/etc1_store.h',
                    'src/platform/vita/native_gxm.h',
                    'src/platform/vita/resource_check.h',
                    'src/platform/vita/res_screen.h',
@@ -774,7 +775,7 @@ def stage_archive(a: argparse.Namespace) -> None:
                               'native_gxm.c': 1,
                               'loader.c': 1, 'gamelib_static.c': 1, 'platform_vita.c': 1,
                               'kernel.c': 1, 'boot.c': 1, 'dispatch.c': 1, 'simd_int.c': 1, 'neon.c': 1,
-                              'ipc.c': 1, 'time.c': 1, 'fs.c': 1, 'romfs.c': 1, 'libc.c': 1,
+                              'ipc.c': 1, 'time.c': 1, 'fs.c': 1, 'etc1_store.c': 1, 'libc.c': 1,
                               'abort.c': 1, 'input.c': 1, 'movie.c': 1, 'lm.c': 1, 'am.c': 1, 'misc.c': 1, 'trace.c': 1},
         'native_sources': list(NATIVE_SRCS),
         'native_source_sha256': {rel_src: sha256_file(native_path(rel_src)) for rel_src in NATIVE_SRCS},
