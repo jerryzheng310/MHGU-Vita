@@ -324,6 +324,26 @@ zip 内复验：stamp v13 ×1、affinity 日志串 ×1。
 **下一轮读数**：`CreateThread` 成功后应见 `svc 09 StartThread` → worker（entry 0x24a1f3c）跑起来 →
 **500 MB 池水位应开始增长**（终止判据的关键测量）→ 下一个停止点。
 
+## v53 读数（2026-11-09 17:16）与 v54 修复（提交 28bb797）
+
+**成果**：
+- **水库 worker 线程跑起来了**：`t00000050` 在执行（主线程是 t45），`svc 25` → `svc 1c ArbitrateLock`
+  → 阻塞在 `0x256000ac`（**500 MB 池内的工作队列**，超时值是 nn 的特殊常量）——worker 等活干，正常。
+- 主线程推进到 applet 自控制器：`ISelfController cmd 1/11/12`。
+- SetThreadCoreMask 的 `R_INVALID_STATE` 消失（预启动接受生效）。
+
+**新断言（第三次）**：`[fs] OpenDataStorageByDataId is unsupported` → `result 0007d202 (2002-1001)`
+= 我们的 `MAKE_RESULT(2, 1001)`，游戏检查该结果即 abort。链：`a650a0 → 255xxxx(sdk fs) →
+9bc99c（容器/记录插入区）→ fsp-srv cmd 202`。**根因：fssrv 的按数据 ID 开存储没实现。**
+
+**v54 修复**（`28bb797`，`fs.c` case 202）：回答 `open_romfs_storage()`——设备上唯一的数据树
+（1.4.0 更新 RomFS，与 cmd 200 同后端；游戏此时按自己的数据 ID 开的就是这份更新数据）。
+**storage_id 与 data_id 记进日志**：若其实是系统档案请求（内容预期不同），下一次运行会以
+"读到的字节对不上"的可测失败暴露，而不是藏进成功。单 TU 严格旗标 rc 0，`--check` 0，stamp v14。
+
+**下一轮读数**：`[fs] OpenDataStorageByDataId storage_id=? data_id=?` 的具体 ID；该会话上的
+`[fs] read`（读的是什么、多大）；worker 与主线程谁先到下一堵墙。
+
 ## 环境备忘
 
 - 内存探针（可独立装机）：`build/memprobe/probe-v6/mhgu-memprobe.vpk`（TITLE_ID `MHGU00045`，
