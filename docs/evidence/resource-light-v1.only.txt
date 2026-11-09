@@ -1,0 +1,34 @@
+# MHGU 1.4.0 -- 轻量测试资源清单 v1（make_resource_package.py --only 的输入）
+#
+# 每行一个 romfs 相对前缀：等于文件名 = 单文件，等于目录名 = 整棵子树。'#' 开头是注释。
+# exefs 不在此列，也不会被过滤：src/platform/vita/resource_check.c 按精确字节数校验 5 个 exefs blob，
+# 少一个就是装完机才发现的错，所以打包器总是把 exefs 全量放入（21 MB）。
+#
+# 选入判据（现阶段主线 = 开机 → 标题/菜单 → 第一次真实绘制；不含村庄与战斗）：
+#   system/table/sa     启动期数据与表，合计 19 MB
+#   loc/arc/resident.arc 字体与常驻 UI（解压后 10x1024^2 RGBA8 字卡就在这里）
+#   loc/arc/title.arc    标题画面
+#   loc/arc/quest.arc、loc/arc/result.arc  小体积且开机路径可能问到的表
+#   arc/ui               UI 贴图（档位 960 的那一类）
+#   arc/shell            标题/菜单特效图集（effect\base\*_HQ_NOMIP，档位 512）
+#   arc/quest, facility, sound, debug  都 <1.2 MB，带上不亏
+#
+# 明确**不在**包里（缺了会以真实 open 失败报出来，不会静默）：
+#   movie/ 1.3 GB —— CG；要测 CG 请另加一行 romfs/nativeNX/movie
+#   arc/stage 4.5G、arc/enemy 1.7G、arc/player 563M、arc/weapon 327M、arc/village 228M、
+#   arc/ev 184M、arc/npc 70M、arc/otomo 68M —— 村庄与战斗用
+#   sound/ 197M 与 ger/spa/ita/fre/eng/chT/chS 各 ~345M —— 语音与各语言包
+#   loc/arc/quest 70M、loc/arc/npc 3.4M、loc/quest 15M
+romfs/nativeNX/system
+romfs/nativeNX/table
+romfs/nativeNX/sa
+romfs/nativeNX/loc/arc/resident.arc
+romfs/nativeNX/loc/arc/title.arc
+romfs/nativeNX/loc/arc/quest.arc
+romfs/nativeNX/loc/arc/result.arc
+romfs/nativeNX/arc/ui
+romfs/nativeNX/arc/shell
+romfs/nativeNX/arc/quest
+romfs/nativeNX/arc/facility
+romfs/nativeNX/arc/sound
+romfs/nativeNX/arc/debug

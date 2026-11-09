@@ -128,11 +128,37 @@ def check_tree(romfs: Path) -> list[tuple[str, int]]:
     return rels
 
 
+def read_only(path: Path) -> list[str]:
+    """The include list of a subset bundle: one source-relative prefix per line, '#' a comment.
+
+    A prefix matches a romfs file when it is the file itself or one of its directories, so
+    'romfs/nativeNX/arc/ui' takes that whole subtree and 'romfs/nativeNX/loc/arc/resident.arc' one file.
+    An entry matching nothing is refused rather than ignored: a silently dropped line is how a subset
+    bundle ends up missing the one arc the run needed.  exefs is NOT filtered -- resource_check.c verifies
+    every exefs blob by exact size on the device, so a partial exefs would only be found after install."""
+    entries: list[str] = []
+    try:
+        lines = path.read_text('utf-8').splitlines()
+    except OSError as exc:
+        io_die(f'cannot read {path}', exc)
+    for line in lines:
+        entry = line.strip()
+        if not entry or entry.startswith('#'):
+            continue
+        if entry.startswith('/') or entry.startswith('romfs/') is False:
+            die(f'only-list entry must be a romfs-relative path (romfs/...): {entry}')
+        entries.append(entry.rstrip('/'))
+    if not entries:
+        die(f'only list holds no entries: {path}')
+    return entries
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description='Pack the 1.4.0 resources into one ux0-relative zip.')
     ap.add_argument('--source', required=True, help='the unpacked update directory holding exefs/ and romfs/')
     ap.add_argument('--out', required=True, help='directory for the bundle (must not exist yet)')
     ap.add_argument('--name', default='MHGU-resources-1.4.0.zip')
+    ap.add_argument('--only', help='file of romfs/... prefixes: pack a subset (exefs always ships in full)')
     args = ap.parse_args()
 
     source = Path(args.source).resolve()
@@ -163,6 +189,32 @@ def main() -> None:
     if not (romfs / 'nativeNX').is_dir():
         die(f'romfs root has no nativeNX directory: {romfs}')
     rels = check_tree(romfs)
+
+    only: list[str] = []
+    only_sha = ''
+    if args.only:
+        only_path = Path(args.only).resolve()
+        if not only_path.is_file():
+            die(f'only list not found: {only_path}')
+        only = read_only(only_path)
+        _only_bytes, only_sha = sha256_of(only_path)
+        # The list is spelled the way the zip members are ('romfs/...'), while check_tree reports paths
+        # relative to the romfs directory itself: one strip puts both in the same space.
+        entries = [e[len('romfs/'):] for e in only]
+        kept: list[tuple[str, int]] = []
+        for rel, size in rels:
+            for entry in entries:
+                if rel == entry or rel.startswith(entry + '/'):
+                    kept.append((rel, size))
+                    break
+        for entry in entries:  # a prefix that matched nothing is a typo in the list, not an empty subtree
+            if not any(rel == entry or rel.startswith(entry + '/') for rel, _s in rels):
+                die(f'only-list entry matches no file in the tree: romfs/{entry}')
+        dropped = len(rels) - len(kept)
+        dropped_bytes = sum(s for _r, s in rels) - sum(s for _r, s in kept)
+        rels = kept
+        print(f'make_resource_package: subset from {args.only}: {len(rels)} romfs files kept, '
+              f'{dropped} files ({dropped_bytes} bytes) left out')
 
     bundle = out / args.name
     files = 0
@@ -202,6 +254,12 @@ def main() -> None:
                 'exefs': exefs_rows,
                 'romfs_files': len(rels),
                 'romfs_bytes': sum(size for _rel, size in rels),
+                'subset': bool(only),
+                'only_list': only,
+                'only_list_sha256': only_sha,
+                'subset_note': ('exefs is always complete (resource_check.c sizes); the romfs tree is '
+                                'filtered, so a file outside this list fails at open with a real error'
+                                if only else 'full 1.4.0 romfs'),
                 'files_total': files + 1,
                 'payload_bytes': payload,
                 'runtime_checks': {'max_depth': MAX_DEPTH, 'max_component': MAX_COMPONENT,

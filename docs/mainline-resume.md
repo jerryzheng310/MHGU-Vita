@@ -59,5 +59,14 @@
   画屏 + 写 `ux0:/data/mhxx/`，等 START 退出）。
 - 崩溃转储解析：`.psp2dmp` 是 **gzip + ELF CORE**；`gunzip` 后读 `PT_NOTE`：
   `MODULE_INFO`（模块基址）、`THREAD_REG_INFO`（r0 起于 word[4]，cpsr 在 word[20]）、`BUDGET_INFO`（分区预算）。
-- 构建工具：`tools/vita/gen_game.py`（`generate`/`archive`/`link`）；`tools/vita` 被 `.gitignore` 排除。
+- 构建工具：`tools/vita/gen_game.py`（`generate`/`archive`/`link`）；`tools/vita` 被 `.gitignore` 排除
+  （里面的文件都已被跟踪，`git add` 需要 `-f`）。
+- **轻量测试资源包**（现阶段的装机用包，307 MB = 全包 11.5 GiB 的 2.6%）：
+  `build/vita-deploy/mhxx-resources-light-v1/MHGU-resources-1.4.0-light-v1.zip`，
+  SHA-256 `70c23f6b2467f656394aa8f6b13b971e037883a3b9719d93614a36fb4c147836`，987 个成员（5 个 exefs +
+  981 个 romfs + 清单），ZIP_STORED、flag 0，与全包同构，解到 `ux0/`。清单与选入判据：
+  `docs/evidence/resource-light-v1.only.txt`（**不含** `movie/`＝CG、`stage/enemy/player/weapon/village/ev/npc/otomo`
+  ＝村庄与战斗、`sound/` 与各语言包＝语音）；缺文件会以真实 open 失败报出来，不会静默。
+  打包器新增 `--only <清单>`：前缀匹配，写错行会拒绝打包；**exefs 永不过滤**
+  （`resource_check.c` 按精确字节数校验 5 个 blob）。
 - `render_config.h` 已在 `RUNTIME_HEADERS` 内（HEAD 就有），`os_mem.h` 是 `a6f3fe4` 一起加进去的。
