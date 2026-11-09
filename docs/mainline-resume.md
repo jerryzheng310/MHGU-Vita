@@ -190,6 +190,39 @@ zip 内复验：`aot diagnostic-v9` 1 次、TITLE_ID/title 均为 49。资源包
 2. **堆水位**（只读日志，不改行为）：在池报告里顺带采样 `[HEAP_BASE, +kernel_heap_size())`。
    堆拿走 126 MiB 却没有任何用量数据；这个数字决定将来堆/池怎么再平衡。
 
+## v51（2026-11-09，提交 8c78d8f：一页下限 + 堆水位）
+
+**堆的控制语义（本轮问答的结论，先记下来）**：`SetHeapSize` 是请求或失败接口，**没有"实际大小"回执**——
+游戏永远记录它要的 192 MB，短授予对它不可见；它的分配器会照常在 `[HEAP_BASE, +192MB)` 发指针，
+发到授予之外的指针落在未映射区（堆顶守卫）。所以"控制堆"= 决定信念的哪一段由真内存背书；
+"不影响游戏"的条件是**授予 ≥ 真实用量**；不成立时失败也是带地址的 fault（可测，不静默）。
+证据：3DS 同引擎用 ≤124 MB 堆跑完整游戏；v50 水位显示池几乎全空。若水位证伪（用量 > ~180 MB 上限），
+才是流式架构的触发条件——用户已把这个定为终止判据：**"直到验证堆不能装在这点内存容量为止"**。
+
+更正一条错读：`[fs] read (unmapped) +11e72340` 的 `+11e72340` 是 **romfs 偏移**（`fs.c:144` 的
+`path?path:"(unmapped)"` 是"该偏移不在已索引文件里"，仅影响日志命名，不影响行为），**不是** guest 目标地址；
+"资产流式目的地是堆"未经证实——落点未知，堆水位正是要回答它。
+
+**代码**（`os_mem.c`，提交 8c78d8f）：
+1. **一页下限**：份额向下取整到 2 MiB 后若为 0、但实测空闲 ≥ 2 MiB，就给一页（可为这一页越过 keep-back；
+   keep-back 只塑形份额，不再把门）。安全网只剩字面意思：实测空闲不足一页。预期算术（按 v50 实测推演）：
+   500 MB 池拿 2 MiB → obj6 的表是真的；20 MB 与 850 MB 请求此时仍各拿一页（free 8.5/6.5 MB ≥ 2 MB）；
+   全部 9 个请求非空。
+2. **堆水位**（只读日志，不改行为）：`pools_report` 末尾追加一行
+   `heap %x is %u bytes (the game records more), used at least %u, %u of %u sampled words non-zero`
+   （借桥采样 `[HEAP_BASE, +kernel_heap_size())`，与池同法：1 KiB 一字、双向下界）。需要 `kernel.h`
+   （已加入 include；`kernel_heap_size()` 在 `kernel.h:196`，`HEAP_BASE` 在 `rt.h:37`）。
+3. 构建戳 v11（`aot_main.c`），打包闸门同时断言 stamp 与堆水位日志串。
+
+严格旗标单 TU 编译 rc 0。产物流水线：v71 归档 → 链接 → `MHGU00051.vpk`（脚本 `/tmp/full51.sh`，
+闸门：`aot diagnostic-v11` ≥1、`sampled words non-zero` ≥1、zip 内读回复验、sfo 三处 = 51）。
+
+**下一轮要读的**（按用户终止判据）：
+1. 每次池报告末尾的 `heap 8000000 is N bytes ... used at least X, Y of Z non-zero` —— **堆真实用量的第一手数**；
+2. 500/20/850 MB 三个请求是否都拿到一页（`SHORT GRANT ... 2097152 mapped`）；
+3. `[set] cmd 5` 是否通过、崩溃移到哪（obj7？水库第一次被用？还是跑得更远）；
+4. 若出现 `mhgu_aot: st32/st16 failed at guest 0x…` 带非零地址 → 那是守卫间隙在报告某个池/堆的越界点，即"用量超过授予"的实证。
+
 ## 环境备忘
 
 - 内存探针（可独立装机）：`build/memprobe/probe-v6/mhgu-memprobe.vpk`（TITLE_ID `MHGU00045`，
