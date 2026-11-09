@@ -215,7 +215,10 @@ mhgu_aot_result rt_boot_start(const RtBootPaths *paths) {
         extern void fntrace_set(uint32_t lo, uint32_t hi, int n, uint32_t r0_lo, uint32_t r0_hi);
         // One window only: fntrace_set has a single global range.  This is the container method that answered
         // "not found" (it returns 0 when *(this+0x58) is null), and the trace prints that field for each call.
-        fntrace_set(0x9bc00cu, 0x9bc1ecu, 40, 0u, 0u);
+        // The reader already told us its state ([this+0x58] == 0); the open question is whether any of the
+        // five methods that WRITE [obj+0x58] ever ran on that object.  One window covers the writers
+        // (0x9bbc0c..0x9bbf40) and the reader (0x9bc00c), so the log shows the order they happened in.
+        fntrace_set(0x9bbc00u, 0x9bc1ecu, 80, 0u, 0u);
     }
 
     roots.romfs_base = g_boot.romfs;
