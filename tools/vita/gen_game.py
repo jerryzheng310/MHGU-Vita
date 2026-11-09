@@ -226,6 +226,7 @@ def native_extra_flags(rel_src: str) -> list[str]:
     flags: list[str] = list(NATIVE_CFLAGS) if rel_src in NATIVE_STRICT else []
     return flags + list(NATIVE_DEFINES) + list(NATIVE_PREINCLUDE)
 RUNTIME_HEADERS = ('src/aot/include/rt.h', 'src/aot/include/kernel.h', 'src/aot/include/platform.h',
+                   'src/aot/include/os_mem.h',
                    'src/aot/include/hle.h', 'src/aot/include/ipc.h', 'src/aot/include/romfs.h',
                    'src/aot/include/trace.h',
                    'src/platform/vita/native_gxm.h',

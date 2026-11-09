@@ -49,8 +49,9 @@
   打包流水线：`vita-elf-create` → `vita-make-fself` → 按 v44 的 sfo **等长改字节**（`MHGU00044→46`、
   `Diagnostic 45→46`，偏移 712/764/892）→ python `zipfile` 直接出 VPK（`vita-pack-vpk` 的 data-descriptor
   问题因此绕开）。
-- `RUNTIME_HEADERS` 现含 `src/aot/include/os_mem.h` 与 `src/platform/vita/render_config.h`（v67 是新档，
-  所以这两项不会与旧 manifest 冲突）。
+- `RUNTIME_HEADERS` 本轮只多了一项：**`src/aot/include/os_mem.h`**（`render_config.h` 早就在里面，
+  上一轮"已撤回"的说法是错的：那次替换是空操作，当时链接报"头集不匹配"是因为我把它**重复**加了一遍）。
+  v67 是新档，所以记录的是 17 项头文件的当前哈希。
 
 ## 环境备忘
 
@@ -59,4 +60,4 @@
 - 崩溃转储解析：`.psp2dmp` 是 **gzip + ELF CORE**；`gunzip` 后读 `PT_NOTE`：
   `MODULE_INFO`（模块基址）、`THREAD_REG_INFO`（r0 起于 word[4]，cpsr 在 word[20]）、`BUDGET_INFO`（分区预算）。
 - 构建工具：`tools/vita/gen_game.py`（`generate`/`archive`/`link`）；`tools/vita` 被 `.gitignore` 排除。
-- `render_config.h` 尚未纳入 `RUNTIME_HEADERS`（下次有意重档时一并加，本次加了会与 v66 manifest 冲突）。
+- `render_config.h` 已在 `RUNTIME_HEADERS` 内（HEAD 就有），`os_mem.h` 是 `a6f3fe4` 一起加进去的。
