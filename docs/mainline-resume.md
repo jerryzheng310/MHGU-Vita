@@ -285,6 +285,14 @@ Vita3K 游戏内、堆请求时刻实测空闲 **~200 MiB**（116 MiB AOT 代码
 **注意**：thread_new 的 guest 线程路径（entry/arg/stack 桥接）从未被真实执行过——v52 的这次
 CreateThread 是它第一次跑。若它有问题，日志会显示（成功日志 `[kernel] CreateThread entry=…`）。
 
+**v52 最终产物**（第一次构建被自己的闸门拦下：重试 edit 时漏了日志行——"gate affinity-log: 0"——
+补上后重跑；教训：**多块 edit 被 read-before-edit 拦截后重试，必须逐块核对是否全部带上**）：
+`switch-1.4-v73`（413 对象，gid 不变）→ `production-native-v73`（link rc 0）→
+`build/vita-vpk/experimental-v52/MHGU-Diagnostic52.vpk`，**75,408,270 B**，
+SHA-256 `276f865cf12c426f759ecdacc5d601a3735a1f6cc49604103fc78de1ea82ca11`，TITLE_ID `MHGU00052`；
+zip 内复验：stamp v12 ×1、affinity 日志串 ×1。提交链：`34e2b43`（核映射）→ `c796275`（日志行）→
+`a1e0e64`（行尾空白，`--check` 这次逐项核对为 0）。
+
 **下一轮读数**：
 1. `[kernel] CreateThread entry=24a1f3c arg=256000b0 stack=d484aff0 prio=44 core=? -> handle`——**成功日志**
    （顺带告诉我们游戏真正要的核号）；
