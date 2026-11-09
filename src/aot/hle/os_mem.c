@@ -74,7 +74,14 @@ static uint32_t g_failures;     // requests refused, so a log line never looks l
 // reports already excludes what the port has mapped, and what the port still needs for itself is kept back
 // on top of that.  No host memory is treated as available, and a request is never accepted because a
 // measurement could not be had -- the run says out loud when it could not.
-#define OS_MEM_KEEP_BACK 0x02000000u  // 2 MiB * 16: room left for the bridge, heap growth and thread stacks
+/* What is held back from the measured free figure before anything is grantable.  It was 32 MiB, and the
+   first run with short grants showed that reserve is what bound: "14680064 bytes asked, 0 grantable against
+   35774464 bytes free" -- 2,220,032 committable, half of it 1,110,016, rounded down to a page, zero.  The
+   machine had the memory; the reserve refused it.  The reserve only has to cover what THIS port allocates
+   for itself (bridge bookkeeping, its own buffers, its stacks): the game's code and .bss are already out of
+   the free figure the kernel reports, so they are not covered here and never were.  If the port ever runs
+   out, it shows up as an honest map failure in its own log line, not as silent corruption. */
+#define OS_MEM_KEEP_BACK 0x00800000u  // 8 MiB, four 2 MiB pages: the port's own allocations only
 // What one pool may take of what is committable right now.  Halved per pool: the first request gets half, the
 // next a quarter, and so on, so no single request can empty the machine for the ones after it while every pool
 // is given something while a page of budget is left.  This is the one constant to raise once the watermarks

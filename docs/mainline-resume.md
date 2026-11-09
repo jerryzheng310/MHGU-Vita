@@ -97,6 +97,33 @@ while the game records 201326592)`；N 应在 **~144 MiB** 量级（237 − 115.
 
 正名：**显式驻留集 + 有界 blob 缓存 + 额度上限与守卫间隙**，不是"稀疏内存"。
 
+## 本轮结果之三（2026-11-09，v48 读数 → v49 只动一个常量）
+
+**v48（首个装上新代码的包）读数**：堆 `SHORT GROWTH: 201,326,592 asked, 126,197,760 committed`；
+池 #1 要 67,108,864 给 **20,971,520**、池 #2 要 125,829,120 给 **10,485,760**，5 池共 39,845,888；
+一个 2 MiB 池水位 `0 of 2048 sampled words non-zero`。随后
+`refused (last safety net): 14,680,064 asked, 0 grantable against 35,774,464 free`，
+停在 `st32 failed at guest 0x00000000`（guest 函数 `0x009bc00c`，`[fntrace] r0=20031800 [r0+58]=0 [r0+1c]=0`）。
+读生成的 C（`build/mhgu-gen/switch-1.4-v10/main/main_126.c:12617`）：那是个容器查找/插入，读 `[this+0x58]`
+做黄金比例哈希再存桶——`this` 在我们给的第一块池里且全为 0 ⇒ **一次被拒的分配让容器没初始化完**，
+后面就穿过空桶指针。**所以拒绝的代价被完整看见了。**
+
+**唯一的墙是我们自己的额度**：35,774,464 − keep-back 33,554,432 = 2,220,032 可提交，取半 1,110,016，
+页对齐向下 = 0 ⇒ 拒绝。机器有钱，是我们的预留把它拒了。
+
+**v49 只改一个变量**：`OS_MEM_KEEP_BACK` 32 MiB → **8 MiB**（它只需覆盖桥接自身分配/栈；
+`.text`/`.bss` 已从内核报的空闲值里排除）。**堆的 `KERNEL_HEAP_KEEP_BACK` 故意保持 32 MiB**：
+堆还要给"以后再 grow"和之后加载的模块留地方，且日志要的是"池多拿一点"。
+`aot_main.c` 版本戳 `diagnostic-v8 → v9`，作为**包内容闸门**（这次打包脚本里断言 + 从 zip 里读回复验）。
+
+产物：`switch-1.4-v69`（413 对象 rc0，gid 不变）→ `production-native-v69`（link rc 0）→
+`build/vita-vpk/experimental-v49/MHGU-Diagnostic49.vpk`，**75,407,351 B**，
+SHA-256 `47e8709cbaf20c1e36b7a18f0974a2aa70cd96d50127f2ef4bb6c5216c9a9656`，TITLE_ID `MHGU00049`，
+zip 内复验：`aot diagnostic-v9` 1 次、TITLE_ID/title 均为 49。资源包不变（轻量包 light-v1）。
+
+**下一轮该看的**：`kept back for the port` 应显示 **8388608**；那次 14,680,064 的请求应变为短授予（约 13 MB）；
+再看 `0x009bc00c` 的空存是否消失、下一堵墙是什么（水位是否开始增长是关键）。
+
 ## 环境备忘
 
 - 内存探针（可独立装机）：`build/memprobe/probe-v6/mhgu-memprobe.vpk`（TITLE_ID `MHGU00045`，
