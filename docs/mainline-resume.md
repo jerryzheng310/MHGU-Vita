@@ -371,6 +371,17 @@ zip 内复验：stamp v13 ×1、affinity 日志串 ×1。
 主线的 v54（OpenDataStorageByDataId 回答 romfs）构建完成但**未装机验证**：
 `build/vita-vpk/experimental-v54/MHGU-Diagnostic54.vpk`（闸门过，详见 /tmp/full54.log）。
 
+## 决定（2026-11-09）：v54 不测，资源机制以解包为主重构
+
+用户决定：v54（OpenDataStorageByDataId 直接回答 romfs）不符合资源线方向，不装机。
+**架构定案（两层）**：
+1. **虚拟 romfs 层**：原始 arc/TEX 字节 + 成员级清单索引，按偏移读 → 查清单服务。
+   `OpenDataStorageByDataId`/cmd 200/IStorage::Read 全挂这层——**v53 的接口问题被这层吸收**。
+2. **转换存储层**：ETC1 blob（etc1_convert 产物）+ manifest；在 **NVN→GXM 边界按内容哈希查表**上传，
+   设备不解码。游戏解析器只认原始格式——转换字节永远不直接给游戏读。
+关键：游戏在 OpenDataStorageByDataId 之后读什么**未观测**——留给虚拟 romfs 层首个运行
+（日志给 data_id + 读对清单的比对结果）。
+
 ## 环境备忘
 
 - 内存探针（可独立装机）：`build/memprobe/probe-v6/mhgu-memprobe.vpk`（TITLE_ID `MHGU00045`，
