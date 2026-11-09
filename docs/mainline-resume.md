@@ -316,6 +316,11 @@ f_15effe0 → svc 0x0F`。trace 末行：`svc 0f r0=0000010c r1=00000002 r2=0000
 2. 顺带修 UB：负核号现在能过 affinity 检查（第 4 核折叠后），旧代码的 `1ull << (unsigned)-2`
    移位无定义——改为 `want = (core 在 0..63) ? 1ull << core : 0` 后再比对。
 
+**v53 产物**：`switch-1.4-v74`（413 对象，gid 不变）→ `production-native-v74`（link rc 0）→
+`build/vita-vpk/experimental-v53/MHGU-Diagnostic53.vpk`，**75,408,074 B**，
+SHA-256 `935c9bc5b6728206d9d6d22109aab816df1403fa9c2290ca9db7276e78068c83`，TITLE_ID `MHGU00053`；
+zip 内复验：stamp v13 ×1、affinity 日志串 ×1。
+
 **下一轮读数**：`CreateThread` 成功后应见 `svc 09 StartThread` → worker（entry 0x24a1f3c）跑起来 →
 **500 MB 池水位应开始增长**（终止判据的关键测量）→ 下一个停止点。
 
