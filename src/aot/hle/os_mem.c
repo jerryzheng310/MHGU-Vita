@@ -45,6 +45,7 @@
 
 #include "aot_memory.h"
 #include "hle.h"
+#include "kernel.h"
 #include "os_mem.h"
 #include "rt.h"
 
@@ -173,6 +174,24 @@ static void pools_report(const char *why) {
         }
         shown++;
     }
+    /* The heap line, in every pool report: it is the one allocation with no watermark of its own, the one
+       the crash chain never inspects, and the number that decides the heap/pool rebalance.  SetHeapSize is
+       request-or-fail -- the game records 192 MB whatever is mapped -- so only this sample can say how much
+       of the grant is real.  Same sampling as the pools: one word per 1 KiB, a lower bound on both numbers. */
+    {
+        uint32_t hsize = kernel_heap_size();
+        if (hsize >= OS_MEM_BLOCK_ALIGN) {
+            OsMemBlock heap_view = { HEAP_BASE, hsize, 0u };
+            uint32_t used, samples, filled;
+            block_watermark(&heap_view, &used, &samples, &filled);
+            if (used == 0xffffffffu) {
+                LOG("[os-mem]   heap %x is %u bytes: usage unknown, its borrow failed\n", HEAP_BASE, hsize);
+            } else {
+                LOG("[os-mem]   heap %x is %u bytes (the game records more), used at least %u, %u of %u "
+                    "sampled words non-zero\n", HEAP_BASE, hsize, used, filled, samples);
+            }
+        }
+    }
 }
 
 // The pool report at a moment chosen outside this file; os_mem.h says why that moment matters and why nothing
@@ -238,6 +257,15 @@ HLE_FUNC("_ZN2nn2os19AllocateMemoryBlockEPjj", os_allocate_memory_block) {
         if (grant > share) grant = (uint32_t)(share > UINT32_MAX ? UINT32_MAX : share);
     }
     grant &= ~(uint32_t)(OS_MEM_BLOCK_ALIGN - 1u);
+    /* The page floor: a share that rounds below one page still gets one page while the machine measures a
+       page free.  v50 closed the causal chain on exactly this case: the crash container's backing pool asks
+       500 MB, the half-share of the 2.2 MB left rounds to zero, the refusal stores a null table pointer and
+       the game dies on it.  The floor may dip below the keep-back for this one page -- the keep-back still
+       shapes the share, it no longer gates the floor -- because a pool with a real (if tiny) backing is a
+       measurable run while a refused one is a dead one.  The safety net below now means what it says:
+       measured free below one page, nothing left at all. */
+    if (grant == 0u && g_budget_known && g_free_measured >= OS_MEM_BLOCK_ALIGN)
+        grant = OS_MEM_BLOCK_ALIGN;
     slot = block_free_slot();
     if (grant == 0u || slot == NULL ||
         (uint64_t)g_next + (uint64_t)grant + OS_MEM_GUARD > (uint64_t)OS_MEM_WINDOW_END) {
