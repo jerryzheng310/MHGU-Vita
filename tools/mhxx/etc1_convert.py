@@ -174,7 +174,16 @@ def main(argv: list) -> int:
                 entry_name = entry.name
             else:
                 entry_name = member_name
-            tex = stex.parse_switch_tex(data, entry_name)
+            try:
+                tex = stex.parse_switch_tex(data, entry_name)
+            except stex.SwitchTexError as exc:   # a header variant this build does not resolve: reported, never guessed
+                unresolved += 1
+                row = {'arc': arc_path.name, 'member': entry_name, 'sha256': sha or '',
+                       'status': 'unresolved-texparse', 'why': str(exc)[:120]}
+                rows.append(row)
+                if work is not None:
+                    emit(row)
+                continue
             fmt_id = (tex.words[3] >> 8) & 0xFF
             fmt = FMT_BY_ID.get(fmt_id) or fmap.get(fmt_id)
             if fmt is None:
