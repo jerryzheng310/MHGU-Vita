@@ -348,9 +348,25 @@ static uint32_t query_memory(uint32_t addr, uint32_t out) {
     return wr.status == MHGU_AOT_OK ? R_OK_ : kernel_result(wr.status);
 }
 
+// What part of the committable budget the guest heap may take, and what is kept back for the port.  Both
+// numbers come from the first measured boot (docs/vita-resource-budget.md section 9), not from a guess: the
+// game asked for a 192 MiB heap -- a hard-coded Switch figure like its 850/500/64 MiB pools -- that one
+// request left 491,520 bytes of user memory free, and the next nn::os block request was refused with nothing
+// grantable.  Three quarters leaves the heap the bigger share (it is the arena the game allocates from,
+// while the pools measured near-zero at startup) and still leaves a quarter for those pools.
+#define KERNEL_HEAP_KEEP_BACK 0x02000000u  // 32 MiB: the same keep-back os_mem.c holds for bridge and stacks
+#define KERNEL_HEAP_SHARE_NUM 3u
+#define KERNEL_HEAP_SHARE_DEN 4u
+
 // The heap is a sequence of real bridge views.  Growth appends one view at the current top after a
 // real free-memory check; shrink removes whole tail views and/or shrinks the last view's logical size.
 // A shrunken view keeps its page-rounded physical block, so backing_bytes never pretends it was freed.
+//
+// Growth can be shorter than the request.  Horizon's SetHeapSize gives the size it was asked for or fails,
+// so the game records the requested size whatever we do: the bytes above the committed top stay unmapped,
+// and a write that reaches them is reported by the bridge as a failed access at its own address instead of
+// landing in whatever view happens to sit above the heap.  That address is the measurement of how much of
+// the 192 MiB the game really uses, which is the number this cap has to be retuned on.
 static uint32_t heap_grow(uint32_t new_size) {
     uint64_t delta = (uint64_t)new_size - (uint64_t)heap_size;
     uint64_t need;
@@ -360,8 +376,34 @@ static uint32_t heap_grow(uint32_t new_size) {
         return R_INVALID_ADDRESS;
     r = mhgu_aot_query_budget(&budget);
     if (r.status != MHGU_AOT_OK) return kernel_result(r.status);
+    /* The cap comes FIRST, before any "does it fit" test: asking for more than the machine has is the normal
+       case here (the game's own figures are Switch-sized), and refusing on that test is exactly what this
+       file must stop doing.  The share is rounded down to a page so it stays a ceiling.  Zero share is the
+       last safety net, the same role the one-page floor plays in os_mem.c: it says the machine has nothing
+       left for the heap at all. */
+    {
+        uint64_t room = (budget.user_rw > KERNEL_HEAP_KEEP_BACK) ? budget.user_rw - KERNEL_HEAP_KEEP_BACK
+                                                                 : 0ull;
+        uint64_t share = room * KERNEL_HEAP_SHARE_NUM / KERNEL_HEAP_SHARE_DEN;
+        share &= ~(uint64_t)(MHGU_AOT_PAGE_SIZE - 1u);
+        if (share == 0ull) {
+            LOG("[kernel] SetHeapSize refused (last safety net): %llu more bytes asked, %llu free, %llu kept "
+                "back, so nothing is grantable to the heap\n", (unsigned long long)delta,
+                (unsigned long long)budget.user_rw, (unsigned long long)KERNEL_HEAP_KEEP_BACK);
+            return R_OUT_OF_RESOURCE;
+        }
+        if (delta > share) {
+            uint64_t asked = delta;
+            new_size = heap_size + (uint32_t)share;
+            delta = share;
+            LOG("[kernel] SetHeapSize SHORT GROWTH: %llu more bytes asked, %llu committed (heap becomes %u "
+                "bytes, while the game records %u).  The bytes above stay unmapped on purpose: a write that "
+                "reaches them is reported with its own address.\n", (unsigned long long)asked,
+                (unsigned long long)share, new_size, heap_size + (uint32_t)asked);
+        }
+    }
     need = (delta + (uint64_t)(MHGU_AOT_PAGE_SIZE - 1u)) & ~(uint64_t)(MHGU_AOT_PAGE_SIZE - 1u);
-    if (need > budget.user_rw) return R_OUT_OF_RESOURCE;
+    if (need > budget.user_rw) return R_OUT_OF_RESOURCE;  /* kept as a real bound, not as the main test */
     if (heap_size != 0u) {
         mhgu_aot_region_info top;
         r = mhgu_aot_query(HEAP_BASE + heap_size - 1u, &top);
