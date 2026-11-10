@@ -27,7 +27,8 @@ header.  Vertex/index blocks start on 64-byte boundaries, texture blocks on
 The v39 header also carries the skin tables for mesh 0:
 
   scene_pack_skin[vertex_count][8]   4 x u8 node index + 4 x u8 weight per blob row
-  scene_pack_pivots[56][3]           FITTED pivots in raw mesh space (not solved)
+  scene_pack_pivots[56][3]           FITTED pivots in raw mesh space (not solved),
+                                     x-mirrored per the device report (v40)
   scene_pack_node_parent[56]         parent node index, 255 = root
 
 The skeleton values are fitted and the v39 motion is procedural; neither is the
@@ -1020,6 +1021,10 @@ def load_skin_tables(path: Path, monster: MeshBuild, mod: ModInfo) -> SkinTables
         if not math.isfinite(span) or span <= 0.0:
             raise PackError(f'{path}: rest_translation_world has a zero {k} extent')
         fit_scale.append((mhi[k] - mlo[k]) / span)
+    # v40: the device showed the whole skeleton left-right mirrored against the body, so
+    # flip x about the raw mesh0 bbox X centre after the fit.  A bare -x would translate
+    # the skeleton out of the bbox, so use (min_x + max_x) - x; y and z stay untouched.
+    mirror_x = mlo[0] + mhi[0]
     pivots: list[tuple[float, float, float]] = []
     for p in points:
         q = tuple(mlo[k] + (p[k] - plo[k]) * fit_scale[k] for k in range(3))
@@ -1028,6 +1033,13 @@ def load_skin_tables(path: Path, monster: MeshBuild, mod: ModInfo) -> SkinTables
         for k in range(3):
             if q[k] < mlo[k] - 1e-3 or q[k] > mhi[k] + 1e-3:
                 raise PackError(f'{path}: fitted pivot {q} leaves the mesh bbox on axis {k}')
+        q = (mirror_x - q[0], q[1], q[2])
+        if not finite3(q):
+            raise PackError(f'{path}: mirrored pivot {q} is not finite')
+        for k in range(3):
+            if q[k] < mlo[k] - 1e-3 or q[k] > mhi[k] + 1e-3:
+                raise PackError(f'{path}: mirrored pivot {q} leaves the mesh bbox on '
+                                f'axis {k}')
         pivots.append(q)
 
     rows = bytearray(len(monster.verts) * SKIN_STRIDE_OUT)
@@ -1102,10 +1114,15 @@ def load_skin_tables(path: Path, monster: MeshBuild, mod: ModInfo) -> SkinTables
         'source_bbox': bbox_dict(plo, phi),
         'target_bbox': bbox_dict(mlo, mhi),
         'scale': fit_scale,
+        'mirror': 'x',
+        'rule': 'fitted, x-mirrored per device report',
+        'mirror_rule': "x' = (mesh_raw_min_x + mesh_raw_max_x) - x, i.e. a flip about "
+                       'the raw mesh0 bbox X centre; y and z are the fitted values',
         'pivot_space': 'raw mesh0 space, before scene_pack_meshes[0].model',
         'note': 'the -chain*128/S node->mesh mapping is NOT solved (10/56 pivots land '
-                'inside the mesh bbox); these pivots are fitted, and the v39 motion is '
-                'procedural, not the asset animation',
+                'inside the mesh bbox); these pivots are fitted, the x axis is mirrored '
+                'per the v39 device report, and the motion is procedural, not the asset '
+                'animation',
     }
     checks = {
         'rows_equal_mesh0_vertex_count': len(rows) == SKIN_STRIDE_OUT * len(monster.verts),
@@ -1280,8 +1297,9 @@ def c_header(blob: bytearray, meshes: list[MeshBuild], textures: list[TexInfo],
         '',
         '/* v39 skin tables.  One row per scene_pack_meshes[0] vertex, in blob order:\n'
         '   4 x u8 node index + 4 x u8 weight; slots with weight 0 hold node 0.  The\n'
-        '   pivots are FITTED into the raw mesh0 bbox, not solved, and the v39 motion\n'
-        '   on screen is procedural, not the asset animation. */',
+        '   pivots are FITTED into the raw mesh0 bbox, not solved, and mirrored on x\n'
+        '   about the bbox centre (device report, v40); the motion on screen is\n'
+        '   procedural, not the asset animation. */',
         f'static const unsigned char scene_pack_skin[{len(skin.rows) // SKIN_STRIDE_OUT}]'
         '[8] = {',
     ]
@@ -1589,6 +1607,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f'skin: {skin.node_count} nodes, {skin.skinned} weighted of '
               f'{len(monster.verts)} mesh0 vertices '
               f'(pivots fitted, motion procedural)')
+        print(f'skin pivots: {skin.fit["rule"]} -- x\' = (min_x + max_x) - x with '
+              f'min_x={skin.fit["target_bbox"]["min"][0]:.5f} '
+              f'max_x={skin.fit["target_bbox"]["max"][0]:.5f}; y/z unchanged')
 
         if stage.skipped:
             print(f'WARNING: map m17a01d skipped {stage.skipped} primitives; the map is '

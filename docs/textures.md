@@ -252,3 +252,9 @@ sha256 `a4d1b4ce7d7e98e1796af22763a3d7e8e9752f6c48744025084bc9aacfb13891`，TITL
 **判读**：装上后若日志有 `skin: 10512 vertices, 1468 skinned, 56 nodes` 且屏上龙身局部抽动、
 骨架线穿过身体可见 ⇒ 骨线/蒙皮链路（pack→动态块→GXM）成立；若 `skin: tables absent` 或
 `bones draw ... rc=` 非 0，则失败在表或绘制状态，按 rc 查。**不要**把这段运动当成原版动作验收。
+
+- **真机反馈（v39 装机）：骨线整体左右镜像**，没有和龙身重合（应当在龙的左右水平位置上倒回来）。
+- **v40 按 X 镜像修正**：拟合后 `x' = (mesh_raw_min_x + mesh_raw_max_x) − x`（绕 mesh0 raw bbox 的 X 中心
+  翻转，不是直接 `-x`，否则骨线整体平移出包围盒），Y/Z 不变；manifest 记 `skin.pivot_fit.mirror = "x"`、
+  `rule = "fitted, x-mirrored per device report"`，日志行 `skin pivots: fitted, x-mirrored per device report`。
+  枢轴**仍标 `fitted`**：这次只修了左右的显示方向，节点→网格映射仍未证（10/56 那条依旧成立）。

@@ -1,4 +1,4 @@
-// Diagnostic v39 -- the UBC3 scene plus the first skeleton/skin probe: the same monster on
+// Diagnostic v40 -- the UBC3 scene plus the first skeleton/skin probe: the same monster on
 // the map ground, textured with the original Switch BC block bytes and drawn with depth
 // through GXM, with 55 fitted bone segments over the body and 1,468 weighted vertices posed
 // on the CPU every frame.
@@ -10,9 +10,14 @@
 // logged to the console and to ux0:/data/mhxx/aot.log; a SHOWN return means at least one
 // frame was really presented, nothing more.
 //
-// The v39 motion on screen is PROCEDURAL (Rz(0.12*sin(1.7t + 0.6*depth)) per node) and the
+// The v40 motion on screen is PROCEDURAL (Rz(0.12*sin(1.7t + 0.6*depth)) per node) and the
 // pivots are FITTED into the mesh bbox by the packer.  Neither is the asset's own animation:
 // the LMT curves are not decoded, so nothing here replays the original motion.
+//
+// v40 over v39: the device reported the bone lines left-right mirrored against the body
+// ("flip them back at the dragon's horizontal position"), so the packer now fits the pivots
+// and then mirrors x about the raw mesh0 bbox X centre, x' = (min_x + max_x) - x; y and z
+// are unchanged.  The pivots are still `fitted`, not a solved node->mesh mapping.
 //
 // Note: this build deliberately carries the verification assets inside the executable, so
 // the VPK holds game data.  That is a diagnostic exception to the "VPK carries only the
@@ -134,11 +139,11 @@ int main(void)
 {
     GxmSceneStatus st;
 
-    aot_log("[aot-main] aot diagnostic-v39 ubc3 scene (skeleton overlay + procedural skin test)\n");
+    aot_log("[aot-main] aot diagnostic-v40 ubc3 scene (skeleton overlay x-mirrored, procedural skin test)\n");
     aot_log("[aot-main] pack: %u bytes, %u meshes, %u textures, skin %u rows / %u skinned / %u nodes\n",
             scene_pack_blob_bytes, scene_pack_mesh_count, scene_pack_texture_count,
             scene_pack_skin_vertices, scene_pack_skinned_vertices, scene_pack_node_count);
-    aot_log("[aot-main] animation: procedural, NOT the asset motion (fitted pivots)\n");
+    aot_log("[aot-main] animation: procedural, NOT the asset motion (fitted pivots, x-mirrored)\n");
     st = gxm_scene_show(&gs_pack);
     if (st != GXM_SCENE_SHOWN) {
         aot_log("[aot-main] scene not shown: result=%d\n", (int)st);
