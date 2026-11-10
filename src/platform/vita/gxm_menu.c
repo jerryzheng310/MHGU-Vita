@@ -130,7 +130,14 @@ static SceGxmDepthStencilSurface s_depth;
 static const SceGxmValidRegion s_valid = {GXMM_W, GXMM_H};
 static SceGxmTexture s_tex;
 static SceGxmTexture s_etc1_tex;
-static bool s_ubc_mode;   /* v26: the probe texture is UBC3 (no EXTENDED gate), not ETC1 */ /* a descriptor over the caller's CDRAM; never freed here */
+static bool s_ubc_mode;   /* v26: the probe texture is UBC3 (no EXTENDED gate), not ETC1 */
+static const SceGxmProgramParameter *s_mvp_param;   /* v32: looked up once, uploaded per scene */
+static const SceGxmProgramParameter *s_tint_param;
+static unsigned int s_mvp_comp;
+static unsigned int s_tint_comp;
+static const float gxmm_identity[16] = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f,
+                                        0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f};
+static const float gxmm_white[4] = {1.0f, 1.0f, 1.0f, 1.0f}; /* a descriptor over the caller's CDRAM; never freed here */
 static bool s_ctrl_fail_logged;
 
 /* The display queue was refused on the device (sceGxmDisplayQueueAddEntry returned
@@ -442,6 +449,42 @@ static int gxmm_render_frame(const char *const *lines, unsigned int nlines, bool
     }
     sceGxmSetVertexProgram(s_ctx, s_vp); /* void in the SDK; no invented rc */
     sceGxmSetFragmentProgram(s_ctx, s_fp);
+    /* v32: uniform reservation and upload happen inside the scene, per frame
+       (the hardware's contract; see the note in gxmm_show_common). */
+    {
+        void *vbuf = NULL;
+        void *fbuf = NULL;
+        rc = sceGxmReserveVertexDefaultUniformBuffer(s_ctx, &vbuf);
+        if (rc != 0 || vbuf == NULL) {
+            gm_log("[gxm-menu] reserve vertex uniform buffer failed rc=0x%x", (unsigned)rc);
+            return rc;
+        }
+        rc = sceGxmSetUniformDataF(vbuf, s_mvp_param, 0u, s_mvp_comp, gxmm_identity);
+        if (rc != 0) {
+            gm_log("[gxm-menu] set mvp uniform failed rc=0x%x", (unsigned)rc);
+            return rc;
+        }
+        rc = sceGxmSetVertexDefaultUniformBuffer(s_ctx, vbuf);
+        if (rc != 0) {
+            gm_log("[gxm-menu] set vertex default uniform buffer failed rc=0x%x", (unsigned)rc);
+            return rc;
+        }
+        rc = sceGxmReserveFragmentDefaultUniformBuffer(s_ctx, &fbuf);
+        if (rc != 0 || fbuf == NULL) {
+            gm_log("[gxm-menu] reserve fragment uniform buffer failed rc=0x%x", (unsigned)rc);
+            return rc;
+        }
+        rc = sceGxmSetUniformDataF(fbuf, s_tint_param, 0u, s_tint_comp, gxmm_white);
+        if (rc != 0) {
+            gm_log("[gxm-menu] set tint uniform failed rc=0x%x", (unsigned)rc);
+            return rc;
+        }
+        rc = sceGxmSetFragmentDefaultUniformBuffer(s_ctx, fbuf);
+        if (rc != 0) {
+            gm_log("[gxm-menu] set fragment default uniform buffer failed rc=0x%x", (unsigned)rc);
+            return rc;
+        }
+    }
     sceGxmSetViewport(s_ctx, 0.0f, 543.0f, 0.0f, 959.0f, 0.0f, 1.0f);
     rc = sceGxmSetVertexStream(s_ctx, 0u, s_blks[B_VERTS].base);
     if (rc != 0) {
@@ -613,15 +656,6 @@ static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nli
     SceGxmVertexStream streams[1];
     SceGxmBlendInfo blend;
     SceGxmRenderTargetParams rt;
-    const SceGxmProgram *prog;
-    const SceGxmProgramParameter *mvp;
-    const SceGxmProgramParameter *tint;
-    const float identity[16] = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f,
-                                0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f};
-    const float white[4] = {1.0f, 1.0f, 1.0f, 1.0f};
-    void *vbuf = NULL;
-    void *fbuf = NULL;
-    unsigned int components;
     unsigned int drv_size = 0u;
     SceUID drv_uid;
     unsigned int presented = 0u;
@@ -968,55 +1002,29 @@ static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nli
        identity mvp (resolved by name from the program, never guessed), the fragment default
        buffer gets the white tint.  The texture is a sampler parameter, and sampler slots
        are bound with sceGxmSetFragmentTexture, which is the real API for them. */
-    rc = sceGxmReserveVertexDefaultUniformBuffer(s_ctx, &vbuf);
-    if (rc != 0 || vbuf == NULL) {
-        gm_log("[gxm-menu] reserve vertex uniform buffer failed rc=0x%x", (unsigned)rc);
-        goto teardown;
-    }
-    prog = sceGxmVertexProgramGetProgram(s_vp);
-    mvp = (prog != NULL) ? sceGxmProgramFindParameterByName(prog, "mvp") : NULL;
-    if (mvp == NULL) {
-        gm_log("[gxm-menu] mvp param not found rc=0x%x", (unsigned)SCE_GXM_ERROR_INVALID_VALUE);
-        goto teardown;
-    }
-    components = sceGxmProgramParameterGetComponentCount(mvp);
-    if (components > 16u) {
-        components = 16u;
-    }
-    rc = sceGxmSetUniformDataF(vbuf, mvp, 0u, components, identity);
-    if (rc != 0) {
-        gm_log("[gxm-menu] set mvp uniform failed rc=0x%x", (unsigned)rc);
-        goto teardown;
-    }
-    rc = sceGxmSetVertexDefaultUniformBuffer(s_ctx, vbuf);
-    if (rc != 0) {
-        gm_log("[gxm-menu] set vertex default uniform buffer failed rc=0x%x", (unsigned)rc);
-        goto teardown;
-    }
-    rc = sceGxmReserveFragmentDefaultUniformBuffer(s_ctx, &fbuf);
-    if (rc != 0 || fbuf == NULL) {
-        gm_log("[gxm-menu] reserve fragment uniform buffer failed rc=0x%x", (unsigned)rc);
-        goto teardown;
-    }
-    prog = sceGxmFragmentProgramGetProgram(s_fp);
-    tint = (prog != NULL) ? sceGxmProgramFindParameterByName(prog, "tint") : NULL;
-    if (tint == NULL) {
-        gm_log("[gxm-menu] tint param not found rc=0x%x", (unsigned)SCE_GXM_ERROR_INVALID_VALUE);
-        goto teardown;
-    }
-    components = sceGxmProgramParameterGetComponentCount(tint);
-    if (components > 4u) {
-        components = 4u;
-    }
-    rc = sceGxmSetUniformDataF(fbuf, tint, 0u, components, white);
-    if (rc != 0) {
-        gm_log("[gxm-menu] set tint uniform failed rc=0x%x", (unsigned)rc);
-        goto teardown;
-    }
-    rc = sceGxmSetFragmentDefaultUniformBuffer(s_ctx, fbuf);
-    if (rc != 0) {
-        gm_log("[gxm-menu] set fragment default uniform buffer failed rc=0x%x", (unsigned)rc);
-        goto teardown;
+    /* v32: the parameters are resolved by name once; the RESERVE and upload moved
+       into gxmm_render_frame, inside the scene -- the real hardware answered
+       SCE_GXM_ERROR_NOT_WITHIN_SCENE (0x805b0006, measured) for the outside-scene
+       call that Vita3K silently accepted. */
+    {
+        const SceGxmProgram *vprog = sceGxmVertexProgramGetProgram(s_vp);
+        const SceGxmProgram *fprog = sceGxmFragmentProgramGetProgram(s_fp);
+        s_mvp_param = (vprog != NULL) ? sceGxmProgramFindParameterByName(vprog, "mvp") : NULL;
+        s_tint_param = (fprog != NULL) ? sceGxmProgramFindParameterByName(fprog, "tint") : NULL;
+        if (s_mvp_param == NULL || s_tint_param == NULL) {
+            gm_log("[gxm-menu] uniform param not found (mvp=%d tint=%d) rc=0x%x",
+                   s_mvp_param != NULL, s_tint_param != NULL,
+                   (unsigned)SCE_GXM_ERROR_INVALID_VALUE);
+            goto teardown;
+        }
+        s_mvp_comp = sceGxmProgramParameterGetComponentCount(s_mvp_param);
+        if (s_mvp_comp > 16u) {
+            s_mvp_comp = 16u;
+        }
+        s_tint_comp = sceGxmProgramParameterGetComponentCount(s_tint_param);
+        if (s_tint_comp > 4u) {
+            s_tint_comp = 4u;
+        }
     }
 
     /* 8. The render target: a real driver block when the query and the allocation succeed,

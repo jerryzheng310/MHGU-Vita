@@ -131,7 +131,7 @@ int main(void)
      * real rc that closes it. */
     GxmMenuStatus ur;
 
-    aot_log("[aot-main] aot diagnostic-v31 ubc route verification (one embedded asset, nothing else)\n");
+    aot_log("[aot-main] aot diagnostic-v32 ubc route verification (one embedded asset, nothing else)\n");
     ur = gxm_menu_show_ubc(ubc_probe_data, (int)UBC_PROBE_W, (int)UBC_PROBE_H,
                            "UBC3 PASS-THROUGH PROBE EM071");
     if (ur != GXM_MENU_SHOWN) {
