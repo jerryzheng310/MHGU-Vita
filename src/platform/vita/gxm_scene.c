@@ -38,7 +38,9 @@
 #define GS_UBUF_BYTES 0x4000u
 #define GS_USSE_BYTES 0x10000u
 #define GS_HOST_BYTES 0x10000u
-#define GS_FRAME_BUDGET 900u
+#define GS_ORBIT_RADIUS 0.55f /* the actor is 0.28 model units tall */
+#define GS_PITCH_MIN (-0.30f)
+#define GS_PITCH_MAX 1.35f
 #define GS_BG 0x1Eu
 
 extern void mhgu_aot_log_line(const char *line);
@@ -251,6 +253,75 @@ static void gs_mat_lookat(float m[16], const float eye[3], const float at[3], co
     m[4] = u[0];  m[5] = u[1];  m[6] = u[2];  m[7] = -gs_vec3_dot(u, eye);
     m[8] = -f[0]; m[9] = -f[1]; m[10] = -f[2]; m[11] = gs_vec3_dot(f, eye);
     m[12] = 0.0f; m[13] = 0.0f; m[14] = 0.0f; m[15] = 1.0f;
+}
+
+/* ---- camera ------------------------------------------------------------------------- */
+
+/* Frames the actor: eye orbits the target at `radius`, yaw around +Y, pitch above the
+   horizon.  The stick only changes yaw/pitch, so the view never drifts off the actor. */
+static void gs_camera_orbit(float view[16], const float target[3], float yaw, float pitch,
+                            float radius, const float up[3]) {
+    const float eye[3] = {
+        target[0] + radius * cosf(pitch) * sinf(yaw),
+        target[1] + radius * sinf(pitch),
+        target[2] + radius * cosf(pitch) * cosf(yaw),
+    };
+    gs_mat_lookat(view, eye, target, up);
+}
+
+/* Right stick -> (yaw delta, pitch delta) in radians.  Deadzone first, then a fixed
+   angular rate scaled by deflection; left stick is untouched. */
+static void gs_stick_delta(float *yaw_delta, float *pitch_delta) {
+    SceCtrlData data;
+    float rx;
+    float ry;
+
+    *yaw_delta = 0.0f;
+    *pitch_delta = 0.0f;
+    memset(&data, 0, sizeof data);
+    if (sceCtrlPeekBufferPositive(0, &data, 1) < 0) {
+        if (!s_ctrl_fail_logged) {
+            s_ctrl_fail_logged = true;
+            gs_log("[gxm-scene] ctrl peek failed (camera stays put)");
+        }
+        return;
+    }
+    rx = ((float)data.rx - 128.0f) / 127.0f;
+    ry = ((float)data.ry - 128.0f) / 127.0f;
+    if (fabsf(rx) > 0.15f) {
+        *yaw_delta += rx * 0.035f; /* ~1.2 deg per frame at full deflection */
+    }
+    if (fabsf(ry) > 0.15f) {
+        *pitch_delta += ry * 0.025f;
+    }
+}
+
+/* The actor's centre in model space: its own vertices transformed by its model matrix.
+   The pack does not carry a bbox, and the model matrix only speaks about the raw origin,
+   so the centre is measured here instead of being guessed. */
+static void gs_mesh_centre(const GxmScenePack *pack, unsigned int index, float centre[3]) {
+    const GxmSceneMesh *m = &pack->meshes[index];
+    const float *v = (const float *)(const void *)(pack->blob + m->vertex_offset);
+    float lo[3] = {1e30f, 1e30f, 1e30f};
+    float hi[3] = {-1e30f, -1e30f, -1e30f};
+    unsigned int i;
+    unsigned int k;
+
+    for (i = 0u; i < m->vertex_count; i++) {
+        for (k = 0u; k < 3u; k++) {
+            float model_x = m->model[k] * v[i * 6u + 0u] + m->model[4u + k] * v[i * 6u + 1u] +
+                            m->model[8u + k] * v[i * 6u + 2u] + m->model[12u + k];
+            if (model_x < lo[k]) {
+                lo[k] = model_x;
+            }
+            if (model_x > hi[k]) {
+                hi[k] = model_x;
+            }
+        }
+    }
+    for (k = 0u; k < 3u; k++) {
+        centre[k] = (lo[k] + hi[k]) * 0.5f;
+    }
 }
 
 /* ---- textures ----------------------------------------------------------------------- */
@@ -527,8 +598,9 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
     float proj[16];
     float view[16];
     float viewproj[16];
-    const float eye[3] = {0.0f, 1.35f, 3.60f};
-    const float at[3] = {0.0f, 0.35f, 0.0f};
+    float target[3] = {0.0f, 0.0f, 0.0f};
+    float yaw = 0.0f;
+    float pitch = 0.35f;
     const float up[3] = {0.0f, 1.0f, 0.0f};
     unsigned int presented = 0u;
     unsigned int i;
@@ -754,22 +826,39 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
     gs_log("[gxm-scene] rt %ux%u depth %ux%u S8D24 tiled", (unsigned)GS_W, (unsigned)GS_H,
            (unsigned)GS_DEPTH_W, (unsigned)GS_DEPTH_H);
 
-    /* 6. Camera: fixed, one look at the two meshes the packer placed at x = -1.1 / +1.1. */
-    gs_mat_perspective(proj, 45.0f * 3.14159265f / 180.0f, (float)GS_W / (float)GS_H, 0.1f, 100.0f);
-    gs_mat_lookat(view, eye, at, up);
+    /* 6. Camera: orbits the actor (mesh 0), which the packer stood on the stage ground. */
+    gs_mesh_centre(pack, 0u, target);
+    gs_log("[gxm-scene] orbit target %.3f %.3f %.3f radius=%.2f", target[0], target[1],
+           target[2], GS_ORBIT_RADIUS);
+    gs_mat_perspective(proj, 45.0f * 3.14159265f / 180.0f, (float)GS_W / (float)GS_H, 0.02f, 100.0f);
+    gs_camera_orbit(view, target, yaw, pitch, GS_ORBIT_RADIUS, up);
     gs_mat_mul(viewproj, proj, view);
 
-    /* 7. Draw until L+R+Start or the frame budget, one present per frame. */
+    /* 7. Draw until L+R+Start.  No frame budget and no automatic exit: the scene is the
+       thing being looked at, so it keeps running; the combo is the only way out. */
     combo_was = gs_combo_held();
-    for (unsigned int frame = 0u; frame < GS_FRAME_BUDGET; frame++) {
+    for (unsigned int frame = 0u;; frame++) {
+        float dy = 0.0f;
+        float dp = 0.0f;
+
+        gs_stick_delta(&dy, &dp);
+        if (dy != 0.0f || dp != 0.0f) {
+            yaw += dy;
+            pitch += dp;
+            if (pitch > GS_PITCH_MAX) {
+                pitch = GS_PITCH_MAX;
+            }
+            if (pitch < GS_PITCH_MIN) {
+                pitch = GS_PITCH_MIN;
+            }
+            gs_camera_orbit(view, target, yaw, pitch, GS_ORBIT_RADIUS, up);
+            gs_mat_mul(viewproj, proj, view);
+        }
         rc = gs_render_frame(pack, viewproj, textures);
         if (rc == 0) {
             presented++;
         } else {
             gs_log("[gxm-scene] frame %u rc=0x%x", frame, (unsigned)rc);
-            break;
-        }
-        if (frame + 1u >= GS_FRAME_BUDGET) {
             break;
         }
         rc = sceDisplayWaitVblankStart();
@@ -782,6 +871,7 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
         }
         combo_was = combo_now;
     }
-    gs_log("[gxm-scene] presented %u frames", presented);
+    gs_log("[gxm-scene] presented %u frames, exit yaw=%.2f pitch=%.2f", presented,
+           (double)yaw, (double)pitch);
     return gs_teardown(presented > 0u);
 }

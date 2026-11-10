@@ -9,10 +9,10 @@
 | 基准与输入 | 只读 `references/MHGURecomp` `c25f1c88…`；输入 `references/repacks/switch_pack/updated/exefs/{main,sdk,main.npdm}`，资源 `updated/romfs/nativeNX/` |
 | 生成器 | 维护副本 `tools/aot/`（MIT 保留）；`gen.py` 增 `--original-instructions`（默认关，generate 总显式传），`lifter.py` 增双寄存器越界检查，neon／nso 与基准逐字节一致；`references/` 未改 |
 | 生成 C | `build/mhgu-gen/switch-1.4-v10/`，gamelib id `7a0d2ff5f685605a`，383 个生成 C；生成物不提交 |
-| ARM 归档 | `build/vita-aot-game/switch-1.4-v96/libmhgugame.a`，164,823,766 B，SHA-256 `dde2582cf6d0ae59a33122f6c1f9030234559e4bfc99bb076942afa29ca6e93b`，414 对象，零警告，gid 同上 |
-| 生产 ELF | `build/vita-aot-game/production-native-v96/mhgugame-native.elf`，162,741,600 B（含 2.6 MB 场景包），SHA-256 `2102d37a…`；入口单独严格 TU 编译 rc 0、真实 SDK 链接 rc 0 |
-| 诊断 VPK | `build/vita-vpk/experimental-v72/MHGU-UBC3Probe72.vpk`，77,190,117 B，SHA-256 `e86d9b48…`，TITLE_ID `MHGU00071`（覆盖安装），stamp `aot diagnostic-v35`；场景包随 eboot 进 VPK |
-| 当前入口 | `src/platform/vita/aot_main.c` 的 `main` 调 `gxm_scene_show()`：怪物 + 地图两组真实 MOD 几何、原始 BC3 字节作 UBC3 纹理、带深度绘制。游戏启动链没有在这条入口上跑 |
+| ARM 归档 | `build/vita-aot-game/switch-1.4-v97/libmhgugame.a`，164,824,994 B，SHA-256 `b38935e4…`，414 对象，零警告，gid 同上 |
+| 生产 ELF | `build/vita-aot-game/production-native-v98/mhgugame-native.elf`，162,218,908 B（含 2.09 MB 场景包），SHA-256 `a675e834…`；入口单独严格 TU 编译 rc 0、真实 SDK 链接 rc 0 |
+| 诊断 VPK | `build/vita-vpk/experimental-v73/MHGU-Scene36.vpk`，77,147,958 B，SHA-256 `b09a8dbc…`，TITLE_ID `MHGU00071`（覆盖安装），stamp `aot diagnostic-v36`；场景包随 eboot 进 VPK |
+| 当前入口 | `src/platform/vita/aot_main.c` 的 `main` 调 `gxm_scene_show()`：怪物站在地图上，原始 BC3／BC1 字节作 UBC3／UBC1 纹理，带深度绘制；右摇杆环绕相机，不自动退出 |
 | 旧解码线 | 根 `Makefile` 的 `vita-runtime` → `src/runtime/Makefile` → `src/app/vita_main.c`＋`src/compat/3ds/`，仍是 PC 解码执行原指令流的旧底座，不是本路线 |
 | 设备验收 | **0/5 场景**（CG／菜单／选档／建角／村庄）；没有可运行的游戏 VPK |
 

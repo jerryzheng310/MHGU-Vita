@@ -104,7 +104,7 @@ ux0 按 30 MB/s 计，一个最重场景的上传时间是 PVRTC4 1.3 s、ETC1+a
 | v33 | `0x805b001f`（Draw） | 纹理数据指向 `.rodata`；Draw 失败未关 scene 导致之后 `0x805b0007` 刷屏 | BC3 字节 memcpy 进 CDRAM；新增 `gxmm_scene_abort()` |
 | v34 | 待回 | — | 同上 |
 
-### v35：怪物 + 地图的场景探针（当前构建）
+### v35／v36：怪物站在地图里的场景（当前构建）
 
 单张贴图不足以判"路线可用"，所以 v35 把**真实几何**也搬了上来：
 
@@ -119,12 +119,25 @@ ux0 按 30 MB/s 计，一个最重场景的上传时间是 PVRTC4 1.3 s、ETC1+a
   顶点／索引／纹理，S8D24 平铺深度面，960×544 RT，相机固定，两个 mesh 各一次 `sceGxmDraw`。
   纹理布局**两种都试**：`sceGxmTextureInitLinear`（与直通字节一致）优先，失败再试
   `sceGxmTextureInitSwizzled`，两个 rc 都进日志——设备读数直接说明这台机器认哪种。
-- 验证包：`build/vita-vpk/experimental-v72/MHGU-UBC3Probe72.vpk`，77,190,117 B，
-  sha256 `e86d9b48…`，TITLE_ID 仍 `MHGU00071`（覆盖安装）；资源随 eboot 进 VPK，这是诊断件的
+- **v36 场景合成**：怪物被缩放到 0.28 模型单位、站在地图地面（地图归一化最长边 2.0），
+  不再左右并排；地图纹理改用地面图 `m17a1d-jimen_BM`（BC1 1024²，走 UBC1），
+  相机以怪物中心（运行时按顶点+模型矩阵实测）为轴，右摇杆控制偏航/俯仰，**不设帧预算、
+  不自动退出**（L+R+Start 退出）。
+- 验证包：`build/vita-vpk/experimental-v73/MHGU-Scene36.vpk`，77,147,958 B，
+  sha256 `b09a8dbc…`，TITLE_ID 仍 `MHGU00071`（覆盖安装）；资源随 eboot 进 VPK，这是诊断件的
   例外，正常交付仍是程序 VPK ＋ 独立资源包。
-- 判读：日志出现 `[gxm-scene] tex0/1 init linear rc=0x0` 且屏上能认出怪物与地图 ⇒ UBC3 路线成立；
+- 判读：日志出现 `[gxm-scene] tex0/1 init linear rc=0x0` 且屏上能认出怪物与地面 ⇒ UBC3/UBC1 路线成立；
   `linear` 非 0 而 `swizzled` 为 0 ⇒ 路线成立但需要摆块序；两者都非 0、或 `mesh%u draw rc=` 非 0
   ⇒ 该格式在此硬件被挡，按 §1 的推荐转 PVRTC4。
+
+### 骨骼与动画：尚未接通（写清楚，别当成已做）
+
+关卡文件里确有动作数据：`enemy\em071\em071_00\mot\em071_00_{0,1,2,3}` 是 LMT（1.86 MB／0.41 MB／
+2.42 MB／1.70 MB），另有 `_cam`（LCM）。LMT 头是 `LMT\0` + `+04 u16 0x43` + `+06 u16 0x5e` + 0x40 步长的
+偏移表，容器形状与 3DS LMT 同族。但**动画曲线语义（关节通道、关键帧、插值）没有解出来**，
+MOD 的关节表（20 条 × 32 B）与蒙皮包（132 条）字段也只证到"存在与计数"，没有证到布局。
+因此本轮**不做**骨骼/动画，也不拿程序生成的摆动冒充原版动作；要接这一步，先解 LMT 与蒙皮包，
+它们是独立的一轮格式工作。
 
 错误码实测字典：`0x805b0003` INVALID_VALUE、`4` INVALID_POINTER、`5` INVALID_ALIGNMENT、
 `6` NOT_WITHIN_SCENE、`7` WITHIN_SCENE（scene 泄漏）、`0x17` DRIVER、

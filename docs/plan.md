@@ -6,7 +6,7 @@
 
 | 序 | 工作 | 完成口径 |
 | --- | --- | --- |
-| 1 | **纹理路线收口**：装机跑 `build/vita-vpk/experimental-v72/MHGU-UBC3Probe72.vpk`（stamp `diagnostic-v35`，怪物 + 地图 + 深度），读 `ux0:/data/mhxx/aot.log` | 屏上认出怪物与地图、日志 `init linear rc=0` ⇒ UBC3 直通成立；分支见[纹理路线](textures.md) §7 |
+| 1 | **纹理路线收口**：装机跑 `build/vita-vpk/experimental-v73/MHGU-Scene36.vpk`（stamp `diagnostic-v36`，怪物站在地图上、右摇杆转相机），读 `ux0:/data/mhxx/aot.log` | 屏上认出怪物与地图、日志 `init linear rc=0` ⇒ UBC3 直通成立；分支见[纹理路线](textures.md) §7 |
 | 2 | **恢复游戏入口**：`aot_main.c` 从纹理探针切回一次真实 `rt_boot_start`，按 `stage`／`main_started`／`owner_held`／`main_finished` 等待与释放 | 设备上出现真实阶段日志（启动库、Loader、`nn::init::Start`），失败点带真实 rc |
 | 3 | **补服务缺口**：appletOE／AM 剩余命令、raw `hid` IPC 与共享 ring、audio、VI | 游戏启动链上不再因未实现服务 FATAL；日志逐项可定位 |
 | 4 | **图形 M2**：NVN 入口场景提取 → GXM 前向渲染，角色可操作、持武器、场上有怪 | 用户实机确认：能移动／攻击、贴图不错乱、无持续崩溃 |

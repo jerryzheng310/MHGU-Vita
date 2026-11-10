@@ -96,9 +96,8 @@ POSITION_SANITY_HI = 1e4
 POSITION_BLOCK_REL_TOL = 1e-3
 UV_SCORE_THRESHOLD = 0.9
 UV_READINGS = ('s16', 'u16', 'f32')
-MODEL_WIDTH = 2.0
-MONSTER_X_OFFSET = -1.1
-MAP_X_OFFSET = 1.1
+MODEL_WIDTH = 2.0   # the stage's longest side, in model units
+ACTOR_HEIGHT = 0.28  # the monster stands this tall in the same units (a creature in the scene)
 VERTEX_STRIDE_OUT = 24
 BLOB_ALIGN = 64
 TEXTURE_ALIGN = 4096
@@ -283,8 +282,14 @@ def pick_mod(arc: Arc, cache: dict[int, bytes], exact: str | None,
 
 
 def pick_tex(arc: Arc, cache: dict[int, bytes], exact: str | None,
-             largest_bc3: bool, context: str):
-    """Return (TexInfo, all_candidates) for an exact member or the largest BC3."""
+             largest_bc3: bool, context: str, prefer: str | None = None):
+    """Return (TexInfo, all_candidates) for an exact member or the largest BC3.
+
+    `prefer` is a lower-case member-name substring: among the BC3 candidates whose name
+    contains it the largest is returned, and only when none matches does the plain
+    largest-BC3 rule apply.  The stage arc ships wall, ground, sky and fog sheets at the
+    same size; the probe wants the ground one.
+    """
     candidates: list[TexInfo] = []
     for index, name, _hash, data in arc_members(arc, cache):
         if data[:4] != TEX_MAGIC:
@@ -297,13 +302,15 @@ def pick_tex(arc: Arc, cache: dict[int, bytes], exact: str | None,
         try:
             info = parse_tex(data, name, index)
         except PackError:
-            # A non-BC3 texture is not a candidate; only an unreadable header on
-            # the largest member should ever be fatal, and that is not selected.
+            # An unreadable header is not a candidate; only a member that was
+            # selected would ever make that fatal.
             continue
-        if info.format_name == 'BC3':
+        # UBC3 and UBC1 both have a GXM format here, so both are candidates; the
+        # pack records which one each texture became.
+        if info.format_name in ('BC3', 'BC1'):
             candidates.append(info)
     if not candidates:
-        what = f'member {exact!r}' if exact else 'BC3 TEX\\0 member'
+        what = f'member {exact!r}' if exact else 'BC3/BC1 TEX\\0 member'
         raise PackError(f'{context}: no {what}')
     if exact is not None:
         candidates.sort(key=lambda t: (-t.member_size, t.entry_index))
@@ -311,6 +318,10 @@ def pick_tex(arc: Arc, cache: dict[int, bytes], exact: str | None,
     if not largest_bc3:
         candidates.sort(key=lambda t: (-t.member_size, t.entry_index))
         return candidates[0], candidates
+    if prefer is not None:
+        preferred = [t for t in candidates if prefer in t.member.lower()]
+        if preferred:
+            candidates = preferred
     candidates.sort(key=lambda t: (-t.byte_count, -t.member_size, t.entry_index))
     best = candidates[0]
     tied = [t for t in candidates
@@ -646,6 +657,45 @@ class MeshBuild:
     skipped: int
     vertex_offset: int = 0
     index_offset: int = 0
+
+
+def place_actor_in_map(actor: MeshBuild, stage: MeshBuild, height: float) -> None:
+    """Compose the scene: the actor stands on the stage's ground, at the stage's centre.
+
+    The two MODs have unrelated raw units (the monster is ~45 units tall, the stage spans
+    ~118,000), so the actor is scaled and moved instead of shrinking the stage around it.
+    `bbox` is raw-space, `model_bbox` is what the GPU sees; both are kept in step so the
+    manifest and the header self-check stay honest.
+    """
+    lo = actor.bbox['min']
+    hi = actor.bbox['max']
+    raw_h = hi[1] - lo[1]
+    if not math.isfinite(raw_h) or raw_h <= 0.0:
+        raise PackError(f'{actor.name}: cannot place an actor whose raw height is {raw_h}')
+    centre = [(lo[k] + hi[k]) * 0.5 for k in range(3)]
+    scale = height / raw_h
+    stage_lo = stage.model_bbox['min']
+    stage_hi = stage.model_bbox['max']
+    translate = [(stage_lo[k] + stage_hi[k]) * 0.5 for k in range(3)]
+    translate[1] = stage_lo[1] + height * 0.5  # feet on the stage's lowest ground
+    model = [
+        scale, 0.0, 0.0, translate[0] - centre[0] * scale,
+        0.0, scale, 0.0, translate[1] - centre[1] * scale,
+        0.0, 0.0, scale, translate[2] - centre[2] * scale,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+    model_lo = [lo[k] * scale + model[12 + k] for k in range(3)]
+    model_hi = [hi[k] * scale + model[12 + k] for k in range(3)]
+    actor.model = model
+    actor.model_bbox = bbox_dict(model_lo, model_hi)
+    actor.manifest['model'] = model
+    actor.manifest['model_bbox'] = actor.model_bbox
+    actor.manifest['placement'] = {
+        'rule': 'actor scaled to ACTOR_HEIGHT and stood on the stage ground',
+        'height': height,
+        'scale': scale,
+        'translate': translate,
+    }
 
 
 def build_mesh(name: str, arc_path: Path, mod: ModInfo, data: bytes,
@@ -1087,7 +1137,8 @@ def main(argv: list[str] | None = None) -> int:
         map_cache: dict[int, bytes] = {}
         map_mod_index, map_mod_name, map_mod_data = pick_mod(
             map_arc, map_cache, None, str(map_arc_path))
-        map_tex, map_tied = pick_tex(map_arc, map_cache, None, True, str(map_arc_path))
+        map_tex, map_tied = pick_tex(map_arc, map_cache, None, True, str(map_arc_path),
+                                     prefer='jimen')
 
         enemy_mod = parse_mod(enemy_mod_data, enemy_mod_name, enemy_mod_index)
         map_mod = parse_mod(map_mod_data, map_mod_name, map_mod_index)
@@ -1113,9 +1164,12 @@ def main(argv: list[str] | None = None) -> int:
 
         # ---- meshes ----------------------------------------------------------------
         monster = build_mesh('em071_00', enemy_arc_path, enemy_mod, enemy_mod_data,
-                             0, MONSTER_X_OFFSET)
+                             0, 0.0)
         stage = build_mesh('m17a01d', map_arc_path, map_mod, map_mod_data,
-                           1, MAP_X_OFFSET)
+                           1, 0.0)
+        place_actor_in_map(monster, stage, ACTOR_HEIGHT)
+        print(f'scene: {monster.name} stands on {stage.name} '
+              f'(actor height {ACTOR_HEIGHT} model units, stage width {MODEL_WIDTH})')
         meshes = [monster, stage]
         textures = [enemy_tex, map_tex]
 
