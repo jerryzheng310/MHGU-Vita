@@ -129,7 +129,8 @@ static SceGxmColorSurface s_color;
 static SceGxmDepthStencilSurface s_depth;
 static const SceGxmValidRegion s_valid = {GXMM_W, GXMM_H};
 static SceGxmTexture s_tex;
-static SceGxmTexture s_etc1_tex; /* a descriptor over the caller's CDRAM; never freed here */
+static SceGxmTexture s_etc1_tex;
+static bool s_ubc_mode;   /* v26: the probe texture is UBC3 (no EXTENDED gate), not ETC1 */ /* a descriptor over the caller's CDRAM; never freed here */
 static bool s_ctrl_fail_logged;
 
 /* The display queue was refused on the device (sceGxmDisplayQueueAddEntry returned
@@ -660,13 +661,15 @@ static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nli
        keeps DEFAULT.  The provider passes the accepted set to sceGxmInitialize unchanged
        and records its real rc; a device that refuses EXTENDED_FORMAT shows up as that rc
        instead of a silent fallback. */
-    cfg.init.flags = etc1
+    cfg.init.flags = (etc1 && !s_ubc_mode)
         ? (unsigned int)(SCE_GXM_INITIALIZE_FLAG_DEFAULT |
                          SCE_GXM_INITIALIZE_FLAG_EXTENDED_FORMAT)
         : (unsigned int)SCE_GXM_INITIALIZE_FLAG_DEFAULT;
     if (etc1) {
-        gm_log("[gxm-menu] etc1 init flags=0x%x (DEFAULT|EXTENDED_FORMAT for ETC1; text menu keeps 0x%x)",
-               (unsigned)cfg.init.flags, (unsigned)SCE_GXM_INITIALIZE_FLAG_DEFAULT);
+        gm_log("[gxm-menu] %s init flags=0x%x (%s; text menu keeps 0x%x)",
+               s_ubc_mode ? "ubc" : "etc1", (unsigned)cfg.init.flags,
+               s_ubc_mode ? "DEFAULT: UBC needs no EXTENDED gate" : "DEFAULT|EXTENDED_FORMAT for ETC1",
+               (unsigned)SCE_GXM_INITIALIZE_FLAG_DEFAULT);
     }
     cfg.init.displayQueueMaxPendingCount = 2u;
     cfg.init.displayQueueCallback = gxmm_display_queue_cb;
@@ -893,7 +896,8 @@ static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nli
        then the same filter/address settings as the font atlas.  Every SDK rc is named; a
        non-zero one takes the normal teardown path and returns UNAVAILABLE. */
     if (etc1) {
-        if (cfg.init.flags != (unsigned int)(SCE_GXM_INITIALIZE_FLAG_DEFAULT |
+        if (!s_ubc_mode &&
+            cfg.init.flags != (unsigned int)(SCE_GXM_INITIALIZE_FLAG_DEFAULT |
                                              SCE_GXM_INITIALIZE_FLAG_EXTENDED_FORMAT)) {
             /* v22 guard: the context ended up DEFAULT (EXTENDED_FORMAT was refused,
              * rc already logged).  Calling sceGxmTextureInitSwizzled with ETC1_1BGR
@@ -906,11 +910,13 @@ static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nli
             goto teardown;
         }
         memset(&s_etc1_tex, 0, sizeof s_etc1_tex);
-        gm_log("[gxm-menu] etc1 texture data=%08x %dx%d mips=%u format=ETC1_1BGR swizzled",
-               (unsigned)(uintptr_t)etc1_data, etc1_w, etc1_h, etc1_mip_count);
+        gm_log("[gxm-menu] %s texture data=%08x %dx%d mips=%u format=%s swizzled",
+               s_ubc_mode ? "ubc" : "etc1", (unsigned)(uintptr_t)etc1_data, etc1_w, etc1_h,
+               etc1_mip_count, s_ubc_mode ? "UBC3_1BGR" : "ETC1_1BGR");
         rc = sceGxmTextureInitSwizzled(&s_etc1_tex, etc1_data,
-                                       SCE_GXM_TEXTURE_FORMAT_ETC1_1BGR, (unsigned)etc1_w,
-                                       (unsigned)etc1_h, etc1_mip_count);
+                                       s_ubc_mode ? SCE_GXM_TEXTURE_FORMAT_UBC3_1BGR
+                                                  : SCE_GXM_TEXTURE_FORMAT_ETC1_1BGR,
+                                       (unsigned)etc1_w, (unsigned)etc1_h, etc1_mip_count);
         if (rc != 0) {
             gm_log("[gxm-menu] etc1 texture init failed rc=0x%x", (unsigned)rc);
             goto teardown;
@@ -1062,6 +1068,22 @@ teardown:
 
 GxmMenuStatus gxm_menu_show(const char *const *lines, unsigned int nlines) {
     return gxmm_show_common(lines, nlines, NULL, 0, 0, 0u, NULL);
+}
+
+GxmMenuStatus gxm_menu_show_ubc(const void *ubc_data, int w, int h, const char *label) {
+    /* v26 UBC probe: the same display pipeline with the probe texture in UBC3_1BGR
+     * (original Switch BC3 bytes, pass-through).  No EXTENDED_FORMAT gate applies:
+     * that is exactly the claim under test. */
+    GxmMenuStatus r;
+    if (ubc_data == NULL || w <= 0 || h <= 0) {
+        gm_log("[gxm-menu] ubc invalid argument data=%08x %dx%d",
+               (unsigned)(uintptr_t)ubc_data, w, h);
+        return GXM_MENU_UNAVAILABLE;
+    }
+    s_ubc_mode = true;
+    r = gxmm_show_common(NULL, 0u, ubc_data, w, h, 1u, label);
+    s_ubc_mode = false;
+    return r;
 }
 
 GxmMenuStatus gxm_menu_show_etc1(const void *etc1_data, int w, int h, unsigned int mip_count,

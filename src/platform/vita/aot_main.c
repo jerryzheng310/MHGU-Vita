@@ -24,6 +24,7 @@
 #include <stdio.h>  // fflush(stderr) on the exit paths only
 
 #include "etc1_store.h"
+#include "ubc_probe_data.h"
 #include "gxm_menu.h"
 #include "res_screen.h"
 
@@ -131,7 +132,7 @@ int main(void)
     SceSize cdram_bytes;
     const Etc1Row *first;
 
-    aot_log("[aot-main] aot diagnostic-v24 etc1 verification build (local parser, CDRAM fallback)\n");
+    aot_log("[aot-main] aot diagnostic-v26 ubc pass-through probe etc1 verification build (local parser, CDRAM fallback)\n");
 
     aot_log("[aot-main] scanning the etc1store manifest and blobs: ~22k rows, this takes "
             "minutes on hardware IO (the screen stays dark until the display step)\n");
@@ -217,21 +218,37 @@ int main(void)
         /* mip_count 1: level 0 only.  The blob carries the encoder's full mip
          * chain and every byte of it is now accounted for on the device; the
          * GPU-side mip layout question for ETC1 stays open until the render
-         * boundary lands, and is not claimed here. */
+         * boundary lands, and is not claimed here.  A failure here is measured
+         * and logged, but no longer ends the run: the v26 verdict is the UBC
+         * probe below. */
         GxmMenuStatus mr = gxm_menu_show_etc1(base, first->w, first->h, 1u,
                                               first->member);
-        if (mr != GXM_MENU_SHOWN) {
-            aot_log("[aot-main] GXM ETC1 display not shown: result=%d\n", (int)mr);
-            verify_failed("ETC1 GXM DISPLAY", "the texture did not reach the screen",
+        aot_log("[aot-main] GXM ETC1 display result=%d (measured; continuing to the UBC probe)\n",
+                (int)mr);
+    }
+
+    {
+        /* v26: the UBC pass-through probe.  The original Switch BC3 bytes of one
+         * real corpus asset (enemy em071_02_BM, 256x256, alpha native) are embedded
+         * in the binary, so this VPK alone -- no resource package needed -- measures
+         * whether this platform's GXM accepts UBC3_1BGR under a plain DEFAULT init
+         * and decodes the bytes correctly on screen. */
+        GxmMenuStatus ur = gxm_menu_show_ubc(ubc_probe_data, (int)UBC_PROBE_W,
+                                             (int)UBC_PROBE_H,
+                                             "UBC3 PASS-THROUGH PROBE EM071");
+        if (ur != GXM_MENU_SHOWN) {
+            aot_log("[aot-main] UBC probe not shown: result=%d\n", (int)ur);
+            verify_failed("UBC PROBE DISPLAY",
+                          "the GPU did not take the original BC3 bytes",
                           "see the gxm-menu records above");
             (void)sceKernelFreeMemBlock(blk);
             return 2;
         }
     }
 
-    aot_log("[aot-main] etc1 verification complete: store scanned, ledger matched, "
-            "blob byte-loaded, GXM ETC1 texture displayed; return 0 is verification "
-            "completion only\n");
+    aot_log("[aot-main] v26 verification complete: store scanned, ledger matched, blob "
+            "byte-loaded, ETC1 display measured, UBC3 pass-through probe DISPLAYED; "
+            "return 0 is verification completion only\n");
     (void)sceKernelFreeMemBlock(blk);
     fflush(stderr);
     return 0;

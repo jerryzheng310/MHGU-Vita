@@ -40,4 +40,10 @@ GxmMenuStatus gxm_menu_show(const char *const *lines, unsigned int nlines);
 GxmMenuStatus gxm_menu_show_etc1(const void *etc1_data, int w, int h,
                                  unsigned int mip_count, const char *label);
 
+/* Diagnostic v26 -- the UBC pass-through probe: original Switch BC3 (DXT5) level-0
+ * bytes displayed through the same pipeline as a UBC3_1BGR texture, no EXTENDED_FORMAT
+ * gate (the SDK header lists UBC1/2/3 as user-accessible base formats).  SHOWN means
+ * the bytes reached the screen through the GPU's own block decoder. */
+GxmMenuStatus gxm_menu_show_ubc(const void *ubc_data, int w, int h, const char *label);
+
 #endif /* MHGU_GXM_MENU_H */

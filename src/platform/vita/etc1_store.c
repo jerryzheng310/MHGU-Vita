@@ -153,8 +153,11 @@ static int blob_size(const char *root, const Etc1Row *row, int alpha,
     char path[96];
     SceIoStat st;
     int rc;
-    sceClibSnprintf(path, sizeof path, "%s/blobs/%s%s.etc1", root,
-                    row->sha16, alpha ? ".a" : "");
+    /* Sharded two-hex directories: a flat 33k-entry directory makes FAT metadata
+     * lookups pathological on real cards (measured: >6 minutes without reaching
+     * row 4096 of the scan); ~130 files per shard keeps them flat. */
+    sceClibSnprintf(path, sizeof path, "%s/blobs/%.2s/%s%s.etc1", root,
+                    row->sha16, row->sha16, alpha ? ".a" : "");
     rc = sceIoGetstat(path, &st);
     if (rc < 0)
         return rc;
@@ -249,7 +252,7 @@ bool etc1_store_scan(const char *root, Etc1Totals *t, Etc1Row *sample,
                         row_account(root, t, &row, sample, want, &collected,
                                     max_sample_bytes);
                     t->rows++;
-                    if (t->rows % 4096u == 0u)
+                    if (t->rows == 256u || t->rows == 1024u || t->rows % 4096u == 0u)
                         mhgu_etc1_progress((unsigned)t->rows, (unsigned)t->ok);
                 }
                 fill = 0;
@@ -297,7 +300,8 @@ bool etc1_store_load(const char *root, const Etc1Row *row, void *buf,
     *read_bytes = 0;
     if (row->color_bytes > buf_bytes)
         return false;
-    sceClibSnprintf(path, sizeof path, "%s/blobs/%s.etc1", root, row->sha16);
+    sceClibSnprintf(path, sizeof path, "%s/blobs/%.2s/%s.etc1", root,
+                    row->sha16, row->sha16);
     fd = sceIoOpen(path, SCE_O_RDONLY, 0);
     if (fd < 0)
         return false;
