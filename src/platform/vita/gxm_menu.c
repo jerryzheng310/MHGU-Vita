@@ -665,7 +665,11 @@ static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nli
     cfg.init.displayQueueCallback = gxmm_display_queue_cb;
     cfg.init.displayQueueCallbackDataSize = sizeof(void *);
     cfg.init.parameterBufferSize = 0x40000;
-    cfg.blocks[NGX_BLOCK_HOST].bytes = SCE_GXM_MINIMUM_CONTEXT_HOST_MEM_SIZE;
+    /* v19 fix: the SDK's own minimum (2048) is not a 4 KiB page multiple, and
+     * USER_RW blocks are allocated at page granularity -- 2048 drew 0x80024b05
+     * (measured on Vita3K; the same rule holds on hardware).  One page is the
+     * smallest valid size that still satisfies the minimum. */
+    cfg.blocks[NGX_BLOCK_HOST].bytes = 0x1000u;
     cfg.blocks[NGX_BLOCK_HOST].type = SCE_KERNEL_MEMBLOCK_TYPE_USER_RW;
     cfg.blocks[NGX_BLOCK_VDM].bytes = SCE_GXM_DEFAULT_VDM_RING_BUFFER_SIZE;
     cfg.blocks[NGX_BLOCK_VDM].type = SCE_KERNEL_MEMBLOCK_TYPE_USER_RW;
