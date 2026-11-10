@@ -156,9 +156,10 @@ def verify_bundle(bundle: Path, expected_entries: int, store: dict,
                 converted += 1
                 total += int(row.get('color_bytes') or 0) + int(row.get('alpha_bytes') or 0)
                 stem = str(row.get('sha256') or '')[:16]
-                twins = [f'{PREFIX}{BLOBS}/{stem}.etc1']
+                shard = stem[:2]
+                twins = [f'{PREFIX}{BLOBS}/{shard}/{stem}.etc1']
                 if int(row.get('alpha') or 0):
-                    twins.append(f'{PREFIX}{BLOBS}/{stem}.a.etc1')
+                    twins.append(f'{PREFIX}{BLOBS}/{shard}/{stem}.a.etc1')
                 for blob in twins:
                     if blob not in members:
                         die(f'manifest row {number} points at {blob}, which is not in the bundle')
