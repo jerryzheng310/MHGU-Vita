@@ -816,17 +816,35 @@ static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nli
         gm_log("[gxm-menu] register fragment program failed rc=0x%x", (unsigned)rc);
         goto teardown;
     }
-    memset(&attrs[0], 0, sizeof(attrs[0]));
-    attrs[0].streamIndex = 0u;
-    attrs[0].offset = 0u;
-    attrs[0].format = SCE_GXM_ATTRIBUTE_FORMAT_F32;
-    attrs[0].componentCount = 4u;
-    attrs[0].regIndex = 0u; /* in_pos */
-    attrs[1].streamIndex = 0u;
-    attrs[1].offset = 16u;
-    attrs[1].format = SCE_GXM_ATTRIBUTE_FORMAT_F32;
-    attrs[1].componentCount = 2u;
-    attrs[1].regIndex = 1u; /* in_uv */
+    /* v30: the register indices are QUERIED from the GXP's own parameter table,
+     * never hardcoded.  The hardcoded 0/1 passed Vita3K but the real driver
+     * answered INVALID_VALUE (0x805b0003, measured) -- semantic-to-register
+     * assignment belongs to the compiler, and the only contract-safe source is
+     * the program itself. */
+    {
+        const SceGxmProgramParameter *p_pos =
+            sceGxmProgramFindParameterByName((const SceGxmProgram *)(const void *)debug_ui_vs_gxp, "in_pos");
+        const SceGxmProgramParameter *p_uv =
+            sceGxmProgramFindParameterByName((const SceGxmProgram *)(const void *)debug_ui_vs_gxp, "in_uv");
+        if (p_pos == NULL || p_uv == NULL) {
+            gm_log("[gxm-menu] vertex inputs not found in the GXP (pos=%d uv=%d)",
+                   p_pos != NULL, p_uv != NULL);
+            goto teardown;
+        }
+        memset(&attrs[0], 0, sizeof(attrs[0]));
+        attrs[0].streamIndex = 0u;
+        attrs[0].offset = 0u;
+        attrs[0].format = SCE_GXM_ATTRIBUTE_FORMAT_F32;
+        attrs[0].componentCount = 4u;
+        attrs[0].regIndex = (uint16_t)sceGxmProgramParameterGetResourceIndex(p_pos);
+        attrs[1].streamIndex = 0u;
+        attrs[1].offset = 16u;
+        attrs[1].format = SCE_GXM_ATTRIBUTE_FORMAT_F32;
+        attrs[1].componentCount = 2u;
+        attrs[1].regIndex = (uint16_t)sceGxmProgramParameterGetResourceIndex(p_uv);
+        gm_log("[gxm-menu] vertex regs queried: in_pos=%u in_uv=%u",
+               (unsigned)attrs[0].regIndex, (unsigned)attrs[1].regIndex);
+    }
     streams[0].stride = 24u;
     streams[0].indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
     rc = sceGxmShaderPatcherCreateVertexProgram(s_patcher, vs_id, attrs, 2u, streams, 1u, &s_vp);
