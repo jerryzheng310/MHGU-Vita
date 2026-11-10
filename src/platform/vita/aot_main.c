@@ -122,7 +122,7 @@ int main(void)
     SceSize cdram_bytes;
     const Etc1Row *first;
 
-    aot_log("[aot-main] aot diagnostic-v22 etc1 verification build (local parser, CDRAM fallback)\n");
+    aot_log("[aot-main] aot diagnostic-v23 etc1 verification build (local parser, CDRAM fallback)\n");
 
     aot_log("[aot-main] scanning the etc1store manifest and blobs: ~22k rows, this takes "
             "minutes on hardware IO (the screen stays dark until the display step)\n");
