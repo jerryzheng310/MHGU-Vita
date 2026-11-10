@@ -442,6 +442,13 @@ data_id` 日志行与后续读（虚拟 romfs 层的首次实测）；（2）v53
 关键：游戏在 OpenDataStorageByDataId 之后读什么**未观测**——留给虚拟 romfs 层首个运行
 （日志给 data_id + 读对清单的比对结果）。
 
+## UBC 路线（当前正在收口）
+
+纹理格式可行性验证独立于主线：探针自包含（内嵌 65,536 B 原版 BC3），只问
+"GXM 收不收 BC3 字节当 UBC3"。真机已到第一帧 Draw；**全部墙账、错误码实测字典、
+构建/装机流程、日志判读、判决分支见 [UBC 路线真机验证](ubc-route-verification.md)**。
+压缩纹理判决只能由实体机给出（Vita3K 在该调用上直接死进程，无 rc）。
+
 ## 环境备忘
 
 - 内存探针（可独立装机）：`build/memprobe/probe-v6/mhgu-memprobe.vpk`（TITLE_ID `MHGU00045`，

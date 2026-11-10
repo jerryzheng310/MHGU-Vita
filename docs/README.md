@@ -20,6 +20,7 @@
 | [MHGURecomp 基准复用](mhgu-recomp-reuse.md) | 基准 path→角色→Vita 接缝，以及既有代码的保留分类 |
 | [模块映射](engine-layer-map.md) | 生成器→生成函数→runtime／HLE／平台／图形影片 的对应关系 |
 | [图形路线](graphics-architecture.md) | 3DS 级能力 + Switch 资产：分层、缺口、里程碑与验收口径 |
+| [UBC 路线真机验证](ubc-route-verification.md) | GXM 收不收原版 BC3：探针设计、真机墙账与错误码、构建装机、日志判读、判决分支 |
 | [Switch API 适配](compatibility/README.md) | Switch 系统接口角色 → Vita 侧落点与状态 |
 | [本机环境](vita-environment.md) | 已核实的 SDK、离线工具链与真实边界 |
 | [重大变动记录](changes.md) | 当前决定与历史入口 |
