@@ -1,6 +1,7 @@
-// Diagnostic v38 -- the UBC3 scene: one real monster standing on the map ground, an orbit
-// camera on the right stick, both textured with original Switch BC bytes.
-// both textured with the original Switch BC block bytes, drawn with depth through GXM.
+// Diagnostic v39 -- the UBC3 scene plus the first skeleton/skin probe: the same monster on
+// the map ground, textured with the original Switch BC block bytes and drawn with depth
+// through GXM, with 55 fitted bone segments over the body and 1,468 weighted vertices posed
+// on the CPU every frame.
 //
 // The offline converter (tools/mhxx/ubc_pack.py) decodes the MOD geometry and copies the
 // original BC3 level-0 bytes out of the romfs arcs; this entry embeds that pack
@@ -8,6 +9,10 @@
 // hardware sample those bytes through GXM on real geometry?  Every SDK return code is
 // logged to the console and to ux0:/data/mhxx/aot.log; a SHOWN return means at least one
 // frame was really presented, nothing more.
+//
+// The v39 motion on screen is PROCEDURAL (Rz(0.12*sin(1.7t + 0.6*depth)) per node) and the
+// pivots are FITTED into the mesh bbox by the packer.  Neither is the asset's own animation:
+// the LMT curves are not decoded, so nothing here replays the original motion.
 //
 // Note: this build deliberately carries the verification assets inside the executable, so
 // the VPK holds game data.  That is a diagnostic exception to the "VPK carries only the
@@ -111,6 +116,10 @@ static const GxmScenePack gs_pack = {
     scene_pack_mesh_count,
     scene_pack_textures,
     scene_pack_texture_count,
+    (const unsigned char *)scene_pack_skin,
+    &scene_pack_pivots[0][0],
+    scene_pack_node_parent,
+    scene_pack_node_count,
 };
 
 static void scene_failed(const char *reason)
@@ -125,9 +134,11 @@ int main(void)
 {
     GxmSceneStatus st;
 
-    aot_log("[aot-main] aot diagnostic-v38 ubc3 scene (monster on map ground, analog pad orbit, original BC bytes)\n");
-    aot_log("[aot-main] pack: %u bytes, %u meshes, %u textures\n", scene_pack_blob_bytes,
-            scene_pack_mesh_count, scene_pack_texture_count);
+    aot_log("[aot-main] aot diagnostic-v39 ubc3 scene (skeleton overlay + procedural skin test)\n");
+    aot_log("[aot-main] pack: %u bytes, %u meshes, %u textures, skin %u rows / %u skinned / %u nodes\n",
+            scene_pack_blob_bytes, scene_pack_mesh_count, scene_pack_texture_count,
+            scene_pack_skin_vertices, scene_pack_skinned_vertices, scene_pack_node_count);
+    aot_log("[aot-main] animation: procedural, NOT the asset motion (fitted pivots)\n");
     st = gxm_scene_show(&gs_pack);
     if (st != GXM_SCENE_SHOWN) {
         aot_log("[aot-main] scene not shown: result=%d\n", (int)st);
@@ -136,7 +147,7 @@ int main(void)
         return 2;
     }
     aot_log("[aot-main] ubc3 scene shown: original Switch BC bytes sampled by GXM on real "
-            "MOD geometry; a picture on the panel is the pass condition\n");
+            "MOD geometry; the moving skeleton and surface are procedural, not asset motion\n");
     fflush(stderr);
     return 0;
 }

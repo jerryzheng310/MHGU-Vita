@@ -8,6 +8,10 @@ Inputs (read-only):
                                  'enemy\\em071\\em071_00\\mod\\em071_02_BM'
   <arc-root>/stage/m17d/a01.arc  largest MOD\\0 member and the largest TEX\\0
                                  member whose header format id is BC3
+  build/vita-skin/em071_00.skin.json (read-only)
+                                 the verified MOD node tree + per-vertex skin from
+                                 tools/mhxx/mod_skin.py: 56 nodes, 12 skinned prims,
+                                 1,468 weighted vertex slots
 
 Outputs (the only files this tool writes):
 
@@ -19,6 +23,15 @@ pack.bin contains only mesh vertices (6 f32: x,y,z,1,u,v), u16 triangle-list
 indices and the original level-0 BC3 bytes; every table lives in the generated C
 header.  Vertex/index blocks start on 64-byte boundaries, texture blocks on
 4096-byte boundaries.  Offsets in the header are relative to pack.bin.
+
+The v39 header also carries the skin tables for mesh 0:
+
+  scene_pack_skin[vertex_count][8]   4 x u8 node index + 4 x u8 weight per blob row
+  scene_pack_pivots[56][3]           FITTED pivots in raw mesh space (not solved)
+  scene_pack_node_parent[56]         parent node index, 255 = root
+
+The skeleton values are fitted and the v39 motion is procedural; neither is the
+asset's own animation (the LMT curves are not decoded).
 
 Decode rules (all deviations from the prose spec are recorded in the manifest):
 
@@ -72,6 +85,10 @@ REPO = HERE.parents[1]
 DEFAULT_ARC_ROOT = Path('/root/MHGU-Vita/references/repacks/switch_pack/updated/romfs/nativeNX/arc')
 DEFAULT_OUT_DIR = REPO / 'build/vita-ubc-scene/pack-v1'
 DEFAULT_HEADER = REPO / 'src/platform/vita/scene_pack_data.h'
+DEFAULT_SKIN = REPO / 'build/vita-skin/em071_00.skin.json'
+SKIN_STRIDE_OUT = 8          # 4 x u8 node index + 4 x u8 weight
+SKIN_WEIGHT_SUM = 255
+NODE_PARENT_ROOT = 255
 
 MOD_MAGIC = b'MOD\0'
 TEX_MAGIC = b'TEX\0'
@@ -659,6 +676,7 @@ class MeshBuild:
     centre: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
     vertex_offset: int = 0
     index_offset: int = 0
+    prim_base: dict[int, int] = field(default_factory=dict)  # prim index -> first blob row
 
 
 def place_actor_in_map(actor: MeshBuild, stage: MeshBuild, height: float) -> None:
@@ -751,6 +769,7 @@ def build_mesh(name: str, arc_path: Path, mod: ModInfo, data: bytes,
     verts: list[tuple[float, float, float, float, float, float]] = []
     indices: list[int] = []
     prim_manifest = []
+    prim_base: dict[int, int] = {}
     uv_reading_count = Counter()
     uv_source_count = Counter()
     uv_scores = []
@@ -818,6 +837,7 @@ def build_mesh(name: str, arc_path: Path, mod: ModInfo, data: bytes,
         total_degenerate += tri['degenerate']
         total_oob += tri['out_of_range']
         base_vertex = len(verts)
+        prim_base[prim.index] = base_vertex
         if base_vertex + prim.vertex_count > 0xFFFF:
             raise PackError(f'{name}: primitive {prim.index} pushes the mesh past the '
                             f'u16 index limit ({base_vertex + prim.vertex_count})')
@@ -897,7 +917,293 @@ def build_mesh(name: str, arc_path: Path, mod: ModInfo, data: bytes,
     return MeshBuild(name, str(arc_path), mod.member, mod.size, texture_index,
                      mod.prims, verts, indices, total_triangles, model,
                      manifest['bbox'], manifest['model_bbox'], manifest,
-                     len(skipped))
+                     len(skipped), prim_base=prim_base)
+
+
+# --------------------------------------------------------------------------------------
+# skin tables (node tree + per-vertex weights, from tools/mhxx/mod_skin.py)
+# --------------------------------------------------------------------------------------
+
+@dataclass
+class SkinTables:
+    source: str
+    sha256: str
+    node_count: int
+    parents: list[int]
+    depths: list[int]
+    pivots: list[tuple[float, float, float]]
+    rows: bytearray             # node_count_vertices * 8: 4 x u8 node index + 4 x u8 weight
+    skinned: int
+    fit: dict
+    checks: dict
+    joint_ids: list[int]
+    entries: list[dict]
+
+
+def load_skin_tables(path: Path, monster: MeshBuild, mod: ModInfo) -> SkinTables:
+    """Read the verified skin JSON and turn it into the flat tables the C header carries.
+
+    Two facts this function enforces instead of assuming:
+      * the per-vertex quads in the JSON are BLOCK indices (0..559), not node indices;
+        blocks[i].nodeId resolves them to the 0..55 node space the pivots live in;
+      * the JSON's per-prim vertex ranges restart per prim (they equal prim.vertexStart),
+        while the pack blob is one concatenated row per mesh vertex -- the row of a
+        vertex is monster.prim_base[prim] + k, never the JSON vertex_start alone.
+    """
+    try:
+        raw = path.read_bytes()
+        data = json.loads(raw)
+    except (OSError, ValueError) as exc:
+        raise PackError(f'{path}: cannot read the skin JSON: {exc}') from exc
+
+    joints = data.get('joints')
+    blocks = data.get('blocks')
+    node_count = data.get('nodeCount')
+    if not isinstance(joints, list) or not isinstance(blocks, list):
+        raise PackError(f'{path}: joints/blocks are missing')
+    if node_count != len(joints):
+        raise PackError(f'{path}: nodeCount {node_count} != {len(joints)} joints')
+    if node_count <= 0 or node_count > 255:
+        raise PackError(f'{path}: node count {node_count} does not fit u8')
+    if any(not isinstance(b, dict) or 'nodeId' not in b for b in blocks):
+        raise PackError(f'{path}: block table lacks nodeId fields')
+
+    parents: list[int] = []
+    for i, joint in enumerate(joints):
+        parent = joint.get('parent')
+        if parent is None:
+            parent = NODE_PARENT_ROOT
+        if not isinstance(parent, int) or (parent != NODE_PARENT_ROOT
+                                            and not 0 <= parent < node_count):
+            raise PackError(f'{path}: joint {i} parent {parent!r} is not an index '
+                            f'in 0..{node_count - 1} (or null for the root)')
+        if parent != NODE_PARENT_ROOT and parent >= i:
+            raise PackError(f'{path}: joint {i} parent {parent} is not an earlier index; '
+                            f'the pack needs parents before children')
+        parents.append(parent)
+    roots = sum(1 for p in parents if p == NODE_PARENT_ROOT)
+    if roots != 1:
+        raise PackError(f'{path}: {roots} roots, expected exactly 1')
+    depths: list[int] = []
+    for i in range(node_count):
+        depth = 0
+        p = parents[i]
+        while p != NODE_PARENT_ROOT:
+            depth += 1
+            p = parents[p]
+            if depth > 16:
+                raise PackError(f'{path}: node {i} parent chain does not terminate')
+        depths.append(depth)
+    if any(j.get('depth') != depths[i] for i, j in enumerate(joints)):
+        raise PackError(f'{path}: joint depth fields disagree with the parent array')
+
+    # Fitted pivots: the per-axis min/max of the rest_translation_world cloud is mapped
+    # onto the raw mesh0 bbox.  This is a diagnostic fit, NOT a solved node->mesh map.
+    points = [j.get('rest_translation_world') for j in joints]
+    if any(not isinstance(p, list) or len(p) != 3 for p in points):
+        raise PackError(f'{path}: rest_translation_world missing from a joint')
+    mlo = monster.bbox['min']
+    mhi = monster.bbox['max']
+    skin_bbox = data.get('meshBbox')
+    if isinstance(skin_bbox, dict):
+        for k in range(3):
+            for a, b in ((skin_bbox.get('min', [None] * 3)[k], mlo[k]),
+                         (skin_bbox.get('max', [None] * 3)[k], mhi[k])):
+                if a is None or abs(a - b) > 1e-6 * max(1.0, abs(a), abs(b)):
+                    raise PackError(f'{path}: skin meshBbox differs from the pack mesh0 '
+                                    f'bbox on axis {k} ({a} vs {b})')
+    plo = [min(p[k] for p in points) for k in range(3)]
+    phi = [max(p[k] for p in points) for k in range(3)]
+    fit_scale = []
+    for k in range(3):
+        span = phi[k] - plo[k]
+        if not math.isfinite(span) or span <= 0.0:
+            raise PackError(f'{path}: rest_translation_world has a zero {k} extent')
+        fit_scale.append((mhi[k] - mlo[k]) / span)
+    pivots: list[tuple[float, float, float]] = []
+    for p in points:
+        q = tuple(mlo[k] + (p[k] - plo[k]) * fit_scale[k] for k in range(3))
+        if not finite3(q):
+            raise PackError(f'{path}: fitted pivot {q} is not finite')
+        for k in range(3):
+            if q[k] < mlo[k] - 1e-3 or q[k] > mhi[k] + 1e-3:
+                raise PackError(f'{path}: fitted pivot {q} leaves the mesh bbox on axis {k}')
+        pivots.append(q)
+
+    rows = bytearray(len(monster.verts) * SKIN_STRIDE_OUT)
+    covered: set[int] = set()
+    entry_manifest = []
+    prims_by_index = {prim.index: prim for prim in mod.prims}
+    for entry in data.get('skin', []):
+        prim_index = entry.get('prim')
+        prim = prims_by_index.get(prim_index)
+        base = monster.prim_base.get(prim_index)
+        if prim is None or base is None:
+            raise PackError(f'{path}: skinned prim {prim_index} is not a decoded mesh prim')
+        count = entry.get('count')
+        if count != prim.vertex_count:
+            raise PackError(f'{path}: prim {prim_index} skin count {count} != '
+                            f'vertexCount {prim.vertex_count}')
+        if entry.get('stride') != prim.stride or entry.get('vtype') != prim.vtype:
+            raise PackError(f'{path}: prim {prim_index} skin stride/vtype '
+                            f'{entry.get("stride")}/{entry.get("vtype")} != '
+                            f'{prim.stride}/{prim.vtype}')
+        if entry.get('vertex_start') != prim.vertex_start:
+            raise PackError(f'{path}: prim {prim_index} skin vertex_start '
+                            f'{entry.get("vertex_start")} != {prim.vertex_start}')
+        indices = entry.get('indices')
+        weights = entry.get('weights')
+        if not isinstance(indices, list) or not isinstance(weights, list) or \
+                len(indices) != count or len(weights) != count:
+            raise PackError(f'{path}: prim {prim_index} skin arrays do not hold {count} rows')
+        group = set(entry.get('blockIds') or [])
+        for k in range(count):
+            row = base + k
+            if row in covered:
+                raise PackError(f'{path}: vertex row {row} is covered twice')
+            covered.add(row)
+            ids = indices[k]
+            w = weights[k]
+            if not isinstance(ids, list) or not isinstance(w, list) or \
+                    len(ids) != 4 or len(w) != 4:
+                raise PackError(f'{path}: prim {prim_index} vertex {k} is not 4+4 slots')
+            if sum(w) != SKIN_WEIGHT_SUM:
+                raise PackError(f'{path}: prim {prim_index} vertex {k} weights sum '
+                                f'{sum(w)}, expected {SKIN_WEIGHT_SUM}')
+            for j in range(4):
+                if w[j] == 0:
+                    continue
+                block_index = ids[j]
+                if not isinstance(block_index, int) or not 0 <= block_index < len(blocks):
+                    raise PackError(f'{path}: prim {prim_index} vertex {k} block '
+                                    f'{block_index!r} out of the {len(blocks)}-block table')
+                if block_index not in group:
+                    raise PackError(f'{path}: prim {prim_index} vertex {k} block '
+                                    f'{block_index} is outside the prim block group')
+                node = blocks[block_index].get('nodeId')
+                if not isinstance(node, int) or not 0 <= node < node_count:
+                    raise PackError(f'{path}: block {block_index} nodeId {node!r} is not '
+                                    f'in 0..{node_count - 1}')
+                rows[row * SKIN_STRIDE_OUT + j] = node
+                rows[row * SKIN_STRIDE_OUT + 4 + j] = w[j]
+        entry_manifest.append({'prim': prim_index, 'row_start': base, 'count': count,
+                               'blocks_in_group': len(group)})
+
+    skinned = sum(1 for i in range(len(monster.verts))
+                  if any(rows[i * SKIN_STRIDE_OUT + 4 + j] for j in range(4)))
+    if skinned != len(covered):
+        raise PackError(f'{path}: {skinned} rows carry weight, {len(covered)} rows were '
+                        f'filled; a skinned row lost its weights')
+
+    fit = {
+        'kind': 'fitted',
+        'method': 'per-axis linear map of the 56 rest_translation_world points onto the '
+                  'mesh0 raw vertex bbox (min/max -> min/max)',
+        'source_bbox': bbox_dict(plo, phi),
+        'target_bbox': bbox_dict(mlo, mhi),
+        'scale': fit_scale,
+        'pivot_space': 'raw mesh0 space, before scene_pack_meshes[0].model',
+        'note': 'the -chain*128/S node->mesh mapping is NOT solved (10/56 pivots land '
+                'inside the mesh bbox); these pivots are fitted, and the v39 motion is '
+                'procedural, not the asset animation',
+    }
+    checks = {
+        'rows_equal_mesh0_vertex_count': len(rows) == SKIN_STRIDE_OUT * len(monster.verts),
+        'weight_sums_255': True,
+        'block_indices_inside_prim_groups': True,
+        'nodes_in_range': True,
+        'parents_before_children': all(p == NODE_PARENT_ROOT or p < i
+                                       for i, p in enumerate(parents)),
+        'single_root': roots == 1,
+        'pivots_inside_mesh_bbox': True,
+    }
+    return SkinTables(str(path), sha256(raw), node_count, parents, depths, pivots, rows,
+                      skinned, fit, checks, [j.get('id') for j in joints],
+                      entry_manifest)
+
+def check_skin_tables(skin: SkinTables, vertex_count: int) -> tuple[list[str], dict]:
+    """Re-read the finished tables the way the C side will and report every mismatch."""
+    errors = []
+    stats = {'rows': 0, 'skinned': 0, 'weight_sums_255': True, 'nodes_in_range': True,
+             'rows_equal_vertex_count': False, 'parents_ok': True, 'pivots_finite': True}
+    if len(skin.rows) != vertex_count * SKIN_STRIDE_OUT:
+        errors.append(f'skin: {len(skin.rows)} bytes for {vertex_count} vertices, expected '
+                      f'{vertex_count * SKIN_STRIDE_OUT}')
+    else:
+        stats['rows_equal_vertex_count'] = True
+    stats['rows'] = len(skin.rows) // SKIN_STRIDE_OUT
+    if len(skin.pivots) != skin.node_count:
+        errors.append(f'skin: {len(skin.pivots)} pivots for {skin.node_count} nodes')
+    if len(skin.parents) != skin.node_count:
+        errors.append(f'skin: {len(skin.parents)} parents for {skin.node_count} nodes')
+    for i in range(stats['rows']):
+        row = skin.rows[i * SKIN_STRIDE_OUT:(i + 1) * SKIN_STRIDE_OUT]
+        weights = row[4:8]
+        if not any(weights):
+            if any(row[0:4]):
+                stats['nodes_in_range'] = False
+            continue
+        stats['skinned'] += 1
+        if sum(weights) != SKIN_WEIGHT_SUM:
+            stats['weight_sums_255'] = False
+        if any(row[j] >= skin.node_count for j in range(4)):
+            stats['nodes_in_range'] = False
+    if stats['skinned'] != skin.skinned:
+        errors.append(f'skin: {stats["skinned"]} weighted rows in the table, loader said '
+                      f'{skin.skinned}')
+    if not stats['weight_sums_255']:
+        errors.append('skin: a weighted row does not sum to 255')
+    if not stats['nodes_in_range']:
+        errors.append('skin: a slot names a node outside 0..node_count-1')
+    for i, p in enumerate(skin.parents):
+        if p != NODE_PARENT_ROOT and not 0 <= p < i:
+            stats['parents_ok'] = False
+    if not stats['parents_ok']:
+        errors.append('skin: parent array is not ordered root-first')
+    if not all(finite3(p) for p in skin.pivots):
+        stats['pivots_finite'] = False
+        errors.append('skin: a pivot is not finite')
+    return errors, stats
+
+
+def parse_skin_header(text: str):
+    """Read the four skin tables back out of the generated C header text."""
+    head = re.search(r'scene_pack_skin\[(\d+)\]\[8\] = \{(.*?)\n\};', text, re.DOTALL)
+    if not head:
+        raise PackError('generated header: scene_pack_skin initializer not found')
+    rows_count = int(head.group(1))
+    rows = bytearray()
+    for match in re.finditer(r'\{([^}]*)\}', head.group(2)):
+        values = [int(token.strip()) for token in match.group(1).split(',') if token.strip()]
+        if len(values) != 8:
+            raise PackError('generated header: a scene_pack_skin row is not 8 bytes')
+        rows.extend(values)
+    if len(rows) != rows_count * 8:
+        raise PackError(f'generated header: scene_pack_skin holds {len(rows)} bytes, '
+                        f'{rows_count} rows say {rows_count * 8}')
+    piv = re.search(r'scene_pack_pivots\[(\d+)\]\[3\] = \{(.*?)\n\};', text, re.DOTALL)
+    if not piv:
+        raise PackError('generated header: scene_pack_pivots initializer not found')
+    piv_count = int(piv.group(1))
+    pivots = []
+    for match in re.finditer(r'\{([^}]*)\}', piv.group(2)):
+        values = [float(token.strip().rstrip('f'))
+                  for token in match.group(1).split(',') if token.strip()]
+        if len(values) != 3:
+            raise PackError('generated header: a scene_pack_pivots row is not xyz')
+        pivots.append(tuple(values))
+    par = re.search(r'scene_pack_node_parent\[(\d+)\] = \{(.*?)\};', text, re.DOTALL)
+    if not par:
+        raise PackError('generated header: scene_pack_node_parent initializer not found')
+    parents = [int(token.strip()) for token in par.group(2).split(',') if token.strip()]
+    scalars = {}
+    for name in ('scene_pack_skin_vertices', 'scene_pack_node_count',
+                 'scene_pack_skinned_vertices'):
+        match = re.search(name + r' = (\d+)u;', text)
+        if not match:
+            raise PackError(f'generated header: {name} not found')
+        scalars[name] = int(match.group(1))
+    return rows_count, rows, piv_count, pivots, parents, scalars
 
 
 # --------------------------------------------------------------------------------------
@@ -930,7 +1236,7 @@ def pack_blob(meshes: list[MeshBuild], textures: list[TexInfo]) -> tuple[bytearr
 
 
 def c_header(blob: bytearray, meshes: list[MeshBuild], textures: list[TexInfo],
-             texture_offsets: list[int]) -> str:
+             texture_offsets: list[int], skin: SkinTables) -> str:
     lines = [
         '/* generated by tools/mhxx/ubc_pack.py -- do not edit */',
         '#ifndef MHGU_SCENE_PACK_DATA_H',
@@ -971,6 +1277,37 @@ def c_header(blob: bytearray, meshes: list[MeshBuild], textures: list[TexInfo],
     lines += [
         '};',
         f'static const unsigned int scene_pack_texture_count = {len(textures)}u;',
+        '',
+        '/* v39 skin tables.  One row per scene_pack_meshes[0] vertex, in blob order:\n'
+        '   4 x u8 node index + 4 x u8 weight; slots with weight 0 hold node 0.  The\n'
+        '   pivots are FITTED into the raw mesh0 bbox, not solved, and the v39 motion\n'
+        '   on screen is procedural, not the asset animation. */',
+        f'static const unsigned char scene_pack_skin[{len(skin.rows) // SKIN_STRIDE_OUT}]'
+        '[8] = {',
+    ]
+    for row in range(len(skin.rows) // SKIN_STRIDE_OUT):
+        values = skin.rows[row * SKIN_STRIDE_OUT:(row + 1) * SKIN_STRIDE_OUT]
+        lines.append('    { ' + ', '.join(str(value) for value in values) + ' },')
+    lines += [
+        '};',
+        f'static const float scene_pack_pivots[{skin.node_count}][3] = {{',
+    ]
+    for pivot in skin.pivots:
+        lines.append('    { ' + ', '.join(fmt_float(value) for value in pivot) + ' },')
+    lines.append('};')
+    parent_tokens = [str(value) for value in skin.parents]
+    parent_lines = ['    ' + ', '.join(parent_tokens[start:start + 16]) + ','
+                    for start in range(0, len(parent_tokens), 16)]
+    if parent_lines:
+        parent_lines[-1] = parent_lines[-1][:-1]
+    lines.append(f'static const unsigned char scene_pack_node_parent[{skin.node_count}] = {{')
+    lines += parent_lines
+    lines += [
+        '};',
+        f'static const unsigned int scene_pack_skin_vertices = '
+        f'{len(skin.rows) // SKIN_STRIDE_OUT}u;',
+        f'static const unsigned int scene_pack_node_count = {skin.node_count}u;',
+        f'static const unsigned int scene_pack_skinned_vertices = {skin.skinned}u;',
         '',
         '#endif /* MHGU_SCENE_PACK_DATA_H */',
         '',
@@ -1075,7 +1412,7 @@ def check_blob(blob: bytes | bytearray, meshes: list[MeshBuild], textures: list[
 
 
 def reverse_parse(header_path: Path, pack_path: Path, meshes: list[MeshBuild],
-                  textures: list[TexInfo]) -> list[str]:
+                  textures: list[TexInfo], skin: SkinTables) -> list[str]:
     """Parse the generated C header, then read pack.bin through its numbers."""
     text = header_path.read_text()
     blob_bytes, header_meshes, header_textures = parse_generated_header(text)
@@ -1130,6 +1467,40 @@ def reverse_parse(header_path: Path, pack_path: Path, meshes: list[MeshBuild],
             errors.append(f'reverse: texture{i} header fields differ from the source')
         if blob[offset:offset + byte_count] != tex.level0:
             errors.append(f'reverse: texture{i} bytes differ from source level 0')
+    # Skin tables: read the generated C arrays back and compare them with the JSON-derived
+    # tables byte for byte.  This is the check that the header the C compiler sees really
+    # carries the mapping the packer validated.
+    try:
+        rows_count, rows, piv_count, pivots, parents, scalars = parse_skin_header(text)
+    except PackError as exc:
+        errors.append(f'reverse: {exc}')
+        return errors
+    if rows_count != len(skin.rows) // SKIN_STRIDE_OUT:
+        errors.append(f'reverse: scene_pack_skin has {rows_count} rows, expected '
+                      f'{len(skin.rows) // SKIN_STRIDE_OUT}')
+    if bytes(rows) != bytes(skin.rows):
+        errors.append('reverse: scene_pack_skin bytes differ from the skin table')
+    if piv_count != skin.node_count or len(pivots) != skin.node_count:
+        errors.append(f'reverse: scene_pack_pivots has {piv_count}/{len(pivots)} rows, '
+                      f'expected {skin.node_count}')
+    else:
+        for i, (a, b) in enumerate(zip(pivots, skin.pivots, strict=True)):
+            if any(abs(x - y) > 1e-6 * max(1.0, abs(y)) for x, y in zip(a, b, strict=True)):
+                errors.append(f'reverse: scene_pack_pivots row {i} differs')
+                break
+    if parents != skin.parents:
+        errors.append('reverse: scene_pack_node_parent differs from the node tree')
+    expected_scalars = {
+        'scene_pack_skin_vertices': len(skin.rows) // SKIN_STRIDE_OUT,
+        'scene_pack_node_count': skin.node_count,
+        'scene_pack_skinned_vertices': skin.skinned,
+    }
+    for name, value in expected_scalars.items():
+        if scalars.get(name) != value:
+            errors.append(f'reverse: {name} is {scalars.get(name)}, expected {value}')
+    if meshes and len(skin.rows) != SKIN_STRIDE_OUT * len(meshes[0].verts):
+        errors.append(f'reverse: {len(skin.rows) // SKIN_STRIDE_OUT} skin rows for mesh0 with '
+                      f'{len(meshes[0].verts)} vertices')
     return errors
 
 
@@ -1142,6 +1513,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--arc-root', type=Path, default=DEFAULT_ARC_ROOT)
     parser.add_argument('--out-dir', type=Path, default=DEFAULT_OUT_DIR)
     parser.add_argument('--header', type=Path, default=DEFAULT_HEADER)
+    parser.add_argument('--skin', type=Path, default=DEFAULT_SKIN,
+                        help='node tree + per-vertex skin JSON from tools/mhxx/mod_skin.py')
     args = parser.parse_args(argv)
 
     arc_root = args.arc_root
@@ -1199,6 +1572,24 @@ def main(argv: list[str] | None = None) -> int:
         meshes = [monster, stage]
         textures = [enemy_tex, map_tex]
 
+        # ---- skin tables (v39): node tree + per-vertex weights ---------------------
+        skin = load_skin_tables(args.skin, monster, enemy_mod)
+        skin_errors, skin_stats = check_skin_tables(skin, len(monster.verts))
+        if skin_errors:
+            for line in skin_errors:
+                eprint(f'CHECK FAILED: {line}')
+            return 1
+        # assert-style guard: scene_pack_skin rows must equal scene_pack_meshes[0].vertex_count
+        if len(skin.rows) != SKIN_STRIDE_OUT * len(meshes[0].verts):
+            raise PackError(f'skin: {len(skin.rows) // SKIN_STRIDE_OUT} rows for mesh0 with '
+                            f'{len(meshes[0].verts)} vertices')
+        if skin.skinned != skin_stats['skinned']:
+            raise PackError(f'skin: loader counted {skin.skinned}, re-check counted '
+                            f'{skin_stats["skinned"]}')
+        print(f'skin: {skin.node_count} nodes, {skin.skinned} weighted of '
+              f'{len(monster.verts)} mesh0 vertices '
+              f'(pivots fitted, motion procedural)')
+
         if stage.skipped:
             print(f'WARNING: map m17a01d skipped {stage.skipped} primitives; the map is '
                   f'incomplete (see manifest)')
@@ -1217,7 +1608,7 @@ def main(argv: list[str] | None = None) -> int:
         pack_path.write_bytes(blob)
         digest = sha256(blob)
 
-        header_text = c_header(blob, meshes, textures, texture_offsets)
+        header_text = c_header(blob, meshes, textures, texture_offsets, skin)
         header_path.parent.mkdir(parents=True, exist_ok=True)
         header_path.write_text(header_text)
 
@@ -1241,6 +1632,34 @@ def main(argv: list[str] | None = None) -> int:
             },
             'meshes': [mesh.manifest for mesh in meshes],
             'textures': [],
+            'skin': {
+                'source': skin.source,
+                'sha256': skin.sha256,
+                'node_count': skin.node_count,
+                'skinned_vertices': skin.skinned,
+                'vertex_count': len(monster.verts),
+                'joint_ids': skin.joint_ids,
+                'parents': skin.parents,
+                'depths': skin.depths,
+                'entries': skin.entries,
+                'tables': {
+                    'skin': {'rows': len(skin.rows) // SKIN_STRIDE_OUT,
+                             'bytes': len(skin.rows),
+                             'layout': '4 x u8 node index + 4 x u8 weight per mesh0 vertex, '
+                                       'blob order; zero-weight slots hold 0'},
+                    'pivots': {'count': skin.node_count,
+                               'bytes': skin.node_count * 3 * 4},
+                    'parents': {'count': skin.node_count, 'bytes': skin.node_count},
+                },
+                'node_index_rule': 'the JSON per-vertex quads are BLOCK indices (0..559); '
+                                   'blocks[].nodeId resolves them to the 0..55 node index',
+                'pivot_fit': skin.fit,
+                'motion': 'procedural',
+                'motion_note': 'v39 rotates nodes with Rz(0.12*sin(1.7t + 0.6*depth)) and '
+                               'skins the weighted vertices with the same matrices; this '
+                               'is NOT the asset animation (the LMT curves are undecoded)',
+                'checks': skin.checks,
+            },
             'transform_blocks': {
                 'em071_00': enemy_block_note,
                 'm17a01d': {
@@ -1294,11 +1713,17 @@ def main(argv: list[str] | None = None) -> int:
                                  for vert in mesh.verts for q in vert)
             and all(math.isfinite(q) for mesh in meshes for q in mesh.model),
             'map_skipped': stage.skipped,
+            'skin_rows_equal_mesh0_vertex_count':
+                len(skin.rows) == SKIN_STRIDE_OUT * len(monster.verts),
+            'skin_weight_sums_255': skin_stats['weight_sums_255'],
+            'skin_nodes_in_range': skin_stats['nodes_in_range'],
+            'skin_parents_root_first': skin_stats['parents_ok'],
+            'skin_pivots_finite': skin_stats['pivots_finite'],
         }
         manifest_path.write_text(json.dumps(manifest, indent=2) + '\n')
 
         # ---- reverse parse: read the generated header, then pack.bin ------------
-        reverse_errors = reverse_parse(header_path, pack_path, meshes, textures)
+        reverse_errors = reverse_parse(header_path, pack_path, meshes, textures, skin)
 
         # ---- report ---------------------------------------------------------------
         print('ubc_pack: inputs')
@@ -1362,6 +1787,18 @@ def main(argv: list[str] | None = None) -> int:
         print(f'  blob bytes == manifest: {manifest["checks"]["blob_bytes_match"]}')
         print(f'  sha256 == manifest: {manifest["checks"]["sha256_match"]}')
         print(f'  map skipped: {stage.skipped}')
+        print(f'  skin rows == mesh0 vertex_count: '
+              f'{manifest["checks"]["skin_rows_equal_mesh0_vertex_count"]}'
+              f' ({len(skin.rows) // SKIN_STRIDE_OUT} rows)')
+        print(f'  skin weights sum to 255: {manifest["checks"]["skin_weight_sums_255"]}'
+              f' ({skin.skinned} weighted of {len(monster.verts)})')
+        print(f'  skin nodes in 0..{skin.node_count - 1}: '
+              f'{manifest["checks"]["skin_nodes_in_range"]}')
+        print(f'  skin parents root-first: {manifest["checks"]["skin_parents_root_first"]}'
+              f' (root {skin.parents.index(255)})')
+        print(f'  skin pivots finite: {manifest["checks"]["skin_pivots_finite"]}')
+        print(f'  skin tables: skin={len(skin.rows)} B ({len(skin.rows) // SKIN_STRIDE_OUT}'
+              f' rows x 8), pivots={skin.node_count * 12} B, parents={skin.node_count} B')
         if reverse_errors:
             for line in reverse_errors:
                 eprint(f'REVERSE CHECK FAILED: {line}')
@@ -1369,6 +1806,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f'  reverse parse of {header_path.name} -> {pack_path.name}: OK')
         print(f'  reverse: {len(meshes)} meshes, {len(textures)} textures, '
               f'indices and texture bytes agree')
+        print(f'  reverse: skin tables agree ({len(skin.rows) // SKIN_STRIDE_OUT} rows, '
+              f'{skin.node_count} pivots, {skin.node_count} parents)')
         return 0
     except (PackError, ArcError, OSError, struct.error, ValueError) as exc:
         eprint(f'ubc_pack: {exc}')

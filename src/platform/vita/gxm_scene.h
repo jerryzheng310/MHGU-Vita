@@ -44,6 +44,16 @@ typedef struct GxmScenePack {
     unsigned int mesh_count;
     const GxmSceneTexture *textures;
     unsigned int texture_count;
+    /* v39 skin tables for meshes[0] (see scene_pack_data.h):
+       skin     one 8-byte row per meshes[0] vertex, in blob order:
+                4 x u8 node index + 4 x u8 weight (0 weight = slot unused)
+       pivots   node_count xyz in raw mesh0 space; FITTED by the packer, not solved
+       parents  node_count parent indices, 255 = root (parents come before children)
+       The motion this drives is procedural, never the asset animation. */
+    const unsigned char *skin;
+    const float *pivots;
+    const unsigned char *parents;
+    unsigned int node_count;
 } GxmScenePack;
 
 typedef enum GxmSceneStatus {
@@ -52,7 +62,11 @@ typedef enum GxmSceneStatus {
 } GxmSceneStatus;
 
 /* Draws the pack until L+R+Start (or the frame budget) and returns SHOWN only when at
- * least one frame was really presented.  Logs every SDK rc it met. */
+ * least one frame was really presented.  Logs every SDK rc it met.
+ *
+ * The pack carries a node tree / weight table, so the v39 build also draws bone lines and
+ * poses meshes[0] with a procedural rotation.  The pivots are fitted into the raw mesh
+ * bbox and the motion is generated at runtime; none of it is the asset's own animation. */
 GxmSceneStatus gxm_scene_show(const GxmScenePack *pack);
 
 #endif /* MHGU_GXM_SCENE_H */

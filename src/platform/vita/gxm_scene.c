@@ -39,6 +39,12 @@
 #define GS_USSE_BYTES 0x10000u
 #define GS_HOST_BYTES 0x10000u
 #define GS_ORBIT_RADIUS 1.10f /* the actor is 0.30 model units tall, the stage spans 2.0 */
+#define GS_VERTEX_BYTES 24u
+#define GS_MAX_NODES 56u
+#define GS_BONE_VERTICES (GS_MAX_NODES * 2u)  /* one segment per non-root node */
+#define GS_BONE_BYTES (GS_BONE_VERTICES * GS_VERTEX_BYTES)
+#define GS_NODES_PARENT 255u                  /* scene_pack_node_parent root marker */
+#define GS_ANIM_RATE (1.0f / 60.0f)           /* t advances one frame per presented frame */
 #define GS_PITCH_MIN 0.05f
 #define GS_PITCH_MAX 1.45f
 #define GS_BG 0x1Eu
@@ -85,6 +91,8 @@ enum {
     GS_IDX_COLOR = 0,
     GS_IDX_DEPTH,
     GS_IDX_PACK,
+    GS_IDX_SKIN,   /* dynamic mesh0 vertices posed on the CPU every frame */
+    GS_IDX_BONES,  /* dynamic bone-line vertices + their u16 index list */
     GS_IDX_UBUF,
     GS_IDX_VUSSE,
     GS_IDX_FUSSE,
@@ -106,6 +114,18 @@ static const SceGxmProgramParameter *s_tint_param;
 static unsigned int s_mvp_comp;
 static unsigned int s_tint_comp;
 static const float gs_white[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+/* Bright tint for the skeleton lines: the same textured program samples the monster sheet at
+ * uv (0.5, 0.5), and a 3x tint keeps the line readable whatever colour that texel is. */
+static const float gs_bone_tint[4] = {3.0f, 3.0f, 3.0f, 1.0f};
+static float s_node_pose[GS_MAX_NODES][16];
+static float s_node_pos[GS_MAX_NODES][3];
+static unsigned char s_node_depth[GS_MAX_NODES];
+static bool s_skin_ready;
+static bool s_skin_bad_node_logged;
+static unsigned int s_skin_nodes;
+static unsigned int s_skinned_rows;
+static unsigned int s_bone_segments;
+static unsigned int s_anim_frames;
 static bool s_ctrl_fail_logged;
 static bool s_stick_first;
 
@@ -342,6 +362,230 @@ static void gs_mesh_centre(const GxmScenePack *pack, unsigned int index, float c
     }
 }
 
+/* ---- skeleton / procedural skin ------------------------------------------------------ */
+
+/* m = T(p) * Rz(a) * T(-p): rotate about the node pivot, z axis only.  Row-major, so a
+   point is m[0]x + m[1]y + m[2]z + m[3] and so on. */
+static void gs_mat_rigid_z(float m[16], const float pivot[3], float angle) {
+    float c = cosf(angle);
+    float s = sinf(angle);
+
+    m[0] = c;     m[1] = -s;    m[2] = 0.0f;  m[3] = pivot[0] - c * pivot[0] + s * pivot[1];
+    m[4] = s;     m[5] = c;     m[6] = 0.0f;  m[7] = pivot[1] - s * pivot[0] - c * pivot[1];
+    m[8] = 0.0f;  m[9] = 0.0f; m[10] = 1.0f; m[11] = 0.0f;
+    m[12] = 0.0f; m[13] = 0.0f; m[14] = 0.0f; m[15] = 1.0f;
+}
+
+static void gs_mat_identity(float m[16]) {
+    unsigned int i;
+
+    for (i = 0u; i < 16u; i++) {
+        m[i] = 0.0f;
+    }
+    m[0] = 1.0f;
+    m[5] = 1.0f;
+    m[10] = 1.0f;
+    m[15] = 1.0f;
+}
+
+static void gs_mat_point(float out[3], const float m[16], const float p[3]) {
+    out[0] = m[0] * p[0] + m[1] * p[1] + m[2] * p[2] + m[3];
+    out[1] = m[4] * p[0] + m[5] * p[1] + m[6] * p[2] + m[7];
+    out[2] = m[8] * p[0] + m[9] * p[1] + m[10] * p[2] + m[11];
+}
+
+/* Validates the pack's skin tables and turns the parent list into depths.  The pivots are
+ * the packer's FIT into the raw mesh bbox; nothing here claims they are the solved node
+ * positions.  Returns false (and leaves mesh0 static) when a table is missing or broken. */
+static bool gs_skin_init(const GxmScenePack *pack) {
+    const GxmSceneMesh *m = &pack->meshes[0];
+    unsigned int i;
+    unsigned int j;
+    unsigned int skinned = 0u;
+    unsigned int bad = 0u;
+    unsigned int max_depth = 0u;
+
+    s_skin_ready = false;
+    s_skin_nodes = 0u;
+    s_skinned_rows = 0u;
+    s_bone_segments = 0u;
+    s_anim_frames = 0u;
+    s_skin_bad_node_logged = false;
+    if (pack->skin == NULL || pack->pivots == NULL || pack->parents == NULL ||
+        pack->node_count == 0u) {
+        gs_log("[gxm-scene] skin: tables absent, mesh0 stays static");
+        return false;
+    }
+    if (pack->node_count > GS_MAX_NODES) {
+        gs_log("[gxm-scene] skin: %u nodes exceed the %u-node limit, mesh0 stays static",
+               pack->node_count, (unsigned)GS_MAX_NODES);
+        return false;
+    }
+    s_skin_nodes = pack->node_count;
+    for (i = 0u; i < s_skin_nodes; i++) {
+        unsigned int parent = pack->parents[i];
+
+        if (parent != GS_NODES_PARENT && parent >= i) {
+            gs_log("[gxm-scene] skin: node %u parent %u is not an earlier index", i, parent);
+            return false;
+        }
+        if (parent == GS_NODES_PARENT) {
+            s_node_depth[i] = 0u;
+        } else {
+            s_node_depth[i] = (unsigned char)(s_node_depth[parent] + 1u);
+        }
+        if (s_node_depth[i] > max_depth) {
+            max_depth = s_node_depth[i];
+        }
+        if (pack->parents[i] != GS_NODES_PARENT) {
+            s_bone_segments++;
+        }
+    }
+    for (i = 0u; i < m->vertex_count; i++) {
+        const unsigned char *row = pack->skin + i * 8u;
+        unsigned int sum = 0u;
+
+        for (j = 0u; j < 4u; j++) {
+            sum += row[4u + j];
+            if (row[4u + j] != 0u && row[j] >= s_skin_nodes) {
+                bad++;
+            }
+        }
+        if (sum != 0u) {
+            skinned++;
+        }
+    }
+    if (bad != 0u) {
+        gs_log("[gxm-scene] skin: %u weight slots name a node >= %u, mesh0 stays static",
+               bad, s_skin_nodes);
+        return false;
+    }
+    s_skinned_rows = skinned;
+    {
+        unsigned char *idx = (unsigned char *)s_blks[GS_IDX_BONES].base + GS_BONE_BYTES;
+        unsigned int n;
+
+        /* One u16 index per bone vertex; the draw only uses the first segments*2. */
+        for (n = 0u; n < GS_BONE_VERTICES; n++) {
+            idx[n * 2u] = (unsigned char)(n & 0xFFu);
+            idx[n * 2u + 1u] = (unsigned char)(n >> 8);
+        }
+    }
+    s_skin_ready = true;
+    gs_log("[gxm-scene] skin: %u vertices, %u skinned, %u nodes (fitted pivots)",
+           m->vertex_count, s_skinned_rows, s_skin_nodes);
+    gs_log("[gxm-scene] pivots: fitted by the packer into the raw mesh bbox, not solved");
+    gs_log("[gxm-scene] animation: procedural, NOT the asset motion");
+    gs_log("[gxm-scene] bones: %u segments, max depth %u, two passes (LESS depth-tested, "
+           "ALWAYS overlay)", s_bone_segments, max_depth);
+    return true;
+}
+
+/* Poses the node tree and writes both dynamic blocks.  The same node matrices drive the
+ * bone lines and the weighted vertices, so the moving surface and the moving skeleton are
+ * one procedural transform, not two unrelated animations. */
+static void gs_skin_pose(const GxmScenePack *pack, float t) {
+    const GxmSceneMesh *m = &pack->meshes[0];
+    unsigned char *skin_base = (unsigned char *)s_blks[GS_IDX_SKIN].base;
+    unsigned char *bone_base = (unsigned char *)s_blks[GS_IDX_BONES].base;
+    const unsigned char *src_verts = pack->blob + m->vertex_offset;
+    unsigned int i;
+    unsigned int j;
+    unsigned int segment = 0u;
+
+    if (!s_skin_ready) {
+        return;
+    }
+    for (i = 0u; i < s_skin_nodes; i++) {
+        unsigned int parent = pack->parents[i];
+
+        if (parent == GS_NODES_PARENT) {
+            gs_mat_identity(s_node_pose[i]);
+        } else {
+            float local[16];
+            float angle = 0.12f * sinf(t * 1.7f + (float)s_node_depth[i] * 0.6f);
+
+            gs_mat_rigid_z(local, &pack->pivots[i * 3u], angle);
+            gs_mat_mul(s_node_pose[i], s_node_pose[parent], local);
+        }
+        gs_mat_point(s_node_pos[i], s_node_pose[i], &pack->pivots[i * 3u]);
+    }
+
+    for (i = 0u; i < m->vertex_count; i++) {
+        const float *src = (const float *)(const void *)(src_verts + i * GS_VERTEX_BYTES);
+        float *dst = (float *)(void *)(skin_base + i * GS_VERTEX_BYTES);
+        const unsigned char *row = pack->skin + i * 8u;
+
+        if ((row[4] | row[5] | row[6] | row[7]) == 0u) {
+            dst[0] = src[0];
+            dst[1] = src[1];
+            dst[2] = src[2];
+            dst[3] = 1.0f;
+            dst[4] = src[4];
+            dst[5] = src[5];
+            continue;
+        }
+        {
+            float x = 0.0f;
+            float y = 0.0f;
+            float z = 0.0f;
+
+            for (j = 0u; j < 4u; j++) {
+                unsigned int w = row[4u + j];
+                unsigned int node = row[j];
+                const float *mat;
+                float weight;
+
+                if (w == 0u) {
+                    continue;
+                }
+                if (node >= s_skin_nodes) {
+                    if (!s_skin_bad_node_logged) {
+                        s_skin_bad_node_logged = true;
+                        gs_log("[gxm-scene] skin: vertex %u names node %u; skipped", i, node);
+                    }
+                    continue;
+                }
+                mat = s_node_pose[node];
+                weight = (float)w * (1.0f / 255.0f);
+                x += weight * (mat[0] * src[0] + mat[1] * src[1] + mat[2] * src[2] + mat[3]);
+                y += weight * (mat[4] * src[0] + mat[5] * src[1] + mat[6] * src[2] + mat[7]);
+                z += weight * (mat[8] * src[0] + mat[9] * src[1] + mat[10] * src[2] + mat[11]);
+            }
+            dst[0] = x;
+            dst[1] = y;
+            dst[2] = z;
+            dst[3] = 1.0f;
+            dst[4] = src[4];
+            dst[5] = src[5];
+        }
+    }
+
+    for (i = 0u; i < s_skin_nodes; i++) {
+        unsigned int parent = pack->parents[i];
+        float *vertex;
+
+        if (parent == GS_NODES_PARENT) {
+            continue;
+        }
+        vertex = (float *)(void *)(bone_base + (segment * 2u) * GS_VERTEX_BYTES);
+        vertex[0] = s_node_pos[parent][0];
+        vertex[1] = s_node_pos[parent][1];
+        vertex[2] = s_node_pos[parent][2];
+        vertex[3] = 1.0f;
+        vertex[4] = 0.5f;
+        vertex[5] = 0.5f;
+        vertex = (float *)(void *)(bone_base + (segment * 2u + 1u) * GS_VERTEX_BYTES);
+        vertex[0] = s_node_pos[i][0];
+        vertex[1] = s_node_pos[i][1];
+        vertex[2] = s_node_pos[i][2];
+        vertex[3] = 1.0f;
+        vertex[4] = 0.5f;
+        vertex[5] = 0.5f;
+        segment++;
+    }
+}
+
 /* ---- textures ----------------------------------------------------------------------- */
 
 static SceGxmTextureFormat gs_tex_format(unsigned int format) {
@@ -405,9 +649,11 @@ static int gs_scene_abort(int rc) {
 }
 
 static int gs_draw_mesh(const GxmScenePack *pack, unsigned int index, const float viewproj[16],
-                        const SceGxmTexture *textures) {
+                        const SceGxmTexture *textures, const void *vertex_data) {
     const GxmSceneMesh *m = &pack->meshes[index];
     const unsigned char *base = (const unsigned char *)s_blks[GS_IDX_PACK].base;
+    const void *stream = vertex_data != NULL ? vertex_data
+                                             : (const void *)(base + m->vertex_offset);
     float mvp[16];
     void *vbuf = NULL;
     void *fbuf = NULL;
@@ -445,7 +691,7 @@ static int gs_draw_mesh(const GxmScenePack *pack, unsigned int index, const floa
         gs_log("[gxm-scene] mesh%u bind fragment uniform rc=0x%x", index, (unsigned)rc);
         return gs_scene_abort(rc);
     }
-    rc = sceGxmSetVertexStream(s_ctx, 0u, base + m->vertex_offset);
+    rc = sceGxmSetVertexStream(s_ctx, 0u, stream);
     if (rc != 0) {
         gs_log("[gxm-scene] mesh%u set vertex stream rc=0x%x", index, (unsigned)rc);
         return gs_scene_abort(rc);
@@ -466,11 +712,100 @@ static int gs_draw_mesh(const GxmScenePack *pack, unsigned int index, const floa
     return 0;
 }
 
+static int gs_draw_bones(const GxmScenePack *pack, const float viewproj[16],
+                         const SceGxmTexture *textures) {
+    const GxmSceneMesh *m = &pack->meshes[0];
+    const unsigned char *base = (const unsigned char *)s_blks[GS_IDX_BONES].base;
+    const unsigned short *indices = (const unsigned short *)(const void *)(base + GS_BONE_BYTES);
+    float mvp[16];
+    void *vbuf = NULL;
+    void *fbuf = NULL;
+    unsigned int index_count;
+    int rc;
+
+    if (!s_skin_ready || s_bone_segments == 0u) {
+        return 0;
+    }
+    index_count = s_bone_segments * 2u;
+    gs_mat_mul(mvp, viewproj, m->model);
+
+    rc = sceGxmReserveVertexDefaultUniformBuffer(s_ctx, &vbuf);
+    if (rc != 0 || vbuf == NULL) {
+        gs_log("[gxm-scene] bones reserve vertex uniform rc=0x%x", (unsigned)rc);
+        return gs_scene_abort(rc != 0 ? rc : (int)SCE_GXM_ERROR_DRIVER);
+    }
+    rc = sceGxmSetUniformDataF(vbuf, s_mvp_param, 0u, s_mvp_comp, mvp);
+    if (rc != 0) {
+        gs_log("[gxm-scene] bones set mvp rc=0x%x", (unsigned)rc);
+        return gs_scene_abort(rc);
+    }
+    rc = sceGxmSetVertexDefaultUniformBuffer(s_ctx, vbuf);
+    if (rc != 0) {
+        gs_log("[gxm-scene] bones bind vertex uniform rc=0x%x", (unsigned)rc);
+        return gs_scene_abort(rc);
+    }
+    rc = sceGxmReserveFragmentDefaultUniformBuffer(s_ctx, &fbuf);
+    if (rc != 0 || fbuf == NULL) {
+        gs_log("[gxm-scene] bones reserve fragment uniform rc=0x%x", (unsigned)rc);
+        return gs_scene_abort(rc != 0 ? rc : (int)SCE_GXM_ERROR_DRIVER);
+    }
+    rc = sceGxmSetUniformDataF(fbuf, s_tint_param, 0u, s_tint_comp, gs_bone_tint);
+    if (rc != 0) {
+        gs_log("[gxm-scene] bones set tint rc=0x%x", (unsigned)rc);
+        return gs_scene_abort(rc);
+    }
+    rc = sceGxmSetFragmentDefaultUniformBuffer(s_ctx, fbuf);
+    if (rc != 0) {
+        gs_log("[gxm-scene] bones bind fragment uniform rc=0x%x", (unsigned)rc);
+        return gs_scene_abort(rc);
+    }
+    rc = sceGxmSetVertexStream(s_ctx, 0u, base);
+    if (rc != 0) {
+        gs_log("[gxm-scene] bones set vertex stream rc=0x%x", (unsigned)rc);
+        return gs_scene_abort(rc);
+    }
+    rc = sceGxmSetFragmentTexture(s_ctx, 0u, &textures[m->texture_index]);
+    if (rc != 0) {
+        gs_log("[gxm-scene] bones set texture rc=0x%x", (unsigned)rc);
+        return gs_scene_abort(rc);
+    }
+    /* The lines lie inside the body, so a plain LESS test against the already-drawn monster
+       would hide every one of them.  Pass 1 is the required LESS draw (it also proves the
+       state path); pass 2 repeats the same stream with ALWAYS so the skeleton stays visible
+       through the surface -- that second pass is what the screenshot can actually show. */
+    sceGxmSetFrontDepthWriteEnable(s_ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
+    sceGxmSetBackDepthWriteEnable(s_ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
+    sceGxmSetFrontDepthFunc(s_ctx, SCE_GXM_DEPTH_FUNC_LESS);
+    sceGxmSetBackDepthFunc(s_ctx, SCE_GXM_DEPTH_FUNC_LESS);
+    rc = sceGxmDraw(s_ctx, SCE_GXM_PRIMITIVE_LINES, SCE_GXM_INDEX_FORMAT_U16, indices,
+                    index_count);
+    if (rc != 0) {
+        gs_log("[gxm-scene] bones draw (LESS) rc=0x%x (%u indices)", (unsigned)rc, index_count);
+        return gs_scene_abort(rc);
+    }
+    sceGxmSetFrontDepthFunc(s_ctx, SCE_GXM_DEPTH_FUNC_ALWAYS);
+    sceGxmSetBackDepthFunc(s_ctx, SCE_GXM_DEPTH_FUNC_ALWAYS);
+    rc = sceGxmDraw(s_ctx, SCE_GXM_PRIMITIVE_LINES, SCE_GXM_INDEX_FORMAT_U16, indices,
+                    index_count);
+    if (rc != 0) {
+        gs_log("[gxm-scene] bones draw (ALWAYS) rc=0x%x (%u indices)", (unsigned)rc,
+               index_count);
+        return gs_scene_abort(rc);
+    }
+    sceGxmSetFrontDepthFunc(s_ctx, SCE_GXM_DEPTH_FUNC_LESS);
+    sceGxmSetBackDepthFunc(s_ctx, SCE_GXM_DEPTH_FUNC_LESS);
+    sceGxmSetFrontDepthWriteEnable(s_ctx, SCE_GXM_DEPTH_WRITE_ENABLED);
+    sceGxmSetBackDepthWriteEnable(s_ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
+    return 0;
+}
+
 static int gs_render_frame(const GxmScenePack *pack, const float viewproj[16],
-                           const SceGxmTexture *textures) {
+                           const SceGxmTexture *textures, float anim_time) {
+    const void *mesh0_stream = s_skin_ready ? (const void *)s_blks[GS_IDX_SKIN].base : NULL;
     unsigned int i;
     int rc;
 
+    gs_skin_pose(pack, anim_time);
     memset(s_blks[GS_IDX_COLOR].base, (int)GS_BG, GS_FB_BYTES);
     rc = sceGxmBeginScene(s_ctx, 0u, s_rt, NULL, NULL, NULL, &s_color, &s_depth);
     if (rc != 0) {
@@ -489,10 +824,14 @@ static int gs_render_frame(const GxmScenePack *pack, const float viewproj[16],
     sceGxmSetViewport(s_ctx, 480.0f, 480.0f, 272.0f, 272.0f, 0.5f, 0.5f);
 
     for (i = 0u; i < pack->mesh_count; i++) {
-        rc = gs_draw_mesh(pack, i, viewproj, textures);
+        rc = gs_draw_mesh(pack, i, viewproj, textures, i == 0u ? mesh0_stream : NULL);
         if (rc != 0) {
             return rc; /* gs_draw_mesh already ended the scene */
         }
+    }
+    rc = gs_draw_bones(pack, viewproj, textures);
+    if (rc != 0) {
+        return rc; /* gs_draw_bones already ended the scene */
     }
     rc = sceGxmEndScene(s_ctx, NULL, NULL);
     if (rc != 0) {
@@ -642,6 +981,12 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
     s_fp = NULL;
     s_rt = NULL;
     s_ctrl_fail_logged = false;
+    s_skin_ready = false;
+    s_skin_nodes = 0u;
+    s_skinned_rows = 0u;
+    s_bone_segments = 0u;
+    s_anim_frames = 0u;
+    s_skin_bad_node_logged = false;
     memset(&s_host_alloc, 0, sizeof s_host_alloc);
 
     /* 1. Provider: DEFAULT context (UBC needs no extended format), 1 MiB parameter buffer
@@ -704,6 +1049,21 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
     gs_log("[gxm-scene] pack staged base=%08x bytes=%u (meshes=%u textures=%u)",
            (unsigned)(uintptr_t)s_blks[GS_IDX_PACK].base, pack->blob_bytes, pack->mesh_count,
            pack->texture_count);
+
+    /* v39: CPU-written, GPU-read vertex blocks (UNCACHED, GXM-mapped READ).  The skin block
+       holds one posed 24-byte vertex per mesh0 vertex; the bone block holds 2 vertices per
+       segment followed by their u16 index list. */
+    if (!gs_blk_alloc(&s_blks[GS_IDX_SKIN], "gs_skin",
+                      (SceSize)((pack->meshes[0].vertex_count * GS_VERTEX_BYTES + 0xFFFu) &
+                                ~0xFFFu), GS_BLK_NONE) ||
+        !gs_blk_map(&s_blks[GS_IDX_SKIN], "map skin", SCE_GXM_MEMORY_ATTRIB_READ) ||
+        !gs_blk_alloc(&s_blks[GS_IDX_BONES], "gs_bones", 0x1000u, GS_BLK_NONE) ||
+        !gs_blk_map(&s_blks[GS_IDX_BONES], "map bones", SCE_GXM_MEMORY_ATTRIB_READ)) {
+        return gs_teardown(false);
+    }
+    gs_log("[gxm-scene] dynamic blocks: skin=%u B bones=0x1000 B (UNCACHED, CPU writes)",
+           pack->meshes[0].vertex_count * GS_VERTEX_BYTES);
+    (void)gs_skin_init(pack);
 
     if (!gs_blk_alloc(&s_blks[GS_IDX_UBUF], "gs_ubuf", GS_UBUF_BYTES, GS_BLK_NONE) ||
         !gs_blk_map(&s_blks[GS_IDX_UBUF], "map uniform", SCE_GXM_MEMORY_ATTRIB_READ) ||
@@ -846,6 +1206,13 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
         return gs_teardown(false);
     }
     sceGxmDepthStencilSurfaceSetBackgroundDepth(&s_depth, 1.0f);
+    /* v39 moves the monster, so each scene must start from the background depth instead of
+       the previous frame's tiles; DISABLED is the mode that discards them, and the value
+       above (1.0) is what fills the discarded tiles.  v38's static scene could not tell the
+       two modes apart, this one can. */
+    sceGxmDepthStencilSurfaceSetForceLoadMode(&s_depth,
+                                              SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_DISABLED);
+    gs_log("[gxm-scene] depth: force-load=DISABLED background=1.0 (fresh depth every scene)");
     gs_log("[gxm-scene] rt %ux%u depth %ux%u S8D24 tiled", (unsigned)GS_W, (unsigned)GS_H,
            (unsigned)GS_DEPTH_W, (unsigned)GS_DEPTH_H);
 
@@ -890,7 +1257,9 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
             gs_camera_orbit(view, target, yaw, pitch, GS_ORBIT_RADIUS, up);
             gs_mat_mul(viewproj, proj, view);
         }
-        rc = gs_render_frame(pack, viewproj, textures);
+        rc = gs_render_frame(pack, viewproj, textures,
+                             (float)s_anim_frames * GS_ANIM_RATE);
+        s_anim_frames++;
         if (rc == 0) {
             presented++;
         } else {
@@ -902,8 +1271,9 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
             gs_log("[gxm-scene] wait vblank rc=0x%x", (unsigned)rc);
         }
         if ((frame % 60u) == 0u) {
-            gs_log("[gxm-scene] frame %u yaw=%.2f pitch=%.2f", frame, (double)yaw,
-                   (double)pitch);
+            gs_log("[gxm-scene] frame %u yaw=%.2f pitch=%.2f t=%.2f (animation: procedural)",
+                   frame, (double)yaw, (double)pitch,
+                   (double)((float)s_anim_frames * GS_ANIM_RATE));
         }
         combo_now = gs_combo_held();
         if (combo_now && !combo_was) {

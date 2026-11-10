@@ -189,3 +189,66 @@ Vita3K 不能当纹理裁判：压缩纹理初始化会让模拟器进程直接�
 3. 若 UBC 仍被挡：先做 PVRTC4 格式探针（内嵌一张离线编码的 256×256），确认接受且采样正确，
    再投入编码器。
 4. `tools/mhxx/vram_plan.py` 的默认预算仍是 128 MB／32 MB 预留，须改为 112 MiB／32 MiB。
+
+## v39：骨骼叠加与蒙皮管线实验
+
+这一版在 v38 的场景上叠了**骨线**与**程序驱动的局部蒙皮**，目的只是把"骨架/权重这条链"接到
+GXM 上跑通并让画面能看出在动。**它不是原版动作**：LMT 曲线仍未解出，屏幕上的运动由运行时程序
+生成（日志、manifest、本文都写 `procedural`）。
+
+**pack 新增的表**（`tools/mhxx/ubc_pack.py`，行号 == mesh0 顶点序号 0..10511，按 blob 顺序）：
+
+| 数组 | 大小 | 含义 |
+| --- | --- | --- |
+| `scene_pack_skin[10512][8]` | 84,096 B | 4×u8 节点号 + 4×u8 权重；无权重槽全 0 |
+| `scene_pack_pivots[56][3]` | 672 B | **拟合**枢轴，raw 网格空间（未乘 `model`） |
+| `scene_pack_node_parent[56]` | 56 B | 父节点下标，255 = 根 |
+| `scene_pack_skinned_vertices` | — | 1,468（仅用于日志） |
+
+生成时新增的检查（`ubc_pack.py` 默认运行的 self-check 段逐条打印，并写进 manifest 的 `checks` / `skin`）：
+skin 行数 == `scene_pack_meshes[0].vertex_count`、权重和恒 255、节点号 < 56、父下标先于子、
+枢轴有限且落在 mesh0 raw bbox 内、把生成的头文件**反向解析**回来与 JSON 表逐字节比对。
+
+**两个必须写明的口径**：
+
+1. **权重里的 u8 是 block 下标（0..559），不是节点号**。JSON 的 `indices` 每项都落在该 prim 的
+   `blockIds` 组内，最大 559，u8 放不下；packer 用 `blocks[idx].nodeId` 解析成 0..55 的节点号
+   再写表。manifest 的 `node_index_rule` 记录这一条。
+   JSON 的 `vertex_start` 是 **prim 内**偏移（prim 46/54/59 又从 0 开始），不是 mesh 全局行号；
+   packer 用 `prim_base[prim] + k` 得到行号。两处都做了交叉校验。
+2. **枢轴是 `fitted`，不是已解**。`-chain*128/S` 只有 10/56 落在 bbox 内，本版改为把 56 个
+   `rest_translation_world` 点云按**每轴 min/max → mesh0 raw bbox min/max** 线性映射
+   （三轴 scale ≈ 0.08352 / 0.09035 / 0.08885，非严格均匀）。这只是诊断用的对齐：最长的一段
+   "骨"因此约 50.6 raw 单位（≈0.33 模型单位，比 0.30 的怪还高一点），骨线会有一部分伸出体表。
+   manifest 的 `skin.pivot_fit.kind = "fitted"`，不得读成"节点→网格映射已解"。
+
+**渲染**（`src/platform/vita/gxm_scene.c`）：
+
+- 两块动态 `USER_RW_UNCACHE` + GXM `READ` 内存：`gs_skin`（10,512×24 B）与 `gs_bones`
+  （112×24 B 顶点 + u16 索引）。CPU 每帧写，GPU 读。
+- 节点姿态：非根节点 `Rz(0.12·sin(1.7t + 0.6·depth))` 绕自身拟合枢轴，`A_i = A_parent · T(p_i)RzT(-p_i)`，
+  `t` 每帧 +1/60；根为单位阵。骨线与蒙皮顶点用**同一套** `A_i`。
+- 骨线：55 段（56 节点 1 根）`SCE_GXM_PRIMITIVE_LINES`，顶点 pos float4 + uv float2（uv 固定
+  (0.5,0.5)），用 mesh0 的纹理与同一对 GXP，tint 3× 提亮。绘制两遍：第一遍 `DEPTH_FUNC_LESS`
+  （题面要求的状态），第二遍 `DEPTH_FUNC_ALWAYS` 叠加——骨线在体内，纯 LESS 会被已画的龙身
+  全部挡住，第二遍才让"龙身上的骨架线"真的可见。日志 `[gxm-scene] bones: 55 segments, max depth 8,
+  two passes (LESS depth-tested, ALWAYS overlay)`。
+- 蒙皮：mesh0 改用动态块，逐顶点 `v' = Σ (w/255)·(A_node·v)`；无权重顶点原样拷贝。mesh1（地图）
+  仍用包内静态块。
+- 日志（每台机器上应逐条出现）：`[gxm-scene] skin: 10512 vertices, 1468 skinned, 56 nodes
+  (fitted pivots)`、`[gxm-scene] pivots: fitted by the packer into the raw mesh bbox, not solved`、
+  `[gxm-scene] animation: procedural, NOT the asset motion`、每 60 帧的 `frame N ... t=...`。
+
+**这一版什么在动、什么不动**：动的是 1,468 个有权重顶点（其中 1,433 个实际位移 > 1e-4 raw 单位；
+35 个只绑在根节点上，故不动）与 55 条骨线；其余 **9,044 个顶点不动**（没有权重），地图不动，
+相机只在右摇杆输入时转。离线按同一公式复算：t=1.0 时蒙皮最大位移 23.2 raw 单位（≈0.153 模型
+单位），骨段长度恒定（刚体旋转），链无断裂。
+
+**验证包**：`build/vita-vpk/experimental-v76/MHGU-Scene39.vpk`，77,150,426 B，
+sha256 `a4d1b4ce7d7e98e1796af22763a3d7e8e9752f6c48744025084bc9aacfb13891`，TITLE 改成
+`MHGU Vita Scene Probe39`（同长度替换，TITLE_ID 仍 `MHGU00071`，覆盖安装）。eboot 内 `strings`
+可查到 `aot diagnostic-v39 ...` 与 `animation: procedural`；`skin:` 命中 6 处。
+
+**判读**：装上后若日志有 `skin: 10512 vertices, 1468 skinned, 56 nodes` 且屏上龙身局部抽动、
+骨架线穿过身体可见 ⇒ 骨线/蒙皮链路（pack→动态块→GXM）成立；若 `skin: tables absent` 或
+`bones draw ... rc=` 非 0，则失败在表或绘制状态，按 rc 查。**不要**把这段运动当成原版动作验收。
