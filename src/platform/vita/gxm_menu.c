@@ -107,6 +107,7 @@ typedef struct GxmBlk {
 #define GXM_BLK_COUNT 8u
 
 static GxmBlk s_blks[GXM_BLK_COUNT];
+static GxmBlk s_ubc_blk; /* v34: the BC3 bytes staged into CDRAM for the GPU */
 enum {
     B_COLOR = 0, /* the display frame buffer and the GXM color surface share it */
     B_VERTS,      /* the dynamic vertex table, rebuilt every frame */
@@ -456,44 +457,44 @@ static int gxmm_render_frame(const char *const *lines, unsigned int nlines, bool
         rc = sceGxmReserveVertexDefaultUniformBuffer(s_ctx, &vbuf);
         if (rc != 0 || vbuf == NULL) {
             gm_log("[gxm-menu] reserve vertex uniform buffer failed rc=0x%x", (unsigned)rc);
-            return rc;
+            return gxmm_scene_abort(rc);
         }
         rc = sceGxmSetUniformDataF(vbuf, s_mvp_param, 0u, s_mvp_comp, gxmm_identity);
         if (rc != 0) {
             gm_log("[gxm-menu] set mvp uniform failed rc=0x%x", (unsigned)rc);
-            return rc;
+            return gxmm_scene_abort(rc);
         }
         rc = sceGxmSetVertexDefaultUniformBuffer(s_ctx, vbuf);
         if (rc != 0) {
             gm_log("[gxm-menu] set vertex default uniform buffer failed rc=0x%x", (unsigned)rc);
-            return rc;
+            return gxmm_scene_abort(rc);
         }
         rc = sceGxmReserveFragmentDefaultUniformBuffer(s_ctx, &fbuf);
         if (rc != 0 || fbuf == NULL) {
             gm_log("[gxm-menu] reserve fragment uniform buffer failed rc=0x%x", (unsigned)rc);
-            return rc;
+            return gxmm_scene_abort(rc);
         }
         rc = sceGxmSetUniformDataF(fbuf, s_tint_param, 0u, s_tint_comp, gxmm_white);
         if (rc != 0) {
             gm_log("[gxm-menu] set tint uniform failed rc=0x%x", (unsigned)rc);
-            return rc;
+            return gxmm_scene_abort(rc);
         }
         rc = sceGxmSetFragmentDefaultUniformBuffer(s_ctx, fbuf);
         if (rc != 0) {
             gm_log("[gxm-menu] set fragment default uniform buffer failed rc=0x%x", (unsigned)rc);
-            return rc;
+            return gxmm_scene_abort(rc);
         }
     }
     sceGxmSetViewport(s_ctx, 0.0f, 543.0f, 0.0f, 959.0f, 0.0f, 1.0f);
     rc = sceGxmSetVertexStream(s_ctx, 0u, s_blks[B_VERTS].base);
     if (rc != 0) {
         gm_log("[gxm-menu] set vertex stream failed rc=0x%x", (unsigned)rc);
-        return rc;
+        return gxmm_scene_abort(rc);
     }
     rc = sceGxmSetFragmentTexture(s_ctx, 0u, &s_tex);
     if (rc != 0) {
         gm_log("[gxm-menu] set fragment texture failed rc=0x%x", (unsigned)rc);
-        return rc;
+        return gxmm_scene_abort(rc);
     }
     /* One draw call per text run, always handed the real index pointer: Vita3K returned
        SCE_GXM_ERROR_INVALID_POINTER for a NULL indexData even when the count was implied. */
@@ -501,14 +502,14 @@ static int gxmm_render_frame(const char *const *lines, unsigned int nlines, bool
         rc = sceGxmSetFragmentTexture(s_ctx, 0u, &s_etc1_tex);
         if (rc != 0) {
             gm_log("[gxm-menu] set etc1 fragment texture failed rc=0x%x", (unsigned)rc);
-            return rc;
+            return gxmm_scene_abort(rc);
         }
         rc = sceGxmDraw(s_ctx, SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, SCE_GXM_INDEX_FORMAT_U16,
                         (const unsigned short *)s_blks[B_INDEX].base + s_runs[0].idx,
                         s_runs[0].count);
         if (rc != 0) {
-            gm_log("[gxm-menu] draw etc1 quad failed rc=0x%x", (unsigned)rc);
-            return rc;
+            gm_log("[gxm-menu] draw %s quad failed rc=0x%x", s_ubc_mode ? "ubc" : "etc1", (unsigned)rc);
+            return gxmm_scene_abort(rc);
         }
         first_run = 1u;
         if (first_run < s_run_count) {
@@ -516,7 +517,7 @@ static int gxmm_render_frame(const char *const *lines, unsigned int nlines, bool
             rc = sceGxmSetFragmentTexture(s_ctx, 0u, &s_tex);
             if (rc != 0) {
                 gm_log("[gxm-menu] set label fragment texture failed rc=0x%x", (unsigned)rc);
-                return rc;
+                return gxmm_scene_abort(rc);
             }
         }
     }
@@ -526,7 +527,7 @@ static int gxmm_render_frame(const char *const *lines, unsigned int nlines, bool
                         s_runs[i].count);
         if (rc != 0) {
             gm_log("[gxm-menu] draw run %u failed rc=0x%x", i, (unsigned)rc);
-            return rc;
+            return gxmm_scene_abort(rc);
         }
     }
     rc = sceGxmEndScene(s_ctx, NULL, NULL);
@@ -554,6 +555,17 @@ static int gxmm_render_frame(const char *const *lines, unsigned int nlines, bool
 /* Unwinds everything the module acquired, in reverse creation order, then hands the context
    back to the provider.  Called on every exit path after a successful borrow, including the
    plain failure paths, so nothing created here ever leaks. */
+/* v34: a failed in-scene call must still END the scene, or every later
+   BeginScene answers WITHIN_SCENE (0x805b0007, measured on hardware as an
+   unbounded retry storm). */
+static int gxmm_scene_abort(int rc) {
+    int rc2 = sceGxmEndScene(s_ctx, NULL, NULL);
+    if (rc2 != 0) {
+        gm_log("[gxm-menu] abort end scene rc=0x%x (after rc=0x%x)", (unsigned)rc2, (unsigned)rc);
+    }
+    return rc;
+}
+
 static GxmMenuStatus gxmm_teardown(bool any_presented) {
     int rc;
     unsigned int i;
@@ -593,6 +605,14 @@ static GxmMenuStatus gxmm_teardown(bool any_presented) {
             gm_log("[gxm-menu] destroy patcher failed rc=0x%x", (unsigned)rc);
         }
         s_patcher = NULL;
+    }
+    if (s_ubc_blk.acquired) {
+        rc = sceKernelFreeMemBlock(s_ubc_blk.uid);
+        if (rc != 0) {
+            gm_log("[gxm-menu] free ubc cdram block failed rc=0x%x", (unsigned)rc);
+        }
+        s_ubc_blk.acquired = false;
+        s_ubc_blk.base = NULL;
     }
     for (i = GXM_BLK_COUNT; i > 0u; i--) {
         GxmBlk *b = &s_blks[i - 1u];
@@ -967,6 +987,40 @@ static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nli
             gm_log("[gxm-menu] ETC1 texture init SKIPPED: context is DEFAULT (EXTENDED_FORMAT "
                    "refused); the ETC1_1BGR texture call crashes instead of returning an rc\n");
             goto teardown;
+        }
+        if (s_ubc_mode) {
+            /* v34: the hardware answered 0x805b001f at the draw while the BC3
+             * bytes lived in .rodata (US virtual memory).  The proven-on-device
+             * GXM path (res_screen) keeps sampled image data in CDRAM and
+             * vita2d allocates every texture in CDRAM: stage the original
+             * bytes into a CDRAM block and point the texture there. */
+            unsigned int need = (unsigned int)etc1_w * (unsigned int)etc1_h; /* UBC3 = 1 byte/px */
+            unsigned int cdb = (need + 0x3FFFFu) & ~0x3FFFFu; /* CDRAM granularity 256 KiB, measured */
+            int arc;
+            if (cdb == 0u) {
+                cdb = 0x40000u;
+            }
+            s_ubc_blk.uid = sceKernelAllocMemBlock("gxmm_ubc_cdram",
+                                                   SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
+                                                   cdb, NULL);
+            if (s_ubc_blk.uid < 0) {
+                gm_log("[gxm-menu] ubc cdram stage alloc failed rc=0x%x", (unsigned)s_ubc_blk.uid);
+                goto teardown;
+            }
+            arc = sceKernelGetMemBlockBase(s_ubc_blk.uid, &s_ubc_blk.base);
+            if (arc != 0 || s_ubc_blk.base == NULL) {
+                gm_log("[gxm-menu] ubc cdram stage base failed rc=0x%x", (unsigned)arc);
+                (void)sceKernelFreeMemBlock(s_ubc_blk.uid);
+                s_ubc_blk.acquired = false;
+                goto teardown;
+            }
+            s_ubc_blk.bytes = cdb;
+            s_ubc_blk.kind = GXM_BLK_NONE;
+            s_ubc_blk.acquired = true;
+            sceClibMemcpy(s_ubc_blk.base, etc1_data, need);
+            etc1_data = s_ubc_blk.base;
+            gm_log("[gxm-menu] ubc staged to cdram base=%08x bytes=%u",
+                   (unsigned)(uintptr_t)etc1_data, cdb);
         }
         memset(&s_etc1_tex, 0, sizeof s_etc1_tex);
         gm_log("[gxm-menu] %s texture data=%08x %dx%d mips=%u format=%s swizzled",
