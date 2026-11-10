@@ -122,145 +122,28 @@ static void verify_failed(const char *title, const char *reason, const char *det
 
 int main(void)
 {
-    Etc1Totals totals;
-    Etc1Row sample[AOT_SAMPLE_WANT];
-    unsigned got = 0;
-    SceUID blk = -1;
-    void *base = NULL;
-    SceSize block_bytes = 0;
-    SceSize read_bytes = 0;
-    SceSize cdram_bytes;
-    const Etc1Row *first;
+    /* Diagnostic v28 -- the UBC route verification, and nothing else.  One real
+     * corpus asset's original Switch BC3 (DXT5) bytes are embedded in this binary
+     * (ubc_probe_data.h): no store, no manifest, no ETC1 machinery.  What this
+     * measures, alone: does this platform's GXM accept UBC3_1BGR under a plain
+     * DEFAULT sceGxmInitialize, and does it decode the bytes to the right image?
+     * SHOWN + a recognizable picture = the route works; any failure line is the
+     * real rc that closes it. */
+    GxmMenuStatus ur;
 
-    aot_log("[aot-main] aot diagnostic-v27 ubc pass-through probe etc1 verification build (local parser, CDRAM fallback)\n");
-
-    aot_log("[aot-main] scanning the etc1store manifest and blobs: ~22k rows, this takes "
-            "minutes on hardware IO (the screen stays dark until the display step)\n");
-    if (!etc1_store_scan(ETC1_STORE_ROOT, &totals, sample, AOT_SAMPLE_WANT,
-                         AOT_SAMPLE_MAX, &got)) {
-        verify_failed("ETC1 STORE MISSING",
-                      "ux0:/data/mhxx/etc1store/manifest.jsonl cannot be opened",
-                      "install the etc1store package under data/mhxx");
+    aot_log("[aot-main] aot diagnostic-v28 ubc route verification (one embedded asset, nothing else)\n");
+    ur = gxm_menu_show_ubc(ubc_probe_data, (int)UBC_PROBE_W, (int)UBC_PROBE_H,
+                           "UBC3 PASS-THROUGH PROBE EM071");
+    if (ur != GXM_MENU_SHOWN) {
+        aot_log("[aot-main] UBC probe not shown: result=%d\n", (int)ur);
+        verify_failed("UBC PROBE DISPLAY",
+                      "the GPU did not take the original BC3 bytes",
+                      "see the gxm-menu records above");
+        fflush(stderr);
         return 2;
     }
-    aot_log("[aot-main] etc1store scan: rows=%u ok=%u unresolved=%u blob_missing=%u "
-            "size_mismatch=%u alpha_missing=%u ledger_bytes=%u\n",
-            (unsigned)totals.rows, (unsigned)totals.ok, (unsigned)totals.unresolved,
-            (unsigned)totals.blob_missing, (unsigned)totals.size_mismatch,
-            (unsigned)totals.alpha_missing, (unsigned)totals.ok_bytes);
-    if (totals.ok == 0) {
-        verify_failed("ETC1 STORE EMPTY", "manifest has no ok row", NULL);
-        return 2;
-    }
-    if (totals.blob_missing != 0 || totals.size_mismatch != 0
-        || totals.alpha_missing != 0) {
-        /* v27: a store mismatch is a recorded finding, not a run-killer -- the UBC
-         * probe is embedded and does not depend on the store.  (Measured: the v65
-         * run died here on a flat v1 extraction while the C reader had already
-         * moved to sharded paths, and the probe never got to run.) */
-        aot_log("[aot-main] store integrity mismatch: missing=%u size=%u alpha=%u "
-                "(recorded; continuing to the probes)\n",
-                (unsigned)totals.blob_missing, (unsigned)totals.size_mismatch,
-                (unsigned)totals.alpha_missing);
-    }
-    if (got == 0) {
-        aot_log("[aot-main] no display sample within the byte cap (recorded; skipping the ETC1 attempt)\n");
-    }
-
-    if (got == 0) {
-        blk = -1;
-        base = NULL;
-        block_bytes = 0;
-        read_bytes = 0;
-        goto ubc_probe;
-    }
-    first = &sample[0];
-    aot_log("[aot-main] display sample: %s tier=%d side=%dx%d color_bytes=%u "
-            "alpha_bytes=%u\n",
-            first->member, first->tier, first->w, first->h,
-            (unsigned)first->color_bytes, (unsigned)first->alpha_bytes);
-
-    cdram_bytes = (first->color_bytes + AOT_CDRAM_ALIGN - 1u)
-                  & ~(SceSize)(AOT_CDRAM_ALIGN - 1u);
-    blk = sceKernelAllocMemBlock("etc1-sample", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
-                                 cdram_bytes, NULL);
-    if (blk < 0) {
-        /* Vita3K was seen refusing one CDRAM request (res_screen logged 0x80024309
-         * and fell back itself); the menu's atlas proves USER_RW_UNCACHE works for
-         * GPU-read textures, so the sample falls back the same way, logged. */
-        aot_log("[aot-main] CDRAM alloc failed: rc=%d bytes=%u; falling back to USER_RW_UNCACHE\n",
-                (int)blk, (unsigned)cdram_bytes);
-        blk = sceKernelAllocMemBlock("etc1-sample",
-                                     SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
-                                     cdram_bytes, NULL);
-    }
-    if (blk < 0) {
-        aot_log("[aot-main] texture-memory alloc failed: rc=%d bytes=%u\n", (int)blk,
-                (unsigned)cdram_bytes);
-        verify_failed("ETC1 VERIFY GPU MEMORY", "texture block allocation failed", NULL);
-        return 2;
-    }
-    {
-        int rc = sceKernelGetMemBlockBase(blk, &base);
-        if (rc != 0) {
-            aot_log("[aot-main] CDRAM base failed: rc=%d\n", rc);
-            verify_failed("ETC1 VERIFY GPU MEMORY", "CDRAM base query failed", NULL);
-            if (blk >= 0)
-                (void)sceKernelFreeMemBlock(blk);
-            return 2;
-        }
-    }
-    block_bytes = cdram_bytes;
-
-    if (!etc1_store_load(ETC1_STORE_ROOT, first, base, block_bytes, &read_bytes)) {
-        aot_log("[aot-main] blob load failed: read=%u want=%u\n",
-                (unsigned)read_bytes, (unsigned)first->color_bytes);
-        verify_failed("ETC1 BLOB LOAD", "full byte load did not complete", NULL);
-        if (blk >= 0)
-            (void)sceKernelFreeMemBlock(blk);
-        return 2;
-    }
-    aot_log("[aot-main] blob loaded byte-exact: %u bytes into CDRAM block %d\n",
-            (unsigned)read_bytes, (int)blk);
-
-    ubc_probe:
-    if (got > 0) {
-        /* mip_count 1: level 0 only.  The blob carries the encoder's full mip
-         * chain and every byte of it is now accounted for on the device; the
-         * GPU-side mip layout question for ETC1 stays open until the render
-         * boundary lands, and is not claimed here.  A failure here is measured
-         * and logged, but no longer ends the run: the v26 verdict is the UBC
-         * probe below. */
-        GxmMenuStatus mr = gxm_menu_show_etc1(base, first->w, first->h, 1u,
-                                              first->member);
-        aot_log("[aot-main] GXM ETC1 display result=%d (measured; continuing to the UBC probe)\n",
-                (int)mr);
-    }
-
-    {
-        /* v26: the UBC pass-through probe.  The original Switch BC3 bytes of one
-         * real corpus asset (enemy em071_02_BM, 256x256, alpha native) are embedded
-         * in the binary, so this VPK alone -- no resource package needed -- measures
-         * whether this platform's GXM accepts UBC3_1BGR under a plain DEFAULT init
-         * and decodes the bytes correctly on screen. */
-        GxmMenuStatus ur = gxm_menu_show_ubc(ubc_probe_data, (int)UBC_PROBE_W,
-                                             (int)UBC_PROBE_H,
-                                             "UBC3 PASS-THROUGH PROBE EM071");
-        if (ur != GXM_MENU_SHOWN) {
-            aot_log("[aot-main] UBC probe not shown: result=%d\n", (int)ur);
-            verify_failed("UBC PROBE DISPLAY",
-                          "the GPU did not take the original BC3 bytes",
-                          "see the gxm-menu records above");
-            (void)sceKernelFreeMemBlock(blk);
-            return 2;
-        }
-    }
-
-    aot_log("[aot-main] v26 verification complete: store scanned, ledger matched, blob "
-            "byte-loaded, ETC1 display measured, UBC3 pass-through probe DISPLAYED; "
-            "return 0 is verification completion only\n");
-    if (blk >= 0)
-        (void)sceKernelFreeMemBlock(blk);
+    aot_log("[aot-main] ubc route verified: original Switch BC3 bytes reached the screen "
+            "through GXM as UBC3_1BGR (DEFAULT init); return 0 is this probe only\n");
     fflush(stderr);
     return 0;
 }
