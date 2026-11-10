@@ -127,7 +127,6 @@ static SceGxmRenderTarget *s_rt;
 static SceUID s_rt_driver = (SceUID)-1; /* valid when this module allocated it */
 static SceGxmColorSurface s_color;
 static SceGxmDepthStencilSurface s_depth;
-static const SceGxmValidRegion s_valid = {GXMM_W, GXMM_H};
 static SceGxmTexture s_tex;
 static SceGxmTexture s_etc1_tex;
 static bool s_ubc_mode;   /* v26: the probe texture is UBC3 (no EXTENDED gate), not ETC1 */
@@ -225,10 +224,10 @@ static bool gxmm_blk_alloc(GxmBlk *b, const char *name, SceSize bytes, GxmBlkKin
     return true;
 }
 
-static bool gxmm_blk_map(GxmBlk *b, const char *label) {
+static bool gxmm_blk_map(GxmBlk *b, const char *label, SceGxmMemoryAttribFlags attrib) {
     int rc;
 
-    rc = sceGxmMapMemory(b->base, b->bytes, SCE_GXM_MEMORY_ATTRIB_READ);
+    rc = sceGxmMapMemory(b->base, b->bytes, attrib);
     if (rc != 0) {
         gm_log("[gxm-menu] %s failed rc=0x%x", label, (unsigned)rc);
         return false;
@@ -442,7 +441,7 @@ static int gxmm_render_frame(const char *const *lines, unsigned int nlines, bool
         gxmm_build_geometry(lines, nlines); /* rebuilding only the vertex (and index) data */
     }
 
-    rc = sceGxmBeginScene(s_ctx, 0u, s_rt, &s_valid, NULL, NULL, &s_color, &s_depth);
+    rc = sceGxmBeginScene(s_ctx, 0u, s_rt, NULL, NULL, NULL, &s_color, &s_depth);
     if (rc != 0) {
         gm_log("[gxm-menu] begin scene failed rc=0x%x", (unsigned)rc);
         return rc;
@@ -772,23 +771,28 @@ static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nli
        mapped with sceGxmMapMemory(READ), the two USSE blocks through their own map calls
        whose returned offsets feed the patcher and nothing else. */
     if (!gxmm_blk_alloc(&s_blks[B_COLOR], "gxmm_color", GXMM_FB_BYTES, GXM_BLK_NONE) ||
-        !gxmm_blk_map(&s_blks[B_COLOR], "map color buffer")) {
+        !gxmm_blk_map(&s_blks[B_COLOR], "map color buffer",
+                     (SceGxmMemoryAttribFlags)(SCE_GXM_MEMORY_ATTRIB_READ |
+                                               SCE_GXM_MEMORY_ATTRIB_WRITE))) {
+        /* v33: the color surface is the GPU's render TARGET -- it is written by
+         * the GPU, so a read-only map was wrong (measured: BeginScene answered
+         * INVALID_VALUE on hardware for every frame). */
         goto teardown;
     }
     if (!gxmm_blk_alloc(&s_blks[B_VERTS], "gxmm_verts", GXMM_VERT_BYTES, GXM_BLK_NONE) ||
-        !gxmm_blk_map(&s_blks[B_VERTS], "map vertex buffer")) {
+        !gxmm_blk_map(&s_blks[B_VERTS], "map vertex buffer", SCE_GXM_MEMORY_ATTRIB_READ)) {
         goto teardown;
     }
     if (!gxmm_blk_alloc(&s_blks[B_INDEX], "gxmm_index", GXMM_IDX_BYTES, GXM_BLK_NONE) ||
-        !gxmm_blk_map(&s_blks[B_INDEX], "map index buffer")) {
+        !gxmm_blk_map(&s_blks[B_INDEX], "map index buffer", SCE_GXM_MEMORY_ATTRIB_READ)) {
         goto teardown;
     }
     if (!gxmm_blk_alloc(&s_blks[B_ATLAS], "gxmm_atlas", GXMM_ATLAS_BYTES, GXM_BLK_NONE) ||
-        !gxmm_blk_map(&s_blks[B_ATLAS], "map atlas buffer")) {
+        !gxmm_blk_map(&s_blks[B_ATLAS], "map atlas buffer", SCE_GXM_MEMORY_ATTRIB_READ)) {
         goto teardown;
     }
     if (!gxmm_blk_alloc(&s_blks[B_UBUF], "gxmm_ubuf", GXMM_UBUF_BYTES, GXM_BLK_NONE) ||
-        !gxmm_blk_map(&s_blks[B_UBUF], "map uniform buffer")) {
+        !gxmm_blk_map(&s_blks[B_UBUF], "map uniform buffer", SCE_GXM_MEMORY_ATTRIB_READ)) {
         goto teardown;
     }
     if (!gxmm_blk_alloc(&s_blks[B_VUSSE], "gxmm_vus", GXMM_USSE_BYTES, GXM_BLK_NONE) ||
@@ -1039,20 +1043,11 @@ static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nli
     rt.driverMemBlock = (SceUID)-1;
     gm_log("[gxm-menu] render target %ux%u msaa=%d", (unsigned)GXMM_W, (unsigned)GXMM_H,
            (int)MHGU_RENDER_MSAA);
-    rc = sceGxmGetRenderTargetMemSize(&rt, &drv_size);
-    if (rc != 0) {
-        gm_log("[gxm-menu] render target mem size failed rc=0x%x", (unsigned)rc);
-        /* The query is only an optimization; -1 makes the SDK allocate internally. */
-    } else {
-        drv_uid = sceKernelAllocMemBlock("gxmm_rt_drv", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
-                                         (SceSize)((drv_size + 0xFFFu) & ~0xFFFu), NULL);
-        if (drv_uid < 0) {
-            gm_log("[gxm-menu] alloc render target driver block failed rc=0x%x", (unsigned)drv_uid);
-        } else {
-            rt.driverMemBlock = drv_uid;
-            s_rt_driver = drv_uid;
-        }
-    }
+    /* v33: the driver memory stays SDK-internal (driverMemBlock -1): the
+     * self-managed block was never GPU-mapped and BeginScene refused on
+     * hardware; the SDK's own allocation is the vita2d-proven shape. */
+    (void)drv_size;
+    (void)drv_uid;
     rc = sceGxmCreateRenderTarget(&rt, &s_rt);
     if (rc != 0) {
         gm_log("[gxm-menu] create render target failed rc=0x%x", (unsigned)rc);
