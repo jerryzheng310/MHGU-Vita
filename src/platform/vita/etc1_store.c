@@ -16,6 +16,12 @@
 
 #define MANIFEST_CHUNK 0x10000u   /* 64 KiB: the only read size used */
 
+/* The caller (aot_main) provides this: hardware IO over 22k blobs takes minutes, and
+ * the device has no console -- without progress lines the black screen is
+ * indistinguishable from a hang (measured need: a real-device log stopped after the
+ * stamp line while the scan was still the only thing running). */
+extern void mhgu_etc1_progress(unsigned rows, unsigned ok);
+
 /* -- tiny bounded value readers -------------------------------------------------- */
 
 /* Local substring search and length: the SDK's sceClibStrstr/sceClibStrnlen proved
@@ -243,6 +249,8 @@ bool etc1_store_scan(const char *root, Etc1Totals *t, Etc1Row *sample,
                         row_account(root, t, &row, sample, want, &collected,
                                     max_sample_bytes);
                     t->rows++;
+                    if (t->rows % 4096u == 0u)
+                        mhgu_etc1_progress((unsigned)t->rows, (unsigned)t->ok);
                 }
                 fill = 0;
                 pos = nl + 1;

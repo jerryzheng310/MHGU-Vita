@@ -886,6 +886,18 @@ static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nli
        then the same filter/address settings as the font atlas.  Every SDK rc is named; a
        non-zero one takes the normal teardown path and returns UNAVAILABLE. */
     if (etc1) {
+        if (cfg.init.flags != (unsigned int)(SCE_GXM_INITIALIZE_FLAG_DEFAULT |
+                                             SCE_GXM_INITIALIZE_FLAG_EXTENDED_FORMAT)) {
+            /* v22 guard: the context ended up DEFAULT (EXTENDED_FORMAT was refused,
+             * rc already logged).  Calling sceGxmTextureInitSwizzled with ETC1_1BGR
+             * under a DEFAULT context does not return an error -- it crashes the
+             * whole process (measured: Vita3K dies at this exact call; the real
+             * device black-screens the same way).  Skip the call, name the reason,
+             * and let the verification end with every measurement it did take. */
+            gm_log("[gxm-menu] ETC1 texture init SKIPPED: context is DEFAULT (EXTENDED_FORMAT "
+                   "refused); the ETC1_1BGR texture call crashes instead of returning an rc\n");
+            goto teardown;
+        }
         memset(&s_etc1_tex, 0, sizeof s_etc1_tex);
         gm_log("[gxm-menu] etc1 texture data=%08x %dx%d mips=%u format=ETC1_1BGR swizzled",
                (unsigned)(uintptr_t)etc1_data, etc1_w, etc1_h, etc1_mip_count);

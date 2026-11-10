@@ -96,6 +96,11 @@ static void aot_log(const char *fmt, ...)
         (void)sceClibPrintf("[aot-main] io close rc=%d\n", rc);
 }
 
+void mhgu_etc1_progress(unsigned rows, unsigned ok)
+{
+    aot_log("[aot-main] scan progress: rows=%u ok=%u\n", rows, ok);
+}
+
 static void verify_failed(const char *title, const char *reason, const char *detail)
 {
     aot_log("[aot-main] etc1 verification failed: %s (%s) %s\n", title, reason,
@@ -117,8 +122,10 @@ int main(void)
     SceSize cdram_bytes;
     const Etc1Row *first;
 
-    aot_log("[aot-main] aot diagnostic-v21 etc1 verification build (local parser, CDRAM fallback)\n");
+    aot_log("[aot-main] aot diagnostic-v22 etc1 verification build (local parser, CDRAM fallback)\n");
 
+    aot_log("[aot-main] scanning the etc1store manifest and blobs: ~22k rows, this takes "
+            "minutes on hardware IO (the screen stays dark until the display step)\n");
     if (!etc1_store_scan(ETC1_STORE_ROOT, &totals, sample, AOT_SAMPLE_WANT,
                          AOT_SAMPLE_MAX, &got)) {
         verify_failed("ETC1 STORE MISSING",
