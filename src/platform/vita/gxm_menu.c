@@ -674,7 +674,10 @@ static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nli
     cfg.init.displayQueueMaxPendingCount = 2u;
     cfg.init.displayQueueCallback = gxmm_display_queue_cb;
     cfg.init.displayQueueCallbackDataSize = sizeof(void *);
-    cfg.init.parameterBufferSize = 0x40000;
+    /* v29: the documented minimum 0x40000 passed API validation on hardware but the
+     * driver answered SCE_GXM_ERROR_DRIVER (0x805b0017, measured); 1 MiB is the
+     * vita2d/official-sample value that real hardware has always accepted. */
+    cfg.init.parameterBufferSize = 0x100000;
     /* v19 fix: the SDK's own minimum (2048) is not a 4 KiB page multiple, and
      * USER_RW blocks are allocated at page granularity -- 2048 drew 0x80024b05
      * (measured on Vita3K; the same rule holds on hardware).  One page is the
@@ -700,8 +703,8 @@ static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nli
          * device's real rc, already logged by ngx_start's last_raw) is followed by a
          * DEFAULT retry, so the ETC1 texture calls themselves still get measured and
          * displayed if this device accepts them without the extended mode. */
-        gm_log("[gxm-menu] EXTENDED_FORMAT refused (rc=0x%x); retrying ngx_start with DEFAULT (ETC1 texture calls keep being measured)",
-               (unsigned)r.platform_error);
+        gm_log("[gxm-menu] init with flags=0x%x refused (rc=0x%x); retrying ngx_start with DEFAULT",
+               (unsigned)cfg.init.flags, (unsigned)r.platform_error);
         cfg.init.flags = (unsigned int)SCE_GXM_INITIALIZE_FLAG_DEFAULT;
         r = ngx_start(&cfg);
     }

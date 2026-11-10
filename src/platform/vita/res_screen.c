@@ -105,8 +105,13 @@ static int fb_alloc(void) {
     for (k = 0u; k < 2u; k++) {
         memset(&opt, 0, sizeof opt);
         opt.size = (SceSize)sizeof opt;
+        /* CDRAM blocks allocate at 256 KiB granularity: 960x544x4 is 2,088,960,
+         * which drew 0x80024309 on both platforms (measured); round up, and keep
+         * the same page-rounded size for the UNCACHE fallback so SetFrameBuf's
+         * requirements cannot depend on the kind that happened to allocate. */
+        SceSize want = (SceSize)((RS_FB_BYTES + 0x3FFFFu) & ~0x3FFFFu);
         uid = sceKernelAllocMemBlock("mhgu_res_fb", (SceKernelMemBlockType)kinds[k],
-                                     RS_FB_BYTES, &opt);
+                                     want, &opt);
         if (uid < 0) {
             rs_log("[res-screen] alloc frame buffer kind=%d failed rc=0x%x", kinds[k],
                    (unsigned)uid);
