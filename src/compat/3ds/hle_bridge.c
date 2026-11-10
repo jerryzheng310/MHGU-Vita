@@ -1,6 +1,6 @@
 /* 3DS platform-service HLE seam.
  *
- * Requirement from docs/psv-port-plan.md §4: the original `svc` instructions
+ * Requirement from docs/requirements.md: the original `svc` instructions
  * must be taken over in user mode and routed to a 3DS-side HLE implementation.
  * They must never be executed as Vita kernel calls, and a missing 3DS-side
  * implementation must fail closed instead of returning a plausible Result 0.
@@ -25,7 +25,9 @@
  * ever been answered by this C bridge.  Real SVC handling still has to come
  * here, one service at a time.
  */
-#include "backend.h"
+/* Relative on purpose: this TU also has to resolve on its own (editor probes compile a
+ * single file), and the build passes -I src/runtime anyway. */
+#include "../../runtime/backend.h"
 #include "kernel_objects.h"
 
 #include <stddef.h>

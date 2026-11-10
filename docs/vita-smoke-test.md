@@ -24,6 +24,4 @@
 
 资源根 `ux0:/data/mhxx/data`，日志与状态在父目录 `ux0:data/mhxx/runtime.log`、`ux0:data/mhxx/runtime_state.json`。把解压出的顶层 `data` 目录按层级合并到 ux0 根，不要多套一层 `data`、不要扁平化 `romfs/`；同名资源先备份，**不要删除整个 `mhxx` 父目录**。程序 VPK 与纯资源 ZIP 分开交付，资源包不夹带 VPK，用户原始资源不进 VPK。回传完整原始文件，不只截成功行、不清除失败。
 
-## 历史包（已测过，不是当前交付）
-
-`build/vita-deploy/` 下的历史包与其用户回传日志只绑定当时那份源码，**不是菜单候选，也不要求重测**。当时的清单与 SHA 留在原目录；追溯入口见 [变动记录](changes.md)。
+`build/vita-deploy/` 下的历史包只绑定当时那份源码，不是菜单候选，也不要求重测；追溯入口见 [当前决定](decisions.md) 与 `git log`。

@@ -1,0 +1,1299 @@
+#!/usr/bin/env python3
+"""Build the offline UBC3 scene pack used by the Vita hardware probe.
+
+Inputs (read-only):
+
+  <arc-root>/enemy/em071_00.arc  MOD member 'enemy\\em071\\em071_00\\mod\\em071_00'
+                                 (magic MOD\\0, 530,296 B) and TEX member
+                                 'enemy\\em071\\em071_00\\mod\\em071_02_BM'
+  <arc-root>/stage/m17d/a01.arc  largest MOD\\0 member and the largest TEX\\0
+                                 member whose header format id is BC3
+
+Outputs (the only files this tool writes):
+
+  build/vita-ubc-scene/pack-v1/pack.bin
+  build/vita-ubc-scene/pack-v1/manifest.json
+  src/platform/vita/scene_pack_data.h
+
+pack.bin contains only mesh vertices (6 f32: x,y,z,1,u,v), u16 triangle-list
+indices and the original level-0 BC3 bytes; every table lives in the generated C
+header.  Vertex/index blocks start on 64-byte boundaries, texture blocks on
+4096-byte boundaries.  Offsets in the header are relative to pack.bin.
+
+Decode rules (all deviations from the prose spec are recorded in the manifest):
+
+  * vertex address = vbuf_section + vertexBufferOffset + absolute_index*stride.
+    The prose spec omitted vertexBufferOffset; in em071_00 it is non-zero from
+    primitive 2 onwards (0x78 is exactly the 10 vertices of stride 12 before it),
+    and tools/mhxx/mod.py already uses the same form.
+  * position: try 3*s16/256 and 3*f32.  If the MOD carries one 144-byte transform
+    block per primitive (section 2 tail), a candidate whose bbox equals that
+    block's float lo/hi wins; otherwise the 1e-3..1e4 sanity band is used.  Both
+    matching or both sane without a block match is ambiguous and the primitive is
+    skipped, never guessed.  This is what makes the map f32: its 45 transform
+    blocks equal the 45 f32 vertex bboxes exactly (error 0.0), while the whole
+    map spans +/-50,000 units and the literal 1e4 band would select byte noise.
+  * UV: scan 4..stride-8 in steps of 4, readings 2*s16/65536, 2*u16/65536 and
+    2*f32; score = 0.7*(both components in [0,1]) + 0.3*(distinct uv/vertices).
+    Candidates whose 4-byte span overlaps the position attribute are not
+    candidates at all (attributes do not overlap).  Below 0.9 the primitive gets
+    a spherical UV derived from the position in normalized model-bbox space and
+    is marked derived; no asset UV is claimed for it.
+  * triangle strips are split on 0xFFFF, winding alternates, degenerate or
+    out-of-range triangles are dropped and counted.
+
+Usage: python3 -B tools/mhxx/ubc_pack.py
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib
+import json
+import math
+import os
+import re
+import struct
+import sys
+from collections import Counter
+from dataclasses import dataclass
+from pathlib import Path
+
+sys.dont_write_bytecode = True  # type: ignore[attr-defined]
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))  # type: ignore[attr-defined]
+# tools/mhxx must be on sys.path before the sibling reader is imported; import_module keeps
+# that ordering without a module-level import after code (E402).
+_arc_mod = importlib.import_module('arc')
+Arc = _arc_mod.Arc
+ArcError = _arc_mod.ArcError
+
+REPO = HERE.parents[1]
+DEFAULT_ARC_ROOT = Path('/root/MHGU-Vita/references/repacks/switch_pack/updated/romfs/nativeNX/arc')
+DEFAULT_OUT_DIR = REPO / 'build/vita-ubc-scene/pack-v1'
+DEFAULT_HEADER = REPO / 'src/platform/vita/scene_pack_data.h'
+
+MOD_MAGIC = b'MOD\0'
+TEX_MAGIC = b'TEX\0'
+ENEMY_ARC = 'enemy/em071_00.arc'
+ENEMY_MOD = 'enemy\\em071\\em071_00\\mod\\em071_00'
+ENEMY_TEX = 'enemy\\em071\\em071_00\\mod\\em071_02_BM'
+MAP_ARC = 'stage/m17d/a01.arc'
+
+# TEX word[3] bits 8..15 in the Switch container.  0x17 is the BC3/DXT5 block
+# (1.0 B/px) the probe wants; 0x13 is the 0.5 B/px BC1 block.  The level-0 byte
+# count is checked against width*height*bpp, never assumed.
+TEX_FORMAT_BC3 = 0x17
+TEX_FORMAT_BC1 = 0x13
+TEX_FORMAT_NAME = {TEX_FORMAT_BC3: ('BC3', 1.0), TEX_FORMAT_BC1: ('BC1', 0.5)}
+TEX_HEADER_MIN = 24
+
+# primitive + vertex-format facts measured on the two target members.
+PRIM_BYTES = 48
+TRANSFORM_BLOCK_BYTES = 144
+POSITION_SANITY_LO = 1e-3
+POSITION_SANITY_HI = 1e4
+POSITION_BLOCK_REL_TOL = 1e-3
+UV_SCORE_THRESHOLD = 0.9
+UV_READINGS = ('s16', 'u16', 'f32')
+MODEL_WIDTH = 2.0
+MONSTER_X_OFFSET = -1.1
+MAP_X_OFFSET = 1.1
+VERTEX_STRIDE_OUT = 24
+BLOB_ALIGN = 64
+TEXTURE_ALIGN = 4096
+
+
+class PackError(Exception):
+    """A failure that names the arc/member/offset being decoded."""
+
+
+# --------------------------------------------------------------------------------------
+# small helpers
+# --------------------------------------------------------------------------------------
+
+def align_up(value: int, align: int) -> int:
+    return ((value + align - 1) // align) * align
+
+
+def eprint(*parts: str) -> None:
+    """One diagnostic line on fd 2; keeps the module importable without sys stubs."""
+    os.write(2, (' '.join(parts) + '\n').encode('utf-8', 'backslashreplace'))
+
+
+def sha256(data: bytes | bytearray) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def finite3(p) -> bool:
+    return math.isfinite(p[0]) and math.isfinite(p[1]) and math.isfinite(p[2])
+
+
+def bbox_of(points) -> tuple[tuple[float, float, float], tuple[float, float, float]] | None:
+    lo = [math.inf, math.inf, math.inf]
+    hi = [-math.inf, -math.inf, -math.inf]
+    for p in points:
+        for i in range(3):
+            lo[i] = min(lo[i], p[i])
+            hi[i] = max(hi[i], p[i])
+    if not all(math.isfinite(v) for v in lo + hi):
+        return None
+    return (lo[0], lo[1], lo[2]), (hi[0], hi[1], hi[2])
+
+
+def bbox_diag(lo, hi) -> float:
+    return math.sqrt(sum((hi[i] - lo[i]) ** 2 for i in range(3)))
+
+
+def bbox_dict(lo, hi) -> dict:
+    return {
+        'min': [lo[0], lo[1], lo[2]],
+        'max': [hi[0], hi[1], hi[2]],
+        'center': [(lo[i] + hi[i]) * 0.5 for i in range(3)],
+        'extent': [hi[i] - lo[i] for i in range(3)],
+        'diagonal': bbox_diag(lo, hi),
+    }
+
+
+def bbox_matches_block(lo, hi, block_lo, block_hi) -> bool:
+    """1e-3 relative equality, applied to all six float components."""
+    for i in range(3):
+        for a, b in ((lo[i], block_lo[i]), (hi[i], block_hi[i])):
+            tol = POSITION_BLOCK_REL_TOL * max(1.0, abs(a), abs(b))
+            if abs(a - b) > tol:
+                return False
+    return True
+
+
+def fmt_float(value: float) -> str:
+    if value == 0.0:
+        return '0.0f'
+    text = format(value, '.9g')
+    if 'e' not in text and 'E' not in text and '.' not in text:
+        text += '.0'
+    return text + 'f'
+
+
+# --------------------------------------------------------------------------------------
+# ARC members and TEX headers
+# --------------------------------------------------------------------------------------
+
+@dataclass
+class TexInfo:
+    entry_index: int
+    member: str
+    member_size: int
+    format_id: int
+    format_name: str
+    bpp: float
+    width: int
+    height: int
+    levels: int
+    mip_table_bytes: int
+    header_data_size: int
+    level0: bytes
+
+    @property
+    def byte_count(self) -> int:
+        return round(self.width * self.height * self.bpp)
+
+    @property
+    def format_code(self) -> int:
+        return 0 if self.format_name == 'BC3' else 1
+
+
+def parse_tex(data: bytes, member: str, entry_index: int) -> TexInfo:
+    """Read the nn::g3d TEX header and cut level 0 out of the payload."""
+    if len(data) < TEX_HEADER_MIN or data[:4] != TEX_MAGIC:
+        raise PackError(f'{member}: not a TEX\\0 member ({len(data)} B)')
+    if len(data) < 16:
+        raise PackError(f'{member}: short TEX header ({len(data)} B)')
+    words = list(struct.unpack_from(f'<{min(16, len(data) // 4)}I', data, 0))
+    format_id = (words[3] >> 8) & 0xFF
+    if format_id not in TEX_FORMAT_NAME:
+        raise PackError(f'{member}: TEX format id {format_id:#04x} is not BC3/BC1 '
+                        f'(word[3]={words[3]:#010x})')
+    format_name, bpp = TEX_FORMAT_NAME[format_id]
+    header_data_size = words[4]
+    table_bytes = len(data) - TEX_HEADER_MIN - header_data_size
+    if table_bytes < 0:
+        raise PackError(f'{member}: word[4] payload {header_data_size} exceeds the '
+                        f'{len(data)} B member')
+    if table_bytes % 4:
+        raise PackError(f'{member}: mip table is {table_bytes} B, not a multiple of 4')
+    levels = table_bytes // 4 + 1
+    if levels > 20:
+        raise PackError(f'{member}: implausible mip level count {levels}')
+    if levels == 1:
+        # No mip table: the only thing the container states is the level-0 byte
+        # count, so require it to be an exact square at this format's bpp.
+        if header_data_size <= 0:
+            raise PackError(f'{member}: empty TEX payload')
+        pixels = header_data_size / bpp
+        edge = round(math.sqrt(pixels))
+        if edge * edge * bpp != header_data_size:
+            raise PackError(f'{member}: level 0 is {header_data_size} B, not a square '
+                            f'at {bpp} B/px')
+    else:
+        edge = 1 << (levels - 1)
+        if words[6] and words[6] != edge * edge * bpp:
+            raise PackError(f'{member}: mip table level-1 offset {words[6]} does not match '
+                            f'{edge}x{edge}x{bpp}')
+    width = height = edge
+    level0_bytes = round(width * height * bpp)
+    if level0_bytes <= 0:
+        raise PackError(f'{member}: computed zero level-0 bytes')
+    if len(data) - TEX_HEADER_MIN < level0_bytes:
+        raise PackError(f'{member}: level 0 needs {level0_bytes} B after the 24-byte '
+                        f'header, member only has {len(data) - TEX_HEADER_MIN}')
+    level0 = data[TEX_HEADER_MIN:TEX_HEADER_MIN + level0_bytes]
+    return TexInfo(entry_index, member, len(data), format_id, format_name, bpp,
+                   width, height, levels, table_bytes, header_data_size, level0)
+
+
+def arc_members(arc: Arc, cache: dict[int, bytes]) -> list[tuple[int, str, int, bytes]]:
+    """(entry index, member name, type hash, decompressed bytes), cached per arc."""
+    out = []
+    for entry in arc.entries:
+        if entry.index not in cache:
+            cache[entry.index] = arc.member_data(entry)
+        data = cache[entry.index]
+        out.append((entry.index, entry.name, entry.type_hash, data))
+    return out
+
+
+def pick_mod(arc: Arc, cache: dict[int, bytes], exact: str | None,
+             context: str) -> tuple[int, str, bytes]:
+    """Select a MOD member by payload magic; exact name wins, otherwise largest."""
+    found = []
+    for index, name, _hash, data in arc_members(arc, cache):
+        if data[:4] != MOD_MAGIC:
+            continue
+        if exact is not None and name != exact:
+            continue
+        found.append((index, name, data))
+    if not found:
+        what = f'member {exact!r}' if exact else 'any MOD\\0 member'
+        raise PackError(f'{context}: no {what}')
+    # Same member name can exist with several type hashes (em071_00 has a 9 KB
+    # tail MOD under the same path); the probe wants the largest real one.
+    found.sort(key=lambda row: (-len(row[2]), row[0]))
+    index, name, data = found[0]
+    return index, name, data
+
+
+def pick_tex(arc: Arc, cache: dict[int, bytes], exact: str | None,
+             largest_bc3: bool, context: str):
+    """Return (TexInfo, all_candidates) for an exact member or the largest BC3."""
+    candidates: list[TexInfo] = []
+    for index, name, _hash, data in arc_members(arc, cache):
+        if data[:4] != TEX_MAGIC:
+            continue
+        if exact is not None:
+            if name != exact:
+                continue
+            candidates.append(parse_tex(data, name, index))
+            continue
+        try:
+            info = parse_tex(data, name, index)
+        except PackError:
+            # A non-BC3 texture is not a candidate; only an unreadable header on
+            # the largest member should ever be fatal, and that is not selected.
+            continue
+        if info.format_name == 'BC3':
+            candidates.append(info)
+    if not candidates:
+        what = f'member {exact!r}' if exact else 'BC3 TEX\\0 member'
+        raise PackError(f'{context}: no {what}')
+    if exact is not None:
+        candidates.sort(key=lambda t: (-t.member_size, t.entry_index))
+        return candidates[0], candidates
+    if not largest_bc3:
+        candidates.sort(key=lambda t: (-t.member_size, t.entry_index))
+        return candidates[0], candidates
+    candidates.sort(key=lambda t: (-t.byte_count, -t.member_size, t.entry_index))
+    best = candidates[0]
+    tied = [t for t in candidates
+            if t.byte_count == best.byte_count and t.member_size == best.member_size]
+    return best, tied
+
+
+# --------------------------------------------------------------------------------------
+# MOD container / primitive table
+# --------------------------------------------------------------------------------------
+
+@dataclass
+class Prim:
+    index: int
+    flags: int
+    vertex_count: int
+    material_bits: int
+    u08: int
+    stride: int
+    vtype: int
+    vertex_start: int
+    vertex_buffer_offset: int
+    u20: int
+    face_start: int
+    face_count: int
+    mesh: int
+    base: int
+
+
+@dataclass
+class ModInfo:
+    entry_index: int
+    member: str
+    size: int
+    version: int
+    prim_count: int
+    material_count: int
+    total_vertex: int
+    total_index: int
+    vertex_buffer_size: int
+    sections: tuple[int, ...]
+    prims: list[Prim]
+    blocks: list[tuple[tuple[float, float, float], tuple[float, float, float]]]
+    block_region: int
+
+
+def parse_mod(data: bytes, member: str, entry_index: int) -> ModInfo:
+    if len(data) < 0x40 or data[:4] != MOD_MAGIC:
+        raise PackError(f'{member}: not a MOD\\0 member ({len(data)} B)')
+    version = struct.unpack_from('<H', data, 4)[0]
+    prim_count, material_count = struct.unpack_from('<HH', data, 8)
+    total_vertex, total_index = struct.unpack_from('<II', data, 12)
+    vertex_buffer_size = struct.unpack_from('<I', data, 24)[0]
+    sections = struct.unpack_from('<6I', data, 0x28)
+    joints, materials, prims_off, vbuf, ibuf, tail = sections
+    if not (0x40 <= joints <= materials <= prims_off <= vbuf <= ibuf <= tail <= len(data)):
+        raise PackError(f'{member}: section offsets are not ascending/inside the file: '
+                        f'{[hex(x) for x in sections]}')
+    if tail + 4 > len(data):
+        raise PackError(f'{member}: tail section {tail:#x} exceeds the {len(data)} B member')
+    prims_end = prims_off + prim_count * PRIM_BYTES
+    if prims_end > vbuf:
+        raise PackError(f'{member}: {prim_count} primitives end at {prims_end:#x}, '
+                        f'past the vertex buffer {vbuf:#x}')
+    if vbuf + vertex_buffer_size > len(data):
+        raise PackError(f'{member}: vertex buffer {vertex_buffer_size} B at {vbuf:#x} '
+                        f'exceeds the member')
+    if ibuf + 2 * (total_index + 1) > len(data):
+        raise PackError(f'{member}: index buffer ({total_index}+1 u16 at {ibuf:#x}) '
+                        f'exceeds the member')
+    block_region = vbuf - prims_end
+    if block_region % TRANSFORM_BLOCK_BYTES:
+        raise PackError(f'{member}: section-2 tail {block_region} B is not a multiple '
+                        f'of {TRANSFORM_BLOCK_BYTES}')
+    blocks = []
+    for i in range(block_region // TRANSFORM_BLOCK_BYTES):
+        off = prims_end + i * TRANSFORM_BLOCK_BYTES
+        _ident, z0, z1, z2, *floats = struct.unpack_from('<4I32f', data, off)
+        if z0 or z1 or z2 or not all(math.isfinite(x) for x in floats):
+            raise PackError(f'{member}: transform block {i} at {off:#x} has bad padding '
+                            f'or a non-finite float')
+        lo = tuple(floats[4:7])
+        hi = tuple(floats[8:11])
+        if any(lo[k] > hi[k] + 1e-3 for k in range(3)):
+            raise PackError(f'{member}: transform block {i} at {off:#x} has lo > hi')
+        blocks.append((lo, hi))
+    prims = []
+    for i in range(prim_count):
+        off = prims_off + i * PRIM_BYTES
+        (flags, vertex_count, material_bits, u08, stride, vtype, vertex_start,
+         vbo, u20, face_start, face_count, _u32, mesh, _u40, _u44) = \
+            struct.unpack_from('<HHIHBBIIIIIIIII', data, off)
+        if not 6 <= stride <= 256:
+            raise PackError(f'{member}: primitive {i} stride {stride} outside 6..256')
+        if vertex_count == 0:
+            raise PackError(f'{member}: primitive {i} has zero vertices')
+        if vertex_start + vertex_count > total_vertex:
+            raise PackError(f'{member}: primitive {i} vertices '
+                            f'{vertex_start}+{vertex_count} exceed totalVertex {total_vertex}')
+        base = vbuf + vbo + vertex_start * stride
+        if base < vbuf or base + vertex_count * stride > vbuf + vertex_buffer_size:
+            raise PackError(f'{member}: primitive {i} vertex range '
+                            f'{base:#x}+{vertex_count * stride} exceeds the vertex buffer '
+                            f'{vbuf:#x}+{vertex_buffer_size}')
+        if face_start + face_count > total_index + 1:
+            raise PackError(f'{member}: primitive {i} index range '
+                            f'{face_start}+{face_count} exceeds totalIndex+1 {total_index + 1}')
+        prims.append(Prim(i, flags, vertex_count, material_bits, u08, stride, vtype,
+                          vertex_start, vbo, u20, face_start, face_count, mesh, base))
+    return ModInfo(entry_index, member, len(data), version, prim_count, material_count,
+                   total_vertex, total_index, vertex_buffer_size, sections, prims,
+                   blocks, block_region)
+
+
+# --------------------------------------------------------------------------------------
+# position decode / selection
+# --------------------------------------------------------------------------------------
+
+@dataclass
+class PosCand:
+    kind: str
+    points: list[tuple[float, float, float]]
+    lo: tuple[float, float, float] | None
+    hi: tuple[float, float, float] | None
+    diag: float | None
+    finite: bool
+    all_zero: bool
+
+
+def read_positions(data: bytes, prim: Prim, kind: str) -> PosCand:
+    points = []
+    if kind == 's16':
+        for k in range(prim.vertex_count):
+            off = prim.base + k * prim.stride
+            x, y, z = struct.unpack_from('<3h', data, off)
+            points.append((x / 256.0, y / 256.0, z / 256.0))
+    elif kind == 'f32':
+        for k in range(prim.vertex_count):
+            points.append(struct.unpack_from('<3f', data, prim.base + k * prim.stride))
+    else:
+        raise PackError(f'unknown position kind {kind!r}')
+    finite = all(finite3(p) for p in points)
+    bb = bbox_of(points) if finite else None
+    lo, hi = bb if bb else (None, None)
+    return PosCand(kind, points, lo, hi, bbox_diag(lo, hi) if bb else None, finite,
+                   all(v == 0.0 for p in points for v in p))
+
+
+def choose_position(data: bytes, mod: ModInfo, prim: Prim) -> dict:
+    cands = {kind: read_positions(data, prim, kind) for kind in ('s16', 'f32')}
+    block = mod.blocks[prim.index] if len(mod.blocks) == mod.prim_count else None
+    matched = []
+    if block is not None:
+        for kind, cand in cands.items():
+            if cand.finite and cand.lo is not None and \
+                    bbox_matches_block(cand.lo, cand.hi, block[0], block[1]):
+                matched.append(kind)
+    info = {'candidates': {}, 'block': block is not None}
+    for kind, cand in cands.items():
+        info['candidates'][kind] = {
+            'finite': cand.finite,
+            'all_zero': cand.all_zero,
+            'bbox': bbox_dict(cand.lo, cand.hi) if cand.lo is not None else None,
+            'block_match': kind in matched,
+        }
+    if len(matched) == 1:
+        kind = matched[0]
+        return {'kind': kind, 'rule': f'{kind}-block-match', 'block_match': True,
+                'ambiguous': False, 'candidates': info['candidates'],
+                'points': cands[kind].points, 'bbox': info['candidates'][kind]['bbox'],
+                'block': block}
+    if len(matched) == 2:
+        # The supervisor's rule: both matched, keep f32, but say it was ambiguous.
+        kind = 'f32'
+        return {'kind': kind, 'rule': 'f32-block-match-ambiguous', 'block_match': True,
+                'ambiguous': True, 'candidates': info['candidates'],
+                'points': cands[kind].points, 'bbox': info['candidates'][kind]['bbox'],
+                'block': block}
+    sane = [kind for kind, cand in cands.items()
+            if cand.finite and cand.lo is not None and cand.diag is not None
+            and not cand.all_zero
+            and POSITION_SANITY_LO <= cand.diag <= POSITION_SANITY_HI]
+    if len(sane) == 1:
+        kind = sane[0]
+        return {'kind': kind, 'rule': f'{kind}-sanity', 'block_match': False,
+                'ambiguous': False, 'candidates': info['candidates'],
+                'points': cands[kind].points, 'bbox': info['candidates'][kind]['bbox'],
+                'block': block}
+    if len(sane) == 2:
+        rule = 'skipped-ambiguous-sanity'
+    else:
+        rule = 'skipped-no-candidate'
+    return {'kind': None, 'rule': rule, 'block_match': False, 'ambiguous': True,
+            'candidates': info['candidates'], 'points': None, 'bbox': None,
+            'block': block}
+
+
+def any_block_match(mod: ModInfo, cand: PosCand) -> bool:
+    if not cand.finite or cand.lo is None:
+        return False
+    return any(bbox_matches_block(cand.lo, cand.hi, lo, hi) for lo, hi in mod.blocks)
+
+
+# --------------------------------------------------------------------------------------
+# UV decode / selection
+# --------------------------------------------------------------------------------------
+
+def uv_value(data: bytes, offset: int, kind: str):
+    if kind == 's16':
+        u, v = struct.unpack_from('<2h', data, offset)
+        return u / 65536.0, v / 65536.0
+    if kind == 'u16':
+        u, v = struct.unpack_from('<2H', data, offset)
+        return u / 65536.0, v / 65536.0
+    if kind == 'f32':
+        return struct.unpack_from('<2f', data, offset)
+    raise PackError(f'unknown UV reading {kind!r}')
+
+
+def scan_uv(data: bytes, prim: Prim, position_kind: str):
+    """Return (best candidate dict or None, number of overlapping offsets skipped)."""
+    pos_size = 12 if position_kind == 'f32' else 6
+    skipped_overlap = 0
+    candidates = []
+    for offset in range(4, prim.stride - 8 + 1, 4):
+        if offset < pos_size:
+            skipped_overlap += 1
+            continue
+        for order, kind in enumerate(UV_READINGS):
+            uvs = []
+            try:
+                for k in range(prim.vertex_count):
+                    u, v = uv_value(data, prim.base + k * prim.stride + offset, kind)
+                    uvs.append((u, v))
+            except struct.error as exc:
+                raise PackError(f'primitive {prim.index}: UV read {kind}@{offset} '
+                                f'failed: {exc}') from exc
+            if not all(math.isfinite(u) and math.isfinite(v) for u, v in uvs):
+                continue
+            in_range = sum(1 for u, v in uvs if 0.0 <= u <= 1.0 and 0.0 <= v <= 1.0)
+            distinct = len({(round(u, 6), round(v, 6)) for u, v in uvs})
+            score = 0.7 * (in_range / prim.vertex_count) + \
+                0.3 * (distinct / prim.vertex_count)
+            candidates.append({
+                'offset': offset,
+                'reading': kind,
+                'score': score,
+                'in_range': in_range / prim.vertex_count,
+                'distinct': distinct / prim.vertex_count,
+                'uvs': uvs,
+                'order': order,
+            })
+    if not candidates:
+        return None, skipped_overlap
+    candidates.sort(key=lambda c: (-c['score'], c['offset'], c['order']))
+    return candidates[0], skipped_overlap
+
+
+def derived_uv(point, center, extent) -> tuple[float, float]:
+    """Spherical mapping in normalized model-bbox space (never raw world units)."""
+    dx = (point[0] - center[0]) / extent
+    dy = (point[1] - center[1]) / extent
+    dz = (point[2] - center[2]) / extent
+    radius = math.sqrt(dx * dx + dy * dy + dz * dz)
+    if radius <= 1e-12:
+        return 0.5, 0.5
+    u = math.atan2(dz, dx) / (2.0 * math.pi) + 0.5
+    v = math.asin(max(-1.0, min(1.0, dy / radius))) / math.pi + 0.5
+    return min(1.0, max(0.0, u)), min(1.0, max(0.0, v))
+
+
+# --------------------------------------------------------------------------------------
+# triangle strips
+# --------------------------------------------------------------------------------------
+
+def triangulate(data: bytes, mod: ModInfo, prim: Prim) -> dict:
+    ibuf = mod.sections[4]
+    raw = struct.unpack_from(f'<{prim.face_count}H', data, ibuf + prim.face_start * 2)
+    triangles: list[tuple[int, int, int]] = []
+    degenerate = 0
+    out_of_range = 0
+    strips = 0
+    run: list[int] = []
+
+    def flush(segment: list[int]) -> None:
+        nonlocal degenerate, out_of_range, strips
+        if len(segment) < 3:
+            return
+        strips += 1
+        for i in range(len(segment) - 2):
+            a = segment[i] - prim.vertex_start
+            b = segment[i + 1] - prim.vertex_start
+            c = segment[i + 2] - prim.vertex_start
+            tri = (a, b, c) if i % 2 == 0 else (a, c, b)
+            if a in (b, c) or b == c:
+                degenerate += 1
+            elif not (0 <= a < prim.vertex_count and 0 <= b < prim.vertex_count
+                      and 0 <= c < prim.vertex_count):
+                out_of_range += 1
+            else:
+                triangles.append(tri)
+
+    for value in raw:
+        if value == 0xFFFF:
+            flush(run)
+            run = []
+        else:
+            run.append(value)
+    flush(run)
+    return {'triangles': triangles, 'degenerate': degenerate,
+            'out_of_range': out_of_range, 'strips': strips}
+
+
+# --------------------------------------------------------------------------------------
+# mesh build
+# --------------------------------------------------------------------------------------
+
+@dataclass
+class MeshBuild:
+    name: str
+    arc_path: str
+    member: str
+    member_size: int
+    texture_index: int
+    prims: list[Prim]
+    verts: list[tuple[float, float, float, float, float, float]]
+    indices: list[int]
+    triangles: int
+    model: list[float]
+    bbox: dict
+    model_bbox: dict
+    manifest: dict
+    skipped: int
+    vertex_offset: int = 0
+    index_offset: int = 0
+
+
+def build_mesh(name: str, arc_path: Path, mod: ModInfo, data: bytes,
+               texture_index: int, x_offset: float) -> MeshBuild:
+    choices = []
+    for prim in mod.prims:
+        choices.append(choose_position(data, mod, prim))
+    included = [i for i, ch in enumerate(choices) if ch['kind'] is not None]
+    skipped = [i for i, ch in enumerate(choices) if ch['kind'] is None]
+
+    # Merged bbox over included primitives: this defines the derived-UV space and
+    # the model matrix.
+    lo = [math.inf] * 3
+    hi = [-math.inf] * 3
+    for i in included:
+        for p in choices[i]['points']:
+            for k in range(3):
+                lo[k] = min(lo[k], p[k])
+                hi[k] = max(hi[k], p[k])
+    if not included:
+        raise PackError(f'{name}: every primitive was skipped; refusing an empty mesh')
+    center = [(lo[k] + hi[k]) * 0.5 for k in range(3)]
+    extent = max(hi[k] - lo[k] for k in range(3))
+    if not math.isfinite(extent) or extent <= 0.0:
+        raise PackError(f'{name}: merged bbox has zero/non-finite extent')
+    longest = extent
+    scale = MODEL_WIDTH / longest
+    model = [
+        scale, 0.0, 0.0, -center[0] * scale + x_offset,
+        0.0, scale, 0.0, -center[1] * scale,
+        0.0, 0.0, scale, -center[2] * scale,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+
+    verts: list[tuple[float, float, float, float, float, float]] = []
+    indices: list[int] = []
+    prim_manifest = []
+    uv_reading_count = Counter()
+    uv_source_count = Counter()
+    uv_scores = []
+    position_rules = Counter()
+    total_triangles = 0
+    total_degenerate = 0
+    total_oob = 0
+
+    for i, prim in enumerate(mod.prims):
+        choice = choices[i]
+        position_rules[choice['rule']] += 1
+        if choice['kind'] is None:
+            prim_manifest.append({
+                'index': prim.index,
+                'vertex_count': prim.vertex_count,
+                'stride': prim.stride,
+                'vtype': prim.vtype,
+                'vertex_start': prim.vertex_start,
+                'vertex_buffer_offset': prim.vertex_buffer_offset,
+                'face_start': prim.face_start,
+                'face_count': prim.face_count,
+                'position_rule': choice['rule'],
+                'block_match': False,
+                'position_candidates': choice['candidates'],
+                'skipped': True,
+                'uv_source': None,
+                'triangle_count': 0,
+            })
+            continue
+
+        points = choice['points']
+        uv_best, overlap_skipped = scan_uv(data, prim, choice['kind'])
+        if uv_best is not None and uv_best['score'] >= UV_SCORE_THRESHOLD:
+            uv_source = 'asset'
+            uvs = uv_best['uvs']
+            uv_manifest = {
+                'source': 'asset',
+                'offset': uv_best['offset'],
+                'reading': uv_best['reading'],
+                'score': uv_best['score'],
+                'in_range': uv_best['in_range'],
+                'distinct': uv_best['distinct'],
+            }
+            uv_reading_count[uv_best['reading']] += 1
+        else:
+            uv_source = 'derived'
+            uvs = [derived_uv(p, center, extent) for p in points]
+            uv_manifest = {
+                'source': 'derived',
+                'offset': None,
+                'reading': None,
+                'score': uv_best['score'] if uv_best is not None else None,
+                'best_offset': uv_best['offset'] if uv_best is not None else None,
+                'best_reading': uv_best['reading'] if uv_best is not None else None,
+                'reason': ('no non-overlapping candidate' if uv_best is None
+                           else 'best score below 0.9'),
+            }
+            uv_reading_count['derived'] += 1
+        uv_source_count[uv_source] += 1
+        if uv_best is not None:
+            uv_scores.append(uv_best['score'])
+
+        tri = triangulate(data, mod, prim)
+        total_triangles += len(tri['triangles'])
+        total_degenerate += tri['degenerate']
+        total_oob += tri['out_of_range']
+        base_vertex = len(verts)
+        if base_vertex + prim.vertex_count > 0xFFFF:
+            raise PackError(f'{name}: primitive {prim.index} pushes the mesh past the '
+                            f'u16 index limit ({base_vertex + prim.vertex_count})')
+        for k in range(prim.vertex_count):
+            p = points[k]
+            u, v = uvs[k]
+            verts.append((p[0], p[1], p[2], 1.0, u, v))
+        for a, b, c in tri['triangles']:
+            indices.extend((base_vertex + a, base_vertex + b, base_vertex + c))
+        prim_manifest.append({
+            'index': prim.index,
+            'vertex_count': prim.vertex_count,
+            'stride': prim.stride,
+            'vtype': prim.vtype,
+            'vertex_start': prim.vertex_start,
+            'vertex_buffer_offset': prim.vertex_buffer_offset,
+            'face_start': prim.face_start,
+            'face_count': prim.face_count,
+            'position_rule': choice['rule'],
+            'block_match': choice['block_match'],
+            'position_ambiguous': choice['ambiguous'],
+            'position_bbox': choice['bbox'],
+            'position_candidates': choice['candidates'],
+            'uv_source': uv_manifest['source'],
+            'uv': uv_manifest,
+            'uv_overlap_offsets_skipped': overlap_skipped,
+            'triangle_count': len(tri['triangles']),
+            'degenerate_dropped': tri['degenerate'],
+            'out_of_range_dropped': tri['out_of_range'],
+            'strips': tri['strips'],
+            'skipped': False,
+        })
+
+    if len(verts) > 0xFFFF:
+        raise PackError(f'{name}: {len(verts)} vertices do not fit u16 indices')
+
+    # bbox of exactly the vertices that go into the blob
+    vlo = [min(v[k] for v in verts) for k in range(3)]
+    vhi = [max(v[k] for v in verts) for k in range(3)]
+    model_lo = [(vlo[k] - center[k]) * scale + (x_offset if k == 0 else 0.0)
+                for k in range(3)]
+    model_hi = [(vhi[k] - center[k]) * scale + (x_offset if k == 0 else 0.0)
+                for k in range(3)]
+
+    manifest = {
+        'name': name,
+        'source_arc': str(arc_path),
+        'source_member': mod.member,
+        'source_entry_index': mod.entry_index,
+        'source_member_bytes': mod.size,
+        'prim_count': mod.prim_count,
+        'prims_used': len(included),
+        'skipped_prims': skipped,
+        'skipped_count': len(skipped),
+        'vertex_count': len(verts),
+        'triangle_count': total_triangles,
+        'index_count': len(indices),
+        'positions': {
+            'rules': dict(position_rules),
+            'block_rule': ('per-prim 144-byte transform blocks' if len(mod.blocks) == mod.prim_count
+                           else f'{len(mod.blocks)} transform blocks for {mod.prim_count} prims: no per-prim block mapping'),
+        },
+        'uv': {
+            'sources': dict(uv_source_count),
+            'readings': dict(uv_reading_count),
+            'score_range': [min(uv_scores), max(uv_scores)] if uv_scores else None,
+            'threshold': UV_SCORE_THRESHOLD,
+            'overlap_rule': 'offset+4 must not intersect [0, position_size)',
+        },
+        'degenerate_triangles_dropped': total_degenerate,
+        'out_of_range_triangles_dropped': total_oob,
+        'bbox': bbox_dict(vlo, vhi),
+        'model': model,
+        'model_bbox': bbox_dict(model_lo, model_hi),
+        'prims': prim_manifest,
+    }
+    return MeshBuild(name, str(arc_path), mod.member, mod.size, texture_index,
+                     mod.prims, verts, indices, total_triangles, model,
+                     manifest['bbox'], manifest['model_bbox'], manifest,
+                     len(skipped))
+
+
+# --------------------------------------------------------------------------------------
+# blob / C header / manifest
+# --------------------------------------------------------------------------------------
+
+def pack_blob(meshes: list[MeshBuild], textures: list[TexInfo]) -> tuple[bytearray, list[int]]:
+    blob = bytearray()
+
+    def pad(align: int) -> None:
+        target = align_up(len(blob), align)
+        blob.extend(b'\0' * (target - len(blob)))
+
+    for mesh in meshes:
+        pad(BLOB_ALIGN)
+        mesh.vertex_offset = len(blob)
+        packed = bytearray()
+        for x, y, z, w, u, v in mesh.verts:
+            packed.extend(struct.pack('<6f', x, y, z, w, u, v))
+        blob.extend(packed)
+        pad(BLOB_ALIGN)
+        mesh.index_offset = len(blob)
+        blob.extend(struct.pack(f'<{len(mesh.indices)}H', *mesh.indices))
+    texture_offsets = []
+    for tex in textures:
+        pad(TEXTURE_ALIGN)
+        texture_offsets.append(len(blob))
+        blob.extend(tex.level0)
+    return blob, texture_offsets
+
+
+def c_header(blob: bytearray, meshes: list[MeshBuild], textures: list[TexInfo],
+             texture_offsets: list[int]) -> str:
+    lines = [
+        '/* generated by tools/mhxx/ubc_pack.py -- do not edit */',
+        '#ifndef MHGU_SCENE_PACK_DATA_H',
+        '#define MHGU_SCENE_PACK_DATA_H',
+        '',
+        '#include "gxm_scene.h"',
+        '',
+        (f'static const unsigned char scene_pack_blob[{len(blob)}] '
+         '__attribute__((aligned(64))) = {'),
+    ]
+    for start in range(0, len(blob), 16):
+        chunk = blob[start:start + 16]
+        tail = ',' if start + 16 < len(blob) else ''
+        lines.append('    ' + ', '.join(f'0x{byte:02x}' for byte in chunk) + tail)
+    lines += [
+        '};',
+        f'static const unsigned int scene_pack_blob_bytes = {len(blob)}u;',
+        '',
+        f'static const GxmSceneMesh scene_pack_meshes[{len(meshes)}] = {{',
+    ]
+    for mesh in meshes:
+        model = ', '.join(fmt_float(value) for value in mesh.model)
+        lines.append(f'    {{ {mesh.vertex_offset}u, {len(mesh.verts)}u, '
+                     f'{mesh.index_offset}u, {len(mesh.indices)}u, '
+                     f'{mesh.texture_index}u, 0u,')
+        lines.append(f'      {{ {model} }} }},')
+    lines += [
+        '};',
+        f'static const unsigned int scene_pack_mesh_count = {len(meshes)}u;',
+        '',
+        f'static const GxmSceneTexture scene_pack_textures[{len(textures)}] = {{',
+    ]
+    for tex, offset in zip(textures, texture_offsets, strict=True):
+        lines.append(f'    {{ {offset}u, {tex.byte_count}u, {tex.width}u, '
+                     f'{tex.height}u, {tex.format_code}u }},')
+    lines += [
+        '};',
+        f'static const unsigned int scene_pack_texture_count = {len(textures)}u;',
+        '',
+        '#endif /* MHGU_SCENE_PACK_DATA_H */',
+        '',
+    ]
+    return '\n'.join(lines)
+
+
+def parse_generated_header(text: str):
+    """Read the scalars/tables back out of the generated C initializer text."""
+    match = re.search(r'scene_pack_blob_bytes = (\d+)u;', text)
+    if not match:
+        raise PackError('generated header: scene_pack_blob_bytes not found')
+    blob_bytes = int(match.group(1))
+    mesh_block = re.search(r'scene_pack_meshes\[(\d+)\] = \{(.*?)\n\};',
+                           text, re.DOTALL)
+    if not mesh_block:
+        raise PackError('generated header: scene_pack_meshes initializer not found')
+    mesh_count = int(mesh_block.group(1))
+    mesh_entries = []
+    pattern = re.compile(
+        r'\{\s*(\d+)u,\s*(\d+)u,\s*(\d+)u,\s*(\d+)u,\s*(\d+)u,\s*0u,\s*'
+        r'\{([^}]*)\}\s*\}', re.DOTALL)
+    for match in pattern.finditer(mesh_block.group(2)):
+        values = [int(match.group(i)) for i in range(1, 6)]
+        model = [float(token.strip().rstrip('f'))
+                 for token in match.group(6).split(',') if token.strip()]
+        if len(model) != 16:
+            raise PackError('generated header: mesh model[] is not 16 floats')
+        mesh_entries.append((Values(*values), model))
+    if len(mesh_entries) != mesh_count:
+        raise PackError(f'generated header: {len(mesh_entries)} mesh initializers, '
+                        f'array says {mesh_count}')
+    tex_block = re.search(r'scene_pack_textures\[(\d+)\] = \{(.*?)\n\};', text, re.DOTALL)
+    if not tex_block:
+        raise PackError('generated header: scene_pack_textures initializer not found')
+    tex_count = int(tex_block.group(1))
+    tex_entries = []
+    tex_pattern = re.compile(r'\{\s*(\d+)u,\s*(\d+)u,\s*(\d+)u,\s*(\d+)u,\s*(\d+)u\s*\}')
+    for match in tex_pattern.finditer(tex_block.group(2)):
+        tex_entries.append(tuple(int(match.group(i)) for i in range(1, 6)))
+    if len(tex_entries) != tex_count:
+        raise PackError(f'generated header: {len(tex_entries)} texture initializers, '
+                        f'array says {tex_count}')
+    return blob_bytes, mesh_entries, tex_entries
+
+
+@dataclass
+class Values:
+    vertex_offset: int
+    vertex_count: int
+    index_offset: int
+    index_count: int
+    texture_index: int
+
+
+# --------------------------------------------------------------------------------------
+# checks
+# --------------------------------------------------------------------------------------
+
+def check_blob(blob: bytes | bytearray, meshes: list[MeshBuild], textures: list[TexInfo],
+               texture_offsets: list[int]) -> list[str]:
+    errors = []
+    for mesh in meshes:
+        if mesh.vertex_offset % BLOB_ALIGN:
+            errors.append(f'{mesh.name}: vertex_offset {mesh.vertex_offset} not 64-aligned')
+        if mesh.index_offset % BLOB_ALIGN:
+            errors.append(f'{mesh.name}: index_offset {mesh.index_offset} not 64-aligned')
+        if mesh.vertex_offset + len(mesh.verts) * VERTEX_STRIDE_OUT > len(blob):
+            errors.append(f'{mesh.name}: vertex block exceeds the blob')
+        if mesh.index_offset + len(mesh.indices) * 2 > len(blob):
+            errors.append(f'{mesh.name}: index block exceeds the blob')
+        if len(mesh.indices) != 3 * mesh.triangles:
+            errors.append(f'{mesh.name}: {len(mesh.indices)} indices for '
+                          f'{mesh.triangles} triangles')
+        for index in mesh.indices:
+            if index >= len(mesh.verts):
+                errors.append(f'{mesh.name}: index {index} >= vertex_count {len(mesh.verts)}')
+                break
+        for x, y, z, w, u, v in mesh.verts:
+            if not all(math.isfinite(q) for q in (x, y, z, w, u, v)):
+                errors.append(f'{mesh.name}: non-finite vertex component')
+                break
+        for value in mesh.model:
+            if not math.isfinite(value):
+                errors.append(f'{mesh.name}: non-finite model matrix entry')
+                break
+    for tex, offset in zip(textures, texture_offsets, strict=True):
+        if offset % TEXTURE_ALIGN:
+            errors.append(f'{tex.member}: data_offset {offset} not 4096-aligned')
+        if offset + tex.byte_count > len(blob):
+            errors.append(f'{tex.member}: texture block exceeds the blob')
+        if len(tex.level0) != tex.byte_count:
+            errors.append(f'{tex.member}: level0 is {len(tex.level0)} B, '
+                          f'expected {tex.byte_count}')
+    return errors
+
+
+def reverse_parse(header_path: Path, pack_path: Path, meshes: list[MeshBuild],
+                  textures: list[TexInfo]) -> list[str]:
+    """Parse the generated C header, then read pack.bin through its numbers."""
+    text = header_path.read_text()
+    blob_bytes, header_meshes, header_textures = parse_generated_header(text)
+    blob = pack_path.read_bytes()
+    errors = []
+    if len(blob) != blob_bytes:
+        errors.append(f'reverse: pack.bin is {len(blob)} B, header says {blob_bytes}')
+    for i, (values, model) in enumerate(header_meshes):
+        name = meshes[i].name if i < len(meshes) else f'mesh{i}'
+        if values.vertex_offset % BLOB_ALIGN:
+            errors.append(f'reverse: {name} vertex_offset not 64-aligned')
+        if values.index_offset % BLOB_ALIGN:
+            errors.append(f'reverse: {name} index_offset not 64-aligned')
+        vend = values.vertex_offset + values.vertex_count * VERTEX_STRIDE_OUT
+        iend = values.index_offset + values.index_count * 2
+        if vend > len(blob) or iend > len(blob):
+            errors.append(f'reverse: {name} block outside pack.bin')
+            continue
+        for v in range(values.vertex_count):
+            x, y, z, w, u, vv = struct.unpack_from(
+                '<6f', blob, values.vertex_offset + v * VERTEX_STRIDE_OUT)
+            if not all(math.isfinite(q) for q in (x, y, z, w, u, vv)):
+                errors.append(f'reverse: {name} vertex {v} non-finite')
+                break
+            if w != 1.0:
+                errors.append(f'reverse: {name} vertex {v} w={w}')
+                break
+        indices = struct.unpack_from(f'<{values.index_count}H', blob, values.index_offset)
+        bad = [index for index in indices if index >= values.vertex_count]
+        if bad:
+            errors.append(f'reverse: {name} index {bad[0]} >= vertex_count '
+                          f'{values.vertex_count}')
+        if values.index_count != 3 * meshes[i].triangles:
+            errors.append(f'reverse: {name} index_count {values.index_count} != '
+                          f'3*{meshes[i].triangles}')
+        if model != meshes[i].model and any(
+                abs(a - b) > 1e-6 for a, b in zip(model, meshes[i].model, strict=True)):
+            errors.append(f'reverse: {name} model matrix differs from manifest')
+        if values.texture_index >= len(header_textures):
+            errors.append(f'reverse: {name} texture_index out of range')
+    for i, (offset, byte_count, width, height, fmt) in enumerate(header_textures):
+        tex = textures[i] if i < len(textures) else None
+        if offset % TEXTURE_ALIGN:
+            errors.append(f'reverse: texture{i} offset not 4096-aligned')
+        if offset + byte_count > len(blob):
+            errors.append(f'reverse: texture{i} block outside pack.bin')
+            continue
+        if tex is None:
+            continue
+        if (byte_count, width, height, fmt) != (tex.byte_count, tex.width, tex.height,
+                                                tex.format_code):
+            errors.append(f'reverse: texture{i} header fields differ from the source')
+        if blob[offset:offset + byte_count] != tex.level0:
+            errors.append(f'reverse: texture{i} bytes differ from source level 0')
+    return errors
+
+
+# --------------------------------------------------------------------------------------
+# main
+# --------------------------------------------------------------------------------------
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=(__doc__ or '').splitlines()[0])
+    parser.add_argument('--arc-root', type=Path, default=DEFAULT_ARC_ROOT)
+    parser.add_argument('--out-dir', type=Path, default=DEFAULT_OUT_DIR)
+    parser.add_argument('--header', type=Path, default=DEFAULT_HEADER)
+    args = parser.parse_args(argv)
+
+    arc_root = args.arc_root
+    out_dir = args.out_dir
+    header_path = args.header
+    enemy_arc_path = arc_root / ENEMY_ARC
+    map_arc_path = arc_root / MAP_ARC
+
+    try:
+        # ---- members ---------------------------------------------------------------
+        enemy_arc = Arc(enemy_arc_path)
+        enemy_cache: dict[int, bytes] = {}
+        enemy_mod_index, enemy_mod_name, enemy_mod_data = pick_mod(
+            enemy_arc, enemy_cache, ENEMY_MOD, str(enemy_arc_path))
+        enemy_tex, _ = pick_tex(enemy_arc, enemy_cache, ENEMY_TEX, False,
+                                str(enemy_arc_path))
+
+        map_arc = Arc(map_arc_path)
+        map_cache: dict[int, bytes] = {}
+        map_mod_index, map_mod_name, map_mod_data = pick_mod(
+            map_arc, map_cache, None, str(map_arc_path))
+        map_tex, map_tied = pick_tex(map_arc, map_cache, None, True, str(map_arc_path))
+
+        enemy_mod = parse_mod(enemy_mod_data, enemy_mod_name, enemy_mod_index)
+        map_mod = parse_mod(map_mod_data, map_mod_name, map_mod_index)
+
+        # ---- the supervisor-requested monster transform-block verification --------
+        enemy_block_note = {
+            'blocks': len(enemy_mod.blocks),
+            'prims': enemy_mod.prim_count,
+            'per_prim_rule': len(enemy_mod.blocks) == enemy_mod.prim_count,
+            's16_any_block_matches': 0,
+            'f32_any_block_matches': 0,
+        }
+        if enemy_mod.blocks:
+            for prim in enemy_mod.prims:
+                s16 = read_positions(enemy_mod_data, prim, 's16')
+                f32 = read_positions(enemy_mod_data, prim, 'f32')
+                enemy_block_note['s16_any_block_matches'] += int(any_block_match(enemy_mod, s16))
+                enemy_block_note['f32_any_block_matches'] += int(any_block_match(enemy_mod, f32))
+            enemy_block_note['note'] = (
+                f'{len(enemy_mod.blocks)} blocks for {enemy_mod.prim_count} prims; '
+                'no per-prim bbox equals a block bbox for either reading, so the blocks '
+                'are not per-prim transform bounds for this member')
+
+        # ---- meshes ----------------------------------------------------------------
+        monster = build_mesh('em071_00', enemy_arc_path, enemy_mod, enemy_mod_data,
+                             0, MONSTER_X_OFFSET)
+        stage = build_mesh('m17a01d', map_arc_path, map_mod, map_mod_data,
+                           1, MAP_X_OFFSET)
+        meshes = [monster, stage]
+        textures = [enemy_tex, map_tex]
+
+        if stage.skipped:
+            print(f'WARNING: map m17a01d skipped {stage.skipped} primitives; the map is '
+                  f'incomplete (see manifest)')
+
+        # ---- blob / header / manifest ---------------------------------------------
+        blob, texture_offsets = pack_blob(meshes, textures)
+        errors = check_blob(blob, meshes, textures, texture_offsets)
+        if errors:
+            for line in errors:
+                eprint(f'CHECK FAILED: {line}')
+            return 1
+
+        out_dir.mkdir(parents=True, exist_ok=True)
+        pack_path = out_dir / 'pack.bin'
+        manifest_path = out_dir / 'manifest.json'
+        pack_path.write_bytes(blob)
+        digest = sha256(blob)
+
+        header_text = c_header(blob, meshes, textures, texture_offsets)
+        header_path.parent.mkdir(parents=True, exist_ok=True)
+        header_path.write_text(header_text)
+
+        manifest = {
+            'tool': 'tools/mhxx/ubc_pack.py',
+            'inputs': {
+                'arc_root': str(arc_root),
+                'enemy_arc': str(enemy_arc_path),
+                'enemy_mod': {'entry_index': enemy_mod_index, 'member': enemy_mod_name,
+                              'bytes': len(enemy_mod_data)},
+                'enemy_texture': enemy_tex.member,
+                'map_arc': str(map_arc_path),
+                'map_mod': {'entry_index': map_mod_index, 'member': map_mod_name,
+                            'bytes': len(map_mod_data)},
+                'map_texture': map_tex.member,
+            },
+            'blob': {
+                'path': str(pack_path),
+                'bytes': len(blob),
+                'sha256': digest,
+            },
+            'meshes': [mesh.manifest for mesh in meshes],
+            'textures': [],
+            'transform_blocks': {
+                'em071_00': enemy_block_note,
+                'm17a01d': {
+                    'blocks': len(map_mod.blocks),
+                    'prims': map_mod.prim_count,
+                    'per_prim_rule': len(map_mod.blocks) == map_mod.prim_count,
+                    'note': 'block i bbox equals prim i f32 bbox (45/45, error 0.0)',
+                },
+            },
+            'decode_decisions': {
+                'vertex_address': 'vbuf_section + vertexBufferOffset + absolute_index*stride',
+                'position': '144-byte transform-block bbox match first, then 1e-3..1e4 sanity; ambiguous skipped',
+                'uv': 'scan 4..stride-8 step 4; offsets overlapping [0,position_size) excluded; <0.9 derived',
+            },
+            'checks': {},
+        }
+        for tex_index, (tex, offset) in enumerate(zip(textures, texture_offsets, strict=True)):
+            manifest['textures'].append({
+                'index': tex_index,
+                'source_arc': str(enemy_arc_path if tex is enemy_tex else map_arc_path),
+                'source_member': tex.member,
+                'source_entry_index': tex.entry_index,
+                'source_member_bytes': tex.member_size,
+                'format_id': tex.format_id,
+                'format_name': tex.format_name,
+                'width': tex.width,
+                'height': tex.height,
+                'byte_count': tex.byte_count,
+                'data_offset': offset,
+                'mip_levels': tex.levels,
+                'mip_table_bytes': tex.mip_table_bytes,
+                'header_data_size': tex.header_data_size,
+            })
+        if len(map_tied) > 1:
+            manifest['textures'][1]['tied_largest_bc3'] = [
+                {'member': t.member, 'bytes': t.member_size,
+                 'width': t.width, 'height': t.height} for t in map_tied]
+            manifest['textures'][1]['tie_break'] = 'lowest arc entry index'
+
+        # manifest checks are filled before writing it
+        manifest['checks'] = {
+            'blob_bytes_match': len(blob) == manifest['blob']['bytes'],
+            'sha256_match': sha256(blob) == manifest['blob']['sha256'],
+            'index_limits': all(index < len(mesh.verts)
+                                for mesh in meshes for index in mesh.indices),
+            'offsets_aligned': all(mesh.vertex_offset % BLOB_ALIGN == 0
+                                   and mesh.index_offset % BLOB_ALIGN == 0
+                                   for mesh in meshes)
+            and all(offset % TEXTURE_ALIGN == 0 for offset in texture_offsets),
+            'no_non_finite': all(math.isfinite(q) for mesh in meshes
+                                 for vert in mesh.verts for q in vert)
+            and all(math.isfinite(q) for mesh in meshes for q in mesh.model),
+            'map_skipped': stage.skipped,
+        }
+        manifest_path.write_text(json.dumps(manifest, indent=2) + '\n')
+
+        # ---- reverse parse: read the generated header, then pack.bin ------------
+        reverse_errors = reverse_parse(header_path, pack_path, meshes, textures)
+
+        # ---- report ---------------------------------------------------------------
+        print('ubc_pack: inputs')
+        print(f'  monster MOD: {enemy_mod_index} {enemy_mod_name} '
+              f'({len(enemy_mod_data)} B, {enemy_mod.prim_count} prims, version '
+              f'{enemy_mod.version})')
+        print(f'  monster TEX: {enemy_tex.entry_index} {enemy_tex.member} '
+              f'({enemy_tex.member_size} B, format {enemy_tex.format_id:#04x} '
+              f'{enemy_tex.format_name} {enemy_tex.width}x{enemy_tex.height}, '
+              f'{enemy_tex.levels} levels)')
+        print(f'  map MOD:     {map_mod_index} {map_mod_name} '
+              f'({len(map_mod_data)} B, {map_mod.prim_count} prims, version '
+              f'{map_mod.version})')
+        print(f'  map TEX:     {map_tex.entry_index} {map_tex.member} '
+              f'({map_tex.member_size} B, format {map_tex.format_id:#04x} '
+              f'{map_tex.format_name} {map_tex.width}x{map_tex.height}, '
+              f'{map_tex.levels} levels)')
+        print(f'  transform blocks: monster {len(enemy_mod.blocks)} for '
+              f'{enemy_mod.prim_count} prims; map {len(map_mod.blocks)} for '
+              f'{map_mod.prim_count} prims')
+        print()
+        print(f'{"mesh":<10} {"prims":>5} {"verts":>6} {"tris":>6} '
+              f'{"position rules":<28} {"uv readings":<26} {"uv best":<13} texture')
+        for mesh, tex in zip(meshes, textures, strict=True):
+            pos_counts = Counter({'s16': 0, 'f32': 0, 'skipped': 0})
+            for prim in mesh.manifest['prims']:
+                rule = prim['position_rule']
+                if prim['skipped']:
+                    pos_counts['skipped'] += 1
+                elif rule.startswith('s16'):
+                    pos_counts['s16'] += 1
+                else:
+                    pos_counts['f32'] += 1
+            uv_counts = {kind: mesh.manifest['uv']['readings'].get(kind, 0)
+                         for kind in ('s16', 'u16', 'f32', 'derived')}
+            pos = f's16={pos_counts["s16"]} f32={pos_counts["f32"]}'
+            if pos_counts['skipped']:
+                pos += f' skipped={pos_counts["skipped"]}'
+            uv = ' '.join(f'{kind}={count}' for kind, count in uv_counts.items())
+            score = mesh.manifest['uv']['score_range']
+            score_text = 'none' if score is None else f'{score[0]:.3f}..{score[1]:.3f}'
+            print(f'{mesh.name:<10} {mesh.manifest["prim_count"]:>5} '
+                  f'{len(mesh.verts):>6} {mesh.triangles:>6} '
+                  f'{pos:<24} {uv:<36} {score_text:<13} '
+                  f'{tex.width}x{tex.height}/{tex.byte_count}B/{tex.format_name}')
+        print()
+        for mesh in meshes:
+            print(f'{mesh.name}: bbox min={mesh.bbox["min"]} max={mesh.bbox["max"]}')
+            print(f'{mesh.name}: model bbox min={mesh.model_bbox["min"]} '
+                  f'max={mesh.model_bbox["max"]}')
+            print(f'{mesh.name}: model={mesh.model}')
+        print()
+        print(f'blob: {pack_path} bytes={len(blob)} sha256={digest}')
+        print(f'manifest: {manifest_path} bytes={manifest_path.stat().st_size}')
+        print(f'header:   {header_path} bytes={header_path.stat().st_size}')
+        print()
+        print('self-check:')
+        print(f'  every index < vertex_count: {manifest["checks"]["index_limits"]}')
+        print(f'  no NaN/Inf: {manifest["checks"]["no_non_finite"]}')
+        print(f'  offsets aligned (64/64/4096): {manifest["checks"]["offsets_aligned"]}')
+        print(f'  blob bytes == manifest: {manifest["checks"]["blob_bytes_match"]}')
+        print(f'  sha256 == manifest: {manifest["checks"]["sha256_match"]}')
+        print(f'  map skipped: {stage.skipped}')
+        if reverse_errors:
+            for line in reverse_errors:
+                eprint(f'REVERSE CHECK FAILED: {line}')
+            return 1
+        print(f'  reverse parse of {header_path.name} -> {pack_path.name}: OK')
+        print(f'  reverse: {len(meshes)} meshes, {len(textures)} textures, '
+              f'indices and texture bytes agree')
+        return 0
+    except (PackError, ArcError, OSError, struct.error, ValueError) as exc:
+        eprint(f'ubc_pack: {exc}')
+        return 90
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

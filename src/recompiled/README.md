@@ -4,7 +4,7 @@
 
 - **未接任何生产构建**：只被 `tests/recompiled/Makefile` 引用；`src/runtime/Makefile` 与 `tools/vita/*.py` 里没有本目录源，Vita 生产入口仍是 `src/app/vita_main.c` ＋ 旧解码执行器。
 - **不再沿旧函数链扩展**：新主线直接复用基准生成的原函数。这里只保留代码以避免损失，不再排“接入候选”任务，也不按原节奏手写下一片。
-- 历史原始证据、失败与部分应用状态同样不删。分类与理由见 [MHGURecomp 基准复用](../../docs/mhgu-recomp-reuse.md)，真实盘面见 [实际状态](../../docs/implementation-status.md)。
+- 历史原始证据、失败与部分应用状态同样不删。分类与理由见 [MHGURecomp 基准复用](../../docs/mhgu-recomp-reuse.md)，真实盘面见 [实际状态](../../docs/status.md)。
 
 ## 组件
 

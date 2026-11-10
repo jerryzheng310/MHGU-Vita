@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """etc1_convert -- the offline texture converter: unpack to the finest member, tier, ETC1.
 
-Per the accepted policy (docs/vita-texture-tiers.md): ui and the resident font cards cap at 960,
+Per the accepted tier policy (docs/textures.md): ui and the resident font cards cap at 960,
 shell and everything else at 512; alpha becomes a second ETC1 image when the pixels really carry
 alpha; mips are pregenerated.  The device decodes nothing.
 

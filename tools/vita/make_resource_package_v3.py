@@ -62,7 +62,7 @@ REPORT = 'report.json'
 BLOBS = 'blobs'
 STATUS_OK = 'ok'
 
-# The v15 corpus identity (docs/mainline-resume.md, the full-corpus ledger).  These are
+# The corpus identity (docs/textures.md, the full-corpus ledger).  These are
 # gates, not defaults: a different store is refused rather than packed under this name.
 EXPECTED_ROWS = 22_289
 EXPECTED_CONVERTED = 22_163

@@ -1,6 +1,6 @@
 # Switch MHGU 1.4.0 资源容器：实测笔记（ARC／TEX1／MOD 0xD4／GUI）
 
-**定位**：本文是**只读实测**记录，对象是 `references/repacks/switch_pack/updated/romfs/nativeNX/`（12,311,983,212 字节 / 35,531 个文件）。每一条都注明**证据强度**：`已证`＝在全量或大样本上逐字节成立；`倾向`＝多数样本成立但有反例；`未解`＝有候选但被反驳或无法区分。**没有一条是推测写成的结论**。3DS 侧格式见[3DS 资源格式](arc-tex-mod-mrl-lmt.md)；本文只写 Switch 侧差异。
+**定位**：本文是**只读实测**记录，对象是 `references/repacks/switch_pack/updated/romfs/nativeNX/`（12,311,983,212 字节 / 35,531 个文件）。每一条都注明**证据强度**：`已证`＝在全量或大样本上逐字节成立；`倾向`＝多数样本成立但有反例；`未解`＝有候选但被反驳或无法区分。**没有一条是推测写成的结论**。3DS 侧格式见 `docs/evidence/3ds-formats/arc-tex-mod-mrl-lmt.md`；本文只写 Switch 侧差异。
 
 **权威格式枚举**：NVN 纹理／顶点格式的完整表在参考工程 `references/MHGURecomp/runtime/nvn/formats.c`（`0x00`–`0x9B`，按 `0x41`–`0x50` 为 BC1/BC3/BC4/BC5/BC6/BC7 族、`0x79`–`0x94` 为 ASTC）。**遇到格式号一律先查这张表**，不要从数据反推枚举。
 
@@ -101,7 +101,7 @@
 
 1. `vtype` 语义：决定每个原语的属性集与偏移；未解则只能对"多数原语"解码。
 2. 村庄 chunk 放置矩阵：未解；候选（头部 center）已被反驳。
-3. TEX format id `0x17`：BC3 / BC7 未定；BC7 模式 0/2 缺 3 子集分区表。
+3. TEX format id `0x17`：`_NM` 侧经邻居单调性评分三次判为 BC5（`tools/mhxx/fmt_map.py`），UI 侧仍与 BC3 不可区分；BC7 模式 0/2 缺 3 子集分区表。
 4. GUI 节点 → 几何／状态的结构关系：未解；已有一个被全量反驳的假设。
 5. 全部结论均为**离线**，场景验收仍 0/5。
 
@@ -118,4 +118,4 @@
 
 证据目录（`docs/evidence/static-native/engine-entry-chain-v1/`）：`aot-asset-inventory-v1/v2`、`aot-resource-package-v1`、`aot-diagnostic-commit-v1/v2`。
 
-参考：本文的格式枚举依据 `references/MHGURecomp/runtime/nvn/formats.c`；3DS 侧同名格式见 [3DS 资源格式](arc-tex-mod-mrl-lmt.md)。
+参考：本文的格式枚举依据 `references/MHGURecomp/runtime/nvn/formats.c`；3DS 侧同名格式见 `docs/evidence/3ds-formats/arc-tex-mod-mrl-lmt.md`。

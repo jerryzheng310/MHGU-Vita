@@ -10,7 +10,7 @@
  * recompiled dispatcher plugs in here without changing the loader, the map, or
  * the entry point.
  *
- * Hard rule carried over from docs/psv-port-plan.md §4: a 3DS `svc` must never
+ * Hard rule carried over from docs/requirements.md: a 3DS `svc` must never
  * reach the Vita kernel.  Every user-mode platform call must arrive at
  * gr_hle_invoke()/gr_hle_invoke_v1(), which are implemented fail closed
  * (GR_HLE_UNIMPLEMENTED) — they never return a fabricated Result 0.  No SVC in

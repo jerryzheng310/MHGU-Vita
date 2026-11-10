@@ -1,0 +1,143 @@
+# 纹理路线
+
+纹理是这条移植上唯一必须**离线重编码**的资产品类：Switch 原版贴图是 BC1/3/4/5/BC7，
+Vita 的 GXM 收 PVRTC／UBC／未压缩，不收 BCN。本页给当前决定、容量账和已测事实。
+
+## 1. 结论
+
+- **世界纹理必须压缩**。未压缩 A8B8G8R8 在最重场景模型下是 284.7 MiB，超 80 MiB 预算 3.6 倍；
+  只有把世界档位降到约 192 像素边长（线性分辨率降到 3/8）才勉强进预算，届时字与贴图都不可用。
+- **A8B8G8R8 的用武之地是 UI／字卡／首帧调试**：它是 GXM 核心格式（`A8B8G8R8` 就是
+  `U8U8U8U8_ABGR` 的 legacy 别名），不需要扩展初始化标志，且本项目现有 GXM 菜单的字体图集
+  已经用 `U8U8U8U8_RGBA`＋`sceGxmTextureInitLinear` 在跑。
+- **压缩候选只有两个能进预算**：PVRTC4（35.7 MiB，余 44.3）与 UBC3 直通（71.2 MiB，余 8.8）。
+  ETC1 需要 `SCE_GXM_INITIALIZE_FLAG_EXTENDED_FORMAT`，而该标志在本机真机被拒
+  （`sceGxmInitialize` 返回 `0x805b0003`），因此 **ETC1 不可用**。
+- **推荐**：先收 UBC3 探针（`v34` 已构建，等一次真机读数）。它零重编码、零质量损失，
+  容量余 8.8 MiB；若 Draw 仍失败，再走 PVRTC4（需自写编码器，周级工作量）。
+
+## 2. 显存预算
+
+| 项 | 值 | 来源 |
+| --- | --- | --- |
+| CDRAM 分区预算 | **112 MiB** | 真机崩溃转储 `BUDGET_INFO`（两次一致） |
+| 渲染目标／深度／GXM／上传暂存预留 | 32 MiB（保守） | 未逐项实测；16 MiB 时纹理得 96 MiB |
+| **纹理预算** | **80 MiB** | 112 − 32 |
+
+960×544×4 的一个色彩面是 2.09 MB，色＋深一对 4.18 MB；4× MSAA 会把一对推到 16.7 MB，
+纹理预算压到 82 MiB 以下，因此 MSAA 关闭，单点定义在 `src/platform/vita/render_config.h`。
+
+## 3. 场景容量（实测账本，非估算）
+
+模型：最重 stage 1 ＋ ev 1 ＋ shell 1 ＋ ui 1 ＋ 玩家 4 ＋ 猫 4 ＋ 怪 4 ＋ 武器 4 ＋ NPC 5
+＋ quest 1 ＋ facility 1 ＋ 语言包 1，按内容去重 —— **554 张、74.6 Mpx（含完整 mip 链）**。
+数字来自 `build/mhgu-etc1/corpus-v1/manifest.jsonl` 的逐张 `color_bytes`/`alpha_bytes`。
+
+| 格式 | 512／960 档 | 相对 80 MiB |
+| --- | --- | --- |
+| A8B8G8R8（4 B/px） | **284.7 MiB** | 3.6 倍，装不下 |
+| UBC3 直通（1 B/px，含 alpha） | 71.2 MiB | 通过，余 8.8 |
+| UBC1 不透明 ＋ UBC3 带 alpha | 55.1 MiB | 通过，余 24.9 |
+| PVRTC4（0.5 B/px，含 alpha） | **35.7 MiB** | 通过，余 44.3 |
+| PVRTC2（0.25 B/px） | 17.8 MiB | 通过，余 62.2 |
+| ETC1 颜色图 | 35.6 MiB | 格式不可用（见 §5） |
+| ETC1＋alpha 双图（alpha 实测 30.1%） | 55.1 MiB | 格式不可用（见 §5） |
+
+PVRTC 要求 2 的幂边长：语料里 392 张 960×960 的 UI 贴图需按 1024 计，表内已含这点（+0.3%）。
+数字按内容 sha 去重、档位取转换器实际输出；最重组合的选取口径与 `vram_plan.py` 相同。
+
+## 4. 档位
+
+| 类别 | 边长上限 | 理由 |
+| --- | --- | --- |
+| `ui`、常驻字卡 | 960 | 面板宽，界面与文字按 1:1 显示 |
+| `shell` | 512 | 实测其最大成员是 `effect\base\*_HQ_NOMIP`，属特效图集 |
+| 其余（player／enemy／otomo／weapon／stage／village／ev／npc／facility） | 512 | 世界中多数表面是缩小采样，mip 链照常离线生成 |
+
+档位是**构建期**账本的输入：转换器输出逐张确切字节 → 场景清单求和 → 超预算即构建失败。
+运行时加载器只做等值校验（实际申请与清单不符即中止并报差值）。
+
+## 5. 格式事实（VitaSDK 与本机实测）
+
+| 格式 | 枚举 | 扩展标志 | 本机真机证据 |
+| --- | --- | --- | --- |
+| A8B8G8R8 | `SCE_GXM_TEXTURE_FORMAT_A8B8G8R8` = `U8U8U8U8_ABGR`（`psp2/gxm.h:856`） | 不需要 | 未单独测；同一族的 `U8U8U8U8_RGBA` 线性图集与 `A8B8G8R8` 色彩面／显示格式已在用 |
+| PVRT4BPP／PVRT2BPP | `0x81000000`／`0x80000000`（`gxm.h:485-486`） | 头文件无注解 | **无**（无编码器，从未上机） |
+| PVRTII4BPP／PVRTII2BPP | `0x83000000`／`0x82000000` | 头文件无注解 | 无 |
+| UBC1／UBC2／UBC3 | `0x85000000`／`0x86000000`／`0x87000000` | 头文件无注解 | `TextureInitSwizzled(UBC3_1BGR)` 返回 0；`sceGxmDraw` 返回未公开码 `0x805b001f`，v34 用 CDRAM 暂存后待判 |
+| ETC1 | `0x84000000`（`gxm.h:489`） | **需要** `EXTENDED_FORMAT` | `sceGxmInitialize` 带 DEFAULT 与 `EXTENDED_FORMAT` 被拒 `0x805b0003`；DEFAULT 上下文下调用 ETC1 初始化会直接崩进程 |
+
+纹理对齐常量 `SCE_GXM_TEXTURE_ALIGNMENT = 16`；`SWIZZLED` 要求 2 的幂边长（`gxm.h:879`），
+`SWIZZLED_ARBITRARY` 与 `LINEAR_STRIDED` 不受此限。`sceGxmInitialize` 的 `parameterBufferSize`
+文档下限是 `0x40000`，真机驱动要求 1 MiB（`0x40000` 实测返回 `0x805b0017`）。
+
+## 6. 转换与存储
+
+现成产物（ETC1 口径，编码器可替换）：
+
+| 项 | 值 |
+| --- | --- |
+| 唯一贴图 | 22,289 张，成功 22,163，未解 126（109 个 stage `_CM` 头变体 ＋ 17 个稀有格式） |
+| 颜色／alpha 字节 | 1,549,782,952 ＋ 666,842,656 = **2,216,625,608 B（2.06 GiB）**，33,059 个 blob |
+| alpha 实际份额 | 30.1%（名字法 0.122 低估 2.5 倍，字卡 100% 带 alpha） |
+| 源 payload | 8,020,623,592 B（7.47 GiB，BC 原字节） |
+
+同一语料换成其它格式的磁盘代价：PVRTC4 ≈ 1.45 GiB；A8B8G8R8 = **11.55 GiB**
+（资源 ZIP 会从 14.6 GB 涨到约 24 GB）；UBC 直通 ≈ 源 payload 中被降档部分重编后的体积。
+ux0 按 30 MB/s 计，一个最重场景的上传时间是 PVRTC4 1.3 s、ETC1+alpha 1.9 s、A8B8G8R8 10 s。
+
+运行时布局：`ux0:/data/mhxx/etc1store/`（`manifest.jsonl` ＋ 两字符分片的 `blobs/`），
+扫描器 `src/platform/vita/etc1_store.c` 逐条核对名字与精确字节数，不信任清单。
+
+## 7. UBC3 直通探针（当前唯一在跑的设备线）
+
+内嵌一张原版 BC3（`enemy\em071\em071_00\mod\em071_02_BM`，256×256，65,536 B），
+不依赖 store／romfs／转换产物；`gxm_menu_show_ubc()` 画一张 quad 加一行字，L+R+Start 退出。
+
+| 轮 | 现象 | 根因 | 修复 |
+| --- | --- | --- | --- |
+| v26 | `0x805b0017` DRIVER | 参数缓冲小于驱动要求 | 0x40000 → 1 MiB |
+| v29 | `0x805b0003` INVALID_VALUE（顶点程序） | 属性 `regIndex` 硬编码 | 查程序自己的参数表（实测 `in_pos=0 in_uv=4`） |
+| v30 | `0x805b0005` INVALID_ALIGNMENT | 内嵌数组在 `.rodata`、地址尾数 `0x…14` | `aligned(0x1000)` |
+| v31 | `0x805b0006` NOT_WITHIN_SCENE | uniform 在 `BeginScene` 外预留 | 预留与上传挪进 scene 内 |
+| v32 | `0x805b0003` INVALID_VALUE（BeginScene） | 色彩表面只读映射、RT 驱动块自管、自建 `validRegion` | 读写映射、`driverMemBlock=-1`、`validRegion=NULL` |
+| v33 | `0x805b001f`（Draw） | 纹理数据指向 `.rodata`；Draw 失败未关 scene 导致之后 `0x805b0007` 刷屏 | BC3 字节 memcpy 进 CDRAM；新增 `gxmm_scene_abort()` |
+| v34 | 待回 | — | 同上 |
+
+### v35：怪物 + 地图的场景探针（当前构建）
+
+单张贴图不足以判"路线可用"，所以 v35 把**真实几何**也搬了上来：
+
+- `tools/mhxx/ubc_pack.py` 从 romfs 直读 arc：怪物 `enemy/em071_00.arc` 的 `mod\em071_00`
+  （69 prim／10,512 顶点／10,385 三角形，s16@1/256 位置）与 `em071_02_BM`（BC3 256²）；
+  地图 `stage/m17d/a01.arc` 的最大 MOD（45 prim／40,930 顶点／34,224 三角形，f32 位置，
+  由 45/45 的 144 字节变换块 bbox 精确匹配确定）与 `m17a01d-kabe2_BM`（BC3 1024²）。
+  UV 逐 prim 评分（s16/u16/派生），选择与分数写进 `manifest.json`。
+- 产物 `build/vita-ubc-scene/pack-v1/pack.bin`（2,617,344 B，sha256 `934c03f3…`）＋生成的
+  `src/platform/vita/scene_pack_data.h`（16.4 MB C 头，**不进 Git**），纹理只取 level 0 原始 BC 字节。
+- `src/platform/vita/gxm_scene.c` 自建一条 3D 管线（复用 native_gxm 与既有 GXP）：UNCACHED 块承载
+  顶点／索引／纹理，S8D24 平铺深度面，960×544 RT，相机固定，两个 mesh 各一次 `sceGxmDraw`。
+  纹理布局**两种都试**：`sceGxmTextureInitLinear`（与直通字节一致）优先，失败再试
+  `sceGxmTextureInitSwizzled`，两个 rc 都进日志——设备读数直接说明这台机器认哪种。
+- 验证包：`build/vita-vpk/experimental-v72/MHGU-UBC3Probe72.vpk`，77,190,117 B，
+  sha256 `e86d9b48…`，TITLE_ID 仍 `MHGU00071`（覆盖安装）；资源随 eboot 进 VPK，这是诊断件的
+  例外，正常交付仍是程序 VPK ＋ 独立资源包。
+- 判读：日志出现 `[gxm-scene] tex0/1 init linear rc=0x0` 且屏上能认出怪物与地图 ⇒ UBC3 路线成立；
+  `linear` 非 0 而 `swizzled` 为 0 ⇒ 路线成立但需要摆块序；两者都非 0、或 `mesh%u draw rc=` 非 0
+  ⇒ 该格式在此硬件被挡，按 §1 的推荐转 PVRTC4。
+
+错误码实测字典：`0x805b0003` INVALID_VALUE、`4` INVALID_POINTER、`5` INVALID_ALIGNMENT、
+`6` NOT_WITHIN_SCENE、`7` WITHIN_SCENE（scene 泄漏）、`0x17` DRIVER、
+`0x805b001f` **未公开**（`INVALID_TEXTURE_DATA_POINTER` 是 `0x19`，不要混用）。
+
+判读：`texture init failed` 不出现 = 格式被收下；`begin scene failed rc=0x805b0007` 成片
+= 上一帧 scene 没关；`data=` 是 `0x9…`（CDRAM）还是 `0x8…`（`.rodata`）决定采样能否成立。
+Vita3K 不能当纹理裁判：压缩纹理初始化会让模拟器进程直接死，无返回码。
+
+## 8. 待办
+
+1. 装机跑 v72（stamp `diagnostic-v35`），取 `ux0:/data/mhxx/aot.log`；判定见 §7 的三条分支。
+2. 出画后按 UBC 口径重出账本（BC1 直通／BC3 直通／超档重编各多少张），再谈 PVRTC4。
+3. 若 UBC 仍被挡：先做 PVRTC4 格式探针（内嵌一张离线编码的 256×256），确认接受且采样正确，
+   再投入编码器。
+4. `tools/mhxx/vram_plan.py` 的默认预算仍是 128 MB／32 MB 预留，须改为 112 MiB／32 MiB。

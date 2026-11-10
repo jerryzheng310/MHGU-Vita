@@ -11,7 +11,7 @@
  *
  * So a multisampled target does not "cost a bit more": it pushes the texture budget under the requirement.
  * Anything that wants MSAA must first re-measure the real reserve (free CDRAM delta across ngx_start) and
- * update docs/vita-resource-budget.md; changing this constant alone is not enough.
+ * update docs/memory.md; changing this constant alone is not enough.
  *
  * The fragment programs are compiled with the same mode because a multisampled render target rejects a
  * fragment program built for SCE_GXM_MULTISAMPLE_NONE and vice versa -- the two must agree.

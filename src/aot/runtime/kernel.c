@@ -349,7 +349,7 @@ static uint32_t query_memory(uint32_t addr, uint32_t out) {
 }
 
 // What part of the committable budget the guest heap may take, and what is kept back for the port.  Both
-// numbers come from the first measured boot (docs/vita-resource-budget.md section 9), not from a guess: the
+// numbers come from the first measured boot (docs/memory.md section 3), not from a guess: the
 // game asked for a 192 MiB heap -- a hard-coded Switch figure like its 850/500/64 MiB pools -- that one
 // request left 491,520 bytes of user memory free, and the next nn::os block request was refused with nothing
 // grantable.  Three quarters leaves the heap the bigger share (it is the arena the game allocates from,

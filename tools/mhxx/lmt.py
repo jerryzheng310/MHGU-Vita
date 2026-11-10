@@ -12,7 +12,7 @@ Only the container level is claimed here. Real MHXX LMT files start with:
 Each 64-byte record is kept as 16 raw u32s. The samples show a float 1.0f in
 word 12 and increasing offsets in word 14, but neither the track schema nor the
 keyframe encoding is decoded. No animation playback is claimed as verified.
-See docs/formats/arc-tex-mod-mrl-lmt.md.
+See docs/evidence/3ds-formats/arc-tex-mod-mrl-lmt.md.
 """
 from __future__ import annotations
 

@@ -87,7 +87,7 @@ STATUS_OK = 'ok'
 REPORT_KEYS = ('members_seen', 'converted', 'unresolved', 'color_bytes', 'alpha_bytes', 'total_bytes')
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-# The VPK this bundle is delivered with (docs/mainline-resume.md, v54).  Its param.sfo TITLE_ID is the
+# The VPK this bundle is delivered with (the diagnostic build it was cut from).  Its param.sfo TITLE_ID is the
 # only non-invented source of the pairing identity; --vpk points at a later build without code change.
 DEFAULT_VPK = ROOT / 'build' / 'vita-vpk' / 'experimental-v54' / 'MHGU-Diagnostic54.vpk'
 

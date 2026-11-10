@@ -152,6 +152,7 @@ NATIVE_SRCS = ('src/platform/vita/aot_memory.c', 'src/platform/vita/native_mutex
                'src/platform/vita/resource_check.c',
                'src/platform/vita/res_screen.c',
                'src/platform/vita/gxm_menu.c',
+               'src/platform/vita/gxm_scene.c',
                'src/aot/runtime/loader.c', 'src/aot/runtime/gamelib_static.c',
                'src/platform/vita/platform_vita.c', 'src/aot/runtime/kernel.c',
                'src/aot/runtime/dispatch.c', 'src/aot/runtime/simd_int.c',
@@ -185,6 +186,7 @@ NATIVE_STRICT = ('src/platform/vita/aot_memory.c', 'src/platform/vita/native_gxm
                  'src/platform/vita/resource_check.c',
                  'src/platform/vita/res_screen.c',
                  'src/platform/vita/gxm_menu.c',
+                 'src/platform/vita/gxm_scene.c',
                  'src/aot/runtime/loader.c',
                  'src/aot/runtime/gamelib_static.c', 'src/aot/runtime/kernel.c',
                  'src/aot/runtime/dispatch.c', 'src/aot/runtime/simd_int.c',
@@ -231,6 +233,7 @@ RUNTIME_HEADERS = ('src/aot/include/rt.h', 'src/aot/include/kernel.h', 'src/aot/
                    'src/aot/include/trace.h',
                    'src/platform/vita/etc1_store.h',
                    'src/platform/vita/native_gxm.h',
+                   'src/platform/vita/gxm_scene.h',
                    'src/platform/vita/resource_check.h',
                    'src/platform/vita/res_screen.h',
                    'src/platform/vita/res_screen_image.h',
@@ -867,7 +870,7 @@ def run_logged(argv: list[str], stdout_log: str, stderr_log: str,
                 f.write(cmd + f'spawn failed: {spawn}\n'.encode())
         except OSError as le:
             raise LinkError(state, step, None, argv, stdout_log, stderr_log, spawn,
-                            f'spawn failed: {spawn}; log write also failed: errno={le.errno}: {le}')
+                            f'spawn failed: {spawn}; log write also failed: errno={le.errno}: {le}') from le
         return None, '', spawn
     try:
         with open(stdout_log, 'ab') as f:
@@ -878,7 +881,7 @@ def run_logged(argv: list[str], stdout_log: str, stderr_log: str,
             f.write(p.stderr)
     except OSError as e:
         raise LinkError(state, step, p.returncode, argv, stdout_log, stderr_log, None,
-                        f'log write failed after child rc {p.returncode}: errno={e.errno}: {e}')
+                        f'log write failed after child rc {p.returncode}: errno={e.errno}: {e}') from e
     return p.returncode, p.stdout.decode('utf-8', 'replace'), None
 
 
@@ -902,7 +905,7 @@ def sha256_link(path: str, state: str, step: str, argv: list[str],
         return sha256_file(path)
     except OSError as e:
         raise LinkError(state, step, child_rc, argv, stdout, stderr, None,
-                        f'cannot hash {path}: errno={e.errno}: {e}')
+                        f'cannot hash {path}: errno={e.errno}: {e}') from e
 
 
 def sdk_file(gcc: str, name: str, logs: str, libgcc: bool = False) -> str:
@@ -943,7 +946,7 @@ def resolve_sdk_inputs(gcc: str, logs: str) -> tuple[list[dict], dict[str, str]]
             mtime = os.stat(path).st_mtime_ns
         except OSError as e:
             raise LinkError('preflight-failed', f'sdk-hash:{name}', None, [], stdout, stderr,
-                            None, f'{name}: cannot hash {path}: errno={e.errno}: {e}')
+                            None, f'{name}: cannot hash {path}: errno={e.errno}: {e}') from e
         entry = entries.setdefault(path, {'key': name, 'path': rel(path), 'roles': [],
                                           'bytes': size, 'sha256': sha, 'mtime_ns': mtime})
         if role not in entry['roles']:
@@ -1145,7 +1148,7 @@ def stage_link(a: argparse.Namespace) -> None:
             os.makedirs(logs, exist_ok=True)
         except OSError as e:
             raise LinkError('preflight-failed', 'mkdir-logs', None, [], '', '', None,
-                            f'cannot create {logs}: errno={e.errno}: {e}')
+                            f'cannot create {logs}: errno={e.errno}: {e}') from e
         sdk_entries, sdk_by_key = resolve_sdk_inputs(gcc, logs)
         report['sdk_inputs'] = sdk_entries
         report['checks']['sdk_inputs'] = True
@@ -1218,7 +1221,7 @@ def stage_link(a: argparse.Namespace) -> None:
         except OSError as e:
             raise LinkError('compile-failed', 'mkdir-obj', None, compile_argv,
                             entry_stdout, entry_stderr, None,
-                            f'cannot create {os.path.dirname(entry_obj)}: errno={e.errno}: {e}')
+                            f'cannot create {os.path.dirname(entry_obj)}: errno={e.errno}: {e}') from e
         link_argv = ([gcc] + list(LINK_CFLAGS) +
                      ['-Wl,-q', '-Wl,--no-gc-sections', f'-Wl,-Map,{map_path}', '-o', elf, entry_obj,
                       '-Wl,--whole-archive', archive, '-Wl,--no-whole-archive'] +
@@ -1263,7 +1266,7 @@ def stage_link(a: argparse.Namespace) -> None:
             elf_bytes = os.path.getsize(elf)
         except OSError as e:
             raise LinkError('link-failed', 'elf-stat', rc, link_argv, link_stdout,
-                            link_stderr, None, f'cannot stat {elf}: errno={e.errno}: {e}')
+                            link_stderr, None, f'cannot stat {elf}: errno={e.errno}: {e}') from e
         if elf_bytes == 0:
             raise LinkError('link-failed', 'elf-empty', rc, link_argv, link_stdout,
                             link_stderr, None, 'link rc 0 but the ELF is empty')
@@ -1309,16 +1312,16 @@ def main() -> int:
     a.add_argument('--jobs', type=int, choices=range(1, 5), default=1,
                    help='ARM C compile workers for this archive (1..4, default 1); each TU keeps its own '
                         'stdout/stderr logs and ar member order stays the source-list order')
-    l = sub.add_parser('link', help='link the fresh archive with the separate production Native entry into an intermediate game ELF')
-    l.add_argument('--reference', default=os.path.join(root, 'references', 'MHGURecomp'))
-    l.add_argument('--archive-dir', required=True,
+    link_parser = sub.add_parser('link', help='link the fresh archive with the separate production Native entry into an intermediate game ELF')
+    link_parser.add_argument('--reference', default=os.path.join(root, 'references', 'MHGURecomp'))
+    link_parser.add_argument('--archive-dir', required=True,
                    help='directory holding the accepted libmhgugame.a and its manifest.json')
-    l.add_argument('--out', required=True,
+    link_parser.add_argument('--out', required=True,
                    help='fresh directory for the intermediate ELF, map and link report')
-    l.add_argument('--vitasdk', default=os.environ.get('VITASDK', '/usr/local/vitasdk'))
-    l.add_argument('--newlib-headers',
+    link_parser.add_argument('--vitasdk', default=os.environ.get('VITASDK', '/usr/local/vitasdk'))
+    link_parser.add_argument('--newlib-headers',
                    default=os.path.join(root, 'build', 'vita-local-deps', 'vita-newlib-headers-0da3cb1dbdb8'))
-    l.add_argument('--cc', default='clang',
+    link_parser.add_argument('--cc', default='clang',
                    help='ARM C front end for the separate production Native entry; the link itself is '
                         'the real VitaSDK gcc with its ordinary automatic startfiles')
     args = p.parse_args()

@@ -1,11 +1,11 @@
 # MHGU-Vita 项目工作规则
 
-本文件只记**当前有效**规则；用户最新决定优先。历史事实、原始失败与证据不改写，入口见 [docs/changes.md](docs/changes.md)。
+本文件只记**当前有效**规则；用户最新决定优先。历史事实、原始失败与证据不改写，入口见 Git 与 [docs/decisions.md](docs/decisions.md)。
 
 ## 1. 主线与代码基准
 
 - **代码基准是 `references/MHGURecomp`（只读，审阅版本 `c25f1c88f3acb1eb0d44b15aabf95c0833b20168`）**：Switch MHGU 1.4.0 的 32 位 ARM（AArch32）代码静态重编译为 C —— AOT 生成器、宿主 runtime、`plat_*` OS 抽象与图形／输入等后端。本项目直接复用其生成器、runtime 与代码，**复用优先，不重复手写基准已提供的原函数**；目标处理器是 VitaSDK 的 ARMv7-A／Cortex-A9。基准地图与保留评估见 [docs/mhgu-recomp-reuse.md](docs/mhgu-recomp-reuse.md)。
-- **系统 API 只按 Switch 侧移植**：Horizon SVC、nnSDK 以及基准 runtime kernel／HLE／services 的既有实现对接 VitaSDK；图形按 Switch NVN 后端语义适配原生 GXM、shader 本项目自写；文件、线程、同步、时间、输入、音频按 Switch 接口语义接真实 Vita 能力，保留 Switch 调用约定与对游戏可见的协议语义，句柄映射到实际 Vita 对象，不把客户机编号直接当作 Vita 内核值。接缝索引见 [Switch API 适配](docs/compatibility/README.md)。
+- **系统 API 只按 Switch 侧移植**：Horizon SVC、nnSDK 以及基准 runtime kernel／HLE／services 的既有实现对接 VitaSDK；图形不做 NVN 翻译——NVN 入口只作场景提取，渲染用原生 GXM 自建，shader 本项目自写并离线编 GXP，纹理离线转 GXM 可采样格式（[docs/textures.md](docs/textures.md)）；文件、线程、同步、时间、输入、音频按 Switch 接口语义接真实 Vita 能力，保留 Switch 调用约定与对游戏可见的协议语义，句柄映射到实际 Vita 对象，不把客户机编号直接当作 Vita 内核值。接缝索引见 [Switch API 适配](docs/compatibility/README.md)。
 - **匹配的输入已经找到**：`references/repacks/switch_pack/updated/exefs/{main,sdk,main.npdm}`（main 完整 BuildID `fb08f1d20fd1204fe7070672777f869b00000000000000000000000000000000`，元数据 `references/repacks/switch_pack/modules.json`），资源在 `references/repacks/switch_pack/updated/romfs/nativeNX/`。所有用户原件保留，不主动改或删。
 - 判断“是不是解释器”看实际执行路径，不看外形：寄存器上下文、guest 地址访问、静态函数表属 AOT ABI，不构成解释器证据。生产禁止 JIT、运行时取指／解码、逐指令 PC 分派；基准里可选的 `runtime/interp.c` 回退在 **Vita 生产必须不链接／关闭**。现存的旧解码执行后端只是待替换产物，不再是产品主线。
 - 交付目标不变：**原版 CG → 原版菜单 → 选档 → 建角 → 进村**，含 CG 音画同步、菜单／村庄 BGM 与必要音效、原版 UI 与真实 GPU。图形由 PSV GPU／原生 GXM 承担，shader 本项目重写，不用 CPU 软件渲染或自制菜单冒充；以 Switch 原版单屏 UI 为基准，不自造 UI。

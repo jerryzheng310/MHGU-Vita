@@ -13,10 +13,10 @@
 | lifter 叶函数 PoC（`recomp_leaf.py`） | 否（生成的 C 是候选） | 差分方法与生成物可进设备构建，结论只限被验证的指令 |
 
 **宿主分析的许可范围**：只补"已被确认为移植阻塞"的点。**不再把千行检查器／host hook 数量当作
-移植完成度**；主线里程碑见 [docs/psv-port-plan.md](../../docs/psv-port-plan.md)。
+移植完成度**；主线里程碑见 [docs/plan.md](../../docs/plan.md)。
 
 依赖：Python 3.11+ 标准库（无 numpy/Pillow）。所有输入默认只读，输出写到显式目录。
-格式细节与验证边界见 [`docs/formats/arc-tex-mod-mrl-lmt.md`](../../docs/formats/arc-tex-mod-mrl-lmt.md)。
+格式细节与验证边界见 [`docs/evidence/3ds-formats/arc-tex-mod-mrl-lmt.md`](../../docs/evidence/3ds-formats/arc-tex-mod-mrl-lmt.md)。
 
 ## 模块
 
@@ -56,7 +56,7 @@ Host/Vita同leaf独立TU、noinline、禁LTO，Vita期望值来自独立原字�
 8个C内存／Thumb边界负例与20项新unit通过；旧393同组＋20＝413，全目录470＋20＝490通过。
 新文件／历史runtime组ruff、全tools CLI pyright、新py主动LSP通过；额外全目录ruff发现41项旧文件诊断，未扩范围修。
 所有游戏生成C／ELF／VPK留 `build/recomp-probe/`，独立诊断不是原menu；无设备运行／部署。
-来源许可与手动设备步骤见 [`recomp-probe/README.md`](../../src/platform/vita/recomp-probe/README.md)，
+单条 leaf 的提取器是 `recomp_leaf.py`（`src/platform/vita/recomp-probe/` 目录已不再存在），
 本轮日志／manifest／host diff／SHA见 [`recomp-leaf`](../../docs/evidence/runtime/recomp-leaf/README.md)。
 该 PoC 与 acceptedBoot 无关：acceptedBoot 的**当前**停点是 SetPriority(0x862) 原型事务之后在 Thumb `0x1007C8` 读 `CONFIG_MEMORY 0x1FF80014`；`SVC08@12C23C` 是更早的历史门，不代表现在。
 
