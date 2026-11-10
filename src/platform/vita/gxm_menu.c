@@ -426,6 +426,18 @@ static void gxmm_build_etc1_geometry(const char *label) {
    was actually presented.  In ETC1 mode run 0 is the full-screen quad textured from the
    ETC1 sampler; the label runs that follow are drawn with the font atlas, so the fragment
    texture is switched between the two draws inside the one scene (scenesPerFrame is 1). */
+/* v34: a failed in-scene call must still END the scene, or every later
+   BeginScene answers WITHIN_SCENE (0x805b0007, measured on hardware as an
+   unbounded retry storm). */
+static int gxmm_scene_abort(int rc) {
+    int rc2 = sceGxmEndScene(s_ctx, NULL, NULL);
+    if (rc2 != 0) {
+        gm_log("[gxm-menu] abort end scene rc=0x%x (after rc=0x%x)", (unsigned)rc2, (unsigned)rc);
+    }
+    return rc;
+}
+
+
 static int gxmm_render_frame(const char *const *lines, unsigned int nlines, bool etc1,
                              const char *etc1_label) {
     int rc;
@@ -555,17 +567,6 @@ static int gxmm_render_frame(const char *const *lines, unsigned int nlines, bool
 /* Unwinds everything the module acquired, in reverse creation order, then hands the context
    back to the provider.  Called on every exit path after a successful borrow, including the
    plain failure paths, so nothing created here ever leaks. */
-/* v34: a failed in-scene call must still END the scene, or every later
-   BeginScene answers WITHIN_SCENE (0x805b0007, measured on hardware as an
-   unbounded retry storm). */
-static int gxmm_scene_abort(int rc) {
-    int rc2 = sceGxmEndScene(s_ctx, NULL, NULL);
-    if (rc2 != 0) {
-        gm_log("[gxm-menu] abort end scene rc=0x%x (after rc=0x%x)", (unsigned)rc2, (unsigned)rc);
-    }
-    return rc;
-}
-
 static GxmMenuStatus gxmm_teardown(bool any_presented) {
     int rc;
     unsigned int i;
