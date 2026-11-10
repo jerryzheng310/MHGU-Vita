@@ -119,12 +119,15 @@ ux0 按 30 MB/s 计，一个最重场景的上传时间是 PVRTC4 1.3 s、ETC1+a
   顶点／索引／纹理，S8D24 平铺深度面，960×544 RT，相机固定，两个 mesh 各一次 `sceGxmDraw`。
   纹理布局**两种都试**：`sceGxmTextureInitLinear`（与直通字节一致）优先，失败再试
   `sceGxmTextureInitSwizzled`，两个 rc 都进日志——设备读数直接说明这台机器认哪种。
-- **v36 场景合成**：怪物被缩放到 0.28 模型单位、站在地图地面（地图归一化最长边 2.0），
-  不再左右并排；地图纹理改用地面图 `m17a1d-jimen_BM`（BC1 1024²，走 UBC1），
-  相机以怪物中心（运行时按顶点+模型矩阵实测）为轴，右摇杆控制偏航/俯仰，**不设帧预算、
-  不自动退出**（L+R+Start 退出）。
-- 验证包：`build/vita-vpk/experimental-v73/MHGU-Scene36.vpk`，77,147,958 B，
-  sha256 `b09a8dbc…`，TITLE_ID 仍 `MHGU00071`（覆盖安装）；资源随 eboot 进 VPK，这是诊断件的
+- **v36/v37/v38 场景**：怪物缩放到 0.30 模型单位、**站在地图中心附近最高的地表顶点**上（地图归一化
+  最长边 2.0），不再左右并排；地图纹理改用地面图 `m17a1d-jimen_BM`（BC1 1024²，走 UBC1）；
+  相机以怪物中心为轴，右摇杆偏航／俯仰，**不设帧预算、不自动退出**（L+R+Start 退出）。
+- 这一版修掉三个已实测的缺陷：①入口没有调用 `sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG)`
+  （输入 HLE 不在这条入口上跑），摇杆字节保持中位 ⇒ 相机不动；②落地点原本取整块地图的**全局最低**
+  顶点，而地图中心是高地 ⇒ 怪物埋进地里；③相机目标与 `model_bbox` 用列主序索引去读**行主序**模型
+  矩阵 ⇒ 目标点忽略平移、镜头对着原点而不是怪物。
+- 验证包：`build/vita-vpk/experimental-v75/MHGU-Scene38.vpk`，77,146,522 B，
+  sha256 `ab4982ab…`，TITLE_ID 仍 `MHGU00071`（覆盖安装）；资源随 eboot 进 VPK，这是诊断件的
   例外，正常交付仍是程序 VPK ＋ 独立资源包。
 - 判读：日志出现 `[gxm-scene] tex0/1 init linear rc=0x0` 且屏上能认出怪物与地面 ⇒ UBC3/UBC1 路线成立；
   `linear` 非 0 而 `swizzled` 为 0 ⇒ 路线成立但需要摆块序；两者都非 0、或 `mesh%u draw rc=` 非 0

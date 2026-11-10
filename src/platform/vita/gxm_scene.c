@@ -38,9 +38,9 @@
 #define GS_UBUF_BYTES 0x4000u
 #define GS_USSE_BYTES 0x10000u
 #define GS_HOST_BYTES 0x10000u
-#define GS_ORBIT_RADIUS 0.55f /* the actor is 0.28 model units tall */
-#define GS_PITCH_MIN (-0.30f)
-#define GS_PITCH_MAX 1.35f
+#define GS_ORBIT_RADIUS 1.10f /* the actor is 0.30 model units tall, the stage spans 2.0 */
+#define GS_PITCH_MIN 0.05f
+#define GS_PITCH_MAX 1.45f
 #define GS_BG 0x1Eu
 
 extern void mhgu_aot_log_line(const char *line);
@@ -107,6 +107,7 @@ static unsigned int s_mvp_comp;
 static unsigned int s_tint_comp;
 static const float gs_white[4] = {1.0f, 1.0f, 1.0f, 1.0f};
 static bool s_ctrl_fail_logged;
+static bool s_stick_first;
 
 /* The provider requires a real callback; this one only marks the queue as drained. */
 static void gs_display_queue_cb(const void *cb_data) {
@@ -275,6 +276,7 @@ static void gs_stick_delta(float *yaw_delta, float *pitch_delta) {
     SceCtrlData data;
     float rx;
     float ry;
+    static bool signalled;
 
     *yaw_delta = 0.0f;
     *pitch_delta = 0.0f;
@@ -286,8 +288,20 @@ static void gs_stick_delta(float *yaw_delta, float *pitch_delta) {
         }
         return;
     }
+    if (!s_stick_first) {
+        s_stick_first = true;
+        gs_log("[gxm-scene] stick sample lx=%u ly=%u rx=%u ry=%u",
+               (unsigned)data.lx, (unsigned)data.ly, (unsigned)data.rx, (unsigned)data.ry);
+    }
     rx = ((float)data.rx - 128.0f) / 127.0f;
     ry = ((float)data.ry - 128.0f) / 127.0f;
+    /* One line the first time the right stick actually leaves centre: without it a silent
+     * "no rotation" cannot be told apart from "input never arrived". */
+    if (!signalled && (fabsf(rx) > 0.15f || fabsf(ry) > 0.15f)) {
+        signalled = true;
+        gs_log("[gxm-scene] right stick live: rx=%u ry=%u", (unsigned)data.rx,
+               (unsigned)data.ry);
+    }
     if (fabsf(rx) > 0.15f) {
         *yaw_delta += rx * 0.035f; /* ~1.2 deg per frame at full deflection */
     }
@@ -307,10 +321,14 @@ static void gs_mesh_centre(const GxmScenePack *pack, unsigned int index, float c
     unsigned int i;
     unsigned int k;
 
+    /* Row-major: row k is model[4k .. 4k+3], so x = m0*x + m1*y + m2*z + m3, and the
+       translation lives at indices 3 / 7 / 11. */
     for (i = 0u; i < m->vertex_count; i++) {
         for (k = 0u; k < 3u; k++) {
-            float model_x = m->model[k] * v[i * 6u + 0u] + m->model[4u + k] * v[i * 6u + 1u] +
-                            m->model[8u + k] * v[i * 6u + 2u] + m->model[12u + k];
+            float model_x = m->model[4u * k + 0u] * v[i * 6u + 0u] +
+                            m->model[4u * k + 1u] * v[i * 6u + 1u] +
+                            m->model[4u * k + 2u] * v[i * 6u + 2u] +
+                            m->model[4u * k + 3u];
             if (model_x < lo[k]) {
                 lo[k] = model_x;
             }
@@ -836,6 +854,11 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
 
     /* 7. Draw until L+R+Start.  No frame budget and no automatic exit: the scene is the
        thing being looked at, so it keeps running; the combo is the only way out. */
+    /* The input HLE is not running in this entry, so nothing has put the pad into analog
+     * mode yet.  Without it the stick bytes stay neutral and the camera never moves.
+     * sceCtrlSetSamplingMode returns the PREVIOUS mode, so >= 0 is success. */
+    rc = sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
+    gs_log("[gxm-scene] pad sampling mode analog rc=%d", rc);
     combo_was = gs_combo_held();
     for (unsigned int frame = 0u;; frame++) {
         float dy = 0.0f;
@@ -864,6 +887,10 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
         rc = sceDisplayWaitVblankStart();
         if (rc != 0) {
             gs_log("[gxm-scene] wait vblank rc=0x%x", (unsigned)rc);
+        }
+        if ((frame % 60u) == 0u) {
+            gs_log("[gxm-scene] frame %u yaw=%.2f pitch=%.2f", frame, (double)yaw,
+                   (double)pitch);
         }
         combo_now = gs_combo_held();
         if (combo_now && !combo_was) {

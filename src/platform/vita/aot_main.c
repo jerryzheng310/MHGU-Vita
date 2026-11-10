@@ -1,5 +1,5 @@
-// Diagnostic v36 -- the UBC3 scene: one real monster mesh standing in one real map,
-// an orbit camera on the right stick, both textured with original Switch BC bytes.
+// Diagnostic v38 -- the UBC3 scene: one real monster standing on the map ground, an orbit
+// camera on the right stick, both textured with original Switch BC bytes.
 // both textured with the original Switch BC block bytes, drawn with depth through GXM.
 //
 // The offline converter (tools/mhxx/ubc_pack.py) decodes the MOD geometry and copies the
@@ -125,7 +125,7 @@ int main(void)
 {
     GxmSceneStatus st;
 
-    aot_log("[aot-main] aot diagnostic-v36 ubc3 scene (monster in map, orbit camera, original BC bytes)\n");
+    aot_log("[aot-main] aot diagnostic-v38 ubc3 scene (monster on map ground, analog pad orbit, original BC bytes)\n");
     aot_log("[aot-main] pack: %u bytes, %u meshes, %u textures\n", scene_pack_blob_bytes,
             scene_pack_mesh_count, scene_pack_texture_count);
     st = gxm_scene_show(&gs_pack);

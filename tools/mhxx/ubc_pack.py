@@ -97,7 +97,8 @@ POSITION_BLOCK_REL_TOL = 1e-3
 UV_SCORE_THRESHOLD = 0.9
 UV_READINGS = ('s16', 'u16', 'f32')
 MODEL_WIDTH = 2.0   # the stage's longest side, in model units
-ACTOR_HEIGHT = 0.28  # the monster stands this tall in the same units (a creature in the scene)
+GROUND_PROBE = 0.30  # model units around the actor searched for the ground it stands on
+ACTOR_HEIGHT = 0.30  # the monster stands this tall in the same units (a creature in the scene)
 VERTEX_STRIDE_OUT = 24
 BLOB_ALIGN = 64
 TEXTURE_ALIGN = 4096
@@ -677,24 +678,39 @@ def place_actor_in_map(actor: MeshBuild, stage: MeshBuild, height: float) -> Non
     stage_lo = stage.model_bbox['min']
     stage_hi = stage.model_bbox['max']
     translate = [(stage_lo[k] + stage_hi[k]) * 0.5 for k in range(3)]
-    translate[1] = stage_lo[1] + height * 0.5  # feet on the stage's lowest ground
+    # Ground under the actor, not the stage's global minimum: the middle of a whole area is
+    # usually a hill, and standing the actor on the lowest vertex of the chunk buries it.
+    # The stage vertices within GROUND_PROBE of the centre decide, highest wins.
+    ground = stage_lo[1]
+    probed = 0
+    for v in stage.verts:
+        mx = stage.model[0] * v[0] + stage.model[1] * v[1] + stage.model[2] * v[2] + stage.model[3]
+        my = stage.model[4] * v[0] + stage.model[5] * v[1] + stage.model[6] * v[2] + stage.model[7]
+        mz = stage.model[8] * v[0] + stage.model[9] * v[1] + stage.model[10] * v[2] + stage.model[11]
+        if abs(mx - translate[0]) <= GROUND_PROBE and abs(mz - translate[2]) <= GROUND_PROBE:
+            probed += 1
+            ground = max(ground, my)
+    translate[1] = ground + height * 0.5
     model = [
         scale, 0.0, 0.0, translate[0] - centre[0] * scale,
         0.0, scale, 0.0, translate[1] - centre[1] * scale,
         0.0, 0.0, scale, translate[2] - centre[2] * scale,
         0.0, 0.0, 0.0, 1.0,
     ]
-    model_lo = [lo[k] * scale + model[12 + k] for k in range(3)]
-    model_hi = [hi[k] * scale + model[12 + k] for k in range(3)]
+    model_lo = [lo[k] * scale + model[4 * k + 3] for k in range(3)]
+    model_hi = [hi[k] * scale + model[4 * k + 3] for k in range(3)]
     actor.model = model
     actor.model_bbox = bbox_dict(model_lo, model_hi)
     actor.manifest['model'] = model
     actor.manifest['model_bbox'] = actor.model_bbox
     actor.manifest['placement'] = {
-        'rule': 'actor scaled to ACTOR_HEIGHT and stood on the stage ground',
+        'rule': 'actor scaled to ACTOR_HEIGHT, stood on the highest stage vertex near the centre',
         'height': height,
         'scale': scale,
         'translate': translate,
+        'ground_y': ground,
+        'ground_probe_vertices': probed,
+        'ground_probe_radius': GROUND_PROBE,
     }
 
 
