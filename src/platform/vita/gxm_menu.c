@@ -939,7 +939,7 @@ static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nli
                                                   : SCE_GXM_TEXTURE_FORMAT_ETC1_1BGR,
                                        (unsigned)etc1_w, (unsigned)etc1_h, etc1_mip_count);
         if (rc != 0) {
-            gm_log("[gxm-menu] etc1 texture init failed rc=0x%x", (unsigned)rc);
+            gm_log("[gxm-menu] %s texture init failed rc=0x%x", s_ubc_mode ? "ubc" : "etc1", (unsigned)rc);
             goto teardown;
         }
         rc = sceGxmTextureSetMinFilter(&s_etc1_tex, SCE_GXM_TEXTURE_FILTER_POINT);
