@@ -157,8 +157,15 @@ mhgu_aot_result ngx_start(const NgxConfig *cfg) {
     g_root.last_step = NGX_STEP_INITIALIZE;
     g_root.last_block = NGX_BLOCK_NONE;
     if (rc != 0) {
+        /* A REFUSED initialize consumed nothing: the SDK created no global state, no
+         * block exists and the context was never attempted, so the provider returns
+         * to UNSTARTED and a retry with different flags is legitimate.  The refusal
+         * itself stays recorded in last_raw/last_step.  (Measured need: Vita3K
+         * answers 0x805b0003 to DEFAULT|EXTENDED_FORMAT; the diagnostic then retries
+         * with DEFAULT and keeps measuring the ETC1 texture calls.) */
         g_root.global_init_owned = false;
-        g_root.phase = NGX_PHASE_START_FAILED;
+        g_root.attempted = false;
+        g_root.phase = NGX_PHASE_UNSTARTED;
         g_root.uncertain = false;
         g_root.busy_op = NGX_BUSY_NONE;
         ngx_unlock();

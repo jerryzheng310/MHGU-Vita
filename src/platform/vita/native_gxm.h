@@ -18,7 +18,7 @@
  * type/alignment/attrs are caller-explicit; no round/clamp/invented type;
  * alignment 0 means SDK default, non-zero sets HAS_ALIGNMENT and that value.
  *
- * sceGxmInitialize is attempted at most once; global init/params/callback stay for
+ * sceGxmInitialize is attempted at most once per SUCCESS (a refused initialize returns the provider to UNSTARTED so a retry with different flags is allowed, refusal recorded); global init/params/callback stay for
  * process lifetime.  release never calls sceGxmTerminate, never re-initializes, and
  * is not a full shutdown.  ALREADY/non-zero init is a failed attempt/raw rc only:
  * no external ownership or ready claim.  Validation failure without a sceGxm* call

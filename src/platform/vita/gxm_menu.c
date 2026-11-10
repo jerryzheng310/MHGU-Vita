@@ -681,6 +681,16 @@ static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nli
     cfg.attrs[1] = (SceGxmMemoryAttribFlags)(SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE);
     cfg.attrs[2] = (SceGxmMemoryAttribFlags)(SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE);
     r = ngx_start(&cfg);
+    if (r.status != MHGU_AOT_OK && r.status != MHGU_AOT_ERR_ALREADY && etc1) {
+        /* v18 two-probe design: an initialize-time refusal of EXTENDED_FORMAT (the
+         * device's real rc, already logged by ngx_start's last_raw) is followed by a
+         * DEFAULT retry, so the ETC1 texture calls themselves still get measured and
+         * displayed if this device accepts them without the extended mode. */
+        gm_log("[gxm-menu] EXTENDED_FORMAT refused (rc=0x%x); retrying ngx_start with DEFAULT (ETC1 texture calls keep being measured)",
+               (unsigned)r.platform_error);
+        cfg.init.flags = (unsigned int)SCE_GXM_INITIALIZE_FLAG_DEFAULT;
+        r = ngx_start(&cfg);
+    }
     if (r.status != MHGU_AOT_OK && r.status != MHGU_AOT_ERR_ALREADY) {
         /* Anything else is a failure that must report NgxInfo.last_step and last_block. */
         if (ngx_query(&info).status == MHGU_AOT_OK && info.snapshot_valid) {
