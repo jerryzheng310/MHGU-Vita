@@ -117,7 +117,7 @@ int main(void)
     SceSize cdram_bytes;
     const Etc1Row *first;
 
-    aot_log("[aot-main] aot diagnostic-v19 etc1 verification build (local parser, CDRAM fallback)\n");
+    aot_log("[aot-main] aot diagnostic-v20 etc1 verification build (local parser, CDRAM fallback)\n");
 
     if (!etc1_store_scan(ETC1_STORE_ROOT, &totals, sample, AOT_SAMPLE_WANT,
                          AOT_SAMPLE_MAX, &got)) {

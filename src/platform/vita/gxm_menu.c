@@ -53,7 +53,7 @@
 #define GXMM_LABEL_Y 8u /* the ETC1 path's one text row sits at the top, over the quad */
 #define GXMM_MAX_QUADS (GXMM_MAX_LINES * GXMM_MAX_COLS)
 #define GXMM_VERT_BYTES (GXMM_MAX_QUADS * 4u * 24u)
-#define GXMM_IDX_BYTES (GXMM_MAX_QUADS * 4u * 2u)
+#define GXMM_IDX_BYTES ((GXMM_MAX_QUADS * 4u * 2u + 0xFFFu) & ~0xFFFu) /* page-rounded: UNCACHED blocks allocate at 4 KiB granularity (measured 0x80024b05 at 9216) */
 #define GXMM_ATLAS_BYTES (RES_FONT_W * RES_FONT_H * 4u)
 #define GXMM_UBUF_BYTES 0x4000u /* vertex + fragment default uniform buffers (16 + 4 floats) */
 #define GXMM_USSE_BYTES 0x10000u /* one patcher USSE block per stage; both GXP are < 400 bytes */
@@ -991,7 +991,7 @@ static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nli
         /* The query is only an optimization; -1 makes the SDK allocate internally. */
     } else {
         drv_uid = sceKernelAllocMemBlock("gxmm_rt_drv", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
-                                         (SceSize)drv_size, NULL);
+                                         (SceSize)((drv_size + 0xFFFu) & ~0xFFFu), NULL);
         if (drv_uid < 0) {
             gm_log("[gxm-menu] alloc render target driver block failed rc=0x%x", (unsigned)drv_uid);
         } else {
