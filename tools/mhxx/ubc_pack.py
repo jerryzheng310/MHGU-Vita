@@ -56,7 +56,7 @@ import re
 import struct
 import sys
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 sys.dont_write_bytecode = True  # type: ignore[attr-defined]
@@ -656,6 +656,7 @@ class MeshBuild:
     model_bbox: dict
     manifest: dict
     skipped: int
+    centre: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
     vertex_offset: int = 0
     index_offset: int = 0
 
@@ -701,6 +702,7 @@ def place_actor_in_map(actor: MeshBuild, stage: MeshBuild, height: float) -> Non
     model_hi = [hi[k] * scale + model[4 * k + 3] for k in range(3)]
     actor.model = model
     actor.model_bbox = bbox_dict(model_lo, model_hi)
+    actor.centre = [(model_lo[k] + model_hi[k]) * 0.5 for k in range(3)]
     actor.manifest['model'] = model
     actor.manifest['model_bbox'] = actor.model_bbox
     actor.manifest['placement'] = {
@@ -951,9 +953,11 @@ def c_header(blob: bytearray, meshes: list[MeshBuild], textures: list[TexInfo],
     ]
     for mesh in meshes:
         model = ', '.join(fmt_float(value) for value in mesh.model)
+        centre = ', '.join(fmt_float(value) for value in mesh.centre)
         lines.append(f'    {{ {mesh.vertex_offset}u, {len(mesh.verts)}u, '
                      f'{mesh.index_offset}u, {len(mesh.indices)}u, '
                      f'{mesh.texture_index}u, 0u,')
+        lines.append(f'      {{ {centre} }}, 0.0f,')
         lines.append(f'      {{ {model} }} }},')
     lines += [
         '};',
@@ -986,15 +990,21 @@ def parse_generated_header(text: str):
         raise PackError('generated header: scene_pack_meshes initializer not found')
     mesh_count = int(mesh_block.group(1))
     mesh_entries = []
+    # The initializer is: six unsigned counts, the model-space centre, a pad float, then
+    # the 16-float model matrix (the packer writes it on two lines, so allow whitespace).
     pattern = re.compile(
         r'\{\s*(\d+)u,\s*(\d+)u,\s*(\d+)u,\s*(\d+)u,\s*(\d+)u,\s*0u,\s*'
+        r'\{([^}]*)\}\s*,\s*[0-9.ef+-]+,\s*'
         r'\{([^}]*)\}\s*\}', re.DOTALL)
     for match in pattern.finditer(mesh_block.group(2)):
         values = [int(match.group(i)) for i in range(1, 6)]
+        centre = [float(token.strip().rstrip('f'))
+                  for token in match.group(6).split(',') if token.strip()]
         model = [float(token.strip().rstrip('f'))
-                 for token in match.group(6).split(',') if token.strip()]
-        if len(model) != 16:
-            raise PackError('generated header: mesh model[] is not 16 floats')
+                 for token in match.group(7).split(',') if token.strip()]
+        if len(centre) != 3 or len(model) != 16:
+            raise PackError('generated header: mesh centre/model sizes are '
+                            f'{len(centre)}/{len(model)}, expected 3/16')
         mesh_entries.append((Values(*values), model))
     if len(mesh_entries) != mesh_count:
         raise PackError(f'generated header: {len(mesh_entries)} mesh initializers, '

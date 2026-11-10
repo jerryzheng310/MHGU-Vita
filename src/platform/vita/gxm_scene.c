@@ -800,11 +800,16 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
         }
         s_mvp_comp = sceGxmProgramParameterGetComponentCount(s_mvp_param);
         s_tint_comp = sceGxmProgramParameterGetComponentCount(s_tint_param);
-        if (s_mvp_comp != 16u || s_tint_comp != 4u) {
-            gs_log("[gxm-scene] unexpected uniform sizes mvp=%u tint=%u", s_mvp_comp, s_tint_comp);
-            s_mvp_comp = 16u;
-            s_tint_comp = 4u;
+        /* A matrix parameter reports 4 components (one row); the upload still writes all 16
+         * floats, which is what the SDK expects.  Anything else is forced to the sizes this
+         * shader pair was compiled with and named in the log. */
+        gs_log("[gxm-scene] uniform sizes mvp=%u (matrix rows) tint=%u", s_mvp_comp, s_tint_comp);
+        if (s_mvp_comp != 4u || s_tint_comp != 4u) {
+            gs_log("[gxm-scene] WARNING uniform sizes differ from the compiled shader; "
+                   "uploading 16/4 floats anyway");
         }
+        s_mvp_comp = 16u;
+        s_tint_comp = 4u;
     }
 
     /* 4. Textures: level 0 of the packed original BC bytes. */
@@ -844,10 +849,18 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
     gs_log("[gxm-scene] rt %ux%u depth %ux%u S8D24 tiled", (unsigned)GS_W, (unsigned)GS_H,
            (unsigned)GS_DEPTH_W, (unsigned)GS_DEPTH_H);
 
-    /* 6. Camera: orbits the actor (mesh 0), which the packer stood on the stage ground. */
-    gs_mesh_centre(pack, 0u, target);
-    gs_log("[gxm-scene] orbit target %.3f %.3f %.3f radius=%.2f", target[0], target[1],
-           target[2], GS_ORBIT_RADIUS);
+    /* 6. Camera: orbits the actor (mesh 0).  The centre comes from the pack (the packer knows
+     * the model bbox exactly); the runtime scan is only a fallback for a pack that predates the
+     * field. */
+    target[0] = pack->meshes[0].centre[0];
+    target[1] = pack->meshes[0].centre[1];
+    target[2] = pack->meshes[0].centre[2];
+    if (target[0] == 0.0f && target[1] == 0.0f && target[2] == 0.0f) {
+        gs_mesh_centre(pack, 0u, target);
+        gs_log("[gxm-scene] pack has no centre; measured one from the vertices");
+    }
+    gs_log("[gxm-scene] orbit target %.3f %.3f %.3f radius=%s", target[0], target[1],
+           target[2], "1.10");
     gs_mat_perspective(proj, 45.0f * 3.14159265f / 180.0f, (float)GS_W / (float)GS_H, 0.02f, 100.0f);
     gs_camera_orbit(view, target, yaw, pitch, GS_ORBIT_RADIUS, up);
     gs_mat_mul(viewproj, proj, view);

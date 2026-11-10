@@ -24,6 +24,8 @@ typedef struct GxmSceneMesh {
     unsigned int index_count;   /* u16 indices, triangle list */
     unsigned int texture_index;
     unsigned int reserved;
+    float centre[3];            /* model-space bbox centre: the orbit target */
+    float pad;
     float model[16];            /* row-major; clip = mvp * model * [x,y,z,1] */
 } GxmSceneMesh;
 
