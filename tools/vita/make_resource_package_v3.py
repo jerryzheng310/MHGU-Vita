@@ -7,7 +7,7 @@ deleted from the build: what the device consumes now is exactly
 
     etc1store/manifest.jsonl              one row per unique tex blob (the ledger)
     etc1store/report.json                 members_seen / converted / unresolved / bytes
-    etc1store/blobs/<sha16>.etc1(.a)      the converted images, flat, one entry per file
+    etc1store/blobs/<shard>/<sha16>.etc1(.a)   the converted images, two-hex sharded
 
 extracted into ux0:/data/mhxx/, i.e. the archive's member names are ux0-relative with
 etc1store/ already at the top.  There is no exefs and no romfs in this bundle, and no
@@ -240,7 +240,11 @@ def main() -> None:
             payload += v2.add_streamed(zf, source / REPORT, PREFIX + REPORT)
             files += 1
             for name in store['blob_names']:
-                payload += v2.add_streamed(zf, source / BLOBS / name, f'{PREFIX}{BLOBS}/{name}')
+                # two-hex shard directory: a flat 33k-entry directory made FAT metadata
+                # lookups pathological on real cards; the C store reader derives the
+                # same path (etc1_store.c: blobs/<sha16[:2]>/<sha16>.etc1).
+                payload += v2.add_streamed(zf, source / BLOBS / name,
+                                           f'{PREFIX}{BLOBS}/{name[:2]}/{name}')
                 files += 1
     except OSError as exc:
         io_die(f'cannot write {bundle}', exc)
