@@ -96,6 +96,15 @@ static void aot_log(const char *fmt, ...)
         (void)sceClibPrintf("[aot-main] io close rc=%d\n", rc);
 }
 
+/* The other diagnostic modules (gxm_menu, res_screen) log to the console only;
+ * on real hardware there is no console, so their records -- the EXTENDED_FORMAT
+ * verdict, the ETC1 texture rc -- would be invisible in aot.log.  This hook
+ * routes one already-formatted line through the same file writer. */
+void mhgu_aot_log_line(const char *line)
+{
+    aot_log("%s", line);
+}
+
 void mhgu_etc1_progress(unsigned rows, unsigned ok)
 {
     aot_log("[aot-main] scan progress: rows=%u ok=%u\n", rows, ok);
@@ -122,7 +131,7 @@ int main(void)
     SceSize cdram_bytes;
     const Etc1Row *first;
 
-    aot_log("[aot-main] aot diagnostic-v23 etc1 verification build (local parser, CDRAM fallback)\n");
+    aot_log("[aot-main] aot diagnostic-v24 etc1 verification build (local parser, CDRAM fallback)\n");
 
     aot_log("[aot-main] scanning the etc1store manifest and blobs: ~22k rows, this takes "
             "minutes on hardware IO (the screen stays dark until the display step)\n");

@@ -63,6 +63,8 @@
 /* Console-first, exactly like the runtime trace: the device console gets the line before
    anything else is attempted, and the length comes from the terminating NUL because
    sceClibVsnprintf's return value is not trustworthy on every implementation. */
+extern void mhgu_aot_log_line(const char *line);
+
 static void gm_log(const char *fmt, ...) {
     char line[192];
     va_list ap;
@@ -75,6 +77,11 @@ static void gm_log(const char *fmt, ...) {
     for (n = 0; n < sizeof line && line[n] != '\0'; n++) {
     }
     sceClibPrintf("%.*s\n", (int)n, line);
+    if (n + 1u < sizeof line && line[n] != '\n') {
+        line[n] = '\n';
+        line[n + 1u] = '\0';
+    }
+    mhgu_aot_log_line(line);
 }
 
 /* Every GPU-visible block of this module.  kind says how the block is un-wound: a plain
