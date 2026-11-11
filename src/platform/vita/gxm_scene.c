@@ -1148,6 +1148,14 @@ static void gs_skin_pose(const GxmScenePack *pack, float t) {
         vertex[5] = 0.5f;
         segment++;
     }
+    /* v49: the drawn segment count is a property of the ACTIVE table, so it is refreshed from
+     * the same filter the write loop just used.  Without this a switch changed the geometry in
+     * the block but left gs_draw_bones drawing the old count (or zero). */
+    if (s_bone_segments != segment) {
+        s_bone_segments = segment;
+        gs_log("[gxm-scene] bone segments now %u (%u skipped by the active pivot table)",
+               s_bone_segments, s_bone_skipped);
+    }
 }
 
 /* Bit-exact float compare: two values are "the same" only when their raw bits are, so a
@@ -2441,6 +2449,12 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
     }
     gs_log("[gxm-scene] dynamic blocks: skin=%u B bones=0x1000 B (UNCACHED, CPU writes)",
            pack->meshes[0].vertex_count * GS_VERTEX_BYTES);
+    /* v49 fix: the edge count in gs_skin_init() is measured from the WORKING pivot table, so
+     * the table has to be built first.  With the build after the init, every edge measured
+     * zero length, s_bone_segments stayed 0 for the whole run, and gs_draw_bones returned
+     * before drawing anything -- the device saw no bone lines at all, whichever variant was
+     * selected. */
+    gs_pivots_build(pack);
     (void)gs_skin_init(pack);
     /* v45: pose the tree once at t=0 and prove it is a no-op before any frame is drawn.
        The log line names the scheme (parent-relative pivots) so the device readout says

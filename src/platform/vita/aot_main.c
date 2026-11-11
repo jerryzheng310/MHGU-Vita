@@ -167,10 +167,10 @@ int main(void)
 {
     GxmSceneStatus st;
 
-    aot_log("[aot-main] aot diagnostic-v49 scene probe (node->mesh joint mapping switched at\n");
-    aot_log("[aot-main] runtime: R1/L1 = 8 axis-sign variants, SQUARE = own-vertices vs\n");
-    aot_log("[aot-main] chain-fit source, TRIANGLE = measured-only edges; every change logs\n");
-    aot_log("[aot-main] 'pivots: source=.. variant=.. bbox=.. edges drawn=..')\n");
+    aot_log("[aot-main] aot diagnostic-v50 scene probe (v49 fix: the pivot table is built\n");
+    aot_log("[aot-main] BEFORE the bone-edge count, so the lines are drawn at all; switching\n");
+    aot_log("[aot-main] refreshes the count.  R1/L1 = 8 axis-sign variants, SQUARE = source,\n");
+    aot_log("[aot-main] TRIANGLE = measured-only edges; each change logs 'bone segments now')\n");
     aot_log("[aot-main] pack: %u bytes, %u meshes, %u textures, skin %u rows / %u skinned / %u nodes\n",
             scene_pack_blob_bytes, scene_pack_mesh_count, scene_pack_texture_count,
             scene_pack_skin_vertices, scene_pack_skinned_vertices, scene_pack_node_count);
