@@ -1,0 +1,6 @@
+baseline ruff_rc 1 findings 4 codes ['EXE001', 'PLW1510', 'BLE001', 'PLW1510']
+current ruff_rc 1 findings 4 codes ['EXE001', 'PLW1510', 'BLE001', 'PLW1510']
+new_findings []
+whole_file_lint_clean False
+style_fix_AST_identical True
+default_production_link_argv_AST_unchanged True

@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json\nD=Path(\"build/vita-scene/native-layout-v1/post-diagnostic-source-audit\");D.mkdir(parents=True,exist_ok=False);R=[]\nfor rel in (\"tools/vita/gen_game.py\",\"src/platform/vita/aot_main.c\"):\n p=Path(rel);b=p.read_bytes();s=p.stat();t=D/rel;t.parent.mkdir(parents=True,exist_ok=True)\n with t.open(\"xb\") as f:f.write(b)\n R.append({\"path\":rel,\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"mtime_ns\":s.st_mtime_ns,\"snapshot\":str(t)})\np=Path(\"/root/.pi/agent/sessions/--root-MHGU-Vita--/2026-11-10T10-25-33-726Z_01a1c4fd-dc1c-72f1-9ec5-3cfa35178702/f8a96f4a-d9f8-4597-8fb1-f0e4520d4e7f/run-0/session.jsonl\");b=p.read_bytes();t=D/\"subagent-session.jsonl\"\nwith t.open(\"xb\") as f:f.write(b)\nR.append({\"source\":str(p),\"snapshot\":str(t),\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest()})\nwith (D/\"manifest.json\").open(\"x\") as f:json.dump(R,f,indent=2)\nwith Path(\"docs/evidence/vita-launch-v54-v1/diagnostic-source-audit-v1/source-and-session.json\").open(\"x\") as f:json.dump(R,f,indent=2)\nprint(json.dumps(R,indent=2))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-11T20:55:07.978300Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

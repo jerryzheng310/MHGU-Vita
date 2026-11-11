@@ -1,0 +1,135 @@
+
+build/vita-aot-game/diagnostic-scene-v121/mhgugame-native.elf:     file format elf32-littlearm
+
+
+Disassembly of section .init:
+
+Disassembly of section .text:
+
+81000396 <main>:
+81000396:	b570      	push	{r4, r5, r6, lr}
+81000398:	b086      	sub	sp, #24
+8100039a:	f24f 0041 	movw	r0, #61505	; 0xf041
+8100039e:	f2c8 1000 	movt	r0, #33024	; 0x8100
+810003a2:	f7ff ff1f 	bl	810001e4 <aot_log>
+810003a6:	f24f 0086 	movw	r0, #61574	; 0xf086
+810003aa:	f2c8 1000 	movt	r0, #33024	; 0x8100
+810003ae:	f7ff ff19 	bl	810001e4 <aot_log>
+810003b2:	f24f 00e3 	movw	r0, #61667	; 0xf0e3
+810003b6:	f2c8 1000 	movt	r0, #33024	; 0x8100
+810003ba:	f7ff ff13 	bl	810001e4 <aot_log>
+810003be:	f24f 1039 	movw	r0, #61753	; 0xf139
+810003c2:	f2c8 1000 	movt	r0, #33024	; 0x8100
+810003c6:	f7ff ff0d 	bl	810001e4 <aot_log>
+810003ca:	f24f 1082 	movw	r0, #61826	; 0xf182
+810003ce:	f2c8 1000 	movt	r0, #33024	; 0x8100
+810003d2:	f7ff ff07 	bl	810001e4 <aot_log>
+810003d6:	f24f 10cf 	movw	r0, #61903	; 0xf1cf
+810003da:	f2c8 1000 	movt	r0, #33024	; 0x8100
+810003de:	f7ff ff01 	bl	810001e4 <aot_log>
+810003e2:	f24f 2048 	movw	r0, #62024	; 0xf248
+810003e6:	f2c8 1000 	movt	r0, #33024	; 0x8100
+810003ea:	f7ff fefb 	bl	810001e4 <aot_log>
+810003ee:	2038      	movs	r0, #56	; 0x38
+810003f0:	2400      	movs	r4, #0
+810003f2:	f642 1110 	movw	r1, #10512	; 0x2910
+810003f6:	e9cd 1100 	strd	r1, r1, [sp]
+810003fa:	e9cd 4402 	strd	r4, r4, [sp, #8]
+810003fe:	9004      	str	r0, [sp, #16]
+81000400:	f24f 20e1 	movw	r0, #62177	; 0xf2e1
+81000404:	f2c8 1000 	movt	r0, #33024	; 0x8100
+81000408:	f24d 0100 	movw	r1, #53248	; 0xd000
+8100040c:	f2c0 1121 	movt	r1, #289	; 0x121
+81000410:	252c      	movs	r5, #44	; 0x2c
+81000412:	222c      	movs	r2, #44	; 0x2c
+81000414:	232e      	movs	r3, #46	; 0x2e
+81000416:	f7ff fee5 	bl	810001e4 <aot_log>
+8100041a:	f24f 3052 	movw	r0, #62290	; 0xf352
+8100041e:	f2c8 1000 	movt	r0, #33024	; 0x8100
+81000422:	f7ff fedf 	bl	810001e4 <aot_log>
+81000426:	2001      	movs	r0, #1
+81000428:	2115      	movs	r1, #21
+8100042a:	e9cd 1400 	strd	r1, r4, [sp]
+8100042e:	9002      	str	r0, [sp, #8]
+81000430:	f24f 30c7 	movw	r0, #62407	; 0xf3c7
+81000434:	f2c8 1000 	movt	r0, #33024	; 0x8100
+81000438:	2605      	movs	r6, #5
+8100043a:	212e      	movs	r1, #46	; 0x2e
+8100043c:	2205      	movs	r2, #5
+8100043e:	2305      	movs	r3, #5
+81000440:	f7ff fed0 	bl	810001e4 <aot_log>
+81000444:	2049      	movs	r0, #73	; 0x49
+81000446:	e9cd 6400 	strd	r6, r4, [sp]
+8100044a:	e9cd 5002 	strd	r5, r0, [sp, #8]
+8100044e:	f24f 406d 	movw	r0, #62573	; 0xf46d
+81000452:	f2c8 1000 	movt	r0, #33024	; 0x8100
+81000456:	2138      	movs	r1, #56	; 0x38
+81000458:	2200      	movs	r2, #0
+8100045a:	2300      	movs	r3, #0
+8100045c:	f7ff fec2 	bl	810001e4 <aot_log>
+81000460:	f64f 3000 	movw	r0, #64256	; 0xfb00
+81000464:	f2c8 1000 	movt	r0, #33024	; 0x8100
+81000468:	f000 fa5a 	bl	81000920 <gxm_scene_show>
+8100046c:	f240 0540 	movw	r5, #64	; 0x40
+81000470:	f2c8 252d 	movt	r5, #33325	; 0x822d
+81000474:	b330      	cbz	r0, 810004c4 <main+0x12e>
+81000476:	4601      	mov	r1, r0
+81000478:	f24f 501e 	movw	r0, #62750	; 0xf51e
+8100047c:	f2c8 1000 	movt	r0, #33024	; 0x8100
+81000480:	f7ff feb0 	bl	810001e4 <aot_log>
+81000484:	f64f 2054 	movw	r0, #64084	; 0xfa54
+81000488:	f2c8 1000 	movt	r0, #33024	; 0x8100
+8100048c:	f24f 5445 	movw	r4, #62789	; 0xf545
+81000490:	f2c8 1400 	movt	r4, #33024	; 0x8100
+81000494:	4621      	mov	r1, r4
+81000496:	f7ff fea5 	bl	810001e4 <aot_log>
+8100049a:	f64f 2076 	movw	r0, #64118	; 0xfa76
+8100049e:	f2c8 1000 	movt	r0, #33024	; 0x8100
+810004a2:	4621      	mov	r1, r4
+810004a4:	f000 f81c 	bl	810004e0 <res_screen_show>
+810004a8:	2800      	cmp	r0, #0
+810004aa:	bf1e      	ittt	ne
+810004ac:	f64f 2081 	movwne	r0, #64129	; 0xfa81
+810004b0:	f2c8 1000 	movtne	r0, #33024	; 0x8100
+810004b4:	f7ff fe96 	blne	810001e4 <aot_log>
+810004b8:	6828      	ldr	r0, [r5, #0]
+810004ba:	68c0      	ldr	r0, [r0, #12]
+810004bc:	f006 fca6 	bl	81006e0c <fflush>
+810004c0:	2402      	movs	r4, #2
+810004c2:	e006      	b.n	810004d2 <main+0x13c>
+810004c4:	f24f 5095 	movw	r0, #62869	; 0xf595
+810004c8:	f2c8 1000 	movt	r0, #33024	; 0x8100
+810004cc:	f7ff fe8a 	bl	810001e4 <aot_log>
+810004d0:	2400      	movs	r4, #0
+810004d2:	6828      	ldr	r0, [r5, #0]
+810004d4:	68c0      	ldr	r0, [r0, #12]
+810004d6:	f006 fc99 	bl	81006e0c <fflush>
+810004da:	4620      	mov	r0, r4
+810004dc:	b006      	add	sp, #24
+810004de:	bd70      	pop	{r4, r5, r6, pc}
+
+Disassembly of section .vitalink.fstubs.SceSysmem:
+
+Disassembly of section .vitalink.fstubs.SceLibKernel:
+
+Disassembly of section .vitalink.fstubs.SceLibRng:
+
+Disassembly of section .vitalink.fstubs.SceGxm:
+
+Disassembly of section .vitalink.fstubs.SceThreadmgr:
+
+Disassembly of section .vitalink.fstubs.SceThreadmgrCoredumpTime:
+
+Disassembly of section .vitalink.fstubs.SceIofilemgr:
+
+Disassembly of section .vitalink.fstubs.SceCtrl:
+
+Disassembly of section .vitalink.fstubs.SceDisplayUser:
+
+Disassembly of section .vitalink.fstubs.SceDisplay:
+
+Disassembly of section .vitalink.fstubs.SceRtcUser:
+
+Disassembly of section .vitalink.fstubs.SceNet:
+
+Disassembly of section .fini:

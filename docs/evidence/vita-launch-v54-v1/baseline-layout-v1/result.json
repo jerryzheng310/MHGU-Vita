@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-launch-v54-v1/baseline-layout-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport json,struct,hashlib\nfor ver,arch in ((53,118),(54,119)):\n p=Path(f\"build/vita-vpk/experimental-v{ver+40}/mhgugame-native.velf\")\n with p.open(\"rb\") as f:\n  e=f.read(52);assert e[:6]==b\"\\x7fELF\\x01\\x01\";h=struct.unpack(\"<16sHHIIIIIHHHHHH\",e);phoff,phsize,phnum=h[5],h[9],h[10];rows=[]\n  for i in range(phnum):\n   f.seek(phoff+i*phsize);r=struct.unpack(\"<8I\",f.read(32));rows.append({\"type\":hex(r[0]),\"offset\":r[1],\"vaddr\":hex(r[2]),\"filesz\":r[4],\"memsz\":r[5],\"flags\":r[6],\"align\":r[7]})\n print(json.dumps({\"scene\":ver,\"velf\":str(p),\"bytes\":p.stat().st_size,\"segments\":rows}))\nD=Path(\"build/vita-scene/native-layout-v1/before-diagnostic-link-fix\");D.mkdir(parents=True,exist_ok=False);R=[]\nfor rel in (\"tools/vita/gen_game.py\",\"src/platform/vita/aot_main.c\"):\n p=Path(rel);b=p.read_bytes();s=p.stat();t=D/rel;t.parent.mkdir(parents=True,exist_ok=True)\n with t.open(\"xb\") as f:f.write(b)\n R.append({\"path\":rel,\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"mtime_ns\":s.st_mtime_ns,\"snapshot\":str(t)})\nwith (D/\"manifest.json\").open(\"x\") as f:json.dump(R,f,indent=2)\nprint(\"fresh_source_snapshots\",json.dumps(R))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1251295,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-11T20:47:24.289339Z",
+  "finished_utc": "2026-11-11T20:47:24.319798Z",
+  "elapsed_seconds": 0.030032,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 1517,
+    "sha256": "09cce13db7171799a1a7bb90ff12298799870709ca6ce3a0e9c5c4eced898f78"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

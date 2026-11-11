@@ -1,0 +1,16 @@
+[
+  {
+    "path": "tools/vita/gen_game.py",
+    "bytes": 87420,
+    "sha256": "a89cb3e93f43dbf18c35081770e9c5109444693c0ad4cbc5790d20a3b91f4a98",
+    "mtime_ns": 1794430298166464518,
+    "snapshot": "build/vita-scene/native-layout-v1/before-link-mode-label-fix/tools/vita/gen_game.py"
+  },
+  {
+    "path": "src/platform/vita/aot_main.c",
+    "bytes": 8717,
+    "sha256": "e0c580299909c9ca48ee24d27c580829d1332fb7db47a9978f36eb93c2ac9bc8",
+    "mtime_ns": 1794430258737467390,
+    "snapshot": "build/vita-scene/native-layout-v1/before-link-mode-label-fix/src/platform/vita/aot_main.c"
+  }
+]

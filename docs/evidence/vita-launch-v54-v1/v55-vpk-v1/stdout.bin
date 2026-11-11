@@ -1,0 +1,7 @@
+gate 'aot diagnostic-v55': 1
+gate 'diagnostic scene-only link; unused game AOT not linked; hardware boot unverified': 1
+gate 'native UV0 from the FVF layout table': 1
+gate 'NOT chain-fit and NO axis variant': 1
+title patched: 'MHGU Vita Scene Probe54' -> 'MHGU Vita Scene Probe55' (2 entries)
+vpk build/vita-vpk/experimental-v95/MHGU-Scene55.vpk 12534460 bytes
+sha256 ad11c59ee95cd245d7f9c385feb1afe7656a92a2f7445237e5c5dd99ce9150a6

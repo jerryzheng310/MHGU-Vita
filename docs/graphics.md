@@ -21,7 +21,7 @@
 | 资源转换 | Switch TEX／MOD → GXM 可采样格式与属性 | TEX 解析与 BC1/3/4/5/BC7 解码已实测（`tools/mhxx/switch_tex.py`）；纹理编码线见 textures.md |
 | 渲染器 | GXM：depth／blend／alpha test／cull／viewport／scissor／RT／draw | `native_gxm` 承担初始化与 context 所有权；`gxm_menu` 有RT＋shader＋quad＋文字的日志／画面记录，尚无已核来源的PSV成功验收 |
 | 材质库 | 每材质族一套 Cg shader＋uniform 语义映射 | 未实现 |
-| 呈现 | display queue ＋ `sceDisplaySetFrameBuf` | 探针使用960×544；当前实机启动失败，模拟器呈现不能当作实机证明 |
+| 呈现 | display queue ＋ `sceDisplaySetFrameBuf` | 探针使用960×544；已知v53／v54实机启动失败，Scene55轻量入口待验；模拟器呈现不能当作实机证明 |
 
 ## 已确认的 em071 身体／骨线拟合方法
 

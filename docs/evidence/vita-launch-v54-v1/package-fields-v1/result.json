@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-launch-v54-v1/package-fields-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "import zipfile,struct,json\nR=[];S=[]\nfor ver in (53,54):\n p=f\"build/vita-vpk/experimental-v{ver+40}/MHGU-Scene{ver}.vpk\"\n with zipfile.ZipFile(p) as z:\n  s=z.read(\"sce_sys/param.sfo\");S.append(s);magic,v,k,d,n=struct.unpack_from(\"<4sIIII\",s,0);fields={}\n  for i in range(n):\n   ko,fmt,ln,mx,do=struct.unpack_from(\"<HHIII\",s,20+i*16);end=s.index(b\"\\0\",k+ko);key=s[k+ko:end].decode();val=s[d+do:d+do+ln];fields[key]=int.from_bytes(val,\"little\") if fmt==0x404 else val.rstrip(b\"\\0\").decode(errors=\"replace\")\n  info=z.getinfo(\"eboot.bin\");R.append(fields);print(json.dumps({\"scene\":ver,\"members\":z.namelist(),\"eboot_bytes\":info.file_size,\"eboot_compressed_bytes\":info.compress_size,\"eboot_crc32\":hex(info.CRC),\"sfo\":fields},ensure_ascii=False))\nprint(\"sfo_field_differences\",json.dumps({k:[R[0].get(k),R[1].get(k)] for k in R[0].keys()|R[1].keys() if R[0].get(k)!=R[1].get(k)}));print(\"sfo_byte_differences\",[(hex(i),a,b) for i,(a,b) in enumerate(zip(*S)) if a!=b]);assert {k for k in R[0] if R[0].get(k)!=R[1].get(k)}=={\"TITLE\",\"STITLE\"}\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1251626,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-11T20:49:08.835616Z",
+  "finished_utc": "2026-11-11T20:49:08.872797Z",
+  "elapsed_seconds": 0.036715,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 1408,
+    "sha256": "64983495fd3384fbe402884228341cb5af00cceb0a3847f00edf91d90ef73173"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

@@ -1,0 +1,449 @@
+{
+  "archive": "build/vita-aot-game/switch-1.4-v121/libmhgugame.a",
+  "archive_bytes": 164860930,
+  "archive_sha256": "984dc64165b6b5932f7580b3ba10a4dd23abd79a254171733e3ab9e6818892fd",
+  "boundaries": [
+    "NoSELFNoVPKNoDeviceOrGameRun",
+    "NoGCNoDummySymbolsOrEmptyRegistries",
+    "AutomaticSdkStartfilesNoManualCrt0OrNostdlib",
+    "ExplicitGroupMirrorsAcceptedREL",
+    "GccAutoStubsRecordedNotManuallyAdded",
+    "LinkedStateMeansLdRc0Only_NotAcceptedOrPlayable",
+    "DiagnosticSceneOnly_NotProductionAotLinkVerification_NoHardwareBootClaim"
+  ],
+  "checks": {
+    "abi": {
+      "elf32": 414,
+      "v7": 414,
+      "vfp": 414
+    },
+    "archive_members": true,
+    "archive_sha256": "984dc64165b6b5932f7580b3ba10a4dd23abd79a254171733e3ab9e6818892fd",
+    "diagnostic_scene": {
+      "argv": [
+        "/usr/local/vitasdk/bin/arm-vita-eabi-readelf",
+        "-sW",
+        "/root/MHGU-Vita/build/vita-aot-game/diagnostic-scene-v121/mhgugame-native.elf"
+      ],
+      "forced_game_code": [],
+      "missing_required": [],
+      "mode": "diagnostic-scene",
+      "not_production_aot_verification": true,
+      "problems": [],
+      "rc": 0,
+      "required_defined": [
+        "main",
+        "gxm_scene_show",
+        "res_screen_show",
+        "mhgu_aot_log_line",
+        "mhgu_etc1_progress"
+      ],
+      "stderr": "build/vita-aot-game/diagnostic-scene-v121/logs/elf-symbols.stderr.log",
+      "stdout": "build/vita-aot-game/diagnostic-scene-v121/logs/elf-symbols.stdout.log",
+      "strong_undefined": []
+    },
+    "flags": true,
+    "gid": "7a0d2ff5f685605a",
+    "nsos": true,
+    "policy": "original-instructions",
+    "sdk_inputs": true,
+    "source_set": true
+  },
+  "compiler": {
+    "note": "current compiler binary hash; the archive manifest records the path, not this hash",
+    "path": "/usr/bin/clang-23",
+    "sha256": "6acc6d2f0fdbae93e4d3b622b7a0d42cd05b036146e14193d9df40d1c0977066"
+  },
+  "diagnostic_scene": true,
+  "driver": {
+    "path": "tools/vita/gen_game.py",
+    "sha256": "7210429bff431273dbfe5fecf4c5e83e63ac7eba87dfa3bf69ab0a9bd498899a"
+  },
+  "entry": {
+    "argv": [
+      "/usr/bin/clang-23",
+      "--target=armv7a-none-eabihf",
+      "-std=c11",
+      "-march=armv7-a",
+      "-mtune=cortex-a9",
+      "-mthumb",
+      "-mfpu=neon",
+      "-mfloat-abi=hard",
+      "-O1",
+      "-fno-strict-aliasing",
+      "-ffp-contract=off",
+      "-fno-math-errno",
+      "-fshort-enums",
+      "--sysroot=/usr/local/vitasdk/arm-vita-eabi",
+      "-isystem",
+      "/root/MHGU-Vita/build/vita-local-deps/vita-newlib-headers-0da3cb1dbdb8",
+      "-I",
+      "/root/MHGU-Vita/src/aot/include",
+      "-I",
+      "/root/MHGU-Vita/references/MHGURecomp/runtime",
+      "-Wall",
+      "-Wextra",
+      "-Werror",
+      "-femulated-tls",
+      "-D_POSIX_C_SOURCE=200809L",
+      "-include",
+      "bits/posix_opt.h",
+      "-DMHGU_DIAGNOSTIC_SCENE_LINK=1",
+      "-c",
+      "/root/MHGU-Vita/src/platform/vita/aot_main.c",
+      "-o",
+      "/root/MHGU-Vita/build/vita-aot-game/diagnostic-scene-v121/obj/aot_main.o"
+    ],
+    "bytes": 9707,
+    "path": "src/platform/vita/aot_main.c",
+    "rc": 0,
+    "sha256": "e2b38bb7d83a97b05ce60c24b7786a5a004b2e950c777c846635a52e00e865ef",
+    "stderr": "build/vita-aot-game/diagnostic-scene-v121/logs/aot_main.stderr.log",
+    "stdout": "build/vita-aot-game/diagnostic-scene-v121/logs/aot_main.stdout.log"
+  },
+  "failure": null,
+  "gamelib_abi": 1,
+  "gamelib_id": "7a0d2ff5f685605a",
+  "gamelib_id_text": "--target=armv7a-none-eabihf -std=c11 -march=armv7-a -mtune=cortex-a9 -mthumb -mfpu=neon -mfloat-abi=hard -O1 -fno-strict-aliasing -ffp-contract=off -fno-math-errno -fshort-enums -Isrc/aot/include -Iruntime instruction-policy=original-instructions",
+  "instruction_policy": "original-instructions",
+  "link": {
+    "actual_flags": {
+      "archive_search": "lazy",
+      "force_pthread_roots": [],
+      "gc_sections": true,
+      "keep_relocations": true,
+      "start_group": [
+        "libpthread.a",
+        "libSceSysmem_stub.a",
+        "libSceLibKernel_stub.a",
+        "libSceGxm_stub.a",
+        "libSceKernelThreadMgr_stub.a",
+        "libSceIofilemgr_stub.a",
+        "libSceRtc_stub.a",
+        "libSceAppUtil_stub.a",
+        "libSceCtrl_stub.a",
+        "libSceDisplay_stub.a",
+        "libc.a",
+        "libm.a",
+        "libgcc.a"
+      ],
+      "whole_archive": false
+    },
+    "archive_search": "lazy",
+    "argv": [
+      "/usr/local/vitasdk/bin/arm-vita-eabi-gcc",
+      "-march=armv7-a",
+      "-mtune=cortex-a9",
+      "-mthumb",
+      "-mfpu=neon",
+      "-mfloat-abi=hard",
+      "-Wl,-q",
+      "-Wl,--gc-sections",
+      "-Wl,-Map,/root/MHGU-Vita/build/vita-aot-game/diagnostic-scene-v121/mhgugame-native.map",
+      "-o",
+      "/root/MHGU-Vita/build/vita-aot-game/diagnostic-scene-v121/mhgugame-native.elf",
+      "/root/MHGU-Vita/build/vita-aot-game/diagnostic-scene-v121/obj/aot_main.o",
+      "/root/MHGU-Vita/build/vita-aot-game/switch-1.4-v121/libmhgugame.a",
+      "-Wl,--start-group",
+      "/usr/local/vitasdk/arm-vita-eabi/lib/libpthread.a",
+      "/usr/local/vitasdk/arm-vita-eabi/lib/libSceSysmem_stub.a",
+      "/usr/local/vitasdk/arm-vita-eabi/lib/libSceLibKernel_stub.a",
+      "/usr/local/vitasdk/arm-vita-eabi/lib/libSceGxm_stub.a",
+      "/usr/local/vitasdk/arm-vita-eabi/lib/libSceKernelThreadMgr_stub.a",
+      "/usr/local/vitasdk/arm-vita-eabi/lib/libSceIofilemgr_stub.a",
+      "/usr/local/vitasdk/arm-vita-eabi/lib/libSceRtc_stub.a",
+      "/usr/local/vitasdk/arm-vita-eabi/lib/libSceAppUtil_stub.a",
+      "/usr/local/vitasdk/arm-vita-eabi/lib/libSceCtrl_stub.a",
+      "/usr/local/vitasdk/arm-vita-eabi/lib/libSceDisplay_stub.a",
+      "-lc",
+      "-lm",
+      "-lgcc",
+      "-Wl,--end-group"
+    ],
+    "force_pthread_roots": false,
+    "gc_sections": true,
+    "mode": "diagnostic-scene",
+    "rc": 0,
+    "stderr": "build/vita-aot-game/diagnostic-scene-v121/logs/link.stderr.log",
+    "stdout": "build/vita-aot-game/diagnostic-scene-v121/logs/link.stdout.log",
+    "whole_archive": false
+  },
+  "link_mode": "diagnostic-scene",
+  "out": "build/vita-aot-game/diagnostic-scene-v121",
+  "outputs": {
+    "elf": "build/vita-aot-game/diagnostic-scene-v121/mhgugame-native.elf",
+    "elf_bytes": 19815024,
+    "elf_sha256": "5a537fc36b0fd4665148123a0e118b1ef3f7b876774e95df67d053e86fd1df49",
+    "map": "build/vita-aot-game/diagnostic-scene-v121/mhgugame-native.map",
+    "report": "build/vita-aot-game/diagnostic-scene-v121/link-report.json"
+  },
+  "postlink": {
+    "not_production_aot_verification": true,
+    "owner": "parent",
+    "required": [
+      "readelf -sW: main and the scene roots gxm_scene_show/res_screen_show/mhgu_aot_log_line/mhgu_etc1_progress defined",
+      "readelf -sW: no strong (GLOBAL) undefined symbol",
+      "readelf -sW: mhgugame_tables and _block_* are NOT defined",
+      "objdump -d --disassemble=main: real call to gxm_scene_show; rt_boot_start is not required in this diagnostic scene mode",
+      "map: crti/crtbegin/crt0/crtend/crtn recorded; libmhgugame.a searched lazily, not --whole-archive",
+      "diagnostic scene-only link is NOT the production AOT final-link verification and does not prove hardware boot"
+    ]
+  },
+  "sdk_inputs": [
+    {
+      "bytes": 2192,
+      "key": "crt0.o",
+      "mtime_ns": 1774364827000000000,
+      "path": "/usr/local/vitasdk/arm-vita-eabi/lib/crt0.o",
+      "roles": [
+        "startfile"
+      ],
+      "sha256": "1f2d7b1b287d3490504897dca9a2f80ff8abd1f8bd9ccd21ae442268b3dfce62"
+    },
+    {
+      "bytes": 49632,
+      "key": "libSceAppUtil_stub.a",
+      "mtime_ns": 1774364827000000000,
+      "path": "/usr/local/vitasdk/arm-vita-eabi/lib/libSceAppUtil_stub.a",
+      "roles": [
+        "explicit-lib"
+      ],
+      "sha256": "ecbdd592b1b1fde560387c1150b2ef7271a63fe457e5f08055d464fe6c3bdd90"
+    },
+    {
+      "bytes": 33474,
+      "key": "libSceCtrl_stub.a",
+      "mtime_ns": 1774364827000000000,
+      "path": "/usr/local/vitasdk/arm-vita-eabi/lib/libSceCtrl_stub.a",
+      "roles": [
+        "explicit-lib"
+      ],
+      "sha256": "daadd342e043b670f9cb71f2087b03bb4639e1acdb4e62a5b6e89ea6604acd1a"
+    },
+    {
+      "bytes": 25956,
+      "key": "libSceDisplay_stub.a",
+      "mtime_ns": 1774364827000000000,
+      "path": "/usr/local/vitasdk/arm-vita-eabi/lib/libSceDisplay_stub.a",
+      "roles": [
+        "explicit-lib"
+      ],
+      "sha256": "cbfc482dc99d5886cfafddef64766870753679635bfa0422f04bf11c9a8131d2"
+    },
+    {
+      "bytes": 262430,
+      "key": "libSceGxm_stub.a",
+      "mtime_ns": 1774364827000000000,
+      "path": "/usr/local/vitasdk/arm-vita-eabi/lib/libSceGxm_stub.a",
+      "roles": [
+        "explicit-lib"
+      ],
+      "sha256": "06ee19338c7feebc5fda27453ea6734053e171b368ac3052a54cf35c284dc0f0"
+    },
+    {
+      "bytes": 52572,
+      "key": "libSceIofilemgr_stub.a",
+      "mtime_ns": 1774364828000000000,
+      "path": "/usr/local/vitasdk/arm-vita-eabi/lib/libSceIofilemgr_stub.a",
+      "roles": [
+        "explicit-lib",
+        "auto-lib"
+      ],
+      "sha256": "6ba2c5400bfdddd66612c0b8e650552ea92479f80d58612e787989ee06a6f7b1"
+    },
+    {
+      "bytes": 15752,
+      "key": "libSceKernelModulemgr_stub.a",
+      "mtime_ns": 1774364828000000000,
+      "path": "/usr/local/vitasdk/arm-vita-eabi/lib/libSceKernelModulemgr_stub.a",
+      "roles": [
+        "auto-lib"
+      ],
+      "sha256": "a0a18b2b99a81ed46fb94f0e20e6bb08641a05f5cc5fe6847be6627114b6fe9b"
+    },
+    {
+      "bytes": 159854,
+      "key": "libSceKernelThreadMgr_stub.a",
+      "mtime_ns": 1774364828000000000,
+      "path": "/usr/local/vitasdk/arm-vita-eabi/lib/libSceKernelThreadMgr_stub.a",
+      "roles": [
+        "explicit-lib",
+        "auto-lib"
+      ],
+      "sha256": "14af5539dc7a8599a85e4008ba4fe489a02258de39efa44477769d439d32fbdd"
+    },
+    {
+      "bytes": 273358,
+      "key": "libSceLibKernel_stub.a",
+      "mtime_ns": 1774364828000000000,
+      "path": "/usr/local/vitasdk/arm-vita-eabi/lib/libSceLibKernel_stub.a",
+      "roles": [
+        "explicit-lib",
+        "auto-lib"
+      ],
+      "sha256": "4faaaaaf521a3e76cef0532859389b0015fc0392980a341a2271434bda96b7f0"
+    },
+    {
+      "bytes": 16354,
+      "key": "libSceNetCtl_stub.a",
+      "mtime_ns": 1774364829000000000,
+      "path": "/usr/local/vitasdk/arm-vita-eabi/lib/libSceNetCtl_stub.a",
+      "roles": [
+        "auto-lib"
+      ],
+      "sha256": "83e2aa4cfc1cdb7ec97f99cd01cbd3d8b97f2d274737917aaef1edd37f241914"
+    },
+    {
+      "bytes": 50474,
+      "key": "libSceNet_stub.a",
+      "mtime_ns": 1774364829000000000,
+      "path": "/usr/local/vitasdk/arm-vita-eabi/lib/libSceNet_stub.a",
+      "roles": [
+        "auto-lib"
+      ],
+      "sha256": "199faa2e6814b85f8a36940f8f9e19b3f9a1b09fec070072bc6856342fe08e6c"
+    },
+    {
+      "bytes": 28574,
+      "key": "libSceProcessmgr_stub.a",
+      "mtime_ns": 1774364829000000000,
+      "path": "/usr/local/vitasdk/arm-vita-eabi/lib/libSceProcessmgr_stub.a",
+      "roles": [
+        "auto-lib"
+      ],
+      "sha256": "d1f0f2245032339e10571ffcf84b88434dc72cdea49e6d84afe54e02739dd761"
+    },
+    {
+      "bytes": 54754,
+      "key": "libSceRtc_stub.a",
+      "mtime_ns": 1774364829000000000,
+      "path": "/usr/local/vitasdk/arm-vita-eabi/lib/libSceRtc_stub.a",
+      "roles": [
+        "explicit-lib",
+        "auto-lib"
+      ],
+      "sha256": "31aaea3428ea721df49bbad5a8d505e5846eecd821ca21994594fb8c06d69df9"
+    },
+    {
+      "bytes": 25310,
+      "key": "libSceSysmem_stub.a",
+      "mtime_ns": 1774364830000000000,
+      "path": "/usr/local/vitasdk/arm-vita-eabi/lib/libSceSysmem_stub.a",
+      "roles": [
+        "explicit-lib",
+        "auto-lib"
+      ],
+      "sha256": "f9bfcabff9ccc396f9883dbf3c407a434a0f3651b5439f1fee88522bf8778c2c"
+    },
+    {
+      "bytes": 7544,
+      "key": "libSceSysmodule_stub.a",
+      "mtime_ns": 1774364830000000000,
+      "path": "/usr/local/vitasdk/arm-vita-eabi/lib/libSceSysmodule_stub.a",
+      "roles": [
+        "auto-lib"
+      ],
+      "sha256": "ecb8ed01063e8bf5d38477e2a61adbaa62cb59bfa3a0ec7dae962b395d347a85"
+    },
+    {
+      "bytes": 1259246,
+      "key": "libc.a",
+      "mtime_ns": 1774364830000000000,
+      "path": "/usr/local/vitasdk/arm-vita-eabi/lib/libc.a",
+      "roles": [
+        "lib"
+      ],
+      "sha256": "ea7ac6c7ed7119d5ab7c794800f2fa7913e7769fbed59f1ece17ace6e68a0aab"
+    },
+    {
+      "bytes": 502700,
+      "key": "libm.a",
+      "mtime_ns": 1774364830000000000,
+      "path": "/usr/local/vitasdk/arm-vita-eabi/lib/libm.a",
+      "roles": [
+        "lib"
+      ],
+      "sha256": "44c07e3c4c046b03df1207aa5066d023bb14d057bb1d3e5b27bb874c5e14e505"
+    },
+    {
+      "bytes": 148360,
+      "key": "libpthread.a",
+      "mtime_ns": 1774364830000000000,
+      "path": "/usr/local/vitasdk/arm-vita-eabi/lib/libpthread.a",
+      "roles": [
+        "explicit-lib"
+      ],
+      "sha256": "6e3f0e8d2cda04c62b31593f457ff5e03e2d6b432e3d8a7de7eac4d6ed8fefba"
+    },
+    {
+      "bytes": 2204,
+      "key": "crtbegin.o",
+      "mtime_ns": 1774364831000000000,
+      "path": "/usr/local/vitasdk/lib/gcc/arm-vita-eabi/10.3.0/crtbegin.o",
+      "roles": [
+        "startfile"
+      ],
+      "sha256": "a3941b1897fcd1952798b237c065f6e7ea213554d27f3d927ac82ec2cd84825d"
+    },
+    {
+      "bytes": 968,
+      "key": "crtend.o",
+      "mtime_ns": 1774364831000000000,
+      "path": "/usr/local/vitasdk/lib/gcc/arm-vita-eabi/10.3.0/crtend.o",
+      "roles": [
+        "endfile"
+      ],
+      "sha256": "ab3e151d911f7a496b5fda5edb4473999a0f03dbde42ac186182da44d21efa9f"
+    },
+    {
+      "bytes": 760,
+      "key": "crti.o",
+      "mtime_ns": 1774364831000000000,
+      "path": "/usr/local/vitasdk/lib/gcc/arm-vita-eabi/10.3.0/crti.o",
+      "roles": [
+        "startfile"
+      ],
+      "sha256": "b609794f04725d8ee75f6545b885714732433aaa20818326063cf9392d116433"
+    },
+    {
+      "bytes": 724,
+      "key": "crtn.o",
+      "mtime_ns": 1774364831000000000,
+      "path": "/usr/local/vitasdk/lib/gcc/arm-vita-eabi/10.3.0/crtn.o",
+      "roles": [
+        "endfile"
+      ],
+      "sha256": "a65679a462b6a0229a40a9e837e78693b321786a968fb30b7ceb828ff91a7f69"
+    },
+    {
+      "bytes": 1514246,
+      "key": "libgcc.a",
+      "mtime_ns": 1774364831000000000,
+      "path": "/usr/local/vitasdk/lib/gcc/arm-vita-eabi/10.3.0/libgcc.a",
+      "roles": [
+        "libgcc"
+      ],
+      "sha256": "29055ae6901fd2eb375feb14c0d7cc69f7fb0a19a2f98e435c4a6e8d3787f18d"
+    }
+  ],
+  "sdk_specs": {
+    "argv": [
+      "/usr/local/vitasdk/bin/arm-vita-eabi-gcc",
+      "-march=armv7-a",
+      "-mtune=cortex-a9",
+      "-mthumb",
+      "-mfpu=neon",
+      "-mfloat-abi=hard",
+      "-dumpspecs"
+    ],
+    "auto_stub_resolution": "fixed current-SDK list only; the final map proves actual participation",
+    "gcc": {
+      "path": "/usr/local/vitasdk/bin/arm-vita-eabi-gcc",
+      "sha256": "d90684e7ba11de6ab69f0250aa5139d136a044d4eedb54eb96040c27ef57cbd3"
+    },
+    "sha256": "68f05464dd1b6693876112bd1549ba1be78ea6971350a72aa21bd2d8f610a4a1",
+    "stdout": "build/vita-aot-game/diagnostic-scene-v121/logs/sdk-specs.stdout.log"
+  },
+  "stage": "link",
+  "state": "linked"
+}

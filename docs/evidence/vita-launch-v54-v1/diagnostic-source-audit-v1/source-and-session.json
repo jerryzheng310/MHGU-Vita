@@ -1,0 +1,22 @@
+[
+  {
+    "path": "tools/vita/gen_game.py",
+    "bytes": 87420,
+    "sha256": "a89cb3e93f43dbf18c35081770e9c5109444693c0ad4cbc5790d20a3b91f4a98",
+    "mtime_ns": 1794430298166464518,
+    "snapshot": "build/vita-scene/native-layout-v1/post-diagnostic-source-audit/tools/vita/gen_game.py"
+  },
+  {
+    "path": "src/platform/vita/aot_main.c",
+    "bytes": 8717,
+    "sha256": "e0c580299909c9ca48ee24d27c580829d1332fb7db47a9978f36eb93c2ac9bc8",
+    "mtime_ns": 1794430258737467390,
+    "snapshot": "build/vita-scene/native-layout-v1/post-diagnostic-source-audit/src/platform/vita/aot_main.c"
+  },
+  {
+    "source": "/root/.pi/agent/sessions/--root-MHGU-Vita--/2026-11-10T10-25-33-726Z_01a1c4fd-dc1c-72f1-9ec5-3cfa35178702/f8a96f4a-d9f8-4597-8fb1-f0e4520d4e7f/run-0/session.jsonl",
+    "snapshot": "build/vita-scene/native-layout-v1/post-diagnostic-source-audit/subagent-session.jsonl",
+    "bytes": 464759,
+    "sha256": "3b4d136519ae705c44fb1e3369b70dca2070b832da2b2c22f5b0b8fb2ccc8f45"
+  }
+]

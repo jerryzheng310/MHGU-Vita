@@ -11,8 +11,10 @@
 | 生成 C | `build/mhgu-gen/switch-1.4-v10/`，gamelib id `7a0d2ff5f685605a`，383 个生成 C；生成物不提交 |
 | ARM 归档 | `build/vita-aot-game/switch-1.4-v121/libmhgugame.a`，164,860,930 B，SHA-256 `984dc641…`，414 对象，编译 rc 0、零警告，gid 同上 |
 | 生产 ELF | `build/vita-aot-game/production-native-v119/mhgugame-native.elf`，179,401,868 B，SHA-256 `6f6fc294…`；真实 SDK 链接 rc 0，仅为场景诊断入口，不表示原版流程可运行 |
-| 诊断 VPK | `build/vita-vpk/experimental-v94/MHGU-Scene54.vpk`，88,313,604 B，SHA-256 `d2f0fe0c…`，TITLE_ID `MHGU00071`（覆盖安装），stamp `aot diagnostic-v54`；仅主机产物检查通过。**用户报告v53／v54实机均无法启动，v54点图标立即C1-14738-3，二次黑屏关机；停止重复启动** |
-| 当前入口 | `src/platform/vita/aot_main.c` 的 `main` 调 `gxm_scene_show()`：怪物站在地图地表，原始 BC3／BC1 字节作 UBC3／UBC1 纹理，带深度绘制；右摇杆（ANALOG 模式）环绕相机，不自动退出 |
+| 轻量诊断 ELF | `build/vita-aot-game/diagnostic-scene-v121/mhgugame-native.elf`；显式`--diagnostic-scene`，只抽取gxm_scene／native_gxm／res_screen三个图形对象，无游戏表／生成代码；编译链接rc0、零编译警告。**不是完整AOT生产链接验收** |
+| 诊断 VPK | `build/vita-vpk/experimental-v95/MHGU-Scene55.vpk`，12,534,460 B，SHA-256 `ad11c59e…`，TITLE_ID `MHGU00071`，stamp `aot diagnostic-v55`；编译／链接／SELF／ZIP检查通过，场景blob与渲染源码未改；**实机启动待验，不保证已解决C1** |
+| 旧诊断 VPK | Scene54：88,313,604 B、SHA-256 `d2f0fe0c…`，原包保留。**用户报告v53／v54实机均无法启动，v54点图标立即C1-14738-3，二次黑屏关机；不要重复启动旧包** |
+| 当前入口 | `src/platform/vita/aot_main.c` 的 `main` 调 `gxm_scene_show()`：怪物站在地图地表，离线去Tegra块序后的原始BC3／BC1压缩块作UBC3／UBC1纹理，带深度绘制；右摇杆（ANALOG 模式）环绕相机，不自动退出 |
 | 旧解码线 | 根 `Makefile` 的 `vita-runtime` → `src/runtime/Makefile` → `src/app/vita_main.c`＋`src/compat/3ds/`，仍是 PC 解码执行原指令流的旧底座，不是本路线 |
 | 设备验收 | **0/5 场景**（CG／菜单／选档／建角／村庄）；没有可运行的游戏 VPK |
 
@@ -36,7 +38,7 @@
 - **FS**：cmd22、临时文件 live 时 Commit、journal 递归 Delete／Clean、同 root 并行挂载均显式非 0。
 - **图形**：NVN 场景提取、完整材质库与 uniform 逆向未完成；当前是资产直读的 GXM 诊断场景，不是原版游戏渲染流程。
 - **骨骼**：em071 的69 prim／10512顶点已按完整FVF解出原始骨索引与权重。**用户在模拟器画面中确认最后切换的ASSET f32＋own-vertices pivot＋measured-only骨线与龙体拟合，不是实机验收**，当前已固定此组合并移除其他绑定诊断切换。最后日志的variant7不作用于own-vertices，不能误记为chain-fit验收。方法见[图形路线](graphics.md#已确认的-em071-身体骨线拟合方法)。pivot均值不等于已证明的原始inverse-bind；动作仍为procedural，LMT原版动作未解。旧“9044顶点无权重／需从144 B块补权重”是解码误判；未知FVF明确拒绝。推导权重保留为历史备选，**旧版地图与龙体纹理目测均不匹配；新原生布局修正版完成主机检查，实机未验**。
-- **入口**：游戏启动链（`rt_boot_start`）在归档里，但没有被当前入口调用；恢复它需要先定纹理路线。
+- **入口**：游戏启动链（`rt_boot_start`）仍在完整归档里，当前Scene55轻量诊断ELF不链接它或游戏表。默认完整AOT链接模式保留，但不表示巨大生产镜像已解决硬件装载；CG／菜单主线尚未运行。
 
 ## 4. 日志／画面记录及来源更正
 

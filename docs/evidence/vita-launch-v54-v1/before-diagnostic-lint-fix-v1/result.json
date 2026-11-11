@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-launch-v54-v1/before-diagnostic-lint-fix-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json\np=Path(\"tools/vita/gen_game.py\");b=p.read_bytes();s=p.stat();D=Path(\"build/vita-scene/native-layout-v1/before-diagnostic-lint-fix\");D.mkdir(parents=True,exist_ok=False)\nwith (D/\"gen_game.py\").open(\"xb\") as f:f.write(b)\nr={\"path\":str(p),\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"mtime_ns\":s.st_mtime_ns,\"mode\":s.st_mode,\"snapshot\":str(D/\"gen_game.py\")}\nwith (D/\"manifest.json\").open(\"x\") as f:json.dump(r,f,indent=2)\nprint(json.dumps(r))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1253713,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-11T21:01:06.248019Z",
+  "finished_utc": "2026-11-11T21:01:06.286814Z",
+  "elapsed_seconds": 0.038265,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 265,
+    "sha256": "740099c15decbcbb6b8b17886b09bd74a4450761db905b251599a95a9f8a4400"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

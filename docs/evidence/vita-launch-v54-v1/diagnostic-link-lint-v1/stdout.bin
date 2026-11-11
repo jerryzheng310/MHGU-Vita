@@ -1,0 +1,151 @@
+EXE001 Shebang is present but file is not executable
+ --> tools/vita/gen_game.py:1:1
+  |
+1 | #!/usr/bin/env python3
+  | ^^^^^^^^^^^^^^^^^^^^^^
+2 | """Build orchestrator for the Switch game code: AOT generation, then a Vita ARM archive.
+  |
+
+PLW1510 `subprocess.run` without explicit `check` argument
+   --> tools/vita/gen_game.py:423:13
+    |
+421 |     cmd = ('$ ' + ' '.join(argv) + '\n').encode()
+422 |     try:
+423 |         p = subprocess.run(argv, cwd=cwd, env=env, capture_output=True)
+    |             ^^^^^^^^^^^^^^
+424 |     except OSError as e:
+425 |         try:
+    |
+help: Add explicit `check=False`
+    |
+422 |     try:
+    -         p = subprocess.run(argv, cwd=cwd, env=env, capture_output=True)
+423 +         p = subprocess.run(argv, check=False, cwd=cwd, env=env, capture_output=True)
+424 |     except OSError as e:
+    |
+note: This suggestion may be incorrect or produce invalid syntax. It requires manual review and cannot be applied automatically
+
+BLE001 Do not catch blind exception: `Exception`
+   --> tools/vita/gen_game.py:717:24
+    |
+715 |                     failure_code = code
+716 |                     detail = f'SystemExit({e.code!r})'
+717 |                 except Exception as e:  # an unexpected driver failure is a failure, never success
+    |                        ^^^^^^^^^
+718 |                     rc = None
+719 |                     argv, stdout_log, stderr_log = unit_logs(i)
+    |
+
+PLW1510 `subprocess.run` without explicit `check` argument
+   --> tools/vita/gen_game.py:872:13
+    |
+870 |     cmd = ('$ ' + ' '.join(argv) + '\n').encode()
+871 |     try:
+872 |         p = subprocess.run(argv, cwd=repo_root(), capture_output=True)
+    |             ^^^^^^^^^^^^^^
+873 |     except OSError as e:
+874 |         spawn = f'errno={e.errno}: {e}'
+    |
+help: Add explicit `check=False`
+    |
+871 |     try:
+    -         p = subprocess.run(argv, cwd=repo_root(), capture_output=True)
+872 +         p = subprocess.run(argv, check=False, cwd=repo_root(), capture_output=True)
+873 |     except OSError as e:
+    |
+note: This suggestion may be incorrect or produce invalid syntax. It requires manual review and cannot be applied automatically
+
+ISC004 Unparenthesized implicit string concatenation in collection
+    --> tools/vita/gen_game.py:1167:13
+     |
+1165 |       if diagnostic:
+1166 |           report['postlink']['required'] = [
+1167 | /             'readelf -sW: main and the scene roots gxm_scene_show/res_screen_show/'
+1168 | |             'mhgu_aot_log_line/mhgu_etc1_progress defined',
+     | |__________________________________________________________^
+1169 |               'readelf -sW: no strong (GLOBAL) undefined symbol',
+1170 |               'readelf -sW: mhgugame_tables and _block_* are NOT defined',
+     |
+help: Did you forget a comma?
+help: Wrap implicitly concatenated strings in parentheses
+     |
+1166 |         report['postlink']['required'] = [
+     -             'readelf -sW: main and the scene roots gxm_scene_show/res_screen_show/'
+     -             'mhgu_aot_log_line/mhgu_etc1_progress defined',
+1167 +             ('readelf -sW: main and the scene roots gxm_scene_show/res_screen_show/'
+1168 +             'mhgu_aot_log_line/mhgu_etc1_progress defined'),
+1169 |             'readelf -sW: no strong (GLOBAL) undefined symbol',
+     |
+note: This is an unsafe fix and may change runtime behavior
+
+ISC004 Unparenthesized implicit string concatenation in collection
+    --> tools/vita/gen_game.py:1171:13
+     |
+1169 |               'readelf -sW: no strong (GLOBAL) undefined symbol',
+1170 |               'readelf -sW: mhgugame_tables and _block_* are NOT defined',
+1171 | /             'objdump -d --disassemble=main: real call to gxm_scene_show; rt_boot_start is not '
+1172 | |             'required in this diagnostic scene mode',
+     | |____________________________________________________^
+1173 |               'map: crti/crtbegin/crt0/crtend/crtn recorded; libmhgugame.a searched lazily, '
+1174 |               'not --whole-archive',
+     |
+help: Did you forget a comma?
+help: Wrap implicitly concatenated strings in parentheses
+     |
+1170 |             'readelf -sW: mhgugame_tables and _block_* are NOT defined',
+     -             'objdump -d --disassemble=main: real call to gxm_scene_show; rt_boot_start is not '
+     -             'required in this diagnostic scene mode',
+1171 +             ('objdump -d --disassemble=main: real call to gxm_scene_show; rt_boot_start is not '
+1172 +             'required in this diagnostic scene mode'),
+1173 |             'map: crti/crtbegin/crt0/crtend/crtn recorded; libmhgugame.a searched lazily, '
+     |
+note: This is an unsafe fix and may change runtime behavior
+
+ISC004 Unparenthesized implicit string concatenation in collection
+    --> tools/vita/gen_game.py:1173:13
+     |
+1171 |               'objdump -d --disassemble=main: real call to gxm_scene_show; rt_boot_start is not '
+1172 |               'required in this diagnostic scene mode',
+1173 | /             'map: crti/crtbegin/crt0/crtend/crtn recorded; libmhgugame.a searched lazily, '
+1174 | |             'not --whole-archive',
+     | |_________________________________^
+1175 |               'diagnostic scene-only link is NOT the production AOT final-link verification and '
+1176 |               'does not prove hardware boot',
+     |
+help: Did you forget a comma?
+help: Wrap implicitly concatenated strings in parentheses
+     |
+1172 |             'required in this diagnostic scene mode',
+     -             'map: crti/crtbegin/crt0/crtend/crtn recorded; libmhgugame.a searched lazily, '
+     -             'not --whole-archive',
+1173 +             ('map: crti/crtbegin/crt0/crtend/crtn recorded; libmhgugame.a searched lazily, '
+1174 +             'not --whole-archive'),
+1175 |             'diagnostic scene-only link is NOT the production AOT final-link verification and '
+     |
+note: This is an unsafe fix and may change runtime behavior
+
+ISC004 Unparenthesized implicit string concatenation in collection
+    --> tools/vita/gen_game.py:1175:13
+     |
+1173 |               'map: crti/crtbegin/crt0/crtend/crtn recorded; libmhgugame.a searched lazily, '
+1174 |               'not --whole-archive',
+1175 | /             'diagnostic scene-only link is NOT the production AOT final-link verification and '
+1176 | |             'does not prove hardware boot',
+     | |__________________________________________^
+1177 |           ]
+1178 |           report['postlink']['not_production_aot_verification'] = True
+     |
+help: Did you forget a comma?
+help: Wrap implicitly concatenated strings in parentheses
+     |
+1174 |             'not --whole-archive',
+     -             'diagnostic scene-only link is NOT the production AOT final-link verification and '
+     -             'does not prove hardware boot',
+1175 +             ('diagnostic scene-only link is NOT the production AOT final-link verification and '
+1176 +             'does not prove hardware boot'),
+1177 |         ]
+     |
+note: This is an unsafe fix and may change runtime behavior
+
+Found 8 errors.
+4 unsafe fixes available with `--fix --unsafe-fixes`.

@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport subprocess,json,sys,collections,ast\nout=Path(\"docs/evidence/vita-launch-v54-v1/diagnostic-lint-baseline-v2\");current=Path(\"tools/vita/gen_game.py\").read_text();base=Path(\"build/vita-scene/native-layout-v1/before-diagnostic-link-fix/tools/vita/gen_game.py\").read_text();results=[]\nfor name,text in ((\"baseline\",base),(\"current\",current)):\n argv=[sys.executable,\"-m\",\"ruff\",\"check\",\"--output-format=json\",\"--stdin-filename\",\"tools/vita/gen_game.py\",\"-\"];p=subprocess.run(argv,input=text.encode(),capture_output=True,check=False)\n for suffix,b in ((\"stdout.json\",p.stdout),(\"stderr.bin\",p.stderr)):\n  with (out/(name+\".\"+suffix)).open(\"xb\") as f:f.write(b)\n d=json.loads(p.stdout);lines=text.splitlines();normal=collections.Counter((x[\"code\"],x[\"message\"],lines[x[\"location\"][\"row\"]-1].strip()) for x in d);results.append(normal);print(name,\"ruff_rc\",p.returncode,\"findings\",len(d),\"codes\",[x[\"code\"] for x in d]);assert p.returncode in (0,1)\nextra=results[1]-results[0];print(\"new_findings\",list(extra.elements()));print(\"whole_file_lint_clean\",not bool(results[1]));assert not extra\nbefore_style=Path(\"build/vita-scene/native-layout-v1/before-diagnostic-lint-fix/gen_game.py\").read_text();assert ast.dump(ast.parse(before_style),include_attributes=False)==ast.dump(ast.parse(current),include_attributes=False);print(\"style_fix_AST_identical\",True)\noldfunc=next(n for n in ast.parse(base).body if isinstance(n,ast.FunctionDef) and n.name==\"stage_link\");newfunc=next(n for n in ast.parse(current).body if isinstance(n,ast.FunctionDef) and n.name==\"stage_link\")\ndef assigns(tree):return [n for n in ast.walk(tree) if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id==\"link_argv\" for t in n.targets)]\noldassign=assigns(oldfunc);newassign=assigns(newfunc);assert len(oldassign)==1 and len(newassign)==2\nsame=[n for n in newassign if ast.dump(n.value,include_attributes=False)==ast.dump(oldassign[0].value,include_attributes=False)];assert len(same)==1;print(\"default_production_link_argv_AST_unchanged\",True)\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-11T21:03:12.178515Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

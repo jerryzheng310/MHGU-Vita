@@ -64,6 +64,7 @@ usage: gen_game.py generate [--reference DIR] [--game DIR] [--out DIR]
                             [--vitasdk DIR] [--newlib-headers DIR]
        gen_game.py link     [--reference DIR] --archive-dir DIR --out DIR
                             [--vitasdk DIR] [--newlib-headers DIR] [--cc PATH]
+                            [--diagnostic-scene]
 
 Exit codes: 0 done, 90 an input or safety refusal (no build command ran; a --out created just
 before the refusal is left in place, nothing is cleaned up), 91 a build command failed,
@@ -249,6 +250,14 @@ RUNTIME_HEADERS = ('src/aot/include/rt.h', 'src/aot/include/kernel.h', 'src/aot/
 # stub names used only for recording/resolving actual files (the raw -dumpspecs output is kept too;
 # the final map, not this list, proves what the linker really used).
 LINK_ENTRY = 'src/platform/vita/aot_main.c'
+# The only entry --diagnostic-scene accepts.  This mode is a diagnostic scene probe, not a
+# replacement for the production AOT game route; it links the canonical scene entry with a
+# lazily searched archive and records the mode-specific symbol closure below.
+DIAGNOSTIC_ENTRY = 'src/platform/vita/aot_main.c'
+DIAGNOSTIC_REQUIRED_SYMBOLS = ('main', 'gxm_scene_show', 'res_screen_show',
+                               'mhgu_aot_log_line', 'mhgu_etc1_progress')
+DIAGNOSTIC_FORBIDDEN_SYMBOLS = ('mhgugame_tables',)
+DIAGNOSTIC_FORBIDDEN_PREFIXES = ('_block_',)
 LINK_CFLAGS = ('-march=armv7-a', '-mtune=cortex-a9', '-mthumb', '-mfpu=neon', '-mfloat-abi=hard')
 LINK_FORCE_PTHREAD = ('pthread_cancel', 'pthread_getspecific', 'pthread_key_create',
                       'pthread_mutex_init', 'pthread_mutex_lock', 'pthread_mutex_unlock',
@@ -962,6 +971,7 @@ def stage_link(a: argparse.Namespace) -> None:
     crti/crtbegin/crt0 ... crtend/crtn start/end files and its automatic libc/stub group; this stage
     only adds the explicit group the accepted REL already proved and records what really ran.
     """
+    diagnostic = bool(getattr(a, 'diagnostic_scene', False))
     ref, archive_dir = ap(a.reference), ap(a.archive_dir)
     vitasdk = ap(a.vitasdk)
     cc = resolve_cc(a.cc)
@@ -1044,6 +1054,10 @@ def stage_link(a: argparse.Namespace) -> None:
     if am.get('includes') != includes:
         die(EXIT_REFUSED, f'{manifest}: include/flag context does not match this build')
     entry_src = native_path(LINK_ENTRY)
+    if diagnostic and (LINK_ENTRY != DIAGNOSTIC_ENTRY or
+                       canonical(entry_src) != canonical(native_path(DIAGNOSTIC_ENTRY))):
+        die(EXIT_REFUSED, f'--diagnostic-scene only accepts the canonical diagnostic entry '
+                          f'{DIAGNOSTIC_ENTRY}, not {rel(entry_src)}')
     need_file(entry_src, 'production Native entry')
     need_file(os.path.join(aot_hdr, 'boot.h'), 'boot.h')
     need_file(os.path.join(aot_hdr, 'aot_memory.h'), 'aot_memory.h')
@@ -1113,6 +1127,8 @@ def stage_link(a: argparse.Namespace) -> None:
     map_path = os.path.join(out, 'mhgugame-native.map')
     report: dict = {
         'stage': 'link', 'state': 'started', 'out': rel(out),
+        'link_mode': 'diagnostic-scene' if diagnostic else 'production-aot',
+        'diagnostic_scene': diagnostic,
         'archive': rel(archive), 'archive_bytes': archive_bytes,
         'archive_sha256': archive_sha, 'gamelib_id': gid, 'gamelib_id_text': id_text,
         'instruction_policy': policy, 'gamelib_abi': 1,
@@ -1122,7 +1138,11 @@ def stage_link(a: argparse.Namespace) -> None:
         'entry': {'path': rel(entry_src), 'bytes': entry_bytes,
                   'sha256': entry_sha, 'argv': None,
                   'stdout': None, 'stderr': None, 'rc': None},
-        'link': {'argv': None, 'stdout': None, 'stderr': None, 'rc': None},
+        'link': {'argv': None, 'stdout': None, 'stderr': None, 'rc': None,
+                 'mode': 'diagnostic-scene' if diagnostic else 'production-aot',
+                 'whole_archive': not diagnostic, 'gc_sections': diagnostic,
+                 'force_pthread_roots': not diagnostic,
+                 'archive_search': 'lazy' if diagnostic else 'whole-archive'},
         'sdk_inputs': [], 'sdk_specs': None,
         'outputs': {'elf': rel(elf), 'map': rel(map_path), 'report': rel(report_path)},
         'checks': {'policy': policy, 'gid': gid, 'archive_sha256': archive_sha,
@@ -1142,6 +1162,22 @@ def stage_link(a: argparse.Namespace) -> None:
                        'ExplicitGroupMirrorsAcceptedREL', 'GccAutoStubsRecordedNotManuallyAdded',
                        'LinkedStateMeansLdRc0Only_NotAcceptedOrPlayable'],
     }
+    if diagnostic:
+        report['postlink']['required'] = [
+            ('readelf -sW: main and the scene roots gxm_scene_show/res_screen_show/'
+             'mhgu_aot_log_line/mhgu_etc1_progress defined'),
+            'readelf -sW: no strong (GLOBAL) undefined symbol',
+            'readelf -sW: mhgugame_tables and _block_* are NOT defined',
+            ('objdump -d --disassemble=main: real call to gxm_scene_show; rt_boot_start is not '
+             'required in this diagnostic scene mode'),
+            ('map: crti/crtbegin/crt0/crtend/crtn recorded; libmhgugame.a searched lazily, '
+             'not --whole-archive'),
+            ('diagnostic scene-only link is NOT the production AOT final-link verification and '
+             'does not prove hardware boot'),
+        ]
+        report['postlink']['not_production_aot_verification'] = True
+        report['boundaries'].append(
+            'DiagnosticSceneOnly_NotProductionAotLinkVerification_NoHardwareBootClaim')
     write_report_or_stop(report_path, report, 'started', None)
     try:
         try:
@@ -1213,8 +1249,12 @@ def stage_link(a: argparse.Namespace) -> None:
         entry_obj = os.path.join(out, 'obj', 'aot_main.o')
         entry_stdout = os.path.join(logs, 'aot_main.stdout.log')
         entry_stderr = os.path.join(logs, 'aot_main.stderr.log')
+        # The entry banner must describe the link that really happened: only a diagnostic
+        # (gc-sections + lazy archive search) link may claim the game AOT library was not linked.
+        link_mode_defines = ['-DMHGU_DIAGNOSTIC_SCENE_LINK=1'] if diagnostic else []
         compile_argv = ([cc] + GEN_CFLAGS + [f'--sysroot={sysroot}'] + includes +
                         list(NATIVE_CFLAGS) + list(NATIVE_DEFINES) + list(NATIVE_PREINCLUDE) +
+                        link_mode_defines +
                         ['-c', entry_src, '-o', entry_obj])
         try:
             os.makedirs(os.path.dirname(entry_obj), exist_ok=True)
@@ -1222,13 +1262,33 @@ def stage_link(a: argparse.Namespace) -> None:
             raise LinkError('compile-failed', 'mkdir-obj', None, compile_argv,
                             entry_stdout, entry_stderr, None,
                             f'cannot create {os.path.dirname(entry_obj)}: errno={e.errno}: {e}') from e
-        link_argv = ([gcc] + list(LINK_CFLAGS) +
-                     ['-Wl,-q', '-Wl,--no-gc-sections', f'-Wl,-Map,{map_path}', '-o', elf, entry_obj,
-                      '-Wl,--whole-archive', archive, '-Wl,--no-whole-archive'] +
-                     [f'-Wl,-u,{sym}' for sym in LINK_FORCE_PTHREAD] +
-                     ['-Wl,--start-group', sdk_by_key['libpthread.a']] +
-                     [sdk_by_key[name] for name in LINK_EXPLICIT_STUBS] +
-                     ['-lc', '-lm', '-lgcc', '-Wl,--end-group'])
+        if diagnostic:
+            # Diagnostic scene-only link: a normal archive search extracts only the native
+            # scene objects the entry really needs; --gc-sections drops unreferenced sections.
+            # No whole-archive and no -u roots retained only for the full AOT game library.
+            link_argv = ([gcc] + list(LINK_CFLAGS) +
+                         ['-Wl,-q', '-Wl,--gc-sections', f'-Wl,-Map,{map_path}', '-o', elf,
+                          entry_obj, archive] +
+                         ['-Wl,--start-group', sdk_by_key['libpthread.a']] +
+                         [sdk_by_key[name] for name in LINK_EXPLICIT_STUBS] +
+                         ['-lc', '-lm', '-lgcc', '-Wl,--end-group'])
+        else:
+            link_argv = ([gcc] + list(LINK_CFLAGS) +
+                         ['-Wl,-q', '-Wl,--no-gc-sections', f'-Wl,-Map,{map_path}', '-o', elf, entry_obj,
+                          '-Wl,--whole-archive', archive, '-Wl,--no-whole-archive'] +
+                         [f'-Wl,-u,{sym}' for sym in LINK_FORCE_PTHREAD] +
+                         ['-Wl,--start-group', sdk_by_key['libpthread.a']] +
+                         [sdk_by_key[name] for name in LINK_EXPLICIT_STUBS] +
+                         ['-lc', '-lm', '-lgcc', '-Wl,--end-group'])
+        report['link']['actual_flags'] = {
+            'whole_archive': not diagnostic,
+            'gc_sections': diagnostic,
+            'keep_relocations': True,
+            'force_pthread_roots': [] if diagnostic else list(LINK_FORCE_PTHREAD),
+            'archive_search': 'lazy' if diagnostic else 'whole-archive',
+            'start_group': ['libpthread.a'] + list(LINK_EXPLICIT_STUBS) +
+                           ['libc.a', 'libm.a', 'libgcc.a'],
+        }
         report['entry']['argv'] = compile_argv
         report['link']['argv'] = link_argv
         report['entry']['stdout'] = rel(entry_stdout)
@@ -1273,9 +1333,69 @@ def stage_link(a: argparse.Namespace) -> None:
         report['outputs']['elf_bytes'] = elf_bytes
         report['outputs']['elf_sha256'] = sha256_link(elf, 'link-failed', 'elf-hash',
                                                       link_argv, link_stdout, link_stderr, rc)
+        if diagnostic:
+            sym_stdout = os.path.join(logs, 'elf-symbols.stdout.log')
+            sym_stderr = os.path.join(logs, 'elf-symbols.stderr.log')
+            sym_argv = [readelf, '-sW', elf]
+            rc, sym_text, spawn = run_logged(sym_argv, sym_stdout, sym_stderr,
+                                              'postlink-failed', 'diagnostic-symbols')
+            if rc is None:
+                raise LinkError('postlink-failed', 'diagnostic-symbols', None, sym_argv,
+                                sym_stdout, sym_stderr, spawn,
+                                'readelf could not be spawned for the diagnostic symbol closure')
+            if rc != 0:
+                raise LinkError('postlink-failed', 'diagnostic-symbols', rc, sym_argv,
+                                sym_stdout, sym_stderr, None,
+                                f'readelf -sW rc {rc} for the diagnostic symbol closure')
+            defined: dict[str, str] = {}
+            strong_undefined: list[str] = []
+            for line in sym_text.splitlines():
+                fields = line.split()
+                if len(fields) < 8 or not fields[0].endswith(':') or not fields[0][:-1].isdigit():
+                    continue
+                name = fields[7]
+                if not name or name.startswith('$'):
+                    continue
+                if fields[6] == 'UND':
+                    if fields[4] == 'GLOBAL':
+                        strong_undefined.append(name)
+                    continue
+                defined.setdefault(name, f'{fields[4]}:{fields[3]}:{fields[6]}')
+            missing = [s for s in DIAGNOSTIC_REQUIRED_SYMBOLS if s not in defined]
+            forced = [s for s in DIAGNOSTIC_FORBIDDEN_SYMBOLS if s in defined]
+            forced += sorted(n for n in defined
+                             if any(n.startswith(p) for p in DIAGNOSTIC_FORBIDDEN_PREFIXES))
+            problems = []
+            if missing:
+                problems.append('missing defined scene roots: ' + ', '.join(missing))
+            if strong_undefined:
+                problems.append('strong undefined symbols: ' +
+                                ', '.join(sorted(set(strong_undefined))))
+            if forced:
+                problems.append('refusing a lightweight diagnostic success: game AOT forced into '
+                                'the final ELF: ' + ', '.join(sorted(set(forced))))
+            closure = {
+                'mode': 'diagnostic-scene',
+                'argv': sym_argv, 'stdout': rel(sym_stdout), 'stderr': rel(sym_stderr), 'rc': rc,
+                'required_defined': list(DIAGNOSTIC_REQUIRED_SYMBOLS),
+                'missing_required': missing,
+                'strong_undefined': sorted(set(strong_undefined)),
+                'forced_game_code': sorted(set(forced)),
+                'problems': problems,
+                'not_production_aot_verification': True,
+            }
+            report['checks']['diagnostic_scene'] = closure
+            write_report_or_stop(report_path, report, 'postlink', rc)
+            if problems:
+                raise LinkError('postlink-failed', 'diagnostic-symbols', rc, sym_argv,
+                                sym_stdout, sym_stderr, None, '; '.join(problems))
         report['state'] = 'linked'
         write_report_or_stop(report_path, report, 'linked', rc)
-        print(f'gen_game: {rel(elf)} (link rc 0; not accepted/playable; no SELF/VPK/device run)')
+        if diagnostic:
+            print(f'gen_game: {rel(elf)} (diagnostic scene-only link rc 0; unused game AOT not '
+                  'linked; not production AOT verification; no SELF/VPK/device run)')
+        else:
+            print(f'gen_game: {rel(elf)} (link rc 0; not accepted/playable; no SELF/VPK/device run)')
     except LinkError as e:
         if e.step == 'compile':
             report['entry']['rc'] = e.child_rc
@@ -1324,6 +1444,11 @@ def main() -> int:
     link_parser.add_argument('--cc', default='clang',
                    help='ARM C front end for the separate production Native entry; the link itself is '
                         'the real VitaSDK gcc with its ordinary automatic startfiles')
+    link_parser.add_argument('--diagnostic-scene', action='store_true', default=False,
+                   help='DIAGNOSTIC ONLY, not a game-route replacement: link only the canonical '
+                        f'{DIAGNOSTIC_ENTRY} native scene entry with ordinary lazy archive '
+                        'extraction and --gc-sections; the full AOT game archive is not '
+                        '--whole-archive linked and mhgugame_tables() must stay out')
     args = p.parse_args()
     if args.stage == 'generate':
         stage_generate(args)

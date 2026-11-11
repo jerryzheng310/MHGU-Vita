@@ -1,0 +1,94 @@
+{
+  "vpk": "build/vita-vpk/experimental-v95/MHGU-Scene55.vpk",
+  "bytes": 12534460,
+  "sha256": "ad11c59ee95cd245d7f9c385feb1afe7656a92a2f7445237e5c5dd99ce9150a6",
+  "eboot_bytes": 19859742,
+  "eboot_sha256": "af5d056a24d9dfa29fa2366f8cc7528e6b1c93177532ae5555f02fc7e41773e0",
+  "zip_crc_ok": true,
+  "members": [
+    "sce_sys/param.sfo",
+    "eboot.bin"
+  ],
+  "sfo_differences": [
+    "STITLE",
+    "TITLE"
+  ],
+  "title_id": "MHGU00071",
+  "archive_members_linked": [
+    "gxm_scene.o",
+    "native_gxm.o",
+    "res_screen.o"
+  ],
+  "entry_warnings": 0,
+  "required_defined": [
+    "main",
+    "gxm_scene_show",
+    "res_screen_show",
+    "mhgu_aot_log_line",
+    "mhgu_etc1_progress"
+  ],
+  "forced_game_code": [],
+  "unchanged_scene_sources": {
+    "src/platform/vita/gxm_scene.c": true,
+    "src/platform/vita/gxm_scene.h": true,
+    "src/platform/vita/scene_pack_data.h": true
+  },
+  "exact_blob_in_elf": true,
+  "hardware_boot": "unverified",
+  "layouts": [
+    {
+      "path": "build/vita-vpk/experimental-v94/mhgugame-native.velf",
+      "bytes": 235229902,
+      "segments": [
+        {
+          "type": "0x1",
+          "filesz": 138195172,
+          "memsz": 138195172,
+          "vaddr": "0x81000000",
+          "flags": 5
+        },
+        {
+          "type": "0x1",
+          "filesz": 8052,
+          "memsz": 3476228,
+          "vaddr": "0x893e0000",
+          "flags": 6
+        },
+        {
+          "type": "0x60000000",
+          "filesz": 55825224,
+          "memsz": 0,
+          "vaddr": "0x0",
+          "flags": 0
+        }
+      ]
+    },
+    {
+      "path": "build/vita-vpk/experimental-v95/mhgugame-native.velf",
+      "bytes": 19855646,
+      "segments": [
+        {
+          "type": "0x1",
+          "filesz": 19612488,
+          "memsz": 19612488,
+          "vaddr": "0x81000000",
+          "flags": 5
+        },
+        {
+          "type": "0x1",
+          "filesz": 2540,
+          "memsz": 296040,
+          "vaddr": "0x822d0000",
+          "flags": 6
+        },
+        {
+          "type": "0x60000000",
+          "filesz": 38244,
+          "memsz": 0,
+          "vaddr": "0x0",
+          "flags": 0
+        }
+      ]
+    }
+  ]
+}

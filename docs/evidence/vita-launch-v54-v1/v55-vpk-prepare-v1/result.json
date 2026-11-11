@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-launch-v54-v1/v55-vpk-prepare-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport struct,zipfile,json\nout=Path(\"build/vita-vpk/experimental-v95\");out.mkdir(parents=True,exist_ok=False);(out/\"sce_sys\").mkdir()\nwith zipfile.ZipFile(\"build/vita-vpk/experimental-v94/MHGU-Scene54.vpk\") as z:s=z.read(\"sce_sys/param.sfo\")\nmagic,ver,k,d,n=struct.unpack_from(\"<4sIIII\",s,0);v={};assert magic==b\"\\0PSF\"\nfor i in range(n):\n off,fmt,ln,mx,do=struct.unpack_from(\"<HHIII\",s,20+16*i);end=s.index(b\"\\0\",k+off);name=s[k+off:end].decode()\n if name in (\"TITLE\",\"STITLE\",\"TITLE_ID\"):v[name]=s[d+do:d+do+ln].rstrip(b\"\\0\").decode()\nassert v[\"TITLE_ID\"]==\"MHGU00071\" and v[\"TITLE\"]==\"MHGU Vita Scene Probe54\"\nwith (out/\"sce_sys/param.sfo\").open(\"xb\") as f:f.write(s)\nprint(json.dumps(v));print(\"out\",out,\"SFO flags/memory fields unchanged\")\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1254065,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-11T21:02:49.314521Z",
+  "finished_utc": "2026-11-11T21:02:49.364801Z",
+  "elapsed_seconds": 0.049819,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 169,
+    "sha256": "cd34cdf7ee5659cb4b531ec404a34954d9ea4d064f8b8661d56a993194728d3e"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}
