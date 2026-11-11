@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/scene-native-layout-v1/pre-geometry-review-fix-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json\nD=Path(\"build/vita-scene/native-layout-v1/before-geometry-review-fix\");D.mkdir(parents=True,exist_ok=False);R=[]\nfor rel in (\"tools/mhxx/ubc_pack.py\",\"src/platform/vita/gxm_scene.c\"):\n p=Path(rel);s=p.stat();b=p.read_bytes();t=D/rel;t.parent.mkdir(parents=True,exist_ok=True)\n with t.open(\"xb\") as f:f.write(b)\n r={\"path\":rel,\"sha256\":hashlib.sha256(b).hexdigest(),\"bytes\":len(b),\"mtime_ns\":s.st_mtime_ns,\"snapshot\":str(t)};R.append(r);print(json.dumps(r))\nwith (D/\"manifest.json\").open(\"x\") as f:json.dump(R,f,indent=2)\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1235831,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-11T18:16:31.281715Z",
+  "finished_utc": "2026-11-11T18:16:31.312421Z",
+  "elapsed_seconds": 0.030246,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 538,
+    "sha256": "505a52637293c38158a870801771370aad73adf77e2e149693f808e9a5179132"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

@@ -1,0 +1,39 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/scene-native-layout-v1/enemy-mrl-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "tools/mhxx/mrl_bind.py",
+    "--report",
+    "--arc",
+    "references/repacks/switch_pack/updated/romfs/nativeNX/arc/enemy/em071_00.arc"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1228013,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-11T17:27:15.805756Z",
+  "finished_utc": "2026-11-11T17:27:16.052030Z",
+  "elapsed_seconds": 0.245677,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 38071,
+    "sha256": "218a546dd210728a333285a80eeb583c5153746cc2f5fbd082e2c99354aa5ba2"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

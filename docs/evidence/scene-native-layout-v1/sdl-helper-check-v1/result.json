@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_nonzero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/scene-native-layout-v1/sdl-helper-check-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "import sys,json\nsys.path.insert(0,\"tools/mhxx\");import arc,scene_layout as s\nA=arc.Arc(\"references/repacks/switch_pack/updated/romfs/nativeNX/arc/stage/m24d/a01.arc\");members={e.name:A.member_data(e) for e in A.entries if e.type_hash==0x4c0db839};leaves=[\"m24a01d\",\"m24a01d-a00\",\"m24a01d-c00\",\"m24a01d-c01\",\"m24a01d-sky\"]\nP,E=s.find_placements(members,leaves)\nfor name in leaves:print(name,json.dumps(P[name],sort_keys=True))\nassert P[\"m24a01d-c00\"][\"pos\"]==[-1820.,-225.,4127.] and P[\"m24a01d-c01\"][\"pos\"]==[2790.,144.,-3887.]\nassert P[\"m24a01d-a00\"][\"pos\"]==[0.,0.,0.]\nC=s.camera_check_pos(members);print(\"camera_check_pos\",json.dumps(C,sort_keys=True));assert C[\"pos\"]==[2280.,0.,1600.]\nprint(\"SDL helper placements verified from original records\")\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1232438,
+  "child_returncode": 1,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-11T17:55:05.331645Z",
+  "finished_utc": "2026-11-11T17:55:05.392885Z",
+  "elapsed_seconds": 0.060691,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 2922,
+    "sha256": "04800611c17c47b29477b7d2311f7753b1ada3087b9b4d836067aae740be4f78"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 363,
+    "sha256": "f50fd72b1510bc69eb3725df7862d37c37d841234688a90af70e2a9fe083bd72"
+  },
+  "exit_record": "1",
+  "launcher_exit": 1,
+  "shell": false,
+  "timeout_seconds": null
+}

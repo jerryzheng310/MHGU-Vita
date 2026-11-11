@@ -41,8 +41,14 @@
    本次日志最后状态为55条边、过滤开启；权重覆盖为10512/10512。
 
 最后日志仍有 `variant=7 signs=(---)`，但 **own-vertices 分支并不应用这个轴符号变体**；
-不能将此验收记成chain-fit variant7通过。用户要求后续固定该组合、移除其他交互式绑定诊断切换。
+不能将此验收记成chain-fit variant7通过。当前已固定该组合并移除其他交互式绑定诊断切换。
+右摇杆环绕、L/R缩放镜头、CROSS静止／动作对比、L+R+START退出；L/R不再切骨架变体。
 动作仍是明确标记的 `procedural`，LMT原版动作另行解决；推导权重只作为历史备选保留。
+
+当前场景以m24d/a01五MOD为静态主体，c00/c01读取SDL位置；原生FVF的UV0与MRL主色表逐项绑定，
+Switch BC块离线去块后交给GXM线性采样。天空／远景先画、不写深度；主体写深度；已识别alpha遮罩后画。
+可玩核心包围盒仅用于镜头与统一缩放，不是已解的原版区域边界；草、完整环境与材质效果未还原。
+本轮VPK仅通过主机产物检查，画面待用户实机验收。见[场景整合证据](evidence/scene-native-layout-v1/README.md)。
 
 证据：`evidence/scene-native-layout-v1/accepted-v53-capture-v1/aot.log`及同目录`accepted-state.json`，
 来自用户提供的`debug/aot.log`实际字节；[原始权重研究与失败记录](evidence/switch-mod-binding-v1/README.md)保留不改判。

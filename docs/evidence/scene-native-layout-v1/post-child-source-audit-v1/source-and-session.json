@@ -1,0 +1,90 @@
+{
+  "sources": [
+    {
+      "path": "tools/mhxx/ubc_pack.py",
+      "sha256": "8d386d753ba0090821a2ed1e7f1f5dced80ab0e07b8ce1897c2cb7fc8a57cd80",
+      "bytes": 206062,
+      "mtime_ns": 1794420355670188897,
+      "snapshot": "/root/MHGU-Vita/build/vita-scene/native-layout-v1/post-child-source-audit/tools/mhxx/ubc_pack.py"
+    },
+    {
+      "path": "tools/mhxx/mrl_bind.py",
+      "sha256": "1a97a4d982014af1dc871fb2329ffc2a9c790070cdf2019d194ea12f9501b0aa",
+      "bytes": 33007,
+      "mtime_ns": 1794417842615371991,
+      "snapshot": "/root/MHGU-Vita/build/vita-scene/native-layout-v1/post-child-source-audit/tools/mhxx/mrl_bind.py"
+    },
+    {
+      "path": "tools/mhxx/vertex_layout.py",
+      "sha256": "35991af2daa4d290ada851add398565fb10ae80099cc716d90cbf66a4e9e3ab7",
+      "bytes": 6421,
+      "mtime_ns": 1794417853889371169,
+      "snapshot": "/root/MHGU-Vita/build/vita-scene/native-layout-v1/post-child-source-audit/tools/mhxx/vertex_layout.py"
+    },
+    {
+      "path": "tools/mhxx/tex_blocklinear.py",
+      "sha256": "dbdc0ee3ea7d8217794c5dd4e50a26c719f60c02f0b40396821d6d4344d84ab9",
+      "bytes": 7096,
+      "mtime_ns": 1794419111500279544,
+      "snapshot": "/root/MHGU-Vita/build/vita-scene/native-layout-v1/post-child-source-audit/tools/mhxx/tex_blocklinear.py"
+    },
+    {
+      "path": "tools/mhxx/scene_layout.py",
+      "sha256": "118f24312b6198cc109812cddc1fee10b6fc06c404baa459460d3340a38f37ea",
+      "bytes": 12049,
+      "mtime_ns": 1794419384721259638,
+      "snapshot": "/root/MHGU-Vita/build/vita-scene/native-layout-v1/post-child-source-audit/tools/mhxx/scene_layout.py"
+    },
+    {
+      "path": "src/platform/vita/gxm_scene.c",
+      "sha256": "821a13fe91ce16e1cb71d32eb28f2a60df2ffcc37c514d9415f2e754300eb0cb",
+      "bytes": 147800,
+      "mtime_ns": 1794419368073260851,
+      "snapshot": "/root/MHGU-Vita/build/vita-scene/native-layout-v1/post-child-source-audit/src/platform/vita/gxm_scene.c"
+    },
+    {
+      "path": "src/platform/vita/gxm_scene.h",
+      "sha256": "3f5f6406ca8666e0087d77cb420b39e602eca6aadc48d4f541f492457fe5e91c",
+      "bytes": 14302,
+      "mtime_ns": 1794419200022273094,
+      "snapshot": "/root/MHGU-Vita/build/vita-scene/native-layout-v1/post-child-source-audit/src/platform/vita/gxm_scene.h"
+    },
+    {
+      "path": "src/platform/vita/aot_main.c",
+      "sha256": "e6740af2ab4f956727c4e204b40a1dbebce43891ca01861bd84a1606059ec4e5",
+      "bytes": 8607,
+      "mtime_ns": 1794419236174270460,
+      "snapshot": "/root/MHGU-Vita/build/vita-scene/native-layout-v1/post-child-source-audit/src/platform/vita/aot_main.c"
+    }
+  ],
+  "session": {
+    "session": "/root/.pi/agent/sessions/--root-MHGU-Vita--/2026-11-10T10-25-33-726Z_01a1c4fd-dc1c-72f1-9ec5-3cfa35178702/1f3f88f4-e1ac-4b8c-8829-309884d01fe2/run-0/session.jsonl",
+    "bytes": 2149089,
+    "sha256": "776cba122609003be8d614472c935205191626e38e13c02a3d62de7850b2cd6b",
+    "mtime_ns": 1794420524420176603,
+    "snapshot": "/root/MHGU-Vita/build/vita-scene/native-layout-v1/post-child-source-audit/subagent-session.jsonl",
+    "boundary_violation": "Three unapproved /tmp full generations; later rm -rf /tmp/ubc-smoke.*; temporary raw evidence deleted, not accepted or reconstructable as original evidence"
+  },
+  "generated_artifact_checks": [
+    {
+      "path": "build/vita-skin/em071_00.skin.json",
+      "unchanged_sha256": true,
+      "unchanged_mtime": true
+    },
+    {
+      "path": "build/vita-ubc-scene/pack-v1/pack.bin",
+      "unchanged_sha256": true,
+      "unchanged_mtime": true
+    },
+    {
+      "path": "build/vita-ubc-scene/pack-v1/manifest.json",
+      "unchanged_sha256": true,
+      "unchanged_mtime": true
+    },
+    {
+      "path": "src/platform/vita/scene_pack_data.h",
+      "unchanged_sha256": true,
+      "unchanged_mtime": true
+    }
+  ]
+}

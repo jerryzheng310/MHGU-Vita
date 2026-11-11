@@ -9,9 +9,9 @@
 | 基准与输入 | 只读 `references/MHGURecomp` `c25f1c88…`；输入 `references/repacks/switch_pack/updated/exefs/{main,sdk,main.npdm}`，资源 `updated/romfs/nativeNX/` |
 | 生成器 | 维护副本 `tools/aot/`（MIT 保留）；`gen.py` 增 `--original-instructions`（默认关，generate 总显式传），`lifter.py` 增双寄存器越界检查，neon／nso 与基准逐字节一致；`references/` 未改 |
 | 生成 C | `build/mhgu-gen/switch-1.4-v10/`，gamelib id `7a0d2ff5f685605a`，383 个生成 C；生成物不提交 |
-| ARM 归档 | `build/vita-aot-game/switch-1.4-v120/libmhgugame.a`，164,860,050 B，SHA-256 `caad3118…`，414 对象，编译 rc 0、零警告，gid 同上 |
-| 生产 ELF | `build/vita-aot-game/production-native-v118/mhgugame-native.elf`，177,894,676 B，SHA-256 `ad85649f…`；真实 SDK 链接 rc 0，仅为场景诊断入口，不表示原版流程可运行 |
-| 诊断 VPK | `build/vita-vpk/experimental-v93/MHGU-Scene53.vpk`，87,386,095 B，SHA-256 `e10a2860…`，TITLE_ID `MHGU00071`（覆盖安装），stamp `aot diagnostic-v53`；诊断例外内嵌场景包；用户确认最后切换的ASSET f32＋own-vertices＋measured-only与龙体拟合，纹理未通过 |
+| ARM 归档 | `build/vita-aot-game/switch-1.4-v121/libmhgugame.a`，164,860,930 B，SHA-256 `984dc641…`，414 对象，编译 rc 0、零警告，gid 同上 |
+| 生产 ELF | `build/vita-aot-game/production-native-v119/mhgugame-native.elf`，179,401,868 B，SHA-256 `6f6fc294…`；真实 SDK 链接 rc 0，仅为场景诊断入口，不表示原版流程可运行 |
+| 诊断 VPK | `build/vita-vpk/experimental-v94/MHGU-Scene54.vpk`，88,313,604 B，SHA-256 `d2f0fe0c…`，TITLE_ID `MHGU00071`（覆盖安装），stamp `aot diagnostic-v54`；内嵌资产仅为诊断例外；已冻结用户确认的绑定配置，原生UV／材质／去块纹理版实机待验 |
 | 当前入口 | `src/platform/vita/aot_main.c` 的 `main` 调 `gxm_scene_show()`：怪物站在地图地表，原始 BC3／BC1 字节作 UBC3／UBC1 纹理，带深度绘制；右摇杆（ANALOG 模式）环绕相机，不自动退出 |
 | 旧解码线 | 根 `Makefile` 的 `vita-runtime` → `src/runtime/Makefile` → `src/app/vita_main.c`＋`src/compat/3ds/`，仍是 PC 解码执行原指令流的旧底座，不是本路线 |
 | 设备验收 | **0/5 场景**（CG／菜单／选档／建角／村庄）；没有可运行的游戏 VPK |
@@ -35,7 +35,7 @@
 - **内存**：`GuestCreateSharedMemory`／`TransferMemory`／Physical 等返回非 0（无 fake 句柄）。
 - **FS**：cmd22、临时文件 live 时 Commit、journal 递归 Delete／Clean、同 root 并行挂载均显式非 0。
 - **图形**：NVN 场景提取、完整材质库与 uniform 逆向未完成；当前是资产直读的 GXM 诊断场景，不是原版游戏渲染流程。
-- **骨骼**：em071 的69 prim／10512顶点已按完整FVF解出原始骨索引与权重。**用户已确认最后切换的ASSET f32＋own-vertices pivot＋measured-only骨线与龙体拟合**，本轮以此为固定目标并移除其他绑定诊断切换。最后日志的variant7不作用于own-vertices，不能误记为chain-fit验收。方法见[图形路线](graphics.md#已确认的-em071-身体骨线拟合方法)。pivot均值不等于已证明的原始inverse-bind；动作仍为procedural，LMT原版动作未解。旧“9044顶点无权重／需从144 B块补权重”是解码误判；未知FVF明确拒绝。推导权重保留为历史备选，**地图与龙体纹理目测均不匹配，尚未验收**。
+- **骨骼**：em071 的69 prim／10512顶点已按完整FVF解出原始骨索引与权重。**用户已确认最后切换的ASSET f32＋own-vertices pivot＋measured-only骨线与龙体拟合**，当前已固定此组合并移除其他绑定诊断切换。最后日志的variant7不作用于own-vertices，不能误记为chain-fit验收。方法见[图形路线](graphics.md#已确认的-em071-身体骨线拟合方法)。pivot均值不等于已证明的原始inverse-bind；动作仍为procedural，LMT原版动作未解。旧“9044顶点无权重／需从144 B块补权重”是解码误判；未知FVF明确拒绝。推导权重保留为历史备选，**旧版地图与龙体纹理目测均不匹配；新原生布局修正版完成主机检查，实机未验**。
 - **入口**：游戏启动链（`rt_boot_start`）在归档里，但没有被当前入口调用；恢复它需要先定纹理路线。
 
 ## 4. 设备上真实跑过什么
@@ -54,7 +54,9 @@
 | 骨架 t=0 蒙皮无静止变形：`vertices bit-identical 10512/10512`；`skin matrix identity 48/56 (max |S-I|=0.000)`（其余 8 个是相对偏移逐层累加的浮点舍入） | `debug/aot.log`（v50，chain-fit variant=7） |
 | 旧仅1468顶点绑定方案未达到整只龙绑定，用户反馈身体仍未跟随；推导权重后被用户认可为备选 | 用户实机反馈；不作为原版资产绑定通过证据 |
 | 用户最后认可组合：ASSET f32 direct node rows，coverage10512/10512；own-vertices pivot，measured-only=yes，55骨段；身体／骨线拟合通过。仍是procedural动作，不表示原版动画验收 | `docs/evidence/scene-native-layout-v1/accepted-v53-capture-v1/`保存的设备日志＋用户明确确认 |
-| 龙与地图纹理目测不匹配；完整地图区域组成、顶点/UV声明、材质主色表与采样布局正在重新核对，未产出纹理修正版VPK | 用户实机反馈；不能用GXM初始化／Draw rc0替代视觉验收 |
+| 旧版龙与地图纹理目测不匹配，原因含UV误读、龙单表覆盖多材质、Switch blocklinear字节直接按线性采样、铺砖UV被CLAMP | 用户实机反馈＋原始MOD/MFX/MRL/TEX复算；原失败不改判 |
+| 当前m24d/a01全区静态主体：五MOD／43地图材质mesh＋一条蒙皮流的5个龙材质批次，46纹理，SDL放置c00/c01；原生UV0、BC离线去块、ABGR＋REPEAT，零截断。落点空间硬门及float32反读通过 | [场景整合证据](evidence/scene-native-layout-v1/README.md)：正式生成、Vita编译链接、VPK检查rc0；**新画面实机待验** |
+| 完整草层、items/effects、完整雾／光照／lightmap、材质alpha规则与原版LMT尚未实现；不能把五MOD静态主体称作完整原版效果 | 同上；不以猜测草或替代菜单冒充完成 |
 | `sceGxmDraw` 返回未公开码 `0x805b001f`（纹理数据指向 `.rodata`）；v34 改 CDRAM 暂存，**读数待回** | 同上 |
 | `sceGxmInitialize` 带 `EXTENDED_FORMAT` 被拒 `0x805b0003`；DEFAULT 下调用 ETC1 纹理初始化直接崩进程 | 同上 |
 

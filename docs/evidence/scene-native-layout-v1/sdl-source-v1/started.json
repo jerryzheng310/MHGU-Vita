@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "import sys,struct\nsys.path.insert(0,\"tools/mhxx\");import arc\nA=arc.Arc(\"references/repacks/switch_pack/updated/romfs/nativeNX/arc/stage/m24d/a01.arc\")\nfor e in A.entries:\n if e.type_hash!=0x4c0db839:continue\n d=A.member_data(e);print(\"SDL\",e.name,\"bytes\",len(d),\"header\",d[:24].hex(\" \"),\"u32\",struct.unpack_from(\"<6I\",d,0))\n if e.name.endswith(\"-a01\"):\n  for i in (11,12,13,26,27,28):\n   r=struct.unpack_from(\"<8I\",d,24+i*32);print(\"record\",i,\"words\",r,\"tail\",d[r[7]:r[7]+32].hex(\" \"))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-11T17:34:52.766195Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

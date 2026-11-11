@@ -1,0 +1,23 @@
+MFX 0xb0983013 12 IASkinBridge1wt UV0 None
+MFX 0xdb7da014 16 IASkinBridge2wt UV0 None
+MFX 0xcb68015 20 IASkinBridge4wt UV0 None
+MFX 0xa8fab018 20 IASkinTB1wt UV0 16
+MFX 0xa013501f 28 IASkinTBC2wt UV0 16
+MFX 0x77d87024 32 IASkinTBC4wt UV0 20
+MFX 0xd877801b 32 IASkinTBNLA1wt UV0 16
+MFX 0x707fb01c 36 IASkinTBCNLA1wt UV0 16
+MFX 0xb3921020 36 IASkinTBNLA2wt UV0 20
+MFX 0x1b9a2021 40 IASkinTBCNLA2wt UV0 20
+MFX 0x64593025 40 IASkinTBNLA4wt UV0 20
+MFX 0xcc510026 44 IASkinTBCNLA4wt UV0 20
+MFX 0x207d603b 24 IANonSkinBC UV0 16
+MFX 0x49b4f02d 28 IANonSkinTBC UV0 20
+member enemy\em071\em071_00\mod\em071_00 prims 69
+enemy/em071_00.arc {"no_uv_prims": 17, "no_uv_vertices": 1727, "prims": 69, "tile_uv_vertices": 127, "uv_prims": 52, "uv_vertices": 8785, "vertices": 10512}
+member stage\m24d\m24a01d\m24a01d-sky prims 1
+member stage\m24d\m24a01d\m24a01d-a00 prims 3
+member stage\m24d\m24a01d\m24a01d-c00 prims 1
+member stage\m24d\m24a01d\m24a01d-c01 prims 2
+member stage\m24d\m24a01d\m24a01d prims 67
+stage/m24d/a01.arc {"prims": 74, "tile_uv_vertices": 57192, "uv_prims": 74, "uv_vertices": 82702, "vertices": 82702}
+native layout source checks passed; no generated files written

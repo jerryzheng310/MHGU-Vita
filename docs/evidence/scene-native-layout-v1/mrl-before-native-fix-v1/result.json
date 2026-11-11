@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/scene-native-layout-v1/mrl-before-native-fix-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json\np=Path(\"tools/mhxx/mrl_bind.py\");s=p.stat();b=p.read_bytes();d=Path(\"build/vita-scene/native-layout-v1/mrl-before-native-fix\");d.mkdir(parents=True,exist_ok=False)\nwith (d/\"mrl_bind.py\").open(\"xb\") as f:f.write(b)\nr={\"path\":str(p),\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"mtime_ns\":s.st_mtime_ns,\"snapshot\":str(d/\"mrl_bind.py\")}\nwith (d/\"manifest.json\").open(\"x\") as f:json.dump(r,f,indent=2)\nprint(json.dumps(r))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1226482,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-11T17:20:48.781230Z",
+  "finished_utc": "2026-11-11T17:20:48.819574Z",
+  "elapsed_seconds": 0.037835,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 245,
+    "sha256": "1251d1dd75a6e08e5f4f3c2f996db02f7ce68d75486434932f4eca9ab6452933"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

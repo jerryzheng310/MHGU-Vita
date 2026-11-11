@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/scene-native-layout-v1/helper-modes-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json,stat\nD=Path(\"build/vita-scene/native-layout-v1/helpers-before-mode\");D.mkdir(parents=True,exist_ok=False);R=[]\nfor name in (\"tex_blocklinear.py\",\"scene_layout.py\"):\n p=Path(\"tools/mhxx\")/name;s=p.stat();b=p.read_bytes()\n with (D/name).open(\"xb\") as f:f.write(b)\n r={\"path\":str(p),\"sha256\":hashlib.sha256(b).hexdigest(),\"bytes\":len(b),\"mtime_ns\":s.st_mtime_ns,\"mode_before\":oct(stat.S_IMODE(s.st_mode))};R.append(r)\n if b.startswith(b\"#!\"):p.chmod(stat.S_IMODE(s.st_mode)|0o111)\n assert p.read_bytes()==b;print(json.dumps(r));print(\"mode_after\",oct(stat.S_IMODE(p.stat().st_mode)))\nwith (D/\"manifest.json\").open(\"x\") as f:json.dump(R,f,indent=2)\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1231531,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-11T17:48:14.843078Z",
+  "finished_utc": "2026-11-11T17:48:14.875961Z",
+  "elapsed_seconds": 0.032356,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 416,
+    "sha256": "a6df8935ea09af78b92ad569ea9bd076954916b7025bdd88fc3b42c489e5432e"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

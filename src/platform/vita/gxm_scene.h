@@ -29,11 +29,25 @@
  * fragment), and duplicates the small block/patcher setup the menu already proved on
  * hardware.  It does not touch the menu's pipeline.
  *
- * v53 (aot diagnostic-v53): the default skin weights are the original asset floats decoded
- * by the complete FVF (scene_pack_skin_f32, 4 x f32 per mesh0 vertex, with direct node
- * rows in scene_pack_skin).  The u8 weight bytes are a legacy bridge, not an input to
- * asset skinning.  SELECT switches to a separate derived mode (nearest bone segments),
- * which is logged as derived and never mixed with or called asset weights. */
+ * v53: the skin weights are the original asset floats decoded by the complete FVF
+ * (scene_pack_skin_f32, 4 x f32 per mesh0 vertex, with direct node rows in
+ * scene_pack_skin).  The u8 weight bytes are a legacy bridge, not an input to asset
+ * skinning.
+ *
+ * v54 (aot diagnostic-v54) freezes the configuration the user accepted on device: asset f32
+ * direct rows are the only weights, the pivots are the packer's own-vertex dominant
+ * centroids, and bone edges are measured-only.  own-vertices does not use the old axis
+ * variant/sign values and is not the chain fit; the user confirmed the deformation aligns
+ * with the dragon, not that these are the original joints.
+ *
+ * Native scene integration (same v54 stamp): the actor keeps its 10,512 vertices, asset f32
+ * weights and own-vertex pivots, but its visible indices are split into five per-material
+ * batches that sample five MRL sheets; UV0 comes from the FVF layout table
+ * (tools/mhxx/vertex_layout.py), never a byte scan or a derived sphere.  The stage is the
+ * fixed stage/m24d/a01.arc (five MODs, SDL-placed c00/c01), its TEX payload is
+ * de-block-linearized offline to tight row-major BC1/BC3 and uploaded with TextureInitLinear
+ * only.  Grass PGRS, items/effects, fog/lightmap and the remaining material-alpha rules are
+ * not implemented; the motion is still procedural. */
 #ifndef MHGU_GXM_SCENE_H
 #define MHGU_GXM_SCENE_H
 
@@ -59,6 +73,12 @@
  * packer's slot cap (STAGE_TEXTURE_MAX + 1) follow, and gxm_scene_show() still refuses a pack
  * that exceeds it instead of indexing past the array. */
 #define GXM_SCENE_TEXTURE_COUNT 64u
+
+/* Every packed sheet is tight row-major BC1/BC3 (tools/mhxx/tex_blocklinear.py) and is
+ * uploaded with sceGxmTextureInitLinear only; the packer refuses an unknown TEX layout
+ * instead of handing Switch block-linear bytes to a Tiled/Swizzled init.  Scene sheets use
+ * REPEAT because stage/actor UVs tile (negative and >1 values are original data); the CPU
+ * sky-gradient and white overlay tile keep CLAMP. */
 
 /* The pack layout is produced by tools/mhxx/ubc_pack.py; keep the field order in sync. */
 typedef struct GxmSceneMesh {
@@ -86,7 +106,21 @@ typedef struct GxmSceneTexture {
     unsigned int flags;
 } GxmSceneTexture;
 
-#define GS_TEX_FLAG_ALPHA_MASK 0x1u
+/* One contiguous index range of meshes[0] that samples one sheet.  All batches use the
+ * SAME dynamic skin vertex stream (the posed mesh0 vertices) and meshes[0].model; the
+ * renderer only changes the texture and the index range.  index_offset is a byte offset
+ * from meshes[0].index_offset and is u16-aligned; every index is < meshes[0].vertex_count,
+ * so the 10,512-vertex / skin / pivot tables are untouched by the split. */
+typedef struct GxmSceneActorBatch {
+    unsigned int index_offset;
+    unsigned int index_count;
+    unsigned int texture_index;
+    unsigned int reserved;
+} GxmSceneActorBatch;
+
+#define GS_TEX_FLAG_ALPHA_MASK 0x1u /* BC3 white sheet: alpha is the image, draw blended */
+#define GS_TEX_FLAG_CUTOUT 0x2u     /* BC1 3-colour blocks: alpha is a cutout, draw blended */
+#define GS_TEX_FLAG_SKY 0x4u        /* sky/cloud/haze sheet: background pass, no depth write */
 
 typedef struct GxmScenePack {
     const unsigned char *blob;
@@ -99,9 +133,9 @@ typedef struct GxmScenePack {
        skin     one 8-byte row per meshes[0] vertex, in blob order: 4 x u8 DIRECT node row
                 + 4 x u8 legacy bridge weight (0 weight = slot unused).  v53 asset
                 skinning does not consume the bridge weight.
-       skin_f32 v53: 4 x original f32 asset weight per meshes[0] vertex, blob order.
-                NULL, or a non-full asset count, means asset mode must be refused rather
-                than filled from another source.
+       skin_f32 v53/v54: 4 x original f32 asset weight per meshes[0] vertex, blob order.
+                NULL, or a non-full asset count, means the scene is refused rather than
+                filled from another source.  This is the only runnable skinning path.
        pivots   node_count xyz in raw mesh0 space -- v43: the centroid of the vertices
                 whose dominant weight names that node, never a fitted cloud
        parents  node_count parent indices, 255 = root (parents come before children)
@@ -114,9 +148,9 @@ typedef struct GxmScenePack {
     const float *pivots;
     const unsigned char *parents;
     unsigned int node_count;
-    /* v49: the raw rest chain (chain units) and the raw mesh0 bbox.  The node->mesh mapping
-     * is not solved, so the renderer builds the bbox-fitted pivot variant from these at
-     * runtime; see gs_pivots_build. */
+    /* v49: the raw rest chain (chain units) and the raw mesh0 bbox, kept in the pack for
+     * provenance.  v54: the renderer no longer builds the bbox-fitted variant from these;
+     * the accepted pivot table is pack->pivots (own-vertices, no axis variant). */
     const float *chain;
     const float *mesh0_bbox;
     /* v42 stage merge + UV diagnosis, all written by the packer into scene_pack_data.h and
@@ -153,6 +187,20 @@ typedef struct GxmScenePack {
        the bbox centre.  A bone edge is drawn only when both of its ends are 1 -- an edge to an
        inherited pivot is a line to a place the joint is not, and v44 drew 32 of those. */
     const unsigned char *pivot_measured;
+    /* Native actor draw: meshes[0] is still one 10,512-vertex skinned mesh, but its visible
+       indices are grouped by MRL material sheet into actor_batches (five on the fixed pack:
+       em071_01/05/02/07/04_BM).  actor_prim_count is every prim that keeps its vertices;
+       actor_bridge_prims is the 17 no-UV0 bridge prims whose vertices/skin stay in the
+       table but whose (zero-area) indices are not in the main-colour draw.  Stage scene
+       exclusions (Scene_Material, no MRL sheet) are counted in stage_scene_prims.  The
+       playable-core bbox is in model space and gives the camera its default target/scale;
+       the sky and every map component still use the same model matrix. */
+    const GxmSceneActorBatch *actor_batches;
+    unsigned int actor_batch_count;
+    unsigned int actor_prim_count;
+    unsigned int actor_bridge_prims;
+    unsigned int stage_scene_prims;
+    const float *stage_playable_bbox;
 } GxmScenePack;
 
 typedef enum GxmSceneStatus {
@@ -169,9 +217,11 @@ typedef enum GxmSceneStatus {
  * matrix -- the skeleton and the surface are one chain with nothing inserted.  The motion
  * is generated at runtime; none of it is the asset's own animation.
  *
- * v53: mesh0 uses the original asset f32 weights by default, with the node ids taken
- * directly from the scene_pack_skin rows.  SELECT switches to the explicitly separate
- * derived mode; the log names the active source every time it changes.
+ * v54: mesh0 uses the original asset f32 weights, with the node ids taken directly from the
+ * scene_pack_skin rows, and the pivot table is fixed to the accepted own-vertex centroids
+ * with measured-only bone edges.  There is no runtime binding switch: a missing/incomplete
+ * asset table refuses the scene.  CROSS freezes/resumes the procedural motion for the still
+ * comparison; the right stick orbits and L+R+Start exits.
  *
  * v41: the whole 3D content goes through one projection whose row 1 is negated (the device
  * showed the stage and the monster upside down), the pack's sky sheet is drawn first as a

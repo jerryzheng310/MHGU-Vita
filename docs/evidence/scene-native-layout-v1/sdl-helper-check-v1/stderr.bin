@@ -1,0 +1,5 @@
+Traceback (most recent call last):
+  File "<string>", line 8, in <module>
+    C=s.camera_check_pos(members);print("camera_check_pos",json.dumps(C,sort_keys=True));assert C["pos"]==[2280.,0.,1600.]
+                                                                                                ~^^^^^^^
+TypeError: tuple indices must be integers or slices, not str

@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/scene-native-layout-v1/generated-before-v54-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json\nroot=Path(\"/root/MHGU-Vita\");d=root/\"build/vita-scene/native-layout-v1/generated-before-v54\";d.mkdir(parents=True,exist_ok=False);R=[]\nfor rel in [\"build/vita-skin/em071_00.skin.json\",\"build/vita-ubc-scene/pack-v1/pack.bin\",\"build/vita-ubc-scene/pack-v1/manifest.json\",\"src/platform/vita/scene_pack_data.h\"]:\n p=root/rel;s=p.stat();t=d/rel;t.parent.mkdir(parents=True,exist_ok=True);h=hashlib.sha256();size=0\n with p.open(\"rb\") as src,t.open(\"xb\") as out:\n  while b:=src.read(1024*1024):out.write(b);h.update(b);size+=len(b)\n r={\"path\":rel,\"bytes\":size,\"sha256\":h.hexdigest(),\"mtime_ns\":s.st_mtime_ns,\"snapshot\":str(t)};R.append(r);print(json.dumps(r))\nwith (d/\"manifest.json\").open(\"x\") as f:json.dump(R,f,indent=2)\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1230379,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-11T17:41:01.253131Z",
+  "finished_utc": "2026-11-11T17:41:01.633704Z",
+  "elapsed_seconds": 0.379793,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 1214,
+    "sha256": "ae7e5d2a59d1284e9942587afac508deebfdb351b43526d81aa35247164ddf1b"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

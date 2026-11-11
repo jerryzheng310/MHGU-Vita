@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/scene-native-layout-v1/post-child-source-audit-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json,shutil\nroot=Path(\"/root/MHGU-Vita\");out=root/\"docs/evidence/scene-native-layout-v1/post-child-source-audit-v1\";dest=root/\"build/vita-scene/native-layout-v1/post-child-source-audit\";dest.mkdir(parents=True,exist_ok=False)\ndef digest(p):\n h=hashlib.sha256()\n with p.open(\"rb\") as f:\n  while b:=f.read(1024*1024):h.update(b)\n return h.hexdigest()\nrecords=[]\nfor rel in (\"tools/mhxx/ubc_pack.py\",\"tools/mhxx/mrl_bind.py\",\"tools/mhxx/vertex_layout.py\",\"tools/mhxx/tex_blocklinear.py\",\"tools/mhxx/scene_layout.py\",\"src/platform/vita/gxm_scene.c\",\"src/platform/vita/gxm_scene.h\",\"src/platform/vita/aot_main.c\"):\n p=root/rel;s=p.stat();b=p.read_bytes();q=dest/rel;q.parent.mkdir(parents=True,exist_ok=True)\n with q.open(\"xb\") as f:f.write(b)\n records.append({\"path\":rel,\"sha256\":hashlib.sha256(b).hexdigest(),\"bytes\":len(b),\"mtime_ns\":s.st_mtime_ns,\"snapshot\":str(q)})\nwith (dest/\"manifest.json\").open(\"x\") as f:json.dump(records,f,indent=2)\nbase=json.loads((root/\"build/vita-scene/native-layout-v1/generated-before-v54/manifest.json\").read_text());checks=[]\nfor r in base:\n p=root/r[\"path\"];checks.append({\"path\":r[\"path\"],\"unchanged_sha256\":digest(p)==r[\"sha256\"],\"unchanged_mtime\":p.stat().st_mtime_ns==r[\"mtime_ns\"]})\nprint(\"prior_project_generated_artifacts\",json.dumps(checks));assert all(r[\"unchanged_sha256\"] and r[\"unchanged_mtime\"] for r in checks)\nsession=Path(\"/root/.pi/agent/sessions/--root-MHGU-Vita--/2026-11-10T10-25-33-726Z_01a1c4fd-dc1c-72f1-9ec5-3cfa35178702/1f3f88f4-e1ac-4b8c-8829-309884d01fe2/run-0/session.jsonl\");s=session.stat();b=session.read_bytes()\nwith (dest/\"subagent-session.jsonl\").open(\"xb\") as f:f.write(b)\nmeta={\"session\":str(session),\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"mtime_ns\":s.st_mtime_ns,\"snapshot\":str(dest/\"subagent-session.jsonl\"),\"boundary_violation\":\"Three unapproved /tmp full generations; later rm -rf /tmp/ubc-smoke.*; temporary raw evidence deleted, not accepted or reconstructable as original evidence\"}\nwith (out/\"source-and-session.json\").open(\"x\") as f:json.dump({\"sources\":records,\"session\":meta,\"generated_artifact_checks\":checks},f,indent=2)\nprint(\"source_snapshots\",len(records));print(\"session_preserved\",json.dumps(meta));print(\"No cleanup or replay performed\")\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1235058,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-11T18:10:25.414680Z",
+  "finished_utc": "2026-11-11T18:10:25.768697Z",
+  "elapsed_seconds": 0.353589,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 1111,
+    "sha256": "8389233c4ed87b28ff890125f8dee3ebffeab83a5835ba839e3ea8deba2bcb29"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

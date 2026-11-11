@@ -1,0 +1,7 @@
+gate 'aot diagnostic-v54': 1
+gate 'native UV0 from the FVF layout table': 1
+gate 'TEX de-block-linearized': 1
+gate 'NOT chain-fit and NO axis variant': 1
+title patched: 'MHGU Vita Scene Probe53' -> 'MHGU Vita Scene Probe54' (2 entries)
+vpk build/vita-vpk/experimental-v94/MHGU-Scene54.vpk 88313604 bytes
+sha256 d2f0fe0cc70aa3c86678bd4b6e1f62d591ceef9e04406b1c35dbf22fdc3e4012

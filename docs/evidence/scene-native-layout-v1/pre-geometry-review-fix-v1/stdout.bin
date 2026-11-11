@@ -1,0 +1,2 @@
+{"path": "tools/mhxx/ubc_pack.py", "sha256": "8d386d753ba0090821a2ed1e7f1f5dced80ab0e07b8ce1897c2cb7fc8a57cd80", "bytes": 206062, "mtime_ns": 1794420355670188897, "snapshot": "build/vita-scene/native-layout-v1/before-geometry-review-fix/tools/mhxx/ubc_pack.py"}
+{"path": "src/platform/vita/gxm_scene.c", "sha256": "821a13fe91ce16e1cb71d32eb28f2a60df2ffcc37c514d9415f2e754300eb0cb", "bytes": 147800, "mtime_ns": 1794419368073260851, "snapshot": "build/vita-scene/native-layout-v1/before-geometry-review-fix/src/platform/vita/gxm_scene.c"}

@@ -1,0 +1,60 @@
+RUF023 [*] `SdlRecord.__slots__` is not sorted
+  --> tools/mhxx/scene_layout.py:57:17
+   |
+56 |   class SdlRecord:
+57 |       __slots__ = ('index', 'type', 'parent', 'name_offset', 'name_hash', 'vs', 've', 'name',
+   |  _________________^
+58 | |                  'offset')
+   | |__________________________^
+59 |
+60 |       def __init__(self, index, type_hash, parent, name_offset, name_hash, vs, ve, name):
+   |
+help: Apply a natural sort to `SdlRecord.__slots__`
+   |
+56 | class SdlRecord:
+   -     __slots__ = ('index', 'type', 'parent', 'name_offset', 'name_hash', 'vs', 've', 'name',
+   -                  'offset')
+57 +     __slots__ = (
+58 +         'index',
+59 +         'name',
+60 +         'name_hash',
+61 +         'name_offset',
+62 +         'offset',
+63 +         'parent',
+64 +         'type',
+65 +         've',
+66 +         'vs',
+67 +     )
+68 |
+   |
+
+RUF023 [*] `Sdl.__slots__` is not sorted
+  --> tools/mhxx/scene_layout.py:78:17
+   |
+77 | class Sdl:
+78 |     __slots__ = ('member', 'size', 'count', 'string_base', 'records')
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+79 |
+80 |     def __init__(self, member, size, count, string_base, records):
+   |
+help: Apply a natural sort to `Sdl.__slots__`
+   |
+77 | class Sdl:
+   -     __slots__ = ('member', 'size', 'count', 'string_base', 'records')
+78 +     __slots__ = ('count', 'member', 'records', 'size', 'string_base')
+79 |
+   |
+
+PLR0124 Name compared with itself, consider replacing `v == v`
+   --> tools/mhxx/scene_layout.py:131:16
+    |
+129 |                                f'3-float payload at ve={rec.ve:#x}')
+130 |     values = struct.unpack_from('<3f', data, rec.ve)
+131 |     if not all(v == v and abs(v) != float('inf') for v in values):
+    |                ^
+132 |         raise SceneLayoutError(f'{sdl.member}: {rec.name} at record {rec.index} is not '
+133 |                                f'finite: {values}')
+    |
+
+Found 3 errors.
+[*] 2 fixable with `--fix`.

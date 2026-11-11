@@ -1,0 +1,205 @@
+mrl_bind: references/repacks/switch_pack/updated/romfs/nativeNX/arc/stage/m24d/a01.arc
+  pairs (MRL + MOD share one member path): 5
+
+  == m24a01d-sky  (1068 B MRL, 1 prims, 1 MOD materials)
+     header: count_a=34 material_records=1 textures=1 section1=0x1c section2=0x68
+     texture list (MRL order == arc TEX order: False):
+        0 m24a01d-sky09_BM
+     material suffix table (1 MOD materials):
+        0 XfBAW_1__m00_8           m00_8
+     suffix numbers: min=8 max=8 distinct=1 -> is NOT a texture index (texture_count=1)
+     records matched to a MOD material by crc32 name hash: 1/1
+     parameter blocks: sizes {'0x320': 1}, 1 distinct byte image(s)
+       material  0 XfBAW_1__m00_8           -> texture 0 m24a01d-sky09_BM
+     binding: 1/1 records name a sheet, 1/1 sheets referenced [block byte +0x58 (608-byte block) / +0x7C (800-byte block), 1-based, minus one]
+     scan: 1 texture: no field can discriminate
+     per-prim u16@+0x08 high byte: {11: 1}
+
+  == m24a01d-a00  (2272 B MRL, 3 prims, 3 MOD materials)
+     header: count_a=34 material_records=3 textures=3 section1=0x1c section2=0x100
+     texture list (MRL order == arc TEX order: False):
+        0 m24a01d-ki00_BM
+        1 m24a01d-iseki08_BM
+        2 m24a01d-iwa01_BM
+     material suffix table (3 MOD materials):
+        0 XfB_W_0__m00_1           m00_1
+        1 XfB_W_0__m00_9           m00_9
+        2 XfB_W_0__m00_8           m00_8
+     suffix numbers: min=1 max=9 distinct=3 -> is NOT a texture index (texture_count=3)
+     records matched to a MOD material by crc32 name hash: 3/3
+     parameter blocks: sizes {'0x260': 3}, 3 distinct byte image(s)
+       material  0 XfB_W_0__m00_1           -> texture 0 m24a01d-ki00_BM
+       material  1 XfB_W_0__m00_9           -> texture 1 m24a01d-iseki08_BM
+       material  2 XfB_W_0__m00_8           -> texture 2 m24a01d-iwa01_BM
+     binding: 3/3 records name a sheet, 3/3 sheets referenced [block byte +0x58 (608-byte block) / +0x7C (800-byte block), 1-based, minus one]
+     scan: no u8/u16/u32 in the 3 records or their parameter blocks holds a value set inside 0..2 with >= 4 distinct values: the decoded binding is the single block byte at +0x58 / +0x7C (see TEXTURE_INDEX_OFFSET)
+     per-prim u16@+0x08 high byte: {0: 3}
+
+  == m24a01d-c00  (976 B MRL, 1 prims, 1 MOD materials)
+     header: count_a=34 material_records=1 textures=1 section1=0x1c section2=0x68
+     texture list (MRL order == arc TEX order: False):
+        0 m24a01d-aptnos00_BM
+     material suffix table (1 MOD materials):
+        0 XfB_W_0__m00_20          m00_20
+     suffix numbers: min=20 max=20 distinct=1 -> is NOT a texture index (texture_count=1)
+     records matched to a MOD material by crc32 name hash: 1/1
+     parameter blocks: sizes {'0x320': 1}, 1 distinct byte image(s)
+       material  0 XfB_W_0__m00_20          -> texture 0 m24a01d-aptnos00_BM
+     binding: 1/1 records name a sheet, 1/1 sheets referenced [block byte +0x58 (608-byte block) / +0x7C (800-byte block), 1-based, minus one]
+     scan: 1 texture: no field can discriminate
+     per-prim u16@+0x08 high byte: {0: 1}
+
+  == m24a01d-c01  (1904 B MRL, 2 prims, 2 MOD materials)
+     header: count_a=34 material_records=2 textures=2 section1=0x1c section2=0xb4
+     texture list (MRL order == arc TEX order: False):
+        0 m24a01d-hatisu_BM
+        1 m24a01d-ki_miki_BM
+     material suffix table (2 MOD materials):
+        0 XfB_W_0__m00_17          m00_17
+        1 XfB_W_0__m00_21          m00_21
+     suffix numbers: min=17 max=21 distinct=2 -> is NOT a texture index (texture_count=2)
+     records matched to a MOD material by crc32 name hash: 2/2
+     parameter blocks: sizes {'0x320': 2}, 2 distinct byte image(s)
+       material  0 XfB_W_0__m00_17          -> texture 1 m24a01d-ki_miki_BM
+       material  1 XfB_W_0__m00_21          -> texture 0 m24a01d-hatisu_BM
+     binding: 2/2 records name a sheet, 2/2 sheets referenced [block byte +0x58 (608-byte block) / +0x7C (800-byte block), 1-based, minus one]
+     scan: no u8/u16/u32 in the 2 records or their parameter blocks holds a value set inside 0..1 with >= 4 distinct values: the decoded binding is the single block byte at +0x58 / +0x7C (see TEXTURE_INDEX_OFFSET)
+     per-prim u16@+0x08 high byte: {0: 2}
+
+  == m24a01d  (34836 B MRL, 67 prims, 44 MOD materials)
+     header: count_a=34 material_records=43 textures=36 section1=0x1c section2=0xacc
+     texture list (MRL order == arc TEX order: False):
+        0 m24a01d-enkei02_BM
+        1 m24a01d-enkei01_BM
+        2 m24a01d-sky07_BM
+        3 m24a01d-kaidan_BM
+        4 m24a01d-gake01_BM
+        5 m24a01d-rock01_BM
+        6 m24a01d-wall01_BM
+        7 m24a01d-mud03_BM
+        8 m24a01d-ki00_BM
+        9 m24a01d-iwa00_BM
+       10 m24a01d-iseki05_BM
+       11 m24a01d-jimen03_BM
+       12 m24a01d-mud01_BM
+       13 m24a01d-jimen02_BM
+       14 m24a01d-iseki00_BM
+       15 m24a01d-koke00_BM
+       16 m24a01d-iseki07_BM
+       17 m24a01d-sky02_BM
+       18 m24a01d-sky09_BM
+       19 m24a01d-kumo01_BM
+       20 m24a01d-kiri00_BM
+       21 m24a01d-kumo03_BM
+       22 m24a01d-kiri01_BM
+       23 m24a01d-sirusi_BM
+       24 m24a01d-jimen05_BM
+       25 m24a01d-tuta01_BM
+       26 m24a01d-jimen04_BM
+       27 m24a01d-enkei04_BM
+       28 m24a01d-rock03_BM
+       29 m24a01d-wall03_BM
+       30 m24a01d-enkei03_BM
+       31 m24a01d-tuta00_BM
+       32 m24a01d-sky06_BM
+       33 m24a01d-sky03_BM
+       34 m24a01d-sky04_BM
+       35 m24a01d-sky05_BM
+     material suffix table (44 MOD materials):
+        0 XfB_W_0__m00_15          m00_15
+        1 XfB_W_0__m00_            m00_
+        2 XfBAW_1__m00_            m00_
+        3 XfB_W_0__m00_3           m00_3
+        4 XfBAW_1__m00_17          m00_17
+        5 XfBAW_1__m00_19          m00_19
+        6 XfB_W_0__m00_12          m00_12
+        7 XfBAW_1__m00_15          m00_15
+        8 XfBAW_1__m00_11          m00_11
+        9 XfB_W_0__m00_7           m00_7
+       10 XfB_W_0__m00_6           m00_6
+       11 XfBAW_1__m00_7           m00_7
+       12 XfBAW_1__m00_6           m00_6
+       13 XfBAW_1__m00_1           m00_1
+       14 XfBAW_1__m00_5           m00_5
+       15 XfBAW_1__m00_4           m00_4
+       16 XfB_W_0__m00_10          m00_10
+       17 XfB_W_0__m00_5           m00_5
+       18 XfB_W_0__m00_2           m00_2
+       19 XfB_W_0__m00_14          m00_14
+       20 XfBAW_1__m00_21          m00_21
+       21 XfBAW_1__m00_22          m00_22
+       22 XfBAW_1__m00_20          m00_20
+       23 XfBAW_1__m00_23          m00_23
+       24 XfBAW_1__m00_10          m00_10
+       25 XfBAW_1__m00_18          m00_18
+       26 XfBAW_1__m00_9           m00_9
+       27 XfBAW_1__m00_24          m00_24
+       28 XfBAW_1__m00_14          m00_14
+       29 XfBAW_1__m00_16          m00_16
+       30 XfBAW_1__m00_25          m00_25
+       31 XfBAW_1__m00_12          m00_12
+       32 XfB_W_0__m00_4           m00_4
+       33 XfB_W_0__m00_13          m00_13
+       34 XfB_W_0__m00_11          m00_11
+       35 XfBAW_1__m00_3           m00_3
+       36 XfB_W_0__m00_1           m00_1
+       37 XfB_W_0__m00_19          m00_19
+       38 XfB_W_0__m00_18          m00_18
+       39 XfBAW_1__m00_13          m00_13
+       40 XfBAW_1__m00_2           m00_2
+       41 XfBAW_1__m00_26          m00_26
+       42 XfB_W_0__m00_16          m00_16
+       43 Scene_Material           m00_-
+     suffix numbers: min=1 max=26 distinct=25 -> IS a texture index (texture_count=36)
+     records matched to a MOD material by crc32 name hash: 43/43
+     parameter blocks: sizes {'0x260': 27, '0x320': 16}, 38 distinct byte image(s)
+       material  0 XfB_W_0__m00_15          -> texture 6 m24a01d-wall01_BM
+       material  1 XfB_W_0__m00_            -> texture 0 m24a01d-enkei02_BM
+       material  2 XfBAW_1__m00_            -> texture 17 m24a01d-sky02_BM
+       material  3 XfB_W_0__m00_3           -> texture 1 m24a01d-enkei01_BM
+       material  4 XfBAW_1__m00_17          -> texture 1 m24a01d-enkei01_BM
+       material  5 XfBAW_1__m00_19          -> texture 23 m24a01d-sirusi_BM
+       material  6 XfB_W_0__m00_12          -> texture 9 m24a01d-iwa00_BM
+       material  7 XfBAW_1__m00_15          -> texture 21 m24a01d-kumo03_BM
+       material  8 XfBAW_1__m00_11          -> texture 20 m24a01d-kiri00_BM
+       material  9 XfB_W_0__m00_7           -> texture 11 m24a01d-jimen03_BM
+       material 10 XfB_W_0__m00_6           -> texture 4 m24a01d-gake01_BM
+       material 11 XfBAW_1__m00_7           -> texture 6 m24a01d-wall01_BM
+       material 12 XfBAW_1__m00_6           -> texture 30 m24a01d-enkei03_BM
+       material 13 XfBAW_1__m00_1           -> texture 27 m24a01d-enkei04_BM
+       material 14 XfBAW_1__m00_5           -> texture 28 m24a01d-rock03_BM
+       material 15 XfBAW_1__m00_4           -> texture 29 m24a01d-wall03_BM
+       material 16 XfB_W_0__m00_10          -> texture 16 m24a01d-iseki07_BM
+       material 17 XfB_W_0__m00_5           -> texture 5 m24a01d-rock01_BM
+       material 18 XfB_W_0__m00_2           -> texture 7 m24a01d-mud03_BM
+       material 19 XfB_W_0__m00_14          -> texture 12 m24a01d-mud01_BM
+       material 20 XfBAW_1__m00_21          -> texture 35 m24a01d-sky05_BM
+       material 21 XfBAW_1__m00_22          -> texture 34 m24a01d-sky04_BM
+       material 22 XfBAW_1__m00_20          -> texture 32 m24a01d-sky06_BM
+       material 23 XfBAW_1__m00_23          -> texture 33 m24a01d-sky03_BM
+       material 24 XfBAW_1__m00_10          -> texture 15 m24a01d-koke00_BM
+       material 25 XfBAW_1__m00_18          -> texture 22 m24a01d-kiri01_BM
+       material 26 XfBAW_1__m00_9           -> texture 18 m24a01d-sky09_BM
+       material 27 XfBAW_1__m00_24          -> texture 22 m24a01d-kiri01_BM
+       material 28 XfBAW_1__m00_14          -> texture 19 m24a01d-kumo01_BM
+       material 29 XfBAW_1__m00_16          -> texture 18 m24a01d-sky09_BM
+       material 30 XfBAW_1__m00_25          -> texture 25 m24a01d-tuta01_BM
+       material 31 XfBAW_1__m00_12          -> texture 31 m24a01d-tuta00_BM
+       material 32 XfB_W_0__m00_4           -> texture 2 m24a01d-sky07_BM
+       material 33 XfB_W_0__m00_13          -> texture 10 m24a01d-iseki05_BM
+       material 34 XfB_W_0__m00_11          -> texture 13 m24a01d-jimen02_BM
+       material 35 XfBAW_1__m00_3           -> texture 7 m24a01d-mud03_BM
+       material 36 XfB_W_0__m00_1           -> texture 8 m24a01d-ki00_BM
+       material 37 XfB_W_0__m00_19          -> texture 15 m24a01d-koke00_BM
+       material 38 XfB_W_0__m00_18          -> texture 14 m24a01d-iseki00_BM
+       material 39 XfBAW_1__m00_13          -> texture 12 m24a01d-mud01_BM
+       material 40 XfBAW_1__m00_2           -> texture 24 m24a01d-jimen05_BM
+       material 41 XfBAW_1__m00_26          -> texture 26 m24a01d-jimen04_BM
+       material 42 XfB_W_0__m00_16          -> texture 3 m24a01d-kaidan_BM
+       material 43 Scene_Material           -> texture None ??
+     binding: 43/43 records name a sheet, 36/36 sheets referenced [block byte +0x58 (608-byte block) / +0x7C (800-byte block), 1-based, minus one]
+     scan: no u8/u16/u32 in the 43 records or their parameter blocks holds a value set inside 0..35 with >= 4 distinct values: the decoded binding is the single block byte at +0x58 / +0x7C (see TEXTURE_INDEX_OFFSET)
+     per-prim u16@+0x08 high byte: {0: 36, 2: 10, 1: 9, 3: 7, 8: 1, 4: 1, 6: 1, 7: 1, 5: 1}
+
+  bound: True
+  reason: 50/50 material records resolve to a MOD material by crc32 name hash and 50 of them name a sheet inside the MRL texture list; every material of every MOD has an index

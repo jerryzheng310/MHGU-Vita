@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json,struct,zipfile,re\np=Path(\"build/vita-vpk/experimental-v94/MHGU-Scene54.vpk\")\nwith zipfile.ZipFile(p) as z:\n bad=z.testzip();assert bad is None;eb=z.read(\"eboot.bin\");s=z.read(\"sce_sys/param.sfo\");assert eb==Path(\"build/vita-vpk/experimental-v94/eboot.bin\").read_bytes();gates={x:eb.count(x.encode()) for x in (\"aot diagnostic-v54\",\"native UV0 from the FVF layout table\",\"TEX de-block-linearized\",\"NOT chain-fit and NO axis variant\")};assert all(gates.values())\n magic,ver,k,d,n=struct.unpack_from(\"<4sIIII\",s,0);v={}\n for i in range(n):\n  off,fmt,ln,mx,do=struct.unpack_from(\"<HHIII\",s,20+16*i);end=s.index(b\"\\0\",k+off);name=s[k+off:end].decode()\n  if name in (\"TITLE\",\"STITLE\",\"TITLE_ID\"):v[name]=s[d+do:d+do+ln].rstrip(b\"\\0\").decode()\nassert v[\"TITLE_ID\"]==\"MHGU00071\" and v[\"TITLE\"]==\"MHGU Vita Scene Probe54\"\nprint(json.dumps({\"vpk\":str(p),\"bytes\":p.stat().st_size,\"sha256\":hashlib.sha256(p.read_bytes()).hexdigest(),\"zip_bad_member\":bad,\"eboot_bytes\":len(eb),\"eboot_matches_disk\":True,\"sfo\":v,\"gates\":gates},indent=2))\nm=json.loads(Path(\"build/vita-ubc-scene/native-area-v54-v1/manifest.json\").read_text());assert m[\"skin\"][\"vertex_count\"]==10512;assert m[\"checks\"][\"actor_feet_on_stage_model\"] and m[\"checks\"][\"actor_bbox_intersects_stage_model\"]\nprint(\"blob\",json.dumps(m[\"blob\"],sort_keys=True));print(\"mesh_count\",len(m[\"meshes\"]),\"texture_count\",len(m[\"textures\"]));print(\"actor_model_gate\",json.dumps(m[\"native_integration\"][\"stage\"][\"actor_model_gate\"],sort_keys=True))\nrows=[];inside=False\nwith Path(\"src/platform/vita/scene_pack_data.h\").open() as f:\n for line in f:\n  if line.startswith(\"static const GxmSceneTexture scene_pack_textures[\"):inside=True;continue\n  if inside:\n   if line.strip()==\"};\":break\n   nums=[int(x) for x in re.findall(r\"\\b(\\d+)u\",line)]\n   if nums:rows.append(nums)\nassert len(rows)==46 and len(rows[0])==6 and rows[0][5]&3==0\nprint(\"actor_body_texture\",m[\"textures\"][0][\"source_member\"],\"GXM_flags\",rows[0][5],\"opaque_pass\",True)\nr=json.loads(Path(\"build/vita-aot-game/switch-1.4-v121/compile-report.json\").read_text());c=r[\"compile\"];assert len(c)==414 and all(x[\"compilerRc\"]==0 for x in c);warnings=sum(Path(x[\"stderr\"]).read_bytes().lower().count(b\"warning:\") for x in c);print(\"objects\",len(c),\"compiler_nonzero\",0,\"compiler_warning_lines\",warnings)\nfor rel in (\"build/vita-aot-game/switch-1.4-v121/libmhgugame.a\",\"build/vita-aot-game/production-native-v119/mhgugame-native.elf\"):\n f=Path(rel);h=hashlib.sha256()\n with f.open(\"rb\") as src:\n  while b:=src.read(1024*1024):h.update(b)\n print(\"artifact\",json.dumps({\"path\":rel,\"bytes\":f.stat().st_size,\"sha256\":h.hexdigest()}))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-11T18:36:11.695953Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

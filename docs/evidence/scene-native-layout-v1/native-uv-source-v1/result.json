@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/scene-native-layout-v1/native-uv-source-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "import sys,struct,json,collections,math\nfrom pathlib import Path\nsys.path.insert(0,\"tools/mhxx\");import arc,mod_skin as m,vertex_layout as v\nD=Path(\"references/repacks/switch_pack/updated/romfs/nativeNX/system/app_shader/AppShaderPackage.mfx\").read_bytes();S=struct.unpack_from(\"<I\",D,16)[0]\ndef text(o):\n e=D.index(b\"\\0\",S+o);return D[S+o:e].decode()\nwanted={l.ia for l in v.LAYOUTS};found={}\nfor i in range(2861):\n o=struct.unpack_from(\"<I\",D,24+4*i)[0];name=text(struct.unpack_from(\"<I\",D,o)[0])\n if name not in wanted:continue\n p=struct.unpack_from(\"<I\",D,o+24)[0];attrs=[]\n for j in range(p&65535):\n  no,q=struct.unpack_from(\"<II\",D,o+32+j*8);attrs.append((text(no),q>>22,q&65535))\n found[name]=(p>>16,attrs)\n if len(found)==len(wanted):break\nassert len(found)==14\nfor l in v.LAYOUTS:\n stride,attrs=found[l.ia];assert stride==l.stride and (\"Position\",0,l.mfx_position_format) in attrs\n uv=[a for a in attrs if a[0].lower()==\"texcoord\" and (a[2]&63)==0]\n if l.has_uv0:assert any(a[1]==l.uv0_offset and a[2]==l.mfx_uv0_format for a in uv),(l,uv)\n else:assert not uv,(l,uv)\n print(\"MFX\",hex(l.fvf),l.stride,l.ia,\"UV0\",l.uv0_offset)\nfor rel,enemy in [(\"enemy/em071_00.arc\",True),(\"stage/m24d/a01.arc\",False)]:\n A=arc.Arc(\"references/repacks/switch_pack/updated/romfs/nativeNX/arc/\"+rel);stats=collections.Counter()\n for e in A.entries:\n  if enemy and e.name!=r\"enemy\\em071\\em071_00\\mod\\em071_00\":continue\n  data=A.member_data(e)\n  if data[:4]!=m.MAGIC:continue\n  h=m.parse_header(data);P=m.parse_prims(data,h);vb=h[\"sectionOffset\"][3]\n  for p in P:\n   l=v.lookup_layout(p[\"unk14\"],p[\"stride\"]);stats[\"prims\"]+=1;stats[\"vertices\"]+=p[\"vertexCount\"]\n   if not l.has_uv0:stats[\"no_uv_prims\"]+=1;stats[\"no_uv_vertices\"]+=p[\"vertexCount\"];continue\n   stats[\"uv_prims\"]+=1;stats[\"uv_vertices\"]+=p[\"vertexCount\"]\n   base=vb+p[\"vertexBufferOffset\"]+p[\"vertexStart\"]*p[\"stride\"]\n   for k in range(p[\"vertexCount\"]):\n    u,t=v.read_uv0(data,base+k*p[\"stride\"],l)\n    if u<0 or u>1 or t<0 or t>1:stats[\"tile_uv_vertices\"]+=1\n  print(\"member\",e.name,\"prims\",len(P))\n print(rel,json.dumps(stats,sort_keys=True))\nprint(\"native layout source checks passed; no generated files written\")\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1228231,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-11T17:28:49.250398Z",
+  "finished_utc": "2026-11-11T17:28:49.492132Z",
+  "elapsed_seconds": 0.241284,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 1173,
+    "sha256": "ecd3044b58414da665ae1ce1b0fb243303f648f2952313fe732a1d79d691840e"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

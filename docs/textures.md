@@ -1,7 +1,23 @@
 # 纹理路线
 
-纹理是这条移植上唯一必须**离线重编码**的资产品类：Switch 原版贴图是 BC1/3/4/5/BC7，
-Vita 的 GXM 收 PVRTC／UBC／未压缩，不收 BCN。本页给当前决定、容量账和已测事实。
+纹理必须先区分**压缩格式**与**存储排列**。当前BC1/BC3可保留原始压缩块供GXM UBC1/UBC3采样，
+无需重新编码；但Switch TEX的Tegra blocklinear排列必须先离线转换为GXM所用的紧密线性块排列。
+不能因为初始化返回0就把两种布局视为相同。BC4/BC5/BC7不包含在当前场景支持范围。
+
+## 当前有效的场景纹理路径
+
+- `vertex_layout.py`按完整FVF读取MFX声明的UV0（f16×2），不再用相关度猜法线／骨编号为UV，
+  不覆盖成球面或planar UV；保留负UV和大于1的铺砖坐标，不无证据翻V。
+- `mrl_bind.py`按每材质的MRL主色槽选sheet，含龙body的832 B参数块`+0xA0`字段；
+  不再把`em071_02_BM`贴遍全龙，身体主色为`em071_01_BM`。
+- `tex_blocklinear.py`按512 B GOB与16 B sector位序搬运BC块，完整mip表按padded字节数校验；
+  只上传去块后的level0。当前源两包51张图／487个mip通过大小与映射检查，BC块内容不改。
+  block-height基准log2=4由本批内容跨mip相关性复算支持，不是从TEX头直接读出的全游戏通用参数。
+- GXM使用`TextureInitLinear`，不再失败后偷偷换Swizzled；场景纹理使用REPEAT，
+  UBC1/UBC3的ABGR保留alpha。透明规则不是“所有BC3都混合”：身体仍不透明，已识别白云／雾遮罩才混合。
+  完整材质alpha／雾／光照、BC1 cutout、mip过滤等仍未还原。
+- 本轮包中有46张纹理；正式生成、Vita编译链接与VPK检查通过，**新画面实机未验**。
+  详见[场景整合证据](evidence/scene-native-layout-v1/README.md)。以下容量账保留原口径；§7以后是历史探针记录，不是当前实现规范。
 
 ## 1. 结论
 
@@ -13,8 +29,8 @@ Vita 的 GXM 收 PVRTC／UBC／未压缩，不收 BCN。本页给当前决定、
 - **压缩候选只有两个能进预算**：PVRTC4（35.7 MiB，余 44.3）与 UBC3 直通（71.2 MiB，余 8.8）。
   ETC1 需要 `SCE_GXM_INITIALIZE_FLAG_EXTENDED_FORMAT`，而该标志在本机真机被拒
   （`sceGxmInitialize` 返回 `0x805b0003`），因此 **ETC1 不可用**。
-- **推荐**：先收 UBC3 探针（`v34` 已构建，等一次真机读数）。它零重编码、零质量损失，
-  容量余 8.8 MiB；若 Draw 仍失败，再走 PVRTC4（需自写编码器，周级工作量）。
+- **当前采用**：BC1/BC3原始压缩块离线去Tegra块序后走UBC1/UBC3，不重新编码；
+  原始贴图、正确UV和材质绑定是否匹配由用户实机确认，不能以Draw rc0替代。PVRTC4仅为历史候选，未启用。
 
 ## 2. 显存预算
 
@@ -89,7 +105,7 @@ ux0 按 30 MB/s 计，一个最重场景的上传时间是 PVRTC4 1.3 s、ETC1+a
 运行时布局：`ux0:/data/mhxx/etc1store/`（`manifest.jsonl` ＋ 两字符分片的 `blobs/`），
 扫描器 `src/platform/vita/etc1_store.c` 逐条核对名字与精确字节数，不信任清单。
 
-## 7. UBC3 直通探针（当前唯一在跑的设备线）
+## 7. 早期 UBC3 直通探针（历史记录）
 
 内嵌一张原版 BC3（`enemy\em071\em071_00\mod\em071_02_BM`，256×256，65,536 B），
 不依赖 store／romfs／转换产物；`gxm_menu_show_ubc()` 画一张 quad 加一行字，L+R+Start 退出。
@@ -104,7 +120,7 @@ ux0 按 30 MB/s 计，一个最重场景的上传时间是 PVRTC4 1.3 s、ETC1+a
 | v33 | `0x805b001f`（Draw） | 纹理数据指向 `.rodata`；Draw 失败未关 scene 导致之后 `0x805b0007` 刷屏 | BC3 字节 memcpy 进 CDRAM；新增 `gxmm_scene_abort()` |
 | v34 | 待回 | — | 同上 |
 
-### v35／v36：怪物站在地图里的场景（当前构建）
+### v35／v36：怪物站在地图里的场景（历史构建）
 
 单张贴图不足以判"路线可用"，所以 v35 把**真实几何**也搬了上来：
 

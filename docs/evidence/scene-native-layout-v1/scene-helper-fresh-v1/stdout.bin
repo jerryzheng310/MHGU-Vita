@@ -1,0 +1,1 @@
+{"path": "tools/mhxx/scene_layout.py", "sha256": "f7bafd4854fecc9ba49beb9df8d0f7e722048d109eda4006e60255e83ff0ae48", "bytes": 12054, "mtime_ns": 1794419102049280232, "mode": "0o755", "snapshot": "build/vita-scene/native-layout-v1/scene-helper-before-lint-fix/scene_layout.py", "reason": "preserve actual bytes before separately authorized lint repair"}

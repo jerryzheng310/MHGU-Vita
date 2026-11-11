@@ -1,0 +1,4 @@
+{"path": "tools/mhxx/tex_blocklinear.py", "sha256": "dbdc0ee3ea7d8217794c5dd4e50a26c719f60c02f0b40396821d6d4344d84ab9", "bytes": 7096, "mtime_ns": 1794419111500279544, "mode_before": "0o644"}
+mode_after 0o755
+{"path": "tools/mhxx/scene_layout.py", "sha256": "f7bafd4854fecc9ba49beb9df8d0f7e722048d109eda4006e60255e83ff0ae48", "bytes": 12054, "mtime_ns": 1794419102049280232, "mode_before": "0o644"}
+mode_after 0o755

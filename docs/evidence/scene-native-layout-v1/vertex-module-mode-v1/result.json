@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/scene-native-layout-v1/vertex-module-mode-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json,stat\np=Path(\"tools/mhxx/vertex_layout.py\");s=p.stat();b=p.read_bytes();d=Path(\"build/vita-scene/native-layout-v1/vertex-module-before-mode\");d.mkdir(parents=True,exist_ok=False)\nwith (d/p.name).open(\"xb\") as f:f.write(b)\nr={\"path\":str(p),\"sha256\":hashlib.sha256(b).hexdigest(),\"bytes\":len(b),\"mtime_ns\":s.st_mtime_ns,\"mode_before\":oct(stat.S_IMODE(s.st_mode))}\nwith (d/\"manifest.json\").open(\"x\") as f:json.dump(r,f,indent=2)\np.chmod(stat.S_IMODE(s.st_mode)|0o111);assert p.read_bytes()==b;print(json.dumps(r));print(\"mode_after\",oct(stat.S_IMODE(p.stat().st_mode)))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1227918,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-11T17:26:43.212589Z",
+  "finished_utc": "2026-11-11T17:26:43.243000Z",
+  "elapsed_seconds": 0.029891,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 207,
+    "sha256": "0795da10ea99cb2b9f2de039c3ae5ec4cb2b3b2981232b2d84769c03ed02a5cd"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

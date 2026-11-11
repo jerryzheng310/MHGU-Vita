@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/scene-native-layout-v1/bc-blockheight-content-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "import sys,struct,json\nimport numpy as np\nsys.path.insert(0,\"tools/mhxx\");import arc\nSW=bytes([0,2,16,18,1,3,17,19,4,6,20,22,5,7,21,23,8,10,24,26,9,11,25,27,12,14,28,30,13,15,29,31])\ndef off(x,y,bw,bh,E,cap):\n H=0;gys=(bh+7)//8\n while (1<<(H+1))<=gys and H<cap:H+=1\n g=1<<H;gx=x*E>>6;lx=x*E&63;gy=y>>3;ly=y&7\n return (((gy>>H)*((bw*E+63)//64)+gx)*g+(gy&(g-1)))*512+SW[ly*4+lx//16]*16+lx%16\n\ndef means(b,E):\n a=np.frombuffer(b,np.uint8).reshape(-1,E).astype(np.int64);o=8 if E==16 else 0;c0=a[:,o]|a[:,o+1]<<8;c1=a[:,o+2]|a[:,o+3]<<8;v=np.zeros((len(a),3),np.float64)\n for c in (c0,c1):v[:,0]+=((c>>11)&31)*127.5/31;v[:,1]+=((c>>5)&63)*127.5/63;v[:,2]+=(c&31)*127.5/31\n return v\n\ndef corr(a,b):\n a=a-a.mean(0);b=b-b.mean(0);den=np.sqrt((a*a).sum()*(b*b).sum());return float((a*b).sum()/den) if den else None\nfor rel,leaf in [(\"enemy/em071_00.arc\",\"em071_01_BM\"),(\"enemy/em071_00.arc\",\"em071_07_BM\"),(\"stage/m24d/a01.arc\",\"m24a01d-sky05_BM\"),(\"stage/m24d/a01.arc\",\"m24a01d-iseki08_BM\"),(\"stage/m24d/a01.arc\",\"m24a01d-kusa01_BM\")]:\n A=arc.Arc(\"references/repacks/switch_pack/updated/romfs/nativeNX/arc/\"+rel);e=next(e for e in A.entries if e.name.rsplit(\"\\\\\",1)[-1]==leaf);d=A.member_data(e);_,word1,dims,fmt,size=struct.unpack_from(\"<5I\",d,0);N=dims&31;w=1<<((dims&0x7ffc0).bit_length()-7);h=1<<((dims&0xfff80000).bit_length()-20);E=16 if (fmt>>8)&255==0x17 else 8;T=struct.unpack_from(\"<%dI\"%N,d,20);base=20+4*N;values={}\n for cap in (0,4,5):\n  ms=[]\n  for l in (0,1):\n   bw=(max(1,w>>l)+3)//4;bh=(max(1,h>>l)+3)//4;b=d[base+T[l]:base+T[l+1]];m=means(b,E);idx=np.array([[off(x,y,bw,bh,E,cap)//E for x in range(bw)] for y in range(bh)]);ms.append(m[idx.ravel()].reshape(bh,bw,3))\n  a=ms[0];hh=a.shape[0]//2*2;ww=a.shape[1]//2*2;down=a[:hh,:ww].reshape(hh//2,2,ww//2,2,3).mean((1,3));b=ms[1];values[cap]=corr(down.reshape(-1,3),b.reshape(-1,3))\n print(json.dumps({\"sheet\":leaf,\"width\":w,\"height\":h,\"endpoint_mean_mip_correlation_by_log2_blockheight_cap\":values}))\nprint(\"content comparison only; no product files changed; no device acceptance inferred\")\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1235638,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-11T18:14:55.682336Z",
+  "finished_utc": "2026-11-11T18:14:56.691523Z",
+  "elapsed_seconds": 1.0087,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 1051,
+    "sha256": "278ab41837463b2d684f039d130ad2dee1c4a9e7d23ea82b1f2ab6bcce298b50"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

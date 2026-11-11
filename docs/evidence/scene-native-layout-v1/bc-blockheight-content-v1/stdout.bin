@@ -1,0 +1,6 @@
+{"sheet": "em071_01_BM", "width": 1024, "height": 1024, "endpoint_mean_mip_correlation_by_log2_blockheight_cap": {"0": 0.08469826062078212, "4": 0.9812535841334804, "5": 0.10319574171534646}}
+{"sheet": "em071_07_BM", "width": 512, "height": 512, "endpoint_mean_mip_correlation_by_log2_blockheight_cap": {"0": 0.7936868605936198, "4": 0.9943363748032501, "5": 0.9943363748032501}}
+{"sheet": "m24a01d-sky05_BM", "width": 1024, "height": 1024, "endpoint_mean_mip_correlation_by_log2_blockheight_cap": {"0": 0.008631413260532496, "4": 0.973456782047486, "5": 0.018194625124412736}}
+{"sheet": "m24a01d-iseki08_BM", "width": 1024, "height": 512, "endpoint_mean_mip_correlation_by_log2_blockheight_cap": {"0": 0.5154781292103839, "4": 0.9947439250532504, "5": 0.9947439250532504}}
+{"sheet": "m24a01d-kusa01_BM", "width": 512, "height": 1024, "endpoint_mean_mip_correlation_by_log2_blockheight_cap": {"0": 0.10402429164366857, "4": 0.9783160665894536, "5": 0.0992960496211726}}
+content comparison only; no product files changed; no device acceptance inferred

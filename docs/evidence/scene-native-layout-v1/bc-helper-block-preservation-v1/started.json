@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "import sys,struct,hashlib,collections\nsys.path.insert(0,\"tools/mhxx\");import arc,tex_blocklinear as t\ncount=levels=0\nfor rel in (\"enemy/em071_00.arc\",\"stage/m24d/a01.arc\"):\n A=arc.Arc(\"references/repacks/switch_pack/updated/romfs/nativeNX/arc/\"+rel)\n for e in A.entries:\n  d=A.member_data(e)\n  if d[:4]!=b\"TEX\\0\":continue\n  magic,word1,dims,fmt,size=struct.unpack_from(\"<5I\",d,0);code=(fmt>>8)&255\n  if code not in (0x13,0x17):continue\n  assert t.header_word1_ok(word1);N=dims&31;wb=dims&0x7ffc0;hb=dims&0xfff80000;assert wb and hb and wb&(wb-1)==0 and hb&(hb-1)==0\n  w=1<<(wb.bit_length()-1-6);h=1<<(hb.bit_length()-1-19);name=\"BC1\" if code==0x13 else \"BC3\";E=t.block_bytes(name);table=struct.unpack_from(\"<%dI\"%N,d,20);base=20+4*N;expected=t.level_source_offsets(w,h,N,name);assert [p[0] for p in expected]==list(table) and sum(p[1] for p in expected)==size==len(d)-base;levels+=N\n  source=d[base:base+expected[0][1]];linear=t.linearize_level(source,w,h,name);bw=(w+3)//4;bh=(h+3)//4;assert len(linear)==bw*bh*E\n  before=sorted(source[t.block_offset(x,y,w,h,name):t.block_offset(x,y,w,h,name)+E] for y in range(bh) for x in range(bw));after=sorted(linear[i:i+E] for i in range(0,len(linear),E));assert before==after\n  count+=1;print(e.name.rsplit(\"\\\\\",1)[-1],name,w,h,\"blocks\",bw*bh,\"linear_sha256\",hashlib.sha256(linear).hexdigest())\nprint(\"sheets\",count,\"mips_size_checked\",levels,\"changed_or_missing_BC_blocks\",0);assert count==51 and levels==487\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-11T17:56:52.239812Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

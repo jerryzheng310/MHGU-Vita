@@ -1,0 +1,26 @@
+{
+  "vpk": "build/vita-vpk/experimental-v94/MHGU-Scene54.vpk",
+  "bytes": 88313604,
+  "sha256": "d2f0fe0cc70aa3c86678bd4b6e1f62d591ceef9e04406b1c35dbf22fdc3e4012",
+  "zip_bad_member": null,
+  "eboot_bytes": 235233998,
+  "eboot_matches_disk": true,
+  "sfo": {
+    "STITLE": "MHGU Vita Scene Probe54",
+    "TITLE": "MHGU Vita Scene Probe54",
+    "TITLE_ID": "MHGU00071"
+  },
+  "gates": {
+    "aot diagnostic-v54": 1,
+    "native UV0 from the FVF layout table": 1,
+    "TEX de-block-linearized": 1,
+    "NOT chain-fit and NO axis variant": 1
+  }
+}
+blob {"bytes": 18993152, "path": "build/vita-ubc-scene/native-area-v54-v1/pack.bin", "sha256": "b9b3d5c8e1dcf96ada073a868fdb534125de2f9b668edbf1c7a6bc7b4a734520"}
+mesh_count 44 texture_count 46
+actor_model_gate {"actor_bbox_intersects_stage_model": true, "actor_model_bbox": {"max": [-0.0035705518660052865, 0.20723250787928274, 0.09155870142571637], "min": [-0.11845106434948971, 0.16530908233803945, -0.01947284269785371]}, "feet_error": 6.938893903907228e-18, "feet_model": [-0.0610108081077475, 0.16530908233803945, 0.03604292936393133], "feet_raw": [62.142578125, 0.0, 60.060546875], "model_ground": [-0.061010808107747505, 0.16530908233803945, 0.03604292936393133], "stage_model_bbox": {"max": [28.895088478626118, 20.078966060280806, 29.03438233905227], "min": [-29.300367389948097, -8.938394022420837, -26.427071865382906]}, "tolerance": 1e-06}
+actor_body_texture enemy\em071\em071_00\mod\em071_01_BM GXM_flags 0 opaque_pass True
+objects 414 compiler_nonzero 0 compiler_warning_lines 0
+artifact {"path": "build/vita-aot-game/switch-1.4-v121/libmhgugame.a", "bytes": 164860930, "sha256": "984dc64165b6b5932f7580b3ba10a4dd23abd79a254171733e3ab9e6818892fd"}
+artifact {"path": "build/vita-aot-game/production-native-v119/mhgugame-native.elf", "bytes": 179401868, "sha256": "6f6fc2942bec9f87b3f07fdd3e4ef6bc5e381b9aa9b7a795bda239a3975a3eac"}

@@ -97,16 +97,29 @@
  *   * sky: gs_draw_sky() prints the sheet's format, real bytes and the width*height*bpp it
  *     should be, plus the offset alignment and the quad's uv/CLAMP facts.
  *
- * v53 (aot diagnostic-v53) -- the default skin weights are the original asset f32 weights
- *   decoded from the complete FVF, with direct node rows and no u8 round before skinning.
- *   SELECT switches to the separately logged derived mode; a missing/partial f32 table
- *   refuses asset mode instead of filling holes with nearest-bone weights.
+ * v53 (aot diagnostic-v53) -- the skin weights are the original asset f32 weights decoded
+ *   from the complete FVF, with direct node rows and no u8 round before skinning.  The
+ *   nearest-bone derived table is kept below only as recorded history; it is not reachable
+ *   from the pad.  A missing or partial f32 table refuses the scene instead of filling holes
+ *   with nearest-bone weights.
  *
- * Texture data comes straight out of the pack (level 0 of the original Switch BC bytes).
- * The layout is tried TWICE on purpose: `sceGxmTextureInitLinear` matches the bytes as
- * stored (block-linear), `sceGxmTextureInitSwizzled` matches a twiddled block order.  Both
- * rcs are logged, so the device readout says which one this hardware accepts; whichever
- * came back 0 is what the draw uses.
+ * v54 (aot diagnostic-v54) -- freezes the configuration the user accepted on the device, so
+ *   it is active at boot with no switching.  weights = asset f32 direct rows (10512/10512
+ *   on the accepted pack); pivots = pack->pivots, the own-vertex dominant centroids -- NOT
+ *   the box-fitted chain and NOT an axis-sign variant (the old variant/signs values were
+ *   inert in own-vertices mode); edges = measured-only (55 segments on the accepted pack).
+ *   R1/L1 (variant), SQUARE (source), TRIANGLE (edge filter) and SELECT (weights) are gone.
+ *   CROSS still freezes/resumes the procedural motion for the still comparison, the right
+ *   stick orbits, L/R triggers zoom and L+R+START exits.  The user accepted the DEFORMATION
+ *   fit, not a proof that these are the original game joints.
+ *
+ * Native integration (same v54 stamp): actor indices are five per-material batches over one
+ * dynamic skin stream; stage is the fixed m24d/a01 five-MOD arc with SDL placement; every
+ * sheet is already tight row-major BC1/BC3 (Tegra block-linear removed offline) and is
+ * uploaded with sceGxmTextureInitLinear only, no swizzled fallback.  Scene sheets use
+ * REPEAT; the CPU gradient and white tile keep CLAMP.  Opaque draws never blend; BC3
+ * white-alpha masks and BC1 3-colour cutouts are the only blended passes.  Grass, items,
+ * effects, fog/lightmap and full material-alpha rules remain unimplemented.
  */
 #include <psp2/ctrl.h>
 #include <psp2/display.h>
@@ -134,18 +147,22 @@
 #define GS_UBUF_BYTES 0x4000u
 #define GS_USSE_BYTES 0x10000u
 #define GS_HOST_BYTES 0x10000u
-#define GS_ORBIT_RADIUS 1.10f /* the actor is 0.30 model units tall, the stage spans 2.0 */
+/* The playable-core bbox (pack->stage_playable_bbox) sets the default orbit radius; L/R
+ * triggers zoom inside this range so the dragon can be inspected up close. */
+#define GS_ORBIT_RADIUS_MIN 0.08f
+#define GS_ORBIT_RADIUS_MAX 4.00f
+#define GS_ZOOM_STEP 0.88f
 #define GS_VERTEX_BYTES 24u
 #define GS_MAX_NODES 56u
 /* v53: all 10,512 mesh0 vertices carry the original asset f32 weights (69 prims across 12
- * FVFs).  SELECT switches to a fully separate derived mode: nearest two bone segments by
- * 1/distance, prepared from the ACTIVE pivot table.  The derived table is never mixed into
- * an asset row, and asset mode is refused when the f32 table is missing or partial.  Every
- * skin matrix is the identity at t=0, so neither mode can distort the rest pose. */
+ * FVFs).  v54 fixes the asset path: it is the only runnable skinning source, and a missing or
+ * partial f32 table refuses the scene.  The derived nearest-two-bone table is retained below
+ * as recorded, non-selectable history; it is never mixed into an asset row and no pad edge
+ * can choose it.  Every skin matrix is the identity at t=0, so skinning cannot distort the
+ * rest pose. */
 #define GS_MAX_SKIN_VERTICES 12288u
 #define GS_WEIGHTS_ASSET 0u
 #define GS_WEIGHTS_DERIVED 1u
-#define GS_WEIGHTS_COUNT 2u
 #define GS_MAX_MESHES 64u                   /* v46: 1 monster + up to 63 (chunk, sheet) meshes
                                              * = the packer's STAGE_MOD_COUNT_MAX + 1 */
 /* Two nodes whose pivots are the SAME point produce a zero-length segment: that is what an
@@ -643,6 +660,7 @@ static void gs_stage_report(const GxmScenePack *pack) {
     unsigned int mods = 0u;
     unsigned int verts = 0u;
     unsigned int tris = 0u;
+    unsigned int meshes = 0u;
     unsigned int i;
 
     if (s_stage_logged) {
@@ -657,41 +675,31 @@ static void gs_stage_report(const GxmScenePack *pack) {
         verts += pack->meshes[i].vertex_count;
         tris += pack->meshes[i].index_count / 3u;
     }
-    mods = pack->mesh_count - 1u;
-    gs_log("[gxm-scene] stage: %u mods merged, %u verts, %u tris", mods, verts, tris);
+    mods = pack->stage_mods;
+    meshes = pack->mesh_count - 1u;
+    gs_log("[gxm-scene] stage: %u MOD members -> %u sheet meshes, %u verts, %u tris",
+           mods, meshes, verts, tris);
     for (i = 1u; i < pack->mesh_count; i++) {
         float centre[3];
         float extent[3];
 
         gs_mesh_bounds(pack, i, centre, extent);
-        gs_log("[gxm-scene] stage segments: mod%u centre=%.3f %.3f %.3f extent=%.3f %.3f "
-               "%.3f verts=%u tris=%u", i - 1u, (double)centre[0], (double)centre[1],
-               (double)centre[2], (double)extent[0], (double)extent[1], (double)extent[2],
+        gs_log("[gxm-scene] stage segment: mesh%u tex=%u centre=%s %s %s extent=%s %s %s "
+               "verts=%u tris=%u", i, pack->meshes[i].texture_index,
+               gs_fx((double)centre[0]), gs_fx((double)centre[1]),
+               gs_fx((double)centre[2]), gs_fx((double)extent[0]),
+               gs_fx((double)extent[1]), gs_fx((double)extent[2]),
                pack->meshes[i].vertex_count, pack->meshes[i].index_count / 3u);
     }
     if (pack->stage_truncated != 0u) {
-        gs_log("[gxm-scene] stage: truncated %u mods (merged geometry cap, smallest first)",
-               pack->stage_truncated);
+        gs_log("[gxm-scene] stage: %u MOD members were truncated", pack->stage_truncated);
     }
-    if (pack->stage_mods != mods) {
-        gs_log("[gxm-scene] stage: pack says %u mods merged, meshes say %u",
-               pack->stage_mods, mods);
-    }
-    /* v46: the stage is no longer "one sheet over every prim".  The MRL names one sheet per
-     * material (tools/mhxx/mrl_bind.py), the TEX header now states width and height so the
-     * non-square sheets decode, and this pack carries every sheet the chunk references with
-     * nothing truncated -- so each mesh samples its own material's sheet. */
-    gs_log("[gxm-scene] stage: %u meshes over %u sheets, 0 truncated, %u prims "
-           "(binding decoded from the MRL)", mods, pack->texture_count,
-           pack->stage_uv_prims);
-    if (pack->stage_uv_tiles != 0u) {
-        gs_log("[gxm-scene] stage uv: MODEL-PLANAR rewrite tiles=%u (fewer than half the "
-               "prims had a decoded UV)", pack->stage_uv_tiles);
-    } else {
-        gs_log("[gxm-scene] stage uv: asset UVs kept (%u/%u prims decoded, %u derived)",
-               pack->stage_uv_prims - pack->stage_uv_derived, pack->stage_uv_prims,
-               pack->stage_uv_derived);
-    }
+    gs_log("[gxm-scene] stage: %u meshes over %u sheets, %u visible prims, %u "
+           "Scene_Material prims excluded (no MRL sheet; recorded, not asset loss)",
+           meshes, pack->texture_count, pack->stage_uv_prims, pack->stage_scene_prims);
+    gs_log("[gxm-scene] stage uv: native UV0 from the FVF layout (%u prims, %u derived, "
+           "%u planar rewrites); one sheet per MRL material", pack->stage_uv_prims,
+           pack->stage_uv_derived, pack->stage_uv_tiles);
 }
 
 /* ---- skeleton / procedural skin ------------------------------------------------------ */
@@ -730,31 +738,16 @@ static void gs_mvp(float out[16], const float viewproj[16], const float model[16
  * drew a line to wherever that ancestor happened to sit -- long crossings through the body
  * that looked like a broken skeleton rather than a bone.  With pivot_measured the probe shows
  * only the edges the data supports; the count of what it skipped is logged. */
-/* v49 -- the pivot table becomes a runtime choice.
+/* v54 -- the pivot table is FIXED to the configuration the user accepted on device.
  *
- * Where the asset's joints sit in the mesh's own coordinates is the one thing this project has
- * never proven: the packer has two candidate tables and neither can be validated on the host.
- *
- *   PIVOT_SRC_OWN        per node, the mean raw position of the vertices that node dominates
- *                        (the vertex weights are decoded and self-checked, so these points are
- *                        real -- but 32 of 56 nodes own no vertex and inherit their parent's
- *                        point, and the remaining 24 are region CENTRES, not joints: the drawn
- *                        edges then run across the body and read as "completely deformed").
- *   PIVOT_SRC_CHAIN      the asset rest chain (rest_translation_world), box-fitted onto mesh0's
- *                        raw bbox per axis.  It is a real 56-node tree with real bone lengths,
- *                        so it draws as a coherent skeleton -- but the fit's orientation is a
- *                        guess, which is exactly the "the dragon and the skeleton face opposite
- *                        ways" report.
- *
- * Rather than spend another device round on a guess, the renderer can build either table at
- * runtime and the eight axis-sign variants of the fit, and the pad cycles them: L1/R1 step the
- * variant, SQUARE switches the source, TRIANGLE switches "only measured edges" off.  Every
- * change logs the active choice and its numbers, so one install settles the question.
+ * The accepted source is PIVOT own-vertices: per node, the mean raw position of the vertices
+ * that node dominates.  That is what the user confirmed fits the dragon's body as a
+ * DEFORMATION.  It says nothing about the original game joints: the remaining nodes are
+ * region centres, not joints, and this is not the asset's rest chain.  The chain fit and its
+ * eight axis-sign variants are deliberately not built any more; even when the old log printed
+ * "variant=7 signs=(---)" for own-vertices, those values did not enter the table.  The
+ * measured-only edge filter is always on.
  */
-#define GS_PIVOT_SRC_OWN 0u
-#define GS_PIVOT_SRC_CHAIN 1u
-#define GS_PIVOT_SRC_COUNT 2u
-#define GS_PIVOT_VARIANTS 8u
 
 static float s_pivots[GS_MAX_NODES * 3u];
 /* v51 binding evidence: how many of mesh0's vertices the pose actually moved this frame, and
@@ -763,78 +756,28 @@ static float s_pivots[GS_MAX_NODES * 3u];
 static unsigned char s_geo_node[GS_MAX_SKIN_VERTICES][2];
 static unsigned char s_geo_wgt[GS_MAX_SKIN_VERTICES][2];
 static bool s_geo_ready;
-/* v53: the asset path is the default; SELECT changes this.  s_asset_ready is false only
- * when the pack's f32 table is absent/incomplete, in which case asset mode is refused. */
+/* v54: the weight source is fixed to asset f32; s_asset_ready is false only when the pack's
+ * f32 table is absent/incomplete, and then the whole scene is refused (never derived). */
 static unsigned int s_weight_src = GS_WEIGHTS_ASSET;
 static bool s_asset_ready;
 static unsigned int s_asset_vertices;
 static unsigned int s_bound_moved;
 static float s_bound_max_delta;
 static bool s_anim_on = true;
-/* Defaults: the chain fit (the coherent skeleton -- the source whose shape the device called
- * normal) with every axis negated, and the measured-only edge filter OFF, because in chain mode
- * every node is a real joint and the filter would hide two thirds of the tree.  Switching the
- * source re-applies the filter that suits it (own-vertices needs it: 32 of its rows are
- * duplicates inherited from an ancestor). */
-static unsigned int s_pivot_src = GS_PIVOT_SRC_CHAIN;
-static unsigned int s_pivot_variant = GS_PIVOT_VARIANTS - 1u; /* (-,-,-) */
-static bool s_bone_measured_only = false;
+/* v54 fixed accepted config: own-vertex pivots and the measured-only edge filter.  There is
+ * no pad path that changes either one. */
+static bool s_bone_measured_only = true;
 
 static void gs_pivots_build(const GxmScenePack *pack) {
     unsigned int i;
-    unsigned int k;
 
     if (pack->pivots == NULL) {
         return;
     }
-    if (s_pivot_src == GS_PIVOT_SRC_OWN || pack->chain == NULL || pack->mesh0_bbox == NULL) {
-        for (i = 0u; i < pack->node_count * 3u; i++) {
-            s_pivots[i] = pack->pivots[i];
-        }
-        return;
-    }
-    {
-        /* Box fit, per axis: chain min -> mesh min, chain max -> mesh max, with the axis sign
-         * taken from s_pivot_variant's bit k (a mirrored axis is the same box fit on -p). */
-        float lo[3];
-        float hi[3];
-
-        for (k = 0u; k < 3u; k++) {
-            lo[k] = 1e30f;
-            hi[k] = -1e30f;
-        }
-        for (i = 0u; i < pack->node_count; i++) {
-            for (k = 0u; k < 3u; k++) {
-                float v = pack->chain[i * 3u + k];
-
-                if (s_pivot_variant & (1u << k)) {
-                    v = -v;
-                }
-                if (v < lo[k]) {
-                    lo[k] = v;
-                }
-                if (v > hi[k]) {
-                    hi[k] = v;
-                }
-            }
-        }
-        for (i = 0u; i < pack->node_count; i++) {
-            for (k = 0u; k < 3u; k++) {
-                float v = pack->chain[i * 3u + k];
-                float span = hi[k] - lo[k];
-                float min = pack->mesh0_bbox[k];
-                float max = pack->mesh0_bbox[3u + k];
-
-                if (s_pivot_variant & (1u << k)) {
-                    v = -v;
-                }
-                if (span <= 0.0f) {
-                    s_pivots[i * 3u + k] = 0.5f * (min + max);
-                } else {
-                    s_pivots[i * 3u + k] = min + (v - lo[k]) * ((max - min) / span);
-                }
-            }
-        }
+    /* v54: own-vertices is the fixed accepted source.  A straight copy, no box fit and no
+     * axis-sign variant -- the chain vector is kept in the pack for provenance only. */
+    for (i = 0u; i < pack->node_count * 3u; i++) {
+        s_pivots[i] = pack->pivots[i];
     }
 }
 
@@ -936,8 +879,9 @@ static void gs_geo_weights_build(const GxmScenePack *pack) {
         s_geo_wgt[i][1] = (unsigned char)(255u - w_one);
     }
     s_geo_ready = true;
-    gs_log("[gxm-scene] derived weights: %u vertices prepared for the SELECT mode "
-           "(nearest two bone segments, 1/d) -- these are NOT asset weights", count);
+    gs_log("[gxm-scene] derived weights: %u vertices prepared from the ACTIVE pivots as the "
+           "recorded non-selectable alternative (nearest two bone segments, 1/d) -- these are "
+           "NOT asset weights and cannot be selected", count);
 }
 
 static bool gs_bone_edge_drawn(const GxmScenePack *pack, unsigned int i);
@@ -966,13 +910,11 @@ static void gs_pivots_log(const GxmScenePack *pack) {
             drawn++;
         }
     }
-    gs_log("[gxm-scene] pivots: source=%s variant=%u signs=(%s%s%s) bbox x=[%s,%s] "
-           "y=[%s,%s] z=[%s,%s] edges drawn=%u measured_only=%s",
-           s_pivot_src == GS_PIVOT_SRC_CHAIN ? "chain-fit" : "own-vertices", s_pivot_variant,
-           (s_pivot_variant & 1u) ? "-" : "+", (s_pivot_variant & 2u) ? "-" : "+",
-           (s_pivot_variant & 4u) ? "-" : "+", gs_fx((double)lo[0]), gs_fx((double)hi[0]),
-           gs_fx((double)lo[1]), gs_fx((double)hi[1]), gs_fx((double)lo[2]), gs_fx((double)hi[2]),
-           drawn, s_bone_measured_only ? "yes" : "no");
+    gs_log("[gxm-scene] pivots: source=own-vertices (fixed accepted config, no axis variant) "
+           "bbox x=[%s,%s] y=[%s,%s] z=[%s,%s] edges drawn=%u measured_only=%s",
+           gs_fx((double)lo[0]), gs_fx((double)hi[0]), gs_fx((double)lo[1]),
+           gs_fx((double)hi[1]), gs_fx((double)lo[2]), gs_fx((double)hi[2]), drawn,
+           s_bone_measured_only ? "yes" : "no");
 }
 
 static bool gs_bone_edge_drawn(const GxmScenePack *pack, unsigned int i) {
@@ -1009,13 +951,14 @@ static bool gs_asset_validate(const GxmScenePack *pack) {
     unsigned int bad = 0u;
 
     if (pack->skin == NULL || pack->skin_f32 == NULL) {
-        gs_log("[gxm-scene] asset weights: f32 table absent -> asset mode REFUSED");
+        gs_log("[gxm-scene] asset weights: f32 table absent -> accepted asset binding "
+               "REFUSED (scene will not start)");
         return false;
     }
     if (pack->weight_asset_vertices != m->vertex_count ||
         pack->weight_derived_vertices != 0u || pack->weight_unknown_vertices != 0u) {
         gs_log("[gxm-scene] asset weights: pack coverage asset=%u derived=%u unknown=%u "
-               "for %u vertices -> asset mode REFUSED (no nearest fill)",
+               "for %u vertices -> scene REFUSED (no nearest fill)",
                pack->weight_asset_vertices, pack->weight_derived_vertices,
                pack->weight_unknown_vertices, m->vertex_count);
         return false;
@@ -1044,37 +987,30 @@ static bool gs_asset_validate(const GxmScenePack *pack) {
         }
     }
     if (bad != 0u) {
-        gs_log("[gxm-scene] asset weights: %u invalid float slots/node rows -> asset "
-               "mode REFUSED", bad);
+        gs_log("[gxm-scene] asset weights: %u invalid float slots/node rows -> scene "
+               "REFUSED (no nearest fill)", bad);
         return false;
     }
     if (asset != m->vertex_count) {
         gs_log("[gxm-scene] asset weights: %u of %u vertices carry non-zero weights -> "
-               "asset mode REFUSED (no nearest fill)", asset, m->vertex_count);
+               "scene REFUSED (no nearest fill)", asset, m->vertex_count);
         return false;
     }
     return true;
 }
 
-/* The one place the active weight source is named.  Asset and derived are never mixed. */
+/* The one place the fixed weight source is named.  v54 has no interactive source switch. */
 static void gs_weights_log(const GxmScenePack *pack) {
     const GxmSceneMesh *m = &pack->meshes[0];
 
-    if (s_weight_src == GS_WEIGHTS_ASSET && s_asset_ready) {
-        gs_log("[gxm-scene] weights: source=ASSET f32 (direct node rows), effective "
-               "coverage %u/%u; SELECT switches to derived", s_asset_vertices,
-               m->vertex_count);
+    if (!s_asset_ready) {
+        gs_log("[gxm-scene] weights: asset f32 REFUSED (scene refused; no derived "
+               "substitution)");
         return;
     }
-    if (!s_asset_ready) {
-        gs_log("[gxm-scene] weights: source=DERIVED (asset f32 table missing/unknown -> "
-               "asset mode REFUSED; no nearest fill into asset)");
-    } else {
-        gs_log("[gxm-scene] weights: source=DERIVED explicit SELECT (nearest two bone "
-               "segments, 1/d), NOT asset weights");
-    }
-    gs_log("[gxm-scene] weights: derived coverage %u/%u vertices", m->vertex_count,
-           m->vertex_count);
+    gs_log("[gxm-scene] weights: source=ASSET f32 (fixed accepted config, direct node rows), "
+           "effective coverage %u/%u; derived table is recorded history and not selectable",
+           s_asset_vertices, m->vertex_count);
 }
 
 /* Validates the pack's skin tables and turns the parent list into depths.  The pivots are
@@ -1093,12 +1029,13 @@ static bool gs_skin_init(const GxmScenePack *pack) {
     s_anim_frames = 0u;
     s_skin_bad_node_logged = false;
     if (pack->skin == NULL || pack->pivots == NULL || pack->parents == NULL ||
-        pack->node_count == 0u) {
-        gs_log("[gxm-scene] skin: tables absent, mesh0 stays static");
+        pack->pivot_measured == NULL || pack->node_count == 0u) {
+        gs_log("[gxm-scene] skin: skin/pivot/parent/measured tables absent -> scene refused "
+               "(fixed asset binding)");
         return false;
     }
     if (pack->node_count > GS_MAX_NODES) {
-        gs_log("[gxm-scene] skin: %u nodes exceed the %u-node limit, mesh0 stays static",
+        gs_log("[gxm-scene] skin: %u nodes exceed the %u-node limit -> scene refused",
                pack->node_count, (unsigned)GS_MAX_NODES);
         return false;
     }
@@ -1107,7 +1044,8 @@ static bool gs_skin_init(const GxmScenePack *pack) {
         unsigned int parent = pack->parents[i];
 
         if (parent != GS_NODES_PARENT && parent >= i) {
-            gs_log("[gxm-scene] skin: node %u parent %u is not an earlier index", i, parent);
+            gs_log("[gxm-scene] skin: node %u parent %u is not an earlier index -> scene "
+                   "refused", i, parent);
             return false;
         }
         if (parent == GS_NODES_PARENT) {
@@ -1125,12 +1063,14 @@ static bool gs_skin_init(const GxmScenePack *pack) {
         }
     }
     s_asset_ready = gs_asset_validate(pack);
-    s_asset_vertices = s_asset_ready ? pack->weight_asset_vertices : 0u;
-    s_weight_src = s_asset_ready ? GS_WEIGHTS_ASSET : GS_WEIGHTS_DERIVED;
     if (!s_asset_ready) {
-        gs_log("[gxm-scene] weights: asset mode REFUSED -> derived mode is the only "
-               "runnable path (no nearest fill into asset)");
+        s_asset_vertices = 0u;
+        gs_log("[gxm-scene] skin: accepted asset f32 binding refused -> scene refused "
+               "(no derived substitution)");
+        return false;
     }
+    s_asset_vertices = pack->weight_asset_vertices;
+    s_weight_src = GS_WEIGHTS_ASSET;
     {
         unsigned char *idx = (unsigned char *)s_blks[GS_IDX_BONES].base + GS_BONE_BYTES;
         unsigned int n;
@@ -1142,9 +1082,10 @@ static bool gs_skin_init(const GxmScenePack *pack) {
         }
     }
     s_skin_ready = true;
-    gs_log("[gxm-scene] skin: %u vertices, %u asset-weighted, %u nodes (asset f32 "
-           "default, derived SELECT)", m->vertex_count, s_asset_vertices, s_skin_nodes);
-    gs_log("[gxm-scene] pivots: fitted by the packer into the raw mesh bbox, not solved");
+    gs_log("[gxm-scene] skin: %u vertices, %u asset-weighted, %u nodes (asset f32 fixed "
+           "accepted config)", m->vertex_count, s_asset_vertices, s_skin_nodes);
+    gs_log("[gxm-scene] pivots: own-vertex dominant centroids, fixed accepted deformation "
+           "fit; not the original joint solution");
     gs_log("[gxm-scene] animation: procedural, NOT the asset motion");
     gs_log("[gxm-scene] bones: %u segments between MEASURED pivots, %u skipped "
            "(pivot inherited or zero length), max depth %u, two passes (LESS depth-tested, "
@@ -1245,8 +1186,8 @@ static void gs_skin_pose(const GxmScenePack *pack, float t) {
         const unsigned char *row = pack->skin + i * 8u;
 
         if (s_weight_src == GS_WEIGHTS_DERIVED) {
-            /* v53: derived is a separate SELECT mode -- every vertex is derived here.  Same
-             * residual form, so the rest pose is untouched (identity matrices at t=0). */
+            /* Recorded history only: no pad path sets GS_WEIGHTS_DERIVED in v54.  Kept
+             * compiled so the old alternative is auditable; it can never touch an asset row. */
             float dx = 0.0f;
             float dy = 0.0f;
             float dz = 0.0f;
@@ -1527,35 +1468,30 @@ static void gs_skin_self_check(const GxmScenePack *pack) {
 /* ---- textures ----------------------------------------------------------------------- */
 
 static SceGxmTextureFormat gs_tex_format(unsigned int format) {
-    return format == 1u ? SCE_GXM_TEXTURE_FORMAT_UBC1_1BGR : SCE_GXM_TEXTURE_FORMAT_UBC3_1BGR;
+    return format == 1u ? SCE_GXM_TEXTURE_FORMAT_UBC1_ABGR : SCE_GXM_TEXTURE_FORMAT_UBC3_ABGR;
 }
 
 static bool gs_tex_init(SceGxmTexture *tex, const GxmSceneTexture *t, unsigned int index,
                         const unsigned char *blob, const char *name) {
     const unsigned char *data = blob + t->data_offset;
     SceGxmTextureFormat fmt = gs_tex_format(t->format);
-    int rc_linear;
-    int rc_swizzled = 0;
     int rc;
 
     memset(tex, 0, sizeof *tex);
-    /* The full pack table, one line per sheet: index, MRL leaf name, size, format, and the
-     * level-0 byte count that the packer's self-check already proved equals w*h*bpp. */
-    gs_log("[gxm-scene] tex%u %s %ux%u %s bytes=%u", index,
+    /* One line per sheet: the pack's level 0 is already the tight row-major BC stream the
+     * offline de-block-linearizer produced, so GXM gets exactly those bytes as linear. */
+    gs_log("[gxm-scene] tex%u %s %ux%u %s bytes=%u flags=%u", index,
            name != NULL ? name : "(unnamed)", (unsigned)t->width, (unsigned)t->height,
-           t->format == 1u ? "UBC1 (BC1 0.5 B/px)" : "UBC3 (BC3 1.0 B/px)",
-           t->byte_count);
-    gs_log("[gxm-scene] tex%u data=%08x offset=%u", index, (unsigned)(uintptr_t)data,
-           t->data_offset);
+           t->format == 1u ? "UBC1_ABGR (BC1)" : "UBC3_ABGR (BC3)", t->byte_count,
+           t->flags);
+    gs_log("[gxm-scene] tex%u data=%08x offset=%u (tight row-major, deblocked offline)",
+           index, (unsigned)(uintptr_t)data, t->data_offset);
 
-    rc_linear = sceGxmTextureInitLinear(tex, data, fmt, t->width, t->height, 1u);
-    gs_log("[gxm-scene] tex%u init linear rc=0x%x", index, (unsigned)rc_linear);
-    if (rc_linear != 0) {
-        rc_swizzled = sceGxmTextureInitSwizzled(tex, data, fmt, t->width, t->height, 1u);
-        gs_log("[gxm-scene] tex%u init swizzled rc=0x%x", index, (unsigned)rc_swizzled);
-        if (rc_swizzled != 0) {
-            return false;
-        }
+    rc = sceGxmTextureInitLinear(tex, data, fmt, t->width, t->height, 1u);
+    gs_log("[gxm-scene] tex%u init linear rc=0x%x (linear-only; the source is already "
+           "linearized, no swizzled fallback)", index, (unsigned)rc);
+    if (rc != 0) {
+        return false;
     }
     rc = sceGxmTextureSetMinFilter(tex, SCE_GXM_TEXTURE_FILTER_LINEAR);
     if (rc != 0) {
@@ -1567,16 +1503,18 @@ static bool gs_tex_init(SceGxmTexture *tex, const GxmSceneTexture *t, unsigned i
         gs_log("[gxm-scene] tex%u mag filter rc=0x%x", index, (unsigned)rc);
         return false;
     }
-    rc = sceGxmTextureSetUAddrMode(tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    /* Scene UVs are original tiled data (negative / >1), so sampling must repeat. */
+    rc = sceGxmTextureSetUAddrMode(tex, SCE_GXM_TEXTURE_ADDR_REPEAT);
     if (rc != 0) {
         gs_log("[gxm-scene] tex%u u addr rc=0x%x", index, (unsigned)rc);
         return false;
     }
-    rc = sceGxmTextureSetVAddrMode(tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    rc = sceGxmTextureSetVAddrMode(tex, SCE_GXM_TEXTURE_ADDR_REPEAT);
     if (rc != 0) {
         gs_log("[gxm-scene] tex%u v addr rc=0x%x", index, (unsigned)rc);
         return false;
     }
+    gs_log("[gxm-scene] tex%u sampler: linear min/mag, REPEAT/REPEAT", index);
     return true;
 }
 
@@ -1747,23 +1685,15 @@ static void gs_overlay_layout(void) {
 static bool gs_white_tex_init(void) {
     const unsigned char *data =
         (const unsigned char *)s_blks[GS_IDX_OVERLAY].base + GS_OVL_WHITE_TEX;
-    int rc_linear;
-    int rc_swizzled;
     int rc;
 
     memset(&s_white_tex, 0, sizeof s_white_tex);
-    rc_linear = sceGxmTextureInitLinear(&s_white_tex, data, SCE_GXM_TEXTURE_FORMAT_UBC1_1BGR,
-                                        GS_WHITE_TEX_EDGE, GS_WHITE_TEX_EDGE, 1u);
-    gs_log("[gxm-scene] white tile %ux%u UBC1 init linear rc=0x%x",
-           (unsigned)GS_WHITE_TEX_EDGE, (unsigned)GS_WHITE_TEX_EDGE, (unsigned)rc_linear);
-    if (rc_linear != 0) {
-        rc_swizzled = sceGxmTextureInitSwizzled(&s_white_tex, data,
-                                                SCE_GXM_TEXTURE_FORMAT_UBC1_1BGR,
-                                                GS_WHITE_TEX_EDGE, GS_WHITE_TEX_EDGE, 1u);
-        gs_log("[gxm-scene] white tile init swizzled rc=0x%x", (unsigned)rc_swizzled);
-        if (rc_swizzled != 0) {
-            return false;
-        }
+    rc = sceGxmTextureInitLinear(&s_white_tex, data, SCE_GXM_TEXTURE_FORMAT_UBC1_ABGR,
+                                 GS_WHITE_TEX_EDGE, GS_WHITE_TEX_EDGE, 1u);
+    gs_log("[gxm-scene] white tile %ux%u UBC1_ABGR init linear rc=0x%x",
+           (unsigned)GS_WHITE_TEX_EDGE, (unsigned)GS_WHITE_TEX_EDGE, (unsigned)rc);
+    if (rc != 0) {
+        return false;
     }
     rc = sceGxmTextureSetMinFilter(&s_white_tex, SCE_GXM_TEXTURE_FILTER_LINEAR);
     if (rc != 0) {
@@ -1807,19 +1737,32 @@ static int gs_scene_abort(int rc) {
  * cloud, so drawn opaque the quad is flat white and the sky behind it disappears, which is
  * the device report 'the sky still has no texture'.  Falls back to the opaque program when no
  * blended program exists, so the worst case is today's behaviour. */
-static bool gs_mesh_alpha_mask(const GxmScenePack *pack, unsigned int index) {
-    const GxmSceneMesh *m;
+static unsigned int gs_mesh_tex_flags(const GxmScenePack *pack, unsigned int index) {
+    if (pack == NULL || pack->textures == NULL || index >= pack->mesh_count) {
+        return 0u;
+    }
+    if (pack->meshes[index].texture_index >= pack->texture_count) {
+        return 0u;
+    }
+    return pack->textures[pack->meshes[index].texture_index].flags;
+}
 
-    if (pack == NULL || index >= pack->mesh_count ||
-        pack->textures == NULL || index >= GS_MAX_MESHES) {
-        return false;
+static bool gs_mesh_alpha_mask(const GxmScenePack *pack, unsigned int index) {
+    return (gs_mesh_tex_flags(pack, index) &
+            (GS_TEX_FLAG_ALPHA_MASK | GS_TEX_FLAG_CUTOUT)) != 0u;
+}
+
+/* 0 = sky/distant background, 1 = opaque, 2 = alpha mask/cutout. */
+static unsigned int gs_mesh_pass(const GxmScenePack *pack, unsigned int index) {
+    unsigned int flags = gs_mesh_tex_flags(pack, index);
+
+    if ((flags & GS_TEX_FLAG_SKY) != 0u) {
+        return 0u;
     }
-    m = &pack->meshes[index];
-    if (m->texture_index >= pack->texture_count ||
-        m->texture_index >= GXM_SCENE_TEXTURE_COUNT) {
-        return false; /* gs_draw_mesh logs and skips this mesh already */
+    if ((flags & (GS_TEX_FLAG_ALPHA_MASK | GS_TEX_FLAG_CUTOUT)) != 0u) {
+        return 2u;
     }
-    return (pack->textures[m->texture_index].flags & GS_TEX_FLAG_ALPHA_MASK) != 0u;
+    return 1u;
 }
 
 static int gs_draw_mesh(const GxmScenePack *pack, unsigned int index, const float viewproj[16],
@@ -1833,20 +1776,21 @@ static int gs_draw_mesh(const GxmScenePack *pack, unsigned int index, const floa
     void *fbuf = NULL;
     int rc;
 
-    if (blend && s_fp_bg != NULL) {
-        sceGxmSetFragmentProgram(s_ctx, s_fp_bg); /* returns void; checked after the draw */
-    }
-
     /* v45: never index the texture array with an unchecked pack field.  A mesh whose
      * texture_index is past the pack's texture count (or past this renderer's array) is
      * skipped and named -- that is a pack/renderer disagreement, not something to draw with
-     * slot 0 and hope. */
+     * slot 0 and hope.  The guard runs BEFORE the blend program is bound: returning here must
+     * not leave s_fp_bg installed for the meshes that follow. */
     if (m->texture_index >= pack->texture_count ||
         m->texture_index >= GXM_SCENE_TEXTURE_COUNT) {
         gs_log("[gxm-scene] mesh%u tex=%u is outside the pack (%u textures) / this renderer "
                "(%u slots): mesh skipped", index, m->texture_index, pack->texture_count,
                (unsigned)GXM_SCENE_TEXTURE_COUNT);
         return 0;
+    }
+
+    if (blend && s_fp_bg != NULL) {
+        sceGxmSetFragmentProgram(s_ctx, s_fp_bg); /* returns void; checked after the draw */
     }
     /* v46: GS_MAX_MESHES is not a power of two, and v44 masked the index with
      * `index & (GS_MAX_MESHES - 1u)` -- which folded meshes 8..15 onto slots 0..7, so eight
@@ -1916,6 +1860,118 @@ static int gs_draw_mesh(const GxmScenePack *pack, unsigned int index, const floa
     return 0;
 }
 
+/* Five per-material index ranges of meshes[0], all drawn from the SAME posed skin stream and
+ * model0.  pass: 0 = sky/distant background, 1 = opaque, 2 = alpha/cutout. */
+static int gs_draw_actor_pass(const GxmScenePack *pack, const float viewproj[16],
+                              const SceGxmTexture *textures, unsigned int pass) {
+    const GxmSceneMesh *m = &pack->meshes[0];
+    const unsigned char *base = (const unsigned char *)s_blks[GS_IDX_PACK].base;
+    const void *stream = (const void *)s_blks[GS_IDX_SKIN].base;
+    float mvp[16];
+    void *vbuf = NULL;
+    void *fbuf = NULL;
+    unsigned int b;
+    int rc;
+
+    if (!s_skin_ready || pack->actor_batches == NULL || pack->actor_batch_count == 0u) {
+        return 0;
+    }
+    gs_mvp(mvp, viewproj, m->model);
+    for (b = 0u; b < pack->actor_batch_count; b++) {
+        const GxmSceneActorBatch *batch = &pack->actor_batches[b];
+        unsigned int flags;
+        unsigned int want;
+        bool blend;
+        const char *name;
+
+        if (batch->texture_index >= pack->texture_count) {
+            gs_log("[gxm-scene] actor batch %u tex=%u is outside the pack (%u textures): "
+                   "batch skipped", b, batch->texture_index, pack->texture_count);
+            continue;
+        }
+        flags = pack->textures[batch->texture_index].flags;
+        blend = (flags & (GS_TEX_FLAG_ALPHA_MASK | GS_TEX_FLAG_CUTOUT)) != 0u;
+        want = (flags & GS_TEX_FLAG_SKY) != 0u ? 0u : (blend ? 2u : 1u);
+        if (want != pass) {
+            continue;
+        }
+        if ((batch->index_offset & 1u) != 0u || batch->index_count == 0u ||
+            batch->index_offset + batch->index_count * 2u > m->index_count * 2u) {
+            gs_log("[gxm-scene] actor batch %u range %u+%u is outside mesh0 (%u indices)",
+                   b, batch->index_offset, batch->index_count, m->index_count);
+            continue;
+        }
+        if (blend && s_fp_bg != NULL) {
+            sceGxmSetFragmentProgram(s_ctx, s_fp_bg);
+        }
+        rc = sceGxmReserveVertexDefaultUniformBuffer(s_ctx, &vbuf);
+        if (rc != 0 || vbuf == NULL) {
+            gs_log("[gxm-scene] actor batch %u reserve vertex uniform rc=0x%x", b,
+                   (unsigned)rc);
+            return gs_scene_abort(rc != 0 ? rc : (int)SCE_GXM_ERROR_DRIVER);
+        }
+        rc = sceGxmSetUniformDataF(vbuf, s_mvp_param, 0u, s_mvp_comp, mvp);
+        if (rc != 0) {
+            gs_log("[gxm-scene] actor batch %u set mvp rc=0x%x", b, (unsigned)rc);
+            return gs_scene_abort(rc);
+        }
+        rc = sceGxmSetVertexDefaultUniformBuffer(s_ctx, vbuf);
+        if (rc != 0) {
+            gs_log("[gxm-scene] actor batch %u bind vertex uniform rc=0x%x", b,
+                   (unsigned)rc);
+            return gs_scene_abort(rc);
+        }
+        rc = sceGxmReserveFragmentDefaultUniformBuffer(s_ctx, &fbuf);
+        if (rc != 0 || fbuf == NULL) {
+            gs_log("[gxm-scene] actor batch %u reserve fragment uniform rc=0x%x", b,
+                   (unsigned)rc);
+            return gs_scene_abort(rc != 0 ? rc : (int)SCE_GXM_ERROR_DRIVER);
+        }
+        rc = sceGxmSetUniformDataF(fbuf, s_tint_param, 0u, s_tint_comp, gs_white);
+        if (rc != 0) {
+            gs_log("[gxm-scene] actor batch %u set tint rc=0x%x", b, (unsigned)rc);
+            return gs_scene_abort(rc);
+        }
+        rc = sceGxmSetFragmentDefaultUniformBuffer(s_ctx, fbuf);
+        if (rc != 0) {
+            gs_log("[gxm-scene] actor batch %u bind fragment uniform rc=0x%x", b,
+                   (unsigned)rc);
+            return gs_scene_abort(rc);
+        }
+        rc = sceGxmSetVertexStream(s_ctx, 0u, stream);
+        if (rc != 0) {
+            gs_log("[gxm-scene] actor batch %u set vertex stream rc=0x%x", b,
+                   (unsigned)rc);
+            return gs_scene_abort(rc);
+        }
+        rc = sceGxmSetFragmentTexture(s_ctx, 0u, &textures[batch->texture_index]);
+        if (rc != 0) {
+            gs_log("[gxm-scene] actor batch %u set texture rc=0x%x", b, (unsigned)rc);
+            return gs_scene_abort(rc);
+        }
+        name = (pack->texture_names != NULL) ? pack->texture_names[batch->texture_index]
+                                             : "(unnamed)";
+        if (!s_mesh_tex_logged[0]) {
+            s_mesh_tex_logged[0] = true;
+            gs_log("[gxm-scene] actor batch sheet: tex=%u (%s)",
+                   batch->texture_index, name != NULL ? name : "(unnamed)");
+        }
+        rc = sceGxmDraw(s_ctx, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
+                        (const unsigned short *)(const void *)(
+                            base + m->index_offset + batch->index_offset),
+                        batch->index_count);
+        if (rc != 0) {
+            gs_log("[gxm-scene] actor batch %u draw rc=0x%x (%u indices)", b,
+                   (unsigned)rc, batch->index_count);
+            return gs_scene_abort(rc);
+        }
+        if (blend && s_fp_bg != NULL) {
+            sceGxmSetFragmentProgram(s_ctx, s_fp);
+        }
+    }
+    return 0;
+}
+
 static int gs_draw_bones(const GxmScenePack *pack, const float viewproj[16],
                          const SceGxmTexture *textures) {
     const GxmSceneMesh *m = &pack->meshes[0];
@@ -1931,6 +1987,15 @@ static int gs_draw_bones(const GxmScenePack *pack, const float viewproj[16],
         return 0;
     }
     index_count = s_bone_segments * 2u;
+    /* v45: the same bounds guard as gs_draw_mesh, before textures[] is touched; an invalid
+     * pack slot skips the skeleton instead of sampling outside the renderer's array. */
+    if (m->texture_index >= pack->texture_count ||
+        m->texture_index >= GXM_SCENE_TEXTURE_COUNT) {
+        gs_log("[gxm-scene] bones tex=%u is outside the pack (%u textures) / this renderer "
+               "(%u slots): bones skipped", m->texture_index, pack->texture_count,
+               (unsigned)GXM_SCENE_TEXTURE_COUNT);
+        return 0;
+    }
     /* v43: the bone vertices are in raw mesh0 space and the pivots are the weighted
      * vertices' centroids, so the bone lines take mesh0's model matrix unchanged --
      * mvp_bones == mvp_mesh0, one chain with no rotation inserted.  v42's Rx180 is gone;
@@ -2120,8 +2185,8 @@ static int gs_draw_sky(const GxmScenePack *pack, const SceGxmTexture *textures) 
     }
     if (!s_sky_logged) {
         s_sky_logged = true;
-        gs_log("[gxm-scene] sky: procedural gradient 8x64 (kiri mask rejected as a colour "
-               "image)");
+        gs_log("[gxm-scene] sky: procedural gradient 8x64 drawn first; packed sky/cloud/haze "
+               "sheets blend over it");
         gs_log("[gxm-scene] sky: U8U8U8U8 linear, mips=1, CLAMP sampler, quad uv 0..1, "
                "top (%u,%u,%u) -> horizon (%u,%u,%u)", (unsigned)GS_SKY_TOP_R,
                (unsigned)GS_SKY_TOP_G, (unsigned)GS_SKY_TOP_B,
@@ -2374,7 +2439,6 @@ static int gs_draw_gizmo(const float view[16]) {
 static int gs_render_frame(const GxmScenePack *pack, const float viewproj[16],
                            const float view[16], const SceGxmTexture *textures,
                            float anim_time) {
-    const void *mesh0_stream = s_skin_ready ? (const void *)s_blks[GS_IDX_SKIN].base : NULL;
     unsigned int i;
     int rc;
 
@@ -2396,32 +2460,73 @@ static int gs_render_frame(const GxmScenePack *pack, const float viewproj[16],
        [-1,1] mapped to [0,1] (the biko3-vita / libvita2d shape). */
     sceGxmSetViewport(s_ctx, 480.0f, 480.0f, 272.0f, 272.0f, 0.5f, 0.5f);
 
-    /* v41 draw order: sky first (nothing is behind it), then the 3D content, then the gizmo
-     * on top.  Each step sets and restores its own depth state. */
     rc = gs_draw_sky(pack, textures);
     if (rc != 0) {
         return rc; /* gs_draw_sky already ended the scene */
     }
-    for (i = 0u; i < pack->mesh_count; i++) {
-        if (gs_mesh_alpha_mask(pack, i)) {
-            continue; /* drawn blended below, after everything opaque is in the depth buffer */
-        }
-        rc = gs_draw_mesh(pack, i, viewproj, textures, i == 0u ? mesh0_stream : NULL,
-                          false);
-        if (rc != 0) {
-            return rc; /* gs_draw_mesh already ended the scene */
-        }
+    /* Background pass: sky/distant geometry first, no depth writes, no depth occlusion. */
+    sceGxmSetFragmentProgram(s_ctx, s_fp);
+    sceGxmSetFrontDepthWriteEnable(s_ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
+    sceGxmSetBackDepthWriteEnable(s_ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
+    sceGxmSetFrontDepthFunc(s_ctx, SCE_GXM_DEPTH_FUNC_ALWAYS);
+    sceGxmSetBackDepthFunc(s_ctx, SCE_GXM_DEPTH_FUNC_ALWAYS);
+    rc = gs_draw_actor_pass(pack, viewproj, textures, 0u);
+    if (rc != 0) {
+        return rc;
     }
-    for (i = 0u; i < pack->mesh_count; i++) {
-        if (!gs_mesh_alpha_mask(pack, i)) {
+    for (i = 1u; i < pack->mesh_count; i++) {
+        if (gs_mesh_pass(pack, i) != 0u) {
             continue;
         }
-        rc = gs_draw_mesh(pack, i, viewproj, textures, i == 0u ? mesh0_stream : NULL,
-                          s_fp_bg != NULL);
+        rc = gs_draw_mesh(pack, i, viewproj, textures, NULL, gs_mesh_alpha_mask(pack, i));
         if (rc != 0) {
-            return rc; /* gs_draw_mesh already ended the scene */
+            return rc;
         }
     }
+    /* Opaque pass: front and back depth writes are on, normal LESS test. */
+    sceGxmSetFragmentProgram(s_ctx, s_fp);
+    sceGxmSetFrontDepthWriteEnable(s_ctx, SCE_GXM_DEPTH_WRITE_ENABLED);
+    sceGxmSetBackDepthWriteEnable(s_ctx, SCE_GXM_DEPTH_WRITE_ENABLED);
+    sceGxmSetFrontDepthFunc(s_ctx, SCE_GXM_DEPTH_FUNC_LESS);
+    sceGxmSetBackDepthFunc(s_ctx, SCE_GXM_DEPTH_FUNC_LESS);
+    rc = gs_draw_actor_pass(pack, viewproj, textures, 1u);
+    if (rc != 0) {
+        return rc;
+    }
+    for (i = 1u; i < pack->mesh_count; i++) {
+        if (gs_mesh_pass(pack, i) != 1u) {
+            continue;
+        }
+        rc = gs_draw_mesh(pack, i, viewproj, textures, NULL, false);
+        if (rc != 0) {
+            return rc;
+        }
+    }
+    /* Alpha pass: masks/cutouts after opaque, blended, no depth writes. */
+    sceGxmSetFragmentProgram(s_ctx, s_fp);
+    sceGxmSetFrontDepthWriteEnable(s_ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
+    sceGxmSetBackDepthWriteEnable(s_ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
+    sceGxmSetFrontDepthFunc(s_ctx, SCE_GXM_DEPTH_FUNC_LESS);
+    sceGxmSetBackDepthFunc(s_ctx, SCE_GXM_DEPTH_FUNC_LESS);
+    rc = gs_draw_actor_pass(pack, viewproj, textures, 2u);
+    if (rc != 0) {
+        return rc;
+    }
+    for (i = 1u; i < pack->mesh_count; i++) {
+        if (gs_mesh_pass(pack, i) != 2u) {
+            continue;
+        }
+        rc = gs_draw_mesh(pack, i, viewproj, textures, NULL, (s_fp_bg != NULL));
+        if (rc != 0) {
+            return rc;
+        }
+    }
+    /* Restore the exact state the bone lines and gizmo expect. */
+    sceGxmSetFragmentProgram(s_ctx, s_fp);
+    sceGxmSetFrontDepthFunc(s_ctx, SCE_GXM_DEPTH_FUNC_LESS);
+    sceGxmSetBackDepthFunc(s_ctx, SCE_GXM_DEPTH_FUNC_LESS);
+    sceGxmSetFrontDepthWriteEnable(s_ctx, SCE_GXM_DEPTH_WRITE_ENABLED);
+    sceGxmSetBackDepthWriteEnable(s_ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
     rc = gs_draw_bones(pack, viewproj, textures);
     if (rc != 0) {
         return rc; /* gs_draw_bones already ended the scene */
@@ -2471,8 +2576,9 @@ static bool gs_combo_held(void) {
            (SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER | SCE_CTRL_START);
 }
 
-/* One-shot button edges for the pivot switcher.  Returns the bits that went 0 -> 1 since the
- * last call; the same peek the combo check uses, so no extra input path opens. */
+/* One-shot button edges for the CROSS freeze/resume toggle.  Returns the bits that went
+ * 0 -> 1 since the last call; the same peek the combo check uses, so no extra input path
+ * opens. */
 static unsigned int gs_pad_edges(void) {
     static unsigned int previous;
     SceCtrlData data;
@@ -2580,6 +2686,8 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
     float target[3] = {0.0f, 0.0f, 0.0f};
     float yaw = 0.0f;
     float pitch = 0.35f;
+    float radius = 1.10f;
+    float playable_diag = 0.0f;
     const float up[3] = {0.0f, 1.0f, 0.0f};
     unsigned int presented = 0u;
     unsigned int i;
@@ -2593,6 +2701,11 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
         pack->texture_count > GXM_SCENE_TEXTURE_COUNT) {
         gs_log("[gxm-scene] invalid pack (meshes=%u textures=%u)", pack != NULL ? pack->mesh_count : 0u,
                pack != NULL ? pack->texture_count : 0u);
+        return GXM_SCENE_UNAVAILABLE;
+    }
+
+    if (pack->actor_batches == NULL || pack->actor_batch_count == 0u) {
+        gs_log("[gxm-scene] pack carries no actor material batches -> scene refused");
         return GXM_SCENE_UNAVAILABLE;
     }
 
@@ -2709,31 +2822,24 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
     }
     gs_log("[gxm-scene] dynamic blocks: skin=%u B bones=0x1000 B (UNCACHED, CPU writes)",
            pack->meshes[0].vertex_count * GS_VERTEX_BYTES);
-    /* v49 fix: the edge count in gs_skin_init() is measured from the WORKING pivot table, so
-     * the table has to be built first.  With the build after the init, every edge measured
-     * zero length, s_bone_segments stayed 0 for the whole run, and gs_draw_bones returned
-     * before drawing anything -- the device saw no bone lines at all, whichever variant was
-     * selected. */
+    /* v54: build the fixed own-vertex table first (gs_skin_init counts its edges), then
+     * validate the fixed asset binding.  A refused table is a scene refusal, not a silent
+     * fallback: there is no derived or chain-fit path left to run. */
     gs_pivots_build(pack);
-    gs_geo_weights_build(pack);
-    (void)gs_skin_init(pack);
-    /* v45: pose the tree once at t=0 and prove it is a no-op before any frame is drawn.
-       The log line names the scheme (parent-relative pivots) so the device readout says
-       which hierarchy the bone distortion was fixed with. */
-    if (s_skin_ready) {
-        gs_log("[gxm-scene] skin pose: v48 node frames (p_local = pivot - pivot_parent, "
-               "pose = pose_parent * T(p_local) * Rz, skin = pose * T(-pivot))");
-        gs_pivots_build(pack);
-        gs_log("[gxm-scene] pivot switch: R1/L1 variant, SQUARE source, TRIANGLE "
-               "measured-only edges, SELECT asset/derived weights -- the choice and its "
-               "numbers are logged on every change");
-        gs_pivots_log(pack);
-        gs_weights_log(pack);
-        gs_skin_pose(pack, 0.0f);
-        gs_skin_self_check(pack);
-    } else {
-        gs_log("[gxm-scene] skin pose: none -- the skin tables were refused, mesh0 is static");
+    if (!gs_skin_init(pack)) {
+        gs_log("[gxm-scene] scene refused: fixed accepted asset/pivot binding is not present");
+        return gs_teardown(false);
     }
+    /* Historical alternative, built so the recorded derived table stays compiled and
+     * inspectable; the asset path below never reads it and no pad edge can select it. */
+    gs_geo_weights_build(pack);
+    /* v45: pose the tree once at t=0 and prove it is a no-op before any frame is drawn. */
+    gs_log("[gxm-scene] skin pose: v48 node frames (p_local = pivot - pivot_parent, "
+           "pose = pose_parent * T(p_local) * Rz, skin = pose * T(-pivot))");
+    gs_pivots_log(pack);
+    gs_weights_log(pack);
+    gs_skin_pose(pack, 0.0f);
+    gs_skin_self_check(pack);
 
     /* v41 overlay block: written once here, read by the sky quad and the gizmo every frame. */
     if (!gs_blk_alloc(&s_blks[GS_IDX_OVERLAY], "gs_overlay", GS_OVERLAY_BYTES, GS_BLK_NONE) ||
@@ -2921,7 +3027,7 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
         }
         textures[i] = s_white_tex;
         refused++;
-        gs_log("[gxm-scene] tex%u REFUSED by GXM (linear and swizzled): drawn as the white "
+        gs_log("[gxm-scene] tex%u REFUSED by GXM (linearized source): drawn as the white "
                "tile, that mesh will be flat white", i);
     }
     if (refused != 0u) {
@@ -2933,6 +3039,40 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
                "see the packer's sheet table)", pack->textures_truncated);
     } else {
         gs_log("[gxm-scene] textures truncated: 0 (every sheet the MRL names is packed)");
+    }
+    {
+        unsigned int sky = 0u;
+        unsigned int mask = 0u;
+        unsigned int cutout = 0u;
+
+        for (i = 0u; i < pack->texture_count; i++) {
+            if ((pack->textures[i].flags & GS_TEX_FLAG_SKY) != 0u) {
+                sky++;
+            }
+            if ((pack->textures[i].flags & GS_TEX_FLAG_ALPHA_MASK) != 0u) {
+                mask++;
+            }
+            if ((pack->textures[i].flags & GS_TEX_FLAG_CUTOUT) != 0u) {
+                cutout++;
+            }
+        }
+        gs_log("[gxm-scene] actor: %u prims kept, %u bridge prims outside the main-colour "
+               "draw, %u dynamic batch(es)", pack->actor_prim_count,
+               pack->actor_bridge_prims, pack->actor_batch_count);
+        for (i = 0u; i < pack->actor_batch_count && pack->actor_batches != NULL; i++) {
+            const GxmSceneActorBatch *b = &pack->actor_batches[i];
+            const char *nm = (pack->texture_names != NULL &&
+                              b->texture_index < pack->texture_count)
+                                 ? pack->texture_names[b->texture_index] : "(unnamed)";
+            gs_log("[gxm-scene] actor batch %u: index=%u+%u tex=%u (%s) flags=%u", i,
+                   b->index_offset, b->index_count, b->texture_index,
+                   nm != NULL ? nm : "(unnamed)",
+                   b->texture_index < pack->texture_count
+                       ? pack->textures[b->texture_index].flags : 0u);
+        }
+        gs_log("[gxm-scene] texture passes: %u sky, %u alpha-mask, %u cutout, %u opaque",
+               sky, mask, cutout,
+               pack->texture_count - sky - mask - cutout);
     }
 
     /* 5. Render target, colour surface and a real tiled depth surface. */
@@ -2972,20 +3112,47 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
     gs_log("[gxm-scene] rt %ux%u depth %ux%u S8D24 tiled", (unsigned)GS_W, (unsigned)GS_H,
            (unsigned)GS_DEPTH_W, (unsigned)GS_DEPTH_H);
 
-    /* 6. Camera: orbits the actor (mesh 0).  The centre comes from the pack (the packer knows
-     * the model bbox exactly); the runtime scan is only a fallback for a pack that predates the
-     * field. */
-    target[0] = pack->meshes[0].centre[0];
-    target[1] = pack->meshes[0].centre[1];
-    target[2] = pack->meshes[0].centre[2];
+    /* 6. Camera: the default framing is the playable-core bbox (main MOD, non-sky, anchor
+     * iseki05).  Every map component, the sky included, still uses the same model matrix;
+     * only the orbit target/radius come from the core, not from the sky-sized union bbox. */
+    radius = 1.10f;
+    if (pack->stage_playable_bbox != NULL) {
+        const float *bb = pack->stage_playable_bbox;
+
+        target[0] = (bb[0] + bb[3]) * 0.5f;
+        target[1] = (bb[1] + bb[4]) * 0.5f;
+        target[2] = (bb[2] + bb[5]) * 0.5f;
+        playable_diag = sqrtf((bb[3] - bb[0]) * (bb[3] - bb[0]) +
+                              (bb[4] - bb[1]) * (bb[4] - bb[1]) +
+                              (bb[5] - bb[2]) * (bb[5] - bb[2]));
+        radius = playable_diag * 0.70f;
+        if (!(radius >= GS_ORBIT_RADIUS_MIN)) {
+            radius = 1.10f;
+        }
+        if (radius > GS_ORBIT_RADIUS_MAX) {
+            radius = GS_ORBIT_RADIUS_MAX;
+        }
+        gs_log("[gxm-scene] playable core bbox min=%s %s %s max=%s %s %s",
+               gs_fx((double)bb[0]), gs_fx((double)bb[1]), gs_fx((double)bb[2]),
+               gs_fx((double)bb[3]), gs_fx((double)bb[4]), gs_fx((double)bb[5]));
+        gs_log("[gxm-scene] playable core diagonal=%s -> orbit radius=%s (L/R zoom)",
+               gs_fx((double)playable_diag), gs_fx((double)radius));
+    } else {
+        target[0] = pack->meshes[0].centre[0];
+        target[1] = pack->meshes[0].centre[1];
+        target[2] = pack->meshes[0].centre[2];
+    }
     if (target[0] == 0.0f && target[1] == 0.0f && target[2] == 0.0f) {
         gs_mesh_centre(pack, 0u, target);
-        gs_log("[gxm-scene] pack has no centre; measured one from the vertices");
+        gs_log("[gxm-scene] pack has no playable centre; measured mesh0 from the vertices");
     }
     gs_log("[gxm-scene] orbit target %s %s %s radius=%s",
            gs_fx((double)target[0]), gs_fx((double)target[1]), gs_fx((double)target[2]),
-           gs_fx((double)GS_ORBIT_RADIUS));
-    gs_mat_perspective(proj, 45.0f * 3.14159265f / 180.0f, (float)GS_W / (float)GS_H, 0.02f, 100.0f);
+           gs_fx((double)radius));
+    gs_mat_perspective(proj, 45.0f * 3.14159265f / 180.0f, (float)GS_W / (float)GS_H,
+                       0.02f, 120.0f);
+    gs_log("[gxm-scene] projection near=0.02 far=120 (covers the whole raw-coordinate "
+           "background at the one stage scale)");
     /* v41, the one transform change: negate row 1 of the projection before anything is drawn.
      *
      * The device reported the stage and the whole monster upside down while the bone lines sat
@@ -3000,7 +3167,7 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
     gs_log("[gxm-scene] projection y-flipped (scene and meshes were upside down on device): "
            "proj[5]=%s, one viewproj for meshes, stage and bones",
            gs_fx((double)proj[5]));
-    gs_camera_orbit(view, target, yaw, pitch, GS_ORBIT_RADIUS, up);
+    gs_camera_orbit(view, target, yaw, pitch, radius, up);
     gs_mat_mul(viewproj, proj, view);
 
     /* 7. Draw until L+R+Start.  No frame budget and no automatic exit: the scene is the
@@ -3014,6 +3181,8 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
     for (unsigned int frame = 0u;; frame++) {
         float dy = 0.0f;
         float dp = 0.0f;
+        unsigned int edges = gs_pad_edges();
+        bool view_dirty = false;
 
         gs_stick_delta(&dy, &dp);
         if (dy != 0.0f || dp != 0.0f) {
@@ -3025,7 +3194,26 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
             if (pitch < GS_PITCH_MIN) {
                 pitch = GS_PITCH_MIN;
             }
-            gs_camera_orbit(view, target, yaw, pitch, GS_ORBIT_RADIUS, up);
+            view_dirty = true;
+        }
+        if ((edges & SCE_CTRL_LTRIGGER) != 0u) {
+            radius *= GS_ZOOM_STEP;
+            if (radius < GS_ORBIT_RADIUS_MIN) {
+                radius = GS_ORBIT_RADIUS_MIN;
+            }
+            view_dirty = true;
+            gs_log("[gxm-scene] L1 zoom in: radius=%s", gs_fx((double)radius));
+        }
+        if ((edges & SCE_CTRL_RTRIGGER) != 0u) {
+            radius /= GS_ZOOM_STEP;
+            if (radius > GS_ORBIT_RADIUS_MAX) {
+                radius = GS_ORBIT_RADIUS_MAX;
+            }
+            view_dirty = true;
+            gs_log("[gxm-scene] R1 zoom out: radius=%s", gs_fx((double)radius));
+        }
+        if (view_dirty) {
+            gs_camera_orbit(view, target, yaw, pitch, radius, up);
             gs_mat_mul(viewproj, proj, view);
         }
         rc = gs_render_frame(pack, viewproj, view, textures,
@@ -3042,9 +3230,10 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
             gs_log("[gxm-scene] wait vblank rc=0x%x", (unsigned)rc);
         }
         if ((frame % 60u) == 0u) {
-            gs_log("[gxm-scene] frame %u yaw=%s pitch=%s t=%s bone_sway_max=%s raw "
-                   "(animation: procedural)",
+            gs_log("[gxm-scene] frame %u yaw=%s pitch=%s radius=%s t=%s "
+                   "bone_sway_max=%s raw (animation: procedural)",
                    frame, gs_fx((double)yaw), gs_fx((double)pitch),
+                   gs_fx((double)radius),
                    gs_fx((double)((float)s_anim_frames * GS_ANIM_RATE)),
                    gs_fx((double)s_bone_sway_max));
             gs_log("[gxm-scene] axis gizmo: lines=%u yaw=%s pitch=%s", GS_GIZMO_AXES,
@@ -3052,54 +3241,14 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
             gs_log("[gxm-scene] skin bound: %u of %u vertices moved, max |delta|=%s raw, "
                    "weights=%s, animation=%s", s_bound_moved, pack->meshes[0].vertex_count,
                    gs_fx((double)s_bound_max_delta),
-                   s_weight_src == GS_WEIGHTS_ASSET ? "asset f32" : "derived",
+                   "asset f32 (fixed accepted config)",
                    s_anim_on ? "on (procedural)" : "off");
         }
-        {
-            unsigned int edges = gs_pad_edges();
-            bool changed = false;
-
-            if ((edges & SCE_CTRL_RTRIGGER) != 0u) {
-                s_pivot_variant = (s_pivot_variant + 1u) % GS_PIVOT_VARIANTS;
-                changed = true;
-            }
-            if ((edges & SCE_CTRL_LTRIGGER) != 0u) {
-                s_pivot_variant = (s_pivot_variant + GS_PIVOT_VARIANTS - 1u) % GS_PIVOT_VARIANTS;
-                changed = true;
-            }
-            if ((edges & SCE_CTRL_SQUARE) != 0u) {
-                s_pivot_src = (s_pivot_src + 1u) % GS_PIVOT_SRC_COUNT;
-                s_bone_measured_only = (s_pivot_src == GS_PIVOT_SRC_OWN);
-                changed = true;
-            }
-            if ((edges & SCE_CTRL_CROSS) != 0u) {
-                s_anim_on = !s_anim_on;
-                s_anim_frames = 0u;
-                changed = true;
-            }
-            if ((edges & SCE_CTRL_SELECT) != 0u) {
-                if (s_asset_ready) {
-                    s_weight_src = (s_weight_src + 1u) % GS_WEIGHTS_COUNT;
-                    changed = true;
-                } else {
-                    gs_log("[gxm-scene] SELECT: asset weights are REFUSED; derived "
-                           "mode stays active");
-                }
-            }
-            if ((edges & SCE_CTRL_TRIANGLE) != 0u) {
-                s_bone_measured_only = !s_bone_measured_only;
-                changed = true;
-            }
-            if (changed) {
-                gs_pivots_build(pack);
-                gs_geo_weights_build(pack);
-                gs_pivots_log(pack);
-                gs_weights_log(pack);
-                gs_skin_pose(pack, 0.0f);
-                gs_skin_self_check(pack);
-                gs_log("[gxm-scene] pivot change re-checked at t=0 (the switch path used to "
-                       "re-check an ANIMATED pose against the rest invariants)");
-            }
+        if ((edges & SCE_CTRL_CROSS) != 0u) {
+            s_anim_on = !s_anim_on;
+            s_anim_frames = 0u;
+            gs_log("[gxm-scene] CROSS: animation %s (procedural motion; fixed binding "
+                   "unchanged)", s_anim_on ? "resumed" : "frozen");
         }
         combo_now = gs_combo_held();
         if (combo_now && !combo_was) {

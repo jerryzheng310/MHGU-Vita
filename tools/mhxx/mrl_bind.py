@@ -20,7 +20,8 @@ is the chunk's material resource list:
   section 2: material records, one per material (60 or 72 bytes), then the parameter blocks
         +0x00 u32 record type hash (0x3c8994e1 / 0x5fb0ebe4 observed)
         +0x04 u32 name hash  == crc32(material name, no final xor)   <-- verified below
-        +0x08 u32 0x260 / 0x320 (parameter block size)
+        +0x08 u32 0x260 / 0x320 / 0x340 (parameter block size; 0x340 in enemy
+              body blocks)
         +0x0C u32 0x62b2d186 (constant)
         +0x10 u32 0xb81391b9 (constant)
         +0x14.. u32 shader parameter hashes, mostly constant per arc
@@ -35,19 +36,19 @@ What this module proves, not guesses
   that function and `check_name_hashes()` re-derives every record's hash from the MOD's
   material name, so "MRL record i belongs to MOD material j" is a checked identity, not an
   ordering assumption.
-* There is NO material -> texture index in the MRL, and none in the MOD.  The MOD material
-  record is 128 B: 64 B name + 64 B zero.  The MRL record and its 608/800-byte parameter
-  block carry the material name hash and shader parameters; across the 43 records of
-  stage/m24d/a01.arc the blocks collapse to TWO distinct byte images, so nothing in them
-  varies per sheet.  `scan_index_fields()` re-runs the exhaustive u8/u16/u32 scan that
-  concludes this, over both the records and the blocks, and reports what it found (nothing
-  whose value set is a subset of 0..texture_count-1 with enough distinct values to name a
-  sheet).
+* A material's sheet is a 1-based index into the MRL texture list, decoded from the
+  parameter block by block size, never by name or by scanning: a u8 at +0x58 (608-byte
+  stage block) or +0x7C (800-byte stage block), and a u32 at +0xA0 preceded by the tag
+  0x371DCDC3 at +0x9C in the 832-byte enemy body block.  On em071_00 the body record's
+  value 2 resolves to texture 1 `em071_01_BM`; the 608/800-byte stage decoding is
+  unchanged.  A block size outside TEXTURE_INDEX_SPECS stays None/REFUSED; there is no
+  `_BM` first-match fallback and no index guessing.  `scan_index_fields()` re-runs the
+  exhaustive u8/u16/u32 scan over the records and blocks and reports what it found.
 
-Consequence for the packer: a per-prim texture cannot be derived from these two files, so
-`bound` is False and the packer keeps one stage sheet and says so.  This module is the
-evidence for that sentence, and it is deliberately re-runnable: `--report` prints the
-texture table, the material suffix table, the hash match counts and the scan result.
+Consequence for the packer: the per-material sheet is decoded from that proven field when
+the block size is known, and `bound` is True only when every material resolves by name hash
+and carries an in-range index.  `--report` prints the texture table, the material suffix
+table, the hash match counts and the scan result.
 
 Usage:
   python3 tools/mhxx/mrl_bind.py --report
@@ -152,6 +153,9 @@ class MrlMaterial:
     texture_index: int | None = None   # 0-based into the MRL texture list
     name: str = ''            # filled from the MOD when the hash matches
     matched: bool = False
+    texture_index_offset: int | None = None   # member offset of the decoded field
+    texture_index_rule: str = ''              # e.g. 'u32@+0xa0 tag 0x371dcdc3'
+    texture_index_refused: str = ''           # non-empty when the block has no proven field
 
     @property
     def suffix(self) -> str:
@@ -257,30 +261,68 @@ def parse_material_records(data: bytes, mrl: Mrl, member: str):
         digest = hashlib.sha256(image).hexdigest()
         variants.setdefault(digest, []).append(i)
         sizes[block_bytes] += 1
+        index, field_offset, rule, refused = texture_index_probe(data, block, block_bytes)
         materials.append(MrlMaterial(i, off, stride, u32_at(data, off),
                                      u32_at(data, off + 0x04), block_bytes, block,
-                                     digest, texture_index_at(data, block, block_bytes)))
+                                     digest, index, texture_index_offset=field_offset,
+                                     texture_index_rule=rule,
+                                     texture_index_refused=refused))
     block_sizes = dict(sizes)
     return materials, block_sizes, len(variants)
 
 
-# The one field that ties a material to a sheet: a 1-based index into the MRL texture list.
-# It sits at +0x58 in a 608-byte parameter block and at +0x7C in an 800-byte one -- the
-# 800-byte variant carries one extra parameter entry before it, which is why a single fixed
-# offset does not work.  Verified on stage/m24d/a01.arc: the 27 six-hundred-byte blocks name
-# 1..7 and 18..36, the 16 eight-hundred-byte blocks name 8..17 and 25..27, and the union is
+# The one field that ties a material to a sheet: (field offset in block, width, tag u32).
+# It sits at +0x58 in a 608-byte stage block and +0x7C in an 800-byte one -- the 800-byte
+# variant carries one extra parameter entry before it, which is why a single fixed offset
+# does not work.  Verified on stage/m24d/a01.arc: the 27 six-hundred-byte blocks name 1..7
+# and 18..36, the 16 eight-hundred-byte blocks name 8..17 and 25..27, and the union is
 # exactly 1..36 for the 36 sheets the MRL lists.  stage/m17d/a01.arc repeats it for 14/14.
-TEXTURE_INDEX_OFFSET = {0x260: 0x58, 0x320: 0x7C}
+#
+# The 832-byte enemy body block is a different layout: a 1-based u32 at +0xA0 introduced by
+# 0x371DCDC3 at +0x9C.  Verified on enemy/em071_00.arc: the body material
+# `XfB_N__m00_body` has value 2 -> texture index 1 `em071_01_BM`, while its 0x320 siblings
+# keep the +0x7C u8 decoding.  Any other block size has no proven field and stays
+# None/REFUSED: never pick the first `_BM` by name and never scan for a guess.
+TEXTURE_INDEX_SPECS = {
+    0x260: (0x58, 1, None),
+    0x320: (0x7C, 1, None),
+    0x340: (0xA0, 4, 0x371DCDC3),
+}
+TEXTURE_INDEX_OFFSET = {size: spec[0] for size, spec in TEXTURE_INDEX_SPECS.items()}
+TEXTURE_INDEX_TAG_DELTA = 4
+
+
+def texture_index_probe(data: bytes, block: int, block_bytes: int):
+    """Return (0-based index, field offset in member, rule, refusal) for one block.
+
+    `index` is None when the block size has no proven field or the value names no sheet.
+    A refusal is non-empty only for a layout we cannot decode; a zero index is the known
+    "white tile" case and is not called a refusal.
+    """
+    spec = TEXTURE_INDEX_SPECS.get(block_bytes)
+    if spec is None:
+        return None, None, '', (f'refused: block size {block_bytes:#x} has no proven '
+                                'sheet field')
+    delta, width, tag = spec
+    field = block + delta
+    rule = f'u{width * 8}@+{delta:#x}' + (f' tag {tag:#010x}' if tag is not None else '')
+    if field + width > len(data):
+        return None, None, rule, f'refused: field at {field:#x} is past the member'
+    if tag is not None:
+        tag_offset = field - TEXTURE_INDEX_TAG_DELTA
+        got = u32_at(data, tag_offset)
+        if got != tag:
+            return None, None, rule, (f'refused: tag {got:#010x} at +{delta - 4:#x} != '
+                                      f'{tag:#010x}')
+    raw = int.from_bytes(data[field:field + width], 'little')
+    if raw == 0:
+        return None, field, rule, ''
+    return raw - 1, field, rule, ''
 
 
 def texture_index_at(data: bytes, block: int, block_bytes: int) -> int | None:
-    delta = TEXTURE_INDEX_OFFSET.get(block_bytes)
-    if delta is None or block + delta >= len(data):
-        return None
-    raw = data[block + delta]
-    if raw == 0:
-        return None            # no sheet named: the material would sample the white tile
-    return raw - 1
+    """Compatibility wrapper: the decoded 0-based texture index, or None."""
+    return texture_index_probe(data, block, block_bytes)[0]
 
 
 def block_offset_of(data: bytes, off: int, stride: int) -> int | None:
@@ -293,7 +335,7 @@ def block_offset_of(data: bytes, off: int, stride: int) -> int | None:
         if off + delta + 4 > len(data):
             continue
         value = u32_at(data, off + delta)
-        if 0 < value < len(data) and value % 4 == 0 and want in (0x260, 0x320):
+        if 0 < value < len(data) and value % 4 == 0 and want in TEXTURE_INDEX_SPECS:
             return value
     for delta in (0x34, 0x38):
         if off + delta + 4 > len(data):
@@ -394,6 +436,28 @@ class StageBinding:
         }
 
 
+def texture_index_rule(mrl: Mrl) -> str:
+    """The proven field(s) for the block sizes this MRL actually uses."""
+    sizes = set(mrl.block_sizes)
+    if sizes <= {0x260, 0x320}:
+        return ('block byte +0x58 (608-byte block) / +0x7C (800-byte block), 1-based, '
+                'minus one')
+    known = []
+    if 0x260 in sizes:
+        known.append('+0x58 u8 (608-byte block)')
+    if 0x320 in sizes:
+        known.append('+0x7C u8 (800-byte block)')
+    if 0x340 in sizes:
+        known.append('+0xA0 u32, tag 0x371dcdc3 (832-byte block)')
+    unknown = sorted(sizes - set(TEXTURE_INDEX_SPECS))
+    rule = ('block field ' + ' / '.join(known) + ', 1-based, minus one'
+            if known else 'no proven sheet field')
+    if unknown:
+        rule += ('; refused block size(s) '
+                 + ', '.join(f'{size:#x}' for size in unknown))
+    return rule
+
+
 def binding_coverage(mrl: Mrl) -> dict:
     """Every record's sheet index, how many sheets are named, and whether the mapping is
     consistent: all indices inside the texture list and (for the whole arc) every sheet
@@ -403,7 +467,14 @@ def binding_coverage(mrl: Mrl) -> dict:
     named = [i for i in indices if i is not None]
     outside = [i for i in named if not 0 <= i < ntex]
     covered = sorted({i for i in named if 0 <= i < ntex})
-    return {
+    refused = [m for m in mrl.materials if m.texture_index_refused]
+    conclusion = (f'{len(named)}/{len(indices)} records name a sheet, '
+                  f'{len(covered)}/{ntex} sheets referenced'
+                  + ('' if not outside else f', {len(outside)} out of range')
+                  + ('' if not refused else f', {len(refused)} refused')
+                  + ('' if not covered or not (set(range(ntex)) - set(covered))
+                     else f', never referenced: {sorted(set(range(ntex)) - set(covered))}'))
+    coverage = {
         'texture_count': ntex,
         'records': len(indices),
         'resolved': len(named),
@@ -411,14 +482,13 @@ def binding_coverage(mrl: Mrl) -> dict:
         'outside_range': len(outside),
         'covered': len(covered),
         'unreferenced': [i for i in range(ntex) if i not in covered],
-        'rule': ('block byte +0x58 (608-byte block) / +0x7C (800-byte block), 1-based, '
-                 'minus one'),
-        'conclusion': (f'{len(named)}/{len(indices)} records name a sheet, '
-                       f'{len(covered)}/{ntex} sheets referenced'
-                       + ('' if not outside else f', {len(outside)} out of range')
-                       + ('' if not covered or not (set(range(ntex)) - set(covered))
-                          else f', never referenced: {sorted(set(range(ntex)) - set(covered))}')),
+        'rule': texture_index_rule(mrl),
+        'conclusion': conclusion,
     }
+    if refused:
+        coverage['refused'] = [{'record': m.index, 'block_bytes': m.block_bytes,
+                                'reason': m.texture_index_refused} for m in refused]
+    return coverage
 
 
 def scan_index_fields(data: bytes, mrl: Mrl) -> dict:
@@ -444,17 +514,24 @@ def scan_index_fields(data: bytes, mrl: Mrl) -> dict:
                 best.append({'where': label, 'offset': base, 'width': width,
                              'distinct': len(distinct), 'values': sorted(distinct)})
     best.sort(key=lambda c: (-c['distinct'], c['where'] != 'record', c['offset']))
+    if 0x340 in mrl.block_sizes:
+        decoded = ('block field at +0x58/+0x7C (u8) or +0xA0 (u32, tag 0x371dcdc3) '
+                   '(see TEXTURE_INDEX_SPECS)')
+    else:
+        decoded = 'single block byte at +0x58 / +0x7C (see TEXTURE_INDEX_OFFSET)'
     if best:
         conclusion = (f"{len(best)} field(s) hold values inside 0..{ntex - 1}; the widest "
                       f"is {best[0]['where']}+{best[0]['offset']:#x} (u{best[0]['width'] * 8}"
-                      f", {best[0]['distinct']} values).  The decoded binding is the single "
-                      'block byte at +0x58 / +0x7C (see TEXTURE_INDEX_OFFSET), which the '
-                      'scan sees only as a one-distinct-value field per block size')
+                      f", {best[0]['distinct']} values).  The decoded binding is the "
+                      f'{decoded}')
+        if 0x340 not in mrl.block_sizes:
+            conclusion += (', which the scan sees only as a one-distinct-value field per '
+                           'block size')
     else:
         conclusion = (f'no u8/u16/u32 in the {len(rows)} records or their parameter blocks '
                       f'holds a value set inside 0..{ntex - 1} with >= '
                       f'{MIN_DISTINCT_FOR_INDEX} distinct values: the decoded binding is the '
-                      'single block byte at +0x58 / +0x7C (see TEXTURE_INDEX_OFFSET)')
+                      f'{decoded}')
     return {'candidates': best[:8], 'conclusion': conclusion}
 
 
@@ -585,7 +662,9 @@ def print_report(stage: StageBinding) -> None:
             name = mod.material_names[i] if i < len(mod.material_names) else '?'
             leaf = (mrl.textures[tex_index].leaf
                     if tex_index is not None and 0 <= tex_index < mrl.texture_count else '??')
-            print(f'       material {i:2d} {name:<24} -> texture {tex_index} {leaf}')
+            refusal = mrl.materials[i].texture_index_refused if i < len(mrl.materials) else ''
+            print(f'       material {i:2d} {name:<24} -> texture {tex_index} {leaf}'
+                  + (f'  [{refusal}]' if refusal else ''))
         print(f'     binding: {binding.get("conclusion")} [{binding.get("rule")}]')
         scan = stage.scan.get(mrl.member, {})
         for cand in scan.get('candidates', [])[:3]:

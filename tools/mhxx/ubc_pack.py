@@ -19,12 +19,12 @@ Outputs (the only files this tool writes):
   build/vita-ubc-scene/pack-v1/manifest.json
   src/platform/vita/scene_pack_data.h
 
-pack.bin contains only mesh vertices (6 f32: x,y,z,1,u,v), u16 triangle-list
-indices and the original level-0 BC3 bytes; every table lives in the generated C
-header.  Vertex/index blocks start on 64-byte boundaries, texture blocks on
-4096-byte boundaries.  Offsets in the header are relative to pack.bin.  v43 packs
-exactly two textures (monster sheet + stage ground): the sky is generated on the
-device and no sky sheet is stored.
+pack.bin contains mesh vertices (6 f32: x,y,z,1,u,v), u16 triangle-list indices and
+level-0 BC bytes already copied out of the Tegra block-linear layout into tight row-major
+BC1/BC3; every table lives in the generated C header.  Vertex/index blocks start on
+64-byte boundaries, texture blocks on 4096-byte boundaries.  Offsets in the header are
+relative to pack.bin.  The pack carries every sheet the five stage MODs and the actor's
+visible materials name; the renderer uploads it with sceGxmTextureInitLinear only.
 
 The v39 header also carries the skin tables for mesh 0:
 
@@ -57,12 +57,12 @@ Decode rules (all deviations from the prose spec are recorded in the manifest):
     skipped, never guessed.  This is what makes the map f32: its 45 transform
     blocks equal the 45 f32 vertex bboxes exactly (error 0.0), while the whole
     map spans +/-50,000 units and the literal 1e4 band would select byte noise.
-  * UV: scan 4..stride-8 in steps of 4, readings 2*s16/65536, 2*u16/65536 and
-    2*f32; score = 0.7*(both components in [0,1]) + 0.3*(distinct uv/vertices).
-    Candidates whose 4-byte span overlaps the position attribute are not
-    candidates at all (attributes do not overlap).  Below 0.9 the primitive gets
-    a spherical UV derived from the position in normalized model-bbox space and
-    is marked derived; no asset UV is claimed for it.
+  * UV0 comes from tools/mhxx/vertex_layout.py: lookup_layout(prim + 0x14, stride)
+    names the MFX attribute and read_uv0() reads FLOAT16x2 at its recorded offset.  The
+    raw pair is kept (negative and >1 tiled UVs are original data); there is no byte
+    scan, no coherence ranking, no derived sphere and no V flip.  A prim with no UV0 in
+    its layout (the 17 em071 bridge prims) keeps its vertices/skin/primitive row but is
+    not emitted into the main-colour index buffer; an unknown FVF refuses the pack.
   * triangle strips are split on 0xFFFF, winding alternates, degenerate or
     out-of-range triangles are dropped and counted.
 
@@ -92,6 +92,9 @@ _arc_mod = importlib.import_module('arc')
 Arc = _arc_mod.Arc
 ArcError = _arc_mod.ArcError
 _mrl_bind = importlib.import_module('mrl_bind')
+_tex_blocklinear = importlib.import_module('tex_blocklinear')
+_scene_layout = importlib.import_module('scene_layout')
+_vertex_layout = importlib.import_module('vertex_layout')
 
 REPO = HERE.parents[1]
 DEFAULT_ARC_ROOT = Path('/root/MHGU-Vita/references/repacks/switch_pack/updated/romfs/nativeNX/arc')
@@ -110,7 +113,7 @@ TEX_MAGIC = b'TEX\0'
 ENEMY_ARC = 'enemy/em071_00.arc'
 ENEMY_MOD = 'enemy\\em071\\em071_00\\mod\\em071_00'
 ENEMY_TEX = 'enemy\\em071\\em071_00\\mod\\em071_02_BM'
-MAP_ARC = 'stage/m17d/a01.arc'   # v41: last resort only, when the inventory names nothing
+STAGE_ARC = 'stage/m24d/a01.arc'  # fixed integrated stage: five MOD members
 
 # ---- v41 stage selection -------------------------------------------------------------
 # The v39/v40 pack hard-coded stage/m17d/a01.arc (1,124,868 B MOD, 40,930 verts, 34,224 tris).
@@ -165,13 +168,14 @@ STAGE_UV_MODEL_TILES = 8              # repeats over the model-space x/z span of
 # and one 1024x1024 sheet can carry 33,000 triangles or 40).  A cut happens only when the slot
 # cap or PACK_MAX_BYTES bites, and it is logged (`textures truncated: N`), never silent.  The
 # same member named from two chunks is packed ONCE (v44 spent two slots on ki00 alone).
-STAGE_TEXTURE_MAX = 63                # + monster = 64 = the renderer's textures[64]
-SKY_SHEET_KEY = 'sky'                 # the real sky sheets: sky02..sky09 in the MRL list
+ACTOR_TEXTURE_MAX = 5                 # em071 visible material sheets (real set, may be <5)
+STAGE_TEXTURE_MAX = 59                # 5 actor + 59 stage = 64 renderer slots
+SKY_SHEET_KEY = 'sky'
 DEFAULT_MEMBERS_TSV = REPO / 'build/mhgu-assets/store-v1/members.tsv'
 # The stage arcs name their sheets on the member name: jimen = ground, enkei/kumo/sora/kiri =
 # sky/haze/cloud.  Both lists are lower-case substrings.
 GROUND_NAME_KEY = 'jimen'
-SKY_NAME_KEYS = ('enkei', 'kumo', 'sora', 'kiri')
+SKY_NAME_KEYS = ('sky', 'kumo', 'kiri', 'enkei', 'sora')
 # Exactly <arc>/stage/<id>/<chunk>.arc: the stage root also holds the per-area item arcs
 # (stage\m24d\m24d-item), which are not maps and must not win the byte ranking.
 STAGE_ARC_RE = re.compile(r'/arc/(stage/[^/]+/[^/]+\.arc)$')
@@ -187,6 +191,7 @@ TEX_FORMAT_NAME = {TEX_FORMAT_BC3: ('BC3', 1.0), TEX_FORMAT_BC1: ('BC1', 0.5)}
 # or an error -- there is no rounding to hide a mislabelled member behind.
 TEX_BLOCK_BYTES = {'BC3': 16, 'BC1': 8}
 TEX_FORMAT_BPP = {TEX_FORMAT_BC3: 1.0, TEX_FORMAT_BC1: 0.5}
+TEX_WORD1_EXPECTED = 0x200080A0  # the only TEX layout word1 this tool has proved
 # The fixed TEX fields end at +0x14, where the u32[N] mip table starts; the pixel payload
 # follows the table at +0x14+4N.  (v44 assumed the payload began at +0x18, which shifted
 # every sheet by 4N-4 bytes -- see parse_tex.)  TEX_HEADER_MIN is only the shortest header
@@ -221,9 +226,9 @@ UV_SANITY_HI = 64.0     # no MHGU UV set we measured exceeds this in absolute va
 # vertex pairs have delta_uv = 0 while delta_pos > 0, which drives the correlation down
 # without the stream being wrong.  The guards that do reject are the sanity bound, the
 # finite/pairs tests and the packed-colour signature, and every pick logs its coherence.
-MODEL_WIDTH = 2.0   # the stage's longest side, in model units
-GROUND_PROBE = 0.30  # model units around the actor searched for the ground it stands on
-ACTOR_HEIGHT = 0.30  # the monster stands this tall in the same units (a creature in the scene)
+MODEL_WIDTH = 2.0   # the playable core's longest side, in model units
+ACTOR_RAW_WORLD_UNIT = 14.880271  # source world units per actor raw s16/256 unit
+GROUND_PROBE_RADIUS = 400.0        # raw stage units for the nearest-vertex fallback
 VERTEX_STRIDE_OUT = 24
 BLOB_ALIGN = 64
 TEXTURE_ALIGN = 4096
@@ -378,6 +383,41 @@ def tex_is_alpha_mask(info: TexInfo, max_blocks: int = 4096) -> dict:
                        'image' % (white_share * 100.0)) if mask else 'colour carries the image'}
 
 
+def tex_is_cutout(info: TexInfo, max_blocks: int = 8192) -> dict:
+    """BC1 3-colour blocks carry a transparent index; such a sheet is a cutout pass.
+
+    BC1 stores colour0/colour1 at +4/+6 of each 8-byte block.  When colour0 <= colour1 the
+    block is the three-colour + transparent mode.  A sheet with a non-trivial share of those
+    blocks is drawn in the blended/cutout pass with UBC1_ABGR; a sheet without them stays
+    opaque.  BC3's explicit alpha is handled by tex_is_alpha_mask above (white masks only),
+    so a colour BC3 body is never blended just because it has an alpha channel.
+    """
+    if info.format_name != 'BC1':
+        return {'cutout': False, 'reason': 'not BC1', 'blocks': 0, 'three_colour_share': 0.0}
+    data = info.level0
+    n = 0
+    three = 0
+    for off in range(0, len(data), 8):
+        if off + 8 > len(data) or n >= max_blocks:
+            break
+        n += 1
+        c0 = struct.unpack_from('<H', data, off + 4)[0]
+        c1 = struct.unpack_from('<H', data, off + 6)[0]
+        if c0 <= c1:
+            three += 1
+    share = (three / n) if n else 0.0
+    # Measured boundary: every BC1 sheet in stage/m24d/a01 (including jimen/iseki terrain)
+    # has 6-16% index-3 pixels in three-colour blocks, so that statistic is NOT an alpha
+    # separator here.  No BC1 cutout sheet is proved; keep every BC1 sheet opaque rather than
+    # blending terrain by a guess.  UBC1_ABGR is still the upload format, so a proven cutout
+    # can turn the flag on later without changing the texture path.
+    cutout = False
+    return {'cutout': cutout, 'blocks': n, 'three_colour_blocks': three,
+            'three_colour_share': round(share, 4),
+            'reason': ('no BC1 cutout sheet is proved: three-colour index-3 pixels are '
+                       'widespread on opaque terrain (6-16%) and are not used as a mask')}
+
+
 @dataclass
 class TexInfo:
     entry_index: int
@@ -391,17 +431,26 @@ class TexInfo:
     levels: int
     mip_table_bytes: int
     header_data_size: int
-    level0: bytes
-    mask: bool = False       # v47: alpha carries the picture (see tex_is_alpha_mask)
+    level0: bytes          # tight row-major BC blocks for GXM linear
+    level0_raw: bytes      # stored Tegra block-linear level 0
+    level_sizes: list[int]  # stored (padded) bytes per mip level
+    byte_count: int        # len(level0) == bw*bh*block_bytes
+    raw_sha256: str
+    linear_sha256: str
+    mask: bool = False
+    cutout: bool = False
+    sky: bool = False
     mask_evidence: dict | None = None
-
-    @property
-    def byte_count(self) -> int:
-        return round(self.width * self.height * self.bpp)
+    cutout_evidence: dict | None = None
 
     @property
     def format_code(self) -> int:
         return 0 if self.format_name == 'BC3' else 1
+
+    @property
+    def flags(self) -> int:
+        return ((1 if self.mask else 0) | (2 if self.cutout else 0) |
+                (4 if self.sky else 0))
 
 
 def _tex_dim_field(value: int, lo: int, hi: int, bias: int, member: str,
@@ -426,41 +475,32 @@ def _tex_dim_field(value: int, lo: int, hi: int, bias: int, member: str,
 
 
 def parse_tex(data: bytes, member: str, entry_index: int) -> TexInfo:
-    """Read the TEX\\0 container's own header and cut level 0 out of ITS payload.
+    """Read the TEX\0 header, prove the whole mip table, and de-block-linearize level 0.
 
-    The layout below was measured on stage/m24d/a01.arc and enemy/em071_00.arc on
-    2026-11-11, and every field is cross-checked against the container size and the mip
-    table rather than assumed:
+    The Switch payload is Tegra block-linear (512-byte GOBs, SwizzleTable sectors, a
+    power-of-two block height).  `tools/mhxx/tex_blocklinear.py` copies every BC block to
+    its row-major place without decoding; GXM is then given the tight bytes and must use
+    InitLinear.  Every level's stored size is checked against the mip table (including the
+    512-byte minimum mip), so a source padded size is never mistaken for w*h*bpp.
 
-      +0x00  'TEX\\0'
-      +0x04  u32 0x200080a0 on every sheet seen (constant here, not decoded)
-      +0x08  u32:  bits 0..4  = mip count N = log2(max(w,h)) + 1
-                    one bit at  6 + log2(width)   -> width
-                    one bit at 19 + log2(height)  -> height
-      +0x0C  u32:  bits 8..15 = format id (0x17 BC3 1.0 B/px, 0x13 BC1 0.5 B/px)
-      +0x10  u32  pixel-payload bytes = member size - (20 + 4*N)
-      +0x14  u32[N] level offsets, level 0 == 0, so the level-1 offset IS level 0's size
-      +0x14+4N      the pixel payload: level 0, then the mips
-
-    v44 and earlier read NEITHER dimension: `edge = 1 << (levels-1)` came from the byte
-    count of everything trailing a 24-byte header, and level 0 was cut from +24.  Both were
-    wrong, and both were visible on the device: 11 sheets in this one arc were refused
-    because they are not square (m24a01d-iseki05 1024x512 with 33,794 triangles among them),
-    and the payload really starts at 20+4N, so level 0 was cut 4N-4 = 28..40 bytes early --
-    a half-block shift for every 1024-square sheet (N=11), which garbles BC blocks across
-    the whole image.  Four sheets close exactly under the new rule (em071_02 89656-56,
-    koke00 701504-64, kumo01 13876-52, sky09 24116-52 equal their +0x10 payload), and the
-    level-1 offset equals w*h*bpp for all of them.
+      +0x00  'TEX\0'
+      +0x04  u32 0x200080a0 (the proved layout word; anything else is refused)
+      +0x08  mip count + one set bit per dimension
+      +0x0C  format id 0x17 BC3 / 0x13 BC1
+      +0x10  stored payload bytes = sum(padded level sizes)
+      +0x14  u32[N] level offsets, compared with level_source_offsets()
     """
     if len(data) < TEX_HEADER_MIN or data[:4] != TEX_MAGIC:
         raise PackError(f'{member}: not a TEX\\0 member ({len(data)} B)')
     words = list(struct.unpack_from('<5I', data, 0))
+    if words[1] != TEX_WORD1_EXPECTED:
+        raise PackError(f'{member}: TEX +0x04 {words[1]:#010x} is not the proved '
+                        f'{TEX_WORD1_EXPECTED:#010x} block-linear layout')
     format_id = (words[3] >> 8) & 0xFF
     if format_id not in TEX_FORMAT_NAME:
         raise PackError(f'{member}: TEX format id {format_id:#04x} is not BC3/BC1 '
                         f'(word[3]={words[3]:#010x})')
     format_name, bpp = TEX_FORMAT_NAME[format_id]
-    block = TEX_BLOCK_BYTES[format_name]
     dimword = words[2]
     levels = dimword & 0x1F
     if levels < 1 or levels > 15:
@@ -477,23 +517,32 @@ def parse_tex(data: bytes, member: str, entry_index: int) -> TexInfo:
                         f'= {max(width, height).bit_length()}')
     if width % 4 or height % 4:
         raise PackError(f'{member}: {width}x{height} is not a multiple of the 4x4 BC block')
-    level0_bytes = (width // 4) * (height // 4) * block
+    try:
+        level_offsets = _tex_blocklinear.level_source_offsets(width, height, levels,
+                                                              format_name)
+    except _tex_blocklinear.TexLayoutError as exc:
+        raise PackError(f'{member}: {exc}') from exc
+    sizes = [size for _off, size in level_offsets]
+    prefixes = [off for off, _size in level_offsets]
+    table = list(struct.unpack_from(f'<{levels}I', data, TEX_TABLE_OFFSET))
+    if table != prefixes:
+        raise PackError(f'{member}: mip table {table} != padded level offsets {prefixes}')
     payload_start = TEX_TABLE_OFFSET + table_bytes
     header_data_size = words[4]
-    if header_data_size != len(data) - payload_start:
-        raise PackError(f'{member}: +0x10 payload {header_data_size} != member {len(data)} '
-                        f'- payload start {payload_start} = {len(data) - payload_start}')
-    if levels > 1:
-        level1 = struct.unpack_from('<I', data, TEX_TABLE_OFFSET + 4)[0]
-        if level1 != level0_bytes:
-            raise PackError(f'{member}: mip table level-1 offset {level1} != {width}x'
-                            f'{height} {format_name} level 0 = {level0_bytes}')
-    level0 = data[payload_start:payload_start + level0_bytes]
-    if len(level0) != level0_bytes:
-        raise PackError(f'{member}: only {len(level0)} B of level 0 available, header says '
-                        f'{level0_bytes}')
+    if header_data_size != sum(sizes) or header_data_size != len(data) - payload_start:
+        raise PackError(f'{member}: +0x10 payload {header_data_size} != sum(padded levels) '
+                        f'{sum(sizes)} != member-payload_start {len(data) - payload_start}')
+    payload = data[payload_start:payload_start + header_data_size]
+    level0_raw = payload[:sizes[0]]
+    try:
+        level0 = _tex_blocklinear.linearize_level(level0_raw, width, height, format_name)
+    except _tex_blocklinear.TexLayoutError as exc:
+        raise PackError(f'{member}: block-linear level 0 refused: {exc}') from exc
+    byte_count = _tex_blocklinear.tight_size(width, height, format_name)
     return TexInfo(entry_index, member, len(data), format_id, format_name, bpp,
-                   width, height, levels, table_bytes, header_data_size, level0)
+                   width, height, levels, table_bytes, header_data_size,
+                   level0, level0_raw, sizes, byte_count,
+                   sha256(level0_raw), sha256(level0))
 
 
 def arc_members(arc: Arc, cache: dict[int, bytes]) -> list[tuple[int, str, int, bytes]]:
@@ -624,8 +673,7 @@ def pick_sky_tex(arc: Arc, cache: dict[int, bytes], context: str,
 
 
 def tex_by_member(arc: Arc, cache: dict[int, bytes]) -> dict[str, TexInfo]:
-    """Every BC1/BC3 TEX\0 member of the arc, keyed by its member path (the same string the
-    MRL texture list holds).  A member whose header does not parse is skipped, never guessed."""
+    """Every BC1/BC3 TEX member, keyed by member path; a bad header is skipped, not guessed."""
     out: dict[str, TexInfo] = {}
     for index, name, _hash, data in arc_members(arc, cache):
         if data[:4] != TEX_MAGIC:
@@ -634,12 +682,30 @@ def tex_by_member(arc: Arc, cache: dict[int, bytes]) -> dict[str, TexInfo]:
             info = parse_tex(data, name, index)
         except PackError:
             continue
-        if info.format_name in ('BC3', 'BC1'):
-            ev = tex_is_alpha_mask(info)
-            info.mask = bool(ev['mask'])
-            info.mask_evidence = ev
-            out[name] = info
+        info.mask = bool(tex_is_alpha_mask(info)['mask'])
+        info.mask_evidence = tex_is_alpha_mask(info)
+        info.cutout = bool(tex_is_cutout(info)['cutout'])
+        info.cutout_evidence = tex_is_cutout(info)
+        info.sky = any(key in name.split('\\')[-1].lower() for key in SKY_NAME_KEYS)
+        out[name] = info
     return out
+
+
+def tex_member_info(arc: Arc, cache: dict[int, bytes], member: str) -> TexInfo:
+    """One named TEX member, parsed with the same mask/cutout/sky classification."""
+    for entry in arc.entries:
+        if entry.name != member:
+            continue
+        if entry.index not in cache:
+            cache[entry.index] = arc.member_data(entry)
+        info = parse_tex(cache[entry.index], member, entry.index)
+        info.mask_evidence = tex_is_alpha_mask(info)
+        info.mask = bool(info.mask_evidence['mask'])
+        info.cutout_evidence = tex_is_cutout(info)
+        info.cutout = bool(info.cutout_evidence['cutout'])
+        info.sky = any(key in member.split('\\')[-1].lower() for key in SKY_NAME_KEYS)
+        return info
+    raise PackError(f'{arc}: TEX member {member!r} not found')
 
 
 def stage_candidates(path: Path, limit: int = STAGE_MOD_MAX) -> list[dict]:
@@ -1120,46 +1186,51 @@ class MeshBuild:
     vertex_offset: int = 0
     index_offset: int = 0
     prim_base: dict[int, int] = field(default_factory=dict)  # prim index -> first blob row
+    batches: list[dict] = field(default_factory=list)
 
 
-def place_actor_in_map(actor: MeshBuild, stages: list[MeshBuild], stage_model: list[float],
-                       stage_model_bbox: dict, height: float) -> None:
-    """Compose the scene: the actor stands on the stage's ground, at the stage's centre.
+def place_actor_in_map(actor: MeshBuild, stage_model: list[float], stage_scale: float,
+                       ground: dict) -> None:
+    """Put the actor on the probed terrain point in the stage's own world space.
 
-    The two MODs have unrelated raw units (the monster is ~45 units tall, the stage spans
-    ~118,000), so the actor is scaled and moved instead of shrinking the stage around it.
-    `bbox` is raw-space, `model_bbox` is what the GPU sees; both are kept in step so the
-    manifest and the header self-check stay honest.  v42 probes the ground over EVERY stage
-    chunk (they share one model matrix), not just the one mesh v41 packed.
+    The actor's raw s16/256 body space is kept unchanged; one raw actor unit is
+    14.880271 stage-world units (the measured header/body ratio) and the SAME stage scale
+    then applies to both.  The actor therefore stops being a fixed 0.30-unit giant and its
+    height follows the playable-core scale.
+
+    probe_ground() returns RAW stage coordinates, while the actor is translated in the
+    stage's MODEL space (the space where the stage spans MODEL_WIDTH).  The probed point
+    therefore goes through the full row-major 3x4 stage_model first; subtracting a raw
+    ground from a model-space actor is what put the actor at x~2280 with the stage at +/-1.
     """
     lo = actor.bbox['min']
     hi = actor.bbox['max']
-    raw_h = hi[1] - lo[1]
-    if not math.isfinite(raw_h) or raw_h <= 0.0:
-        raise PackError(f'{actor.name}: cannot place an actor whose raw height is {raw_h}')
-    centre = [(lo[k] + hi[k]) * 0.5 for k in range(3)]
-    scale = height / raw_h
-    stage_lo = stage_model_bbox['min']
-    stage_hi = stage_model_bbox['max']
-    translate = [(stage_lo[k] + stage_hi[k]) * 0.5 for k in range(3)]
-    # Ground under the actor, not the stage's global minimum: the middle of a whole area is
-    # usually a hill, and standing the actor on the lowest vertex of the chunk buries it.
-    # The stage vertices within GROUND_PROBE of the centre decide, highest wins.
-    ground = stage_lo[1]
-    probed = 0
-    for stage in stages:
-        for v in stage.verts:
-            mx = stage_model[0] * v[0] + stage_model[1] * v[1] + stage_model[2] * v[2] + stage_model[3]
-            my = stage_model[4] * v[0] + stage_model[5] * v[1] + stage_model[6] * v[2] + stage_model[7]
-            mz = stage_model[8] * v[0] + stage_model[9] * v[1] + stage_model[10] * v[2] + stage_model[11]
-            if abs(mx - translate[0]) <= GROUND_PROBE and abs(mz - translate[2]) <= GROUND_PROBE:
-                probed += 1
-                ground = max(ground, my)
-    translate[1] = ground + height * 0.5
+    if not all(math.isfinite(v) for v in lo + hi):
+        raise PackError(f'{actor.name}: raw bbox is not finite')
+    scale = ACTOR_RAW_WORLD_UNIT * stage_scale
+    if not math.isfinite(scale) or scale <= 0.0:
+        raise PackError(f'{actor.name}: actor scale {scale} is not positive')
+    if len(stage_model) < 12:
+        raise PackError(f'{actor.name}: stage model has {len(stage_model)} floats, '
+                        'expected a row-major 3x4')
+    gx = (stage_model[0] * ground['x'] + stage_model[1] * ground['y']
+          + stage_model[2] * ground['z'] + stage_model[3])
+    gy = (stage_model[4] * ground['x'] + stage_model[5] * ground['y']
+          + stage_model[6] * ground['z'] + stage_model[7])
+    gz = (stage_model[8] * ground['x'] + stage_model[9] * ground['y']
+          + stage_model[10] * ground['z'] + stage_model[11])
+    if not all(math.isfinite(v) for v in (gx, gy, gz)):
+        raise PackError(f'{actor.name}: stage model maps the raw ground to '
+                        f'{(gx, gy, gz)}')
+    cx = (lo[0] + hi[0]) * 0.5
+    cz = (lo[2] + hi[2]) * 0.5
+    tx = gx - cx * scale
+    ty = gy - lo[1] * scale
+    tz = gz - cz * scale
     model = [
-        scale, 0.0, 0.0, translate[0] - centre[0] * scale,
-        0.0, scale, 0.0, translate[1] - centre[1] * scale,
-        0.0, 0.0, scale, translate[2] - centre[2] * scale,
+        scale, 0.0, 0.0, tx,
+        0.0, scale, 0.0, ty,
+        0.0, 0.0, scale, tz,
         0.0, 0.0, 0.0, 1.0,
     ]
     model_lo = [lo[k] * scale + model[4 * k + 3] for k in range(3)]
@@ -1170,13 +1241,14 @@ def place_actor_in_map(actor: MeshBuild, stages: list[MeshBuild], stage_model: l
     actor.manifest['model'] = model
     actor.manifest['model_bbox'] = actor.model_bbox
     actor.manifest['placement'] = {
-        'rule': 'actor scaled to ACTOR_HEIGHT, stood on the highest stage vertex near the centre',
-        'height': height,
+        'rule': (f'actor raw space x {ACTOR_RAW_WORLD_UNIT} x stage scale, feet on the '
+                 f'probed terrain triangle at SDL cameraCheckPos x/z'),
+        'actor_raw_world_unit': ACTOR_RAW_WORLD_UNIT,
+        'stage_scale': stage_scale,
         'scale': scale,
-        'translate': translate,
-        'ground_y': ground,
-        'ground_probe_vertices': probed,
-        'ground_probe_radius': GROUND_PROBE,
+        'translate': [tx, ty, tz],
+        'raw_ground': ground,
+        'model_ground': {'x': gx, 'y': gy, 'z': gz},
     }
 
 
@@ -1193,6 +1265,84 @@ def primitive_texture(binding, member: str, prim: Prim) -> int | None:
     if material >= len(per_material):
         return None
     return per_material[material]
+
+
+def actor_texture_plan(binding, member: str, mod: ModInfo) -> dict:
+    """The REAL visible material sheet set and the per-prim actor batch map.
+
+    Only UV-bearing prims enter the main-colour index buffer.  The 17 em071 bridge prims
+    keep their vertices, skin rows and primitive rows but map to None.  A material whose
+    every prim is a bridge prim contributes no batch and no texture: the batch count is the
+    visible sheet count (<= ACTOR_TEXTURE_MAX), never padded to five.
+    """
+    if binding is None:
+        raise PackError('actor: MRL binding unavailable')
+    per_material = binding.material_texture.get(member)
+    if not per_material:
+        raise PackError(f'actor: no MRL material table for {member}')
+    pair = next(((mrl, mats) for mrl, mats in binding.pairs if mrl.member == member), None)
+    if pair is None:
+        raise PackError(f'actor: no MRL/MOD pair for {member}')
+    mrl, mats = pair
+    names = mats.material_names
+    raw = Counter()
+    visible = Counter()
+    excluded = Counter()
+    sheets: list[int] = []
+    rows: list[tuple[int, int, int]] = []
+    batch_of: dict[int, int | None] = {}
+    for prim in mod.prims:
+        mat = (prim.material_bits >> 12) & 0xFFF
+        if mat >= len(per_material) or mat >= len(names):
+            raise PackError(f'{member}: primitive {prim.index} names material {mat}, outside '
+                            f'the {len(names)} MOD materials')
+        raw[mat] += 1
+        try:
+            layout = _vertex_layout.lookup_layout(prim.u20, prim.stride)
+        except _vertex_layout.VertexLayoutError as exc:
+            raise PackError(f'{member}: primitive {prim.index}: {exc}') from exc
+        tex = per_material[mat]
+        if not layout.has_uv0:
+            batch_of[prim.index] = None
+            excluded[mat] += 1
+            continue
+        if tex is None or not 0 <= tex < mrl.texture_count:
+            raise PackError(f'{member}: visible material {names[mat]} has no MRL sheet')
+        if tex not in sheets:
+            sheets.append(tex)
+        visible[mat] += 1
+        rows.append((prim.index, mat, tex))
+    if not rows:
+        raise PackError(f'{member}: no UV-bearing main-colour primitive')
+    sheets.sort()
+    if len(sheets) > ACTOR_TEXTURE_MAX:
+        raise PackError(f'{member}: {len(sheets)} visible sheets exceed ACTOR_TEXTURE_MAX '
+                        f'{ACTOR_TEXTURE_MAX}')
+    slot_of = {tex: slot for slot, tex in enumerate(sheets)}
+    for prim_index, _mat, tex in rows:
+        batch_of[prim_index] = slot_of[tex]
+    materials = []
+    for mat, name in enumerate(names):
+        tex = per_material[mat]
+        leaf = (mrl.textures[tex].leaf
+                if tex is not None and 0 <= tex < mrl.texture_count else None)
+        materials.append({'material': mat, 'name': name, 'texture_index': tex,
+                          'sheet': leaf, 'raw_prims': raw[mat],
+                          'visible_prims': visible[mat], 'excluded_prims': excluded[mat],
+                          'batch': (slot_of.get(tex) if visible[mat] and tex is not None
+                                    else None)})
+    member_paths = []
+    for tex in sheets:
+        path = binding.texture_of.get((member, tex))
+        if path is None:
+            raise PackError(f'{member}: MRL sheet {tex} has no member path')
+        member_paths.append(path)
+    return {'member': member,
+            'sheets': [{'texture_index': tex, 'member': binding.texture_of[(member, tex)],
+                        'slot': slot_of[tex]} for tex in sheets],
+            'member_paths': member_paths, 'batch_of': batch_of, 'materials': materials,
+            'raw_prims': len(mod.prims), 'visible_prims': sum(visible.values()),
+            'bridge_prims': sum(excluded.values())}
 
 
 def stage_texture_plan(binding, mods: list[tuple[int, str, bytes]],
@@ -1237,7 +1387,8 @@ def stage_texture_plan(binding, mods: list[tuple[int, str, bytes]],
         return member.split('\\')[-1]
 
     def is_sky(member: str) -> bool:
-        return SKY_SHEET_KEY in leaf_of(member).lower()
+        lower = leaf_of(member).lower()
+        return any(key in lower for key in SKY_NAME_KEYS)
 
     member_tris: dict[str, int] = {}
     member_prims: dict[str, int] = {}
@@ -1274,7 +1425,7 @@ def stage_texture_plan(binding, mods: list[tuple[int, str, bytes]],
         if len(kept) >= STAGE_TEXTURE_MAX:
             dropped.append(dict(record, reason=(
                 f'more than {STAGE_TEXTURE_MAX} stage sheets: the renderer has '
-                f'{STAGE_TEXTURE_MAX + 1} texture slots including the monster')))
+                f'64 texture slots including the five actor sheets')))
             continue
         if used_bytes + cost > budget:
             dropped.append(dict(record, reason=(
@@ -1306,7 +1457,7 @@ def stage_texture_plan(binding, mods: list[tuple[int, str, bytes]],
             'bytes': used_bytes,
             'budget': budget,
             'reserve_bytes': reserve_bytes,
-            'slots': STAGE_TEXTURE_MAX + 1,
+            'slots': 64,
             'sky_kept': sky_kept,
             'sky_dropped': [d for d in dropped if d.get('sky')],
             'textures_truncated': len(dropped),
@@ -1315,100 +1466,191 @@ def stage_texture_plan(binding, mods: list[tuple[int, str, bytes]],
 
 
 def build_stage_meshes(arc_path: Path, members: list[tuple[int, str, bytes]],
-                       limit: int = STAGE_MERGE_MAX,
-                       binding=None, plan: dict | None = None,
-                       tex_index_of: dict[tuple[str, int], int] | None = None):
-    """One mesh per MOD member of the stage arc, heaviest member first (v42).
+                       limit: int = STAGE_MERGE_MAX, binding=None, plan: dict | None = None,
+                       tex_index_of: dict[tuple[str, int], int] | None = None,
+                       placements: dict | None = None):
+    """One mesh per (MOD member, MRL sheet), with the SDL placement applied to the vertices.
 
-    `members` comes from pick_mod_members, so the order is already heaviest-first: the cap
-    (STAGE_MERGE_MAX merged geometry bytes, STAGE_MOD_COUNT_MAX meshes) therefore truncates
-    the SMALLEST chunks first, which is the "keep the biggest volumes" rule.  A member whose
-    primitives all fail to decode is dropped and named, never merged as an empty mesh.
-
-    Each mesh keeps its own vertices; pack_blob lays their vertex_offset/index_offset out in
-    this order, so "merged" means one pack, N chunks, one shared model matrix -- not one
-    welded vertex buffer (82,702 merged vertices do not fit the u16 indices a mesh has).
+    Every prim must name a sheet; Scene_Material has no `_m00_` sheet by construction and
+    is recorded in `excluded`, not drawn and not claimed lost.  No primitive is silently
+    mapped to texture 0.  The five MOD members are all required; a cap failure raises.
     """
+    if binding is None or plan is None or tex_index_of is None:
+        raise PackError('stage: MRL binding/plan/texture slots are required (no texture-0 '
+                        'fallback)')
+    material_names = {mrl.member: mm.material_names for mrl, mm in binding.pairs}
+    sheetless = {member: set(binding.sheetless_materials.get(member, []))
+                 for member in material_names}
     stages: list[MeshBuild] = []
     kept: list[dict] = []
-    dropped: list[dict] = []
+    excluded: list[dict] = []
     geometry_bytes = 0
     for index, name, data in members:
         try:
             mod = parse_mod(data, name, index)
         except PackError as exc:
-            dropped.append({'member': name, 'bytes': len(data),
-                            'reason': f'rejected: {exc}'})
-            continue
-        # v44: one mesh per (MOD, sheet).  Without a binding every prim lands in one group,
-        # which is exactly the v43 behaviour, so the grouping degrades instead of failing.
-        groups: dict[tuple[str, int], list[Prim]] = {}
+            raise PackError(f'{arc_path}: {name}: {exc}') from exc
+        groups: dict[int, list[Prim]] = {}
         for prim in mod.prims:
             tex = primitive_texture(binding, name, prim)
-            key = (name, 0 if tex is None else tex)
-            if plan is not None:
-                key = plan['remap'].get(key, key)
-            groups.setdefault(key, []).append(prim)
-        for group_key in sorted(groups, key=lambda k: k[1]):
-            prims = groups[group_key]
-            tex_index = group_key[1]
-            label = name.split('\\')[-1]
-            if len(groups) > 1:
-                label = f'{label}-t{tex_index}'
-            try:
-                mesh = build_mesh(label, arc_path, mod, data,
-                                  (tex_index_of or {}).get(group_key, 1), 0.0, prims)
-            except PackError as exc:
-                dropped.append({'member': name, 'texture_index': tex_index,
-                                'bytes': len(data), 'reason': f'rejected: {exc}'})
-                continue
-            stage_tex = mesh
+            if tex is None:
+                mat = (prim.material_bits >> 12) & 0xFFF
+                names = material_names.get(name, [])
+                mat_name = names[mat] if 0 <= mat < len(names) else f'<material {mat}>'
+                if mat_name in sheetless.get(name, set()):
+                    excluded.append({'member': name, 'prim': prim.index,
+                                     'material': mat_name,
+                                     'verts': prim.vertex_count,
+                                     'tris': prim_triangle_count(data, mod, prim),
+                                     'reason': 'no MRL sheet (Scene_Material); not drawn'})
+                    continue
+                raise PackError(f'{name}: primitive {prim.index} material {mat_name} has no '
+                                'MRL sheet')
+            key = plan['remap'].get((name, tex), (name, tex))
+            slot = tex_index_of.get(key)
+            if slot is None:
+                raise PackError(f'{name}: no pack texture slot for {(name, tex)}')
+            groups.setdefault(slot, []).append(prim)
+        leaf = name.split('\\')[-1]
+        offset = (placements or {}).get(leaf, {}).get('pos', [0.0, 0.0, 0.0])
+        for slot in sorted(groups):
+            prims = groups[slot]
+            label = f'{leaf}-t{slot}'
+            mesh = build_mesh(label, arc_path, mod, data, slot, 0.0, prims)
+            translate_mesh(mesh, offset)
+            geom = len(mesh.verts) * VERTEX_STRIDE_OUT + len(mesh.indices) * 2
             if len(stages) >= STAGE_MOD_COUNT_MAX:
-                dropped.append({'member': name, 'texture_index': tex_index,
-                                'bytes': len(data),
-                                'verts': len(stage_tex.verts), 'tris': stage_tex.triangles,
-                                'reason': f'more than {STAGE_MOD_COUNT_MAX} meshes'})
-                continue
-            geom = len(stage_tex.verts) * VERTEX_STRIDE_OUT + len(stage_tex.indices) * 2
+                raise PackError(f'{arc_path}: more than {STAGE_MOD_COUNT_MAX} sheet meshes')
             if geometry_bytes + geom > limit:
-                dropped.append({'member': name, 'texture_index': tex_index,
-                                'bytes': len(data), 'geometry_bytes': geom,
-                                'verts': len(stage_tex.verts), 'tris': stage_tex.triangles,
-                                'reason': f'merged geometry would pass the {limit} B cap'})
-                continue
+                raise PackError(f'{arc_path}: merged geometry would pass {limit} B')
             geometry_bytes += geom
-            stages.append(stage_tex)
+            stages.append(mesh)
             kept.append({'member': name, 'source_entry_index': index,
                          'member_bytes': len(data), 'prim_count': len(prims),
-                         'verts': len(stage_tex.verts), 'indices': len(stage_tex.indices),
-                         'tris': stage_tex.triangles, 'texture_index': stage_tex.texture_index,
-                         'geometry_bytes': geom, 'bbox': stage_tex.bbox})
+                         'verts': len(mesh.verts), 'indices': len(mesh.indices),
+                         'tris': mesh.triangles, 'texture_index': mesh.texture_index,
+                         'geometry_bytes': geom, 'bbox': mesh.bbox,
+                         'placement': offset})
     if not stages:
-        raise PackError(f'{arc_path}: every MOD member was dropped; nothing to merge')
-    return stages, kept, dropped, geometry_bytes
+        raise PackError(f'{arc_path}: no stage mesh was built')
+    return stages, kept, [], geometry_bytes, excluded
 
 
-def stage_shared_model(stages: list[MeshBuild]) -> tuple[list[float], dict]:
-    """One model matrix for every stage chunk, built from the UNION bbox (v42).
+def translate_mesh(mesh: MeshBuild, offset) -> None:
+    tx, ty, tz = (float(offset[0]), float(offset[1]), float(offset[2]))
+    if tx == 0.0 and ty == 0.0 and tz == 0.0:
+        return
+    mesh.verts = [(v[0] + tx, v[1] + ty, v[2] + tz, v[3], v[4], v[5])
+                  for v in mesh.verts]
+    lo = [min(v[k] for v in mesh.verts) for k in range(3)]
+    hi = [max(v[k] for v in mesh.verts) for k in range(3)]
+    mesh.bbox = bbox_dict(lo, hi)
+    mesh.manifest['bbox'] = mesh.bbox
+    mesh.manifest['placed_offset'] = [tx, ty, tz]
+    for prim in mesh.manifest['prims']:
+        bb = prim.get('position_bbox')
+        if not bb:
+            continue
+        for side in ('min', 'max'):
+            bb[side] = [bb[side][k] + (tx, ty, tz)[k] for k in range(3)]
+        bb['center'] = [(bb['min'][k] + bb['max'][k]) * 0.5 for k in range(3)]
 
-    build_mesh normalizes a mesh to MODEL_WIDTH around its OWN centre.  Applying that to each
-    chunk would drop every chunk on the origin and stack them into one blob.  The merge only
-    means something if the chunks keep their original relative coordinates, so they get the
-    union's scale/centre instead.  The real per-chunk placement matrices of an MHGU terrain
-    are NOT decoded; this is the same-arc segments laid out on their raw coordinates.
-    """
-    lo = [math.inf] * 3
-    hi = [-math.inf] * 3
+
+def probe_ground(stages: list[MeshBuild], seed, sky_slots: set[int],
+                 prefer_member: str | None = None) -> dict:
+    """Real triangle probe at seed x/z; no floating actor, no invented height."""
+    x = float(seed[0])
+    z = float(seed[2])
+    pools = []
+    if prefer_member is not None:
+        pools.append([m for m in stages
+                      if m.member == prefer_member and m.texture_index not in sky_slots])
+    pools.append([m for m in stages if m.texture_index not in sky_slots])
+    for pool in pools:
+        best = None
+        for mesh in pool:
+            verts = mesh.verts
+            idx = mesh.indices
+            for t in range(0, len(idx), 3):
+                a = verts[idx[t]]
+                b = verts[idx[t + 1]]
+                c = verts[idx[t + 2]]
+                den = (b[2] - c[2]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[2] - c[2])
+                if abs(den) < 1e-9:
+                    continue
+                l1 = ((b[2] - c[2]) * (x - c[0]) + (c[0] - b[0]) * (z - c[2])) / den
+                l2 = ((c[2] - a[2]) * (x - c[0]) + (a[0] - c[0]) * (z - c[2])) / den
+                l3 = 1.0 - l1 - l2
+                if l1 < -1e-6 or l2 < -1e-6 or l3 < -1e-6:
+                    continue
+                y = l1 * a[1] + l2 * b[1] + l3 * c[1]
+                if best is None or y > best['y']:
+                    best = {'x': x, 'z': z, 'y': y, 'rule': 'triangle-hit',
+                            'member': mesh.member, 'triangle': t // 3}
+        if best is not None:
+            return best
+    best_vertex = None
     for mesh in stages:
-        for k in range(3):
-            lo[k] = min(lo[k], mesh.bbox['min'][k])
-            hi[k] = max(hi[k], mesh.bbox['max'][k])
+        if mesh.texture_index in sky_slots:
+            continue
+        for v in mesh.verts:
+            d2 = (v[0] - x) ** 2 + (v[2] - z) ** 2
+            if best_vertex is None or d2 < best_vertex[0]:
+                best_vertex = (d2, v[0], v[1], v[2], mesh.member)
+    if best_vertex is not None and best_vertex[0] <= GROUND_PROBE_RADIUS * GROUND_PROBE_RADIUS:
+        return {'x': best_vertex[1], 'z': best_vertex[3], 'y': best_vertex[2],
+                'rule': 'nearest-vertex', 'distance': math.sqrt(best_vertex[0]),
+                'member': best_vertex[4]}
+    raise PackError(f'stage: no terrain triangle/vertex near the actor seed ({x},{z})')
+
+
+def stage_playable_core(stages: list[MeshBuild], main_member: str, sky_slots: set[int],
+                        textures: list[TexInfo]) -> dict:
+    """Main-MOD, non-sky core: anchor = largest-vertex terrain prim (iseki05).
+
+    The 936k union bbox was sky07's own bbox, not the terrain.  This core is a framing
+    heuristic, not an asset-exact region boundary: the main MOD's non-sky prims whose 3-D
+    bbox centre is within one anchor diagonal of the anchor.  Every map component still
+    shares the same world scale/translation.
+    """
+    rows = []
+    for mesh in stages:
+        if mesh.member != main_member or mesh.texture_index in sky_slots:
+            continue
+        sheet = (textures[mesh.texture_index].member.split('\\')[-1]
+                 if mesh.texture_index < len(textures) else '?')
+        for prim in mesh.manifest['prims']:
+            bb = prim.get('position_bbox')
+            if prim.get('skipped') or not bb:
+                continue
+            rows.append({'prim': prim['index'], 'sheet': sheet, 'verts': prim['vertex_count'],
+                         'diag': bb['diagonal'], 'center': bb['center'], 'bbox': bb})
+    if not rows:
+        raise PackError('stage: no non-sky main-MOD primitive for the playable core')
+    anchor = max(rows, key=lambda r: r['verts'])
+    core = [r for r in rows
+            if math.dist(r['center'], anchor['center']) <= anchor['diag']]
+    lo = [min(r['bbox']['min'][k] for r in core) for k in range(3)]
+    hi = [max(r['bbox']['max'][k] for r in core) for k in range(3)]
+    return {'anchor': {'prim': anchor['prim'], 'sheet': anchor['sheet'],
+                       'verts': anchor['verts'], 'diagonal': anchor['diag'],
+                       'center': anchor['center']},
+            'prims': len(core), 'verts': sum(r['verts'] for r in core),
+            'bbox': bbox_dict(lo, hi),
+            'rule': ('main MOD, non-sky; anchor = largest-vertex terrain prim; include a '
+                     'prim when its 3-D bbox centre is within 1x the anchor diagonal')}
+
+
+def stage_shared_model(stages: list[MeshBuild], core_bbox: dict) -> tuple[list[float], dict]:
+    """One model matrix for every map component, scaled/centred on the PLAYABLE core."""
+    lo = core_bbox['min']
+    hi = core_bbox['max']
     if not all(math.isfinite(v) for v in lo + hi):
-        raise PackError('stage: the union bbox is not finite')
+        raise PackError('stage: the playable-core bbox is not finite')
     centre = [(lo[k] + hi[k]) * 0.5 for k in range(3)]
     extent = max(hi[k] - lo[k] for k in range(3))
     if not math.isfinite(extent) or extent <= 0.0:
-        raise PackError('stage: the union bbox has zero/non-finite extent')
+        raise PackError('stage: the playable-core bbox has zero/non-finite extent')
     scale = MODEL_WIDTH / extent
     model = [
         scale, 0.0, 0.0, -centre[0] * scale,
@@ -1548,9 +1790,11 @@ def uv_format_choice(prim: Prim, position_kind: str, valid: list[dict],
 
 def build_mesh(name: str, arc_path: Path, mod: ModInfo, data: bytes,
                texture_index: int, x_offset: float,
-               prims: list[Prim] | None = None) -> MeshBuild:
-    """One MeshBuild.  `prims` restricts it to a subset of the MOD's primitives: v44 calls
-    this once per (MOD, sheet) group so every mesh samples exactly one texture."""
+               prims: list[Prim] | None = None,
+               batch_of: dict[int, int | None] | None = None) -> MeshBuild:
+    """One MeshBuild.  `batch_of` maps an actor prim to its material-sheet slot; a None
+    value keeps its vertices/skin row but excludes it from the main-colour index buffer.
+    Without `batch_of` every prim is one group (a stage sheet mesh)."""
     prim_list = list(mod.prims if prims is None else prims)
     if not prim_list:
         raise PackError(f'{name}: empty primitive list')
@@ -1558,24 +1802,6 @@ def build_mesh(name: str, arc_path: Path, mod: ModInfo, data: bytes,
     for prim in prim_list:
         choices.append(choose_position(data, mod, prim))
 
-    # One vertex FORMAT carries its UV at one place, so the choice is made per
-    # (stride, position kind) group and only then applied prim by prim.  Deciding per prim left
-    # 30 of the 74 stage prims on a weak runner-up (s16@12, median coherence 0.18) while 44 of
-    # their own stride-24/f32 siblings used f16@16 at median 0.96 -- one sheet drawn through two
-    # mappings, which is what reads as 'the texture does not match the model'.  A prim whose
-    # group winner is not valid for it keeps its own best candidate.
-    choice_of = {prim.index: choice for prim, choice in zip(prim_list, choices, strict=True)}
-    uv_candidates: dict[int, list[dict]] = {}
-    uv_skips: dict[int, int] = {}
-    for scan_prim in prim_list:
-        scan_choice = choice_of.get(scan_prim.index)
-        if scan_choice is None or scan_choice['kind'] is None:
-            continue
-        _best, valid, skips = scan_uv(data, scan_prim, scan_choice['kind'],
-                                      scan_choice['points'])
-        uv_candidates[scan_prim.index] = valid
-        uv_skips[scan_prim.index] = skips
-    uv_format_pick = uv_pick_by_format(prim_list, choice_of, uv_candidates)
     included = [i for i, ch in enumerate(choices) if ch['kind'] is not None]
     skipped = [i for i, ch in enumerate(choices) if ch['kind'] is None]
 
@@ -1604,26 +1830,35 @@ def build_mesh(name: str, arc_path: Path, mod: ModInfo, data: bytes,
     ]
 
     verts: list[tuple[float, float, float, float, float, float]] = []
-    indices: list[int] = []
+    batch_indices: dict[int, list[int]] = {}
     prim_manifest = []
     prim_base: dict[int, int] = {}
     uv_reading_count = Counter()
     uv_source_count = Counter()
-    uv_scores = []
     position_rules = Counter()
     total_triangles = 0
+    excluded_triangles = 0
     total_degenerate = 0
     total_oob = 0
 
     for i, prim in enumerate(prim_list):
         choice = choices[i]
         position_rules[choice['rule']] += 1
+        try:
+            layout = _vertex_layout.lookup_layout(prim.u20, prim.stride)
+        except _vertex_layout.VertexLayoutError as exc:
+            raise PackError(f'{name}: primitive {prim.index}: {exc}') from exc
+        group = None if batch_of is None else batch_of.get(prim.index)
+        draw = batch_of is None or group is not None
+        group_key = 0 if group is None else group
         if choice['kind'] is None:
             prim_manifest.append({
                 'index': prim.index,
                 'vertex_count': prim.vertex_count,
                 'stride': prim.stride,
                 'vtype': prim.vtype,
+                'fvf': prim.u20,
+                'layout': layout.ia,
                 'vertex_start': prim.vertex_start,
                 'vertex_buffer_offset': prim.vertex_buffer_offset,
                 'face_start': prim.face_start,
@@ -1632,49 +1867,39 @@ def build_mesh(name: str, arc_path: Path, mod: ModInfo, data: bytes,
                 'block_match': False,
                 'position_candidates': choice['candidates'],
                 'skipped': True,
+                'drawn': False,
                 'uv_source': None,
                 'triangle_count': 0,
             })
             continue
 
         points = choice['points']
-        uv_all = uv_candidates.get(prim.index) or []
-        uv_best = uv_format_choice(prim, choice['kind'], uv_all, uv_format_pick)
-        overlap_skipped = uv_skips.get(prim.index, 0)
-        if uv_best is not None:
-            uv_source = 'asset'
-            uvs = uv_best['uvs']
-            uv_manifest = {
-                'source': 'asset',
-                'offset': uv_best['offset'],
-                'reading': uv_best['reading'],
-                'score': uv_best['score'],
-                'coherence': uv_best['coherence'],
-                'in_range': uv_best['in_range'],
-                'distinct': uv_best['distinct'],
-            }
-            uv_reading_count[uv_best['reading']] += 1
+        if layout.has_uv0:
+            uvs = []
+            for k in range(prim.vertex_count):
+                try:
+                    uvs.append(_vertex_layout.read_uv0(
+                        data, prim.base + k * prim.stride, layout))
+                except _vertex_layout.VertexLayoutError as exc:
+                    raise PackError(f'{name}: primitive {prim.index} UV0: {exc}') from exc
+            uv_source = 'native-fvf'
         else:
-            uv_source = 'derived'
-            uvs = [derived_uv(p, center, extent) for p in points]
-            uv_manifest = {
-                'source': 'derived',
-                'offset': None,
-                'reading': None,
-                'score': uv_best['score'] if uv_best is not None else None,
-                'coherence': uv_best['coherence'] if uv_best is not None else None,
-                'best_offset': uv_best['offset'] if uv_best is not None else None,
-                'best_reading': uv_best['reading'] if uv_best is not None else None,
-                'reason': ('no non-overlapping candidate' if uv_best is None
-                           else 'best score below 0.9'),
-            }
-            uv_reading_count['derived'] += 1
+            uvs = [(0.0, 0.0)] * prim.vertex_count
+            uv_source = 'no-uv0'
+            if draw:
+                raise PackError(f'{name}: primitive {prim.index} is in the main-colour draw '
+                                f'but FVF {prim.u20:#010x} has no UV0')
+        uv_manifest = {'source': uv_source, 'offset': layout.uv0_offset,
+                       'reading': layout.uv0_kind, 'fvf': prim.u20, 'ia': layout.ia,
+                       'has_uv0': layout.has_uv0}
+        uv_reading_count[layout.uv0_kind or 'none'] += 1
         uv_source_count[uv_source] += 1
-        if uv_best is not None:
-            uv_scores.append(uv_best['score'])
 
         tri = triangulate(data, mod, prim)
-        total_triangles += len(tri['triangles'])
+        drawn = tri['triangles'] if draw else []
+        total_triangles += len(drawn)
+        if not draw:
+            excluded_triangles += len(tri['triangles'])
         total_degenerate += tri['degenerate']
         total_oob += tri['out_of_range']
         base_vertex = len(verts)
@@ -1686,13 +1911,16 @@ def build_mesh(name: str, arc_path: Path, mod: ModInfo, data: bytes,
             p = points[k]
             u, v = uvs[k]
             verts.append((p[0], p[1], p[2], 1.0, u, v))
-        for a, b, c in tri['triangles']:
-            indices.extend((base_vertex + a, base_vertex + b, base_vertex + c))
+        if draw:
+            batch_indices.setdefault(group_key, []).extend(
+                base_vertex + index for tri_indices in drawn for index in tri_indices)
         prim_manifest.append({
             'index': prim.index,
             'vertex_count': prim.vertex_count,
             'stride': prim.stride,
             'vtype': prim.vtype,
+            'fvf': prim.u20,
+            'layout': layout.ia,
             'vertex_start': prim.vertex_start,
             'vertex_buffer_offset': prim.vertex_buffer_offset,
             'face_start': prim.face_start,
@@ -1704,8 +1932,9 @@ def build_mesh(name: str, arc_path: Path, mod: ModInfo, data: bytes,
             'position_candidates': choice['candidates'],
             'uv_source': uv_manifest['source'],
             'uv': uv_manifest,
-            'uv_overlap_offsets_skipped': overlap_skipped,
-            'triangle_count': len(tri['triangles']),
+            'drawn': draw,
+            'excluded_reason': None if draw else 'no UV0 (bridge primitive)',
+            'triangle_count': len(drawn),
             'degenerate_dropped': tri['degenerate'],
             'out_of_range_dropped': tri['out_of_range'],
             'strips': tri['strips'],
@@ -1714,6 +1943,20 @@ def build_mesh(name: str, arc_path: Path, mod: ModInfo, data: bytes,
 
     if len(verts) > 0xFFFF:
         raise PackError(f'{name}: {len(verts)} vertices do not fit u16 indices')
+
+    indices: list[int] = []
+    batches: list[dict] = []
+    for group_key in sorted(batch_indices):
+        index_offset = len(indices) * 2
+        count = len(batch_indices[group_key])
+        if count == 0:
+            raise PackError(f'{name}: empty index batch {group_key}')
+        indices.extend(batch_indices[group_key])
+        batches.append({'texture_index': (texture_index if batch_of is None else group_key),
+                        'index_offset': index_offset, 'index_count': count})
+    if len(indices) != 3 * total_triangles:
+        raise PackError(f'{name}: {len(indices)} indices for {total_triangles} drawn '
+                        f'triangles')
 
     # bbox of exactly the vertices that go into the blob
     vlo = [min(v[k] for v in verts) for k in range(3)]
@@ -1735,18 +1978,20 @@ def build_mesh(name: str, arc_path: Path, mod: ModInfo, data: bytes,
         'skipped_count': len(skipped),
         'vertex_count': len(verts),
         'triangle_count': total_triangles,
+        'excluded_triangle_count': excluded_triangles,
         'index_count': len(indices),
+        'batches': batches,
         'positions': {
             'rules': dict(position_rules),
             'block_rule': ('per-prim 144-byte transform blocks' if len(mod.blocks) == mod.prim_count
                            else f'{len(mod.blocks)} transform blocks for {mod.prim_count} prims: no per-prim block mapping'),
         },
         'uv': {
+            'rule': ('UV0 from vertex_layout.lookup_layout(prim+0x14, stride); raw f16 pair, '
+                     'negative and >1 values kept, no V flip'),
             'sources': dict(uv_source_count),
             'readings': dict(uv_reading_count),
-            'score_range': [min(uv_scores), max(uv_scores)] if uv_scores else None,
-            'threshold': UV_SCORE_THRESHOLD,
-            'overlap_rule': 'offset+4 must not intersect [0, position_size)',
+            'score_range': None,
         },
         'degenerate_triangles_dropped': total_degenerate,
         'out_of_range_triangles_dropped': total_oob,
@@ -1758,7 +2003,7 @@ def build_mesh(name: str, arc_path: Path, mod: ModInfo, data: bytes,
     return MeshBuild(name, str(arc_path), mod.member, mod.size, texture_index,
                      prim_list, verts, indices, total_triangles, model,
                      manifest['bbox'], manifest['model_bbox'], manifest,
-                     len(skipped), prim_base=prim_base)
+                     len(skipped), prim_base=prim_base, batches=batches)
 
 
 # --------------------------------------------------------------------------------------
@@ -2376,12 +2621,27 @@ def c_header(blob: bytearray, meshes: list[MeshBuild], textures: list[TexInfo],
         '};',
         f'static const unsigned int scene_pack_mesh_count = {len(meshes)}u;',
         '',
+        (f'static const GxmSceneActorBatch scene_pack_actor_batches[{len(meshes[0].batches)}]'
+         ' = {'),
+    ]
+    for batch in meshes[0].batches:
+        lines.append(f'    {{ {batch["index_offset"]}u, {batch["index_count"]}u, '
+                     f'{batch["texture_index"]}u, 0u }},')
+    lines += [
+        '};',
+        (f'static const unsigned int scene_pack_actor_batch_count = '
+         f'{len(meshes[0].batches)}u;'),
+        (f'static const unsigned int scene_pack_actor_prim_count = '
+         f'{stage["actor_prim_count"]}u;'),
+        (f'static const unsigned int scene_pack_actor_bridge_prims = '
+         f'{stage["actor_bridge_prims"]}u;'),
+        '',
         f'static const GxmSceneTexture scene_pack_textures[{len(textures)}] = {{',
     ]
     for tex, offset in zip(textures, texture_offsets, strict=True):
         lines.append(f'    {{ {offset}u, {tex.byte_count}u, {tex.width}u, '
                      f'{tex.height}u, {tex.format_code}u, '
-                     f'{(1 if tex.mask else 0)}u }},')
+                     f'{tex.flags}u }},')
     lines += [
         '};',
         f'static const unsigned int scene_pack_texture_count = {len(textures)}u;',
@@ -2412,6 +2672,11 @@ def c_header(blob: bytearray, meshes: list[MeshBuild], textures: list[TexInfo],
         f'static const unsigned int scene_pack_sky_texture = {stage["sky_texture"]}u;',
         f'static const unsigned int scene_pack_sky_prims = {stage["sky_prims"]}u;',
         f'static const unsigned int scene_pack_texture_bindings = {stage["bindings"]}u;',
+        f'static const unsigned int scene_pack_stage_scene_prims = {stage["scene_prims"]}u;',
+        '',
+        'static const float scene_pack_stage_playable_bbox[6] = {',
+        '    ' + ', '.join(fmt_float(value) for value in stage['playable_bbox']),
+        '};',
         '',
         ('/* v43 pivots: weight-derived, not fitted.  One row per node, raw mesh0 space,\n'
          '   before scene_pack_meshes[0].model; the count scalars say how each row was\n'
@@ -2610,9 +2875,13 @@ def texture_self_check(info: TexInfo, offset: int, blob_bytes: int) -> dict:
     if len(info.level0) != info.byte_count:
         errors.append(f'{info.member}: level0 slice is {len(info.level0)} B, '
                       f'byte_count says {info.byte_count}')
-    if info.header_data_size < info.byte_count:
+    if info.header_data_size < info.level_sizes[0]:
         errors.append(f'{info.member}: TEX payload {info.header_data_size} B is smaller '
-                      f'than level 0 ({info.byte_count} B)')
+                      f'than the stored level 0 ({info.level_sizes[0]} B)')
+    if sha256(info.level0_raw) != info.raw_sha256:
+        errors.append(f'{info.member}: stored level-0 hash differs from the parsed source')
+    if sha256(info.level0) != info.linear_sha256:
+        errors.append(f'{info.member}: linearized level-0 hash differs from the parsed block copy')
     if offset % TEXTURE_ALIGN:
         errors.append(f'{info.member}: data_offset {offset} is not {TEXTURE_ALIGN}-aligned')
     if offset + info.byte_count > blob_bytes:
@@ -2632,12 +2901,19 @@ def texture_self_check(info: TexInfo, offset: int, blob_bytes: int) -> dict:
         'byte_count': info.byte_count,
         'expected_byte_count': expected,
         'level0_bytes': len(info.level0),
+        'source_level0_bytes': info.level_sizes[0],
+        'raw_sha256': info.raw_sha256,
+        'linear_sha256': info.linear_sha256,
         'data_offset': offset,
         'data_offset_aligned': True,
         'header_data_size': info.header_data_size,
         'mip_levels': info.levels,
         'mask': bool(info.mask),
+        'cutout': bool(info.cutout),
+        'sky': bool(info.sky),
+        'flags': info.flags,
         'mask_evidence': info.mask_evidence,
+        'cutout_evidence': info.cutout_evidence,
         'ok': True,
     }
 
@@ -2700,10 +2976,10 @@ def reverse_parse(header_path: Path, pack_path: Path, meshes: list[MeshBuild],
                 continue
             stage_scalars[key] = int(match.group(1))
         if stage_scalars:
-            if stage_scalars['scene_pack_stage_mods'] != len(meshes) - 1:
+            if stage_scalars['scene_pack_stage_mods'] != stage['mods']:
                 errors.append(f'reverse: scene_pack_stage_mods '
-                              f'{stage_scalars["scene_pack_stage_mods"]} != {len(meshes) - 1} '
-                              f'stage meshes')
+                              f'{stage_scalars["scene_pack_stage_mods"]} != {stage["mods"]} '
+                              f'stage MOD members')
             if stage_scalars['scene_pack_stage_truncated'] != stage['truncated']:
                 errors.append('reverse: scene_pack_stage_truncated differs from the merge')
             if stage_scalars['scene_pack_stage_uv_derived'] != stage['uv_derived'] \
@@ -2741,10 +3017,59 @@ def reverse_parse(header_path: Path, pack_path: Path, meshes: list[MeshBuild],
             errors.append(f'reverse: {name} index_count {values.index_count} != '
                           f'3*{meshes[i].triangles}')
         if model != meshes[i].model and any(
-                abs(a - b) > 1e-6 for a, b in zip(model, meshes[i].model, strict=True)):
+                abs(a - b) > 1e-6
+                for a, b in zip(model, meshes[i].model, strict=True)):
             errors.append(f'reverse: {name} model matrix differs from manifest')
         if values.texture_index >= len(header_textures):
             errors.append(f'reverse: {name} texture_index out of range')
+    batch_block = re.search(r'scene_pack_actor_batches\[(\d+)\] = \{(.*?)\n\};', text,
+                            re.DOTALL)
+    stage_info = stage if stage is not None else {}
+    if not batch_block:
+        errors.append('reverse: scene_pack_actor_batches initializer not found')
+    else:
+        batch_count = int(batch_block.group(1))
+        batches = []
+        for match in re.finditer(r'\{\s*(\d+)u,\s*(\d+)u,\s*(\d+)u,\s*0u\s*\}',
+                                 batch_block.group(2)):
+            batches.append(tuple(int(match.group(i)) for i in range(1, 4)))
+        if batch_count != len(meshes[0].batches) or batch_count != len(batches):
+            errors.append(f'reverse: {batch_count} actor batches in the header, expected '
+                          f'{len(meshes[0].batches)}')
+        expected = [(b['index_offset'], b['index_count'], b['texture_index'])
+                    for b in meshes[0].batches]
+        if batches != expected:
+            errors.append('reverse: actor batch table differs from meshes[0].batches')
+        total = 0
+        for offset, count, tex_index in batches:
+            if count == 0 or offset % 2 or offset + count * 2 > len(meshes[0].indices) * 2:
+                errors.append(f'reverse: actor batch {offset}+{count} is empty/misaligned/'
+                              'outside mesh0')
+            if tex_index >= len(header_textures):
+                errors.append(f'reverse: actor batch texture {tex_index} out of range')
+            total += count
+        if total != len(meshes[0].indices):
+            errors.append(f'reverse: actor batches cover {total} indices, mesh0 has '
+                          f'{len(meshes[0].indices)}')
+        for scalar, value in (('scene_pack_actor_batch_count', batch_count),
+                              ('scene_pack_actor_prim_count', stage_info['actor_prim_count']),
+                              ('scene_pack_actor_bridge_prims',
+                               stage_info['actor_bridge_prims']),
+                              ('scene_pack_stage_scene_prims', stage_info['scene_prims'])):
+            match = re.search(scalar + r' = (\d+)u;', text)
+            if not match or int(match.group(1)) != value:
+                errors.append(f'reverse: {scalar} differs from the pack')
+        bbox = re.search(r'scene_pack_stage_playable_bbox\[6\] = \{([^}]*)\};', text)
+        if not bbox:
+            errors.append('reverse: scene_pack_stage_playable_bbox not found')
+        else:
+            values = [float(token.strip().rstrip('f'))
+                      for token in bbox.group(1).split(',') if token.strip()]
+            if len(values) != 6 or any(abs(a - b) > 1e-6 for a, b in
+                                       zip(values, stage_info['playable_bbox'], strict=True)):
+                errors.append('reverse: playable bbox differs from the pack')
+        if not all(index < len(meshes[0].verts) for index in meshes[0].indices):
+            errors.append('reverse: actor index >= mesh0 vertex_count')
     for i, (offset, byte_count, width, height, fmt, flags) in enumerate(header_textures):
         tex = textures[i] if i < len(textures) else None
         if offset % TEXTURE_ALIGN:
@@ -2755,8 +3080,12 @@ def reverse_parse(header_path: Path, pack_path: Path, meshes: list[MeshBuild],
         if tex is None:
             continue
         if (byte_count, width, height, fmt, flags) != (tex.byte_count, tex.width, tex.height,
-                                                       tex.format_code, 1 if tex.mask else 0):
+                                                       tex.format_code, tex.flags):
             errors.append(f'reverse: texture{i} header fields differ from the source')
+        if sha256(blob[offset:offset + byte_count]) != tex.linear_sha256:
+            errors.append(f'reverse: texture{i} blob hash differs from the deblocked source')
+        if tex.level0_raw == tex.level0 and tex.level_sizes[0] != tex.byte_count:
+            errors.append(f'reverse: texture{i} raw/linear bytes are indistinguishable')
         if blob[offset:offset + byte_count] != tex.level0:
             errors.append(f'reverse: texture{i} bytes differ from source level 0')
     # Skin tables: read the generated C arrays back and compare them with the JSON-derived
@@ -2873,122 +3202,193 @@ def main(argv: list[str] | None = None) -> int:
                 'no per-prim bbox equals a block bbox for either reading, so the blocks '
                 'are not per-prim transform bounds for this member')
 
-        # ---- stage selection (v41) / stage merge (v42) -------------------------------
-        # v39/v40 hard-coded one map.  v41 ranks every <arc>/stage/<id>/<chunk>.arc by its
-        # largest single MOD and takes the heaviest one <= STAGE_MOD_MAX whose finished pack
-        # still fits PACK_MAX_BYTES.  v42 keeps that ranking but merges EVERY MOD member of
-        # the chosen arc (see build_stage_meshes); every rejected candidate is recorded with
-        # its reason.
-        candidates = stage_candidates(args.members_tsv)
-        if all(row['arc'] != MAP_ARC for row in candidates):
-            # the v39/v40 map stays the last resort when the inventory cannot rank it
-            candidates.append({'arc': MAP_ARC, 'mod_bytes': 0,
-                               'member': '(not ranked by the inventory)'})
-        if not candidates:
-            raise PackError(f'{args.members_tsv}: no stage chunk below {STAGE_MOD_MAX} B')
-        print(f'stage candidates: {len(candidates)} (ranked by largest single MOD, '
-              f'{STAGE_MOD_MAX} B cap, merge cap {STAGE_MERGE_MAX} B, '
-              f'pack budget {PACK_MAX_BYTES} B)')
+        # ---- fixed stage: no ranking; stage/m24d/a01.arc is the integrated area ------
+        print(f'stage: fixed {STAGE_ARC} (5 MOD members, SDL placement, pack budget '
+              f'{PACK_MAX_BYTES} B)')
 
-        # ---- meshes ----------------------------------------------------------------
+        # ---- actor: real visible material sheets, one skinned mesh ----------------
+        try:
+            enemy_binding = _mrl_bind.load_stage(enemy_arc_path)
+        except (_mrl_bind.MrlBindError, ArcError, OSError, struct.error) as exc:
+            raise PackError(f'actor: MRL binding unavailable: {exc}') from exc
+        actor_plan = actor_texture_plan(enemy_binding, enemy_mod_name, enemy_mod)
+        actor_textures = [tex_member_info(enemy_arc, enemy_cache, path)
+                          for path in actor_plan['member_paths']]
         monster = build_mesh('em071_00', enemy_arc_path, enemy_mod, enemy_mod_data,
-                             0, 0.0)
-        chosen: dict | None = None
-        stage_trials: list[dict] = []
+                             0, 0.0, batch_of=actor_plan['batch_of'])
+        if len(monster.verts) != 10512:
+            raise PackError(f'actor: {len(monster.verts)} mesh0 vertices, expected 10512')
+        if not actor_textures or len(monster.batches) != len(actor_textures):
+            raise PackError(f'actor: {len(monster.batches)} batches for '
+                            f'{len(actor_textures)} visible sheets')
+        if any(batch['index_count'] == 0 for batch in monster.batches):
+            raise PackError('actor: an empty material batch is not allowed')
+        if len(actor_textures) > ACTOR_TEXTURE_MAX:
+            raise PackError(f'actor: {len(actor_textures)} visible sheets > '
+                            f'{ACTOR_TEXTURE_MAX}')
+        monster.texture_index = 0
+        enemy_tex = actor_textures[0]
+
+        # ---- fixed stage: all five MOD members, SDL placement ---------------------
+        stage_arc_path = arc_root / STAGE_ARC
+        if not stage_arc_path.is_file():
+            raise PackError(f'{stage_arc_path}: the fixed stage arc is missing')
+        arc = Arc(stage_arc_path)
+        cache: dict[int, bytes] = {}
+        members = pick_mod_members(arc, cache, str(stage_arc_path))
+        if len(members) != 5:
+            raise PackError(f'{stage_arc_path}: {len(members)} MOD members, expected 5')
+        try:
+            binding = _mrl_bind.load_stage(stage_arc_path)
+        except (_mrl_bind.MrlBindError, ArcError, OSError, struct.error) as exc:
+            raise PackError(f'stage: MRL binding unavailable: {exc}') from exc
+        if binding is None or not binding.bound:
+            raise PackError('stage: MRL binding is not complete; refusing a texture-0 fallback')
+        sdl_members = {}
+        for entry in arc.entries:
+            if entry.index not in cache:
+                cache[entry.index] = arc.member_data(entry)
+            if cache[entry.index][:4] == b'SDL\0':
+                sdl_members[entry.name] = cache[entry.index]
+        leaves = [name.split('\\')[-1] for _i, name, _d in members]
+        try:
+            placements, placement_evidence = _scene_layout.find_placements(sdl_members, leaves)
+            camera_pos, camera_evidence = _scene_layout.camera_check_pos(sdl_members)
+        except _scene_layout.SceneLayoutError as exc:
+            raise PackError(f'stage: SDL placement: {exc}') from exc
+        by_member = tex_by_member(arc, cache)
+        stage_geom_estimate = 0
+        for index, name, data in members:
+            mod = parse_mod(data, name, index)
+            stage_geom_estimate += sum(p.vertex_count * VERTEX_STRIDE_OUT + p.face_count * 2
+                                       for p in mod.prims)
+        reserve_bytes = (len(monster.verts) * VERTEX_STRIDE_OUT + len(monster.indices) * 2
+                         + sum(align_up(t.byte_count, TEXTURE_ALIGN) + TEXTURE_ALIGN
+                               for t in actor_textures)
+                         + stage_geom_estimate)
+        plan = stage_texture_plan(binding, members, by_member, reserve_bytes)
+        if plan['dropped']:
+            raise PackError('stage: sheets cut by the pack budget: '
+                            + ', '.join(record['name'] for record in plan['dropped']))
+        stage_textures = [by_member[member] for member in plan['kept_members']]
+        textures = actor_textures + stage_textures
         tex_index_of: dict[tuple[str, int], int] = {}
-        plan: dict | None = None
-        for candidate in candidates:
-            arc_path = arc_root / candidate['arc']
-            try:
-                arc = Arc(arc_path)
-                cache: dict[int, bytes] = {}
-                members = pick_mod_members(arc, cache, str(arc_path))
-                ground_tex, ground_tied = pick_tex(arc, cache, None, True, str(arc_path),
-                                                   prefer=GROUND_NAME_KEY)
-                sky_tex, sky_pool, sky_rule = pick_sky_tex(arc, cache, str(arc_path))
-                # v44: the MRL names every material's sheet; mrl_bind decodes it and this
-                # plan decides which of those sheets the pack can carry.
-                try:
-                    binding = _mrl_bind.load_stage(arc_path)
-                except (_mrl_bind.MrlBindError, ArcError, OSError, struct.error):
-                    binding = None
-                by_member = tex_by_member(arc, cache)
-                # v45: the sheet plan is budgeted against the whole pack -- the monster sheet
-                # and the merged stage geometry are already reserved out of PACK_MAX_BYTES.
-                reserve_bytes = (len(monster.verts) * VERTEX_STRIDE_OUT
-                                 + len(monster.indices) * 2
-                                 + align_up(enemy_tex.byte_count, TEXTURE_ALIGN)
-                                 + TEXTURE_ALIGN)
-                plan = stage_texture_plan(binding, members, by_member, reserve_bytes) \
-                    if binding is not None and binding.bound else None
-                stage_textures: list[TexInfo] = []
-                tex_index_of: dict[tuple[str, int], int] = {}
-                if plan is not None:
-                    for pos, member in enumerate(plan['kept_members']):
-                        info = by_member.get(member)
-                        if info is None:
-                            raise PackError(f'stage: {member} has no TEX')
-                        stage_textures.append(info)
-                        for key in plan['member_keys'][member]:
-                            tex_index_of[key] = 1 + pos  # +1: the monster sheet is 0
-                stage_meshes, stage_mods, stage_dropped, stage_bytes = build_stage_meshes(
-                    arc_path, members, binding=binding, plan=plan, tex_index_of=tex_index_of)
-                # One model matrix for the whole merge: the chunks keep their own raw
-                # coordinates instead of each being recentred on the origin.
-                stage_model, stage_model_bbox = stage_shared_model(stage_meshes)
-                stage_uv = stage_uv_rule(stage_meshes, stage_model)
-                # place_actor_in_map moves the SAME monster object on every trial; the
-                # rejected candidates leave it placed on a map that is not drawn, and the
-                # next trial re-places it from the monster's own raw bbox.
-                place_actor_in_map(monster, stage_meshes, stage_model, stage_model_bbox,
-                                   ACTOR_HEIGHT)
-                # v43: no sky sheet in the pack at all -- the device draws a procedural
-                # gradient instead (see gxm_scene.c), so a two-texture pack is the layout.
-                trial_textures = ([enemy_tex] + stage_textures) if stage_textures \
-                    else [enemy_tex, ground_tex]
-                blob_bytes, _offsets = pack_blob([monster] + stage_meshes, trial_textures)
-            except (PackError, ArcError, OSError, struct.error, ValueError) as exc:
-                stage_trials.append({'arc': candidate['arc'], 'mod_bytes': candidate['mod_bytes'],
-                                     'verdict': f'rejected: {exc}'})
-                print(f'stage: {candidate["arc"]} rejected -- {exc}')
-                continue
-            trial = {
-                'arc': candidate['arc'],
-                'mod_members': len(members),
-                'mods_merged': len(stage_meshes),
-                'mods_truncated': len(stage_dropped),
-                'stage_geometry_bytes': stage_bytes,
-                'vertex_count': sum(len(mesh.verts) for mesh in stage_meshes),
-                'triangle_count': sum(mesh.triangles for mesh in stage_meshes),
-                'skipped_prims': sum(mesh.skipped for mesh in stage_meshes),
-                'stage_uv': {key: stage_uv[key] for key in
-                             ('derived', 'prims', 'share', 'rule', 'tiles')},
-                'ground_texture': ground_tex.member,
-                'sky_texture_rejected': sky_tex.member,
-                'pack_bytes': len(blob_bytes),
-            }
-            if len(blob_bytes) > PACK_MAX_BYTES:
-                trial['verdict'] = (f'rejected: pack {len(blob_bytes)} B over the '
-                                    f'{PACK_MAX_BYTES} B budget')
-                stage_trials.append(trial)
-                print(f'stage: {candidate["arc"]} rejected -- pack {len(blob_bytes)} B is '
-                      f'over {PACK_MAX_BYTES} B')
-                continue
-            trial['verdict'] = 'chosen'
-            stage_trials.append(trial)
-            chosen = dict(trial, arc_path=arc_path, members=members, mods=stage_mods,
-                          dropped=stage_dropped, meshes=stage_meshes, model=stage_model,
-                          model_bbox=stage_model_bbox, uv=stage_uv,
-                          ground_tex=ground_tex, ground_tied=ground_tied,
-                          sky_tex=sky_tex, sky_pool=sky_pool, sky_rule=sky_rule,
-                          binding=binding, plan=plan, textures=trial_textures,
-                          tex_index_of=tex_index_of,
-                          mod_index=members[0][0], mod_name=members[0][1],
-                          mod_data=members[0][2],
-                          mod=parse_mod(members[0][2], members[0][1], members[0][0]))
-            break
-        if chosen is None:
-            raise PackError('every stage candidate was rejected; nothing to pack')
+        for pos, member in enumerate(plan['kept_members']):
+            for key in plan['member_keys'][member]:
+                tex_index_of[key] = len(actor_textures) + pos
+        stage_meshes, stage_mods, stage_dropped, stage_bytes, scene_excluded = \
+            build_stage_meshes(stage_arc_path, members, binding=binding, plan=plan,
+                               tex_index_of=tex_index_of, placements=placements)
+        sky_slots = {i for i, tex in enumerate(textures) if tex.sky}
+        playable = stage_playable_core(stage_meshes, members[0][1], sky_slots, textures)
+        stage_model, stage_model_bbox = stage_shared_model(stage_meshes, playable['bbox'])
+        seed = camera_pos if camera_pos is not None else [
+            (playable['bbox']['min'][0] + playable['bbox']['max'][0]) * 0.5, 0.0,
+            (playable['bbox']['min'][2] + playable['bbox']['max'][2]) * 0.5]
+        ground = probe_ground(stage_meshes, seed, sky_slots, prefer_member=members[0][1])
+        place_actor_in_map(monster, stage_model, stage_model[0], ground)
+        # Hard gate: the actor's raw feet, through its own model matrix, must land exactly
+        # where the shared stage model puts the raw ground; and the actor's model bbox must
+        # really overlap the union of the stage meshes' model bboxes.  Both numbers are
+        # computed from the matrices/bboxes just built -- nothing is asserted as a constant.
+        raw_lo = monster.bbox['min']
+        raw_hi = monster.bbox['max']
+        feet_raw = [(raw_lo[0] + raw_hi[0]) * 0.5, raw_lo[1],
+                    (raw_lo[2] + raw_hi[2]) * 0.5]
+        am = monster.model
+        feet_model = [
+            am[0] * feet_raw[0] + am[1] * feet_raw[1] + am[2] * feet_raw[2] + am[3],
+            am[4] * feet_raw[0] + am[5] * feet_raw[1] + am[6] * feet_raw[2] + am[7],
+            am[8] * feet_raw[0] + am[9] * feet_raw[1] + am[10] * feet_raw[2] + am[11],
+        ]
+        expected_ground = [
+            stage_model[0] * ground['x'] + stage_model[1] * ground['y']
+            + stage_model[2] * ground['z'] + stage_model[3],
+            stage_model[4] * ground['x'] + stage_model[5] * ground['y']
+            + stage_model[6] * ground['z'] + stage_model[7],
+            stage_model[8] * ground['x'] + stage_model[9] * ground['y']
+            + stage_model[10] * ground['z'] + stage_model[11],
+        ]
+        feet_error = max(abs(a - b) for a, b in
+                         zip(feet_model, expected_ground, strict=True))
+        stage_lo = [min(mesh.model_bbox['min'][k] for mesh in stage_meshes)
+                    for k in range(3)]
+        stage_hi = [max(mesh.model_bbox['max'][k] for mesh in stage_meshes)
+                    for k in range(3)]
+        actor_lo = monster.model_bbox['min']
+        actor_hi = monster.model_bbox['max']
+        actor_on_stage = all(actor_lo[k] <= stage_hi[k] and actor_hi[k] >= stage_lo[k]
+                             for k in range(3))
+        if feet_error > 1e-6:
+            raise PackError(f'actor: raw feet through actor.model {feet_model} != stage '
+                            f'model ground {expected_ground} (max error {feet_error:g} > '
+                            '1e-6)')
+        if not actor_on_stage:
+            raise PackError(f'actor: model bbox {actor_lo}..{actor_hi} does not intersect '
+                            f'the stage model bbox {stage_lo}..{stage_hi}')
+        placement_gate = {
+            'feet_raw': feet_raw,
+            'feet_model': feet_model,
+            'model_ground': expected_ground,
+            'feet_error': feet_error,
+            'tolerance': 1e-6,
+            'actor_model_bbox': {'min': actor_lo, 'max': actor_hi},
+            'stage_model_bbox': {'min': stage_lo, 'max': stage_hi},
+            'actor_bbox_intersects_stage_model': actor_on_stage,
+        }
+        monster.manifest['placement']['model_gate'] = placement_gate
+        print(f'actor placement: raw feet {[round(v, 3) for v in feet_raw]} -> model '
+              f'{[round(v, 6) for v in feet_model]} (stage model ground '
+              f'{[round(v, 6) for v in expected_ground]}, error {feet_error:.2e} <= '
+              f'1e-6); model bbox intersects stage: {actor_on_stage}')
+        stage_uv = {
+            'derived': 0,
+            'prims': sum(len(mesh.manifest['prims']) for mesh in stage_meshes),
+            'share': 0.0, 'rule': 'native-fvf', 'tiles': 0,
+            'readings': {'f16': sum(len(mesh.manifest['prims']) for mesh in stage_meshes)},
+            'binding': 'MRL material -> sheet (mrl_bind); UV0 from vertex_layout',
+            'note': 'raw UV0, no scan/coherence/derived/planar rewrite',
+        }
+        first_stage = next((tex for tex in stage_textures
+                            if GROUND_NAME_KEY in tex.member.lower()),
+                           next((tex for tex in stage_textures if not tex.sky),
+                                stage_textures[0]))
+        first_sky = next((tex for tex in stage_textures if tex.sky), first_stage)
+        chosen = {
+            'arc': STAGE_ARC, 'mod_members': len(members), 'mods_merged': len(stage_meshes),
+            'mods_truncated': 0, 'stage_geometry_bytes': stage_bytes,
+            'vertex_count': sum(len(mesh.verts) for mesh in stage_meshes),
+            'triangle_count': sum(mesh.triangles for mesh in stage_meshes),
+            'skipped_prims': sum(mesh.skipped for mesh in stage_meshes),
+            'stage_uv': {key: stage_uv[key] for key in
+                         ('derived', 'prims', 'share', 'rule', 'tiles')},
+            'ground_texture': first_stage.member, 'sky_texture_rejected': first_sky.member,
+            'pack_bytes': 0, 'verdict': 'chosen', 'arc_path': stage_arc_path,
+            'members': members, 'mods': stage_mods, 'dropped': stage_dropped,
+            'meshes': stage_meshes, 'model': stage_model, 'model_bbox': stage_model_bbox,
+            'uv': stage_uv, 'ground_tex': first_stage, 'ground_tied': [],
+            'sky_tex': first_sky, 'sky_pool': [], 'sky_rule': 'MRL sky sheet',
+            'binding': binding, 'plan': plan, 'textures': textures,
+            'tex_index_of': tex_index_of, 'mod_index': members[0][0],
+            'mod_name': members[0][1], 'mod_data': members[0][2],
+            'mod': parse_mod(members[0][2], members[0][1], members[0][0]),
+        }
+        trial = {key: chosen[key] for key in
+                 ('arc', 'mod_members', 'mods_merged', 'mods_truncated',
+                  'stage_geometry_bytes', 'vertex_count', 'triangle_count',
+                  'skipped_prims', 'stage_uv', 'ground_texture', 'sky_texture_rejected',
+                  'pack_bytes', 'verdict')}
+        stage_trials = [trial]
+        blob_bytes, _offsets = pack_blob([monster] + stage_meshes, textures)
+        chosen['pack_bytes'] = len(blob_bytes)
+        stage_trials[0]['pack_bytes'] = chosen['pack_bytes']
+        if len(blob_bytes) > PACK_MAX_BYTES:
+            raise PackError(f'pack {len(blob_bytes)} B over the {PACK_MAX_BYTES} B budget')
+        actor_meta = {'plan': actor_plan, 'textures': actor_textures}
+        placement_meta = {'placements': placements, 'evidence': placement_evidence,
+                          'camera_check': camera_evidence, 'playable': playable,
+                          'scene_excluded': scene_excluded, 'ground': ground,
+                          'model_gate': placement_gate}
 
         map_arc_path = chosen['arc_path']
         map_mod_index = chosen['mod_index']
@@ -3002,8 +3402,6 @@ def main(argv: list[str] | None = None) -> int:
         map_tex = chosen['ground_tex']
         map_tied = chosen['ground_tied']
         sky_tex = chosen['sky_tex']
-        sky_pool = chosen['sky_pool']
-        sky_rule = chosen['sky_rule']
         binding = chosen['binding']
         plan = chosen['plan']
         textures = chosen['textures']
@@ -3027,11 +3425,12 @@ def main(argv: list[str] | None = None) -> int:
               f'({stage_uv["share"]:.1%}, informational) -> {stage_uv["rule"]} '
               f'tiles={stage_uv["tiles"]}; {stage_uv["binding"]}')
         for pos, tex in enumerate(textures):
-            notes = 'monster' if pos == 0 else 'stage sheet'
+            notes = 'actor sheet' if pos < len(actor_textures) else 'stage sheet'
             print(f'texture[{pos}]: {tex.member.split(chr(92))[-1]:<24} '
                   f'{tex.width}x{tex.height} {tex.format_name} {tex.byte_count} B ({notes})')
         if plan is not None:
-            print(f'stage texture_bindings: {len(textures) - 1} sheet(s) kept of '
+            print(f'stage texture_bindings: {len(actor_textures)} actor sheet(s) + '
+                  f'{len(textures) - len(actor_textures)} stage sheet(s); '
                   f'{len(plan["member_tris"])} distinct referenced members '
                   f'({len(plan["refs"])} keys), {plan["textures_truncated"]} truncated; '
                   f'{plan["bytes"]} B of sheet bytes (budget {plan["budget"]} B = '
@@ -3040,8 +3439,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f'textures truncated: {plan["textures_truncated"]}')
             print('  sheets kept (pack slot order, sky* first then referenced triangles):')
             for pos, _member in enumerate(plan['kept_members']):
-                info = textures[pos + 1]          # slot 0 is the monster sheet
-                print(f'    tex{pos + 1:<2} {info.member.split(chr(92))[-1]:<24} '
+                slot = len(actor_textures) + pos
+                info = textures[slot]
+                print(f'    tex{slot:<2} {info.member.split(chr(92))[-1]:<24} '
                       f'{info.format_name:<3} {info.width}x{info.height} '
                       f'{info.byte_count:>8} B  tris={plan["member_tris"][_member]:>6}  '
                       f'{"sky" if SKY_SHEET_KEY in info.member.lower() else "stage"}')
@@ -3053,22 +3453,34 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(f'stage texture_bindings: none -- MRL binding unavailable, one sheet '
                   f'({map_tex.member.split(chr(92))[-1]}) covers every stage prim')
-        print(f'scene: {monster.name} stands on {len(stage_meshes)} merged stage chunks '
-              f'(actor height {ACTOR_HEIGHT} model units, stage width {MODEL_WIDTH})')
+        print(f'scene: {monster.name} stands on {len(stage_meshes)} sheet meshes over '
+              f'{len(chosen["members"])} stage MODs (actor raw unit '
+              f'{ACTOR_RAW_WORLD_UNIT} x stage scale, stage width {MODEL_WIDTH})')
         meshes = [monster] + stage_meshes
+        pmin = playable['bbox']['min']
+        pmax = playable['bbox']['max']
+        playable_model = [stage_model[0] * pmin[0] + stage_model[3],
+                          stage_model[5] * pmin[1] + stage_model[7],
+                          stage_model[10] * pmin[2] + stage_model[11],
+                          stage_model[0] * pmax[0] + stage_model[3],
+                          stage_model[5] * pmax[1] + stage_model[7],
+                          stage_model[10] * pmax[2] + stage_model[11]]
         stage_meta = {
-            'mods': len(stage_meshes),
-            'truncated': len(stage_dropped),
-            'uv_derived': stage_uv['derived'],
+            'mods': len(chosen['members']),
+            'truncated': 0,
+            'uv_derived': 0,
             'uv_prims': stage_uv['prims'],
-            'uv_tiles': stage_uv['tiles'],
-            'sky_texture': (tex_index_of[plan['sky_kept'][0]] if plan and plan['sky_kept']
-                            else 0),
-            'sky_prims': (sum(len(mesh.manifest['prims']) for mesh in stage_meshes
-                              if mesh.texture_index == tex_index_of[plan['sky_kept'][0]])
-                          if plan and plan['sky_kept'] else 0),
+            'uv_tiles': 0,
+            'sky_texture': min(sky_slots) if sky_slots else 0,
+            'sky_prims': sum(len(mesh.manifest['prims']) for mesh in stage_meshes
+                             if mesh.texture_index in sky_slots),
             'bindings': len(textures),
-            'textures_truncated': (plan['textures_truncated'] if plan is not None else 0),
+            'textures_truncated': 0,
+            'actor_prim_count': enemy_mod.prim_count,
+            'actor_bridge_prims': actor_plan['bridge_prims'],
+            'actor_texture_count': len(actor_textures),
+            'scene_prims': len(scene_excluded),
+            'playable_bbox': playable_model,
         }
 
 
@@ -3144,6 +3556,7 @@ def main(argv: list[str] | None = None) -> int:
                 'enemy_mod': {'entry_index': enemy_mod_index, 'member': enemy_mod_name,
                               'bytes': len(enemy_mod_data)},
                 'enemy_texture': enemy_tex.member,
+                'enemy_textures': [tex.member for tex in actor_textures],
                 'members_tsv': str(args.members_tsv),
                 'map_arc': str(map_arc_path),
                 'map_mod': {'entry_index': map_mod_index, 'member': map_mod_name,
@@ -3152,10 +3565,48 @@ def main(argv: list[str] | None = None) -> int:
                 'map_texture': map_tex.member,
                 'sky_texture': sky_tex.member,
             },
+            'native_integration': {
+                'actor': {
+                    'materials': actor_meta['plan']['materials'],
+                    'batches': [{'texture_index': b['texture_index'],
+                                 'index_offset': b['index_offset'],
+                                 'index_count': b['index_count'],
+                                 'triangles': b['index_count'] // 3}
+                                for b in monster.batches],
+                    'sheet_members': [tex.member for tex in actor_textures],
+                    'visible_prims': actor_meta['plan']['visible_prims'],
+                    'bridge_prims': actor_meta['plan']['bridge_prims'],
+                    'vertices_kept': len(monster.verts),
+                },
+                'stage': {
+                    'arc': STAGE_ARC,
+                    'member_count': len(chosen['members']),
+                    'members': [{'member': name, 'entry_index': index, 'bytes': len(data),
+                                 'placement': placement_meta['placements'].get(
+                                     name.split('\\')[-1], {})}
+                                for index, name, data in chosen['members']],
+                    'placements': placement_meta['evidence'],
+                    'camera_check': placement_meta['camera_check'],
+                    'playable_core': placement_meta['playable'],
+                    'ground': placement_meta['ground'],
+                    'actor_model_gate': placement_meta['model_gate'],
+                    'scene_excluded': placement_meta['scene_excluded'],
+                },
+                'textures': {
+                    'layout': ('Tegra block-linear -> tight row-major BC1/BC3 '
+                               '(tex_blocklinear.py); GXM InitLinear only'),
+                    'source_and_linear_hashes': [
+                        {'index': i, 'member': tex.member, 'raw_sha256': tex.raw_sha256,
+                         'linear_sha256': tex.linear_sha256,
+                         'source_level0_bytes': tex.level_sizes[0],
+                         'linear_bytes': tex.byte_count, 'flags': tex.flags}
+                        for i, tex in enumerate(textures)],
+                },
+                'unimplemented': ['grass PGRS', 'items/effects', 'complete fog/lightmap',
+                                  'full material alpha rules', 'asset LMT animation'],
+            },
             'stage_selection': {
-                'rule': f'the heaviest <arc>/stage/<id>/<chunk>.arc single MOD <= '
-                        f'{STAGE_MOD_MAX} B whose finished pack stays <= {PACK_MAX_BYTES} B, '
-                        'tried heaviest first; v42 then merges EVERY MOD member of that arc',
+                'rule': f'FIXED {STAGE_ARC}: five MOD members, SDL placement, no ranking',
                 'stage_mod_cap_bytes': STAGE_MOD_MAX,
                 'stage_merge_cap_bytes': STAGE_MERGE_MAX,
                 'stage_mod_count_cap': STAGE_MOD_COUNT_MAX,
@@ -3164,11 +3615,12 @@ def main(argv: list[str] | None = None) -> int:
                 'chosen': stage_trials[-1] if stage_trials else None,
                 'trials': stage_trials,
                 'merge': {
-                    'rule': ('every MOD\\0 member of the chosen arc, heaviest first, one mesh '
-                             'each, all sharing ONE model matrix built from the union bbox; '
-                             'truncated smallest-first when the caps bite'),
+                    'rule': ('all five MOD members of the fixed arc, one mesh per (member, '
+                             'MRL sheet), one shared model matrix built from the playable '
+                             'core; SDL placement applied to c00/c01; no truncation'),
                     'mod_members': len(chosen['members']),
-                    'mods_merged': len(stage_meshes),
+                    'mods_merged': len(chosen['members']),
+                    'sheet_meshes': len(stage_meshes),
                     'mods_truncated': len(stage_dropped),
                     'geometry_bytes': chosen['stage_geometry_bytes'],
                     'geometry_cap_bytes': STAGE_MERGE_MAX,
@@ -3176,14 +3628,13 @@ def main(argv: list[str] | None = None) -> int:
                     'triangle_count': stage_tris,
                     'model': chosen['model'],
                     'model_bbox': chosen['model_bbox'],
-                    'one_mesh_per_mod_reason': ('the merged vertex count does not fit the u16 '
-                                                'indices of a single GXM mesh'),
+                    'one_mesh_per_mod_reason': ('one mesh per MOD member x MRL sheet; the '
+                                                'masked 10,512-vertex actor stays mesh0'),
                     'segments': stage_mods,
                     'truncated': stage_dropped,
-                    'placement_note': ('a whole MHGU terrain is assembled with per-chunk '
-                                       'PLACEMENT matrices that are not decoded; this version '
-                                       'lays the same-arc segments side by side on their raw '
-                                       'coordinates (see docs/textures.md)'),
+                    'placement_note': ('c00/c01 use their SDL mPos records; main/a00/sky are '
+                                       'proved world coordinates; a non-zero mAngle or '
+                                       'non-1 mScale would be refused'),
                 },
                 'uv': {
                     'rule': stage_uv['rule'],
@@ -3206,29 +3657,16 @@ def main(argv: list[str] | None = None) -> int:
                             'BC1/BC3 sheet',
                 },
                 'sky': {
-                    # v43: the sheet is recorded but NOT packed.  v42 proved the bytes were
-                    # exact and the panel was still a mosaic, i.e. kiri is a fog/cloud mask
-                    # rather than a colour image; the renderer now generates a gradient.
-                    'packed': False,
-                    'texture_index': None,
-                    'rejected_member': sky_tex.member,
-                    'entry_index': sky_tex.entry_index,
-                    'format': sky_tex.format_name,
-                    'width': sky_tex.width,
-                    'height': sky_tex.height,
-                    'byte_count': sky_tex.byte_count,
-                    'match': sky_rule,
-                    'keywords': list(SKY_NAME_KEYS),
-                    'rule': ('the keyword-named BC1/BC3 sheet the v42 pack chose; v43 '
-                             'rejects it as a colour image and draws a procedural gradient '
-                             '(8x64 U8U8U8U8) instead'),
-                    'reason': ('v42 showed byte-exact dimensions/format/alignment and the '
-                               'panel was still a mosaic, so kiri is a fog/cloud mask, not '
-                               'the sky colour'),
-                    'candidates': [
-                        {'member': t.member, 'format': t.format_name, 'width': t.width,
-                         'height': t.height, 'byte_count': t.byte_count,
-                         'member_bytes': t.member_size} for t in sky_pool[:8]],
+                    'packed': bool(sky_slots),
+                    'texture_index': min(sky_slots) if sky_slots else None,
+                    'member': first_sky.member,
+                    'format': first_sky.format_name,
+                    'width': first_sky.width,
+                    'height': first_sky.height,
+                    'byte_count': first_sky.byte_count,
+                    'rule': ('sky/cloud/haze sheets from the MRL are packed and drawn in '
+                             'the background pass; the CPU gradient stays behind them'),
+                    'reason': 'native integration',
                 },
             },
             'blob': {
@@ -3293,15 +3731,15 @@ def main(argv: list[str] | None = None) -> int:
             'decode_decisions': {
                 'vertex_address': 'vbuf_section + vertexBufferOffset + absolute_index*stride',
                 'position': '144-byte transform-block bbox match first, then 1e-3..1e4 sanity; ambiguous skipped',
-                'uv': 'scan 4..stride-8 step 4; offsets overlapping [0,position_size) excluded; <0.9 derived',
+                'uv': ('native UV0: vertex_layout.lookup_layout(prim+0x14, stride) and '
+                       'read_uv0; no scan/coherence/derived/planar rewrite'),
             },
             'checks': {},
         }
-        # v44: one texture per (MOD, MRL sheet) group; index 0 is always the monster sheet.
-        sky_slots = {tex_index_of[k] for k in (plan['sky_kept'] if plan else [])}
+        # Actor sheets occupy slots 0..actor_count-1; stage sheets follow in plan order.
         for tex_index, (tex, offset) in enumerate(zip(textures, texture_offsets, strict=True)):
-            if tex_index == 0:
-                role = 'monster'
+            if tex_index < len(actor_textures):
+                role = 'actor-sheet'
             elif tex_index in sky_slots:
                 role = 'stage-sky'
             else:
@@ -3309,7 +3747,8 @@ def main(argv: list[str] | None = None) -> int:
             manifest['textures'].append({
                 'index': tex_index,
                 'role': role,
-                'source_arc': str(enemy_arc_path if tex_index == 0 else map_arc_path),
+                'source_arc': str(enemy_arc_path if tex_index < len(actor_textures)
+                                  else map_arc_path),
                 'source_member': tex.member,
                 'source_entry_index': tex.entry_index,
                 'source_member_bytes': tex.member_size,
@@ -3318,6 +3757,10 @@ def main(argv: list[str] | None = None) -> int:
                 'width': tex.width,
                 'height': tex.height,
                 'byte_count': tex.byte_count,
+                'source_level0_bytes': tex.level_sizes[0],
+                'raw_sha256': tex.raw_sha256,
+                'linear_sha256': tex.linear_sha256,
+                'flags': tex.flags,
                 'data_offset': offset,
                 'mip_levels': tex.levels,
                 'mip_table_bytes': tex.mip_table_bytes,
@@ -3325,16 +3768,16 @@ def main(argv: list[str] | None = None) -> int:
                 'self_check': texture_checks[tex_index],
             })
         manifest['texture_plan'] = ({
-            'rule': ('every sheet a material names is a candidate; sky* sheets first, then '
-                     'by referenced triangle count; one slot per member; a cut needs the '
-                     f'{STAGE_TEXTURE_MAX + 1}-slot cap or the {PACK_MAX_BYTES} B pack budget'),
-            'slots': STAGE_TEXTURE_MAX + 1,
+            'rule': ('every sheet a material names is a candidate; actor sheets occupy the '
+                     'first slots, then stage sky* sheets, then referenced triangle count; '
+                     f'a cut needs the 64-slot cap or the {PACK_MAX_BYTES} B pack budget'),
+            'slots': 64,
             'sheet_budget_bytes': plan['budget'],
             'reserve_bytes': plan['reserve_bytes'],
             'sheet_bytes': plan['bytes'],
             'distinct_members': len(plan['member_tris']),
             'keys': len(plan['refs']),
-            'kept': [{'member': member, 'texture_index': 1 + pos,
+            'kept': [{'member': member, 'texture_index': len(actor_textures) + pos,
                       'referenced_triangles': plan['member_tris'][member]}
                      for pos, member in enumerate(plan['kept_members'])],
             'dropped': plan['dropped'],
@@ -3346,10 +3789,18 @@ def main(argv: list[str] | None = None) -> int:
         } if plan is not None else None)
         manifest['texture_bindings'] = []
         for tex_index, tex in enumerate(textures):
-            prims = sum(len(mesh.manifest['prims']) for mesh in meshes
-                        if mesh.texture_index == tex_index)
-            tris = sum(mesh.triangles for mesh in meshes
-                       if mesh.texture_index == tex_index)
+            if tex_index < len(actor_textures):
+                prims = sum(1 for prim in enemy_mod.prims
+                            if actor_plan['batch_of'].get(prim.index) == tex_index)
+                tris = sum(batch['index_count'] // 3 for batch in monster.batches
+                           if batch['texture_index'] == tex_index)
+                names = ['em071_00']
+            else:
+                prims = sum(len(mesh.manifest['prims']) for mesh in meshes
+                            if mesh.texture_index == tex_index)
+                tris = sum(mesh.triangles for mesh in meshes
+                           if mesh.texture_index == tex_index)
+                names = [mesh.name for mesh in meshes if mesh.texture_index == tex_index]
             manifest['texture_bindings'].append({
                 'texture_index': tex_index,
                 'name': tex.member.split('\\')[-1],
@@ -3357,8 +3808,7 @@ def main(argv: list[str] | None = None) -> int:
                 'role': manifest['textures'][tex_index]['role'],
                 'prims': prims,
                 'tris': tris,
-                'meshes': [mesh.name for mesh in meshes
-                           if mesh.texture_index == tex_index],
+                'meshes': names,
             })
         manifest['mrl_binding'] = (binding.report() if binding is not None else None)
         if len(map_tied) > 1:
@@ -3381,12 +3831,30 @@ def main(argv: list[str] | None = None) -> int:
                                  for vert in mesh.verts for q in vert)
             and all(math.isfinite(q) for mesh in meshes for q in mesh.model),
             'map_skipped': stage_skipped,
-            'stage_mods_merged': len(stage_meshes),
-            'stage_mods_truncated': len(stage_dropped),
+            'stage_mods_merged': len(chosen['members']),
+            'stage_mods_truncated': 0,
             'stage_merge_within_cap': chosen['stage_geometry_bytes'] <= STAGE_MERGE_MAX,
-            'stage_meshes_one_per_mod': len(stage_meshes) + len(stage_dropped)
-                                       == len(chosen['members']),
+            'stage_sheet_meshes': len(stage_meshes),
             'stage_uv_rule': stage_uv['rule'],
+            'actor_visible_sheets': len(actor_textures),
+            'actor_batches': len(monster.batches),
+            'actor_batches_nonempty': all(batch['index_count'] > 0
+                                          for batch in monster.batches),
+            'actor_batch_ranges_valid': all(
+                batch['index_offset'] % 2 == 0 and
+                batch['index_offset'] + batch['index_count'] * 2 <= len(monster.indices) * 2
+                for batch in monster.batches),
+            'actor_batch_indices_in_range': all(index < len(monster.verts)
+                                                for index in monster.indices),
+            'actor_vertices_kept': len(monster.verts),
+            'actor_feet_on_stage_model':
+                placement_gate['feet_error'] <= placement_gate['tolerance'],
+            'actor_bbox_intersects_stage_model':
+                placement_gate['actor_bbox_intersects_stage_model'],
+            'stage_scene_excluded_prims': len(scene_excluded),
+            'textures_linearized': all(len(tex.level0) == tex.byte_count and
+                                       sha256(tex.level0) == tex.linear_sha256
+                                       for tex in textures),
             'skin_rows_equal_mesh0_vertex_count':
                 len(skin.rows) == SKIN_STRIDE_OUT * len(monster.verts),
             'skin_f32_rows_equal_mesh0_vertex_count':
@@ -3405,8 +3873,8 @@ def main(argv: list[str] | None = None) -> int:
             'skin_pivots_finite': skin_stats['pivots_finite'],
             'pack_within_budget': len(blob) <= PACK_MAX_BYTES,
             'stage_mod_within_cap': len(map_mod_data) <= STAGE_MOD_MAX,
-            'texture_count_within_renderer_slots': len(textures) <= STAGE_TEXTURE_MAX + 1,
-            'texture_slots': f'{len(textures)}/{STAGE_TEXTURE_MAX + 1}',
+            'texture_count_within_renderer_slots': len(textures) <= 64,
+            'texture_slots': f'{len(textures)}/64',
             'texture_formats_self_consistent': all(check['ok'] for check in texture_checks),
             'texture_bytes_match_wh_bpp': all(
                 check['byte_count'] == check['expected_byte_count']
@@ -3417,7 +3885,9 @@ def main(argv: list[str] | None = None) -> int:
             'every_prim_has_a_texture_index': all(
                 0 <= mesh.texture_index < len(textures) for mesh in meshes),
             'textures_referenced_equal_textures_emitted': (
-                len({mesh.texture_index for mesh in meshes}) == len(textures)),
+                len({mesh.texture_index for mesh in meshes}
+                    | {batch['texture_index'] for batch in monster.batches})
+                == len(textures)),
             'mrl_binding_decoded': bool(binding is not None and binding.bound),
             'sky_uses_original_geometry': bool(plan and plan['sky_kept']),
             'sky_texture_slot': stage_meta['sky_texture'],
@@ -3554,8 +4024,8 @@ def main(argv: list[str] | None = None) -> int:
               f' rows x 8), f32={len(skin.weights_f32) * 4} B '
               f'({len(skin.weights_f32) // 4} rows x 4), pivots={skin.node_count * 12} B, '
               f'parents={skin.node_count} B')
-        print(f'  stage candidates <= {STAGE_MOD_MAX} B: {len(candidates)} ranked, '
-              f'{len(stage_trials)} tried; blob {len(blob)} B <= {PACK_MAX_BYTES} B: '
+        print(f'  stage: fixed {STAGE_ARC}, {len(chosen["members"])} MOD members, '
+              f'{len(stage_meshes)} sheet meshes; blob {len(blob)} B <= {PACK_MAX_BYTES} B: '
               f'{len(blob) <= PACK_MAX_BYTES}')
         print(f'  textures: {len(textures)} ({", ".join(tex.member.split(chr(92))[-1] for tex in textures)})')
         print(f'  every prim has a texture index in range: '
@@ -3568,7 +4038,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f'  sky: original geometry via texture {stage_meta["sky_texture"]} '
               f'({stage_meta["sky_prims"]} prims); MRL binding decoded: '
               f'{manifest["checks"]["mrl_binding_decoded"]}')
-        print(f'  texture slots: {len(textures)}/{STAGE_TEXTURE_MAX + 1} '
+        print(f'  texture slots: {len(textures)}/64 '
               f'({manifest["checks"]["texture_count_within_renderer_slots"]}), '
               f'truncated {stage_meta["textures_truncated"]}')
         for check in texture_checks:

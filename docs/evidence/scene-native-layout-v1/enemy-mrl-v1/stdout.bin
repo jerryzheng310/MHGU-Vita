@@ -1,0 +1,597 @@
+mrl_bind: references/repacks/switch_pack/updated/romfs/nativeNX/arc/enemy/em071_00.arc
+  pairs (MRL + MOD share one member path): 36
+
+  == em071_00  (6068 B MRL, 69 prims, 5 MOD materials)
+     header: count_a=34 material_records=5 textures=9 section1=0x1c section2=0x2c8
+     texture list (MRL order == arc TEX order: False):
+        0 em071_01_NM_MIRROR
+        1 em071_01_BM
+        2 em071_03_BM
+        3 em071_05_BM
+        4 em071_02_BM
+        5 em071_06_BM
+        6 em071_07_BM
+        7 em071_08_BM
+        8 em071_04_BM
+     material suffix table (5 MOD materials):
+        0 XfB_N__m00_body          m00_body
+        1 XfB_W__m01_kasan         m00_-
+        2 XfBAN__EW_0__m50_UVA     m00_-
+        3 XfBAN__E0__m52_wing_l    m00_-
+        4 XfBAN__E0__m51_wing_s    m00_-
+     records matched to a MOD material by crc32 name hash: 5/5
+     parameter blocks: sizes {'0x340': 1, '0x320': 4}, 5 distinct byte image(s)
+       material  0 XfB_N__m00_body          -> texture 1 em071_01_BM
+       material  1 XfB_W__m01_kasan         -> texture 3 em071_05_BM
+       material  2 XfBAN__EW_0__m50_UVA     -> texture 4 em071_02_BM
+       material  3 XfBAN__E0__m52_wing_l    -> texture 6 em071_07_BM
+       material  4 XfBAN__E0__m51_wing_s    -> texture 8 em071_04_BM
+     binding: 5/5 records name a sheet, 5/9 sheets referenced, never referenced: [0, 2, 5, 7] [block field +0x7C u8 (800-byte block) / +0xA0 u32, tag 0x371dcdc3 (832-byte block), 1-based, minus one]
+     scan: no u8/u16/u32 in the 5 records or their parameter blocks holds a value set inside 0..8 with >= 4 distinct values: the decoded binding is the block field at +0x58/+0x7C (u8) or +0xA0 (u32, tag 0x371dcdc3) (see TEXTURE_INDEX_SPECS)
+     per-prim u16@+0x08 high byte: {0: 54, 1: 15}
+
+  == em071_00_tail  (1152 B MRL, 2 prims, 1 MOD materials)
+     header: count_a=34 material_records=1 textures=3 section1=0x1c section2=0x100
+     texture list (MRL order == arc TEX order: False):
+        0 em071_01_NM_MIRROR
+        1 em071_01_BM
+        2 em071_03_BM
+     material suffix table (1 MOD materials):
+        0 XfB_N__m00_body          m00_body
+     records matched to a MOD material by crc32 name hash: 1/1
+     parameter blocks: sizes {'0x340': 1}, 1 distinct byte image(s)
+       material  0 XfB_N__m00_body          -> texture 1 em071_01_BM
+     binding: 1/1 records name a sheet, 1/3 sheets referenced, never referenced: [0, 2] [block field +0xA0 u32, tag 0x371dcdc3 (832-byte block), 1-based, minus one]
+     scan: no u8/u16/u32 in the 1 records or their parameter blocks holds a value set inside 0..2 with >= 4 distinct values: the decoded binding is the block field at +0x58/+0x7C (u8) or +0xA0 (u32, tag 0x371dcdc3) (see TEXTURE_INDEX_SPECS)
+     per-prim u16@+0x08 high byte: {0: 2}
+
+  == cm101_000  (960 B MRL, 27 prims, 1 MOD materials)
+     header: count_a=34 material_records=1 textures=1 section1=0x1c section2=0x68
+     texture list (MRL order == arc TEX order: False):
+        0 cm101_000_HQ_NOMIP
+     material suffix table (1 MOD materials):
+        0 XfBAW_cm101_000v         m00_-
+     records matched to a MOD material by crc32 name hash: 1/1
+     parameter blocks: sizes {'0x310': 1}, 1 distinct byte image(s)
+       material  0 XfBAW_cm101_000v         -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+     binding: 0/1 records name a sheet, 0/1 sheets referenced, 1 refused [no proven sheet field; refused block size(s) 0x310]
+     scan: 1 texture: no field can discriminate
+     per-prim u16@+0x08 high byte: {2: 26, 102: 1}
+
+  == cm202_022_g  (1872 B MRL, 8 prims, 2 MOD materials)
+     header: count_a=34 material_records=2 textures=2 section1=0x1c section2=0xb4
+     texture list (MRL order == arc TEX order: False):
+        0 cm202_020_GSM_HQ_NOMIP
+        1 cm202_022_GSM_HQ_NOMIP
+     material suffix table (2 MOD materials):
+        0 XfBA1__cm202_022b        m00_-
+        1 XfB_W_cm202_020vb        m00_-
+     records matched to a MOD material by crc32 name hash: 2/2
+     parameter blocks: sizes {'0x310': 2}, 2 distinct byte image(s)
+       material  0 XfBA1__cm202_022b        -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+       material  1 XfB_W_cm202_020vb        -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+     binding: 0/2 records name a sheet, 0/2 sheets referenced, 2 refused [no proven sheet field; refused block size(s) 0x310]
+     scan: no u8/u16/u32 in the 2 records or their parameter blocks holds a value set inside 0..1 with >= 4 distinct values: the decoded binding is the single block byte at +0x58 / +0x7C (see TEXTURE_INDEX_OFFSET)
+     per-prim u16@+0x08 high byte: {0: 5, 2: 3}
+
+  == cm100_008  (960 B MRL, 4 prims, 1 MOD materials)
+     header: count_a=34 material_records=1 textures=1 section1=0x1c section2=0x68
+     texture list (MRL order == arc TEX order: False):
+        0 cm130_105_HQ_NOMIP
+     material suffix table (1 MOD materials):
+        0 XfBA1__cm130_105b        m00_-
+     records matched to a MOD material by crc32 name hash: 1/1
+     parameter blocks: sizes {'0x310': 1}, 1 distinct byte image(s)
+       material  0 XfBA1__cm130_105b        -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+     binding: 0/1 records name a sheet, 0/1 sheets referenced, 1 refused [no proven sheet field; refused block size(s) 0x310]
+     scan: 1 texture: no field can discriminate
+     per-prim u16@+0x08 high byte: {0: 2, 2: 2}
+
+  == cm102_003  (960 B MRL, 6 prims, 1 MOD materials)
+     header: count_a=34 material_records=1 textures=1 section1=0x1c section2=0x68
+     texture list (MRL order == arc TEX order: False):
+        0 cm102_001_HQ_NOMIP
+     material suffix table (1 MOD materials):
+        0 XfBA1__cm102_001         m00_-
+     records matched to a MOD material by crc32 name hash: 1/1
+     parameter blocks: sizes {'0x310': 1}, 1 distinct byte image(s)
+       material  0 XfBA1__cm102_001         -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+     binding: 0/1 records name a sheet, 0/1 sheets referenced, 1 refused [no proven sheet field; refused block size(s) 0x310]
+     scan: 1 texture: no field can discriminate
+     per-prim u16@+0x08 high byte: {2: 6}
+
+  == cm151_001  (960 B MRL, 3 prims, 1 MOD materials)
+     header: count_a=34 material_records=1 textures=1 section1=0x1c section2=0x68
+     texture list (MRL order == arc TEX order: False):
+        0 cm102_001_HQ_NOMIP
+     material suffix table (1 MOD materials):
+        0 XfBA1__cm102_100         m00_-
+     records matched to a MOD material by crc32 name hash: 1/1
+     parameter blocks: sizes {'0x310': 1}, 1 distinct byte image(s)
+       material  0 XfBA1__cm102_100         -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+     binding: 0/1 records name a sheet, 0/1 sheets referenced, 1 refused [no proven sheet field; refused block size(s) 0x310]
+     scan: 1 texture: no field can discriminate
+     per-prim u16@+0x08 high byte: {2: 3}
+
+  == cm202_041  (2800 B MRL, 11 prims, 1 MOD materials)
+     header: count_a=34 material_records=3 textures=3 section1=0x1c section2=0x100
+     texture list (MRL order == arc TEX order: False):
+        0 cm202_061_GSM_HQ_NOMIP
+        1 cm101_000_HQ_NOMIP
+        2 cm202_061a_GSM_HQ_NOMIP
+     material suffix table (1 MOD materials):
+        0 XfBAW_cm202_061av        m00_-
+     records matched to a MOD material by crc32 name hash: 1/3
+     parameter blocks: sizes {'0x310': 3}, 3 distinct byte image(s)
+       material  0 XfBAW_cm202_061av        -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+     binding: 0/3 records name a sheet, 0/3 sheets referenced, 3 refused [no proven sheet field; refused block size(s) 0x310]
+     scan: no u8/u16/u32 in the 3 records or their parameter blocks holds a value set inside 0..2 with >= 4 distinct values: the decoded binding is the single block byte at +0x58 / +0x7C (see TEXTURE_INDEX_OFFSET)
+     per-prim u16@+0x08 high byte: {2: 10, 203: 1}
+
+  == cm150_002  (960 B MRL, 5 prims, 1 MOD materials)
+     header: count_a=34 material_records=1 textures=1 section1=0x1c section2=0x68
+     texture list (MRL order == arc TEX order: False):
+        0 cm100_009_HQ_NOMIP
+     material suffix table (1 MOD materials):
+        0 XfBA1__cm100_009         m00_-
+     records matched to a MOD material by crc32 name hash: 1/1
+     parameter blocks: sizes {'0x310': 1}, 1 distinct byte image(s)
+       material  0 XfBA1__cm100_009         -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+     binding: 0/1 records name a sheet, 0/1 sheets referenced, 1 refused [no proven sheet field; refused block size(s) 0x310]
+     scan: 1 texture: no field can discriminate
+     per-prim u16@+0x08 high byte: {2: 5}
+
+  == cm202_020_g  (1808 B MRL, 12 prims, 2 MOD materials)
+     header: count_a=34 material_records=2 textures=1 section1=0x1c section2=0x68
+     texture list (MRL order == arc TEX order: False):
+        0 cm202_020_GSM_HQ_NOMIP
+     material suffix table (2 MOD materials):
+        0 XfB_W_cm202_020vb        m00_-
+        1 XfB_W_0__m00_            m00_
+     records matched to a MOD material by crc32 name hash: 2/2
+     parameter blocks: sizes {'0x320': 1, '0x310': 1}, 2 distinct byte image(s)
+       material  0 XfB_W_cm202_020vb        -> texture 0 cm202_020_GSM_HQ_NOMIP
+       material  1 XfB_W_0__m00_            -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+     binding: 1/2 records name a sheet, 1/1 sheets referenced, 1 refused [block field +0x7C u8 (800-byte block), 1-based, minus one; refused block size(s) 0x310]
+     scan: 1 texture: no field can discriminate
+     per-prim u16@+0x08 high byte: {0: 12}
+
+  == cm202_040  (2640 B MRL, 13 prims, 3 MOD materials)
+     header: count_a=34 material_records=3 textures=1 section1=0x1c section2=0x68
+     texture list (MRL order == arc TEX order: False):
+        0 cm202_060_GSM_HQ_NOMIP
+     material suffix table (3 MOD materials):
+        0 XfBA1__m00_48            m00_48
+        1 XfBA1__m00_              m00_
+        2 XfBA1__m00_47            m00_47
+     suffix numbers: min=47 max=48 distinct=2 -> is NOT a texture index (texture_count=1)
+     records matched to a MOD material by crc32 name hash: 3/3
+     parameter blocks: sizes {'0x310': 3}, 1 distinct byte image(s)
+       material  0 XfBA1__m00_48            -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+       material  1 XfBA1__m00_              -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+       material  2 XfBA1__m00_47            -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+     binding: 0/3 records name a sheet, 0/1 sheets referenced, 3 refused [no proven sheet field; refused block size(s) 0x310]
+     scan: 1 texture: no field can discriminate
+     per-prim u16@+0x08 high byte: {2: 13}
+
+  == cm150_003  (5552 B MRL, 14 prims, 6 MOD materials)
+     header: count_a=34 material_records=6 textures=6 section1=0x1c section2=0x1e4
+     texture list (MRL order == arc TEX order: False):
+        0 cm150_004_GSM_HQ_NOMIP
+        1 cm150_005_HQ_NOMIP
+        2 cm100_001_GSM_HQ_NOMIP
+        3 cm150_002_HQ_NOMIP
+        4 cm100_100_HQ_NOMIP
+        5 cm150_006_HQ_NOMIP
+     material suffix table (6 MOD materials):
+        0 XfBA1__cm150_005         m00_-
+        1 XfBA1__cm100_001         m00_-
+        2 XfBA1__cm100_100         m00_-
+        3 XfBA1__cm150_002         m00_-
+        4 XfBAW_cm150_006bv        m00_-
+        5 XfBAW_cm150_004v         m00_-
+     records matched to a MOD material by crc32 name hash: 6/6
+     parameter blocks: sizes {'0x310': 6}, 6 distinct byte image(s)
+       material  0 XfBA1__cm150_005         -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+       material  1 XfBA1__cm100_001         -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+       material  2 XfBA1__cm100_100         -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+       material  3 XfBA1__cm150_002         -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+       material  4 XfBAW_cm150_006bv        -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+       material  5 XfBAW_cm150_004v         -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+     binding: 0/6 records name a sheet, 0/6 sheets referenced, 6 refused [no proven sheet field; refused block size(s) 0x310]
+     scan: no u8/u16/u32 in the 6 records or their parameter blocks holds a value set inside 0..5 with >= 4 distinct values: the decoded binding is the single block byte at +0x58 / +0x7C (see TEXTURE_INDEX_OFFSET)
+     per-prim u16@+0x08 high byte: {2: 12, 151: 2}
+
+  == cm120_006  (1872 B MRL, 2 prims, 2 MOD materials)
+     header: count_a=34 material_records=2 textures=2 section1=0x1c section2=0xb4
+     texture list (MRL order == arc TEX order: False):
+        0 cm100_101_HQ_NOMIP
+        1 cm120_006_HQ_NOMIP
+     material suffix table (2 MOD materials):
+        0 XfBA1__cm100_101         m00_-
+        1 XfBAW_cm120_006v         m00_-
+     records matched to a MOD material by crc32 name hash: 2/2
+     parameter blocks: sizes {'0x310': 2}, 2 distinct byte image(s)
+       material  0 XfBA1__cm100_101         -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+       material  1 XfBAW_cm120_006v         -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+     binding: 0/2 records name a sheet, 0/2 sheets referenced, 2 refused [no proven sheet field; refused block size(s) 0x310]
+     scan: no u8/u16/u32 in the 2 records or their parameter blocks holds a value set inside 0..1 with >= 4 distinct values: the decoded binding is the single block byte at +0x58 / +0x7C (see TEXTURE_INDEX_OFFSET)
+     per-prim u16@+0x08 high byte: {2: 1, 121: 1}
+
+  == cm202_014  (3712 B MRL, 12 prims, 4 MOD materials)
+     header: count_a=34 material_records=4 textures=4 section1=0x1c section2=0x14c
+     texture list (MRL order == arc TEX order: False):
+        0 cm202_001_GSM_HQ_NOMIP
+        1 cm202_007_GSM_HQ_NOMIP
+        2 cm202_000_GSM_HQ_NOMIP
+        3 cm202_003_GSM_HQ_NOMIP
+     material suffix table (4 MOD materials):
+        0 XfBAW_1__m00_17          m00_17
+        1 XfBAW_1__m00_15          m00_15
+        2 XfBAW_1__m00_13          m00_13
+        3 XfBAW_1__m00_14          m00_14
+     suffix numbers: min=13 max=17 distinct=4 -> is NOT a texture index (texture_count=4)
+     records matched to a MOD material by crc32 name hash: 4/4
+     parameter blocks: sizes {'0x310': 4}, 4 distinct byte image(s)
+       material  0 XfBAW_1__m00_17          -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+       material  1 XfBAW_1__m00_15          -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+       material  2 XfBAW_1__m00_13          -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+       material  3 XfBAW_1__m00_14          -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+     binding: 0/4 records name a sheet, 0/4 sheets referenced, 4 refused [no proven sheet field; refused block size(s) 0x310]
+     scan: no u8/u16/u32 in the 4 records or their parameter blocks holds a value set inside 0..3 with >= 4 distinct values: the decoded binding is the single block byte at +0x58 / +0x7C (see TEXTURE_INDEX_OFFSET)
+     per-prim u16@+0x08 high byte: {2: 12}
+
+  == cm202_003  (960 B MRL, 5 prims, 1 MOD materials)
+     header: count_a=34 material_records=1 textures=1 section1=0x1c section2=0x68
+     texture list (MRL order == arc TEX order: False):
+        0 cm202_000_GSM_HQ_NOMIP
+     material suffix table (1 MOD materials):
+        0 XfBAW_1__m00_            m00_
+     records matched to a MOD material by crc32 name hash: 1/1
+     parameter blocks: sizes {'0x310': 1}, 1 distinct byte image(s)
+       material  0 XfBAW_1__m00_            -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+     binding: 0/1 records name a sheet, 0/1 sheets referenced, 1 refused [no proven sheet field; refused block size(s) 0x310]
+     scan: 1 texture: no field can discriminate
+     per-prim u16@+0x08 high byte: {2: 5}
+
+  == cm120_016  (960 B MRL, 5 prims, 1 MOD materials)
+     header: count_a=34 material_records=1 textures=1 section1=0x1c section2=0x68
+     texture list (MRL order == arc TEX order: False):
+        0 cm101_000_HQ_NOMIP
+     material suffix table (1 MOD materials):
+        0 XfBAW_cm101__000v        m00_-
+     records matched to a MOD material by crc32 name hash: 1/1
+     parameter blocks: sizes {'0x310': 1}, 1 distinct byte image(s)
+       material  0 XfBAW_cm101__000v        -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+     binding: 0/1 records name a sheet, 0/1 sheets referenced, 1 refused [no proven sheet field; refused block size(s) 0x310]
+     scan: 1 texture: no field can discriminate
+     per-prim u16@+0x08 high byte: {102: 5}
+
+  == cm120_008  (960 B MRL, 1 prims, 1 MOD materials)
+     header: count_a=34 material_records=1 textures=1 section1=0x1c section2=0x68
+     texture list (MRL order == arc TEX order: False):
+        0 cm120_006_HQ_NOMIP
+     material suffix table (1 MOD materials):
+        0 XfBAW_cm120_006v         m00_-
+     records matched to a MOD material by crc32 name hash: 1/1
+     parameter blocks: sizes {'0x310': 1}, 1 distinct byte image(s)
+       material  0 XfBAW_cm120_006v         -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+     binding: 0/1 records name a sheet, 0/1 sheets referenced, 1 refused [no proven sheet field; refused block size(s) 0x310]
+     scan: 1 texture: no field can discriminate
+     per-prim u16@+0x08 high byte: {121: 1}
+
+  == cm202_010  (960 B MRL, 13 prims, 1 MOD materials)
+     header: count_a=34 material_records=1 textures=1 section1=0x1c section2=0x68
+     texture list (MRL order == arc TEX order: False):
+        0 cm202_004_GSM_HQ_NOMIP
+     material suffix table (1 MOD materials):
+        0 XfBA1__m00_2             m00_2
+     suffix numbers: min=2 max=2 distinct=1 -> is NOT a texture index (texture_count=1)
+     records matched to a MOD material by crc32 name hash: 1/1
+     parameter blocks: sizes {'0x310': 1}, 1 distinct byte image(s)
+       material  0 XfBA1__m00_2             -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+     binding: 0/1 records name a sheet, 0/1 sheets referenced, 1 refused [no proven sheet field; refused block size(s) 0x310]
+     scan: 1 texture: no field can discriminate
+     per-prim u16@+0x08 high byte: {2: 13}
+
+  == cm202_021  (960 B MRL, 4 prims, 1 MOD materials)
+     header: count_a=34 material_records=1 textures=1 section1=0x1c section2=0x68
+     texture list (MRL order == arc TEX order: False):
+        0 cm202_021_GSM_HQ_NOMIP
+     material suffix table (1 MOD materials):
+        0 XfBA1__m00_              m00_
+     records matched to a MOD material by crc32 name hash: 1/1
+     parameter blocks: sizes {'0x310': 1}, 1 distinct byte image(s)
+       material  0 XfBA1__m00_              -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+     binding: 0/1 records name a sheet, 0/1 sheets referenced, 1 refused [no proven sheet field; refused block size(s) 0x310]
+     scan: 1 texture: no field can discriminate
+     per-prim u16@+0x08 high byte: {2: 4}
+
+  == cm018_000  (960 B MRL, 1 prims, 1 MOD materials)
+     header: count_a=34 material_records=1 textures=1 section1=0x1c section2=0x68
+     texture list (MRL order == arc TEX order: False):
+        0 cm010_000_HQ_NOMIP
+     material suffix table (1 MOD materials):
+        0 XfBAW_0__m00_2           m00_2
+     suffix numbers: min=2 max=2 distinct=1 -> is NOT a texture index (texture_count=1)
+     records matched to a MOD material by crc32 name hash: 1/1
+     parameter blocks: sizes {'0x310': 1}, 1 distinct byte image(s)
+       material  0 XfBAW_0__m00_2           -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+     binding: 0/1 records name a sheet, 0/1 sheets referenced, 1 refused [no proven sheet field; refused block size(s) 0x310]
+     scan: 1 texture: no field can discriminate
+     per-prim u16@+0x08 high byte: {1: 1}
+
+  == cm200_101  (960 B MRL, 3 prims, 1 MOD materials)
+     header: count_a=34 material_records=1 textures=1 section1=0x1c section2=0x68
+     texture list (MRL order == arc TEX order: False):
+        0 cm200_213_HQ_NOMIP
+     material suffix table (1 MOD materials):
+        0 XfBAW_1__m00_1           m00_1
+     suffix numbers: min=1 max=1 distinct=1 -> is NOT a texture index (texture_count=1)
+     records matched to a MOD material by crc32 name hash: 1/1
+     parameter blocks: sizes {'0x310': 1}, 1 distinct byte image(s)
+       material  0 XfBAW_1__m00_1           -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+     binding: 0/1 records name a sheet, 0/1 sheets referenced, 1 refused [no proven sheet field; refused block size(s) 0x310]
+     scan: 1 texture: no field can discriminate
+     per-prim u16@+0x08 high byte: {2: 3}
+
+  == cm200_212  (960 B MRL, 1 prims, 1 MOD materials)
+     header: count_a=34 material_records=1 textures=1 section1=0x1c section2=0x68
+     texture list (MRL order == arc TEX order: False):
+        0 cm200_212_HQ_NOMIP
+     material suffix table (1 MOD materials):
+        0 XfBAW_1__m00_1           m00_1
+     suffix numbers: min=1 max=1 distinct=1 -> is NOT a texture index (texture_count=1)
+     records matched to a MOD material by crc32 name hash: 1/1
+     parameter blocks: sizes {'0x310': 1}, 1 distinct byte image(s)
+       material  0 XfBAW_1__m00_1           -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+     binding: 0/1 records name a sheet, 0/1 sheets referenced, 1 refused [no proven sheet field; refused block size(s) 0x310]
+     scan: 1 texture: no field can discriminate
+     per-prim u16@+0x08 high byte: {2: 1}
+
+  == cm150_000  (960 B MRL, 15 prims, 1 MOD materials)
+     header: count_a=34 material_records=1 textures=1 section1=0x1c section2=0x68
+     texture list (MRL order == arc TEX order: False):
+        0 cm150_000_HQ_NOMIP
+     material suffix table (1 MOD materials):
+        0 XfBA1__cm150_000         m00_-
+     records matched to a MOD material by crc32 name hash: 1/1
+     parameter blocks: sizes {'0x310': 1}, 1 distinct byte image(s)
+       material  0 XfBA1__cm150_000         -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+     binding: 0/1 records name a sheet, 0/1 sheets referenced, 1 refused [no proven sheet field; refused block size(s) 0x310]
+     scan: 1 texture: no field can discriminate
+     per-prim u16@+0x08 high byte: {2: 15}
+
+  == cm100_000  (14448 B MRL, 58 prims, 16 MOD materials)
+     header: count_a=34 material_records=16 textures=12 section1=0x1c section2=0x3ac
+     texture list (MRL order == arc TEX order: False):
+        0 cm100_003_HQ_NOMIP
+        1 cm100_101_HQ_NOMIP
+        2 cm100_901_HQ_NOMIP
+        3 cm100_100_HQ_NOMIP
+        4 cm100_000_GSM_HQ_NOMIP
+        5 cm100_004_HQ_NOMIP
+        6 cm100_102_HQ_NOMIP
+        7 cm100_014_HQ_NOMIP
+        8 cm100_001_GSM_HQ_NOMIP
+        9 cm110_000_GSM_HQ_NOMIP
+       10 cm100_018_HQ_NOMIP
+       11 cm100_007_HQ_NOMIP
+     material suffix table (16 MOD materials):
+        0 XfBAW__cm100_003v        m00_-
+        1 XfBA1__cm100_101         m00_-
+        2 XfBA1__cm100_100         m00_-
+        3 XfBA1__cm100_002b        m00_-
+        4 XfBA1__cm100_000         m00_-
+        5 XfBAW__cm100_000v        m00_-
+        6 XfBA1__cm100_102b        m00_-
+        7 XfBAW_cm100_102v         m00_-
+        8 XfBA1__cm100_100b        m00_-
+        9 XfBA1__cm100_001b        m00_-
+       10 XfBA1__cm110_000         m00_-
+       11 XfBA1__cm100_018         m00_-
+       12 XfBAW__cm100_004v        m00_-
+       13 XfBA1__cm100_007         m00_-
+       14 XfBAW_cm100_014v         m00_-
+       15 XfBAW__cm100_901v        m00_-
+     records matched to a MOD material by crc32 name hash: 16/16
+     parameter blocks: sizes {'0x310': 16}, 14 distinct byte image(s)
+       material  0 XfBAW__cm100_003v        -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+       material  1 XfBA1__cm100_101         -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+       material  2 XfBA1__cm100_100         -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+       material  3 XfBA1__cm100_002b        -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+       material  4 XfBA1__cm100_000         -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+       material  5 XfBAW__cm100_000v        -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+       material  6 XfBA1__cm100_102b        -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+       material  7 XfBAW_cm100_102v         -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+       material  8 XfBA1__cm100_100b        -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+       material  9 XfBA1__cm100_001b        -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+       material 10 XfBA1__cm110_000         -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+       material 11 XfBA1__cm100_018         -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+       material 12 XfBAW__cm100_004v        -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+       material 13 XfBA1__cm100_007         -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+       material 14 XfBAW_cm100_014v         -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+       material 15 XfBAW__cm100_901v        -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+     binding: 0/16 records name a sheet, 0/12 sheets referenced, 16 refused [no proven sheet field; refused block size(s) 0x310]
+     scan: no u8/u16/u32 in the 16 records or their parameter blocks holds a value set inside 0..11 with >= 4 distinct values: the decoded binding is the single block byte at +0x58 / +0x7C (see TEXTURE_INDEX_OFFSET)
+     per-prim u16@+0x08 high byte: {2: 47, 101: 8, 1: 2, 102: 1}
+
+  == cm102_002  (960 B MRL, 8 prims, 1 MOD materials)
+     header: count_a=34 material_records=1 textures=1 section1=0x1c section2=0x68
+     texture list (MRL order == arc TEX order: False):
+        0 cm102_000_HQ_NOMIP
+     material suffix table (1 MOD materials):
+        0 XfBA1__cm102_000         m00_-
+     records matched to a MOD material by crc32 name hash: 1/1
+     parameter blocks: sizes {'0x310': 1}, 1 distinct byte image(s)
+       material  0 XfBA1__cm102_000         -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+     binding: 0/1 records name a sheet, 0/1 sheets referenced, 1 refused [no proven sheet field; refused block size(s) 0x310]
+     scan: 1 texture: no field can discriminate
+     per-prim u16@+0x08 high byte: {2: 8}
+
+  == cm101_006  (960 B MRL, 5 prims, 1 MOD materials)
+     header: count_a=34 material_records=1 textures=1 section1=0x1c section2=0x68
+     texture list (MRL order == arc TEX order: False):
+        0 cm101_004_HQ_NOMIP
+     material suffix table (1 MOD materials):
+        0 XfBAW_cm101_004v         m00_-
+     records matched to a MOD material by crc32 name hash: 1/1
+     parameter blocks: sizes {'0x310': 1}, 1 distinct byte image(s)
+       material  0 XfBAW_cm101_004v         -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+     binding: 0/1 records name a sheet, 0/1 sheets referenced, 1 refused [no proven sheet field; refused block size(s) 0x310]
+     scan: 1 texture: no field can discriminate
+     per-prim u16@+0x08 high byte: {102: 5}
+
+  == cm150_004  (960 B MRL, 1 prims, 1 MOD materials)
+     header: count_a=34 material_records=1 textures=1 section1=0x1c section2=0x68
+     texture list (MRL order == arc TEX order: False):
+        0 cm110_000_GSM_HQ_NOMIP
+     material suffix table (1 MOD materials):
+        0 XfBA1__cm110_000b        m00_-
+     records matched to a MOD material by crc32 name hash: 1/1
+     parameter blocks: sizes {'0x310': 1}, 1 distinct byte image(s)
+       material  0 XfBA1__cm110_000b        -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+     binding: 0/1 records name a sheet, 0/1 sheets referenced, 1 refused [no proven sheet field; refused block size(s) 0x310]
+     scan: 1 texture: no field can discriminate
+     per-prim u16@+0x08 high byte: {2: 1}
+
+  == cm125_001  (960 B MRL, 1 prims, 1 MOD materials)
+     header: count_a=34 material_records=1 textures=1 section1=0x1c section2=0x68
+     texture list (MRL order == arc TEX order: False):
+        0 cm120_006_HQ_NOMIP
+     material suffix table (1 MOD materials):
+        0 XfBAW_cm120_006v         m00_-
+     records matched to a MOD material by crc32 name hash: 1/1
+     parameter blocks: sizes {'0x310': 1}, 1 distinct byte image(s)
+       material  0 XfBAW_cm120_006v         -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+     binding: 0/1 records name a sheet, 0/1 sheets referenced, 1 refused [no proven sheet field; refused block size(s) 0x310]
+     scan: 1 texture: no field can discriminate
+     per-prim u16@+0x08 high byte: {121: 1}
+
+  == cm100_900  (1872 B MRL, 4 prims, 2 MOD materials)
+     header: count_a=34 material_records=2 textures=2 section1=0x1c section2=0xb4
+     texture list (MRL order == arc TEX order: False):
+        0 cm100_900_HQ_NOMIP
+        1 cm020_001_HQ_NOMIP
+     material suffix table (2 MOD materials):
+        0 XfB_0__cm100_900         m00_-
+        1 XfB_cm020_001            m00_-
+     records matched to a MOD material by crc32 name hash: 2/2
+     parameter blocks: sizes {'0x310': 2}, 2 distinct byte image(s)
+       material  0 XfB_0__cm100_900         -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+       material  1 XfB_cm020_001            -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+     binding: 0/2 records name a sheet, 0/2 sheets referenced, 2 refused [no proven sheet field; refused block size(s) 0x310]
+     scan: no u8/u16/u32 in the 2 records or their parameter blocks holds a value set inside 0..1 with >= 4 distinct values: the decoded binding is the single block byte at +0x58 / +0x7C (see TEXTURE_INDEX_OFFSET)
+     per-prim u16@+0x08 high byte: {0: 4}
+
+  == cm150_001  (960 B MRL, 8 prims, 1 MOD materials)
+     header: count_a=34 material_records=1 textures=1 section1=0x1c section2=0x68
+     texture list (MRL order == arc TEX order: False):
+        0 cm100_009_HQ_NOMIP
+     material suffix table (1 MOD materials):
+        0 XfBA1__cm100_009         m00_-
+     records matched to a MOD material by crc32 name hash: 1/1
+     parameter blocks: sizes {'0x310': 1}, 1 distinct byte image(s)
+       material  0 XfBA1__cm100_009         -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+     binding: 0/1 records name a sheet, 0/1 sheets referenced, 1 refused [no proven sheet field; refused block size(s) 0x310]
+     scan: 1 texture: no field can discriminate
+     per-prim u16@+0x08 high byte: {2: 8}
+
+  == cm200_106  (960 B MRL, 2 prims, 1 MOD materials)
+     header: count_a=34 material_records=1 textures=1 section1=0x1c section2=0x68
+     texture list (MRL order == arc TEX order: False):
+        0 cm200_106_HQ_NOMIP
+     material suffix table (1 MOD materials):
+        0 XfB_0__m00_              m00_
+     records matched to a MOD material by crc32 name hash: 1/1
+     parameter blocks: sizes {'0x310': 1}, 1 distinct byte image(s)
+       material  0 XfB_0__m00_              -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+     binding: 0/1 records name a sheet, 0/1 sheets referenced, 1 refused [no proven sheet field; refused block size(s) 0x310]
+     scan: 1 texture: no field can discriminate
+     per-prim u16@+0x08 high byte: {0: 2}
+
+  == cm101_002  (1872 B MRL, 4 prims, 2 MOD materials)
+     header: count_a=34 material_records=2 textures=2 section1=0x1c section2=0xb4
+     texture list (MRL order == arc TEX order: False):
+        0 cm101_002_HQ_NOMIP
+        1 cm100_003_HQ_NOMIP
+     material suffix table (2 MOD materials):
+        0 XfBAW_cm101_002v         m00_-
+        1 XfBAW_cm100_003vb        m00_-
+     records matched to a MOD material by crc32 name hash: 2/2
+     parameter blocks: sizes {'0x310': 2}, 2 distinct byte image(s)
+       material  0 XfBAW_cm101_002v         -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+       material  1 XfBAW_cm100_003vb        -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+     binding: 0/2 records name a sheet, 0/2 sheets referenced, 2 refused [no proven sheet field; refused block size(s) 0x310]
+     scan: no u8/u16/u32 in the 2 records or their parameter blocks holds a value set inside 0..1 with >= 4 distinct values: the decoded binding is the single block byte at +0x58 / +0x7C (see TEXTURE_INDEX_OFFSET)
+     per-prim u16@+0x08 high byte: {102: 2, 101: 2}
+
+  == cm120_007  (960 B MRL, 3 prims, 1 MOD materials)
+     header: count_a=34 material_records=1 textures=1 section1=0x1c section2=0x68
+     texture list (MRL order == arc TEX order: False):
+        0 cm120_006_HQ_NOMIP
+     material suffix table (1 MOD materials):
+        0 XfBAW_cm120_006v         m00_-
+     records matched to a MOD material by crc32 name hash: 1/1
+     parameter blocks: sizes {'0x310': 1}, 1 distinct byte image(s)
+       material  0 XfBAW_cm120_006v         -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+     binding: 0/1 records name a sheet, 0/1 sheets referenced, 1 refused [no proven sheet field; refused block size(s) 0x310]
+     scan: 1 texture: no field can discriminate
+     per-prim u16@+0x08 high byte: {121: 3}
+
+  == em072_00_000  (1792 B MRL, 3 prims, 2 MOD materials)
+     header: count_a=34 material_records=2 textures=1 section1=0x1c section2=0x68
+     texture list (MRL order == arc TEX order: False):
+        0 em072_00_003_HQ_NOMIP
+     material suffix table (2 MOD materials):
+        0 XfBAW_1__m00_8           m00_8
+        1 XfBA0__m00_5             m00_5
+     suffix numbers: min=5 max=8 distinct=2 -> is NOT a texture index (texture_count=1)
+     records matched to a MOD material by crc32 name hash: 2/2
+     parameter blocks: sizes {'0x310': 2}, 2 distinct byte image(s)
+       material  0 XfBAW_1__m00_8           -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+       material  1 XfBA0__m00_5             -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+     binding: 0/2 records name a sheet, 0/1 sheets referenced, 2 refused [no proven sheet field; refused block size(s) 0x310]
+     scan: 1 texture: no field can discriminate
+     per-prim u16@+0x08 high byte: {2: 2, 1: 1}
+
+  == cm100_010  (2800 B MRL, 14 prims, 2 MOD materials)
+     header: count_a=34 material_records=3 textures=3 section1=0x1c section2=0x100
+     texture list (MRL order == arc TEX order: False):
+        0 cm100_011_HQ_NOMIP
+        1 cm100_010_HQ_NOMIP
+        2 cm100_012_HQ_NOMIP
+     material suffix table (2 MOD materials):
+        0 XfBAW_cm100_010v         m00_-
+        1 XfBAW_cm100_011v         m00_-
+     records matched to a MOD material by crc32 name hash: 2/3
+     parameter blocks: sizes {'0x310': 3}, 3 distinct byte image(s)
+       material  0 XfBAW_cm100_010v         -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+       material  1 XfBAW_cm100_011v         -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+     binding: 0/3 records name a sheet, 0/3 sheets referenced, 3 refused [no proven sheet field; refused block size(s) 0x310]
+     scan: no u8/u16/u32 in the 3 records or their parameter blocks holds a value set inside 0..2 with >= 4 distinct values: the decoded binding is the single block byte at +0x58 / +0x7C (see TEXTURE_INDEX_OFFSET)
+     per-prim u16@+0x08 high byte: {101: 13, 2: 1}
+
+  == cm200_108  (1872 B MRL, 2 prims, 2 MOD materials)
+     header: count_a=34 material_records=2 textures=2 section1=0x1c section2=0xb4
+     texture list (MRL order == arc TEX order: False):
+        0 cm110_000_GSM_HQ_NOMIP
+        1 cm100_100_HQ_NOMIP
+     material suffix table (2 MOD materials):
+        0 XfBA1__m00_              m00_
+        1 XfBA1__m00_1             m00_1
+     suffix numbers: min=1 max=1 distinct=1 -> IS a texture index (texture_count=2)
+     records matched to a MOD material by crc32 name hash: 2/2
+     parameter blocks: sizes {'0x310': 2}, 2 distinct byte image(s)
+       material  0 XfBA1__m00_              -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+       material  1 XfBA1__m00_1             -> texture None ??  [refused: block size 0x310 has no proven sheet field]
+     binding: 0/2 records name a sheet, 0/2 sheets referenced, 2 refused [no proven sheet field; refused block size(s) 0x310]
+     scan: no u8/u16/u32 in the 2 records or their parameter blocks holds a value set inside 0..1 with >= 4 distinct values: the decoded binding is the single block byte at +0x58 / +0x7C (see TEXTURE_INDEX_OFFSET)
+     per-prim u16@+0x08 high byte: {2: 2}
+
+  bound: False
+  reason: 73/76 records matched by name hash, 7 name a sheet, 0 out of range, 19 MOD materials have no texture index
+  hash mismatches: 3
+    cm202_041: record 0 hash 0x61eac1ba names no MOD material
+    cm202_041: record 1 hash 0x813e69ea names no MOD material
+    cm100_010: record 2 hash 0x94ade0c3 names no MOD material
