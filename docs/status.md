@@ -52,6 +52,7 @@
 | 骨架 pivot 源：`chain-fit`（关节静止链按轴箱拟合到 mesh0 原始包围盒）画出的骨架与龙体重合，用户实机确认；变体 7 `(---)` 与 6 `(+--)` 两档都重合 | 同上（用户确认） |
 | 同一场景下 `own-vertices` 源（每节点主导权重顶点的质心）画出的骨边横穿身体：中位 29.5、最长 80.5 原始单位，龙身 124.3×45.4×120.1 —— 该源不是关节位置 | 主机实测，`tools/mhxx/scene_preview.py` |
 | 骨架 t=0 蒙皮无静止变形：`vertices bit-identical 10512/10512`；`skin matrix identity 48/56 (max |S-I|=0.000)`（其余 8 个是相对偏移逐层累加的浮点舍入） | `debug/aot.log`（v50，chain-fit variant=7） |
+| 模型绑定到该骨架（v51）：`chain-fit variant 7` 为默认源，蒙皮走同一张表；`skin bound: %u of 10512 vertices moved` 每 60 帧记录移动顶点数与最大位移；`CROSS` 冻结动作以便对比静止/绑定 | 构建 `switch-1.4-v118` / `production-native-v116`，读数待回 |
 | `sceGxmDraw` 返回未公开码 `0x805b001f`（纹理数据指向 `.rodata`）；v34 改 CDRAM 暂存，**读数待回** | 同上 |
 | `sceGxmInitialize` 带 `EXTENDED_FORMAT` 被拒 `0x805b0003`；DEFAULT 下调用 ETC1 纹理初始化直接崩进程 | 同上 |
 
