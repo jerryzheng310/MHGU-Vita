@@ -1,12 +1,13 @@
 # 纹理路线
 
 纹理必须先区分**压缩格式**与**存储排列**。当前BC1/BC3可保留原始压缩块供GXM UBC1/UBC3采样，
-无需重新编码；但Switch TEX的Tegra blocklinear排列必须先离线转换为GXM所用的紧密线性块排列。
-不能因为初始化返回0就把两种布局视为相同。BC4/BC5/BC7不包含在当前场景支持范围。
+无需重新编码；存储排列则需两步：**Tegra blocklinear → tight linear中间态 → GXM块级Swizzled上传态**。
+实机不接受当前UBC Linear描述符，不能把中间线性块直接当GPU布局，也不能以模拟器rc0证明支持。
+BC4/BC5/BC7不包含在当前场景支持范围。
 
-**来源更正**：用户确认现有v53日志由模拟器生成，v53／v54实机均启动失败，没有实机日志。
-下文旧“真机实测”口径尚无已核来源的设备证据，不能作为当前硬件能力／启动通过的证明。
-见[启动失败与来源说明](evidence/vita-launch-v54-v1/README.md)。
+**来源分类**：旧v53日志确认来自模拟器，旧“真机通过”口径撤销。
+后续用户明确新v55的aot.log来自PSV、aot1.log来自模拟器：实机进main／GXM，但白BC1及首张BC3 InitLinear返回805b0009，未显示3D。
+见[真实UBC故障与修正](evidence/vita-ubc-hardware-v1/README.md)；[旧来源更正](evidence/vita-launch-v54-v1/README.md)保留。
 
 ## 当前有效的场景纹理路径
 
@@ -17,12 +18,15 @@
 - `tex_blocklinear.py`按512 B GOB与16 B sector位序搬运BC块，完整mip表按padded字节数校验；
   只上传去块后的level0。当前源两包51张图／487个mip通过大小与映射检查，BC块内容不改。
   block-height基准log2=4由本批内容跨mip相关性复算支持，不是从TEX头直接读出的全游戏通用参数。
-- GXM使用`TextureInitLinear`，不再失败后偷偷换Swizzled；场景纹理使用REPEAT，
-  UBC1/UBC3的ABGR保留alpha。透明规则不是“所有BC3都混合”：身体仍不透明，已识别白云／雾遮罩才混合。
-  完整材质alpha／雾／光照、BC1 cutout、mip过滤等仍未还原。
-- 场景整合有46张纹理；Scene54虽过主机检查，但**用户实机启动即失败，不要重复启动**。
-  Scene55仅改为轻量诊断链接，已核对完整场景blob与渲染源码未改；新包实机启动待验。
-  详见[场景整合证据](evidence/scene-native-layout-v1/README.md)。以下容量账保留原口径；§7以后是历史探针记录，不是当前实现规范。
+- `tex_gxm.py`将每个原始4×4 BC块按GXM Morton顺序搬运（row偶位、column奇位、矩形长轴bands），
+  inverse逐字节等于原线性中间态；46张图的角色bits不变，仅添加layout bit3=8。只上传level0，不重编码。
+- GXM资产只使用`TextureInitSwizzled`，数据来自已映射的staging base+offset，先作布局／边界检查；
+  不试Linear、不把失败资产换白块。白utility为RGBA8，仅供辅助图形。场景REPEAT、UBC1/UBC3 ABGR保留alpha。
+  透明规则不是“所有BC3都混合”；完整材质alpha／雾／光照、mip过滤等仍未还原。
+- Scene55实机失败后显示的“ROMFS IS EMPTY”是旧预烘焙错误图，入口没有ROMFS检查。
+  Scene56错误屏真正渲染传入的阶段／纹理／SDK rc，本地校验注明未调用SDK。
+- Scene56的46张图已过离线块保留、几何／绑定不变、Vita编译链接与VPK检查，**新GPU采样仍待实机确认**。
+  详见[实机UBC证据](evidence/vita-ubc-hardware-v1/README.md)。以下容量账保留原口径；§7以后是历史探针记录，不是当前实现规范。
 
 ## 1. 结论
 
@@ -34,7 +38,7 @@
 - **压缩候选只有两个能进预算**：PVRTC4（35.7 MiB，余 44.3）与 UBC3 直通（71.2 MiB，余 8.8）。
   ETC1扩展路径在旧日志中失败（`sceGxmInitialize` 返回 `0x805b0003`）；日志硬件来源尚未独立核实，
   不据此判定实体PSV的格式能力。当前实现未启用ETC1。
-- **当前采用**：BC1/BC3原始压缩块离线去Tegra块序后走UBC1/UBC3，不重新编码；
+- **当前采用**：BC1/BC3原始压缩块离线去Tegra块序、再转GXM块级Swizzled后走UBC1/UBC3，不重新编码；
   原始贴图、正确UV和材质绑定是否匹配由用户实机确认，不能以Draw rc0替代。PVRTC4仅为历史候选，未启用。
 
 ## 2. 显存预算

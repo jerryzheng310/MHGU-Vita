@@ -1,0 +1,40 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-ubc-hardware-v1/native-pack-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "tools/mhxx/ubc_pack.py",
+    "--out-dir",
+    "build/vita-ubc-scene/native-area-v56-v1",
+    "--header",
+    "src/platform/vita/scene_pack_data.h"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1266283,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-11T22:20:40.896055Z",
+  "finished_utc": "2026-11-11T22:21:12.988385Z",
+  "elapsed_seconds": 32.091266,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 50921,
+    "sha256": "66c8ac9e6da177b9a908b7c0c616cd60236efc45cf029ef5ced31c059adf646e"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

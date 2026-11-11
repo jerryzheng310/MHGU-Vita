@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport urllib.request,hashlib,json,re\nu=\"https://raw.githubusercontent.com/Rinnegatamante/vitaGL/master/source/utils/gpu_utils.c\"\nwith urllib.request.urlopen(u) as r:b=r.read()\np=Path(\"build/vita-scene/ubc-hardware-v1/public-sources/vitagl-gpu_utils.c\")\nwith p.open(\"xb\") as f:f.write(b)\nm={\"url\":u,\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"saved\":str(p)}\nwith Path(\"docs/evidence/vita-ubc-hardware-v1/vitagl-gpu-source-v1/source.json\").open(\"x\") as f:json.dump(m,f,indent=2)\nprint(json.dumps(m));lines=b.decode().splitlines()\nfor i,l in enumerate(lines):\n if re.search(r\"swizzle_compressed_texture|d2xy_morton|morton|gpu_alloc_compressed_texture|InitSwizzled|InitLinear\",l):print(f\"{i+1}: {l}\")\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-11T21:58:52.591396Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

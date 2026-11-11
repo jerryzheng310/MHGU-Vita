@@ -1,0 +1,32 @@
+{
+  "vpk": "build/vita-vpk/experimental-v96/MHGU-Scene56.vpk",
+  "bytes": 12548734,
+  "sha256": "7c9038d527c6eb85ab287435bb6e9512eded6f2f45095cde4b0086a893f5fd75",
+  "eboot_bytes": 19599042,
+  "eboot_sha256": "880100b25f99e5c4a0e93d98cca8613083034ede462057224bbf3ae92cc4af07",
+  "zip_crc_ok": true,
+  "members": [
+    "sce_sys/param.sfo",
+    "eboot.bin"
+  ],
+  "title": "MHGU Vita Scene Probe56",
+  "title_id": "MHGU00071",
+  "sfo_differences": [
+    "TITLE",
+    "STITLE"
+  ],
+  "archive_objects": 414,
+  "compiler_warnings": 0,
+  "entry_warnings": 0,
+  "archive_members_linked": [
+    "gxm_scene.o",
+    "native_gxm.o",
+    "res_screen.o"
+  ],
+  "legacy_baked_image_symbol_absent": true,
+  "actual_failure_text_symbols_present": true,
+  "blob_bytes": 18993152,
+  "blob_sha256": "d1ccec9f60f6336f93c66b187260026a4784b40b87f5333df79475b2509a7454",
+  "exact_native_blob_in_elf": true,
+  "new_gpu_sampling": "awaits real PSV; host checks do not establish hardware init or visual acceptance"
+}

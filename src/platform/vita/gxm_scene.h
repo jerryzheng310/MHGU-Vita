@@ -3,8 +3,8 @@
  * The point of the probe is one question the offline tools cannot answer: does this
  * hardware sample original Switch BC block bytes through GXM, on real game geometry,
  * with depth?  Everything else here exists to make that answer readable in
- * ux0:/data/mhxx/aot.log: the texture init rc, the layout that was accepted (linear
- * first, swizzled as the fallback), the draw rc, and the presented-frame count.
+ * ux0:/data/mhxx/aot.log: the texture init rc, the native GXM swizzled block order (never
+ * a linear retry), the draw rc, and the presented-frame count.
  *
  * v41 adds the sky and the orientation fix; the pack layout only grows one texture slot,
  * by convention rather than by a new struct field (see GXM_SCENE_SKY_TEXTURE below), so a
@@ -40,14 +40,17 @@
  * variant/sign values and is not the chain fit; the user confirmed the deformation aligns
  * with the dragon, not that these are the original joints.
  *
- * Native scene integration (same v54 stamp): the actor keeps its 10,512 vertices, asset f32
- * weights and own-vertex pivots, but its visible indices are split into five per-material
- * batches that sample five MRL sheets; UV0 comes from the FVF layout table
+ * Native scene integration (same v54 stamp, v56 texture/UI fix): the actor keeps its 10,512
+ * vertices, asset f32 weights and own-vertex pivots, but its visible indices are split into
+ * five per-material batches that sample five MRL sheets; UV0 comes from the FVF layout table
  * (tools/mhxx/vertex_layout.py), never a byte scan or a derived sphere.  The stage is the
  * fixed stage/m24d/a01.arc (five MODs, SDL-placed c00/c01), its TEX payload is
- * de-block-linearized offline to tight row-major BC1/BC3 and uploaded with TextureInitLinear
- * only.  Grass PGRS, items/effects, fog/lightmap and the remaining material-alpha rules are
- * not implemented; the motion is still procedural. */
+ * de-block-linearized offline and then block-swizzled into GXM's native UBC order
+ * (tools/mhxx/tex_gxm.py); every scene sheet carries layout flag bit 3 and is uploaded with
+ * sceGxmTextureInitSwizzled from the staged pack base only.  A sheet without that flag is
+ * refused (legacy row-major is not retried as Linear and is not replaced by white).  Grass
+ * PGRS, items/effects, fog/lightmap and the remaining material-alpha rules are not
+ * implemented; the motion is still procedural. */
 #ifndef MHGU_GXM_SCENE_H
 #define MHGU_GXM_SCENE_H
 
@@ -74,11 +77,13 @@
  * that exceeds it instead of indexing past the array. */
 #define GXM_SCENE_TEXTURE_COUNT 64u
 
-/* Every packed sheet is tight row-major BC1/BC3 (tools/mhxx/tex_blocklinear.py) and is
- * uploaded with sceGxmTextureInitLinear only; the packer refuses an unknown TEX layout
- * instead of handing Switch block-linear bytes to a Tiled/Swizzled init.  Scene sheets use
- * REPEAT because stage/actor UVs tile (negative and >1 values are original data); the CPU
- * sky-gradient and white overlay tile keep CLAMP. */
+/* Every packed sheet is de-block-linearized (tools/mhxx/tex_blocklinear.py) and then
+ * permuted block-for-block into GXM's native swizzled UBC order (tools/mhxx/tex_gxm.py).
+ * The packer sets flags bit 3 only after proving the permutation invertible; the renderer
+ * calls sceGxmTextureInitSwizzled only and refuses a sheet without that bit.  Legacy tight
+ * row-major data is not retried as Linear and is never replaced by the white utility tile.
+ * Scene sheets use REPEAT because stage/actor UVs tile (negative and >1 values are original
+ * data); the CPU sky-gradient and white overlay tile keep CLAMP. */
 
 /* The pack layout is produced by tools/mhxx/ubc_pack.py; keep the field order in sync. */
 typedef struct GxmSceneMesh {
@@ -99,10 +104,16 @@ typedef struct GxmSceneTexture {
     unsigned short width;
     unsigned short height;
     unsigned int format;        /* 0 = UBC3 (1.0 B/px), 1 = UBC1 (0.5 B/px) */
-    /* v47 bit0 = ALPHA MASK: the sheet's colour is white and its alpha channel is the image
+    /* Six fields; v56 keeps this ABI unchanged and adds only flag bit 3.
+     *
+     * v47 bit0 = ALPHA MASK: the sheet's colour is white and its alpha channel is the image
      * (measured by tex_is_alpha_mask in tools/mhxx/ubc_pack.py; stage/m24d kumo01 and kumo03
      * score white_block_share 1.00, colour_min 255, alpha 0..255).  Such a mesh is drawn with
-     * the blended program after the opaque ones; see gs_draw_mesh's `blend`. */
+     * the blended program after the opaque ones; see gs_draw_mesh's `blend`.
+     * bit1 = CUTOUT (BC1 three-colour; no sheet is proved yet), bit2 = SKY pass.
+     * v56 bit3 = GXM SWIZZLED: the blob bytes are in the native UBC block order produced by
+     * tools/mhxx/tex_gxm.py.  The renderer refuses a sheet without this bit; it never tries
+     * InitLinear and never substitutes the white utility tile for a real asset sheet. */
     unsigned int flags;
 } GxmSceneTexture;
 
@@ -121,6 +132,7 @@ typedef struct GxmSceneActorBatch {
 #define GS_TEX_FLAG_ALPHA_MASK 0x1u /* BC3 white sheet: alpha is the image, draw blended */
 #define GS_TEX_FLAG_CUTOUT 0x2u     /* BC1 3-colour blocks: alpha is a cutout, draw blended */
 #define GS_TEX_FLAG_SKY 0x4u        /* sky/cloud/haze sheet: background pass, no depth write */
+#define GS_TEX_FLAG_GXM_SWIZZLED 0x8u /* v56: bytes are in GXM native UBC block order */
 
 typedef struct GxmScenePack {
     const unsigned char *blob;
@@ -227,7 +239,15 @@ typedef enum GxmSceneStatus {
  * showed the stage and the monster upside down), the pack's sky sheet is drawn first as a
  * full-panel quad with depth test and write off, and an X/Y/Z line gizmo in the top-right
  * corner follows the camera's rotation.  The bone lines upload the same viewproj as the
- * meshes -- one chain, not two. */
+ * meshes -- one chain, not two.
+ *
+ * v56: a refusal keeps one read-only detail string (SDK code first, then tex index/name and
+ * stage) for the on-screen diagnostic; see gxm_scene_last_failure(). */
 GxmSceneStatus gxm_scene_show(const GxmScenePack *pack);
+
+/* v56: the last refusal recorded by gxm_scene_show(), cleared at its start.  The buffer is
+ * static and read-only to the caller; it always returns a non-NULL honest fallback when no
+ * texture/layout/bounds/init failure was recorded.  It never reports the ROMFS image state. */
+const char *gxm_scene_last_failure(void);
 
 #endif /* MHGU_GXM_SCENE_H */

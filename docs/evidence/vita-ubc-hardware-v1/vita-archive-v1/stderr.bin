@@ -1,0 +1,1 @@
+gen_game: src/platform/vita/res_screen.c failed (failed, compilerRc 1, driverExit 91, jobs 4); see build/vita-aot-game/switch-1.4-v122/compile-report.json and build/vita-aot-game/switch-1.4-v122/archive.log

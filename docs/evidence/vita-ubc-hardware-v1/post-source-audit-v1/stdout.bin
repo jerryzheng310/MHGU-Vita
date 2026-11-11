@@ -1,0 +1,2 @@
+Saved actual source and session; repeated edits in res_screen.c/gxm_scene.h/ubc_pack.py were not authorized and are not relabelled compliant.
+GO for next precise correction only: three local validation messages must not pretend an SDK call returned a code; remove helper non-CLI shebang.

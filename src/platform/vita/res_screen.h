@@ -1,4 +1,4 @@
-/* On-screen message for a failed resource check.  C only, no C++ guard. */
+/* On-screen message for a failed scene/resource check.  C only, no C++ guard. */
 #ifndef MHGU_RES_SCREEN_H
 #define MHGU_RES_SCREEN_H
 
@@ -7,9 +7,12 @@ typedef enum {
     RES_SCREEN_UNAVAILABLE,   /* real setup failure: the caller keeps the console record as the message */
 } ResScreenStatus;
 
-/* Draws the two lines (ASCII, lowercase folded to uppercase) on a real GXM frame and waits for the user
- * to acknowledge it.  Both lines are optional; NULL falls back to a fixed default.  Never called on the
- * success path: only a failed resource check reaches here. */
+/* v56: draws the caller's two lines through the real text renderer
+ * (res_screen_show_lines, generated glyph mask) and automatically appends the aot.log
+ * location.  The old baked res_screen_image.h blit is gone from this path: that header, its
+ * bake tool and resource_check.c stay in the tree as history and are not reconnected to a
+ * ROMFS check.  Both lines are optional; NULL or an empty string falls back to a fixed
+ * default.  Never called on the success path. */
 ResScreenStatus res_screen_show(const char *line1, const char *line2);
 
 /* Draws up to RES_SCREEN_MAX_LINES text lines (generated DejaVu-free font in res_screen_font.h) over a

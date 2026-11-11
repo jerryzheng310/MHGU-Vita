@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-ubc-hardware-v1/gxm-twiddle-profile-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "import json\n# Public vitaGL gpu_utils.c d2xy_morton/dxt_compress: even Morton bits select the source row; odd bits select the source column. Rectangles skip out-of-range coordinates.\ndef compact(v):\n out=0;i=0\n while v:\n  out|=(v&1)<<i;v>>=2;i+=1\n return out\ndef profile(x,y,w,h):\n n=min(w,h).bit_length()-1;out=0\n for bit in range(n):out|=((y>>bit)&1)<<(2*bit);out|=((x>>bit)&1)<<(2*bit+1)\n return out|(((x if w>h else y)>>n)<<(2*n))\nfor w,h in ((1,1),(2,2),(4,2),(2,4),(8,4),(4,8),(32,16),(16,32),(128,256),(256,128),(256,256)):\n scan=[]\n for d in range(max(w,h)**2):\n  y=compact(d);x=compact(d>>1)\n  if x<w and y<h:scan.append(y*w+x)\n offsets=[profile(x,y,w,h) for y in range(h) for x in range(w)];assert sorted(offsets)==list(range(w*h));assert all(scan[profile(x,y,w,h)]==y*w+x for y in range(h) for x in range(w))\n print(json.dumps({\"block_width\":w,\"block_height\":h,\"block_count\":w*h,\"matches_public_scan\":True,\"bijective\":True,\"native_source_order_first16\":scan[:16]}))\nprint(\"Native BC layout profile is block-based Morton with row bits low, column bits high, then long-axis bands; blocks stay 8 B BC1 or 16 B BC3. This checks address algebra, not hardware sampling acceptance.\")\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1263170,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-11T22:03:02.621961Z",
+  "finished_utc": "2026-11-11T22:03:03.286951Z",
+  "elapsed_seconds": 0.664536,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 2254,
+    "sha256": "58a13e075c824900649e2da00d51dcc2a6bbcac543933e208ea868725eeb3ec6"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

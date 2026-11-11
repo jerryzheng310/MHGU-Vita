@@ -1,0 +1,12 @@
+{"url": "https://raw.githubusercontent.com/Rinnegatamante/vitaGL/master/source/utils/gpu_utils.c", "bytes": 36840, "sha256": "8452e10e928a3d9a89d8189081f03de89957db5643626083069a233799706405", "saved": "build/vita-scene/ubc-hardware-v1/public-sources/vitagl-gpu_utils.c"}
+53: static inline __attribute__((always_inline)) uint64_t morton_1(uint64_t x) {
+63: static inline __attribute__((always_inline)) void d2xy_morton(uint64_t d, uint64_t *x, uint64_t *y) {
+64: 	*x = morton_1(d);
+65: 	*y = morton_1(d >> 1);
+81: 		d2xy_morton(d, &offs_x, &offs_y);
+440: 		vglInitLinearTexture(&tex->gxm_tex, texture_data, format, w, h, tex->mip_count);
+528: 	vglInitLinearTexture(&tex->gxm_tex, tex->data, format, orig_w, orig_h, tex->mip_count);
+698: void gpu_alloc_compressed_texture(int32_t mip_level, uint32_t w, uint32_t h, SceGxmTextureFormat format, uint32_t image_size, const void *data, texture *tex, uint8_t src_bpp, GLboolean uncompressed) {
+830: 		vglInitSwizzledTexture(&tex->gxm_tex, texture_data, format, tex_width, tex_height, tex->use_mips ? tex->mip_count : 0);
+935: 		vglInitLinearTexture(&tex->gxm_tex, texture_data, format, orig_w, orig_h, tex->use_mips ? tex->mip_count : 0);
+1034: 		vglInitLinearTexture(&tex->gxm_tex, texture_data, format, w, h, tex->mip_count);

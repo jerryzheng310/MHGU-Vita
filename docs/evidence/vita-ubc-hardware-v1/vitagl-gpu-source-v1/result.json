@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-ubc-hardware-v1/vitagl-gpu-source-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport urllib.request,hashlib,json,re\nu=\"https://raw.githubusercontent.com/Rinnegatamante/vitaGL/master/source/utils/gpu_utils.c\"\nwith urllib.request.urlopen(u) as r:b=r.read()\np=Path(\"build/vita-scene/ubc-hardware-v1/public-sources/vitagl-gpu_utils.c\")\nwith p.open(\"xb\") as f:f.write(b)\nm={\"url\":u,\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"saved\":str(p)}\nwith Path(\"docs/evidence/vita-ubc-hardware-v1/vitagl-gpu-source-v1/source.json\").open(\"x\") as f:json.dump(m,f,indent=2)\nprint(json.dumps(m));lines=b.decode().splitlines()\nfor i,l in enumerate(lines):\n if re.search(r\"swizzle_compressed_texture|d2xy_morton|morton|gpu_alloc_compressed_texture|InitSwizzled|InitLinear\",l):print(f\"{i+1}: {l}\")\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1262663,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-11T21:58:52.591396Z",
+  "finished_utc": "2026-11-11T21:58:53.992885Z",
+  "elapsed_seconds": 1.400916,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 1272,
+    "sha256": "37e607b833656a6b53845bc8b0c453517d38e59400d7c0a44e391200cbe73828"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

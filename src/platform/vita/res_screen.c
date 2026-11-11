@@ -1,6 +1,6 @@
-/* On-screen startup failure message, written straight into a frame buffer.
+/* On-screen failure message, written straight into a frame buffer.
 
-   Runs only when resource validation fails, before the AOT program is mapped, so the user
+   Runs when the AOT scene refuses its pack or when resource validation fails, so the user
    sees why the port stopped instead of having to read a log file.
 
    This path deliberately contains no GXM at all.  Three device runs on Vita3K showed that
@@ -13,11 +13,16 @@
      - sceGxmShaderPatcherCreate logged "Empty hostAllocCallback" and the guest then jumped
        to PC 0, i.e. the whole process died instead of just losing the message.
 
-   A frame buffer needs none of that: the message is baked offline into one RGBA image
-   (tools/vita/bake_res_screen.py), copied into a memory block, and handed to
-   sceDisplaySetFrameBuf.  Nothing here calls a function pointer, so the worst outcome is a
-   logged failure and a black screen, never a crash.  The GXM owner (ngx) is untouched: it
-   still owns sceGxmInitialize and the context for the game itself.
+   A frame buffer needs none of that: the RGBA text path below writes glyphs into a memory
+   block and hands it to sceDisplaySetFrameBuf.  Nothing here calls a function pointer, so the
+   worst outcome is a logged failure and a black screen, never a crash.  The GXM owner (ngx)
+   is untouched: it still owns sceGxmInitialize and the context for the game itself.
+
+   v56: res_screen_show() no longer blits the baked res_screen_image.h picture.  That image
+   said RESOURCE CHECK FAILED / ROMFS IS EMPTY, which is a false hint for the embedded-pack
+   scene (no ROMFS is consulted there).  The header, its bake tool and resource_check.c stay
+   in the tree as history; they are not included here and not reconnected to a ROMFS check.
+   The real rendered text path is res_screen_show_lines(), already used by the memory probe.
 
    Memory type: SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW first, because that is where frame
    buffers live on real hardware, and USER_RW_UNCACHE as a fallback.  The main memory
@@ -43,7 +48,6 @@
 #include "res_screen.h"
 #include <psp2/ctrl.h>
 
-#include "res_screen_image.h"
 #include "res_screen_font.h"
 
 #define RS_W 960u
@@ -132,48 +136,20 @@ static int fb_alloc(void) {
 }
 
 ResScreenStatus res_screen_show(const char *line1, const char *line2) {
-    SceDisplayFrameBuf fb;
-    unsigned int y;
-    unsigned int x0 = (RS_W - RES_MSG_W) / 2u;
-    unsigned int y0 = (RS_H - RES_MSG_H) / 2u;
-    int rc = -1;
+    const char *lines[3];
+    int count = 0;
 
-    (void)line1;
-    (void)line2; /* the wording is baked into res_screen_image.h */
-
-    if (fb_alloc() != 0) {
-        return RES_SCREEN_UNAVAILABLE;
+    /* v56: the caller's parameters are the screen.  The baked res_screen_image.h picture
+       (its ROMFS caption was a false hint from an earlier build) is no longer included or
+       copied; that header, its bake tool and resource_check.c stay in the tree as history.
+       The real text path already exists below, so the failure screen shows the actual scene
+       error/SDK code and the log location instead of a stale image. */
+    lines[count++] = (line1 != NULL && line1[0] != '\0') ? line1 : "SCENE FAILED";
+    if (line2 != NULL && line2[0] != '\0') {
+        lines[count++] = line2;
     }
-
-    /* The image is opaque RGBA byte per byte, which is exactly how
-       SCE_DISPLAY_PIXELFORMAT_A8B8G8R8 reads memory (the SDK's RGBA8 macro puts red in the
-       low byte), so each row is one copy and no channel swap is needed. */
-    memset(g_fb_base, (int)RS_BG, RS_FB_BYTES);
-    for (y = 0u; y < (unsigned int)RES_MSG_H; y++) {
-        memcpy((unsigned char *)g_fb_base + ((y0 + y) * RS_W + x0) * 4u,
-               res_msg_rgba + (size_t)y * RES_MSG_PITCH, (size_t)RES_MSG_W * 4u);
-    }
-
-    memset(&fb, 0, sizeof fb);
-    fb.size = sizeof fb;
-    fb.base = g_fb_base;
-    fb.pitch = RS_W;
-    fb.pixelformat = SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;
-    fb.width = RS_W;
-    fb.height = RS_H;
-    RS_STEP(sceDisplaySetFrameBuf(&fb, SCE_DISPLAY_SETBUF_NEXTFRAME), "SetFrameBuf");
-
-    rs_log("[res-screen] message shown: %ux%u image %ux%u at (%u,%u), fb uid=%d kept",
-           RS_W, RS_H, (unsigned int)RES_MSG_W, (unsigned int)RES_MSG_H, x0, y0,
-           (int)g_fb_uid);
-    rc = (int)sceKernelDelayThread(RS_HOLD_MICROS);
-    if (rc < 0) {
-        rs_log("[res-screen] delay failed rc=0x%x", (unsigned)rc);
-    }
-    rc = 0;
-
-out:
-    return (rc == 0) ? RES_SCREEN_SHOWN : RES_SCREEN_UNAVAILABLE;
+    lines[count++] = "log: ux0:/data/mhxx/aot.log";
+    return res_screen_show_lines(lines, count);
 }
 
 /* ---------------------------------------------------------------------------
@@ -301,7 +277,8 @@ ResScreenStatus res_screen_show_lines(const char *const *lines, int count)
     fb.height = RS_H;
     RS_STEP(sceDisplaySetFrameBuf(&fb, SCE_DISPLAY_SETBUF_NEXTFRAME), "SetFrameBuf(lines)");
 
-    rs_log("[res-screen] %d text lines shown (scale %u), waiting for START", count, scale);
+    rs_log("[res-screen] %d text lines shown (scale %u), fb uid=%d kept, waiting for START",
+           count, scale, (int)g_fb_uid);
     rc = rs_wait_start(RS_TEXT_WAIT_MICROS);
     rs_log("[res-screen] wait finished with rc=0x%x", (unsigned)rc);
     rc = 0;

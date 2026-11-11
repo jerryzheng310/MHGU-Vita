@@ -1,0 +1,12 @@
+{"block_width": 1, "block_height": 1, "block_count": 1, "matches_public_scan": true, "bijective": true, "native_source_order_first16": [0]}
+{"block_width": 2, "block_height": 2, "block_count": 4, "matches_public_scan": true, "bijective": true, "native_source_order_first16": [0, 2, 1, 3]}
+{"block_width": 4, "block_height": 2, "block_count": 8, "matches_public_scan": true, "bijective": true, "native_source_order_first16": [0, 4, 1, 5, 2, 6, 3, 7]}
+{"block_width": 2, "block_height": 4, "block_count": 8, "matches_public_scan": true, "bijective": true, "native_source_order_first16": [0, 2, 1, 3, 4, 6, 5, 7]}
+{"block_width": 8, "block_height": 4, "block_count": 32, "matches_public_scan": true, "bijective": true, "native_source_order_first16": [0, 8, 1, 9, 16, 24, 17, 25, 2, 10, 3, 11, 18, 26, 19, 27]}
+{"block_width": 4, "block_height": 8, "block_count": 32, "matches_public_scan": true, "bijective": true, "native_source_order_first16": [0, 4, 1, 5, 8, 12, 9, 13, 2, 6, 3, 7, 10, 14, 11, 15]}
+{"block_width": 32, "block_height": 16, "block_count": 512, "matches_public_scan": true, "bijective": true, "native_source_order_first16": [0, 32, 1, 33, 64, 96, 65, 97, 2, 34, 3, 35, 66, 98, 67, 99]}
+{"block_width": 16, "block_height": 32, "block_count": 512, "matches_public_scan": true, "bijective": true, "native_source_order_first16": [0, 16, 1, 17, 32, 48, 33, 49, 2, 18, 3, 19, 34, 50, 35, 51]}
+{"block_width": 128, "block_height": 256, "block_count": 32768, "matches_public_scan": true, "bijective": true, "native_source_order_first16": [0, 128, 1, 129, 256, 384, 257, 385, 2, 130, 3, 131, 258, 386, 259, 387]}
+{"block_width": 256, "block_height": 128, "block_count": 32768, "matches_public_scan": true, "bijective": true, "native_source_order_first16": [0, 256, 1, 257, 512, 768, 513, 769, 2, 258, 3, 259, 514, 770, 515, 771]}
+{"block_width": 256, "block_height": 256, "block_count": 65536, "matches_public_scan": true, "bijective": true, "native_source_order_first16": [0, 256, 1, 257, 512, 768, 513, 769, 2, 258, 3, 259, 514, 770, 515, 771]}
+Native BC layout profile is block-based Morton with row bits low, column bits high, then long-axis bands; blocks stay 8 B BC1 or 16 B BC3. This checks address algebra, not hardware sampling acceptance.

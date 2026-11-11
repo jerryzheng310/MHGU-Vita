@@ -1,0 +1,87 @@
+[aot-main] aot diagnostic-v55 scene probe (FROZEN accepted binding:
+[aot-main] diagnostic scene-only link; unused game AOT not linked; hardware boot unverified
+[aot-main] weights=ASSET f32 direct node rows; pivots=own-vertex dominant centroids,
+[aot-main] NOT chain-fit and NO axis variant; bone edges measured-only.
+[aot-main] CROSS freezes/resumes the procedural motion; right stick orbits;
+[aot-main] L/R trigger zooms the orbit (L closer, R farther); SQUARE, TRIANGLE and SELECT are unbound; L+R+START exits.
+[aot-main] native UV0 from the FVF layout table; TEX de-block-linearized to tight row-major BC1/BC3 and uploaded linear-only (REPEAT for scene sheets).
+[aot-main] pack: 18993152 bytes, 44 meshes, 46 textures, skin 10512 rows / 10512 asset / 0 derived / 0 unknown / 56 nodes
+[aot-main] animation: procedural, NOT the asset motion; derived weights are a historical non-selectable alternative
+[aot-main] v55: 46 texture bindings (5 actor batches over MRL material sheets), sky texture 5 over 21 prims, 0 sheets truncated, 1 Scene_Material prims excluded
+[aot-main] v55: pivots 56 measured / 0 inherited / 0 bbox centre; stage 5 MOD members (0 truncated, 44 meshes); native UV0 on 73 stage prims (0 derived, 0 planar rewrites)
+[gxm-scene] pack staged base=70500000 bytes=18993152 (meshes=44 textures=46)
+[gxm-scene] stage: 5 MOD members -> 43 sheet meshes, 82557 verts, 97287 tris
+[gxm-scene] stage segment: mesh1 tex=5 centre=-2.375 6.703 -4.699 extent=7.424 13.291 7.242 verts=397 tris=619
+[gxm-scene] stage segment: mesh2 tex=6 centre=2.028 0.820 -2.053 extent=15.457 4.969 8.196 verts=87 tris=113
+[gxm-scene] stage segment: mesh3 tex=7 centre=-2.581 2.819 -2.509 extent=9.870 7.272 8.770 verts=109 tris=148
+[gxm-scene] stage segment: mesh4 tex=8 centre=-0.682 0.598 -0.188 extent=0.709 0.681 0.632 verts=152 tris=114
+[gxm-scene] stage segment: mesh5 tex=9 centre=-0.703 0.611 -0.159 extent=0.720 0.732 0.522 verts=133 tris=95
+[gxm-scene] stage segment: mesh6 tex=10 centre=-0.681 0.611 -0.235 extent=0.691 0.694 0.555 verts=133 tris=95
+[gxm-scene] stage segment: mesh7 tex=11 centre=-0.700 0.616 -0.146 extent=0.738 0.746 0.543 verts=114 tris=76
+[gxm-scene] stage segment: mesh8 tex=12 centre=-0.203 5.570 1.304 extent=58.195 29.017 55.461 verts=67 tris=60
+[gxm-scene] stage segment: mesh9 tex=13 centre=-0.428 0.610 -1.007 extent=3.472 0.022 1.636 verts=31 tris=40
+[gxm-scene] stage segment: mesh10 tex=14 centre=-0.524 -3.071 9.370 extent=37.091 6.876 18.867 verts=54 tris=38
+[gxm-scene] stage segment: mesh11 tex=15 centre=-1.476 0.930 -0.882 extent=6.452 0.279 3.280 verts=29 tris=32
+[gxm-scene] stage segment: mesh12 tex=16 centre=-1.281 10.537 -1.142 extent=50.571 19.084 50.571 verts=23 tris=32
+[gxm-scene] stage segment: mesh13 tex=17 centre=1.654 0.070 -0.366 extent=2.326 0.494 1.964 verts=44 tris=22
+[gxm-scene] stage segment: mesh14 tex=18 centre=-1.310 -7.728 13.932 extent=55.982 2.422 30.205 verts=13 tris=11
+[gxm-scene] stage segment: mesh15 tex=19 centre=-0.599 -0.385 1.103 extent=0.561 0.254 0.236 verts=8 tris=4
+[gxm-scene] stage segment: mesh16 tex=20 centre=-0.193 -0.027 0.533 extent=0.804 0.416 0.930 verts=24896 tris=33794
+[gxm-scene] stage segment: mesh17 tex=21 centre=-0.231 0.188 -0.042 extent=0.438 0.063 0.403 verts=1634 tris=2542
+[gxm-scene] stage segment: mesh18 tex=22 centre=-0.848 -0.504 -0.479 extent=6.359 3.946 4.411 verts=13631 tris=17211
+[gxm-scene] stage segment: mesh19 tex=24 centre=0.127 0.174 -0.170 extent=1.398 0.142 0.731 verts=3324 tris=2930
+[gxm-scene] stage segment: mesh20 tex=26 centre=-0.161 0.369 -0.084 extent=0.761 0.537 0.865 verts=2652 tris=2171
+[gxm-scene] stage segment: mesh21 tex=27 centre=-0.134 0.186 -0.093 extent=0.892 0.101 0.850 verts=1407 tris=2013
+[gxm-scene] stage segment: mesh22 tex=28 centre=0.257 0.092 -0.106 extent=1.283 0.312 1.789 verts=1616 tris=2001
+[gxm-scene] stage segment: mesh23 tex=29 centre=-1.346 -0.385 0.087 extent=2.754 1.242 1.658 verts=1200 tris=1471
+[gxm-scene] stage segment: mesh24 tex=30 centre=-0.506 0.791 -0.980 extent=1.669 1.256 1.330 verts=1238 tris=955
+[gxm-scene] stage segment: mesh25 tex=31 centre=-0.092 0.139 0.069 extent=0.870 0.194 0.925 verts=814 tris=883
+[gxm-scene] stage segment: mesh26 tex=32 centre=-2.059 0.305 -0.800 extent=9.168 1.170 3.769 verts=494 tris=709
+[gxm-scene] stage segment: mesh27 tex=34 centre=-0.151 0.353 -0.072 extent=0.749 0.407 0.760 verts=592 tris=506
+[gxm-scene] stage segment: mesh28 tex=35 centre=-0.230 -0.049 0.642 extent=0.062 0.215 0.490 verts=309 tris=496
+[gxm-scene] stage segment: mesh29 tex=36 centre=-0.080 0.212 -0.497 extent=0.322 0.093 0.929 verts=296 tris=495
+[gxm-scene] stage segment: mesh30 tex=37 centre=-0.149 0.196 -0.223 extent=0.503 0.064 0.589 verts=278 tris=340
+[gxm-scene] stage segment: mesh31 tex=38 centre=-2.934 -0.076 0.168 extent=2.541 0.587 2.516 verts=131 tris=195
+[gxm-scene] stage segment: mesh32 tex=39 centre=-0.290 0.171 0.043 extent=0.336 0.041 0.302 verts=95 tris=119
+[gxm-scene] stage segment: mesh33 tex=40 centre=-0.183 0.307 -0.067 extent=0.782 0.314 0.851 verts=174 tris=94
+[gxm-scene] stage segment: mesh34 tex=43 centre=1.342 0.227 -0.800 extent=2.366 1.014 3.769 verts=32 tris=28
+[gxm-scene] stage segment: mesh35 tex=44 centre=-0.113 0.198 -0.328 extent=0.209 0.039 0.057 verts=33 tris=18
+[gxm-scene] stage segment: mesh36 tex=45 centre=-3.342 0.018 0.079 extent=1.725 0.588 2.336 verts=10 tris=8
+[gxm-scene] stage segment: mesh37 tex=21 centre=-0.345 0.574 -0.218 extent=1.442 1.088 1.264 verts=17145 tris=20049
+[gxm-scene] stage segment: mesh38 tex=23 centre=-0.284 0.246 -0.114 extent=0.646 0.291 0.573 verts=4541 tris=3474
+[gxm-scene] stage segment: mesh39 tex=25 centre=-0.287 0.247 -0.109 extent=0.653 0.294 0.592 verts=3662 tris=2394
+[gxm-scene] stage segment: mesh40 tex=33 centre=-0.317 0.154 0.192 extent=0.037 0.009 0.026 verts=689 tris=664
+[gxm-scene] stage segment: mesh41 tex=41 centre=-0.029 0.177 -0.305 extent=0.006 0.022 0.006 verts=149 tris=92
+[gxm-scene] stage segment: mesh42 tex=42 centre=-0.029 0.180 -0.305 extent=0.005 0.004 0.006 verts=57 tris=65
+[gxm-scene] stage segment: mesh43 tex=6 centre=-0.569 0.608 -0.138 extent=0.716 0.343 0.292 verts=64 tris=71
+[gxm-scene] stage: 43 meshes over 46 sheets, 73 visible prims, 1 Scene_Material prims excluded (no MRL sheet; recorded, not asset loss)
+[gxm-scene] stage uv: native UV0 from the FVF layout (73 prims, 0 derived, 0 planar rewrites); one sheet per MRL material
+[gxm-scene] texture_bindings: 46 textures, 44 meshes, 1 sky mesh(es) via texture 5 (21 prims); every mesh samples pack->meshes[i].texture_index
+[gxm-scene] dynamic blocks: skin=252288 B bones=0x1000 B (UNCACHED, CPU writes)
+[gxm-scene] skin: 10512 vertices, 10512 asset-weighted, 56 nodes (asset f32 fixed accepted config)
+[gxm-scene] pivots: own-vertex dominant centroids, fixed accepted deformation fit; not the original joint solution
+[gxm-scene] animation: procedural, NOT the asset motion
+[gxm-scene] bones: 55 segments between MEASURED pivots, 0 skipped (pivot inherited or zero length), max depth 8, two passes (LESS depth-tested, ALWAYS overlay)
+[gxm-scene] weights: source=ASSET f32 (fixed accepted config, direct node rows), effective coverage 10512/10512; derived table is recorded history and not selectable
+[gxm-scene] derived weights: 10512 vertices prepared from the ACTIVE pivots as the recorded non-selectable alternative (nearest two bone segments, 1/d) -- these are NOT asset weights and cann[gxm-scene] skin pose: v48 node frames (p_local = pivot - pivot_parent, pose = pose_parent * T(p_local) * Rz, skin = pose * T(-pivot))
+[gxm-scene] pivots: source=own-vertices (fixed accepted config, no axis variant) bbox x=[5.608,118.978] y=[1.575,40.401] z=[12.196,114.482] edges drawn=55 measured_only=yes
+[gxm-scene] weights: source=ASSET f32 (fixed accepted config, direct node rows), effective coverage 10512/10512; derived table is recorded history and not selectable
+[gxm-scene] skin self-check t=0: pose==T(pivot) 52/56 (max |d|=0.000), skin matrix identity 52/56 (max |S-I|=0.000), posed pivot != rest pivot on 4 nodes, vertices bit-identical 9816/10512 (m[gxm-scene] overlay block: sky quad 6 verts in clip space, gizmo 6 verts (3 lines), white tile 8x8 BC1, sky gradient 8x64 RGBA
+[gxm-scene] overlay layout: sky=0..156 gizmo=192..348 tile=4096..4128 (bg quad 384..492, gradient 8192..10240, block 12288 bytes)
+[gxm-scene] overlay layout: ranges disjoint, every draw reads its own data
+[gxm-scene] white tile 8x8 UBC1_ABGR init linear rc=0x805b0009
+[gxm-scene] white tile unavailable: axis gizmo disabled, scene unchanged
+[gxm-scene] sky gradient 8x64 U8U8U8U8 init linear rc=0x0
+[gxm-scene] axis gizmo: box x=[880,940] y=[12,72] px (fixed panel corner), view rotation only, ortho, 3 lines, tints red/green/blue
+[gxm-scene] vertex regs: in_pos=0 in_uv=4
+[gxm-scene] gizmo bg: blend program rc=0x0 alpha=0.550
+[gxm-scene] gizmo bg: color/alpha SRC_ALPHA -> ONE_MINUS_SRC_ALPHA (ADD), depth ALWAYS, depth write off, quad covers x=[880,940] y=[12,72] px
+[gxm-scene] uniform sizes mvp=4 (matrix rows) tint=4
+[gxm-scene] tex0 em071_01_BM 1024x1024 UBC3_ABGR (BC3) bytes=1048576 flags=0
+[gxm-scene] tex0 data=8130abc0 offset=2875392 (tight row-major, deblocked offline)
+[gxm-scene] tex0 init linear rc=0x805b0009 (linear-only; the source is already linearized, no swizzled fallback)
+[gxm-scene] tex0 refused and no white tile to substitute: scene aborts
+[aot-main] scene not shown: result=1
+[aot-main] ubc3 scene failed: the scene refused the pack or GXM did not present it; see the gxm-scene records
+[res-screen] frame buffer kind=155222112 uid=1073807809 base=0x61100000
+[res-screen] message shown: 960x544 image 512x128 at (224,208), fb uid=1073807809 kept

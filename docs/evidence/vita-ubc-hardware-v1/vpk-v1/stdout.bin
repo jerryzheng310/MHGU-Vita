@@ -1,0 +1,8 @@
+gate 'aot diagnostic-v56': 1
+gate 'GXM-block-swizzled offline': 1
+gate 'no white substitute': 2
+gate 'SCENE FAILED': 1
+gate 'diagnostic scene-only link; unused game AOT not linked; hardware boot unverified': 1
+title patched: 'MHGU Vita Scene Probe55' -> 'MHGU Vita Scene Probe56' (2 entries)
+vpk build/vita-vpk/experimental-v96/MHGU-Scene56.vpk 12548734 bytes
+sha256 7c9038d527c6eb85ab287435bb6e9512eded6f2f45095cde4b0086a893f5fd75

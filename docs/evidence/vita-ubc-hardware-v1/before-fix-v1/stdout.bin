@@ -1,0 +1,58 @@
+[
+  {
+    "path": "tools/mhxx/ubc_pack.py",
+    "bytes": 210663,
+    "sha256": "b4004b3e5167656733c15cbae69747fb11a2f0e9248a2bec618321fad0a32bdd",
+    "mtime_ns": 1794421122812133006,
+    "mode": 33261,
+    "snapshot": "build/vita-scene/ubc-hardware-v1/before-fix/tools/mhxx/ubc_pack.py"
+  },
+  {
+    "path": "src/platform/vita/gxm_scene.c",
+    "bytes": 148472,
+    "sha256": "a56435a3556c2b4d11210df0567c3e81388724068846b12e15622753495ee396",
+    "mtime_ns": 1794421133064132259,
+    "mode": 33188,
+    "snapshot": "build/vita-scene/ubc-hardware-v1/before-fix/src/platform/vita/gxm_scene.c"
+  },
+  {
+    "path": "src/platform/vita/gxm_scene.h",
+    "bytes": 14302,
+    "sha256": "3f5f6406ca8666e0087d77cb420b39e602eca6aadc48d4f541f492457fe5e91c",
+    "mtime_ns": 1794419200022273094,
+    "mode": 33188,
+    "snapshot": "build/vita-scene/ubc-hardware-v1/before-fix/src/platform/vita/gxm_scene.h"
+  },
+  {
+    "path": "src/platform/vita/aot_main.c",
+    "bytes": 9707,
+    "sha256": "e2b38bb7d83a97b05ce60c24b7786a5a004b2e950c777c846635a52e00e865ef",
+    "mtime_ns": 1794431295645391844,
+    "mode": 33188,
+    "snapshot": "build/vita-scene/ubc-hardware-v1/before-fix/src/platform/vita/aot_main.c"
+  },
+  {
+    "path": "src/platform/vita/res_screen.c",
+    "bytes": 11991,
+    "sha256": "569abe14b7afb0fabbffb1d951d56ab3cbfea260229cd4db164417780d007242",
+    "mtime_ns": 1794295439933855260,
+    "mode": 33188,
+    "snapshot": "build/vita-scene/ubc-hardware-v1/before-fix/src/platform/vita/res_screen.c"
+  },
+  {
+    "path": "src/platform/vita/res_screen.h",
+    "bytes": 1292,
+    "sha256": "117fa01c52651171c613e7624660f6041a9e6bdf05de2456337c18073aa7ca1e",
+    "mtime_ns": 1794149082357953032,
+    "mode": 33188,
+    "snapshot": "build/vita-scene/ubc-hardware-v1/before-fix/src/platform/vita/res_screen.h"
+  },
+  {
+    "path": "src/platform/vita/scene_pack_data.h",
+    "bytes": 119570510,
+    "sha256": "7511b791540af5bff2537fed0fb43e04878e69e390129bbfe92988c745619294",
+    "mtime_ns": 1794421266685122524,
+    "mode": 33188,
+    "snapshot": "build/vita-scene/ubc-hardware-v1/before-fix/src/platform/vita/scene_pack_data.h"
+  }
+]

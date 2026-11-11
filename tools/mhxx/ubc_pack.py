@@ -20,11 +20,13 @@ Outputs (the only files this tool writes):
   src/platform/vita/scene_pack_data.h
 
 pack.bin contains mesh vertices (6 f32: x,y,z,1,u,v), u16 triangle-list indices and
-level-0 BC bytes already copied out of the Tegra block-linear layout into tight row-major
-BC1/BC3; every table lives in the generated C header.  Vertex/index blocks start on
-64-byte boundaries, texture blocks on 4096-byte boundaries.  Offsets in the header are
-relative to pack.bin.  The pack carries every sheet the five stage MODs and the actor's
-visible materials name; the renderer uploads it with sceGxmTextureInitLinear only.
+level-0 BC bytes copied out of the Tegra block-linear layout into tight row-major BC1/BC3,
+then permuted block-for-block into GXM's native swizzled UBC block order
+(tools/mhxx/tex_gxm.py); every table lives in the generated C header.  Vertex/index blocks
+start on 64-byte boundaries, texture blocks on 4096-byte boundaries.  Offsets in the header
+are relative to pack.bin.  The pack carries every sheet the five stage MODs and the actor's
+visible materials name; the renderer uploads it with sceGxmTextureInitSwizzled only and
+refuses a sheet whose layout flag is absent (legacy row-major is never retried as Linear).
 
 The v39 header also carries the skin tables for mesh 0:
 
@@ -93,6 +95,7 @@ Arc = _arc_mod.Arc
 ArcError = _arc_mod.ArcError
 _mrl_bind = importlib.import_module('mrl_bind')
 _tex_blocklinear = importlib.import_module('tex_blocklinear')
+_tex_gxm = importlib.import_module('tex_gxm')
 _scene_layout = importlib.import_module('scene_layout')
 _vertex_layout = importlib.import_module('vertex_layout')
 
@@ -191,6 +194,15 @@ TEX_FORMAT_NAME = {TEX_FORMAT_BC3: ('BC3', 1.0), TEX_FORMAT_BC1: ('BC1', 0.5)}
 # or an error -- there is no rounding to hide a mislabelled member behind.
 TEX_BLOCK_BYTES = {'BC3': 16, 'BC1': 8}
 TEX_FORMAT_BPP = {TEX_FORMAT_BC3: 1.0, TEX_FORMAT_BC1: 0.5}
+# v56 layout flag in GxmSceneTexture.flags (gxm_scene.h names the same values).  Bits 0..2
+# are the existing role flags; bit 3 is the only added bit and means the blob holds GXM's
+# swizzled UBC block order.  The renderer refuses a sheet without it, and the packer only
+# sets it after tex_gxm.py has proved the permutation is invertible.
+TEX_FLAG_ALPHA_MASK = 1
+TEX_FLAG_CUTOUT = 2
+TEX_FLAG_SKY = 4
+TEX_FLAG_GXM_SWIZZLED = 8
+TEX_LAYOUT_PROFILE = _tex_gxm.LAYOUT_PROFILE
 TEX_WORD1_EXPECTED = 0x200080A0  # the only TEX layout word1 this tool has proved
 # The fixed TEX fields end at +0x14, where the u32[N] mip table starts; the pixel payload
 # follows the table at +0x14+4N.  (v44 assumed the payload began at +0x18, which shifted
@@ -431,10 +443,10 @@ class TexInfo:
     levels: int
     mip_table_bytes: int
     header_data_size: int
-    level0: bytes          # tight row-major BC blocks for GXM linear
+    level0: bytes          # tight row-major BC blocks: classifier input, not the blob
     level0_raw: bytes      # stored Tegra block-linear level 0
     level_sizes: list[int]  # stored (padded) bytes per mip level
-    byte_count: int        # len(level0) == bw*bh*block_bytes
+    byte_count: int        # len(level0) == bw*bh*block_bytes == len(gxm_level0)
     raw_sha256: str
     linear_sha256: str
     mask: bool = False
@@ -442,6 +454,11 @@ class TexInfo:
     sky: bool = False
     mask_evidence: dict | None = None
     cutout_evidence: dict | None = None
+    # v56: final native bytes, set only by nativeize_textures() after the slot plan is fixed.
+    gxm_level0: bytes | None = None
+    gxm_sha256: str = ''
+    layout_profile: dict | None = None
+    layout_swizzled: bool = False
 
     @property
     def format_code(self) -> int:
@@ -449,8 +466,12 @@ class TexInfo:
 
     @property
     def flags(self) -> int:
-        return ((1 if self.mask else 0) | (2 if self.cutout else 0) |
-                (4 if self.sky else 0))
+        # Bits 0..2 keep the measured role semantics; bit 3 is the only layout bit and is
+        # set exactly when the blob bytes have been permuted to GXM's block order.
+        return ((TEX_FLAG_ALPHA_MASK if self.mask else 0) |
+                (TEX_FLAG_CUTOUT if self.cutout else 0) |
+                (TEX_FLAG_SKY if self.sky else 0) |
+                (TEX_FLAG_GXM_SWIZZLED if self.layout_swizzled else 0))
 
 
 def _tex_dim_field(value: int, lo: int, hi: int, bias: int, member: str,
@@ -479,8 +500,10 @@ def parse_tex(data: bytes, member: str, entry_index: int) -> TexInfo:
 
     The Switch payload is Tegra block-linear (512-byte GOBs, SwizzleTable sectors, a
     power-of-two block height).  `tools/mhxx/tex_blocklinear.py` copies every BC block to
-    its row-major place without decoding; GXM is then given the tight bytes and must use
-    InitLinear.  Every level's stored size is checked against the mip table (including the
+    its row-major place without decoding.  This return value stays the tight row-major
+    stream the alpha-mask/cutout classifiers read; the final blob is permuted to GXM's
+    native block order by nativeize_textures() before it is written.  Every level's stored
+    size is checked against the mip table (including the
     512-byte minimum mip), so a source padded size is never mistaken for w*h*bpp.
 
       +0x00  'TEX\0'
@@ -2562,6 +2585,43 @@ def parse_skin_header(text: str):
 # blob / C header / manifest
 # --------------------------------------------------------------------------------------
 
+def nativeize_textures(textures: list[TexInfo]) -> None:
+    """Give every selected sheet its final GXM swizzled level 0, in place.
+
+    `parse_tex()` deliberately keeps returning the tight row-major bytes: the alpha-mask and
+    cutout classifiers read THAT stream and their thresholds must not move.  The permutation
+    happens here, once, after the slots are chosen and before any blob is written.  It is
+    length-preserving and block-for-block, so order/byte counts/role flags are unchanged;
+    the only flag that changes is bit 3 (GXM_SWIZZLED).  A sheet that cannot be proved
+    (unsupported format/size, wrong length, non-invertible mapping, changed BC block) raises
+    and refuses the pack -- there is no legacy-linear fallback.
+    """
+    for tex in textures:
+        if tex.layout_swizzled:
+            continue
+        try:
+            swizzled = _tex_gxm.swizzle_level(tex.level0, tex.width, tex.height,
+                                              tex.format_name)
+            restored = _tex_gxm.unswizzle_level(swizzled, tex.width, tex.height,
+                                                 tex.format_name)
+            profile = _tex_gxm.layout_profile(tex.width, tex.height, tex.format_name)
+        except _tex_gxm.TexGxmError as exc:
+            raise PackError(f'{tex.member}: GXM swizzle refused: {exc}') from exc
+        if restored != tex.level0:
+            raise PackError(f'{tex.member}: GXM swizzle round-trip changed BC block bytes')
+        if len(swizzled) != tex.byte_count:
+            raise PackError(f'{tex.member}: GXM-swizzled level 0 is {len(swizzled)} B, '
+                            f'expected {tex.byte_count}')
+        profile_name = profile.get('profile')
+        if profile_name != TEX_LAYOUT_PROFILE:
+            raise PackError(f'{tex.member}: layout profile {profile_name!r} is not '
+                            f'{TEX_LAYOUT_PROFILE!r}')
+        tex.gxm_level0 = swizzled
+        tex.gxm_sha256 = sha256(swizzled)
+        tex.layout_profile = profile
+        tex.layout_swizzled = True
+
+
 def pack_blob(meshes: list[MeshBuild], textures: list[TexInfo]) -> tuple[bytearray, list[int]]:
     blob = bytearray()
 
@@ -2581,9 +2641,18 @@ def pack_blob(meshes: list[MeshBuild], textures: list[TexInfo]) -> tuple[bytearr
         blob.extend(struct.pack(f'<{len(mesh.indices)}H', *mesh.indices))
     texture_offsets = []
     for tex in textures:
+        # v56: the blob carries the FINAL GXM block order.  A sheet that was never
+        # nativeized is refused here instead of silently writing the legacy row-major bytes
+        # PSV GXM rejects (0x805b0009); nothing is guessed or retried.
+        if not tex.layout_swizzled or tex.gxm_level0 is None:
+            raise PackError(f'{tex.member}: no GXM-swizzled level 0; legacy row-major is '
+                            f'refused, not guessed')
+        if len(tex.gxm_level0) != tex.byte_count:
+            raise PackError(f'{tex.member}: GXM-swizzled level 0 is {len(tex.gxm_level0)} B, '
+                            f'expected {tex.byte_count}')
         pad(TEXTURE_ALIGN)
         texture_offsets.append(len(blob))
-        blob.extend(tex.level0)
+        blob.extend(tex.gxm_level0)
     return blob, texture_offsets
 
 
@@ -2636,6 +2705,8 @@ def c_header(blob: bytearray, meshes: list[MeshBuild], textures: list[TexInfo],
         (f'static const unsigned int scene_pack_actor_bridge_prims = '
          f'{stage["actor_bridge_prims"]}u;'),
         '',
+        ('/* v56: six fields, layout unchanged.  flags bit 3 = the bytes are in GXM\'s\n'
+         '   swizzled UBC block order; the renderer refuses a sheet without it. */'),
         f'static const GxmSceneTexture scene_pack_textures[{len(textures)}] = {{',
     ]
     for tex, offset in zip(textures, texture_offsets, strict=True):
@@ -2811,8 +2882,9 @@ def parse_generated_header(text: str):
         raise PackError('generated header: scene_pack_textures initializer not found')
     tex_count = int(tex_block.group(1))
     tex_entries = []
-    # v47: six fields -- data_offset, byte_count, width, height, format, flags
-    # (bit 0 = the sheet's alpha channel IS the image, see tex_is_alpha_mask).
+    # v47: six fields -- data_offset, byte_count, width, height, format, flags.
+    # v56: bit 0 = alpha mask, bit 1 = cutout, bit 2 = sky, bit 3 = GXM swizzled block
+    # order.  The reverse check refuses a header without bit 3.
     tex_pattern = re.compile(r'\{\s*(\d+)u,\s*(\d+)u,\s*(\d+)u,\s*(\d+)u,\s*(\d+)u,'
                              r'\s*(\d+)u\s*\}')
     for match in tex_pattern.finditer(tex_block.group(2)):
@@ -2882,6 +2954,24 @@ def texture_self_check(info: TexInfo, offset: int, blob_bytes: int) -> dict:
         errors.append(f'{info.member}: stored level-0 hash differs from the parsed source')
     if sha256(info.level0) != info.linear_sha256:
         errors.append(f'{info.member}: linearized level-0 hash differs from the parsed block copy')
+    if not info.layout_swizzled or info.gxm_level0 is None:
+        errors.append(f'{info.member}: no GXM-swizzled level 0 (legacy row-major refused)')
+    else:
+        if len(info.gxm_level0) != info.byte_count:
+            errors.append(f'{info.member}: GXM-swizzled level 0 is '
+                          f'{len(info.gxm_level0)} B, byte_count says {info.byte_count}')
+        if sha256(info.gxm_level0) != info.gxm_sha256:
+            errors.append(f'{info.member}: GXM-swizzled level-0 hash differs from the '
+                          f'parsed permutation')
+        try:
+            restored = _tex_gxm.unswizzle_level(info.gxm_level0, info.width, info.height,
+                                                info.format_name)
+        except _tex_gxm.TexGxmError as exc:
+            errors.append(f'{info.member}: GXM swizzle is not invertible: {exc}')
+        else:
+            if restored != info.level0:
+                errors.append(f'{info.member}: unswizzled bytes differ from the tight '
+                              f'row-major BC blocks')
     if offset % TEXTURE_ALIGN:
         errors.append(f'{info.member}: data_offset {offset} is not {TEXTURE_ALIGN}-aligned')
     if offset + info.byte_count > blob_bytes:
@@ -2904,6 +2994,10 @@ def texture_self_check(info: TexInfo, offset: int, blob_bytes: int) -> dict:
         'source_level0_bytes': info.level_sizes[0],
         'raw_sha256': info.raw_sha256,
         'linear_sha256': info.linear_sha256,
+        'gxm_sha256': info.gxm_sha256,
+        'gxm_swizzled_bytes': len(info.gxm_level0) if info.gxm_level0 is not None else 0,
+        'layout_profile': info.layout_profile,
+        'layout_swizzled': bool(info.layout_swizzled),
         'data_offset': offset,
         'data_offset_aligned': True,
         'header_data_size': info.header_data_size,
@@ -2952,6 +3046,11 @@ def check_blob(blob: bytes | bytearray, meshes: list[MeshBuild], textures: list[
             errors.append(f'{tex.member}: texture block exceeds the blob')
         if len(tex.level0) != tex.byte_count:
             errors.append(f'{tex.member}: level0 is {len(tex.level0)} B, '
+                          f'expected {tex.byte_count}')
+        if not tex.layout_swizzled or tex.gxm_level0 is None:
+            errors.append(f'{tex.member}: no GXM-swizzled level 0')
+        elif len(tex.gxm_level0) != tex.byte_count:
+            errors.append(f'{tex.member}: GXM-swizzled level0 is {len(tex.gxm_level0)} B, '
                           f'expected {tex.byte_count}')
     return errors
 
@@ -3082,12 +3181,28 @@ def reverse_parse(header_path: Path, pack_path: Path, meshes: list[MeshBuild],
         if (byte_count, width, height, fmt, flags) != (tex.byte_count, tex.width, tex.height,
                                                        tex.format_code, tex.flags):
             errors.append(f'reverse: texture{i} header fields differ from the source')
-        if sha256(blob[offset:offset + byte_count]) != tex.linear_sha256:
-            errors.append(f'reverse: texture{i} blob hash differs from the deblocked source')
+        if (flags & TEX_FLAG_GXM_SWIZZLED) == 0:
+            errors.append(f'reverse: texture{i} header layout flag is not GXM_SWIZZLED')
+        if not tex.layout_swizzled or tex.gxm_level0 is None:
+            errors.append(f'reverse: texture{i} has no GXM-swizzled source bytes')
+            continue
+        final_bytes = blob[offset:offset + byte_count]
+        if sha256(final_bytes) != tex.gxm_sha256:
+            errors.append(f'reverse: texture{i} blob hash differs from the GXM-swizzled '
+                          f'source')
         if tex.level0_raw == tex.level0 and tex.level_sizes[0] != tex.byte_count:
             errors.append(f'reverse: texture{i} raw/linear bytes are indistinguishable')
-        if blob[offset:offset + byte_count] != tex.level0:
-            errors.append(f'reverse: texture{i} bytes differ from source level 0')
+        if final_bytes != tex.gxm_level0:
+            errors.append(f'reverse: texture{i} bytes differ from the GXM-swizzled source')
+        try:
+            restored = _tex_gxm.unswizzle_level(final_bytes, tex.width, tex.height,
+                                                tex.format_name)
+        except _tex_gxm.TexGxmError as exc:
+            errors.append(f'reverse: texture{i} cannot be unswizzled: {exc}')
+        else:
+            if restored != tex.level0:
+                errors.append(f'reverse: texture{i} unswizzled bytes differ from the '
+                              f'parsed BC blocks')
     # Skin tables: read the generated C arrays back and compare them with the JSON-derived
     # tables byte for byte.  This is the check that the header the C compiler sees really
     # carries the mapping the packer validated.
@@ -3272,6 +3387,10 @@ def main(argv: list[str] | None = None) -> int:
                             + ', '.join(record['name'] for record in plan['dropped']))
         stage_textures = [by_member[member] for member in plan['kept_members']]
         textures = actor_textures + stage_textures
+        # v56: the selected sheets are permuted once, before any blob is written.  The
+        # classifiers above already consumed tex.level0 (tight row-major); parse_tex's
+        # return value is not changed.  Lengths and role flags are preserved.
+        nativeize_textures(textures)
         tex_index_of: dict[tuple[str, int], int] = {}
         for pos, member in enumerate(plan['kept_members']):
             for key in plan['member_keys'][member]:
@@ -3594,10 +3713,16 @@ def main(argv: list[str] | None = None) -> int:
                 },
                 'textures': {
                     'layout': ('Tegra block-linear -> tight row-major BC1/BC3 '
-                               '(tex_blocklinear.py); GXM InitLinear only'),
+                               '(tex_blocklinear.py) -> GXM native swizzled UBC block '
+                               'order (tex_gxm.py); sceGxmTextureInitSwizzled only, '
+                               'flags bit 3 set; legacy row-major refused'),
+                    'layout_profile': TEX_LAYOUT_PROFILE,
                     'source_and_linear_hashes': [
                         {'index': i, 'member': tex.member, 'raw_sha256': tex.raw_sha256,
                          'linear_sha256': tex.linear_sha256,
+                         'gxm_sha256': tex.gxm_sha256,
+                         'gxm_swizzled_bytes': tex.byte_count,
+                         'layout_profile': tex.layout_profile,
                          'source_level0_bytes': tex.level_sizes[0],
                          'linear_bytes': tex.byte_count, 'flags': tex.flags}
                         for i, tex in enumerate(textures)],
@@ -3760,6 +3885,11 @@ def main(argv: list[str] | None = None) -> int:
                 'source_level0_bytes': tex.level_sizes[0],
                 'raw_sha256': tex.raw_sha256,
                 'linear_sha256': tex.linear_sha256,
+                'gxm_sha256': tex.gxm_sha256,
+                'gxm_swizzled_bytes': (len(tex.gxm_level0)
+                                       if tex.gxm_level0 is not None else 0),
+                'layout_profile': tex.layout_profile,
+                'layout_flag': TEX_FLAG_GXM_SWIZZLED,
                 'flags': tex.flags,
                 'data_offset': offset,
                 'mip_levels': tex.levels,
@@ -3855,6 +3985,12 @@ def main(argv: list[str] | None = None) -> int:
             'textures_linearized': all(len(tex.level0) == tex.byte_count and
                                        sha256(tex.level0) == tex.linear_sha256
                                        for tex in textures),
+            'textures_gxm_swizzled': all(
+                tex.layout_swizzled and tex.gxm_level0 is not None and
+                len(tex.gxm_level0) == tex.byte_count and
+                sha256(tex.gxm_level0) == tex.gxm_sha256 for tex in textures),
+            'texture_gxm_layout_flags': all(
+                (tex.flags & TEX_FLAG_GXM_SWIZZLED) != 0 for tex in textures),
             'skin_rows_equal_mesh0_vertex_count':
                 len(skin.rows) == SKIN_STRIDE_OUT * len(monster.verts),
             'skin_f32_rows_equal_mesh0_vertex_count':
@@ -4047,13 +4183,17 @@ def main(argv: list[str] | None = None) -> int:
                   f'bytes={check["byte_count"]} == w*h*bpp={check["expected_byte_count"]} '
                   f'off={check["data_offset"]} ('
                   f'{check["data_offset"] % TEXTURE_ALIGN == 0}): ok={check["ok"]}')
+        gxm_ok = manifest['checks']['textures_gxm_swizzled']
+        flag_ok = manifest['checks']['texture_gxm_layout_flags']
+        print(f'  texture layout: GXM-swizzled {gxm_ok} ({len(textures)} sheets), layout '
+              f'flag on every slot {flag_ok}; legacy row-major refused')
         if reverse_errors:
             for line in reverse_errors:
                 eprint(f'REVERSE CHECK FAILED: {line}')
             return 1
         print(f'  reverse parse of {header_path.name} -> {pack_path.name}: OK')
         print(f'  reverse: {len(meshes)} meshes, {len(textures)} textures, '
-              f'indices and texture bytes agree')
+              f'indices agree and GXM-swizzled texture bytes agree (unswizzle == linear)')
         print(f'  reverse: skin tables agree ({len(skin.rows) // SKIN_STRIDE_OUT} rows, '
               f'{len(skin.weights_f32) // 4} f32 rows, {skin.node_count} pivots, '
               f'{skin.node_count} parents; asset/derived/unknown '

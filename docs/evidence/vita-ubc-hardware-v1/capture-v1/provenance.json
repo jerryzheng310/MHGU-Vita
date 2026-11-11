@@ -1,0 +1,44 @@
+{
+  "user_request": "实机日志提示romfs empty；aot.log实机，aot1.log模拟器；修复问题并清理历史包袱",
+  "captures": [
+    {
+      "source": "debug/aot.log",
+      "origin": "real PSV, explicitly identified by user",
+      "snapshot": "docs/evidence/vita-ubc-hardware-v1/capture-v1/psv-aot.log",
+      "bytes": 9723,
+      "sha256": "44f4830b49d23d4e8a15d1d976525808439d5984039cf9d613a89fbe4a3f12e5",
+      "mtime_ns": 1794432431536309087,
+      "selected_lines": [
+        "[aot-main] aot diagnostic-v55 scene probe (FROZEN accepted binding:",
+        "[gxm-scene] pack staged base=70500000 bytes=18993152 (meshes=44 textures=46)",
+        "[gxm-scene] skin self-check t=0: pose==T(pivot) 52/56 (max |d|=0.000), skin matrix identity 52/56 (max |S-I|=0.000), posed pivot != rest pivot on 4 nodes, vertices bit-identical 9816/10512 (m[gxm-scene] overlay block: sky quad 6 verts in clip space, gizmo 6 verts (3 lines), white tile 8x8 BC1, sky gradient 8x64 RGBA",
+        "[gxm-scene] white tile 8x8 UBC1_ABGR init linear rc=0x805b0009",
+        "[gxm-scene] white tile unavailable: axis gizmo disabled, scene unchanged",
+        "[gxm-scene] tex0 data=8130abc0 offset=2875392 (tight row-major, deblocked offline)",
+        "[gxm-scene] tex0 init linear rc=0x805b0009 (linear-only; the source is already linearized, no swizzled fallback)",
+        "[gxm-scene] tex0 refused and no white tile to substitute: scene aborts",
+        "[aot-main] scene not shown: result=1",
+        "[res-screen] frame buffer kind=155222112 uid=1073807809 base=0x61100000",
+        "[res-screen] message shown: 960x544 image 512x128 at (224,208), fb uid=1073807809 kept"
+      ],
+      "contains_romfs_empty_literal": false
+    },
+    {
+      "source": "debug/aot1.log",
+      "origin": "simulator, explicitly identified by user",
+      "snapshot": "docs/evidence/vita-ubc-hardware-v1/capture-v1/simulator-aot.log",
+      "bytes": 33010,
+      "sha256": "e234fe386dc2666f1c88ab27c47e0c10fb83532ade117a45067fb9968583a9ac",
+      "mtime_ns": 1794432480636305510,
+      "selected_lines": [
+        "[aot-main] aot diagnostic-v55 scene probe (FROZEN accepted binding:",
+        "[gxm-scene] pack staged base=70400000 bytes=18993152 (meshes=44 textures=46)",
+        "[gxm-scene] skin self-check t=0: pose==T(pivot) 52/56 (max |d|=0.000), skin matrix identity 52/56 (max |S-I|=0.000), posed pivot != rest pivot on 4 nodes, vertices bit-identical 9816/10512 (m[gxm-scene] overlay block: sky quad 6 verts in clip space, gizmo 6 verts (3 lines), white tile 8x8 BC1, sky gradient 8x64 RGBA",
+        "[gxm-scene] white tile 8x8 UBC1_ABGR init linear rc=0x0",
+        "[gxm-scene] tex0 data=812cdbc0 offset=2875392 (tight row-major, deblocked offline)",
+        "[gxm-scene] tex0 init linear rc=0x0 (linear-only; the source is already linearized, no swizzled fallback)"
+      ],
+      "contains_romfs_empty_literal": false
+    }
+  ]
+}

@@ -21,7 +21,7 @@
 | 资源转换 | Switch TEX／MOD → GXM 可采样格式与属性 | TEX 解析与 BC1/3/4/5/BC7 解码已实测（`tools/mhxx/switch_tex.py`）；纹理编码线见 textures.md |
 | 渲染器 | GXM：depth／blend／alpha test／cull／viewport／scissor／RT／draw | `native_gxm` 承担初始化与 context 所有权；`gxm_menu` 有RT＋shader＋quad＋文字的日志／画面记录，尚无已核来源的PSV成功验收 |
 | 材质库 | 每材质族一套 Cg shader＋uniform 语义映射 | 未实现 |
-| 呈现 | display queue ＋ `sceDisplaySetFrameBuf` | 探针使用960×544；已知v53／v54实机启动失败，Scene55轻量入口待验；模拟器呈现不能当作实机证明 |
+| 呈现 | display queue ＋ `sceDisplaySetFrameBuf` | 探针使用960×544；v55实机已进main／GXM，但UBC Linear失败，无3D呈现；v56新采样待验 |
 
 ## 已确认的 em071 身体／骨线拟合方法
 
@@ -48,9 +48,11 @@
 动作仍是明确标记的 `procedural`，LMT原版动作另行解决；推导权重只作为历史备选保留。
 
 当前场景以m24d/a01五MOD为静态主体，c00/c01读取SDL位置；原生FVF的UV0与MRL主色表逐项绑定，
-Switch BC块离线去块后交给GXM线性采样。天空／远景先画、不写深度；主体写深度；已识别alpha遮罩后画。
+Switch BC块离线去Tegra块序后，再转GXM块级swizzle；GPU从mapped staging采样，资产只使用InitSwizzled，失败不换白块。
+天空／远景先画、不写深度；主体写深度；已识别alpha遮罩后画。
 可玩核心包围盒仅用于镜头与统一缩放，不是已解的原版区域边界；草、完整环境与材质效果未还原。
-本轮VPK仅通过主机产物检查，画面待用户实机验收。见[场景整合证据](evidence/scene-native-layout-v1/README.md)。
+Scene56通过主机产物检查，新Swizzled路径及画面待用户实机验收。见[实机UBC故障与修正](evidence/vita-ubc-hardware-v1/README.md)；
+[场景整合证据](evidence/scene-native-layout-v1/README.md)保留最初UV／材质／SDL来源。
 
 证据：`evidence/scene-native-layout-v1/accepted-v53-capture-v1/aot.log`及同目录`accepted-state.json`，
 来自用户提供的`debug/aot.log`实际字节；[原始权重研究与失败记录](evidence/switch-mod-binding-v1/README.md)保留不改判。

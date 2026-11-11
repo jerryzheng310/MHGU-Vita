@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json\nout=Path(\"docs/evidence/vita-ubc-hardware-v1/capture-v1\");R=[]\nfor src,origin,name in ((\"debug/aot.log\",\"real PSV, explicitly identified by user\",\"psv-aot.log\"),(\"debug/aot1.log\",\"simulator, explicitly identified by user\",\"simulator-aot.log\")):\n p=Path(src);b=p.read_bytes();s=p.stat()\n with (out/name).open(\"xb\") as f:f.write(b)\n lines=b.decode(errors=\"replace\").splitlines();interesting=[x for x in lines if any(k in x for k in (\"aot diagnostic-\",\"pack staged base=\",\"white tile\",\"tex0 data=\",\"tex0 init\",\"tex0 refused\",\"scene not shown\",\"res-screen\",\"romfs\"))]\n R.append({\"source\":src,\"origin\":origin,\"snapshot\":str(out/name),\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"mtime_ns\":s.st_mtime_ns,\"selected_lines\":interesting,\"contains_romfs_empty_literal\":b\"romfs empty\" in b.lower()})\nwith (out/\"provenance.json\").open(\"x\") as f:json.dump({\"user_request\":\"\u5b9e\u673a\u65e5\u5fd7\u63d0\u793aromfs empty\uff1baot.log\u5b9e\u673a\uff0caot1.log\u6a21\u62df\u5668\uff1b\u4fee\u590d\u95ee\u9898\u5e76\u6e05\u7406\u5386\u53f2\u5305\u88b1\",\"captures\":R},f,indent=2,ensure_ascii=False)\nprint(json.dumps(R,indent=2,ensure_ascii=False))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-11T21:34:33.337508Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

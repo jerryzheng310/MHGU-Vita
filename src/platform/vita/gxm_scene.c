@@ -113,13 +113,16 @@
  *   stick orbits, L/R triggers zoom and L+R+START exits.  The user accepted the DEFORMATION
  *   fit, not a proof that these are the original game joints.
  *
- * Native integration (same v54 stamp): actor indices are five per-material batches over one
- * dynamic skin stream; stage is the fixed m24d/a01 five-MOD arc with SDL placement; every
- * sheet is already tight row-major BC1/BC3 (Tegra block-linear removed offline) and is
- * uploaded with sceGxmTextureInitLinear only, no swizzled fallback.  Scene sheets use
- * REPEAT; the CPU gradient and white tile keep CLAMP.  Opaque draws never blend; BC3
- * white-alpha masks and BC1 3-colour cutouts are the only blended passes.  Grass, items,
- * effects, fog/lightmap and full material-alpha rules remain unimplemented.
+ * Native integration (same v54 stamp, v56 texture/UI fix): actor indices are five
+ * per-material batches over one dynamic skin stream; stage is the fixed m24d/a01 five-MOD
+ * arc with SDL placement.  Every TEX level 0 is de-block-linearized offline and then
+ * block-swizzled into GXM's native UBC order (tools/mhxx/tex_gxm.py); the runtime binds
+ * each sheet from the already-mapped staged pack base with InitSwizzled only.  A sheet
+ * without layout flag bit 3 is refused: no InitLinear retry and no white-tile substitution.
+ * Scene sheets use REPEAT; the CPU gradient and the optional white gizmo utility keep
+ * CLAMP.  Opaque draws never blend; BC3 white-alpha masks and BC1 3-colour cutouts are the
+ * only blended passes.  Grass, items, effects, fog/lightmap and full material-alpha rules
+ * remain unimplemented.
  */
 #include <psp2/ctrl.h>
 #include <psp2/display.h>
@@ -177,15 +180,16 @@
 #define GS_BG 0x1Eu
 
 /* v41 overlay: one CPU-written block holding the sky quad, the gizmo lines and an 8x8 white
- * BC1 tile.  Everything in it is static after init, so one small block serves all three.
- * The tile sits on a 4096-byte offset like every pack texture, so its GXM alignment cannot
- * depend on a guess. */
+ * RGBA8 utility tile.  Everything in it is static after init, so one small block serves all
+ * three.  The tile sits on a 4096-byte offset like every pack texture, so its GXM alignment
+ * cannot depend on a guess.  v56: the utility is RGBA8 linear (256 B, 4096..4352) and is
+ * only for the optional gizmo; it is never an asset-texture substitute. */
 #define GS_OVERLAY_BYTES 0x3000u
 #define GS_SKY_VERTICES 6u                    /* the quad as two triangles (u16 indexed) */
 #define GS_GIZMO_VERTICES 6u                  /* three lines, two vertices each */
 #define GS_GIZMO_AXES 3u
 #define GS_WHITE_TEX_EDGE 8u
-#define GS_WHITE_TEX_BYTES 32u                /* 8x8 BC1: 2x2 blocks x 8 B */
+#define GS_WHITE_TEX_BYTES 256u               /* 8x8 RGBA8: 64 texels x 4 B */
 #define GS_OVL_SKY_VERT 0u
 #define GS_OVL_SKY_INDEX (GS_OVL_SKY_VERT + GS_SKY_VERTICES * GS_VERTEX_BYTES)
 #define GS_OVL_GIZMO_VERT 192u
@@ -221,6 +225,37 @@
 #define GS_GIZMO_Y1 72.0f
 
 extern void mhgu_aot_log_line(const char *line);
+
+/* v56: one honest, read-only failure record for the on-screen diagnostic.  The screen has
+ * room for a few rendered lines, so the SDK code comes FIRST and the texture name/stage
+ * after it; the full record is always in aot.log.  Cleared at the start of every show and
+ * filled only by a real refusal (InitSwizzled/filter/address rc, layout flag, bounds) --
+ * never by an asset substitute and never with a fabricated code. */
+#define GS_FAIL_DETAIL_MAX 128u
+static char s_fail_detail[GS_FAIL_DETAIL_MAX];
+
+static void gs_fail_clear(void) {
+    s_fail_detail[0] = '\0';
+}
+
+static void gs_fail_setf(const char *fmt, ...) {
+    va_list ap;
+
+    va_start(ap, fmt);
+    (void)sceClibVsnprintf(s_fail_detail, sizeof s_fail_detail, fmt, ap);
+    va_end(ap);
+    s_fail_detail[sizeof s_fail_detail - 1u] = '\0';
+}
+
+static void gs_fail_texture(unsigned int index, const char *name, const char *stage, int rc) {
+    gs_fail_setf("rc=0x%08x tex%u %s %s", (unsigned)rc, index,
+                 name != NULL ? name : "(unnamed)", stage);
+}
+
+const char *gxm_scene_last_failure(void) {
+    return s_fail_detail[0] != '\0' ? s_fail_detail
+                                   : "scene failed; see ux0:/data/mhxx/aot.log";
+}
 
 /* sceClibVsnprintf walks the va_list linearly, but AAPCS puts a double that comes FIRST in the
  * variadic list into an 8-byte-aligned slot and leaves a 4-byte hole in front of it.  From that
@@ -334,7 +369,7 @@ enum {
     GS_IDX_PACK,
     GS_IDX_SKIN,   /* dynamic mesh0 vertices posed on the CPU every frame */
     GS_IDX_BONES,  /* dynamic bone-line vertices + their u16 index list */
-    GS_IDX_OVERLAY, /* v41 sky quad + gizmo lines + white BC1 tile (written once) */
+    GS_IDX_OVERLAY, /* v41 sky quad + gizmo lines + 8x8 RGBA8 utility tile (written once) */
     GS_IDX_UBUF,
     GS_IDX_VUSSE,
     GS_IDX_FUSSE,
@@ -393,7 +428,7 @@ static bool s_overlay_layout_logged;
  * it moved the whole skeleton to y<0/z<0.  The bone lines now multiply mesh0's model matrix
  * (see gs_draw_bones): the fixed pivots are what puts them in the body. */
 static bool s_stage_logged;
-static SceGxmTexture s_white_tex;  /* 8x8 BC1, all white: lets the tint be the colour */
+static SceGxmTexture s_white_tex;  /* 8x8 RGBA8 utility: lets the tint be the colour */
 static bool s_white_tex_ready;     /* false only if GXM refused the tile: gizmo is skipped */
 static SceGxmTexture s_sky_tex;    /* v43: 8x64 U8U8U8U8, filled by the CPU */
 static bool s_sky_tex_ready;       /* false only if GXM refused the gradient */
@@ -1472,45 +1507,78 @@ static SceGxmTextureFormat gs_tex_format(unsigned int format) {
 }
 
 static bool gs_tex_init(SceGxmTexture *tex, const GxmSceneTexture *t, unsigned int index,
-                        const unsigned char *blob, const char *name) {
-    const unsigned char *data = blob + t->data_offset;
+                        const unsigned char *staged_base, unsigned int staged_blob_bytes,
+                        const char *name) {
+    const unsigned char *data;
     SceGxmTextureFormat fmt = gs_tex_format(t->format);
+    unsigned int offset = t->data_offset;
+    unsigned int count = t->byte_count;
     int rc;
 
     memset(tex, 0, sizeof *tex);
-    /* One line per sheet: the pack's level 0 is already the tight row-major BC stream the
-     * offline de-block-linearizer produced, so GXM gets exactly those bytes as linear. */
+    /* v56: only a sheet the packer proved and marked (flags bit 3) reaches InitSwizzled.
+     * A legacy tight row-major sheet is refused HERE: no InitLinear retry, no white
+     * substitute, and the failure detail keeps the stage and the texture name. */
+    if ((t->flags & GS_TEX_FLAG_GXM_SWIZZLED) == 0u) {
+        gs_fail_setf("local tex%u %s: layout flag absent; SDK not called", index,
+                     name != NULL ? name : "(unnamed)");
+        gs_log("[gxm-scene] tex%u %s flags=%u: layout flag absent (legacy row-major); "
+               "refused, no linear retry", index, name != NULL ? name : "(unnamed)",
+               t->flags);
+        return false;
+    }
+    if (staged_base == NULL) {
+        gs_fail_setf("local tex%u %s: staged base NULL; SDK not called", index,
+                     name != NULL ? name : "(unnamed)");
+        gs_log("[gxm-scene] tex%u %s: staged base is NULL", index,
+               name != NULL ? name : "(unnamed)");
+        return false;
+    }
+    /* Subtraction, not offset+count: a wrapped 32-bit sum must not pass. */
+    if (offset > staged_blob_bytes || count > staged_blob_bytes - offset) {
+        gs_fail_setf("local tex%u %s: data outside staged pack; SDK not called", index,
+                     name != NULL ? name : "(unnamed)");
+        gs_log("[gxm-scene] tex%u %s: bounds offset=%u count=%u staged=%u (refused)",
+               index, name != NULL ? name : "(unnamed)", offset, count, staged_blob_bytes);
+        return false;
+    }
+    data = staged_base + offset;
     gs_log("[gxm-scene] tex%u %s %ux%u %s bytes=%u flags=%u", index,
            name != NULL ? name : "(unnamed)", (unsigned)t->width, (unsigned)t->height,
-           t->format == 1u ? "UBC1_ABGR (BC1)" : "UBC3_ABGR (BC3)", t->byte_count,
-           t->flags);
-    gs_log("[gxm-scene] tex%u data=%08x offset=%u (tight row-major, deblocked offline)",
-           index, (unsigned)(uintptr_t)data, t->data_offset);
+           t->format == 1u ? "UBC1_ABGR (BC1)" : "UBC3_ABGR (BC3)", count, t->flags);
+    gs_log("[gxm-scene] tex%u staged base=%08x blob=%u offset=%u count=%u data=%08x "
+           "end=%08x", index, (unsigned)(uintptr_t)staged_base, staged_blob_bytes, offset,
+           count, (unsigned)(uintptr_t)data, (unsigned)(uintptr_t)(data + count));
 
-    rc = sceGxmTextureInitLinear(tex, data, fmt, t->width, t->height, 1u);
-    gs_log("[gxm-scene] tex%u init linear rc=0x%x (linear-only; the source is already "
-           "linearized, no swizzled fallback)", index, (unsigned)rc);
+    rc = sceGxmTextureInitSwizzled(tex, data, fmt, t->width, t->height, 1u);
+    gs_log("[gxm-scene] tex%u init swizzled rc=0x%x (native GXM UBC block order; no "
+           "linear retry)", index, (unsigned)rc);
     if (rc != 0) {
+        gs_fail_texture(index, name, "InitSwizzled", rc);
         return false;
     }
     rc = sceGxmTextureSetMinFilter(tex, SCE_GXM_TEXTURE_FILTER_LINEAR);
     if (rc != 0) {
+        gs_fail_texture(index, name, "SetMinFilter", rc);
         gs_log("[gxm-scene] tex%u min filter rc=0x%x", index, (unsigned)rc);
         return false;
     }
     rc = sceGxmTextureSetMagFilter(tex, SCE_GXM_TEXTURE_FILTER_LINEAR);
     if (rc != 0) {
+        gs_fail_texture(index, name, "SetMagFilter", rc);
         gs_log("[gxm-scene] tex%u mag filter rc=0x%x", index, (unsigned)rc);
         return false;
     }
     /* Scene UVs are original tiled data (negative / >1), so sampling must repeat. */
     rc = sceGxmTextureSetUAddrMode(tex, SCE_GXM_TEXTURE_ADDR_REPEAT);
     if (rc != 0) {
+        gs_fail_texture(index, name, "SetUAddrMode REPEAT", rc);
         gs_log("[gxm-scene] tex%u u addr rc=0x%x", index, (unsigned)rc);
         return false;
     }
     rc = sceGxmTextureSetVAddrMode(tex, SCE_GXM_TEXTURE_ADDR_REPEAT);
     if (rc != 0) {
+        gs_fail_texture(index, name, "SetVAddrMode REPEAT", rc);
         gs_log("[gxm-scene] tex%u v addr rc=0x%x", index, (unsigned)rc);
         return false;
     }
@@ -1531,9 +1599,9 @@ static void gs_vertex_write(float *dst, float x, float y, float z, float u, floa
 }
 
 /* Fills the overlay block once: the full-panel sky quad in clip space (so its mvp is the
- * identity), the three world-space unit axes of the gizmo, and an 8x8 BC1 tile that is
- * white in every texel -- the fragment program multiplies the sampled texel by `tint`, so a
- * white tile is what makes the tint the colour of the line. */
+ * identity), the three world-space unit axes of the gizmo, and an 8x8 RGBA8 utility tile
+ * that is white in every texel -- the fragment program multiplies the sampled texel by
+ * `tint`, so a white tile is what makes the tint the colour of the line. */
 static void gs_overlay_layout(void);
 
 static void gs_overlay_init(void) {
@@ -1574,19 +1642,9 @@ static void gs_overlay_init(void) {
         gizmo_index[i] = (unsigned short)(i & 1u);
     }
 
-    /* BC1 4x4 block: colour0 = colour1 = 0xFFFF (white, opaque) and four zero index bytes,
-     * so every texel in the tile is colour0.  All-white bytes are also layout-agnostic: a
-     * swizzled fallback reads the same values. */
-    for (i = 0u; i < GS_WHITE_TEX_BYTES; i += 8u) {
-        white[i + 0u] = 0xFFu;
-        white[i + 1u] = 0xFFu;
-        white[i + 2u] = 0xFFu;
-        white[i + 3u] = 0xFFu;
-        white[i + 4u] = 0x00u;
-        white[i + 5u] = 0x00u;
-        white[i + 6u] = 0x00u;
-        white[i + 7u] = 0x00u;
-    }
+    /* v56: 8x8 RGBA8 utility tile, 256 opaque white bytes.  The old 8x8 BC1 block is gone:
+     * a real asset sheet is never initialised from this tile. */
+    memset(white, 0xFF, GS_WHITE_TEX_BYTES);
 
     /* v45 gizmo backdrop: the gizmo box as two triangles in CLIP space (its mvp is the
      * identity, exactly like the sky quad), one pixel of slack on every side.  Panel y grows
@@ -1641,7 +1699,7 @@ static void gs_overlay_init(void) {
         }
     }
     gs_log("[gxm-scene] overlay block: sky quad %u verts in clip space, gizmo %u verts "
-           "(%u lines), white tile %ux%u BC1, sky gradient %ux%u RGBA",
+           "(%u lines), white tile %ux%u RGBA8, sky gradient %ux%u RGBA",
            GS_SKY_VERTICES, GS_GIZMO_VERTICES, GS_GIZMO_AXES,
            (unsigned)GS_WHITE_TEX_EDGE, (unsigned)GS_WHITE_TEX_EDGE,
            (unsigned)GS_SKY_GRAD_W, (unsigned)GS_SKY_GRAD_H);
@@ -1681,16 +1739,19 @@ static void gs_overlay_layout(void) {
                  : "OVERLAP between ranges -- a draw can read another range's bytes");
 }
 
-/* The gizmo's tint tile goes through the same two-step init as every pack texture. */
+/* v56: the gizmo utility is an 8x8 RGBA8 linear texture (256 B, all white).  Real RGBA8
+ * linear already returned 0x0 on the PSV (the sky gradient), so this no longer depends on a
+ * small UBC probe.  It is optional decoration: if GXM refuses it the gizmo is skipped and
+ * the scene continues; it is NEVER used in place of an asset sheet. */
 static bool gs_white_tex_init(void) {
     const unsigned char *data =
         (const unsigned char *)s_blks[GS_IDX_OVERLAY].base + GS_OVL_WHITE_TEX;
     int rc;
 
     memset(&s_white_tex, 0, sizeof s_white_tex);
-    rc = sceGxmTextureInitLinear(&s_white_tex, data, SCE_GXM_TEXTURE_FORMAT_UBC1_ABGR,
+    rc = sceGxmTextureInitLinear(&s_white_tex, data, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_RGBA,
                                  GS_WHITE_TEX_EDGE, GS_WHITE_TEX_EDGE, 1u);
-    gs_log("[gxm-scene] white tile %ux%u UBC1_ABGR init linear rc=0x%x",
+    gs_log("[gxm-scene] white utility %ux%u RGBA8 init linear rc=0x%x",
            (unsigned)GS_WHITE_TEX_EDGE, (unsigned)GS_WHITE_TEX_EDGE, (unsigned)rc);
     if (rc != 0) {
         return false;
@@ -2150,8 +2211,9 @@ static bool gs_sky_tex_init(void) {
 }
 
 /* The sky: the CPU gradient on the full-panel quad, drawn before any 3D content with both
- * depth test and depth write off, so nothing can be behind it and it writes nothing.  No
- * pack texture is involved any more (v43): the pack is two textures, monster + ground. */
+ * depth test and depth write off, so nothing can be behind it and it writes nothing.  v43
+ * removed the old single-sheet sky quad; v56 keeps this U8U8U8U8 linear gradient unchanged
+ * as the layer behind the packed sky/cloud/haze sheets. */
 static int gs_draw_sky(const GxmScenePack *pack, const SceGxmTexture *textures) {
     const unsigned char *base = (const unsigned char *)s_blks[GS_IDX_OVERLAY].base;
     const unsigned short *indices =
@@ -2695,17 +2757,22 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
     bool combo_now;
     int rc;
 
+    gs_fail_clear();
     if (pack == NULL || pack->blob == NULL || pack->meshes == NULL || pack->mesh_count == 0u ||
         pack->textures == NULL || pack->texture_count == 0u ||
         pack->mesh_count > GS_MAX_MESHES ||
         pack->texture_count > GXM_SCENE_TEXTURE_COUNT) {
         gs_log("[gxm-scene] invalid pack (meshes=%u textures=%u)", pack != NULL ? pack->mesh_count : 0u,
                pack != NULL ? pack->texture_count : 0u);
+        gs_fail_setf("pack invalid: meshes=%u textures=%u",
+                     pack != NULL ? pack->mesh_count : 0u,
+                     pack != NULL ? pack->texture_count : 0u);
         return GXM_SCENE_UNAVAILABLE;
     }
 
     if (pack->actor_batches == NULL || pack->actor_batch_count == 0u) {
         gs_log("[gxm-scene] pack carries no actor material batches -> scene refused");
+        gs_fail_setf("pack carries no actor material batches");
         return GXM_SCENE_UNAVAILABLE;
     }
 
@@ -2761,11 +2828,13 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
         } else {
             gs_log("[gxm-scene] ngx_start failed rc=0x%x", (unsigned)r.platform_error);
         }
+        gs_fail_setf("GXM init (ngx_start) rc=0x%08x", (unsigned)r.platform_error);
         return GXM_SCENE_UNAVAILABLE;
     }
     r = ngx_borrow_begin(&s_ctx);
     if (r.status != MHGU_AOT_OK) {
         gs_log("[gxm-scene] borrow_begin failed rc=0x%x", (unsigned)r.platform_error);
+        gs_fail_setf("GXM init (borrow_begin) rc=0x%08x", (unsigned)r.platform_error);
         return GXM_SCENE_UNAVAILABLE;
     }
     s_borrowed = true;
@@ -3005,34 +3074,23 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
         s_tint_comp = 4u;
     }
 
-    /* 4. Textures: level 0 of the packed original BC bytes.
+    /* 4. Textures: the packed level 0 is already in GXM's native UBC block order.
      *
-     * v46: a refused sheet no longer cancels the whole probe.  The pack now carries 42 sheets
-     * including the first non-square ones this pipeline has ever shipped (1024x512, 512x1024,
-     * 128x64), and losing the run because GXM declined one of them would cost a device round
-     * trip to learn what the other 41 look like.  A refused slot is initialised from the white
-     * tile instead, so the mesh that samples it draws flat white -- impossible to miss on
-     * screen -- and the count is logged as well as the per-sheet rc. */
-    unsigned int refused = 0u;
-
+     * v56: the data pointer is the already-mapped staging block plus the pack offset, not
+     * pack->blob (.rodata).  v46's white-tile substitution is GONE: a refused sheet keeps
+     * its real SDK rc/name/stage in gxm_scene_last_failure() and the scene returns failure.
+     * There is no InitLinear attempt and no layout retry. */
     for (i = 0u; i < pack->texture_count; i++) {
-        if (gs_tex_init(&textures[i], &pack->textures[i], i, pack->blob,
-                        pack->texture_names != NULL ? pack->texture_names[i] : NULL)) {
+        const char *tn = pack->texture_names != NULL ? pack->texture_names[i] : NULL;
+
+        if (gs_tex_init(&textures[i], &pack->textures[i], i,
+                        (const unsigned char *)s_blks[GS_IDX_PACK].base,
+                        pack->blob_bytes, tn)) {
             continue;
         }
-        if (!s_white_tex_ready) {
-            gs_log("[gxm-scene] tex%u refused and no white tile to substitute: scene aborts",
-                   i);
-            return gs_teardown(false);
-        }
-        textures[i] = s_white_tex;
-        refused++;
-        gs_log("[gxm-scene] tex%u REFUSED by GXM (linearized source): drawn as the white "
-               "tile, that mesh will be flat white", i);
-    }
-    if (refused != 0u) {
-        gs_log("[gxm-scene] textures refused and substituted: %u of %u", refused,
-               pack->texture_count);
+        gs_log("[gxm-scene] tex%u %s refused: scene aborts (InitSwizzled only; no linear "
+               "retry, no white substitute)", i, tn != NULL ? tn : "(unnamed)");
+        return gs_teardown(false);
     }
     if (pack->textures_truncated != 0u) {
         gs_log("[gxm-scene] textures truncated: %u (the pack's slot/byte budget cut them; "

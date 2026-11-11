@@ -1,0 +1,20 @@
+{"url": "https://raw.githubusercontent.com/Rinnegatamante/vitaGL/master/source/textures.c", "bytes": 85138, "sha256": "3a6a4d46aba5c47810ee77300fd3f0337f3580d63fc9028971992b80eac27279", "saved": "build/vita-scene/ubc-hardware-v1/public-sources/vitagl-textures.c", "headers": {"ETag": "\"67ea6ab84453afe59477c0688321e462d0f1e0520acf7b3103376b5e34719006\"", "Last-Modified": null}}
+matching_lines 18
+782: 		tex_format = SCE_GXM_TEXTURE_FORMAT_UBC1_ABGR;
+788: 		tex_format = SCE_GXM_TEXTURE_FORMAT_UBC3_ABGR;
+1429: 			tex_format = SCE_GXM_TEXTURE_FORMAT_UBC1_ABGR;
+1434: 			tex_format = SCE_GXM_TEXTURE_FORMAT_UBC2_ABGR;
+1439: 			tex_format = SCE_GXM_TEXTURE_FORMAT_UBC3_ABGR;
+1460: 			tex_format = SCE_GXM_TEXTURE_FORMAT_UBC4_R;
+1463: 			tex_format = SCE_GXM_TEXTURE_FORMAT_UBC5_GR;
+1510: 					tex_format = SCE_GXM_TEXTURE_FORMAT_UBC1_ABGR;
+1526: 				tex_format = SCE_GXM_TEXTURE_FORMAT_UBC3_ABGR;
+1540: 				tex_format = SCE_GXM_TEXTURE_FORMAT_UBC1_ABGR;
+1554: 				tex_format = SCE_GXM_TEXTURE_FORMAT_UBC3_ABGR;
+1568: 				tex_format = SCE_GXM_TEXTURE_FORMAT_UBC3_ABGR;
+2196: 		if ((fmt >= SCE_GXM_TEXTURE_BASE_FORMAT_PVRT2BPP && fmt <= SCE_GXM_TEXTURE_BASE_FORMAT_UBC3)
+2236: 		if ((fmt >= SCE_GXM_TEXTURE_BASE_FORMAT_PVRT2BPP && fmt <= SCE_GXM_TEXTURE_BASE_FORMAT_UBC3)
+2733: 	case SCE_GXM_TEXTURE_SWIZZLED:
+2734: 		sceGxmTextureInitSwizzled(&new_tex, data, format, width, height, mip_count);
+2736: 	case SCE_GXM_TEXTURE_SWIZZLED_ARBITRARY:
+2737: 		vglInitSwizzledTexture(&new_tex, data, format, width, height, mip_count);

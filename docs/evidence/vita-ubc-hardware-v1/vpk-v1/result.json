@@ -1,0 +1,55 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-ubc-hardware-v1/vpk-v1",
+  "argv": [
+    "python3",
+    "tools/vita/pack_diagnostic_vpk.py",
+    "--eboot",
+    "build/vita-vpk/experimental-v96/eboot.bin",
+    "--sfo",
+    "build/vita-vpk/experimental-v96/sce_sys/param.sfo",
+    "--old-title",
+    "MHGU Vita Scene Probe55",
+    "--new-title",
+    "MHGU Vita Scene Probe56",
+    "--out",
+    "build/vita-vpk/experimental-v96/MHGU-Scene56.vpk",
+    "--gate",
+    "aot diagnostic-v56",
+    "--gate",
+    "GXM-block-swizzled offline",
+    "--gate",
+    "no white substitute",
+    "--gate",
+    "SCENE FAILED",
+    "--gate",
+    "diagnostic scene-only link; unused game AOT not linked; hardware boot unverified"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1270368,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-11T22:47:12.650754Z",
+  "finished_utc": "2026-11-11T22:47:13.720704Z",
+  "elapsed_seconds": 1.06951,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 432,
+    "sha256": "9f5bf8dd6cc01bec6a797719d57ef9bc7bfc08482b148dcaede975ea8229b746"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

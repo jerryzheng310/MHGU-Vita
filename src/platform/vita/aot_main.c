@@ -1,4 +1,4 @@
-// Diagnostic v55 -- the same accepted binding, on the native integrated scene.
+// Diagnostic v56 -- the same accepted binding, on the native integrated scene.
 //
 // Actor: all 10,512 mesh0 vertices keep their original f32 asset weights, direct node rows
 // and own-vertex pivot table; bone edges are measured-only and the pose chain is unchanged.
@@ -10,7 +10,10 @@
 // Stage: fixed stage/m24d/a01.arc, all five MODs (main, a00, c00, c01, sky), c00/c01 placed
 // from their SDL mPos records.  Scene_Material is recorded as excluded (no MRL sheet) and is
 // not drawn.  Every TEX level 0 is de-block-linearized offline (Tegra block-linear -> tight
-// row-major BC1/BC3) and uploaded with TextureInitLinear only; scene sheets use REPEAT.
+// row-major BC1/BC3), then block-swizzled into GXM's native UBC order (tools/mhxx/tex_gxm.py);
+// the renderer binds it with sceGxmTextureInitSwizzled from the staged pack base, with
+// REPEAT.  A sheet without layout flag bit 3 is refused; the white tile is only the optional
+// gizmo utility, never an asset substitute.
 // Passes: sky/distant first without depth writes, opaque with front/back depth writes,
 // alpha masks/cutouts last without depth writes.  The playable-core bbox (main MOD, anchor
 // iseki05) sets the camera's framing; L/R zoom, right stick orbits, CROSS freezes the
@@ -164,10 +167,12 @@ static const GxmScenePack gs_pack = {
     scene_pack_stage_playable_bbox,
 };
 
-static void scene_failed(const char *reason)
+static void scene_failed(void)
 {
-    aot_log("[aot-main] ubc3 scene failed: %s\n", reason);
-    if (res_screen_show("UBC3 SCENE", reason) != RES_SCREEN_SHOWN)
+    const char *detail = gxm_scene_last_failure();
+
+    aot_log("[aot-main] ubc scene failed: %s\n", detail);
+    if (res_screen_show("SCENE FAILED", detail) != RES_SCREEN_SHOWN)
         aot_log("[aot-main] on-screen message unavailable: see the records above\n");
     fflush(stderr);
 }
@@ -176,7 +181,7 @@ int main(void)
 {
     GxmSceneStatus st;
 
-    aot_log("[aot-main] aot diagnostic-v55 scene probe (FROZEN accepted binding:\n");
+    aot_log("[aot-main] aot diagnostic-v56 scene probe (FROZEN accepted binding:\n");
 #if defined(MHGU_DIAGNOSTIC_SCENE_LINK) && MHGU_DIAGNOSTIC_SCENE_LINK
     aot_log("[aot-main] diagnostic scene-only link; unused game AOT not linked; hardware boot unverified\n");
 #else
@@ -187,8 +192,9 @@ int main(void)
     aot_log("[aot-main] CROSS freezes/resumes the procedural motion; right stick orbits;\n");
     aot_log("[aot-main] L/R trigger zooms the orbit (L closer, R farther); SQUARE, TRIANGLE "
             "and SELECT are unbound; L+R+START exits.\n");
-    aot_log("[aot-main] native UV0 from the FVF layout table; TEX de-block-linearized to "
-            "tight row-major BC1/BC3 and uploaded linear-only (REPEAT for scene sheets).\n");
+    aot_log("[aot-main] native UV0 from the FVF layout table; TEX de-block-linearized, then "
+            "GXM-block-swizzled offline and uploaded with InitSwizzled from the staged pack "
+            "(REPEAT for scene sheets; legacy row-major refused, no white substitute).\n");
     aot_log("[aot-main] pack: %u bytes, %u meshes, %u textures, skin %u rows / %u asset / %u derived / %u unknown / %u nodes\n",
             scene_pack_blob_bytes, scene_pack_mesh_count, scene_pack_texture_count,
             scene_pack_skin_vertices, scene_pack_weight_asset_vertices,
@@ -196,12 +202,13 @@ int main(void)
             scene_pack_node_count);
     aot_log("[aot-main] animation: procedural, NOT the asset motion; derived weights are a "
             "historical non-selectable alternative\n");
-    aot_log("[aot-main] v55: %u texture bindings (%u actor batches over MRL material "
+    aot_log("[aot-main] v56: %u texture bindings (%u actor batches over MRL material "
             "sheets), sky texture %u over %u prims, %u sheets truncated, %u "
-            "Scene_Material prims excluded\n", scene_pack_texture_bindings,
-            scene_pack_actor_batch_count, scene_pack_sky_texture, scene_pack_sky_prims,
-            scene_pack_textures_truncated, scene_pack_stage_scene_prims);
-    aot_log("[aot-main] v55: pivots %u measured / %u inherited / %u bbox centre; stage %u "
+            "Scene_Material prims excluded; every sheet carries GXM layout flag bit 3\n",
+            scene_pack_texture_bindings, scene_pack_actor_batch_count,
+            scene_pack_sky_texture, scene_pack_sky_prims, scene_pack_textures_truncated,
+            scene_pack_stage_scene_prims);
+    aot_log("[aot-main] v56: pivots %u measured / %u inherited / %u bbox centre; stage %u "
             "MOD members (%u truncated, %u meshes); native UV0 on %u stage prims (0 derived, "
             "0 planar rewrites)\n",
             scene_pack_pivot_direct, scene_pack_pivot_from_ancestor,
@@ -211,13 +218,13 @@ int main(void)
     st = gxm_scene_show(&gs_pack);
     if (st != GXM_SCENE_SHOWN) {
         aot_log("[aot-main] scene not shown: result=%d\n", (int)st);
-        scene_failed("the scene refused the pack or GXM did not present it; see the gxm-scene records");
+        scene_failed();
         fflush(stderr);
         return 2;
     }
     aot_log("[aot-main] native scene shown: five MRL actor sheets over one skinned mesh, "
-            "fixed m24d/a01 with five MODs, linearized BC1/BC3 through GXM; procedural "
-            "motion only (LMT, grass, items, fog/lightmap not implemented)\n");
+            "fixed m24d/a01 with five MODs, GXM-swizzled BC1/BC3 through InitSwizzled; "
+            "procedural motion only (LMT, grass, items, fog/lightmap not implemented)\n");
     fflush(stderr);
     return 0;
 }

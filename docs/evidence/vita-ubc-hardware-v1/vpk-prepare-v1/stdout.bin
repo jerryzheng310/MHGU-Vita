@@ -1,0 +1,2 @@
+{"STITLE": "MHGU Vita Scene Probe55", "TITLE": "MHGU Vita Scene Probe55", "TITLE_ID": "MHGU00071"}
+out build/vita-vpk/experimental-v96 ; only equal-length title replacement is planned; no SFO heap/permission changes

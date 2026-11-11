@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-ubc-hardware-v1/artifact-inspect-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport json,zipfile,hashlib,struct,re,subprocess\nout=Path(\"docs/evidence/vita-ubc-hardware-v1/artifact-inspect-v1\");elf=Path(\"build/vita-aot-game/diagnostic-scene-v123/mhgugame-native.elf\");r=json.loads(elf.with_name(\"link-report.json\").read_text());assert r[\"state\"]==\"linked\" and r[\"entry\"][\"rc\"]==0 and r[\"link\"][\"rc\"]==0;c=r[\"checks\"][\"diagnostic_scene\"];assert not c[\"forced_game_code\"] and not c[\"missing_required\"] and not c[\"strong_undefined\"]\ncr=json.loads(Path(\"build/vita-aot-game/switch-1.4-v123/compile-report.json\").read_text())[\"compile\"];assert len(cr)==414 and all(x[\"compilerRc\"]==0 for x in cr);warnings=sum(Path(x[\"stderr\"]).read_bytes().lower().count(b\"warning:\") for x in cr);entry_warnings=Path(r[\"entry\"][\"stderr\"]).read_bytes().lower().count(b\"warning:\");assert warnings==entry_warnings==0\nmp=elf.with_name(\"mhgugame-native.map\").read_text();members=sorted(set(re.findall(r\"libmhgugame\\.a\\(([^)]+)\\)\",mp)));assert members==[\"gxm_scene.o\",\"native_gxm.o\",\"res_screen.o\"]\nargv=[\"/usr/local/vitasdk/bin/arm-vita-eabi-readelf\",\"-sW\",str(elf)];p=subprocess.run(argv,capture_output=True,check=False)\nfor suffix,b in ((\"stdout.bin\",p.stdout),(\"stderr.bin\",p.stderr)):\n with (out/(\"symbols.\"+suffix)).open(\"xb\") as f:f.write(b)\nassert p.returncode==0;symbols=set()\nfor line in p.stdout.decode().splitlines():\n f=line.split()\n if len(f)>=8 and f[0].endswith(\":\") and f[0][:-1].isdigit() and f[6]!=\"UND\":symbols.add(f[7])\nassert \"res_msg_rgba\" not in symbols and \"mhgugame_tables\" not in symbols and {\"res_screen_show\",\"res_screen_show_lines\",\"gxm_scene_last_failure\",\"sceGxmTextureInitSwizzled\"}<=symbols\nblob=Path(\"build/vita-ubc-scene/native-area-v56-v1/pack.bin\").read_bytes();assert elf.read_bytes().find(blob)>=0\nvpk=Path(\"build/vita-vpk/experimental-v96/MHGU-Scene56.vpk\");eb=Path(\"build/vita-vpk/experimental-v96/eboot.bin\").read_bytes()\ndef sfo(s):\n _,_,k,d,n=struct.unpack_from(\"<4sIIII\",s,0);v={}\n for i in range(n):\n  off,fmt,ln,mx,do=struct.unpack_from(\"<HHIII\",s,20+16*i);end=s.index(b\"\\0\",k+off);v[s[k+off:end].decode()]=s[d+do:d+do+ln]\n return v\nwith zipfile.ZipFile(vpk) as z:\n assert z.testzip() is None and z.read(\"eboot.bin\")==eb;sf=sfo(z.read(\"sce_sys/param.sfo\"));names=z.namelist()\nwith zipfile.ZipFile(\"build/vita-vpk/experimental-v95/MHGU-Scene55.vpk\") as z:old=sfo(z.read(\"sce_sys/param.sfo\"))\ndiff=[k for k in sf.keys()|old.keys() if sf.get(k)!=old.get(k)];assert set(diff)=={\"TITLE\",\"STITLE\"};assert sf[\"TITLE_ID\"].rstrip(b\"\\0\")==b\"MHGU00071\" and sf[\"TITLE\"].rstrip(b\"\\0\")==b\"MHGU Vita Scene Probe56\"\nfor s in (b\"aot diagnostic-v56\",b\"GXM-block-swizzled offline\",b\"no white substitute\",b\"SCENE FAILED\",b\"local tex%u %s: layout flag absent; SDK not called\"):assert s in eb\nsummary={\"vpk\":str(vpk),\"bytes\":vpk.stat().st_size,\"sha256\":hashlib.sha256(vpk.read_bytes()).hexdigest(),\"eboot_bytes\":len(eb),\"eboot_sha256\":hashlib.sha256(eb).hexdigest(),\"zip_crc_ok\":True,\"members\":names,\"title\":\"MHGU Vita Scene Probe56\",\"title_id\":\"MHGU00071\",\"sfo_differences\":diff,\"archive_objects\":len(cr),\"compiler_warnings\":warnings,\"entry_warnings\":entry_warnings,\"archive_members_linked\":members,\"legacy_baked_image_symbol_absent\":True,\"actual_failure_text_symbols_present\":True,\"blob_bytes\":len(blob),\"blob_sha256\":hashlib.sha256(blob).hexdigest(),\"exact_native_blob_in_elf\":True,\"new_gpu_sampling\":\"awaits real PSV; host checks do not establish hardware init or visual acceptance\"}\nwith (out/\"summary.json\").open(\"x\") as f:json.dump(summary,f,indent=2)\nprint(json.dumps(summary,indent=2))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1270573,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-11T22:48:53.332899Z",
+  "finished_utc": "2026-11-11T22:48:53.720138Z",
+  "elapsed_seconds": 0.386804,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 992,
+    "sha256": "28d615b8890fa7167ee13fd700e54688f98de24824f7f7eed314a239a9662e89"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

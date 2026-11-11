@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport urllib.request,hashlib,json,re\nu=\"https://raw.githubusercontent.com/Rinnegatamante/vitaGL/master/source/textures.c\"\nwith urllib.request.urlopen(u) as r:b=r.read();headers={k:r.headers.get(k) for k in (\"ETag\",\"Last-Modified\")}\nD=Path(\"build/vita-scene/ubc-hardware-v1/public-sources\");D.mkdir(parents=True,exist_ok=False)\nwith (D/\"vitagl-textures.c\").open(\"xb\") as f:f.write(b)\nm={\"url\":u,\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"saved\":str(D/\"vitagl-textures.c\"),\"headers\":headers}\nwith Path(\"docs/evidence/vita-ubc-hardware-v1/vitagl-public-source-v1/source.json\").open(\"x\") as f:json.dump(m,f,indent=2)\nprint(json.dumps(m));lines=b.decode().splitlines();hits=[i for i,l in enumerate(lines) if re.search(r\"swizzl|twiddl|morton|InitSwizzled|UBC\",l,re.I)];print(\"matching_lines\",len(hits))\nfor i in hits[:65]:print(f\"{i+1}: {lines[i]}\")\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-11T21:57:37.978437Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

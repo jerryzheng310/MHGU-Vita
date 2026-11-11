@@ -1,0 +1,10 @@
+{
+  "url": "https://raw.githubusercontent.com/Rinnegatamante/vitaGL/master/source/textures.c",
+  "bytes": 85138,
+  "sha256": "3a6a4d46aba5c47810ee77300fd3f0337f3580d63fc9028971992b80eac27279",
+  "saved": "build/vita-scene/ubc-hardware-v1/public-sources/vitagl-textures.c",
+  "headers": {
+    "ETag": "\"67ea6ab84453afe59477c0688321e462d0f1e0520acf7b3103376b5e34719006\"",
+    "Last-Modified": null
+  }
+}

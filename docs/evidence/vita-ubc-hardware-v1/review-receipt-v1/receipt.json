@@ -1,0 +1,27 @@
+[
+  {
+    "source": "/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts/b83675c7-9fdf-4e30-ae4f-f5ca511f37f1_heavy_output.md",
+    "copy": "docs/evidence/vita-ubc-hardware-v1/review-receipt-v1/gpu-review.md",
+    "bytes": 3370,
+    "sha256": "081c42fc16499ca2bf0c8d7a7bf1908fe0bbddbf34a70ef4bcf3d38064ef133a"
+  },
+  {
+    "source": "/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts/a0fc5f56-f223-48b4-ab60-3cfca3b24d4d_heavy_output.md",
+    "copy": "docs/evidence/vita-ubc-hardware-v1/review-receipt-v1/failure-ui-review.md",
+    "bytes": 2995,
+    "sha256": "a6c5f2c8c002f0c2dbc7c83a567bb7f2768aaa22e4683813565c1e89dfcc3a9f"
+  },
+  {
+    "source": "/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts/1717bfa9-913b-4a65-a29a-9d79f9c272c2_heavy_output.md",
+    "copy": "docs/evidence/vita-ubc-hardware-v1/review-receipt-v1/source-implementation.md",
+    "bytes": 3405,
+    "sha256": "99991ea689240c0fec092805c68c41b2fc32dbeabbb2f34bfb53772aa6699acd"
+  },
+  {
+    "source": "/root/.pi/agent/sessions/--root-MHGU-Vita--/2026-11-10T10-25-33-726Z_01a1c4fd-dc1c-72f1-9ec5-3cfa35178702/cd0d956f-f0f1-4f84-96c8-108bf26a6ed5/run-0/session.jsonl",
+    "snapshot": "build/vita-scene/ubc-hardware-v1/stopped-spec-session/session.jsonl",
+    "bytes": 656554,
+    "sha256": "2acf6551cd386eea45a8f791f83fa392d92fb587628eb856f91373fdbff704df",
+    "disposition": "stopped for scope violation; downloaded SDK files are not build or acceptance inputs"
+  }
+]

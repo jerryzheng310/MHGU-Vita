@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport sys,json,hashlib\nsys.path.insert(0,\"tools/mhxx\");import tex_gxm as g\nold=json.loads(Path(\"build/vita-ubc-scene/native-area-v54-v1/manifest.json\").read_text());new=json.loads(Path(\"build/vita-ubc-scene/native-area-v56-v1/manifest.json\").read_text());ob=Path(\"build/vita-ubc-scene/native-area-v54-v1/pack.bin\").read_bytes();nb=Path(\"build/vita-ubc-scene/native-area-v56-v1/pack.bin\").read_bytes();assert len(ob)==len(nb);assert len(new[\"meshes\"])==len(old[\"meshes\"])==44 and len(new[\"textures\"])==len(old[\"textures\"])==46\nfirst=old[\"textures\"][0][\"data_offset\"];assert first==new[\"textures\"][0][\"data_offset\"] and ob[:first]==nb[:first];assert new[\"skin\"]==old[\"skin\"];assert new[\"native_integration\"][\"stage\"][\"actor_model_gate\"]==old[\"native_integration\"][\"stage\"][\"actor_model_gate\"]\nprint(\"geometry_prefix_bytes_identical\",first,\"skin_manifest_identical\",True,\"actor_placement_gate_identical\",True)\ntotal=0;changed=0\nfor a,b in zip(old[\"textures\"],new[\"textures\"],strict=True):\n p=b[\"layout_profile\"];off=b[\"data_offset\"];n=p[\"bytes\"];assert a[\"source_member\"]==b[\"source_member\"] and a[\"data_offset\"]==off and b[\"flags\"]==(a[\"flags\"]|8);linear=ob[off:off+n];native=nb[off:off+n];restored=g.unswizzle_level(native,p[\"width\"],p[\"height\"],p[\"format\"]);assert restored==linear and hashlib.sha256(native).hexdigest()==b[\"gxm_sha256\"] and hashlib.sha256(linear).hexdigest()==b[\"linear_sha256\"];total+=n;changed+=native!=linear\nprint(\"all_46_native_slices_inverse_equal_prior_linear\",True,\"total_texture_bytes\",total,\"reordered_sheets\",changed,\"role_bits_preserved\",True)\ndef compact(v):\n o=0;i=0\n while v:o|=(v&1)<<i;v>>=2;i+=1\n return o\nfor bw,bh in ((1,1),(2,2),(4,2),(2,4),(16,32),(32,16),(128,256),(256,128),(256,256)):\n scan=[]\n for d in range(max(bw,bh)**2):\n  y=compact(d);x=compact(d>>1)\n  if x<bw and y<bh:scan.append(y*bw+x)\n for fmt in (\"BC1\",\"BC3\"):\n  assert all(scan[g.block_index(x,y,bw*4,bh*4,fmt)]==y*bw+x for y in range(bh) for x in range(bw))\n print(\"public_Morton_scan_matches_helper\",bw,bh)\nprint(\"44 meshes, 46 textures; native layout flags and compressed blocks checked; GPU sampling still awaits PSV\")\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-11T22:22:58.460095Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

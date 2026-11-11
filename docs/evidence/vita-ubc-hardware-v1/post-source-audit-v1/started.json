@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json\nD=Path(\"build/vita-scene/ubc-hardware-v1/post-source-audit\");D.mkdir(parents=True,exist_ok=False);R=[]\nfor rel in (\"tools/mhxx/tex_gxm.py\",\"tools/mhxx/ubc_pack.py\",\"src/platform/vita/gxm_scene.c\",\"src/platform/vita/gxm_scene.h\",\"src/platform/vita/aot_main.c\",\"src/platform/vita/res_screen.c\",\"src/platform/vita/res_screen.h\"):\n p=Path(rel);b=p.read_bytes();s=p.stat();t=D/rel;t.parent.mkdir(parents=True,exist_ok=True)\n with t.open(\"xb\") as f:f.write(b)\n R.append({\"path\":rel,\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"mtime_ns\":s.st_mtime_ns,\"snapshot\":str(t)})\np=Path(\"/root/.pi/agent/sessions/--root-MHGU-Vita--/2026-11-10T10-25-33-726Z_01a1c4fd-dc1c-72f1-9ec5-3cfa35178702/1717bfa9-913b-4a65-a29a-9d79f9c272c2/run-0/session.jsonl\");b=p.read_bytes();t=D/\"subagent-session.jsonl\"\nwith t.open(\"xb\") as f:f.write(b)\nR.append({\"source\":str(p),\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"snapshot\":str(t)})\nwith (D/\"manifest.json\").open(\"x\") as f:json.dump(R,f,indent=2)\nwith Path(\"docs/evidence/vita-ubc-hardware-v1/post-source-audit-v1/source-and-session.json\").open(\"x\") as f:json.dump(R,f,indent=2)\nprint(\"Saved actual source and session; repeated edits in res_screen.c/gxm_scene.h/ubc_pack.py were not authorized and are not relabelled compliant.\")\nprint(\"GO for next precise correction only: three local validation messages must not pretend an SDK call returned a code; remove helper non-CLI shebang.\")\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-11T22:18:53.301490Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

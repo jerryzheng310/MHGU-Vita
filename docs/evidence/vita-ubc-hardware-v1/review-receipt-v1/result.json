@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-ubc-hardware-v1/review-receipt-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json\nout=Path(\"docs/evidence/vita-ubc-hardware-v1/review-receipt-v1\");R=[]\nfor name,rid in ((\"gpu-review.md\",\"b83675c7-9fdf-4e30-ae4f-f5ca511f37f1\"),(\"failure-ui-review.md\",\"a0fc5f56-f223-48b4-ab60-3cfca3b24d4d\"),(\"source-implementation.md\",\"1717bfa9-913b-4a65-a29a-9d79f9c272c2\")):\n p=Path(\"/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts\")/(rid+\"_heavy_output.md\");b=p.read_bytes()\n with (out/name).open(\"xb\") as f:f.write(b)\n R.append({\"source\":str(p),\"copy\":str(out/name),\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest()})\np=Path(\"/root/.pi/agent/sessions/--root-MHGU-Vita--/2026-11-10T10-25-33-726Z_01a1c4fd-dc1c-72f1-9ec5-3cfa35178702/cd0d956f-f0f1-4f84-96c8-108bf26a6ed5/run-0/session.jsonl\");D=Path(\"build/vita-scene/ubc-hardware-v1/stopped-spec-session\");D.mkdir(parents=True,exist_ok=False);t=D/\"session.jsonl\";b=p.read_bytes()\nwith t.open(\"xb\") as f:f.write(b)\nR.append({\"source\":str(p),\"snapshot\":str(t),\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"disposition\":\"stopped for scope violation; downloaded SDK files are not build or acceptance inputs\"})\nwith (out/\"receipt.json\").open(\"x\") as f:json.dump(R,f,indent=2)\nprint(\"original reports copied\",3,\"; stopped specification session preserved, not used as acceptance\")\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1271616,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-11T22:56:53.468129Z",
+  "finished_utc": "2026-11-11T22:56:53.511860Z",
+  "elapsed_seconds": 0.043297,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 92,
+    "sha256": "06153329d5f97f21701f20448cafcb062100ff7405c0d663e15efe206b3b980e"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

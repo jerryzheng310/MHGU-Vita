@@ -1,0 +1,12 @@
+geometry_prefix_bytes_identical 2875392 skin_manifest_identical True actor_placement_gate_identical True
+all_46_native_slices_inverse_equal_prior_linear True total_texture_bytes 16103936 reordered_sheets 46 role_bits_preserved True
+public_Morton_scan_matches_helper 1 1
+public_Morton_scan_matches_helper 2 2
+public_Morton_scan_matches_helper 4 2
+public_Morton_scan_matches_helper 2 4
+public_Morton_scan_matches_helper 16 32
+public_Morton_scan_matches_helper 32 16
+public_Morton_scan_matches_helper 128 256
+public_Morton_scan_matches_helper 256 128
+public_Morton_scan_matches_helper 256 256
+44 meshes, 46 textures; native layout flags and compressed blocks checked; GPU sampling still awaits PSV

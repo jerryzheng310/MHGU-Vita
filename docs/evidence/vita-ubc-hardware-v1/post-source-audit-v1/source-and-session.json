@@ -1,0 +1,57 @@
+[
+  {
+    "path": "tools/mhxx/tex_gxm.py",
+    "bytes": 8458,
+    "sha256": "e92606ccffda00b0bde6f79920b9b6779e3ed87687ee48a542557be3fe5d06cc",
+    "mtime_ns": 1794434920710127733,
+    "snapshot": "build/vita-scene/ubc-hardware-v1/post-source-audit/tools/mhxx/tex_gxm.py"
+  },
+  {
+    "path": "tools/mhxx/ubc_pack.py",
+    "bytes": 219182,
+    "sha256": "a04cff32ce71faa1c41930c38ba9dd8d3b02ebcd3f8d4809b9db34a8e4045dd9",
+    "mtime_ns": 1794435256491103270,
+    "snapshot": "build/vita-scene/ubc-hardware-v1/post-source-audit/tools/mhxx/ubc_pack.py"
+  },
+  {
+    "path": "src/platform/vita/gxm_scene.c",
+    "bytes": 151849,
+    "sha256": "c265fe3dd221c87ba2d06336dc9d5f57fcf3b0ab8d80d194be77bfaa0234dc3c",
+    "mtime_ns": 1794435068625116957,
+    "snapshot": "build/vita-scene/ubc-hardware-v1/post-source-audit/src/platform/vita/gxm_scene.c"
+  },
+  {
+    "path": "src/platform/vita/gxm_scene.h",
+    "bytes": 15777,
+    "sha256": "438f3e991e6e4500b5e21c3576a3c1c9afe4b03219fb2ebdcc4e16cbf9ddf384",
+    "mtime_ns": 1794435216678106170,
+    "snapshot": "build/vita-scene/ubc-hardware-v1/post-source-audit/src/platform/vita/gxm_scene.h"
+  },
+  {
+    "path": "src/platform/vita/aot_main.c",
+    "bytes": 10060,
+    "sha256": "2fe68059a4854b6356dd0b432ae8269a9c091302cb175d5c5d160852a471ffae",
+    "mtime_ns": 1794435092360115228,
+    "snapshot": "build/vita-scene/ubc-hardware-v1/post-source-audit/src/platform/vita/aot_main.c"
+  },
+  {
+    "path": "src/platform/vita/res_screen.c",
+    "bytes": 11588,
+    "sha256": "58d2fddd7a828fb1bd54d29f65f9416fe3b7673a34d59c30d7b3369a91491845",
+    "mtime_ns": 1794435124591112879,
+    "snapshot": "build/vita-scene/ubc-hardware-v1/post-source-audit/src/platform/vita/res_screen.c"
+  },
+  {
+    "path": "src/platform/vita/res_screen.h",
+    "bytes": 1502,
+    "sha256": "f17316937f0302cba000331890bfa295cb9116984a1105314e0e4478af9e1430",
+    "mtime_ns": 1794435127750112649,
+    "snapshot": "build/vita-scene/ubc-hardware-v1/post-source-audit/src/platform/vita/res_screen.h"
+  },
+  {
+    "source": "/root/.pi/agent/sessions/--root-MHGU-Vita--/2026-11-10T10-25-33-726Z_01a1c4fd-dc1c-72f1-9ec5-3cfa35178702/1717bfa9-913b-4a65-a29a-9d79f9c272c2/run-0/session.jsonl",
+    "bytes": 1185292,
+    "sha256": "faa2b8b5589304f58a0873bae4f3cd57fce1e25c602558c18f67a7ec0c3a7da3",
+    "snapshot": "build/vita-scene/ubc-hardware-v1/post-source-audit/subagent-session.jsonl"
+  }
+]
