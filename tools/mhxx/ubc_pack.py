@@ -126,7 +126,8 @@ PACK_MAX_BYTES = 12 * 1024 * 1024     # v42: whole blob budget, raised 8 -> 12 M
 # per-chunk PLACEMENT matrices.  Those are not decoded here, so v42 only lays the same-arc
 # segments side by side in their original coordinates.
 STAGE_MERGE_MAX = 12 * 1024 * 1024    # merged stage geometry: verts*24 + indices*2
-STAGE_MOD_COUNT_MAX = 16              # one mesh per MOD; the renderer draws up to 24 meshes
+STAGE_MOD_COUNT_MAX = 23              # one mesh per (MOD, sheet) group; the renderer's
+                                      # GS_MAX_MESHES is 24 including the monster mesh
 # v43: MHGU binds ONE texture per material and the pack does not know which sheet each prim
 # names, so no single mapping can be right for all of them (the stage arc here is 74 prims
 # over one shared sheet).  The terrain is therefore mapped MODEL-PLANAR with a fixed tile
@@ -136,12 +137,20 @@ STAGE_MOD_COUNT_MAX = 16              # one mesh per MOD; the renderer draws up 
 STAGE_UV_MODEL_TILES = 8              # repeats over the model-space x/z span of 2 units
 # v44: the MRL names each material's sheet (tools/mhxx/mrl_bind.py decodes it), so the stage
 # is no longer one sheet over every prim.  Every prim is grouped by the sheet its material
-# names, and the pack emits as many of those sheets as the 8-texture renderer slot budget and
-# STAGE_TEXTURE_BUDGET_BYTES allow -- monster sheet plus at most STAGE_TEXTURE_MAX sheets.
-# Sheets are kept by prim reference count, sky sheets first because they are tiny (13-24 KB)
-# and they are what the sky geometry samples.
-STAGE_TEXTURE_MAX = 7                 # + monster = 8 = the renderer's textures[8]
-STAGE_TEXTURE_BUDGET_BYTES = 6 * 1024 * 1024
+# names, and the pack emits as many of those sheets as the renderer's texture slots and the
+# pack budget allow -- monster sheet plus at most STAGE_TEXTURE_MAX stage sheets.
+#
+# v45 (aot diagnostic-v44): v44 shipped 8 sheets and the ones the sky geometry sampled were
+# the kiri/enkei masks -- sky02..sky09 never entered the pack at all.  The slot cap now equals
+# the renderer's 16 GXM texture slots and every sheet a material names is a candidate.  The
+# ORDER is (1) the sheets the MRL calls sky*, because they are what the sky geometry samples
+# and exactly what v44 lost, then (2) everything else by REFERENCED TRIANGLE COUNT, which is
+# the number that decides how much of the frame a sheet covers (v44 ranked by primitive count,
+# and one 1024x1024 sheet can carry 33,000 triangles or 40).  A cut happens only when the slot
+# cap or PACK_MAX_BYTES bites, and it is logged (`textures truncated: N`), never silent.  The
+# same member named from two chunks is packed ONCE (v44 spent two slots on ki00 alone).
+STAGE_TEXTURE_MAX = 15                # + monster = 16 = the renderer's textures[16]
+SKY_SHEET_KEY = 'sky'                 # the real sky sheets: sky02..sky09 in the MRL list
 DEFAULT_MEMBERS_TSV = REPO / 'build/mhgu-assets/store-v1/members.tsv'
 # The stage arcs name their sheets on the member name: jimen = ground, enkei/kumo/sora/kiri =
 # sky/haze/cloud.  Both lists are lower-case substrings.
@@ -157,6 +166,11 @@ STAGE_ARC_RE = re.compile(r'/arc/(stage/[^/]+/[^/]+\.arc)$')
 TEX_FORMAT_BC3 = 0x17
 TEX_FORMAT_BC1 = 0x13
 TEX_FORMAT_NAME = {TEX_FORMAT_BC3: ('BC3', 1.0), TEX_FORMAT_BC1: ('BC1', 0.5)}
+# One 4x4 block of each format: BC3 16 B = 1.0 B/px, BC1 8 B = 0.5 B/px.  The self-check
+# below multiplies these (integers, never the float bpp) so a level-0 size is either exact
+# or an error -- there is no rounding to hide a mislabelled member behind.
+TEX_BLOCK_BYTES = {'BC3': 16, 'BC1': 8}
+TEX_FORMAT_BPP = {TEX_FORMAT_BC3: 1.0, TEX_FORMAT_BC1: 0.5}
 TEX_HEADER_MIN = 24
 
 # primitive + vertex-format facts measured on the two target members.
@@ -804,6 +818,44 @@ def triangulate(data: bytes, mod: ModInfo, prim: Prim) -> dict:
             'out_of_range': out_of_range, 'strips': strips}
 
 
+def prim_triangle_count(data: bytes, mod: ModInfo, prim: Prim) -> int:
+    """How many triangles a primitive really contributes, without keeping them.
+
+    Same run splitting, winding and filtering as triangulate() above (which is the rule the
+    blob is built with), only the triangle itself is not stored: the texture plan ranks
+    sheets by this number, so it has to be the number the pack actually draws, not
+    face_count/3.
+    """
+    ibuf = mod.sections[4]
+    raw = struct.unpack_from(f'<{prim.face_count}H', data, ibuf + prim.face_start * 2)
+    total = 0
+    run: list[int] = []
+
+    def flush(segment: list[int]) -> None:
+        nonlocal total
+        if len(segment) < 3:
+            return
+        for i in range(len(segment) - 2):
+            a = segment[i] - prim.vertex_start
+            b = segment[i + 1] - prim.vertex_start
+            c = segment[i + 2] - prim.vertex_start
+            if a in (b, c) or b == c:
+                continue
+            if not (0 <= a < prim.vertex_count and 0 <= b < prim.vertex_count
+                    and 0 <= c < prim.vertex_count):
+                continue
+            total += 1
+
+    for value in raw:
+        if value == 0xFFFF:
+            flush(run)
+            run = []
+        else:
+            run.append(value)
+    flush(run)
+    return total
+
+
 # --------------------------------------------------------------------------------------
 # mesh build
 # --------------------------------------------------------------------------------------
@@ -904,16 +956,27 @@ def primitive_texture(binding, member: str, prim: Prim) -> int | None:
 
 
 def stage_texture_plan(binding, mods: list[tuple[int, str, bytes]],
-                       tex_by_member: dict[str, TexInfo]) -> dict:
-    """Which sheets the pack can afford, and the remap for the ones it cannot.
+                       tex_by_member: dict[str, TexInfo],
+                       reserve_bytes: int = 0) -> dict:
+    """Which sheets the pack can carry, and the remap for the ones it cannot.
 
-    A texture index is per chunk (each MOD ships its own MRL), so every key here is
-    (member, index) and never a bare index.  Sky-named sheets are taken first -- they are
-    KB-sized and they are what the sky geometry samples -- then the rest by how many
-    primitives reference them.  A sheet that does not fit is remapped to the most-referenced
-    kept sheet and named in `dropped`; it is never silently replaced.
+    A texture index is per chunk (each MOD ships its own MRL), so every weight here is keyed
+    by (member, index) and never by a bare index.  The plan returns
+
+      kept        one KEY per kept sheet, in pack slot order (slot 0 is the monster)
+      remap       key -> kept key, for EVERY referenced key (kept ones map to themselves)
+      dropped     one record per sheet that did not fit, with the rule that cut it
+
+    Rules (v45): one pack slot per MEMBER, not per key -- ki00 is sheet 0 in one MOD and
+    sheet 8 in another and must not take two slots.  Sky* sheets first, then by referenced
+    triangle count.  A cut needs a reason: more than STAGE_TEXTURE_MAX stage sheets, or the
+    sheets would push the blob past PACK_MAX_BYTES (`reserve_bytes` is the monster sheet
+    plus the merged geometry the same blob has to hold).  A sheet that is cut is remapped
+    to the most-referenced kept sheet of its own class (sky / not sky) and named in
+    `dropped`; it is never silently replaced and no colour is ever adjusted here.
     """
     refs: dict[tuple[str, int], int] = {}
+    groups: dict[tuple[str, int], int] = {}
     for index, name, data in mods:
         try:
             mod = parse_mod(data, name, index)
@@ -924,51 +987,97 @@ def stage_texture_plan(binding, mods: list[tuple[int, str, bytes]],
             if tex is None:
                 continue
             key = (name, tex)
-            refs[key] = refs.get(key, 0) + 1
+            triangles = prim_triangle_count(data, mod, prim)
+            refs[key] = refs.get(key, 0) + triangles
+            groups[key] = groups.get(key, 0) + 1
     if not refs:
         raise PackError('stage: the MRL binding names no sheet for any primitive')
 
-    def is_sky(key: tuple[str, int]) -> bool:
-        leaf = binding.texture_of.get(key, '').lower()
-        return any(k in leaf for k in SKY_NAME_KEYS)
+    def leaf_of(member: str) -> str:
+        return member.split('\\')[-1]
 
-    ordered = sorted(refs, key=lambda k: (not is_sky(k), -refs[k], k[1]))
-    kept: list[tuple[str, int]] = []
+    def is_sky(member: str) -> bool:
+        return SKY_SHEET_KEY in leaf_of(member).lower()
+
+    member_tris: dict[str, int] = {}
+    member_prims: dict[str, int] = {}
+    member_keys: dict[str, list[tuple[str, int]]] = {}
+    for key in refs:
+        member = binding.texture_of.get(key, '')
+        member_tris[member] = member_tris.get(member, 0) + refs[key]
+        member_prims[member] = member_prims.get(member, 0) + groups[key]
+        member_keys.setdefault(member, []).append(key)
+
+    ordered = sorted(member_tris,
+                     key=lambda m: (not is_sky(m), -member_tris[m], m))
+    budget = PACK_MAX_BYTES - reserve_bytes
+    kept: list[str] = []
     dropped: list[dict] = []
     used_bytes = 0
-    for key in ordered:
-        info = tex_by_member.get(binding.texture_of.get(key, ''))
+    for member in ordered:
+        info = tex_by_member.get(member)
+        record = {'member': member, 'name': leaf_of(member),
+                  'sky': is_sky(member),
+                  'referenced_triangles': member_tris[member],
+                  'referenced_prims': member_prims[member],
+                  'keys': [f'{k[0]}|{k[1]}' for k in sorted(member_keys[member])]}
         if info is None:
-            dropped.append({'member': key[0], 'texture_index': key[1],
-                            'reason': 'no TEX member in the arc'})
+            dropped.append(dict(record, reason=(
+                'the arc holds no TEX member with a self-consistent header for this '
+                'sheet (see texture_self_check)')
+            ))
             continue
+        record.update({'level0_bytes': info.byte_count,
+                       'format': info.format_name,
+                       'width': info.width, 'height': info.height})
         cost = align_up(info.byte_count, TEXTURE_ALIGN) + TEXTURE_ALIGN
         if len(kept) >= STAGE_TEXTURE_MAX:
-            dropped.append({'member': key[0], 'texture_index': key[1],
-                            'name': info.member, 'level0_bytes': info.byte_count,
-                            'sky': is_sky(key),
-                            'reason': f'more than {STAGE_TEXTURE_MAX} stage sheets'})
+            dropped.append(dict(record, reason=(
+                f'more than {STAGE_TEXTURE_MAX} stage sheets: the renderer has '
+                f'{STAGE_TEXTURE_MAX + 1} texture slots including the monster')))
             continue
-        if used_bytes + cost > STAGE_TEXTURE_BUDGET_BYTES:
-            dropped.append({'member': key[0], 'texture_index': key[1],
-                            'name': info.member, 'level0_bytes': info.byte_count,
-                            'sky': is_sky(key),
-                            'reason': f'stage texture budget {STAGE_TEXTURE_BUDGET_BYTES} B'})
+        if used_bytes + cost > budget:
+            dropped.append(dict(record, reason=(
+                f'the sheets would pass the {PACK_MAX_BYTES} B pack budget '
+                f'({budget} B left for sheets after the geometry and the monster)')))
             continue
         used_bytes += cost
-        kept.append(key)
-    dominant = kept[0]
-    remap = {key: (key if key in kept else dominant) for key in refs}
-    sky_kept = [k for k in kept if is_sky(k)]
-    return {'kept': kept, 'dropped': dropped, 'remap': remap, 'refs': refs,
-            'bytes': used_bytes, 'sky_kept': sky_kept,
-            'sky_dropped': [d for d in dropped if d.get('sky')]}
+        kept.append(member)
+
+    dominant_sky = next((m for m in kept if is_sky(m)), kept[0])
+    dominant_other = next((m for m in kept if not is_sky(m)), kept[0])
+    representative = {member: min(member_keys[member]) for member in kept}
+    remap: dict[tuple[str, int], tuple[str, int]] = {}
+    for key in refs:
+        member = binding.texture_of.get(key, '')
+        if member in representative:
+            remap[key] = representative[member]
+        else:
+            remap[key] = representative[dominant_sky if is_sky(member)
+                                       else dominant_other]
+    sky_kept = [representative[m] for m in kept if is_sky(m)]
+    return {'kept': [representative[m] for m in kept],
+            'kept_members': kept,
+            'member_keys': member_keys,
+            'member_tris': member_tris,
+            'dropped': dropped,
+            'remap': remap,
+            'refs': refs,
+            'bytes': used_bytes,
+            'budget': budget,
+            'reserve_bytes': reserve_bytes,
+            'slots': STAGE_TEXTURE_MAX + 1,
+            'sky_kept': sky_kept,
+            'sky_dropped': [d for d in dropped if d.get('sky')],
+            'textures_truncated': len(dropped),
+            'remap_rule': ('a cut sheet samples the most-referenced kept sheet of its own '
+                           'class (sky* vs the rest), never a silently substituted one')}
 
 
 def build_stage_meshes(arc_path: Path, members: list[tuple[int, str, bytes]],
                        limit: int = STAGE_MERGE_MAX,
                        binding=None, plan: dict | None = None,
-                       tex_index_of: dict[str, int] | None = None):
+                       tex_index_of: dict[tuple[str, int], int] | None = None):
     """One mesh per MOD member of the stage arc, heaviest member first (v42).
 
     `members` comes from pick_mod_members, so the order is already heaviest-first: the cap
@@ -1792,6 +1901,17 @@ def c_header(blob: bytearray, meshes: list[MeshBuild], textures: list[TexInfo],
         '};',
         f'static const unsigned int scene_pack_texture_count = {len(textures)}u;',
         '',
+        ('/* v45: the sheet name behind each slot, so the device log can print the same\n'
+         '   table the packer does ([gxm-scene] tex%u %s %ux%u %s bytes=%u).  Leaf names\n'
+         '   only: the MRL path is already in the manifest. */'),
+        f'static const char *const scene_pack_texture_names[{len(textures)}] = {{',
+    ]
+    for tex in textures:
+        lines.append(f'    "{tex.member.split(chr(92))[-1]}",')
+    lines += [
+        '};',
+        f'static const unsigned int scene_pack_textures_truncated = {stage["textures_truncated"]}u;',
+        '',
         ('/* v43 stage merge + UV diagnosis, logged once by the renderer so each device\n'
          '   symptom gets one line: local_mods = MOD members merged into meshes[1..],\n'
          '   local_truncated = members the merge cap dropped, uv_prims = the stage\n'
@@ -1913,6 +2033,75 @@ class Values:
 # --------------------------------------------------------------------------------------
 # checks
 # --------------------------------------------------------------------------------------
+
+def texture_self_check(info: TexInfo, offset: int, blob_bytes: int) -> dict:
+    """Prove one packed sheet is format/byte self-consistent, or refuse to pack it.
+
+    The device reported the ground sampling a blue wash (aot diagnostic-v43/v44).  Before any
+    colour is discussed, the bytes have to agree with the header that describes them: the
+    declared TEX format id, the BC block size it implies, the exact level-0 byte count
+    (w/4 * h/4 * block bytes, integer arithmetic), the length of the level-0 slice that goes
+    into the blob, the 4096-byte texture offset and the blob boundary.  Every node of that
+    chain is checked here and a mismatch RAISES (exit 90), never a warning: a silently
+    mislabelled sheet is exactly what turns into 'every rc was 0 and the picture is wrong'.
+
+    Returns the record that goes into the manifest, so the check is auditable after the run.
+    """
+    errors: list[str] = []
+    block = TEX_BLOCK_BYTES.get(info.format_name)
+    if block is None:
+        errors.append(f'{info.member}: format {info.format_name!r} is not BC1/BC3')
+    if info.format_id not in TEX_FORMAT_BPP:
+        errors.append(f'{info.member}: format id {info.format_id:#04x} is not '
+                      f'{TEX_FORMAT_BC3:#04x}(BC3)/{TEX_FORMAT_BC1:#04x}(BC1)')
+    elif info.format_id not in TEX_FORMAT_NAME or \
+            TEX_FORMAT_NAME[info.format_id][0] != info.format_name or \
+            TEX_FORMAT_NAME[info.format_id][1] != info.bpp:
+        errors.append(f'{info.member}: format id {info.format_id:#04x} implies '
+                      f'{TEX_FORMAT_NAME[info.format_id]} but the record says '
+                      f'({info.format_name}, {info.bpp})')
+    expected = None
+    if block is not None:
+        if info.width % 4 or info.height % 4:
+            errors.append(f'{info.member}: {info.width}x{info.height} is not a multiple of '
+                          f'the 4x4 BC block')
+        else:
+            expected = (info.width // 4) * (info.height // 4) * block
+            if expected != info.byte_count:
+                errors.append(f'{info.member}: byte_count {info.byte_count} != '
+                              f'{info.width}x{info.height}x{info.bpp} = {expected}')
+    if len(info.level0) != info.byte_count:
+        errors.append(f'{info.member}: level0 slice is {len(info.level0)} B, '
+                      f'byte_count says {info.byte_count}')
+    if info.header_data_size < info.byte_count:
+        errors.append(f'{info.member}: TEX payload {info.header_data_size} B is smaller '
+                      f'than level 0 ({info.byte_count} B)')
+    if offset % TEXTURE_ALIGN:
+        errors.append(f'{info.member}: data_offset {offset} is not {TEXTURE_ALIGN}-aligned')
+    if offset + info.byte_count > blob_bytes:
+        errors.append(f'{info.member}: data_offset {offset} + {info.byte_count} B runs past '
+                      f'the {blob_bytes} B blob')
+    if errors:
+        raise PackError('; '.join(errors))
+    return {
+        'member': info.member,
+        'name': info.member.split('\\')[-1],
+        'format_id': f'{info.format_id:#04x}',
+        'format': info.format_name,
+        'bpp': info.bpp,
+        'block_bytes': block,
+        'width': info.width,
+        'height': info.height,
+        'byte_count': info.byte_count,
+        'expected_byte_count': expected,
+        'level0_bytes': len(info.level0),
+        'data_offset': offset,
+        'data_offset_aligned': True,
+        'header_data_size': info.header_data_size,
+        'mip_levels': info.levels,
+        'ok': True,
+    }
+
 
 def check_blob(blob: bytes | bytearray, meshes: list[MeshBuild], textures: list[TexInfo],
                texture_offsets: list[int]) -> list[str]:
@@ -2147,6 +2336,8 @@ def main(argv: list[str] | None = None) -> int:
                              0, 0.0)
         chosen: dict | None = None
         stage_trials: list[dict] = []
+        tex_index_of: dict[tuple[str, int], int] = {}
+        plan: dict | None = None
         for candidate in candidates:
             arc_path = arc_root / candidate['arc']
             try:
@@ -2163,17 +2354,24 @@ def main(argv: list[str] | None = None) -> int:
                 except (_mrl_bind.MrlBindError, ArcError, OSError, struct.error):
                     binding = None
                 by_member = tex_by_member(arc, cache)
-                plan = stage_texture_plan(binding, members, by_member) \
+                # v45: the sheet plan is budgeted against the whole pack -- the monster sheet
+                # and the merged stage geometry are already reserved out of PACK_MAX_BYTES.
+                reserve_bytes = (len(monster.verts) * VERTEX_STRIDE_OUT
+                                 + len(monster.indices) * 2
+                                 + align_up(enemy_tex.byte_count, TEXTURE_ALIGN)
+                                 + TEXTURE_ALIGN)
+                plan = stage_texture_plan(binding, members, by_member, reserve_bytes) \
                     if binding is not None and binding.bound else None
                 stage_textures: list[TexInfo] = []
                 tex_index_of: dict[tuple[str, int], int] = {}
                 if plan is not None:
-                    for pos, key in enumerate(plan['kept']):
-                        info = by_member.get(binding.texture_of[key])
+                    for pos, member in enumerate(plan['kept_members']):
+                        info = by_member.get(member)
                         if info is None:
-                            raise PackError(f'stage: {binding.texture_of[key]} has no TEX')
+                            raise PackError(f'stage: {member} has no TEX')
                         stage_textures.append(info)
-                        tex_index_of[key] = 1 + pos      # +1: the monster sheet is 0
+                        for key in plan['member_keys'][member]:
+                            tex_index_of[key] = 1 + pos  # +1: the monster sheet is 0
                 stage_meshes, stage_mods, stage_dropped, stage_bytes = build_stage_meshes(
                     arc_path, members, binding=binding, plan=plan, tex_index_of=tex_index_of)
                 # One model matrix for the whole merge: the chunks keep their own raw
@@ -2275,10 +2473,24 @@ def main(argv: list[str] | None = None) -> int:
                   f'{tex.width}x{tex.height} {tex.format_name} {tex.byte_count} B ({notes})')
         if plan is not None:
             print(f'stage texture_bindings: {len(textures) - 1} sheet(s) kept of '
-                  f'{len(plan["refs"])} referenced, {len(plan["dropped"])} dropped; '
-                  f'{plan["bytes"]} B of sheet bytes (budget '
-                  f'{STAGE_TEXTURE_BUDGET_BYTES}); sky sheets kept '
-                  f'{[binding.texture_of[k].split(chr(92))[-1] for k in plan["sky_kept"]]}')
+                  f'{len(plan["member_tris"])} distinct referenced members '
+                  f'({len(plan["refs"])} keys), {plan["textures_truncated"]} truncated; '
+                  f'{plan["bytes"]} B of sheet bytes (budget {plan["budget"]} B = '
+                  f'{PACK_MAX_BYTES} - {plan["reserve_bytes"]} reserved), slots '
+                  f'{len(textures)}/{plan["slots"]}')
+            print(f'textures truncated: {plan["textures_truncated"]}')
+            print('  sheets kept (pack slot order, sky* first then referenced triangles):')
+            for pos, _member in enumerate(plan['kept_members']):
+                info = textures[pos + 1]          # slot 0 is the monster sheet
+                print(f'    tex{pos + 1:<2} {info.member.split(chr(92))[-1]:<24} '
+                      f'{info.format_name:<3} {info.width}x{info.height} '
+                      f'{info.byte_count:>8} B  tris={plan["member_tris"][_member]:>6}  '
+                      f'{"sky" if SKY_SHEET_KEY in info.member.lower() else "stage"}')
+            print('  sheets cut:')
+            for record in plan['dropped']:
+                print(f'    {record["name"]:<28} tris={record["referenced_triangles"]:>6} '
+                      f'{record.get("level0_bytes", "-")!s:>8} '
+                      f'-- {record["reason"]}')
         else:
             print(f'stage texture_bindings: none -- MRL binding unavailable, one sheet '
                   f'({map_tex.member.split(chr(92))[-1]}) covers every stage prim')
@@ -2297,6 +2509,7 @@ def main(argv: list[str] | None = None) -> int:
                               if mesh.texture_index == tex_index_of[plan['sky_kept'][0]])
                           if plan and plan['sky_kept'] else 0),
             'bindings': len(textures),
+            'textures_truncated': (plan['textures_truncated'] if plan is not None else 0),
         }
 
 
@@ -2338,6 +2551,11 @@ def main(argv: list[str] | None = None) -> int:
             for line in errors:
                 eprint(f'CHECK FAILED: {line}')
             return 1
+        # v45: every sheet that reaches the GPU is format/byte self-consistent, or this
+        # raises (exit 90) before anything is written.  No colour is adjusted anywhere --
+        # the point is to prove the bytes, or to refuse them.
+        texture_checks = [texture_self_check(tex, offset, len(blob))
+                          for tex, offset in zip(textures, texture_offsets, strict=True)]
 
         out_dir.mkdir(parents=True, exist_ok=True)
         pack_path = out_dir / 'pack.bin'
@@ -2521,7 +2739,28 @@ def main(argv: list[str] | None = None) -> int:
                 'mip_levels': tex.levels,
                 'mip_table_bytes': tex.mip_table_bytes,
                 'header_data_size': tex.header_data_size,
+                'self_check': texture_checks[tex_index],
             })
+        manifest['texture_plan'] = ({
+            'rule': ('every sheet a material names is a candidate; sky* sheets first, then '
+                     'by referenced triangle count; one slot per member; a cut needs the '
+                     f'{STAGE_TEXTURE_MAX + 1}-slot cap or the {PACK_MAX_BYTES} B pack budget'),
+            'slots': STAGE_TEXTURE_MAX + 1,
+            'sheet_budget_bytes': plan['budget'],
+            'reserve_bytes': plan['reserve_bytes'],
+            'sheet_bytes': plan['bytes'],
+            'distinct_members': len(plan['member_tris']),
+            'keys': len(plan['refs']),
+            'kept': [{'member': member, 'texture_index': 1 + pos,
+                      'referenced_triangles': plan['member_tris'][member]}
+                     for pos, member in enumerate(plan['kept_members'])],
+            'dropped': plan['dropped'],
+            'textures_truncated': plan['textures_truncated'],
+            'sky_kept': [binding.texture_of[k].split('\\')[-1] for k in plan['sky_kept']]
+                        if binding is not None else [],
+            'sky_dropped': [d['name'] for d in plan['sky_dropped']],
+            'remap_rule': plan['remap_rule'],
+        } if plan is not None else None)
         manifest['texture_bindings'] = []
         for tex_index, tex in enumerate(textures):
             prims = sum(len(mesh.manifest['prims']) for mesh in meshes
@@ -2573,7 +2812,15 @@ def main(argv: list[str] | None = None) -> int:
             'skin_pivots_finite': skin_stats['pivots_finite'],
             'pack_within_budget': len(blob) <= PACK_MAX_BYTES,
             'stage_mod_within_cap': len(map_mod_data) <= STAGE_MOD_MAX,
-            'texture_count_within_renderer_slots': len(textures) <= 8,
+            'texture_count_within_renderer_slots': len(textures) <= STAGE_TEXTURE_MAX + 1,
+            'texture_slots': f'{len(textures)}/{STAGE_TEXTURE_MAX + 1}',
+            'texture_formats_self_consistent': all(check['ok'] for check in texture_checks),
+            'texture_bytes_match_wh_bpp': all(
+                check['byte_count'] == check['expected_byte_count']
+                for check in texture_checks),
+            'texture_offsets_4096_aligned': all(
+                check['data_offset'] % TEXTURE_ALIGN == 0 for check in texture_checks),
+            'textures_truncated': (plan['textures_truncated'] if plan is not None else 0),
             'every_prim_has_a_texture_index': all(
                 0 <= mesh.texture_index < len(textures) for mesh in meshes),
             'textures_referenced_equal_textures_emitted': (
@@ -2621,8 +2868,8 @@ def main(argv: list[str] | None = None) -> int:
               f'tiles={stage_uv["tiles"]}; {stage_uv["binding"]}')
         print(f'  stage ground: {map_tex.member} {map_tex.width}x{map_tex.height} '
               f'{map_tex.format_name} {map_tex.byte_count} B')
-        print(f'  stage sky:  {sky_tex.member} not packed -- kiri mask rejected as a '
-              f'colour image, procedural gradient on the device')
+        print(f'  stage sky:  {sky_tex.member} (v42/v43 fallback pick) -- the pack now '
+              f'carries the MRL sky sheets, see the sheet table above')
         print(f'  transform blocks: monster {len(enemy_mod.blocks)} for '
               f'{enemy_mod.prim_count} prims; map {len(map_mod.blocks)} for '
               f'{map_mod.prim_count} prims')
@@ -2712,6 +2959,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f'  sky: original geometry via texture {stage_meta["sky_texture"]} '
               f'({stage_meta["sky_prims"]} prims); MRL binding decoded: '
               f'{manifest["checks"]["mrl_binding_decoded"]}')
+        print(f'  texture slots: {len(textures)}/{STAGE_TEXTURE_MAX + 1} '
+              f'({manifest["checks"]["texture_count_within_renderer_slots"]}), '
+              f'truncated {stage_meta["textures_truncated"]}')
+        for check in texture_checks:
+            print(f'  tex {check["name"]:<24} {check["format"]:<3} '
+                  f'{check["width"]}x{check["height"]} block={check["block_bytes"]} B '
+                  f'bytes={check["byte_count"]} == w*h*bpp={check["expected_byte_count"]} '
+                  f'off={check["data_offset"]} ('
+                  f'{check["data_offset"] % TEXTURE_ALIGN == 0}): ok={check["ok"]}')
         if reverse_errors:
             for line in reverse_errors:
                 eprint(f'REVERSE CHECK FAILED: {line}')

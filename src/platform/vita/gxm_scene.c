@@ -18,6 +18,22 @@
  *     by the camera's view rotation only, drawn with the same program pair and a tint
  *     uniform per axis.
  *
+ * v45 (aot diagnostic-v44) -- four device reports, one cause each, all verifiable in aot.log:
+ *   * sky: the pack was capped at 8 sheets and the sky geometry sampled kiri/enkei masks, so
+ *     sky02..sky09 were never packed.  The renderer's array is now GXM_SCENE_TEXTURE_COUNT
+ *     (16) slots, the packer fills all of them, and every packed sheet prints its own line
+ *     ("tex%u %s %ux%u %s bytes=%u").
+ *   * bones: the hierarchy multiplied a WORLD-space pivot, so each level added the raw offset
+ *     again.  Parent-relative pivots now, plus a t=0 self-check that every pose is the
+ *     identity AND the posed vertices are bit-identical to the source mesh.
+ *   * ground colour: nothing here guesses a colour.  The packer proves each sheet's format /
+ *     byte count / offset and refuses the ones it cannot (see texture_self_check), the
+ *     renderer refuses a texture_index outside the pack, and both say so in the log.
+ *   * gizmo: the per-axis index values were absolute, so the Z draw read past the gizmo
+ *     vertices and drew two coincident points -- a missing blue axis.  They are per-stream
+ *     now, the layout is printed with a computed overlap verdict, and a blended black
+ *     backdrop quad (its own SceGxmBlendInfo fragment program) sits behind the three lines.
+ *
  * v43 turns the three remaining device reports into one change each:
  *   * bones: v42's Rx180 is GONE (gs_rx180, bones_model and their log lines are deleted).
  *     It rotated about the raw coordinate origin, and mesh0's raw bbox starts at [0,0,0],
@@ -100,6 +116,15 @@
 #define GS_OVL_SKY_INDEX (GS_OVL_SKY_VERT + GS_SKY_VERTICES * GS_VERTEX_BYTES)
 #define GS_OVL_GIZMO_VERT 192u
 #define GS_OVL_GIZMO_INDEX (GS_OVL_GIZMO_VERT + GS_GIZMO_VERTICES * GS_VERTEX_BYTES)
+/* v45 gizmo backdrop: a four-vertex quad (two triangles) covering the gizmo box, drawn before
+ * the three axis lines with a blended black fragment program.  It sits in the hole between the
+ * gizmo index list (ends 348) and the white tile (4096), so nothing in the block moves and no
+ * range can be read through another one.  See gs_overlay_layout_check(). */
+#define GS_OVL_GIZMO_BG_VERT 384u
+#define GS_OVL_GIZMO_BG_VERTS 4u
+#define GS_OVL_GIZMO_BG_INDEX (GS_OVL_GIZMO_BG_VERT + GS_OVL_GIZMO_BG_VERTS * GS_VERTEX_BYTES)
+#define GS_OVL_GIZMO_BG_INDICES 6u
+#define GS_GIZMO_BG_ALPHA 0.55f
 #define GS_OVL_WHITE_TEX 4096u                /* same 4096-byte alignment as the pack textures */
 /* v43 sky: an 8x64 U8U8U8U8 gradient written by the CPU, 4096-aligned like every other
  * texture data pointer.  Two texels wide enough to be a real texture, 64 rows so the
@@ -179,6 +204,11 @@ static SceGxmContext *s_ctx;
 static SceGxmShaderPatcher *s_patcher;
 static SceGxmVertexProgram *s_vp;
 static SceGxmFragmentProgram *s_fp;
+/* v45: the same fragment program patched a second time WITH blend state (SRC_ALPHA /
+ * ONE_MINUS_SRC_ALPHA), used only by the gizmo backdrop quad.  GXM takes blending from the
+ * patched fragment program, so a translucent draw needs its own program object; the scene
+ * keeps the unblended s_fp. */
+static SceGxmFragmentProgram *s_fp_bg;
 static SceGxmRenderTarget *s_rt;
 static SceGxmColorSurface s_color;
 static SceGxmDepthStencilSurface s_depth;
@@ -204,6 +234,11 @@ static bool s_stick_first;
 static bool s_proj_y_flipped;      /* v41: proj row 1 negated before anything is drawn */
 static bool s_bones_share_logged;
 static bool s_sky_logged;
+/* v45: one "mesh%u tex=%u (name)" line per mesh, printed the first frame only, so the
+ * readout says which sheet every mesh samples without flooding aot.log. */
+static bool s_mesh_tex_logged[GS_MAX_MESHES];
+static bool s_gizmo_logged;
+static bool s_overlay_layout_logged;
 /* v43: there is no bone-only rotation.  v42's Rx180 turned the skeleton about the raw
  * origin instead of about anything on the model, and mesh0's raw bbox starts at [0,0,0], so
  * it moved the whole skeleton to y<0/z<0.  The bone lines now multiply mesh0's model matrix
@@ -652,7 +687,30 @@ static bool gs_skin_init(const GxmScenePack *pack) {
 
 /* Poses the node tree and writes both dynamic blocks.  The same node matrices drive the
  * bone lines and the weighted vertices, so the moving surface and the moving skeleton are
- * one procedural transform, not two unrelated animations. */
+ * one procedural transform, not two unrelated animations.
+ *
+ * v45 (aot diagnostic-v44) -- the bone distortion had one root cause: the hierarchy
+ * multiplied a WORLD-space pivot.  v44 built
+ *
+ *     pose_i = pose_parent * Rz(pivot_i)          pivot_i = raw centroid of node i
+ *
+ * where Rz(p) is T(p)*Rz*T(-p) in RAW mesh space.  A child's pivot already contains the
+ * parent's offset, so every level of the chain added that offset again: rotations stacked
+ * and translations doubled, which is what "bone lines badly distorted" looked like.  It is
+ * now the standard parent-relative form
+ *
+ *     p_local_i = pivot_i - pivot_parent            (raw space, same units)
+ *     pose_i    = pose_parent * T(p_local_i) * Rz(a_i) * T(-p_local_i)
+ *
+ * so a node rotates about its OWN offset from its parent and nothing is counted twice.  The
+ * pivot table is untouched: the packer still ships raw-space centroids.
+ *
+ * The angle is a DELTA that is exactly 0 at t=0 (0.12*(sin(1.7t+phase) - sin(phase))), so
+ * t=0 must reproduce the source mesh bit for bit -- gs_skin_self_check() asserts that on the
+ * device and the skinning below is written to make it true: the blend accumulates the
+ * residual (M*v - v) around the source vertex and a zero residual writes the source back.
+ * Without that, weights summing to 255 but not summing to exactly 1.0f in binary would put
+ * a one-ulp static distortion into every posed vertex. */
 static void gs_skin_pose(const GxmScenePack *pack, float t) {
     const GxmSceneMesh *m = &pack->meshes[0];
     unsigned char *skin_base = (unsigned char *)s_blks[GS_IDX_SKIN].base;
@@ -672,9 +730,14 @@ static void gs_skin_pose(const GxmScenePack *pack, float t) {
             gs_mat_identity(s_node_pose[i]);
         } else {
             float local[16];
-            float angle = 0.12f * sinf(t * 1.7f + (float)s_node_depth[i] * 0.6f);
+            float p_local[3];
+            float phase = 0.6f * (float)s_node_depth[i] + 0.25f * (float)(i & 7u);
+            float angle = 0.12f * (sinf(t * 1.7f + phase) - sinf(phase));
 
-            gs_mat_rigid_z(local, &pack->pivots[i * 3u], angle);
+            p_local[0] = pack->pivots[i * 3u + 0u] - pack->pivots[parent * 3u + 0u];
+            p_local[1] = pack->pivots[i * 3u + 1u] - pack->pivots[parent * 3u + 1u];
+            p_local[2] = pack->pivots[i * 3u + 2u] - pack->pivots[parent * 3u + 2u];
+            gs_mat_rigid_z(local, p_local, angle);
             gs_mat_mul(s_node_pose[i], s_node_pose[parent], local);
         }
         gs_mat_point(s_node_pos[i], s_node_pose[i], &pack->pivots[i * 3u]);
@@ -695,15 +758,21 @@ static void gs_skin_pose(const GxmScenePack *pack, float t) {
             continue;
         }
         {
-            float x = 0.0f;
-            float y = 0.0f;
-            float z = 0.0f;
+            /* Residual form: dst = v + sum(w_i * (M_i*v - v)).  With every M_i == I each
+             * (M_i*v - v) is exactly zero, so the sum is +0.0f and the guard below writes
+             * the source vertex back unchanged -- bit for bit, including a -0.0 component. */
+            float dx = 0.0f;
+            float dy = 0.0f;
+            float dz = 0.0f;
 
             for (j = 0u; j < 4u; j++) {
                 unsigned int w = row[4u + j];
                 unsigned int node = row[j];
                 const float *mat;
                 float weight;
+                float px;
+                float py;
+                float pz;
 
                 if (w == 0u) {
                     continue;
@@ -717,13 +786,22 @@ static void gs_skin_pose(const GxmScenePack *pack, float t) {
                 }
                 mat = s_node_pose[node];
                 weight = (float)w * (1.0f / 255.0f);
-                x += weight * (mat[0] * src[0] + mat[1] * src[1] + mat[2] * src[2] + mat[3]);
-                y += weight * (mat[4] * src[0] + mat[5] * src[1] + mat[6] * src[2] + mat[7]);
-                z += weight * (mat[8] * src[0] + mat[9] * src[1] + mat[10] * src[2] + mat[11]);
+                px = mat[0] * src[0] + mat[1] * src[1] + mat[2] * src[2] + mat[3];
+                py = mat[4] * src[0] + mat[5] * src[1] + mat[6] * src[2] + mat[7];
+                pz = mat[8] * src[0] + mat[9] * src[1] + mat[10] * src[2] + mat[11];
+                dx += weight * (px - src[0]);
+                dy += weight * (py - src[1]);
+                dz += weight * (pz - src[2]);
             }
-            dst[0] = x;
-            dst[1] = y;
-            dst[2] = z;
+            if (dx == 0.0f && dy == 0.0f && dz == 0.0f) {
+                dst[0] = src[0];
+                dst[1] = src[1];
+                dst[2] = src[2];
+            } else {
+                dst[0] = src[0] + dx;
+                dst[1] = src[1] + dy;
+                dst[2] = src[2] + dz;
+            }
             dst[3] = 1.0f;
             dst[4] = src[4];
             dst[5] = src[5];
@@ -755,6 +833,71 @@ static void gs_skin_pose(const GxmScenePack *pack, float t) {
     }
 }
 
+/* Bit-exact float compare: two values are "the same" only when their raw bits are, so a
+ * -0.0 / +0.0 or one-ulp difference is caught instead of passing silently. */
+static bool gs_bits_same(float a, float b) {
+    uint32_t xa;
+    uint32_t xb;
+
+    memcpy(&xa, &a, sizeof xa);
+    memcpy(&xb, &b, sizeof xb);
+    return xa == xb;
+}
+
+/* v45 hard self-check, run once at t=0 before the first frame is drawn.
+ *
+ * Two claims, both checked rather than asserted in a comment:
+ *   1. every node pose is the identity matrix at t=0 (nothing hidden in the hierarchy),
+ *   2. the posed vertices are BIT-IDENTICAL to the pack's original vertices, i.e. the
+ *      skinning introduces no static distortion at the rest pose.  (2) is what makes the
+ *      "bones distorted" report readable: a pose chain that is wrong would still be the
+ *      identity at t=0, but a skinning blend that is wrong would not be.
+ * Reported, never fatal: a mismatch is a finding, not a reason to hide the scene. */
+static void gs_skin_self_check(const GxmScenePack *pack) {
+    const GxmSceneMesh *m = &pack->meshes[0];
+    const unsigned char *src_verts = pack->blob + m->vertex_offset;
+    const float *dst_verts = (const float *)(const void *)s_blks[GS_IDX_SKIN].base;
+    float worst = 0.0f;
+    unsigned int identity_nodes = 0u;
+    unsigned int identical = 0u;
+    unsigned int i;
+    unsigned int j;
+
+    if (!s_skin_ready) {
+        return;
+    }
+    for (i = 0u; i < s_skin_nodes; i++) {
+        bool is_identity = true;
+
+        for (j = 0u; j < 16u; j++) {
+            float want = (j % 5u) == 0u ? 1.0f : 0.0f;
+            float diff = fabsf(s_node_pose[i][j] - want);
+
+            if (diff > worst) {
+                worst = diff;
+            }
+            if (s_node_pose[i][j] != want) {
+                is_identity = false;
+            }
+        }
+        if (is_identity) {
+            identity_nodes++;
+        }
+    }
+    for (i = 0u; i < m->vertex_count; i++) {
+        const float *src = (const float *)(const void *)(src_verts + i * GS_VERTEX_BYTES);
+        const float *dst = dst_verts + i * 6u;
+
+        if (gs_bits_same(src[0], dst[0]) && gs_bits_same(src[1], dst[1]) &&
+            gs_bits_same(src[2], dst[2])) {
+            identical++;
+        }
+    }
+    gs_log("[gxm-scene] skin self-check t=0: poses identity %u/%u (max |pose-I|=%s), "
+           "vertices bit-identical %u/%u", identity_nodes, s_skin_nodes,
+           worst == 0.0f ? "0" : "non-zero", identical, m->vertex_count);
+}
+
 /* ---- textures ----------------------------------------------------------------------- */
 
 static SceGxmTextureFormat gs_tex_format(unsigned int format) {
@@ -762,7 +905,7 @@ static SceGxmTextureFormat gs_tex_format(unsigned int format) {
 }
 
 static bool gs_tex_init(SceGxmTexture *tex, const GxmSceneTexture *t, unsigned int index,
-                        const unsigned char *blob) {
+                        const unsigned char *blob, const char *name) {
     const unsigned char *data = blob + t->data_offset;
     SceGxmTextureFormat fmt = gs_tex_format(t->format);
     int rc_linear;
@@ -770,9 +913,14 @@ static bool gs_tex_init(SceGxmTexture *tex, const GxmSceneTexture *t, unsigned i
     int rc;
 
     memset(tex, 0, sizeof *tex);
-    gs_log("[gxm-scene] tex%u data=%08x %ux%u bytes=%u format=%s",
-           index, (unsigned)(uintptr_t)data, (unsigned)t->width, (unsigned)t->height,
-           t->byte_count, t->format == 1u ? "UBC1_1BGR" : "UBC3_1BGR");
+    /* The full pack table, one line per sheet: index, MRL leaf name, size, format, and the
+     * level-0 byte count that the packer's self-check already proved equals w*h*bpp. */
+    gs_log("[gxm-scene] tex%u %s %ux%u %s bytes=%u", index,
+           name != NULL ? name : "(unnamed)", (unsigned)t->width, (unsigned)t->height,
+           t->format == 1u ? "UBC1 (BC1 0.5 B/px)" : "UBC3 (BC3 1.0 B/px)",
+           t->byte_count);
+    gs_log("[gxm-scene] tex%u data=%08x offset=%u", index, (unsigned)(uintptr_t)data,
+           t->data_offset);
 
     rc_linear = sceGxmTextureInitLinear(tex, data, fmt, t->width, t->height, 1u);
     gs_log("[gxm-scene] tex%u init linear rc=0x%x", index, (unsigned)rc_linear);
@@ -822,6 +970,8 @@ static void gs_vertex_write(float *dst, float x, float y, float z, float u, floa
  * identity), the three world-space unit axes of the gizmo, and an 8x8 BC1 tile that is
  * white in every texel -- the fragment program multiplies the sampled texel by `tint`, so a
  * white tile is what makes the tint the colour of the line. */
+static void gs_overlay_layout(void);
+
 static void gs_overlay_init(void) {
     unsigned char *base = (unsigned char *)s_blks[GS_IDX_OVERLAY].base;
     float *sky = (float *)(void *)(base + GS_OVL_SKY_VERT);
@@ -851,8 +1001,13 @@ static void gs_overlay_init(void) {
     gs_vertex_write(&gizmo[18], 0.0f, 1.0f, 0.0f, 0.5f, 0.5f);
     gs_vertex_write(&gizmo[24], 0.0f, 0.0f, 0.0f, 0.5f, 0.5f);
     gs_vertex_write(&gizmo[30], 0.0f, 0.0f, 1.0f, 0.5f, 0.5f);
+    /* v45: the index list is PER DRAW.  Each axis is its own two-vertex stream at
+     * GS_OVL_GIZMO_VERT + axis*2*24, so the index values inside that stream are 0 and 1 --
+     * v44 wrote the absolute vertex numbers 0..5, and the third draw (Z, blue) then read
+     * stream[4] and stream[5], i.e. 288+96 and 288+120 bytes, past the 144-byte gizmo block
+     * into untouched memory: two coincident vertices, a degenerate line, no blue axis. */
     for (i = 0u; i < GS_GIZMO_VERTICES; i++) {
-        gizmo_index[i] = (unsigned short)i;
+        gizmo_index[i] = (unsigned short)(i & 1u);
     }
 
     /* BC1 4x4 block: colour0 = colour1 = 0xFFFF (white, opaque) and four zero index bytes,
@@ -867,6 +1022,31 @@ static void gs_overlay_init(void) {
         white[i + 5u] = 0x00u;
         white[i + 6u] = 0x00u;
         white[i + 7u] = 0x00u;
+    }
+
+    /* v45 gizmo backdrop: the gizmo box as two triangles in CLIP space (its mvp is the
+     * identity, exactly like the sky quad), one pixel of slack on every side.  Panel y grows
+     * downward from the top row, and clip y = -1 is that top row (the same mapping the sky
+     * quad uses), so the box corners convert with x/2 - 1 and y/2 - 1 and need no y flip. */
+    {
+        float *bg = (float *)(void *)(base + GS_OVL_GIZMO_BG_VERT);
+        unsigned short *bg_index =
+            (unsigned short *)(void *)(base + GS_OVL_GIZMO_BG_INDEX);
+        float x0 = (GS_GIZMO_X0 - 1.0f) / (GS_W * 0.5f) - 1.0f;
+        float x1 = (GS_GIZMO_X1 + 1.0f) / (GS_W * 0.5f) - 1.0f;
+        float y0 = (GS_GIZMO_Y0 - 1.0f) / (GS_H * 0.5f) - 1.0f;
+        float y1 = (GS_GIZMO_Y1 + 1.0f) / (GS_H * 0.5f) - 1.0f;
+
+        gs_vertex_write(&bg[0], x0, y0, 0.0f, 0.5f, 0.5f);
+        gs_vertex_write(&bg[6], x1, y0, 0.0f, 0.5f, 0.5f);
+        gs_vertex_write(&bg[12], x1, y1, 0.0f, 0.5f, 0.5f);
+        gs_vertex_write(&bg[18], x0, y1, 0.0f, 0.5f, 0.5f);
+        bg_index[0] = 0u;
+        bg_index[1] = 1u;
+        bg_index[2] = 2u;
+        bg_index[3] = 0u;
+        bg_index[4] = 2u;
+        bg_index[5] = 3u;
     }
 
     /* v43 sky: 8x64 U8U8U8U8, top of the panel deep blue and the bottom row light blue,
@@ -901,6 +1081,40 @@ static void gs_overlay_init(void) {
            GS_SKY_VERTICES, GS_GIZMO_VERTICES, GS_GIZMO_AXES,
            (unsigned)GS_WHITE_TEX_EDGE, (unsigned)GS_WHITE_TEX_EDGE,
            (unsigned)GS_SKY_GRAD_W, (unsigned)GS_SKY_GRAD_H);
+    gs_overlay_layout();
+}
+
+/* v45: print the overlay block's ranges and prove they do not overlap.
+ *
+ * The v44 symptom was "the Z axis line is missing", and the third draw is the one that reads
+ * furthest: with the absolute indices v44 wrote, axis 2 fetched vertex 4/5 out of a stream that
+ * starts at 288 B, i.e. bytes 384..408 of the block -- past the gizmo vertices.  The ranges
+ * below are printed from the same macros the draws use, and the verdict is computed, not
+ * claimed: every pair is compared and a collision would be logged as OVERLAP. */
+static void gs_overlay_layout(void) {
+    const unsigned int sky_lo = GS_OVL_SKY_VERT;
+    const unsigned int sky_hi = GS_OVL_SKY_INDEX + GS_SKY_VERTICES * 2u;
+    const unsigned int giz_lo = GS_OVL_GIZMO_VERT;
+    const unsigned int giz_hi = GS_OVL_GIZMO_INDEX + GS_GIZMO_VERTICES * 2u;
+    const unsigned int bg_lo = GS_OVL_GIZMO_BG_VERT;
+    const unsigned int bg_hi = GS_OVL_GIZMO_BG_INDEX + GS_OVL_GIZMO_BG_INDICES * 2u;
+    const unsigned int tile_lo = GS_OVL_WHITE_TEX;
+    const unsigned int tile_hi = GS_OVL_WHITE_TEX + GS_WHITE_TEX_BYTES;
+    const unsigned int grad_lo = GS_OVL_SKY_GRAD;
+    const unsigned int grad_hi = GS_OVL_SKY_GRAD + GS_SKY_GRAD_BYTES;
+    const bool clean = (sky_hi <= giz_lo) && (giz_hi <= bg_lo) && (bg_hi <= tile_lo) &&
+                       (tile_hi <= grad_lo) && (grad_hi <= GS_OVERLAY_BYTES);
+
+    if (s_overlay_layout_logged) {
+        return;
+    }
+    s_overlay_layout_logged = true;
+    gs_log("[gxm-scene] overlay layout: sky=%u..%u gizmo=%u..%u tile=%u..%u (bg quad "
+           "%u..%u, gradient %u..%u, block %u bytes)", sky_lo, sky_hi, giz_lo, giz_hi,
+           tile_lo, tile_hi, bg_lo, bg_hi, grad_lo, grad_hi, (unsigned)GS_OVERLAY_BYTES);
+    gs_log("[gxm-scene] overlay layout: %s",
+           clean ? "ranges disjoint, every draw reads its own data"
+                 : "OVERLAP between ranges -- a draw can read another range's bytes");
 }
 
 /* The gizmo's tint tile goes through the same two-step init as every pack texture. */
@@ -970,6 +1184,23 @@ static int gs_draw_mesh(const GxmScenePack *pack, unsigned int index, const floa
     void *fbuf = NULL;
     int rc;
 
+    /* v45: never index the texture array with an unchecked pack field.  A mesh whose
+     * texture_index is past the pack's texture count (or past this renderer's array) is
+     * skipped and named -- that is a pack/renderer disagreement, not something to draw with
+     * slot 0 and hope. */
+    if (m->texture_index >= pack->texture_count ||
+        m->texture_index >= GXM_SCENE_TEXTURE_COUNT) {
+        gs_log("[gxm-scene] mesh%u tex=%u is outside the pack (%u textures) / this renderer "
+               "(%u slots): mesh skipped", index, m->texture_index, pack->texture_count,
+               (unsigned)GXM_SCENE_TEXTURE_COUNT);
+        return 0;
+    }
+    if (!s_mesh_tex_logged[index & (GS_MAX_MESHES - 1u)]) {
+        s_mesh_tex_logged[index & (GS_MAX_MESHES - 1u)] = true;
+        gs_log("[gxm-scene] mesh%u tex=%u (%s)", index, m->texture_index,
+               (pack->texture_names != NULL && pack->texture_names[m->texture_index] != NULL)
+                   ? pack->texture_names[m->texture_index] : "(unnamed)");
+    }
     gs_mvp(mvp, viewproj, m->model);
 
     rc = sceGxmReserveVertexDefaultUniformBuffer(s_ctx, &vbuf);
@@ -1294,28 +1525,42 @@ static int gs_draw_sky(const GxmScenePack *pack, const SceGxmTexture *textures) 
 
 /* The axis gizmo: three SCE_GXM_PRIMITIVE_LINES draws through the same program pair, one
  * tint per axis, in the fixed top-right box.  It is drawn last with the compare forced to
- * always-pass and no depth write, so it is never hidden by the scene and never occludes it. */
+ * always-pass and no depth write, so it is never hidden by the scene and never occludes it.
+ *
+ * v45 adds the backdrop FIRST: a black quad over the same box at alpha 0.55, drawn through a
+ * second patched fragment program that carries the blend state (GXM takes blending from the
+ * fragment program, there is no runtime blend switch).  Depth is ALWAYS and depth write stays
+ * off, so the panel behind the gizmo is darkened and nothing else in the scene is touched.
+ * The program is switched back to the unblended one before the three axis lines.
+ *
+ * v45 also fixes why the Z axis was invisible: see the index list in gs_overlay_init -- the
+ * per-axis index values are now 0/1 relative to that axis's own two-vertex stream. */
 static int gs_draw_gizmo(const float view[16]) {
     static const float tints[GS_GIZMO_AXES][4] = {
         {1.0f, 0.0f, 0.0f, 1.0f}, /* +X red */
         {0.0f, 1.0f, 0.0f, 1.0f}, /* +Y green */
         {0.0f, 0.0f, 1.0f, 1.0f}, /* +Z blue */
     };
+    static const float bg_tint[4] = {0.0f, 0.0f, 0.0f, GS_GIZMO_BG_ALPHA};
     const unsigned char *base = (const unsigned char *)s_blks[GS_IDX_OVERLAY].base;
     const unsigned short *indices =
         (const unsigned short *)(const void *)(base + GS_OVL_GIZMO_INDEX);
+    const unsigned short *bg_indices =
+        (const unsigned short *)(const void *)(base + GS_OVL_GIZMO_BG_INDEX);
     const float ysign = s_proj_y_flipped ? -1.0f : 1.0f;
     float gizmo[16];
     void *vbuf = NULL;
     void *fbuf = NULL;
     unsigned int axis;
+    unsigned int drew = 0u;
     int rc;
 
     if (!s_white_tex_ready) {
         return 0;
     }
     gs_gizmo_matrix(gizmo, view, ysign);
-    rc = sceGxmReserveVertexDefaultUniformBuffer(s_ctx, &vbuf);    if (rc != 0 || vbuf == NULL) {
+    rc = sceGxmReserveVertexDefaultUniformBuffer(s_ctx, &vbuf);
+    if (rc != 0 || vbuf == NULL) {
         gs_log("[gxm-scene] gizmo reserve vertex uniform rc=0x%x", (unsigned)rc);
         return gs_scene_abort(rc != 0 ? rc : (int)SCE_GXM_ERROR_DRIVER);
     }
@@ -1338,6 +1583,56 @@ static int gs_draw_gizmo(const float view[16]) {
     sceGxmSetBackDepthWriteEnable(s_ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
     sceGxmSetFrontDepthFunc(s_ctx, SCE_GXM_DEPTH_FUNC_ALWAYS);
     sceGxmSetBackDepthFunc(s_ctx, SCE_GXM_DEPTH_FUNC_ALWAYS);
+
+    /* v45 backdrop first, so the three lines land on top of it.  It uploads the identity mvp
+     * (the quad is already in clip space) and its own fragment program, then gs_draw_gizmo
+     * switches the plain program back for the axes. */
+    if (s_fp_bg != NULL) {
+        sceGxmSetFragmentProgram(s_ctx, s_fp_bg);
+        rc = sceGxmReserveVertexDefaultUniformBuffer(s_ctx, &vbuf);
+        if (rc != 0 || vbuf == NULL) {
+            gs_log("[gxm-scene] gizmo bg reserve vertex uniform rc=0x%x", (unsigned)rc);
+            return gs_scene_abort(rc != 0 ? rc : (int)SCE_GXM_ERROR_DRIVER);
+        }
+        rc = sceGxmSetUniformDataF(vbuf, s_mvp_param, 0u, s_mvp_comp, gs_identity);
+        if (rc != 0) {
+            gs_log("[gxm-scene] gizmo bg set mvp rc=0x%x", (unsigned)rc);
+            return gs_scene_abort(rc);
+        }
+        rc = sceGxmSetVertexDefaultUniformBuffer(s_ctx, vbuf);
+        if (rc != 0) {
+            gs_log("[gxm-scene] gizmo bg bind vertex uniform rc=0x%x", (unsigned)rc);
+            return gs_scene_abort(rc);
+        }
+        rc = sceGxmReserveFragmentDefaultUniformBuffer(s_ctx, &fbuf);
+        if (rc != 0 || fbuf == NULL) {
+            gs_log("[gxm-scene] gizmo bg reserve fragment uniform rc=0x%x", (unsigned)rc);
+            return gs_scene_abort(rc != 0 ? rc : (int)SCE_GXM_ERROR_DRIVER);
+        }
+        rc = sceGxmSetUniformDataF(fbuf, s_tint_param, 0u, s_tint_comp, bg_tint);
+        if (rc != 0) {
+            gs_log("[gxm-scene] gizmo bg set tint rc=0x%x", (unsigned)rc);
+            return gs_scene_abort(rc);
+        }
+        rc = sceGxmSetFragmentDefaultUniformBuffer(s_ctx, fbuf);
+        if (rc != 0) {
+            gs_log("[gxm-scene] gizmo bg bind fragment uniform rc=0x%x", (unsigned)rc);
+            return gs_scene_abort(rc);
+        }
+        rc = sceGxmSetVertexStream(s_ctx, 0u, base + GS_OVL_GIZMO_BG_VERT);
+        if (rc != 0) {
+            gs_log("[gxm-scene] gizmo bg set vertex stream rc=0x%x", (unsigned)rc);
+            return gs_scene_abort(rc);
+        }
+        rc = sceGxmDraw(s_ctx, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
+                        bg_indices, GS_OVL_GIZMO_BG_INDICES);
+        if (rc != 0) {
+            gs_log("[gxm-scene] gizmo bg draw rc=0x%x", (unsigned)rc);
+            return gs_scene_abort(rc);
+        }
+        sceGxmSetFragmentProgram(s_ctx, s_fp);
+    }
+
     for (axis = 0u; axis < GS_GIZMO_AXES; axis++) {
         rc = sceGxmReserveFragmentDefaultUniformBuffer(s_ctx, &fbuf);
         if (rc != 0 || fbuf == NULL) {
@@ -1368,6 +1663,12 @@ static int gs_draw_gizmo(const float view[16]) {
             gs_log("[gxm-scene] gizmo%u draw rc=0x%x", axis, (unsigned)rc);
             return gs_scene_abort(rc);
         }
+        drew++;
+    }
+    if (!s_gizmo_logged) {
+        s_gizmo_logged = true;
+        gs_log("[gxm-scene] gizmo drew %u lines (X red, Y green, Z blue) + backdrop %s",
+               drew, s_fp_bg != NULL ? "alpha=0.55 black" : "skipped (no blend program)");
     }
     sceGxmSetFrontDepthFunc(s_ctx, SCE_GXM_DEPTH_FUNC_LESS);
     sceGxmSetBackDepthFunc(s_ctx, SCE_GXM_DEPTH_FUNC_LESS);
@@ -1467,6 +1768,13 @@ static GxmSceneStatus gs_teardown(bool any_presented) {
     int rc;
     mhgu_aot_result r;
 
+    if (s_fp_bg != NULL) {
+        rc = sceGxmShaderPatcherReleaseFragmentProgram(s_patcher, s_fp_bg);
+        if (rc != 0) {
+            gs_log("[gxm-scene] release blend fragment program rc=0x%x", (unsigned)rc);
+        }
+        s_fp_bg = NULL;
+    }
     if (s_fp != NULL) {
         rc = sceGxmShaderPatcherReleaseFragmentProgram(s_patcher, s_fp);
         if (rc != 0) {
@@ -1539,7 +1847,7 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
     SceGxmVertexAttribute attrs[2];
     SceGxmVertexStream streams[1];
     SceGxmRenderTargetParams rt;
-    SceGxmTexture textures[8];
+    SceGxmTexture textures[GXM_SCENE_TEXTURE_COUNT];
     float proj[16];
     float view[16];
     float viewproj[16];
@@ -1555,7 +1863,8 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
 
     if (pack == NULL || pack->blob == NULL || pack->meshes == NULL || pack->mesh_count == 0u ||
         pack->textures == NULL || pack->texture_count == 0u ||
-        pack->mesh_count > GS_MAX_MESHES || pack->texture_count > 8u) {
+        pack->mesh_count > GS_MAX_MESHES ||
+        pack->texture_count > GXM_SCENE_TEXTURE_COUNT) {
         gs_log("[gxm-scene] invalid pack (meshes=%u textures=%u)", pack != NULL ? pack->mesh_count : 0u,
                pack != NULL ? pack->texture_count : 0u);
         return GXM_SCENE_UNAVAILABLE;
@@ -1567,6 +1876,7 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
     s_patcher = NULL;
     s_vp = NULL;
     s_fp = NULL;
+    s_fp_bg = NULL;
     s_rt = NULL;
     s_ctrl_fail_logged = false;
     s_skin_ready = false;
@@ -1575,6 +1885,10 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
     s_bone_segments = 0u;
     s_anim_frames = 0u;
     s_skin_bad_node_logged = false;
+    /* v45: the once-per-run readouts are per scene-show, not per process. */
+    memset(s_mesh_tex_logged, 0, sizeof s_mesh_tex_logged);
+    s_gizmo_logged = false;
+    s_overlay_layout_logged = false;
     memset(&s_host_alloc, 0, sizeof s_host_alloc);
 
     /* 1. Provider: DEFAULT context (UBC needs no extended format), 1 MiB parameter buffer
@@ -1668,6 +1982,17 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
     gs_log("[gxm-scene] dynamic blocks: skin=%u B bones=0x1000 B (UNCACHED, CPU writes)",
            pack->meshes[0].vertex_count * GS_VERTEX_BYTES);
     (void)gs_skin_init(pack);
+    /* v45: pose the tree once at t=0 and prove it is a no-op before any frame is drawn.
+       The log line names the scheme (parent-relative pivots) so the device readout says
+       which hierarchy the bone distortion was fixed with. */
+    if (s_skin_ready) {
+        gs_log("[gxm-scene] skin pose: parent-relative pivots "
+               "(p_local = pivot - pivot_parent, T(p_local) Rz T(-p_local))");
+        gs_skin_pose(pack, 0.0f);
+        gs_skin_self_check(pack);
+    } else {
+        gs_log("[gxm-scene] skin pose: none -- the skin tables were refused, mesh0 is static");
+    }
 
     /* v41 overlay block: written once here, read by the sky quad and the gizmo every frame. */
     if (!gs_blk_alloc(&s_blks[GS_IDX_OVERLAY], "gs_overlay", GS_OVERLAY_BYTES, GS_BLK_NONE) ||
@@ -1775,6 +2100,38 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
         gs_log("[gxm-scene] create fragment program rc=0x%x", (unsigned)rc);
         return gs_teardown(false);
     }
+    /* v45: the same GXP patched again WITH the blend state the gizmo backdrop needs.
+     * SceGxmBlendInfo is the only place GXM takes blending from, so this second program is
+     * required -- colour and alpha both SRC_ALPHA / ONE_MINUS_SRC_ALPHA and ADD, every
+     * channel written.  A refusal costs the backdrop, never the scene: the three axis lines
+     * keep the unblended program and the log says so. */
+    {
+        SceGxmBlendInfo blend;
+
+        memset(&blend, 0, sizeof blend);
+        blend.colorMask = SCE_GXM_COLOR_MASK_ALL;
+        blend.colorFunc = SCE_GXM_BLEND_FUNC_ADD;
+        blend.alphaFunc = SCE_GXM_BLEND_FUNC_ADD;
+        blend.colorSrc = SCE_GXM_BLEND_FACTOR_SRC_ALPHA;
+        blend.colorDst = SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        blend.alphaSrc = SCE_GXM_BLEND_FACTOR_SRC_ALPHA;
+        blend.alphaDst = SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        rc = sceGxmShaderPatcherCreateFragmentProgram(
+            s_patcher, fs_id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, MHGU_RENDER_MSAA,
+            &blend, sceGxmVertexProgramGetProgram(s_vp), &s_fp_bg);
+        gs_log("[gxm-scene] gizmo bg: alpha=%.2f blend program rc=0x%x",
+               (double)GS_GIZMO_BG_ALPHA, (unsigned)rc);
+        if (rc != 0) {
+            s_fp_bg = NULL;
+            gs_log("[gxm-scene] gizmo bg: no blended program -- the backdrop is skipped, "
+                   "the three axis lines are unchanged");
+        } else {
+            gs_log("[gxm-scene] gizmo bg: color/alpha SRC_ALPHA -> ONE_MINUS_SRC_ALPHA "
+                   "(ADD), depth ALWAYS, depth write off, quad covers x=[%u,%u] y=[%u,%u] px",
+                   (unsigned)GS_GIZMO_X0, (unsigned)GS_GIZMO_X1,
+                   (unsigned)GS_GIZMO_Y0, (unsigned)GS_GIZMO_Y1);
+        }
+    }
     {
         const SceGxmProgram *vprog = sceGxmVertexProgramGetProgram(s_vp);
         const SceGxmProgram *fprog = sceGxmFragmentProgramGetProgram(s_fp);
@@ -1801,9 +2158,16 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
 
     /* 4. Textures: level 0 of the packed original BC bytes. */
     for (i = 0u; i < pack->texture_count; i++) {
-        if (!gs_tex_init(&textures[i], &pack->textures[i], i, pack->blob)) {
+        if (!gs_tex_init(&textures[i], &pack->textures[i], i, pack->blob,
+                         pack->texture_names != NULL ? pack->texture_names[i] : NULL)) {
             return gs_teardown(false);
         }
+    }
+    if (pack->textures_truncated != 0u) {
+        gs_log("[gxm-scene] textures truncated: %u (the pack's slot/byte budget cut them; "
+               "see the packer's sheet table)", pack->textures_truncated);
+    } else {
+        gs_log("[gxm-scene] textures truncated: 0 (every sheet the MRL names is packed)");
     }
 
     /* 5. Render target, colour surface and a real tiled depth surface. */

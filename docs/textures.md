@@ -565,3 +565,170 @@ manifest 新增 `texture_bindings: [{texture_index, name, member, role, prims, t
 
 仍未解：多 chunk 之间的**放置矩阵**（本版是各 MOD 原始坐标并排）、`0x0E` 轨道语义、
 144 B 块与节点树的绑定。
+
+## v45（stamp `aot diagnostic-v44`）：四张设备报告，四个根因
+
+本版只回答 v43/v44 报告的四件事（天空没了 / 骨线扭曲 / 地面偏蓝 / Z 轴蓝线缺失），每件都落到
+一条可复算的检查或一条日志，没有一处"调一下看看"。
+
+### 1. 天空没了：v44 的 8 个渲染槽把 `sky02..sky09` 全截掉了
+
+`python3 tools/mhxx/mrl_bind.py --report` 在 `stage/m24d/a01.arc`（5 对 MOD/MRL）上给出主 chunk
+的 MRL 贴图表 **36 张**，其中按名字是天空的是 `sky02/03/04/05/06/07/09`（该 arc 里**没有**
+`sky08`）。v44 只发 8 张，被截断的 36 张全部回退到 `kept[0]`，而 `kept[0]` 是 `m24a01d-kiri01_BM`
+（雾/云遮罩）——所以天空几何采样的是雾遮罩，真正的 sky 贴图**一张都没进包**。
+
+v45 的 packer 改动（`tools/mhxx/ubc_pack.py`）：
+
+| 项 | v44 | v45 |
+|---|---|---|
+| stage 贴图槽上限 | 7（+怪物 = 8） | **15（+怪物 = 16 = `GXM_SCENE_TEXTURE_COUNT`）** |
+| 排序键 | 被 prim 引用**次数** | **被引用三角形数**（先 `sky*`，再按三角形数） |
+| 同一 member 多个 MRL 索引 | 各占一个槽 | **只占一个槽**（`ki00` 在 v44 占了 2 个） |
+| 预算 | 贴图单独 6 MiB | **整个 pack 12 MiB**（先扣几何与怪物贴图） |
+| 截断 | 静默回退 | 日志 `textures truncated: N` + manifest `texture_plan.dropped` |
+| 回退目标 | 全局 `kept[0]`（雾遮罩） | **同类里被引用最多的那张**（sky* / 其他），不跨类 |
+
+结果（`build/vita-ubc-scene/pack-v1/manifest.json`，pack.bin **11,890,688 B** ≤ 12 MiB，
+20 个 mesh，`textures truncated: 26`）：
+
+| 槽 | sheet | 格式 | 尺寸 | B | 被引用三角形 |
+|---|---|---|---|---|---|
+| 0 | `em071_02_BM` | BC3 | 256x256 | 65,536 | 怪物 |
+| 1 | `m24a01d-sky09_BM` | BC3 | 128x128 | 16,384 | 184 |
+| 2 | `m24a01d-sky05_BM` | BC3 | 1024x1024 | 1,048,576 | 114 |
+| 3 | `m24a01d-sky04_BM` | BC3 | 1024x1024 | 1,048,576 | 95 |
+| 4 | `m24a01d-sky06_BM` | BC3 | 1024x1024 | 1,048,576 | 95 |
+| 5 | `m24a01d-sky03_BM` | BC3 | 1024x1024 | 1,048,576 | 76 |
+| 6 | `m24a01d-sky02_BM` | BC1 | 128x128 | 8,192 | 32 |
+| 7 | `m24a01d-ki00_BM` | BC1 | 1024x1024 | 524,288 | 22,591 |
+| 8 | `m24a01d-iwa00_BM` | BC1 | 1024x1024 | 524,288 | 17,211 |
+| 9 | `m24a01d-iseki07_BM` | BC1 | 1024x1024 | 524,288 | 2,930 |
+| 10 | `m24a01d-iwa01_BM` | BC1 | 1024x1024 | 524,288 | 2,394 |
+| 11 | `m24a01d-koke00_BM` | BC1 | 1024x1024 | 524,288 | 2,171 |
+| 12 | `m24a01d-jimen02_BM` | BC1 | 1024x1024 | 524,288 | 2,013 |
+| 13 | `m24a01d-mud03_BM` | BC1 | 1024x1024 | 524,288 | 2,001 |
+| 14 | `m24a01d-mud01_BM` | BC1 | 1024x1024 | 524,288 | 1,471 |
+| 15 | `m24a01d-gake01_BM` | BC1 | 1024x1024 | 524,288 | 955 |
+
+**sky02..sky09 进来了 6 张**（02/03/04/05/06/09）。`sky07` 没进包，原因不是槽位，而是它的 TEX
+头自相矛盾（见第 3 节：11 张 member 声明 0x17/BC3，但 mip 表与 0.5 B/px 的布局一致）。设备端
+每张都打一行：`[gxm-scene] tex%u %s %ux%u %s bytes=%u`。
+
+因为"每个 (MOD, 贴图) 组一个 mesh"，组的数量从 12 涨到 19，`STAGE_MOD_COUNT_MAX` 从 16 提到
+**23**（渲染端 `GS_MAX_MESHES` 是 24，含怪物）。
+
+### 2. 骨线严重扭曲：层级累乘用了世界空间枢轴
+
+v44 的 `gs_skin_pose()` 是 `pose_i = pose_parent × Rz(绕 pivot_i)`，而 `pivot_i` 是**世界/raw
+空间**质心。子节点枢轴里已经含了父节点那一段偏移，每层再乘一次就等于把偏移**逐层重复加**——旋转
+叠加、平移翻倍，看上去就是骨线飞出去。
+
+v45 改成标准**父相对枢轴**（日志点名：`[gxm-scene] skin pose: parent-relative pivots`）：
+
+```
+p_local_i = pivot_i − pivot_parent                  （同一 raw 空间，单位一致）
+pose_i    = pose_parent × T(p_local_i) × Rz(a_i) × T(−p_local_i)
+```
+
+枢轴表本身没动（packer 依旧发 raw 空间质心）。角度改成 **t=0 恰好为 0 的增量形式**
+`0.12·(sin(1.7t+phase) − sin(phase))`，于是 t=0 必须是"什么都没发生"。这不是注释里的承诺，而是
+设备上跑的硬自检 `[gxm-scene] skin self-check t=0:`：
+
+1. 全部 56 个 pose **逐元素等于单位矩阵**；
+2. 10512 个蒙皮顶点与 pack 里原始顶点**逐位相同**（`gs_bits_same()` 比 32 位原始位，不是 `==`，
+   所以 `-0.0/+0.0` 和一 ulp 都算不同）。
+
+蒙皮公式同时改成**残差形式** `dst = v + Σ wᵢ·(Mᵢv − v)`，并在残差恰为 0 时直接回写源顶点。原因很
+具体：权重之和是 255（packer 已验），但 `255/255` 之和不保证在二进制里恰好是 1.0f，v44 的
+`Σ (wᵢ/255)·v` 会给**静姿态**引入一 ulp 的静态畸变——那正好会被第 2 条自检抓到。
+
+### 3. 地面偏蓝：先把格式/字节证自洽，再谈颜色
+
+三层，都是"不符就报错/跳过并说明"，没有一层静默：
+
+1. **packer**（`texture_self_check()`，每张进包贴图）：`format_id` 必须是 0x17/0x13 且与记录的
+   BC 类型、bpp 一致；`byte_count == (w/4)·(h/4)·block_bytes`（BC3 16 B/块 = 1.0 B/px、BC1 8 B/块
+   = 0.5 B/px，**整数**算，不用浮点）；`level0` 切片长度 == byte_count；`header_data_size >=
+   byte_count`；`data_offset % 4096 == 0`；`data_offset + byte_count <= blob`。任何一条不符
+   → `PackError` → **退出码 90**，不写文件。16/16 全过（结果同时写进 manifest 的
+   `textures[*].self_check`）。
+2. **渲染端**：`mesh.texture_index < pack->texture_count` 且 `< GXM_SCENE_TEXTURE_COUNT`，否则
+   **跳过该 mesh** 并打 `[gxm-scene] mesh%u tex=%u is outside the pack ...`；每个 mesh 第一次画
+   时打 `[gxm-scene] mesh%u tex=%u (%s)`。
+3. **根因（已定位，不是配色问题）**：v44 把所有被截断的贴图回退到 `kept[0]`，而 `kept[0]` 是
+   `kiri01`（雾遮罩），**整片地形（53 prim／74,475 三角形）都在采样一张雾贴图**，这就是"地面变
+   蓝"。v45 换上 `jimen02 / mud01 / mud03 / gake01 / ki00 / iwa00 / iwa01` 等地形/岩石贴图，并
+   把回退改成"同类里被引用最多的那张"，地形不再跨类落到雾遮罩上。
+
+仍然**没解**的一张：`m24a01d-iseki05_BM`（被引用 **33,794 三角形**，本 arc 里最大的地形贴图）。
+它与另外 10 张 member 一样，头里写 `0x17`（BC3，1.0 B/px）但 mip 表的 level-1 偏移与 0.5 B/px
+的布局吻合，例如 `iseki05`：成员 352,320 B、payload 352,256 B、`word[6]`=262,144 = 一张 512²
+BC3 的 level-0，但头里的层级数 11 推出 1024²，两者不可能同时成立。**判定为头不自洽 → 拒绝进包**，
+不按"大概是 512² BC3"去猜。被拒的 11 张：`kusa01 / iseki05 / iseki08 / sky07 / kumo01 / kumo03 /
+enkei03 / enkei04 / rock03 / wall03 / tuta00`。
+
+> `ground colour cast unresolved`
+>
+> 本版的 16 张全部**证过**格式/字节/偏移自洽，被拒的 11 张也点名了；在这个前提下如果设备上地面
+> **仍然**偏蓝，那就不是格式/字节问题，而是材质→贴图绑定或 UV 的问题。本版**不调任何颜色**：
+> 下一步应当是解出上面 11 张 member 的头（首选 `iseki05`，三角形最多），以及核 `model-planar`
+> UV（tiles=8）与真实 UV 的差异。
+
+### 4. Z 轴蓝线缺失 + 半透明黑底
+
+overlay 块的区间（设备端打 `[gxm-scene] overlay layout:`，重叠判定是算出来的，不是写在注释里）：
+
+| 区间 | 字节 | 用途 |
+|---|---|---|
+| `GS_OVL_SKY_VERT` | 0..144 | 满屏天空 quad（6 顶点） |
+| `GS_OVL_SKY_INDEX` | 144..156 | 天空 quad 的 u16 索引 |
+| `GS_OVL_GIZMO_VERT` | 192..336 | 三轴各 2 顶点 |
+| `GS_OVL_GIZMO_INDEX` | 336..348 | 三轴各 2 个 u16 |
+| `GS_OVL_GIZMO_BG_VERT` | 384..480 | **v45 新增** 黑底 quad（4 顶点） |
+| `GS_OVL_GIZMO_BG_INDEX` | 480..492 | 黑底 quad 的 6 个 u16 |
+| `GS_OVL_WHITE_TEX` | 4096..4128 | 8x8 白 BC1 tint tile |
+| `GS_OVL_SKY_GRAD` | 8192..10240 | 8x64 天空渐变（v43 兜底） |
+
+区间两两不相交（块 12,288 B 装得下），所以 v44 的 Z 轴缺失**不是**布局覆盖，而是**索引值**：
+每条轴都是一条独立的 2 顶点流（`GS_OVL_GIZMO_VERT + axis*2*24`），流内索引只能是 0/1；v44 写的
+是绝对顶点号 0..5，于是第三条（Z/蓝）用索引 4、5 去读该流的 384/408 字节处——那是 gizmo 顶点区
+之后、白 tile 之前的**未初始化内存**，两个顶点重合 → 退化线段 → 蓝线消失（而 Y 轴顺手把 Z 的
+线画成绿色）。v45 写 `i & 1`，并打 `[gxm-scene] gizmo drew %u lines`（应为 3）。
+
+黑底：在三条线**之前**画一个覆盖 gizmo 盒（`x=[880,940] y=[12,72]` px，clip 空间、mvp 取单位阵）
+的四边形，颜色纯黑、`alpha = 0.55`。GXM 的混合状态只挂在 fragment program 上，所以**另建一个带
+`SceGxmBlendInfo` 的 fragment program**（同一个 GXP 再 patch 一次）：
+`colorSrc=SRC_ALPHA`、`colorDst=ONE_MINUS_SRC_ALPHA`、`colorFunc=ADD`，alpha 同理，
+`colorMask=ALL`。画完 `sceGxmSetFragmentProgram(s_ctx, s_fp)` 切回原 program，再看三条线。深度
+`ALWAYS`、前后都不写深度。日志 `[gxm-scene] gizmo bg: alpha=%.2f blend program rc=0x%x`；建程序
+失败只损失黑底，不损失三条线（那条日志明说）。
+
+### 5. v45 产物
+
+| 项 | 值 |
+| --- | --- |
+| 归档／ELF | `switch-1.4-v109`（414 对象）／`production-native-v109`，link rc 0 |
+| pack.bin | 11,890,688 B（v44：4,558,848 B），20 mesh / 16 贴图，`textures truncated: 26` |
+| VPK | `build/vita-vpk/experimental-v84/MHGU-Scene44.vpk`，83,424,847 B，sha256 `0a451672…` |
+| 闸门 | `aot diagnostic-v44`、`skin pose:`、`gizmo bg:`、`overlay layout:` |
+
+### 6. 仍未解（按优先级）
+
+1. `ground colour cast unresolved`（见第 3 节）：11 张头不自洽的 member，先解 `iseki05`。
+2. `sky07` 正是这 11 张之一，所以天空里少一张真实 sky 贴图。
+3. 多 chunk 之间的**放置矩阵**（本版仍是各 MOD 原始坐标并排）、`0x0E` 轨道语义、144 B 块与节点
+   树的绑定。
+
+### v44：天空/骨线/地面/坐标轴四个真机问题
+
+| 问题 | 根因 | 修法 |
+| --- | --- | --- |
+| 天空贴图没了 | 贴图槽上限 8，真正的 `sky02..sky09` 被截掉，留下的全是 64²/128² 的 `kiri`/`enkei` 雾遮罩 | 槽位 8→**16**（packer 与渲染端 `textures[16]` 同步）；按"被引用三角形数"排序保留；`sky02/03/04/05/06/09` 进场（`sky07` 的 TEX 头自相矛盾被拒，点名记录） |
+| 骨线严重扭曲 | 层级累乘把**世界空间**枢轴当局部旋转中心：`pose_i = pose_parent × Rz(绕 pivot_i)` → 旋转叠加、平移翻倍 | 改**父相对枢轴** `p_local = pivot_i − pivot_parent`，逐位复算自检：`pose=identity 56/56`、`t=0` 蒙皮顶点与原始 **10512/10512 逐位相同（worst delta 0）**；顺带把蒙皮改成残差式 `v + Σw(Mv−v)`，消除 255 权重非二进制精确带来的 1 ulp 静态畸变 |
+| 地面贴图变蓝 | v44 把 36 张被截断贴图**全部回退到 `kiri01`（雾遮罩）**，整片地形 53 prim／74,475 三角形都在采样雾图 | 按同类回退；`texture_self_check()` 逐张验 `format↔BC/bpp`、`byte_count == (w/4)(h/4)·block`、`offset%4096`、blob 边界，不符直接 `PackError` 退出；11 张头不自洽的 member 点名保留在文档（含最大的 `iseki05` 33,794 tri），地面偏色标 `unresolved`，不猜着调色 |
+| XYZ 轴缺蓝 Z 线 | **索引值 bug**，不是布局覆盖：每条轴是独立 2 顶点流，v44 写了绝对顶点号 0..5，Z 读索引 4/5 → 读到未初始化区（384/408）→ 退化线段 | 索引改 `i & 1`；overlay 布局实测两两不相交：`sky=0..156 gizmo=192..348 tile=4096..4128`（bg quad 384..492、gradient 8192..10240、block 12288） |
+| 轴要半透明黑底 | 原 fragment program 是 `blend=NULL` 建的，改 tint 不会半透明 | 同 GXP 再 patch 一个带 `SceGxmBlendInfo`（SRC_ALPHA／ONE_MINUS_SRC_ALPHA／ADD）的 fragment program，`alpha=0.55`、depth ALWAYS、不写深度，画完切回 |
+
+产物：`build/vita-vpk/experimental-v84/MHGU-Scene44.vpk`，83,424,847 B，sha256 `0a451672…`，
+stamp `aot diagnostic-v44`；pack 4,558,848 → **11,890,688 B**（16 贴图／20 mesh，`textures truncated: 26`）。

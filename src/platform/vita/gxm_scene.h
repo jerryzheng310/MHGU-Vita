@@ -38,9 +38,15 @@
  * every other index is one MRL sheet, which the stage meshes name through
  * GxmSceneMesh.texture_index.  The material -> sheet index comes from the chunk's MRL
  * (tools/mhxx/mrl_bind.py), so the stage is drawn with the sheets it actually uses and the
- * sky prims sample the sky sheets.  The array is sized to the renderer's 8 GXM slots.
- */
-#define GXM_SCENE_TEXTURE_COUNT 8u
+ * sky prims sample the sky sheets.
+ *
+ * v45 (aot diagnostic-v44): the array is sized to the renderer's 16 GXM texture slots, not
+ * 8.  v44 shipped 8 sheets and the sky geometry sampled kiri/enkei masks, so sky02..sky09
+ * were never on the device at all.  GXM_SCENE_TEXTURE_COUNT is the ONE number both this
+ * header and the packer's slot cap (tools/mhxx/ubc_pack.py STAGE_TEXTURE_MAX + 1) follow --
+ * a packer that emits more than this is refused by the check in gxm_scene_show() instead of
+ * indexing past the array. */
+#define GXM_SCENE_TEXTURE_COUNT 16u
 
 /* The pack layout is produced by tools/mhxx/ubc_pack.py; keep the field order in sync. */
 typedef struct GxmSceneMesh {
@@ -105,6 +111,11 @@ typedef struct GxmScenePack {
        sky_texture == 0 means no sky sheet was packed and the CPU gradient is used instead. */
     unsigned int sky_texture;
     unsigned int sky_prims;
+    /* v45: the leaf name of each packed sheet, in pack slot order, so the device log can
+       print the same table the packer does.  textures_truncated is how many sheets the MRL
+       names that the pack's slot or byte budget cut (0 = every referenced sheet is here). */
+    const char *const *texture_names;
+    unsigned int textures_truncated;
 } GxmScenePack;
 
 typedef enum GxmSceneStatus {
