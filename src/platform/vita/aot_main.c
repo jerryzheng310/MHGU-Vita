@@ -165,10 +165,9 @@ int main(void)
 {
     GxmSceneStatus st;
 
-    aot_log("[aot-main] aot diagnostic-v47 scene probe (UV stream chosen per vertex format by\n");
-    aot_log("[aot-main] position/UV coherence -- stage f16@16 median 0.96, all 74 stage prims\n");
-    aot_log("[aot-main] keep their own UV; alpha-mask sheets drawn blended; sky gradient always\n");
-    aot_log("[aot-main] drawn as the layer behind the sky geometry)\n");
+    aot_log("[aot-main] aot diagnostic-v48 scene probe (v47 UV + alpha-mask work, and the\n");
+    aot_log("[aot-main] skeleton rebuilt on node frames: pose = pose_parent * T(p_local) * Rz,\n");
+    aot_log("[aot-main] skinning through pose * T(-pivot), so bone lines and surface agree)\n");
     aot_log("[aot-main] pack: %u bytes, %u meshes, %u textures, skin %u rows / %u skinned / %u nodes\n",
             scene_pack_blob_bytes, scene_pack_mesh_count, scene_pack_texture_count,
             scene_pack_skin_vertices, scene_pack_skinned_vertices, scene_pack_node_count);

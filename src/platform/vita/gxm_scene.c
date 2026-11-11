@@ -61,6 +61,23 @@
  *     float now goes through gs_fx() (integer formatting, char* on the va_list).
  *   * bones: an edge is drawn only when BOTH ends are pivots the packer measured; the 32
  *     inherited rows are duplicates and drew lines across the body (scene_pack_pivot_measured).
+ * v47 (aot diagnostic-v47, packer-side) -- the UV stream is now chosen per vertex FORMAT by how
+ *   well |delta uv| tracks |delta position| (uv_coherence); the stage's stride-24/f32 group uses
+ *   f16 at +16 at median coherence 0.957 over 44 prims, against 0.18-0.25 for the runner-up
+ *   readings, and all 74 stage prims keep their own decoded UV.  BC3 sheets whose colour is white
+ *   and whose alpha carries the image (kumo01/kumo03: white_block_share 1.00, colour_min 255)
+ *   are drawn blended, and the sky gradient is no longer skipped when a sky sheet exists.
+ * v48 (aot diagnostic-v48) -- the bone lines were completely deformed, and it was the v44
+ *   hierarchy, not the pivots: v44 composed T(p_local)*Rz*T(-p_local) and then evaluated the
+ *   accumulated matrix at the ABSOLUTE pivot, so every level's offset entered twice and the
+ *   error grew with depth.  Nodes now carry their own frame (pose_i = pose_parent *
+ *   T(p_local) * Rz, posed pivot = the accumulated translation) and the skinning consumes
+ *   S_i = pose_i * T(-pivot_i).  The same chain drives the bone lines and the weighted
+ *   vertices, which is also why the body and the skeleton no longer point different ways: the
+ *   v44 skinning dragged the 1468 weighted vertices along the doubled offsets while the lines
+ *   followed a different reading of the same matrices.  Both forms are exact at angle 0, so the
+ *   t=0 check has been rewritten to the invariants that actually matter: pose == T(pivot),
+ *   S == identity, posed pivot == rest pivot, vertices bit-identical.
  *
  *   * stage UV: model-planar, (x_model+1)*tiles / (z_model+1)*tiles, so the single sheet
  *     repeats instead of being stretched once over the chunk.
@@ -313,6 +330,10 @@ static const float gs_white[4] = {1.0f, 1.0f, 1.0f, 1.0f};
  * uv (0.5, 0.5), and a 3x tint keeps the line readable whatever colour that texel is. */
 static const float gs_bone_tint[4] = {3.0f, 3.0f, 3.0f, 1.0f};
 static float s_node_pose[GS_MAX_NODES][16];
+/* v48: the skinning matrix S_i = pose_i * T(-pivot_i).  pose_i maps the node's own frame to
+ * mesh space, but the pack's vertices are already in mesh space, so skinning has to undo the
+ * rest position first; without that every node drags its whole pivot into the vertex. */
+static float s_node_skin[GS_MAX_NODES][16];
 static float s_node_pos[GS_MAX_NODES][3];
 static unsigned char s_node_depth[GS_MAX_NODES];
 static bool s_skin_ready;
@@ -658,34 +679,25 @@ static void gs_stage_report(const GxmScenePack *pack) {
 
 /* ---- skeleton / procedural skin ------------------------------------------------------ */
 
-/* m = T(p) * Rz(a) * T(-p): rotate about the node pivot, z axis only.  Row-major, so a
-   point is m[0]x + m[1]y + m[2]z + m[3] and so on. */
-static void gs_mat_rigid_z(float m[16], const float pivot[3], float angle) {
+/* T(pivot) * Rz(angle): the node's own frame at rest sits at `pivot` with mesh-aligned axes,
+ * and the procedural motion rotates about that frame's origin.
+ *
+ * v48 replaces the v44 form, T(pivot) * Rz * T(-pivot) (a rotation of the whole space about a
+ * point).  Composing that down a hierarchy and then reading the accumulated matrix at the
+ * ABSOLUTE pivot adds every level's offset twice: the error grows with depth, so the deeper a
+ * bone sits the further its line flies from the body -- the device report 'the bone lines are
+ * completely deformed', while the previous rounds, which rotated the space about each node's
+ * own absolute pivot, looked structurally fine.  Both forms agree at angle 0, which is why the
+ * t=0 self-check could report 56/56 identity and 10512/10512 bit-identical vertices and still
+ * ship a broken skeleton: the bug only exists once the hierarchy is posed. */
+static void gs_mat_rigid_local(float m[16], const float pivot[3], float angle) {
     float c = cosf(angle);
     float s = sinf(angle);
 
-    m[0] = c;     m[1] = -s;    m[2] = 0.0f;  m[3] = pivot[0] - c * pivot[0] + s * pivot[1];
-    m[4] = s;     m[5] = c;     m[6] = 0.0f;  m[7] = pivot[1] - s * pivot[0] - c * pivot[1];
-    m[8] = 0.0f;  m[9] = 0.0f; m[10] = 1.0f; m[11] = 0.0f;
+    m[0] = c;    m[1] = -s;   m[2] = 0.0f;  m[3] = pivot[0];
+    m[4] = s;    m[5] = c;    m[6] = 0.0f;  m[7] = pivot[1];
+    m[8] = 0.0f; m[9] = 0.0f; m[10] = 1.0f; m[11] = pivot[2];
     m[12] = 0.0f; m[13] = 0.0f; m[14] = 0.0f; m[15] = 1.0f;
-}
-
-static void gs_mat_identity(float m[16]) {
-    unsigned int i;
-
-    for (i = 0u; i < 16u; i++) {
-        m[i] = 0.0f;
-    }
-    m[0] = 1.0f;
-    m[5] = 1.0f;
-    m[10] = 1.0f;
-    m[15] = 1.0f;
-}
-
-static void gs_mat_point(float out[3], const float m[16], const float p[3]) {
-    out[0] = m[0] * p[0] + m[1] * p[1] + m[2] * p[2] + m[3];
-    out[1] = m[4] * p[0] + m[5] * p[1] + m[6] * p[2] + m[7];
-    out[2] = m[8] * p[0] + m[9] * p[1] + m[10] * p[2] + m[11];
 }
 
 /* The one transform every 3D draw in this file uploads: clip = viewproj * model * position.
@@ -858,7 +870,9 @@ static void gs_skin_pose(const GxmScenePack *pack, float t) {
         unsigned int parent = pack->parents[i];
 
         if (parent == GS_NODES_PARENT) {
-            gs_mat_identity(s_node_pose[i]);
+            /* The root's frame is its pivot with mesh-aligned axes: pose_rest(i) == T(pivot_i)
+             * for every node, which is the invariant gs_skin_self_check() checks at t=0. */
+            gs_mat_rigid_local(s_node_pose[i], &pack->pivots[i * 3u], 0.0f);
         } else {
             float local[16];
             float p_local[3];
@@ -868,10 +882,34 @@ static void gs_skin_pose(const GxmScenePack *pack, float t) {
             p_local[0] = pack->pivots[i * 3u + 0u] - pack->pivots[parent * 3u + 0u];
             p_local[1] = pack->pivots[i * 3u + 1u] - pack->pivots[parent * 3u + 1u];
             p_local[2] = pack->pivots[i * 3u + 2u] - pack->pivots[parent * 3u + 2u];
-            gs_mat_rigid_z(local, p_local, angle);
+            gs_mat_rigid_local(local, p_local, angle);
             gs_mat_mul(s_node_pose[i], s_node_pose[parent], local);
         }
-        gs_mat_point(s_node_pos[i], s_node_pose[i], &pack->pivots[i * 3u]);
+        /* A node's own origin is its pivot: pose_i maps (0,0,0) there, so the accumulated
+         * translation IS the posed pivot.  v44 evaluated pose_i at the ABSOLUTE pivot while
+         * pose_i was a chain of relative offsets -- the same double-count that twisted the
+         * lines, invisible at t=0 because both forms agree when every angle is zero. */
+        s_node_pos[i][0] = s_node_pose[i][3];
+        s_node_pos[i][1] = s_node_pose[i][7];
+        s_node_pos[i][2] = s_node_pose[i][11];
+        /* S_i = pose_i * T(-pivot_i): the vertex stream is in mesh space, so the node's rest
+         * position is removed before the pose is applied.  At t=0 this is exactly the identity
+         * matrix (rotation part 1/0, translation pivot - pivot), which is what keeps the rest
+         * mesh bit-identical. */
+        for (j = 0u; j < 3u; j++) {
+            const float *row = &s_node_pose[i][j * 4u];
+            const float *pv = &pack->pivots[i * 3u];
+
+            s_node_skin[i][j * 4u + 0u] = row[0];
+            s_node_skin[i][j * 4u + 1u] = row[1];
+            s_node_skin[i][j * 4u + 2u] = row[2];
+            s_node_skin[i][j * 4u + 3u] =
+                row[3] - (row[0] * pv[0] + row[1] * pv[1] + row[2] * pv[2]);
+        }
+        s_node_skin[i][12] = 0.0f;
+        s_node_skin[i][13] = 0.0f;
+        s_node_skin[i][14] = 0.0f;
+        s_node_skin[i][15] = 1.0f;
     }
 
     for (i = 0u; i < m->vertex_count; i++) {
@@ -915,7 +953,7 @@ static void gs_skin_pose(const GxmScenePack *pack, float t) {
                     }
                     continue;
                 }
-                mat = s_node_pose[node];
+                mat = s_node_skin[node];
                 weight = (float)w * (1.0f / 255.0f);
                 px = mat[0] * src[0] + mat[1] * src[1] + mat[2] * src[2] + mat[3];
                 py = mat[4] * src[0] + mat[5] * src[1] + mat[6] * src[2] + mat[7];
@@ -1008,30 +1046,59 @@ static void gs_skin_self_check(const GxmScenePack *pack) {
     const unsigned char *src_verts = pack->blob + m->vertex_offset;
     const float *dst_verts = (const float *)(const void *)s_blks[GS_IDX_SKIN].base;
     float worst = 0.0f;
+    float worst_skin = 0.0f;
+    unsigned int pose_nodes = 0u;
     unsigned int identity_nodes = 0u;
+    unsigned int pos_nodes = 0u;
     unsigned int identical = 0u;
+    float worst_vert = 0.0f;
     unsigned int i;
     unsigned int j;
 
     if (!s_skin_ready) {
         return;
     }
+    /* v48 rest invariants, both bit-exact and both required:
+     *   pose_i == T(pivot_i)      (a node's own frame sits at its pivot, axes mesh-aligned)
+     *   S_i    == identity         (S_i = pose_i * T(-pivot_i), so the rest mesh is untouched)
+     * The second is the one the skinning consumes; the first is what makes the bone lines and
+     * the weighted vertices come from the same hierarchy. */
     for (i = 0u; i < s_skin_nodes; i++) {
-        bool is_identity = true;
+        bool pose_ok = true;
+        bool skin_ok = true;
 
         for (j = 0u; j < 16u; j++) {
-            float want = (j % 5u) == 0u ? 1.0f : 0.0f;
-            float diff = fabsf(s_node_pose[i][j] - want);
+            const unsigned int r = j / 4u;
+            const unsigned int c = j % 4u;
+            float want_pose = c == 3u ? pack->pivots[i * 3u + r]
+                                      : ((r == c) ? 1.0f : 0.0f);
+            float want_skin = (j % 5u) == 0u ? 1.0f : 0.0f;
+            float dp = fabsf(s_node_pose[i][j] - want_pose);
+            float ds = fabsf(s_node_skin[i][j] - want_skin);
 
-            if (diff > worst) {
-                worst = diff;
+            if (dp > worst) {
+                worst = dp;
             }
-            if (s_node_pose[i][j] != want) {
-                is_identity = false;
+            if (ds > worst_skin) {
+                worst_skin = ds;
+            }
+            if (s_node_pose[i][j] != want_pose) {
+                pose_ok = false;
+            }
+            if (s_node_skin[i][j] != want_skin) {
+                skin_ok = false;
             }
         }
-        if (is_identity) {
+        if (pose_ok) {
+            pose_nodes++;
+        }
+        if (skin_ok) {
             identity_nodes++;
+        }
+        if (s_node_pos[i][0] != pack->pivots[i * 3u + 0u] ||
+            s_node_pos[i][1] != pack->pivots[i * 3u + 1u] ||
+            s_node_pos[i][2] != pack->pivots[i * 3u + 2u]) {
+            pos_nodes++;
         }
     }
     for (i = 0u; i < m->vertex_count; i++) {
@@ -1042,10 +1109,24 @@ static void gs_skin_self_check(const GxmScenePack *pack) {
             gs_bits_same(src[2], dst[2])) {
             identical++;
         }
+        /* Counted AND measured: a hierarchy that composes relative offsets accumulates one
+         * rounding step per level (pivot_parent + (pivot_i - pivot_parent) is not pivot_i in
+         * binary floating point), so 'not bit-identical' is only a finding when the size says
+         * something.  1e-5 mesh units on a 124-unit body is the rounding; anything at or above
+         * 0.001 is a pose that really moves the rest mesh. */
+        for (j = 0u; j < 3u; j++) {
+            float d = fabsf(dst[j] - src[j]);
+
+            if (d > worst_vert) {
+                worst_vert = d;
+            }
+        }
     }
-    gs_log("[gxm-scene] skin self-check t=0: poses identity %u/%u (max |pose-I|=%s), "
-           "vertices bit-identical %u/%u", identity_nodes, s_skin_nodes,
-           worst == 0.0f ? "0" : "non-zero", identical, m->vertex_count);
+    gs_log("[gxm-scene] skin self-check t=0: pose==T(pivot) %u/%u (max |d|=%s), skin matrix "
+           "identity %u/%u (max |S-I|=%s), posed pivot != rest pivot on %u nodes, vertices "
+           "bit-identical %u/%u (max |delta|=%s)", pose_nodes, s_skin_nodes, gs_fx((double)worst),
+           identity_nodes, s_skin_nodes, gs_fx((double)worst_skin), pos_nodes,
+           identical, m->vertex_count, gs_fx((double)worst_vert));
 }
 
 /* ---- textures ----------------------------------------------------------------------- */
@@ -2218,8 +2299,8 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
        The log line names the scheme (parent-relative pivots) so the device readout says
        which hierarchy the bone distortion was fixed with. */
     if (s_skin_ready) {
-        gs_log("[gxm-scene] skin pose: parent-relative pivots "
-               "(p_local = pivot - pivot_parent, T(p_local) Rz T(-p_local))");
+        gs_log("[gxm-scene] skin pose: v48 node frames (p_local = pivot - pivot_parent, "
+               "pose = pose_parent * T(p_local) * Rz, skin = pose * T(-pivot))");
         gs_skin_pose(pack, 0.0f);
         gs_skin_self_check(pack);
     } else {
