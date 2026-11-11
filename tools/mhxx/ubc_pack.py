@@ -103,7 +103,25 @@ MAP_ARC = 'stage/m17d/a01.arc'   # v41: last resort only, when the inventory nam
 # v41 picks the heaviest stage chunk the asset inventory knows instead, but never lets the
 # finished pack grow past what the probe stages into one GXM-mapped block on the device.
 STAGE_MOD_MAX = 3 * 1024 * 1024       # a stage chunk is a candidate only at MOD <= 3 MiB
-PACK_MAX_BYTES = 8 * 1024 * 1024      # the whole blob (meshes + textures) must stay under 8 MiB
+PACK_MAX_BYTES = 12 * 1024 * 1024     # v42: whole blob budget, raised 8 -> 12 MiB with the merge
+
+# ---- v42 stage merge ------------------------------------------------------------------
+# v41 packed ONE MOD member of the heaviest stage arc.  MHGU splits a stage chunk into
+# several MODs per arc (stage/m24d/a01.arc ships five: m24a01d, -a00, -c00, -c01, -sky), so a
+# single member is one wall/bridge/arch segment, not the area -- which is exactly what the
+# device reported ("only an arch-shaped model is visible").  v42 merges every MOD\0 member of
+# the chosen arc into the stage, each at its OWN raw coordinates: all stage meshes share ONE
+# model matrix built from the union bbox, never one model per chunk (a per-chunk model would
+# put every chunk's centre on the origin and stack them).  One GXM mesh per MOD, because the
+# merged vertex count (82,702 for m24d/a01) is past the u16 index limit a single mesh has.
+#
+# Still unsolved and documented in docs/textures.md: a whole MHGU terrain is assembled with
+# per-chunk PLACEMENT matrices.  Those are not decoded here, so v42 only lays the same-arc
+# segments side by side in their original coordinates.
+STAGE_MERGE_MAX = 12 * 1024 * 1024    # merged stage geometry: verts*24 + indices*2
+STAGE_MOD_COUNT_MAX = 16              # one mesh per MOD; the renderer draws up to 24 meshes
+UV_DERIVED_SHARE_MAX = 0.30           # above this share the derived UV is the UV mismatch
+STAGE_UV_TILES = 1                    # world-planar tiling used when the share is <= 0.30
 DEFAULT_MEMBERS_TSV = REPO / 'build/mhgu-assets/store-v1/members.tsv'
 # The stage arcs name their sheets on the member name: jimen = ground, enkei/kumo/sora/kiri =
 # sky/haze/cloud.  Both lists are lower-case substrings.
@@ -313,6 +331,25 @@ def pick_mod(arc: Arc, cache: dict[int, bytes], exact: str | None,
     found.sort(key=lambda row: (-len(row[2]), row[0]))
     index, name, data = found[0]
     return index, name, data
+
+
+def pick_mod_members(arc: Arc, cache: dict[int, bytes],
+                     context: str) -> list[tuple[int, str, bytes]]:
+    """Every MOD\\0 member of the arc, heaviest first (v42).
+
+    v41 kept only the largest member; MHGU splits one stage chunk into several MODs, so the
+    largest one alone is a wall/bridge segment instead of the area.  The order is the merge
+    order AND the truncation order: the heaviest members are kept when the cap bites.
+    """
+    found = []
+    for index, name, _hash, data in arc_members(arc, cache):
+        if data[:4] != MOD_MAGIC:
+            continue
+        found.append((index, name, data))
+    if not found:
+        raise PackError(f'{context}: no MOD\\0 member at all')
+    found.sort(key=lambda row: (-len(row[2]), row[0]))
+    return found
 
 
 def pick_tex(arc: Arc, cache: dict[int, bytes], exact: str | None,
@@ -757,13 +794,15 @@ class MeshBuild:
     prim_base: dict[int, int] = field(default_factory=dict)  # prim index -> first blob row
 
 
-def place_actor_in_map(actor: MeshBuild, stage: MeshBuild, height: float) -> None:
+def place_actor_in_map(actor: MeshBuild, stages: list[MeshBuild], stage_model: list[float],
+                       stage_model_bbox: dict, height: float) -> None:
     """Compose the scene: the actor stands on the stage's ground, at the stage's centre.
 
     The two MODs have unrelated raw units (the monster is ~45 units tall, the stage spans
     ~118,000), so the actor is scaled and moved instead of shrinking the stage around it.
     `bbox` is raw-space, `model_bbox` is what the GPU sees; both are kept in step so the
-    manifest and the header self-check stay honest.
+    manifest and the header self-check stay honest.  v42 probes the ground over EVERY stage
+    chunk (they share one model matrix), not just the one mesh v41 packed.
     """
     lo = actor.bbox['min']
     hi = actor.bbox['max']
@@ -772,21 +811,22 @@ def place_actor_in_map(actor: MeshBuild, stage: MeshBuild, height: float) -> Non
         raise PackError(f'{actor.name}: cannot place an actor whose raw height is {raw_h}')
     centre = [(lo[k] + hi[k]) * 0.5 for k in range(3)]
     scale = height / raw_h
-    stage_lo = stage.model_bbox['min']
-    stage_hi = stage.model_bbox['max']
+    stage_lo = stage_model_bbox['min']
+    stage_hi = stage_model_bbox['max']
     translate = [(stage_lo[k] + stage_hi[k]) * 0.5 for k in range(3)]
     # Ground under the actor, not the stage's global minimum: the middle of a whole area is
     # usually a hill, and standing the actor on the lowest vertex of the chunk buries it.
     # The stage vertices within GROUND_PROBE of the centre decide, highest wins.
     ground = stage_lo[1]
     probed = 0
-    for v in stage.verts:
-        mx = stage.model[0] * v[0] + stage.model[1] * v[1] + stage.model[2] * v[2] + stage.model[3]
-        my = stage.model[4] * v[0] + stage.model[5] * v[1] + stage.model[6] * v[2] + stage.model[7]
-        mz = stage.model[8] * v[0] + stage.model[9] * v[1] + stage.model[10] * v[2] + stage.model[11]
-        if abs(mx - translate[0]) <= GROUND_PROBE and abs(mz - translate[2]) <= GROUND_PROBE:
-            probed += 1
-            ground = max(ground, my)
+    for stage in stages:
+        for v in stage.verts:
+            mx = stage_model[0] * v[0] + stage_model[1] * v[1] + stage_model[2] * v[2] + stage_model[3]
+            my = stage_model[4] * v[0] + stage_model[5] * v[1] + stage_model[6] * v[2] + stage_model[7]
+            mz = stage_model[8] * v[0] + stage_model[9] * v[1] + stage_model[10] * v[2] + stage_model[11]
+            if abs(mx - translate[0]) <= GROUND_PROBE and abs(mz - translate[2]) <= GROUND_PROBE:
+                probed += 1
+                ground = max(ground, my)
     translate[1] = ground + height * 0.5
     model = [
         scale, 0.0, 0.0, translate[0] - centre[0] * scale,
@@ -810,6 +850,147 @@ def place_actor_in_map(actor: MeshBuild, stage: MeshBuild, height: float) -> Non
         'ground_probe_vertices': probed,
         'ground_probe_radius': GROUND_PROBE,
     }
+
+
+def build_stage_meshes(arc_path: Path, members: list[tuple[int, str, bytes]],
+                       limit: int = STAGE_MERGE_MAX):
+    """One mesh per MOD member of the stage arc, heaviest member first (v42).
+
+    `members` comes from pick_mod_members, so the order is already heaviest-first: the cap
+    (STAGE_MERGE_MAX merged geometry bytes, STAGE_MOD_COUNT_MAX meshes) therefore truncates
+    the SMALLEST chunks first, which is the "keep the biggest volumes" rule.  A member whose
+    primitives all fail to decode is dropped and named, never merged as an empty mesh.
+
+    Each mesh keeps its own vertices; pack_blob lays their vertex_offset/index_offset out in
+    this order, so "merged" means one pack, N chunks, one shared model matrix -- not one
+    welded vertex buffer (82,702 merged vertices do not fit the u16 indices a mesh has).
+    """
+    stages: list[MeshBuild] = []
+    kept: list[dict] = []
+    dropped: list[dict] = []
+    geometry_bytes = 0
+    for index, name, data in members:
+        try:
+            mod = parse_mod(data, name, index)
+            mesh = build_mesh(name.split('\\')[-1], arc_path, mod, data, 1, 0.0)
+        except PackError as exc:
+            dropped.append({'member': name, 'bytes': len(data),
+                            'reason': f'rejected: {exc}'})
+            continue
+        geom = len(mesh.verts) * VERTEX_STRIDE_OUT + len(mesh.indices) * 2
+        if len(stages) >= STAGE_MOD_COUNT_MAX:
+            dropped.append({'member': name, 'bytes': len(data), 'geometry_bytes': geom,
+                            'verts': len(mesh.verts), 'tris': mesh.triangles,
+                            'reason': f'more than {STAGE_MOD_COUNT_MAX} MODs (one mesh each)'})
+            continue
+        if geometry_bytes + geom > limit:
+            dropped.append({'member': name, 'bytes': len(data), 'geometry_bytes': geom,
+                            'verts': len(mesh.verts), 'tris': mesh.triangles,
+                            'reason': f'merged geometry would pass the {limit} B cap'})
+            continue
+        geometry_bytes += geom
+        stages.append(mesh)
+        kept.append({'member': name, 'source_entry_index': index, 'member_bytes': len(data),
+                     'prim_count': mod.prim_count, 'verts': len(mesh.verts),
+                     'indices': len(mesh.indices), 'tris': mesh.triangles,
+                     'geometry_bytes': geom, 'bbox': mesh.bbox})
+    if not stages:
+        raise PackError(f'{arc_path}: every MOD member was dropped; nothing to merge')
+    return stages, kept, dropped, geometry_bytes
+
+
+def stage_shared_model(stages: list[MeshBuild]) -> tuple[list[float], dict]:
+    """One model matrix for every stage chunk, built from the UNION bbox (v42).
+
+    build_mesh normalizes a mesh to MODEL_WIDTH around its OWN centre.  Applying that to each
+    chunk would drop every chunk on the origin and stack them into one blob.  The merge only
+    means something if the chunks keep their original relative coordinates, so they get the
+    union's scale/centre instead.  The real per-chunk placement matrices of an MHGU terrain
+    are NOT decoded; this is the same-arc segments laid out on their raw coordinates.
+    """
+    lo = [math.inf] * 3
+    hi = [-math.inf] * 3
+    for mesh in stages:
+        for k in range(3):
+            lo[k] = min(lo[k], mesh.bbox['min'][k])
+            hi[k] = max(hi[k], mesh.bbox['max'][k])
+    if not all(math.isfinite(v) for v in lo + hi):
+        raise PackError('stage: the union bbox is not finite')
+    centre = [(lo[k] + hi[k]) * 0.5 for k in range(3)]
+    extent = max(hi[k] - lo[k] for k in range(3))
+    if not math.isfinite(extent) or extent <= 0.0:
+        raise PackError('stage: the union bbox has zero/non-finite extent')
+    scale = MODEL_WIDTH / extent
+    model = [
+        scale, 0.0, 0.0, -centre[0] * scale,
+        0.0, scale, 0.0, -centre[1] * scale,
+        0.0, 0.0, scale, -centre[2] * scale,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+    union_lo = [lo[k] * scale + model[4 * k + 3] for k in range(3)]
+    union_hi = [hi[k] * scale + model[4 * k + 3] for k in range(3)]
+    for mesh in stages:
+        mlo = [mesh.bbox['min'][k] * scale + model[4 * k + 3] for k in range(3)]
+        mhi = [mesh.bbox['max'][k] * scale + model[4 * k + 3] for k in range(3)]
+        mesh.model = model
+        mesh.model_bbox = bbox_dict(mlo, mhi)
+        mesh.centre = [(mlo[k] + mhi[k]) * 0.5 for k in range(3)]
+        mesh.manifest['model'] = model
+        mesh.manifest['model_bbox'] = mesh.model_bbox
+        mesh.manifest['centre'] = mesh.centre
+    return model, bbox_dict(union_lo, union_hi)
+
+
+def apply_world_planar_uv(mesh: MeshBuild, tiles: int) -> None:
+    """Replace a stage mesh's UVs with a top-down world-planar mapping (v42 UV branch).
+
+    u = (x - min_x) / size_x * tiles, v = (z - min_z) / size_z * tiles, over THIS MOD's own
+    raw bbox: one copy of the ground sheet spans the chunk's horizontal extent, so the texel
+    density follows the chunk's world size instead of whatever the decoded (or spherical)
+    UVs happened to be.  v comes from z because the ground sheet is a floor texture.
+    """
+    lo = mesh.bbox['min']
+    size_x = mesh.bbox['max'][0] - lo[0]
+    size_z = mesh.bbox['max'][2] - lo[2]
+    if not (size_x > 0.0) or not (size_z > 0.0):
+        raise PackError(f'{mesh.name}: zero horizontal extent, no world-planar UV possible')
+    mesh.verts = [(v[0], v[1], v[2], v[3],
+                   (v[0] - lo[0]) / size_x * tiles,
+                   (v[2] - lo[2]) / size_z * tiles) for v in mesh.verts]
+    mesh.manifest['uv']['rule'] = (f'world-planar: u=(x-min_x)/size_x*{tiles}, '
+                                   f'v=(z-min_z)/size_z*{tiles}, per-MOD raw bbox')
+    mesh.manifest['uv']['tiles'] = tiles
+
+
+def stage_uv_rule(stages: list[MeshBuild]) -> dict:
+    """Decide the stage UV rule from the derived-primitive share (v42 symptom 3).
+
+    The packer counts, per primitive, which UV reading was accepted (`s16`/`u16`/`f32`) or
+    that the primitive fell back to the SPHERICAL derived UV.  A derived UV is geometry that
+    does not correspond to the sheet at all, so a share above UV_DERIVED_SHARE_MAX means the
+    texture mismatch is explained by the derivation -- documented, and nothing else is
+    changed.  At or below it, the mismatch is a SCALE problem, and the one fix is the
+    world-planar mapping over each MOD's own bbox with STAGE_UV_TILES tile.
+    """
+    derived = sum(mesh.manifest['uv']['sources'].get('derived', 0) for mesh in stages)
+    prims = sum(sum(mesh.manifest['uv']['sources'].values()) for mesh in stages)
+    readings = Counter()
+    for mesh in stages:
+        readings.update(mesh.manifest['uv']['readings'])
+    share = (derived / prims) if prims else 0.0
+    if share > UV_DERIVED_SHARE_MAX:
+        return {'derived': derived, 'prims': prims, 'share': share, 'readings': dict(readings),
+                'rule': 'derived', 'tiles': 0,
+                'note': (f'derived share above {UV_DERIVED_SHARE_MAX:.0%}: the derived UV is '
+                         'what makes the ground sheet not match the geometry; no UV was '
+                         'rewritten')}
+    for mesh in stages:
+        apply_world_planar_uv(mesh, STAGE_UV_TILES)
+    return {'derived': derived, 'prims': prims, 'share': share, 'readings': dict(readings),
+            'rule': 'world-planar', 'tiles': STAGE_UV_TILES,
+            'note': (f'derived share at or below {UV_DERIVED_SHARE_MAX:.0%}: the mismatch is '
+                     f'the UV scale, so every stage vertex is now world-planar with '
+                     f'{STAGE_UV_TILES} tile per MOD bbox')}
 
 
 def build_mesh(name: str, arc_path: Path, mod: ModInfo, data: bytes,
@@ -1330,7 +1511,7 @@ def pack_blob(meshes: list[MeshBuild], textures: list[TexInfo]) -> tuple[bytearr
 
 
 def c_header(blob: bytearray, meshes: list[MeshBuild], textures: list[TexInfo],
-             texture_offsets: list[int], skin: SkinTables) -> str:
+             texture_offsets: list[int], skin: SkinTables, stage: dict) -> str:
     lines = [
         '/* generated by tools/mhxx/ubc_pack.py -- do not edit */',
         '#ifndef MHGU_SCENE_PACK_DATA_H',
@@ -1371,6 +1552,17 @@ def c_header(blob: bytearray, meshes: list[MeshBuild], textures: list[TexInfo],
     lines += [
         '};',
         f'static const unsigned int scene_pack_texture_count = {len(textures)}u;',
+        '',
+        '/* v42 stage merge + UV diagnosis, logged once by the renderer so the four device\n'
+        '   symptoms each get one line: local_mods = MOD members merged into meshes[1..],\n'
+        '   local_truncated = members the merge cap dropped, uv_derived/uv_prims = the\n'
+        '   packer\'s derived-UV share over the stage prims, uv_tiles = 0 when the asset UVs\n'
+        '   were kept and N when every stage vertex was rewritten world-planar with N tiles. */',
+        f'static const unsigned int scene_pack_stage_mods = {stage["mods"]}u;',
+        f'static const unsigned int scene_pack_stage_truncated = {stage["truncated"]}u;',
+        f'static const unsigned int scene_pack_stage_uv_derived = {stage["uv_derived"]}u;',
+        f'static const unsigned int scene_pack_stage_uv_prims = {stage["uv_prims"]}u;',
+        f'static const unsigned int scene_pack_stage_uv_tiles = {stage["uv_tiles"]}u;',
         '',
         '/* v39 skin tables.  One row per scene_pack_meshes[0] vertex, in blob order:\n'
         '   4 x u8 node index + 4 x u8 weight; slots with weight 0 hold node 0.  The\n'
@@ -1507,12 +1699,35 @@ def check_blob(blob: bytes | bytearray, meshes: list[MeshBuild], textures: list[
 
 
 def reverse_parse(header_path: Path, pack_path: Path, meshes: list[MeshBuild],
-                  textures: list[TexInfo], skin: SkinTables) -> list[str]:
+                  textures: list[TexInfo], skin: SkinTables,
+                  stage: dict | None = None) -> list[str]:
     """Parse the generated C header, then read pack.bin through its numbers."""
     text = header_path.read_text()
     blob_bytes, header_meshes, header_textures = parse_generated_header(text)
     blob = pack_path.read_bytes()
     errors = []
+    if stage is not None:
+        # v42 stage scalars: the numbers the renderer logs must be the packed ones.
+        stage_scalars = {}
+        for key in ('scene_pack_stage_mods', 'scene_pack_stage_truncated',
+                    'scene_pack_stage_uv_derived', 'scene_pack_stage_uv_prims',
+                    'scene_pack_stage_uv_tiles'):
+            match = re.search(key + r' = (\d+)u;', text)
+            if not match:
+                errors.append(f'reverse: {key} not found in the generated header')
+                continue
+            stage_scalars[key] = int(match.group(1))
+        if stage_scalars:
+            if stage_scalars['scene_pack_stage_mods'] != len(meshes) - 1:
+                errors.append(f'reverse: scene_pack_stage_mods '
+                              f'{stage_scalars["scene_pack_stage_mods"]} != {len(meshes) - 1} '
+                              f'stage meshes')
+            if stage_scalars['scene_pack_stage_truncated'] != stage['truncated']:
+                errors.append('reverse: scene_pack_stage_truncated differs from the merge')
+            if stage_scalars['scene_pack_stage_uv_derived'] != stage['uv_derived'] \
+                    or stage_scalars['scene_pack_stage_uv_prims'] != stage['uv_prims'] \
+                    or stage_scalars['scene_pack_stage_uv_tiles'] != stage['uv_tiles']:
+                errors.append('reverse: scene_pack_stage_uv_* differs from the UV rule')
     if len(blob) != blob_bytes:
         errors.append(f'reverse: pack.bin is {len(blob)} B, header says {blob_bytes}')
     for i, (values, model) in enumerate(header_meshes):
@@ -1649,10 +1864,12 @@ def main(argv: list[str] | None = None) -> int:
                 'no per-prim bbox equals a block bbox for either reading, so the blocks '
                 'are not per-prim transform bounds for this member')
 
-        # ---- stage selection (v41) -------------------------------------------------
+        # ---- stage selection (v41) / stage merge (v42) -------------------------------
         # v39/v40 hard-coded one map.  v41 ranks every <arc>/stage/<id>/<chunk>.arc by its
         # largest single MOD and takes the heaviest one <= STAGE_MOD_MAX whose finished pack
-        # still fits PACK_MAX_BYTES; every rejected candidate is recorded with its reason.
+        # still fits PACK_MAX_BYTES.  v42 keeps that ranking but merges EVERY MOD member of
+        # the chosen arc (see build_stage_meshes); every rejected candidate is recorded with
+        # its reason.
         candidates = stage_candidates(args.members_tsv)
         if all(row['arc'] != MAP_ARC for row in candidates):
             # the v39/v40 map stays the last resort when the inventory cannot rank it
@@ -1661,7 +1878,8 @@ def main(argv: list[str] | None = None) -> int:
         if not candidates:
             raise PackError(f'{args.members_tsv}: no stage chunk below {STAGE_MOD_MAX} B')
         print(f'stage candidates: {len(candidates)} (ranked by largest single MOD, '
-              f'{STAGE_MOD_MAX} B cap, pack budget {PACK_MAX_BYTES} B)')
+              f'{STAGE_MOD_MAX} B cap, merge cap {STAGE_MERGE_MAX} B, '
+              f'pack budget {PACK_MAX_BYTES} B)')
 
         # ---- meshes ----------------------------------------------------------------
         monster = build_mesh('em071_00', enemy_arc_path, enemy_mod, enemy_mod_data,
@@ -1673,19 +1891,22 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 arc = Arc(arc_path)
                 cache: dict[int, bytes] = {}
-                mod_index, mod_name, mod_data = pick_mod(arc, cache, None, str(arc_path))
+                members = pick_mod_members(arc, cache, str(arc_path))
                 ground_tex, ground_tied = pick_tex(arc, cache, None, True, str(arc_path),
                                                    prefer=GROUND_NAME_KEY)
                 sky_tex, sky_pool, sky_rule = pick_sky_tex(arc, cache, str(arc_path))
-                mod = parse_mod(mod_data, mod_name, mod_index)
-                # The stage mesh is named after its MOD member, like the v39 'm17a01d'.
-                stage_mesh = build_mesh(mod_name.split('\\')[-1], arc_path, mod, mod_data,
-                                        1, 0.0)
+                stage_meshes, stage_mods, stage_dropped, stage_bytes = build_stage_meshes(
+                    arc_path, members)
+                # One model matrix for the whole merge: the chunks keep their own raw
+                # coordinates instead of each being recentred on the origin.
+                stage_model, stage_model_bbox = stage_shared_model(stage_meshes)
+                stage_uv = stage_uv_rule(stage_meshes)
                 # place_actor_in_map moves the SAME monster object on every trial; the
                 # rejected candidates leave it placed on a map that is not drawn, and the
                 # next trial re-places it from the monster's own raw bbox.
-                place_actor_in_map(monster, stage_mesh, ACTOR_HEIGHT)
-                blob_bytes, _offsets = pack_blob([monster, stage_mesh],
+                place_actor_in_map(monster, stage_meshes, stage_model, stage_model_bbox,
+                                   ACTOR_HEIGHT)
+                blob_bytes, _offsets = pack_blob([monster] + stage_meshes,
                                                  [enemy_tex, ground_tex, sky_tex])
             except (PackError, ArcError, OSError, struct.error, ValueError) as exc:
                 stage_trials.append({'arc': candidate['arc'], 'mod_bytes': candidate['mod_bytes'],
@@ -1694,12 +1915,15 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             trial = {
                 'arc': candidate['arc'],
-                'mod_member': mod_name,
-                'mod_bytes': len(mod_data),
-                'mod_prims': mod.prim_count,
-                'vertex_count': len(stage_mesh.verts),
-                'triangle_count': stage_mesh.triangles,
-                'skipped_prims': stage_mesh.skipped,
+                'mod_members': len(members),
+                'mods_merged': len(stage_meshes),
+                'mods_truncated': len(stage_dropped),
+                'stage_geometry_bytes': stage_bytes,
+                'vertex_count': sum(len(mesh.verts) for mesh in stage_meshes),
+                'triangle_count': sum(mesh.triangles for mesh in stage_meshes),
+                'skipped_prims': sum(mesh.skipped for mesh in stage_meshes),
+                'stage_uv': {key: stage_uv[key] for key in
+                             ('derived', 'prims', 'share', 'rule', 'tiles')},
                 'ground_texture': ground_tex.member,
                 'sky_texture': sky_tex.member,
                 'pack_bytes': len(blob_bytes),
@@ -1713,10 +1937,14 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             trial['verdict'] = 'chosen'
             stage_trials.append(trial)
-            chosen = dict(trial, arc_path=arc_path, mod_index=mod_index, mod_name=mod_name,
-                          mod_data=mod_data, mod=mod, mesh=stage_mesh, ground_tex=ground_tex,
-                          ground_tied=ground_tied, sky_tex=sky_tex, sky_pool=sky_pool,
-                          sky_rule=sky_rule)
+            chosen = dict(trial, arc_path=arc_path, members=members, mods=stage_mods,
+                          dropped=stage_dropped, meshes=stage_meshes, model=stage_model,
+                          model_bbox=stage_model_bbox, uv=stage_uv,
+                          ground_tex=ground_tex, ground_tied=ground_tied,
+                          sky_tex=sky_tex, sky_pool=sky_pool, sky_rule=sky_rule,
+                          mod_index=members[0][0], mod_name=members[0][1],
+                          mod_data=members[0][2],
+                          mod=parse_mod(members[0][2], members[0][1], members[0][0]))
             break
         if chosen is None:
             raise PackError('every stage candidate was rejected; nothing to pack')
@@ -1726,25 +1954,49 @@ def main(argv: list[str] | None = None) -> int:
         map_mod_name = chosen['mod_name']
         map_mod_data = chosen['mod_data']
         map_mod = chosen['mod']
-        stage = chosen['mesh']
+        stage_meshes = chosen['meshes']
+        stage_mods = chosen['mods']
+        stage_dropped = chosen['dropped']
+        stage_uv = chosen['uv']
         map_tex = chosen['ground_tex']
         map_tied = chosen['ground_tied']
         sky_tex = chosen['sky_tex']
         sky_pool = chosen['sky_pool']
         sky_rule = chosen['sky_rule']
-        print(f'stage: {chosen["arc"]} member={chosen["mod_member"]} '
-              f'{chosen["mod_bytes"]} B ({chosen["mod_prims"]} prims) -> mesh '
-              f'{stage.name}: {chosen["vertex_count"]} verts / '
-              f'{chosen["triangle_count"]} tris, pack {chosen["pack_bytes"]} B '
-              f'(<= {PACK_MAX_BYTES})')
+        stage_verts = sum(len(mesh.verts) for mesh in stage_meshes)
+        stage_tris = sum(mesh.triangles for mesh in stage_meshes)
+        stage_skipped = sum(mesh.skipped for mesh in stage_meshes)
+        print(f'stage: {chosen["arc"]} {chosen["mod_members"]} MOD members -> '
+              f'{len(stage_meshes)} merged, {len(stage_dropped)} truncated: '
+              f'{stage_verts} verts / {stage_tris} tris, geometry '
+              f'{chosen["stage_geometry_bytes"]} B (<= {STAGE_MERGE_MAX}), pack '
+              f'{chosen["pack_bytes"]} B (<= {PACK_MAX_BYTES})')
+        for i, mod in enumerate(stage_mods):
+            bbox = mod['bbox']
+            print(f'stage mod[{i}]: {mod["member"].split(chr(92))[-1]:<22} '
+                  f'{mod["member_bytes"]:>8} B  verts={mod["verts"]:>6} '
+                  f'tris={mod["tris"]:>6}  centre={[round(v, 1) for v in bbox["center"]]} '
+                  f'extent={[round(v, 1) for v in bbox["extent"]]}')
+        for mod in stage_dropped:
+            print(f'stage truncated: {mod["member"].split(chr(92))[-1]} -- {mod["reason"]}')
+        print(f'stage uv: derived {stage_uv["derived"]}/{stage_uv["prims"]} prims '
+              f'({stage_uv["share"]:.1%}) -> {stage_uv["rule"]}'
+              + (f' tiles={stage_uv["tiles"]}' if stage_uv['tiles'] else ''))
         print(f'stage ground: {map_tex.member} {map_tex.width}x{map_tex.height} '
               f'{map_tex.format_name} {map_tex.byte_count} B')
         print(f'stage sky:    {sky_tex.member} {sky_tex.width}x{sky_tex.height} '
               f'{sky_tex.format_name} {sky_tex.byte_count} B ({sky_rule} match)')
-        print(f'scene: {monster.name} stands on {stage.name} '
+        print(f'scene: {monster.name} stands on {len(stage_meshes)} merged stage chunks '
               f'(actor height {ACTOR_HEIGHT} model units, stage width {MODEL_WIDTH})')
-        meshes = [monster, stage]
+        meshes = [monster] + stage_meshes
         textures = [enemy_tex, map_tex, sky_tex]
+        stage_meta = {
+            'mods': len(stage_meshes),
+            'truncated': len(stage_dropped),
+            'uv_derived': stage_uv['derived'],
+            'uv_prims': stage_uv['prims'],
+            'uv_tiles': stage_uv['tiles'],
+        }
 
         # ---- skin tables (v39): node tree + per-vertex weights ---------------------
         skin = load_skin_tables(args.skin, monster, enemy_mod)
@@ -1767,8 +2019,8 @@ def main(argv: list[str] | None = None) -> int:
               f'min_x={skin.fit["target_bbox"]["min"][0]:.5f} '
               f'max_x={skin.fit["target_bbox"]["max"][0]:.5f}; y/z unchanged')
 
-        if stage.skipped:
-            print(f'WARNING: map {stage.name} skipped {stage.skipped} primitives; the map is '
+        if stage_skipped:
+            print(f'WARNING: the merged stage skipped {stage_skipped} primitives; the map is '
                   f'incomplete (see manifest)')
 
         # ---- blob / header / manifest ---------------------------------------------
@@ -1785,7 +2037,7 @@ def main(argv: list[str] | None = None) -> int:
         pack_path.write_bytes(blob)
         digest = sha256(blob)
 
-        header_text = c_header(blob, meshes, textures, texture_offsets, skin)
+        header_text = c_header(blob, meshes, textures, texture_offsets, skin, stage_meta)
         header_path.parent.mkdir(parents=True, exist_ok=True)
         header_path.write_text(header_text)
 
@@ -1801,18 +2053,53 @@ def main(argv: list[str] | None = None) -> int:
                 'map_arc': str(map_arc_path),
                 'map_mod': {'entry_index': map_mod_index, 'member': map_mod_name,
                             'bytes': len(map_mod_data)},
+                'map_mods_merged': [mod['member'] for mod in stage_mods],
                 'map_texture': map_tex.member,
                 'sky_texture': sky_tex.member,
             },
             'stage_selection': {
                 'rule': f'the heaviest <arc>/stage/<id>/<chunk>.arc single MOD <= '
                         f'{STAGE_MOD_MAX} B whose finished pack stays <= {PACK_MAX_BYTES} B, '
-                        'tried heaviest first',
+                        'tried heaviest first; v42 then merges EVERY MOD member of that arc',
                 'stage_mod_cap_bytes': STAGE_MOD_MAX,
+                'stage_merge_cap_bytes': STAGE_MERGE_MAX,
+                'stage_mod_count_cap': STAGE_MOD_COUNT_MAX,
                 'pack_budget_bytes': PACK_MAX_BYTES,
                 'candidates_considered': len(stage_trials),
                 'chosen': stage_trials[-1] if stage_trials else None,
                 'trials': stage_trials,
+                'merge': {
+                    'rule': ('every MOD\\0 member of the chosen arc, heaviest first, one mesh '
+                             'each, all sharing ONE model matrix built from the union bbox; '
+                             'truncated smallest-first when the caps bite'),
+                    'mod_members': len(chosen['members']),
+                    'mods_merged': len(stage_meshes),
+                    'mods_truncated': len(stage_dropped),
+                    'geometry_bytes': chosen['stage_geometry_bytes'],
+                    'geometry_cap_bytes': STAGE_MERGE_MAX,
+                    'vertex_count': stage_verts,
+                    'triangle_count': stage_tris,
+                    'model': chosen['model'],
+                    'model_bbox': chosen['model_bbox'],
+                    'one_mesh_per_mod_reason': ('the merged vertex count does not fit the u16 '
+                                                'indices of a single GXM mesh'),
+                    'segments': stage_mods,
+                    'truncated': stage_dropped,
+                    'placement_note': ('a whole MHGU terrain is assembled with per-chunk '
+                                       'PLACEMENT matrices that are not decoded; this version '
+                                       'lays the same-arc segments side by side on their raw '
+                                       'coordinates (see docs/textures.md)'),
+                },
+                'uv': {
+                    'rule': stage_uv['rule'],
+                    'tiles': stage_uv['tiles'],
+                    'derived': stage_uv['derived'],
+                    'prims': stage_uv['prims'],
+                    'derived_share': stage_uv['share'],
+                    'threshold': UV_DERIVED_SHARE_MAX,
+                    'readings': stage_uv['readings'],
+                    'note': stage_uv['note'],
+                },
                 'ground': {
                     'member': map_tex.member,
                     'entry_index': map_tex.entry_index,
@@ -1879,11 +2166,12 @@ def main(argv: list[str] | None = None) -> int:
             },
             'transform_blocks': {
                 'em071_00': enemy_block_note,
-                stage.name: {
+                'stage': {
                     'blocks': len(map_mod.blocks),
                     'prims': map_mod.prim_count,
                     'per_prim_rule': len(map_mod.blocks) == map_mod.prim_count,
-                    'note': 'block i bbox equals prim i f32 bbox where the counts agree',
+                    'note': ('block i bbox equals prim i f32 bbox where the counts agree '
+                             '(reported for the heaviest merged member)'),
                 },
             },
             'decode_decisions': {
@@ -1932,7 +2220,13 @@ def main(argv: list[str] | None = None) -> int:
             'no_non_finite': all(math.isfinite(q) for mesh in meshes
                                  for vert in mesh.verts for q in vert)
             and all(math.isfinite(q) for mesh in meshes for q in mesh.model),
-            'map_skipped': stage.skipped,
+            'map_skipped': stage_skipped,
+            'stage_mods_merged': len(stage_meshes),
+            'stage_mods_truncated': len(stage_dropped),
+            'stage_merge_within_cap': chosen['stage_geometry_bytes'] <= STAGE_MERGE_MAX,
+            'stage_meshes_one_per_mod': len(stage_meshes) + len(stage_dropped)
+                                       == len(chosen['members']),
+            'stage_uv_rule': stage_uv['rule'],
             'skin_rows_equal_mesh0_vertex_count':
                 len(skin.rows) == SKIN_STRIDE_OUT * len(monster.verts),
             'skin_weight_sums_255': skin_stats['weight_sums_255'],
@@ -1946,7 +2240,8 @@ def main(argv: list[str] | None = None) -> int:
         manifest_path.write_text(json.dumps(manifest, indent=2) + '\n')
 
         # ---- reverse parse: read the generated header, then pack.bin ------------
-        reverse_errors = reverse_parse(header_path, pack_path, meshes, textures, skin)
+        reverse_errors = reverse_parse(header_path, pack_path, meshes, textures, skin,
+                                       stage_meta)
 
         # ---- report ---------------------------------------------------------------
         print('ubc_pack: inputs')
@@ -1964,9 +2259,15 @@ def main(argv: list[str] | None = None) -> int:
               f'({map_tex.member_size} B, format {map_tex.format_id:#04x} '
               f'{map_tex.format_name} {map_tex.width}x{map_tex.height}, '
               f'{map_tex.levels} levels)')
-        print(f'  stage SEL:  {stage_trials[-1]["arc"]} member {stage_trials[-1]["mod_member"]} '
-              f'({stage_trials[-1]["mod_bytes"]} B, {stage_trials[-1]["mod_prims"]} prims, '
-              f'{stage_trials[-1]["vertex_count"]} verts, {stage_trials[-1]["triangle_count"]} tris)')
+        print(f'  stage SEL:  {stage_trials[-1]["arc"]}: {stage_trials[-1]["mod_members"]} MOD '
+              f'members -> {stage_trials[-1]["mods_merged"]} merged, '
+              f'{stage_trials[-1]["mods_truncated"]} truncated, '
+              f'{stage_trials[-1]["vertex_count"]} verts, '
+              f'{stage_trials[-1]["triangle_count"]} tris, '
+              f'geometry {stage_trials[-1]["stage_geometry_bytes"]} B')
+        print(f'  stage uv:   derived {stage_uv["derived"]}/{stage_uv["prims"]} prims '
+              f'({stage_uv["share"]:.1%}) -> {stage_uv["rule"]}'
+              + (f' tiles={stage_uv["tiles"]}' if stage_uv['tiles'] else ''))
         print(f'  stage ground: {map_tex.member} {map_tex.width}x{map_tex.height} '
               f'{map_tex.format_name} {map_tex.byte_count} B')
         print(f'  stage sky:  {sky_tex.member} {sky_tex.width}x{sky_tex.height} '
@@ -2017,7 +2318,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f'  offsets aligned (64/64/4096): {manifest["checks"]["offsets_aligned"]}')
         print(f'  blob bytes == manifest: {manifest["checks"]["blob_bytes_match"]}')
         print(f'  sha256 == manifest: {manifest["checks"]["sha256_match"]}')
-        print(f'  map skipped: {stage.skipped}')
+        print(f'  map skipped: {stage_skipped}')
+        print(f'  stage merge: {len(chosen["members"])} MOD members -> '
+              f'{len(stage_meshes)} meshes merged, {len(stage_dropped)} truncated; '
+              f'geometry {chosen["stage_geometry_bytes"]} B <= {STAGE_MERGE_MAX} B: '
+              f'{manifest["checks"]["stage_merge_within_cap"]}')
+        print(f'  stage uv: derived {stage_uv["derived"]}/{stage_uv["prims"]} prims '
+              f'({stage_uv["share"]:.1%}) -> {stage_uv["rule"]}'
+              + (f' tiles={stage_uv["tiles"]}' if stage_uv['tiles'] else ''))
         print(f'  skin rows == mesh0 vertex_count: '
               f'{manifest["checks"]["skin_rows_equal_mesh0_vertex_count"]}'
               f' ({len(skin.rows) // SKIN_STRIDE_OUT} rows)')

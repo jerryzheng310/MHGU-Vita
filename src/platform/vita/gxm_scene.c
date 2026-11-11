@@ -18,6 +18,17 @@
  *     by the camera's view rotation only, drawn with the same program pair and a tint
  *     uniform per axis.
  *
+ * v42 turns each of the four device reports into a check with its own log line:
+ *   * bones: mvp_bones = proj*view*Rx180*model0 -- the (x, -y, -z) the device asked for,
+ *     applied after mesh0's model, with the mesh matrices untouched (gs_draw_bones).
+ *   * stage: meshes[1..mesh_count-1] are EVERY MOD member of the stage arc, one mesh per
+ *     member, sharing one model matrix; gs_stage_report() prints the merged totals and one
+ *     ``stage segments:`` line per MOD (bbox centre and extent in that shared space).
+ *   * stage UV: gs_stage_report() prints the packer's derived-UV share, and whether the
+ *     packer kept the asset UVs or re-mapped them world-planar (tiles).
+ *   * sky: gs_draw_sky() prints the sheet's format, real bytes and the width*height*bpp it
+ *     should be, plus the offset alignment and the quad's uv/CLAMP facts.
+ *
  * Texture data comes straight out of the pack (level 0 of the original Switch BC bytes).
  * The layout is tried TWICE on purpose: `sceGxmTextureInitLinear` matches the bytes as
  * stored (block-linear), `sceGxmTextureInitSwizzled` matches a twiddled block order.  Both
@@ -53,6 +64,7 @@
 #define GS_ORBIT_RADIUS 1.10f /* the actor is 0.30 model units tall, the stage spans 2.0 */
 #define GS_VERTEX_BYTES 24u
 #define GS_MAX_NODES 56u
+#define GS_MAX_MESHES 24u                   /* v42: 1 monster + up to 23 merged stage MODs */
 #define GS_BONE_VERTICES (GS_MAX_NODES * 2u)  /* one segment per non-root node */
 #define GS_BONE_BYTES (GS_BONE_VERTICES * GS_VERTEX_BYTES)
 #define GS_NODES_PARENT 255u                  /* scene_pack_node_parent root marker */
@@ -166,6 +178,14 @@ static bool s_stick_first;
 static bool s_proj_y_flipped;      /* v41: proj row 1 negated before anything is drawn */
 static bool s_bones_share_logged;
 static bool s_sky_logged;
+/* v42: Rx180 for the bone lines only (the device reported the skeleton needs x-180 to sit in
+ * the body).  Row-major; applied AFTER mesh0's model, so p' = V*P*Rx*M*p and the mesh itself
+ * is untouched. */
+static const float gs_rx180[16] = {1.0f, 0.0f, 0.0f, 0.0f,
+                                   0.0f, -1.0f, 0.0f, 0.0f,
+                                   0.0f, 0.0f, -1.0f, 0.0f,
+                                   0.0f, 0.0f, 0.0f, 1.0f};
+static bool s_stage_logged;
 static SceGxmTexture s_white_tex;  /* 8x8 BC1, all white: lets the tint be the colour */
 static bool s_white_tex_ready;     /* false only if GXM refused the tile: gizmo is skipped */
 static const float gs_identity[16] = {1.0f, 0.0f, 0.0f, 0.0f,
@@ -374,10 +394,11 @@ static void gs_stick_delta(float *yaw_delta, float *pitch_delta) {
     }
 }
 
-/* The actor's centre in model space: its own vertices transformed by its model matrix.
-   The pack does not carry a bbox, and the model matrix only speaks about the raw origin,
-   so the centre is measured here instead of being guessed. */
-static void gs_mesh_centre(const GxmScenePack *pack, unsigned int index, float centre[3]) {
+/* Model-space bbox of one mesh: centre AND extent, measured from its own vertices through
+   its model matrix.  The pack carries the centre but not the extent, and the v42 stage
+   segment lines need both, so one scan serves both (the centre fallback and the report). */
+static void gs_mesh_bounds(const GxmScenePack *pack, unsigned int index, float centre[3],
+                          float extent[3]) {
     const GxmSceneMesh *m = &pack->meshes[index];
     const float *v = (const float *)(const void *)(pack->blob + m->vertex_offset);
     float lo[3] = {1e30f, 1e30f, 1e30f};
@@ -403,6 +424,74 @@ static void gs_mesh_centre(const GxmScenePack *pack, unsigned int index, float c
     }
     for (k = 0u; k < 3u; k++) {
         centre[k] = (lo[k] + hi[k]) * 0.5f;
+        extent[k] = hi[k] - lo[k];
+    }
+}
+
+static void gs_mesh_centre(const GxmScenePack *pack, unsigned int index, float centre[3]) {
+    float extent[3];
+
+    gs_mesh_bounds(pack, index, centre, extent);
+}
+/* v42 stage report: one line per device symptom, printed once the pack is staged and before
+ * the first frame.
+ *
+ * Symptom 2 ("only an arch-shaped model is visible") was never a scene that failed to change:
+ * v41 drew ONE MOD member, and one MOD of an MHGU stage arc is a wall/bridge/arch segment.
+ * The packer now merges EVERY MOD member of the arc into meshes[1..], one GXM mesh per
+ * member (82,702 merged vertices do not fit u16 indices in one mesh), all sharing ONE model
+ * matrix so the chunks keep their own coordinates.  The per-segment lines carry each MOD's
+ * bbox in that shared model space, so the readout says whether they really sit apart.
+ *
+ * Symptom 3 (UV mismatch): the packer counts, per stage primitive, whether it accepted an
+ * asset UV reading or fell back to the SPHERICAL derived one, and this line carries that
+ * share.  Above 30% the derivation is the mismatch and nothing is rewritten; at or below it
+ * the packer re-mapped every stage vertex world-planar and `tiles` is non-zero. */
+static void gs_stage_report(const GxmScenePack *pack) {
+    unsigned int mods = 0u;
+    unsigned int verts = 0u;
+    unsigned int tris = 0u;
+    unsigned int i;
+
+    if (s_stage_logged) {
+        return;
+    }
+    s_stage_logged = true;
+    if (pack->mesh_count <= 1u) {
+        gs_log("[gxm-scene] stage: no stage mesh in the pack (%u meshes)", pack->mesh_count);
+        return;
+    }
+    for (i = 1u; i < pack->mesh_count; i++) {
+        verts += pack->meshes[i].vertex_count;
+        tris += pack->meshes[i].index_count / 3u;
+    }
+    mods = pack->mesh_count - 1u;
+    gs_log("[gxm-scene] stage: %u mods merged, %u verts, %u tris", mods, verts, tris);
+    for (i = 1u; i < pack->mesh_count; i++) {
+        float centre[3];
+        float extent[3];
+
+        gs_mesh_bounds(pack, i, centre, extent);
+        gs_log("[gxm-scene] stage segments: mod%u centre=%.3f %.3f %.3f extent=%.3f %.3f "
+               "%.3f verts=%u tris=%u", i - 1u, (double)centre[0], (double)centre[1],
+               (double)centre[2], (double)extent[0], (double)extent[1], (double)extent[2],
+               pack->meshes[i].vertex_count, pack->meshes[i].index_count / 3u);
+    }
+    if (pack->stage_truncated != 0u) {
+        gs_log("[gxm-scene] stage: truncated %u mods (merged geometry cap, smallest first)",
+               pack->stage_truncated);
+    }
+    if (pack->stage_mods != mods) {
+        gs_log("[gxm-scene] stage: pack says %u mods merged, meshes say %u",
+               pack->stage_mods, mods);
+    }
+    gs_log("[gxm-scene] stage uv: derived %u/%u prims", pack->stage_uv_derived,
+           pack->stage_uv_prims);
+    if (pack->stage_uv_tiles != 0u) {
+        gs_log("[gxm-scene] stage uv: world-planar, tiles=%u", pack->stage_uv_tiles);
+    } else {
+        gs_log("[gxm-scene] stage uv: asset/derived kept (derived share above the packer's "
+               "threshold: the derived UV is the mismatch, see docs/textures.md)");
     }
 }
 
@@ -880,6 +969,7 @@ static int gs_draw_bones(const GxmScenePack *pack, const float viewproj[16],
     const GxmSceneMesh *m = &pack->meshes[0];
     const unsigned char *base = (const unsigned char *)s_blks[GS_IDX_BONES].base;
     const unsigned short *indices = (const unsigned short *)(const void *)(base + GS_BONE_BYTES);
+    float bones_model[16];
     float mvp[16];
     void *vbuf = NULL;
     void *fbuf = NULL;
@@ -890,14 +980,23 @@ static int gs_draw_bones(const GxmScenePack *pack, const float viewproj[16],
         return 0;
     }
     index_count = s_bone_segments * 2u;
-    gs_mvp(mvp, viewproj, m->model);
+    /* v42: the device reported the bone lines need a 180-degree turn about X to sit inside
+     * the body.  The turn is applied AFTER mesh0's model -- mvp_bones = proj*view*Rx*model0,
+     * i.e. exactly (x, -y, -z) on the transformed pivot and segment endpoints -- so both
+     * ends of every segment rotate about the same origin and the skeleton stays connected.
+     * The mesh matrices are NOT touched: the surface and the skeleton are still one chain,
+     * with the device-reported turn inserted on the bone link only. */
+    gs_mat_mul(bones_model, gs_rx180, m->model);
+    gs_mvp(mvp, viewproj, bones_model);
     if (!s_bones_share_logged) {
         s_bones_share_logged = true;
-        /* Printed from the matrix actually uploaded, not from a comment: mesh0 and the bone
-         * lines multiply the same proj*view and the same mesh0 model, so this row-1 value
-         * (the v41 y-flip) is the one the surface under these lines was drawn with too. */
-        gs_log("[gxm-scene] bones share the mesh viewproj: one proj*view*model0 for both "
-               "(mvp[5]=%.4f, mvp[15]=%.4f)", (double)mvp[5], (double)mvp[15]);
+        gs_log("[gxm-scene] bones rotated 180 about X (device report: bones need x-180 to "
+               "match the mesh)");
+        /* Printed from the matrix actually uploaded, not from a comment: the bones multiply
+         * the same proj*view as the meshes and mesh0's model with the Rx180 in between. */
+        gs_log("[gxm-scene] bones mvp = proj*view*Rx180*model0, mesh0 mvp = "
+               "proj*view*model0 (mvp[5]=%.4f, mvp[15]=%.4f)", (double)mvp[5],
+               (double)mvp[15]);
     }
 
     rc = sceGxmReserveVertexDefaultUniformBuffer(s_ctx, &vbuf);
@@ -1021,12 +1120,29 @@ static int gs_draw_sky(const GxmScenePack *pack, const SceGxmTexture *textures) 
     /* v41 pack layout rule, see gxm_scene.h: the sky is appended last, so the pack needs no
      * new struct field and a two-texture v39/v40 pack simply has no sky. */
     sky_index = pack->texture_count - 1u;
-    if (!s_sky_logged) {
-        s_sky_logged = true;
-        gs_log("[gxm-scene] sky: tex%u of %u (%ux%u) on the full-panel quad, drawn first "
-               "with depth test and write off", sky_index, pack->texture_count,
-               (unsigned)pack->textures[sky_index].width,
-               (unsigned)pack->textures[sky_index].height);
+    {
+        /* v42 symptom 4: the panel was a mosaic of colour blocks.  Three things can do that
+         * and all three are checkable here, so each is a number in the log instead of a
+         * guess: the format code (a BC3 sheet read as UBC1 is twice the pixels it has), the
+         * level-0 length (width*height*bpp), and where the bytes sit in the pack (4096).
+         * The quad below is clip-space +-1 with uv 0..1 and the sampler is CLAMP (set in
+         * gs_tex_init), so the mapping itself cannot tile or wrap the sheet. */
+        const GxmSceneTexture *t = &pack->textures[sky_index];
+        unsigned int pixels = (unsigned)t->width * (unsigned)t->height;
+        unsigned int expect = t->format == 1u ? pixels / 2u : pixels;
+
+        if (!s_sky_logged) {
+            s_sky_logged = true;
+            gs_log("[gxm-scene] sky: %ux%u %s bytes=%u (expect %u)", (unsigned)t->width,
+                   (unsigned)t->height, t->format == 1u ? "UBC1" : "UBC3", t->byte_count,
+                   expect);
+            gs_log("[gxm-scene] sky: offset 0x%x aligned4096=%d quad uv 0..1 clamp sampler "
+                   "mips=1 bytes %s", (unsigned)t->data_offset,
+                   (int)((t->data_offset % 4096u) == 0u),
+                   t->byte_count == expect ? "match width*height*bpp" : "MISMATCH");
+            gs_log("[gxm-scene] sky: tex%u of %u on the full-panel quad, drawn first with "
+                   "depth test and write off", sky_index, pack->texture_count);
+        }
     }
     rc = sceGxmReserveVertexDefaultUniformBuffer(s_ctx, &vbuf);
     if (rc != 0 || vbuf == NULL) {
@@ -1349,7 +1465,7 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
 
     if (pack == NULL || pack->blob == NULL || pack->meshes == NULL || pack->mesh_count == 0u ||
         pack->textures == NULL || pack->texture_count == 0u ||
-        pack->mesh_count > 8u || pack->texture_count > 8u) {
+        pack->mesh_count > GS_MAX_MESHES || pack->texture_count > 8u) {
         gs_log("[gxm-scene] invalid pack (meshes=%u textures=%u)", pack != NULL ? pack->mesh_count : 0u,
                pack != NULL ? pack->texture_count : 0u);
         return GXM_SCENE_UNAVAILABLE;
@@ -1431,6 +1547,8 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
     gs_log("[gxm-scene] pack staged base=%08x bytes=%u (meshes=%u textures=%u)",
            (unsigned)(uintptr_t)s_blks[GS_IDX_PACK].base, pack->blob_bytes, pack->mesh_count,
            pack->texture_count);
+    /* v42: the stage merge / UV / truncation readout, once, from the staged pack. */
+    gs_stage_report(pack);
 
     /* v39: CPU-written, GPU-read vertex blocks (UNCACHED, GXM-mapped READ).  The skin block
        holds one posed 24-byte vertex per mesh0 vertex; the bone block holds 2 vertices per

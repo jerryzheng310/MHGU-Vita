@@ -10,6 +10,13 @@
  * by convention rather than by a new struct field (see GXM_SCENE_SKY_TEXTURE below), so a
  * two-texture v39/v40 pack still loads and simply has no sky.
  *
+ * v42 answers the four device reports: the bone lines get their own Rx180 on top of mesh0's
+ * model (the whole skeleton needed x-180 to sit in the body), the stage is now EVERY MOD
+ * member of the stage arc rather than its largest member (meshes[1..], one mesh per MOD,
+ * one shared model matrix so the chunks keep their original coordinates), the packer's
+ * derived-UV share is carried here so the renderer can log it, and the sky is checked
+ * against its own width*height*bpp before it is drawn.
+ *
  * Deliberately self-contained: it re-uses native_gxm's provider/borrow contract and the
  * precompiled debug-ui GXP pair (float4 position + float2 uv in, mvp transform, textured
  * fragment), and duplicates the small block/patcher setup the menu already proved on
@@ -65,6 +72,19 @@ typedef struct GxmScenePack {
     const float *pivots;
     const unsigned char *parents;
     unsigned int node_count;
+    /* v42 stage merge + UV diagnosis, all written by the packer into scene_pack_data.h and
+       logged once by the renderer, so each device symptom has one line:
+         stage_mods        MOD members merged into meshes[1..mesh_count-1] (one mesh each)
+         stage_truncated   members the merge cap dropped (smallest first)
+         stage_uv_derived  stage primitives whose UV fell back to the derived mapping
+         stage_uv_prims    stage primitives that carry a UV at all
+         stage_uv_tiles    0 = the packer kept the asset/derived UVs, N = every stage vertex
+                           was rewritten world-planar with N tiles per MOD bbox */
+    unsigned int stage_mods;
+    unsigned int stage_truncated;
+    unsigned int stage_uv_derived;
+    unsigned int stage_uv_prims;
+    unsigned int stage_uv_tiles;
 } GxmScenePack;
 
 typedef enum GxmSceneStatus {

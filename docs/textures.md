@@ -336,3 +336,138 @@ tint 是**乘**在采样值上的，为了让颜色就是 tint（而不是 tint 
 
 龙正立站在 m24d 的地面上，天空（`kiri00`）铺满整屏在场景之后（z 上最远、不写深度），右上角小
 三轴随右摇杆的 yaw/pitch 一起转；骨线仍与龙身重合（与网格共用同一个 `viewproj`）。
+
+## v42：四个症状各自落到一条可验证的诊断
+
+**真机反馈（v41 装机）**：①骨线要绕 **X 轴 180°** 才与龙身重合；②看不到"更大的场景"，只有一个
+拱形模型（龙站在上面）；③UV 贴图不匹配；④天空是错乱的马赛克色块。
+
+四个症状**分别**改在一处，且各有一条日志行（`ux0:/data/mhxx/aot.log`），不靠"改一处宣称全修"：
+
+| 症状 | 改/诊断在哪 | 日志行（真机读数就在这一行里） |
+| --- | --- | --- |
+| ① 骨线 X-180 | `gxm_scene.c` 骨线 mvp | `[gxm-scene] bones rotated 180 about X (device report: bones need x-180 to match the mesh)` |
+| ② 只有一段拱形 | `ubc_pack.py` 合整 arc 的**全部** MOD | `[gxm-scene] stage: %u mods merged, %u verts, %u tris` ＋ 每个 MOD 一条 `stage segments: ...` |
+| ③ UV 不匹配 | `ubc_pack.py` 先统计 derived 占比再二选一 | `[gxm-scene] stage uv: derived %u/%u prims`（+ `stage uv: world-planar, tiles=%u`） |
+| ④ 天空马赛克 | `gxm_scene.c` 天空三项自检 | `[gxm-scene] sky: %ux%u %s bytes=%u (expect %u)`（+ 对齐/UV/CLAMP 一条） |
+
+### 1. 骨线绕 X 180°（明确指令）
+
+骨线顶点块里存的是**原始 mesh 空间**的枢轴与骨段端点，GPU 端乘 `model0`。所以 180° 绕 X 放在
+**乘 model 之后**：`mvp_bones = proj · view · Rx180 · model0`，即对变换后的点做 `(x, −y, −z)`
+（`Rx180 = diag(1, −1, −1, 1)`，`gxm_scene.c` 的 `gs_rx180`）。骨段两端走同一矩阵，枢轴与端点一起
+转，骨架不会断开。
+
+**网格一个字节没动**：`meshes[i].model` 照旧，只有骨线那一次 draw 的 mvp 插入了 Rx180。日志：
+
+```
+[gxm-scene] bones rotated 180 about X (device report: bones need x-180 to match the mesh)
+[gxm-scene] bones mvp = proj*view*Rx180*model0, mesh0 mvp = proj*view*model0 (mvp[5]=..., mvp[15]=...)
+```
+
+（v41 那条 `bones share the mesh viewproj` 的记录因此换成上面第二条：两者仍然共用
+`proj·view`，差别只有骨线那一个 Rx180，写清楚而不是留一句已经不成立的"完全相同"。）
+
+### 2. "只看到一个拱形模型" = 只画了一个 chunk 的一段，不是场景没换
+
+v41 只打包 `stage/m24d/a01.arc` 里**单个最大 MOD**。MHGU 的地形是**按 chunk 分多个 MOD** 拼的，单个
+MOD 只是一段墙／桥／拱。v42 把该 arc 里**所有 MOD member** 全部并入 stage：
+
+| MOD member | 字节 | 顶点 | 三角形 |
+| --- | --- | --- | --- |
+| `m24a01d` | 1,608,224 | 56,395 | 70,641 |
+| `m24a01d-a00` | 700,420 | 25,348 | 25,917 |
+| `m24a01d-c00` | 19,308 | 689 | 664 |
+| `m24a01d-c01` | 6,396 | 206 | 157 |
+| `m24a01d-sky` | 2,236 | 64 | 71 |
+| **合计 5 个** | — | **82,702** | **97,450** |
+
+- 每个 MOD 一个 `GxmSceneMesh`（`meshes[1..]`），`vertex_offset`/`index_offset` 依次排在同一个
+  `pack.bin` 里。**不能焊成一个 mesh**：82,702 顶点超 u16 索引上限（65,535），而这条渲染路径用的是
+  `SCE_GXM_INDEX_FORMAT_U16`。manifest 记 `merge.one_mesh_per_mod_reason`。
+- **一个共享 model 矩阵**（`stage_shared_model`，取自并集 bbox：scale = 2.0 / 936,856）给所有 stage
+  mesh，不是每块各自归一化——否则每块的中心都会被搬到原点、全叠在一起。合并后 stage 几何
+  2,569,548 B（上限 **12 MiB**）。
+- 超限时按**体积最大者优先**截断（`pick_mod_members` 已按 member 字节降序，所以丢的是最小的），
+  记 `truncated %u mods`，manifest 里每个被丢的成员带原因。
+- **未解、必须写清**：整块地形还需要**每个 chunk 的放置矩阵**（placement matrix），本项目**没有解出**
+  这一层。本版只是把同一 arc 的多段按各自**原始坐标**并排放在一起（共享一个 model 矩阵）。
+
+日志（真机）：
+
+```
+[gxm-scene] stage: 5 mods merged, 82702 verts, 97450 tris
+[gxm-scene] stage segments: mod0 centre=0.000 0.000 0.000 extent=2.000 0.997 1.906 verts=56395 tris=70641
+[gxm-scene] stage segments: mod1 centre=-0.005 -0.172 -0.052 extent=0.050 0.037 0.043 verts=25348 tris=25917
+[gxm-scene] stage segments: mod4 centre=-0.013 -0.171 -0.050 extent=0.025 0.012 0.010 verts=64 tris=71
+...（每个 MOD 一条，带 bbox 中心与尺寸，模型空间 = 实际绘制空间）
+```
+
+段中心/尺寸是在**设备端**从顶点量出来的（`gs_mesh_bounds`），不是把 packer 的数字原样转发，
+所以它证实的是"这些块确实分开摆着"。注意 mod1..mod4 在模型空间里只有 0.05 量级——它们本来就
+比主块小两个数量级，共享一个 model 矩阵才会这样；这正是"按原始坐标摆放"的可验证后果。
+
+### 3. UV 不匹配：先证明，再改，只改一处
+
+packer 对 stage 的**每个 prim**记录 UV 选择（`s16`/`u16`/`f32`/`derived` 与分数），statistics 打进
+header（`scene_pack_stage_uv_*`），设备端打一行：
+
+```
+[gxm-scene] stage uv: derived 12/74 prims
+```
+
+实测 **derived 12 / 74 = 16.2% ≤ 30%**，所以走"≤ 30%"这一支，**只改一处**：地面贴图 UV 改成按
+该 MOD 的 bbox 世界尺寸平铺（`tiles = 1`）：
+
+```
+u = (x − min_x) / size_x * tiles      v = (z − min_z) / size_z * tiles      tiles = 1
+```
+
+`v` 取 z 是因为地面是水平面（俯视平铺）。日志第二行：
+
+```
+[gxm-scene] stage uv: world-planar, tiles=1
+```
+
+**没有**两个都上：若 derived 占比 > 30%，packer 保留原 UV、`tiles = 0`，设备端改打
+`stage uv: asset/derived kept (...)`，文档里就该写"派生 UV 是贴图对不上的主因"。本版不是那种情况，
+manifest 的 `stage_selection.uv` 一并记了 `readings {u16: 61, s16: 1, derived: 12}`、阈值与结论。
+
+### 4. 天空马赛克：三项都查了，全部相符 → 记 unknown，不再猜
+
+`kiri00_BM` 是 **128×128 BC3**。三项自检（设备端，逐项数值）：
+
+| 检查 | 实测 | 结论 |
+| --- | --- | --- |
+| 格式码没被当成 UBC1 | `format = 0`（BC3，1.0 B/px）→ `UBC3_1BGR` | 相符 |
+| 长度 = 宽×高×bpp | `bytes=16384`，`expect 128*128*1 = 16384` | 相符 |
+| 数据 4096 对齐 | pack 内 `data_offset = 0x351000`（3,477,504，4096×849） | 相符 |
+| 全屏 quad UV / sampler | clip ±1 配 uv 0..1，`sceGxmTextureSet{U,V}AddrMode = CLAMP`，mips=1 | 相符 |
+
+日志：
+
+```
+[gxm-scene] sky: 128x128 UBC3 bytes=16384 (expect 16384)
+[gxm-scene] sky: offset 0x351000 aligned4096=1 quad uv 0..1 clamp sampler mips=1 bytes match width*height*bpp
+```
+
+三项全相符而画面仍是马赛克，按既定规则**不再猜**：
+
+> **sky texture is likely a cloud/kiri mask, not a colour image: unknown**
+
+即 `kiri`（霧）这张图很可能只是雾/云的**蒙版**（BC3，带 alpha），本身不是彩色天空图；把它拉满全屏
+本来就会是一片错色块。旁证（**只记录，本版不改**，改选就是继续猜）：`kiri` 是 `SKY_NAME_KEYS` 里
+的雾/云关键词，而真正的彩色天空图 `m24a01d-sky03..sky06_BM`（1024² BC3，各 1,048,576 B level-0）
+名字里含 `sky`——这个词**不在**关键词表里，所以它们进了 `others` 池、没被选中。下一版若要换，
+只需把 `sky` 加进 `SKY_NAME_KEYS` 并重跑 packer；本版按"先证后改、不猜"的规则不动它。
+
+### 5. 本版 pack 与构建
+
+| 项 | v41 | v42 |
+|---|---|---|
+| stage mesh 数 | 1 | **6（1 怪物 + 5 MOD）** |
+| stage 顶点/三角形 | 56,395 / 70,641 | **82,702 / 97,450** |
+| stage UV 规则 | 逐 prim（asset/derived） | **world-planar, tiles=1** |
+| 骨线 | `proj·view·model0` | **`proj·view·Rx180·model0`** |
+| pack.bin | 2,699,264 B | **3,493,888 B**（≤ 12 MiB） |
+| 天空 | `kiri00_BM` 128² BC3 | 同（三项自检全相符，记 unknown） |
