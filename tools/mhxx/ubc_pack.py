@@ -22,17 +22,23 @@ Outputs (the only files this tool writes):
 pack.bin contains only mesh vertices (6 f32: x,y,z,1,u,v), u16 triangle-list
 indices and the original level-0 BC3 bytes; every table lives in the generated C
 header.  Vertex/index blocks start on 64-byte boundaries, texture blocks on
-4096-byte boundaries.  Offsets in the header are relative to pack.bin.
+4096-byte boundaries.  Offsets in the header are relative to pack.bin.  v43 packs
+exactly two textures (monster sheet + stage ground): the sky is generated on the
+device and no sky sheet is stored.
 
 The v39 header also carries the skin tables for mesh 0:
 
   scene_pack_skin[vertex_count][8]   4 x u8 node index + 4 x u8 weight per blob row
-  scene_pack_pivots[56][3]           FITTED pivots in raw mesh space (not solved),
-                                     x-mirrored per the device report (v40)
+  scene_pack_pivots[56][3]           v43: the centroid of each node's dominant-weight
+                                     vertices, in raw mesh space; a node that owns no
+                                     vertex takes its nearest such ancestor's position
+                                     (scene_pack_pivot_direct / _from_ancestor /
+                                     _bbox_center count the three cases, and every row
+                                     is checked to be inside the mesh raw bbox)
   scene_pack_node_parent[56]         parent node index, 255 = root
 
-The skeleton values are fitted and the v39 motion is procedural; neither is the
-asset's own animation (the LMT curves are not decoded).
+The motion is procedural; it is not the asset's own animation (the LMT curves are
+not decoded).
 
 Decode rules (all deviations from the prose spec are recorded in the manifest):
 
@@ -81,6 +87,7 @@ sys.path.insert(0, str(HERE))  # type: ignore[attr-defined]
 _arc_mod = importlib.import_module('arc')
 Arc = _arc_mod.Arc
 ArcError = _arc_mod.ArcError
+_mrl_bind = importlib.import_module('mrl_bind')
 
 REPO = HERE.parents[1]
 DEFAULT_ARC_ROOT = Path('/root/MHGU-Vita/references/repacks/switch_pack/updated/romfs/nativeNX/arc')
@@ -120,8 +127,21 @@ PACK_MAX_BYTES = 12 * 1024 * 1024     # v42: whole blob budget, raised 8 -> 12 M
 # segments side by side in their original coordinates.
 STAGE_MERGE_MAX = 12 * 1024 * 1024    # merged stage geometry: verts*24 + indices*2
 STAGE_MOD_COUNT_MAX = 16              # one mesh per MOD; the renderer draws up to 24 meshes
-UV_DERIVED_SHARE_MAX = 0.30           # above this share the derived UV is the UV mismatch
-STAGE_UV_TILES = 1                    # world-planar tiling used when the share is <= 0.30
+# v43: MHGU binds ONE texture per material and the pack does not know which sheet each prim
+# names, so no single mapping can be right for all of them (the stage arc here is 74 prims
+# over one shared sheet).  The terrain is therefore mapped MODEL-PLANAR with a fixed tile
+# count: u = (x_model + 1) * n, v = (z_model + 1) * n over the 2-unit stage, so the sheet
+# repeats 8 times instead of being stretched once across the whole chunk.  The derived-UV
+# share is still counted, but only to be logged -- it no longer decides anything.
+STAGE_UV_MODEL_TILES = 8              # repeats over the model-space x/z span of 2 units
+# v44: the MRL names each material's sheet (tools/mhxx/mrl_bind.py decodes it), so the stage
+# is no longer one sheet over every prim.  Every prim is grouped by the sheet its material
+# names, and the pack emits as many of those sheets as the 8-texture renderer slot budget and
+# STAGE_TEXTURE_BUDGET_BYTES allow -- monster sheet plus at most STAGE_TEXTURE_MAX sheets.
+# Sheets are kept by prim reference count, sky sheets first because they are tiny (13-24 KB)
+# and they are what the sky geometry samples.
+STAGE_TEXTURE_MAX = 7                 # + monster = 8 = the renderer's textures[8]
+STAGE_TEXTURE_BUDGET_BYTES = 6 * 1024 * 1024
 DEFAULT_MEMBERS_TSV = REPO / 'build/mhgu-assets/store-v1/members.tsv'
 # The stage arcs name their sheets on the member name: jimen = ground, enkei/kumo/sora/kiri =
 # sky/haze/cloud.  Both lists are lower-case substrings.
@@ -427,6 +447,22 @@ def pick_sky_tex(arc: Arc, cache: dict[int, bytes], context: str,
         raise PackError(f'{context}: no BC3/BC1 TEX\\0 member for the sky')
     pool.sort(key=lambda t: (-t.byte_count, -t.member_size, t.entry_index))
     return pool[0], pool, ('name' if named else 'largest-bc')
+
+
+def tex_by_member(arc: Arc, cache: dict[int, bytes]) -> dict[str, TexInfo]:
+    """Every BC1/BC3 TEX\0 member of the arc, keyed by its member path (the same string the
+    MRL texture list holds).  A member whose header does not parse is skipped, never guessed."""
+    out: dict[str, TexInfo] = {}
+    for index, name, _hash, data in arc_members(arc, cache):
+        if data[:4] != TEX_MAGIC:
+            continue
+        try:
+            info = parse_tex(data, name, index)
+        except PackError:
+            continue
+        if info.format_name in ('BC3', 'BC1'):
+            out[name] = info
+    return out
 
 
 def stage_candidates(path: Path, limit: int = STAGE_MOD_MAX) -> list[dict]:
@@ -852,8 +888,87 @@ def place_actor_in_map(actor: MeshBuild, stages: list[MeshBuild], stage_model: l
     }
 
 
+def primitive_texture(binding, member: str, prim: Prim) -> int | None:
+    """The MRL texture index a primitive samples: prim -> material -> sheet.
+
+    `materialBits` bits 12..23 are the material index (v42 already used that field), and the
+    MRL material record for that name carries the sheet index.  None means the material has
+    no sheet (Scene_Material) or the chunk has no MRL record for it."""
+    per_material = binding.material_texture.get(member) if binding is not None else None
+    if not per_material:
+        return None
+    material = (prim.material_bits >> 12) & 0xFFF
+    if material >= len(per_material):
+        return None
+    return per_material[material]
+
+
+def stage_texture_plan(binding, mods: list[tuple[int, str, bytes]],
+                       tex_by_member: dict[str, TexInfo]) -> dict:
+    """Which sheets the pack can afford, and the remap for the ones it cannot.
+
+    A texture index is per chunk (each MOD ships its own MRL), so every key here is
+    (member, index) and never a bare index.  Sky-named sheets are taken first -- they are
+    KB-sized and they are what the sky geometry samples -- then the rest by how many
+    primitives reference them.  A sheet that does not fit is remapped to the most-referenced
+    kept sheet and named in `dropped`; it is never silently replaced.
+    """
+    refs: dict[tuple[str, int], int] = {}
+    for index, name, data in mods:
+        try:
+            mod = parse_mod(data, name, index)
+        except PackError:
+            continue
+        for prim in mod.prims:
+            tex = primitive_texture(binding, name, prim)
+            if tex is None:
+                continue
+            key = (name, tex)
+            refs[key] = refs.get(key, 0) + 1
+    if not refs:
+        raise PackError('stage: the MRL binding names no sheet for any primitive')
+
+    def is_sky(key: tuple[str, int]) -> bool:
+        leaf = binding.texture_of.get(key, '').lower()
+        return any(k in leaf for k in SKY_NAME_KEYS)
+
+    ordered = sorted(refs, key=lambda k: (not is_sky(k), -refs[k], k[1]))
+    kept: list[tuple[str, int]] = []
+    dropped: list[dict] = []
+    used_bytes = 0
+    for key in ordered:
+        info = tex_by_member.get(binding.texture_of.get(key, ''))
+        if info is None:
+            dropped.append({'member': key[0], 'texture_index': key[1],
+                            'reason': 'no TEX member in the arc'})
+            continue
+        cost = align_up(info.byte_count, TEXTURE_ALIGN) + TEXTURE_ALIGN
+        if len(kept) >= STAGE_TEXTURE_MAX:
+            dropped.append({'member': key[0], 'texture_index': key[1],
+                            'name': info.member, 'level0_bytes': info.byte_count,
+                            'sky': is_sky(key),
+                            'reason': f'more than {STAGE_TEXTURE_MAX} stage sheets'})
+            continue
+        if used_bytes + cost > STAGE_TEXTURE_BUDGET_BYTES:
+            dropped.append({'member': key[0], 'texture_index': key[1],
+                            'name': info.member, 'level0_bytes': info.byte_count,
+                            'sky': is_sky(key),
+                            'reason': f'stage texture budget {STAGE_TEXTURE_BUDGET_BYTES} B'})
+            continue
+        used_bytes += cost
+        kept.append(key)
+    dominant = kept[0]
+    remap = {key: (key if key in kept else dominant) for key in refs}
+    sky_kept = [k for k in kept if is_sky(k)]
+    return {'kept': kept, 'dropped': dropped, 'remap': remap, 'refs': refs,
+            'bytes': used_bytes, 'sky_kept': sky_kept,
+            'sky_dropped': [d for d in dropped if d.get('sky')]}
+
+
 def build_stage_meshes(arc_path: Path, members: list[tuple[int, str, bytes]],
-                       limit: int = STAGE_MERGE_MAX):
+                       limit: int = STAGE_MERGE_MAX,
+                       binding=None, plan: dict | None = None,
+                       tex_index_of: dict[str, int] | None = None):
     """One mesh per MOD member of the stage arc, heaviest member first (v42).
 
     `members` comes from pick_mod_members, so the order is already heaviest-first: the cap
@@ -872,28 +987,53 @@ def build_stage_meshes(arc_path: Path, members: list[tuple[int, str, bytes]],
     for index, name, data in members:
         try:
             mod = parse_mod(data, name, index)
-            mesh = build_mesh(name.split('\\')[-1], arc_path, mod, data, 1, 0.0)
         except PackError as exc:
             dropped.append({'member': name, 'bytes': len(data),
                             'reason': f'rejected: {exc}'})
             continue
-        geom = len(mesh.verts) * VERTEX_STRIDE_OUT + len(mesh.indices) * 2
-        if len(stages) >= STAGE_MOD_COUNT_MAX:
-            dropped.append({'member': name, 'bytes': len(data), 'geometry_bytes': geom,
-                            'verts': len(mesh.verts), 'tris': mesh.triangles,
-                            'reason': f'more than {STAGE_MOD_COUNT_MAX} MODs (one mesh each)'})
-            continue
-        if geometry_bytes + geom > limit:
-            dropped.append({'member': name, 'bytes': len(data), 'geometry_bytes': geom,
-                            'verts': len(mesh.verts), 'tris': mesh.triangles,
-                            'reason': f'merged geometry would pass the {limit} B cap'})
-            continue
-        geometry_bytes += geom
-        stages.append(mesh)
-        kept.append({'member': name, 'source_entry_index': index, 'member_bytes': len(data),
-                     'prim_count': mod.prim_count, 'verts': len(mesh.verts),
-                     'indices': len(mesh.indices), 'tris': mesh.triangles,
-                     'geometry_bytes': geom, 'bbox': mesh.bbox})
+        # v44: one mesh per (MOD, sheet).  Without a binding every prim lands in one group,
+        # which is exactly the v43 behaviour, so the grouping degrades instead of failing.
+        groups: dict[tuple[str, int], list[Prim]] = {}
+        for prim in mod.prims:
+            tex = primitive_texture(binding, name, prim)
+            key = (name, 0 if tex is None else tex)
+            if plan is not None:
+                key = plan['remap'].get(key, key)
+            groups.setdefault(key, []).append(prim)
+        for group_key in sorted(groups, key=lambda k: k[1]):
+            prims = groups[group_key]
+            tex_index = group_key[1]
+            label = name.split('\\')[-1]
+            if len(groups) > 1:
+                label = f'{label}-t{tex_index}'
+            try:
+                mesh = build_mesh(label, arc_path, mod, data,
+                                  (tex_index_of or {}).get(group_key, 1), 0.0, prims)
+            except PackError as exc:
+                dropped.append({'member': name, 'texture_index': tex_index,
+                                'bytes': len(data), 'reason': f'rejected: {exc}'})
+                continue
+            stage_tex = mesh
+            if len(stages) >= STAGE_MOD_COUNT_MAX:
+                dropped.append({'member': name, 'texture_index': tex_index,
+                                'bytes': len(data),
+                                'verts': len(stage_tex.verts), 'tris': stage_tex.triangles,
+                                'reason': f'more than {STAGE_MOD_COUNT_MAX} meshes'})
+                continue
+            geom = len(stage_tex.verts) * VERTEX_STRIDE_OUT + len(stage_tex.indices) * 2
+            if geometry_bytes + geom > limit:
+                dropped.append({'member': name, 'texture_index': tex_index,
+                                'bytes': len(data), 'geometry_bytes': geom,
+                                'verts': len(stage_tex.verts), 'tris': stage_tex.triangles,
+                                'reason': f'merged geometry would pass the {limit} B cap'})
+                continue
+            geometry_bytes += geom
+            stages.append(stage_tex)
+            kept.append({'member': name, 'source_entry_index': index,
+                         'member_bytes': len(data), 'prim_count': len(prims),
+                         'verts': len(stage_tex.verts), 'indices': len(stage_tex.indices),
+                         'tris': stage_tex.triangles, 'texture_index': stage_tex.texture_index,
+                         'geometry_bytes': geom, 'bbox': stage_tex.bbox})
     if not stages:
         raise PackError(f'{arc_path}: every MOD member was dropped; nothing to merge')
     return stages, kept, dropped, geometry_bytes
@@ -941,36 +1081,41 @@ def stage_shared_model(stages: list[MeshBuild]) -> tuple[list[float], dict]:
     return model, bbox_dict(union_lo, union_hi)
 
 
-def apply_world_planar_uv(mesh: MeshBuild, tiles: int) -> None:
-    """Replace a stage mesh's UVs with a top-down world-planar mapping (v42 UV branch).
+def apply_model_planar_uv(mesh: MeshBuild, model: list[float], tiles: int) -> None:
+    """Replace a stage mesh's UVs with the v43 model-planar tiling.
 
-    u = (x - min_x) / size_x * tiles, v = (z - min_z) / size_z * tiles, over THIS MOD's own
-    raw bbox: one copy of the ground sheet spans the chunk's horizontal extent, so the texel
-    density follows the chunk's world size instead of whatever the decoded (or spherical)
-    UVs happened to be.  v comes from z because the ground sheet is a floor texture.
+    u = (x_model + 1) * tiles, v = (z_model + 1) * tiles, where x_model/z_model are the
+    coordinates the GPU actually draws (model is the shared stage transform: scale on the
+    diagonal, translation in column 3).  The stage spans 2 units on its longest side, so
+    (x_model + 1) and (z_model + 1) run 0..2 and the sheet repeats `tiles` times per unit
+    -- 8 repeats across the 2 units -- instead of one copy stretched over the whole chunk.
+    v comes from z because the ground sheet is a floor texture.  This does NOT make the
+    stage texture match the geometry: MHGU binds one sheet per material and that binding is
+    unsolved here (see the header comment and docs/textures.md).
     """
-    lo = mesh.bbox['min']
-    size_x = mesh.bbox['max'][0] - lo[0]
-    size_z = mesh.bbox['max'][2] - lo[2]
-    if not (size_x > 0.0) or not (size_z > 0.0):
-        raise PackError(f'{mesh.name}: zero horizontal extent, no world-planar UV possible')
+    sx, tx = model[0], model[3]
+    sz, tz = model[10], model[11]
+    if not (sx != 0.0) or not (sz != 0.0):
+        raise PackError(f'{mesh.name}: degenerate stage model scale, no model-planar UV')
     mesh.verts = [(v[0], v[1], v[2], v[3],
-                   (v[0] - lo[0]) / size_x * tiles,
-                   (v[2] - lo[2]) / size_z * tiles) for v in mesh.verts]
-    mesh.manifest['uv']['rule'] = (f'world-planar: u=(x-min_x)/size_x*{tiles}, '
-                                   f'v=(z-min_z)/size_z*{tiles}, per-MOD raw bbox')
+                   (sx * v[0] + tx + 1.0) * tiles,
+                   (sz * v[2] + tz + 1.0) * tiles) for v in mesh.verts]
+    mesh.manifest['uv']['rule'] = (f'model-planar: u=(x_model+1)*{tiles}, '
+                                   f'v=(z_model+1)*{tiles}')
     mesh.manifest['uv']['tiles'] = tiles
 
 
-def stage_uv_rule(stages: list[MeshBuild]) -> dict:
-    """Decide the stage UV rule from the derived-primitive share (v42 symptom 3).
+def stage_uv_rule(stages: list[MeshBuild], model: list[float]) -> dict:
+    """Apply the v43 model-planar stage UV (one rule, no branch).
 
-    The packer counts, per primitive, which UV reading was accepted (`s16`/`u16`/`f32`) or
-    that the primitive fell back to the SPHERICAL derived UV.  A derived UV is geometry that
-    does not correspond to the sheet at all, so a share above UV_DERIVED_SHARE_MAX means the
-    texture mismatch is explained by the derivation -- documented, and nothing else is
-    changed.  At or below it, the mismatch is a SCALE problem, and the one fix is the
-    world-planar mapping over each MOD's own bbox with STAGE_UV_TILES tile.
+    v42 decided between "keep the asset/derived UVs" and a world-planar rewrite from the
+    derived-primitive share.  That branch is gone: the share was a statement about the
+    decoded UVs, not about the binding, and the binding is what is missing.  One MHGU stage
+    material names one sheet, a whole arc is 74 prims over ONE packed sheet, so every
+    mapping is wrong for most prims whatever its scale.  What this version can honestly do
+    is keep the texel density uniform: u/v from the model-space x/z with a fixed tile
+    count.  The derived share is still counted and reported, and the caller logs that the
+    material->texture binding is unsolved.
     """
     derived = sum(mesh.manifest['uv']['sources'].get('derived', 0) for mesh in stages)
     prims = sum(sum(mesh.manifest['uv']['sources'].values()) for mesh in stages)
@@ -978,25 +1123,27 @@ def stage_uv_rule(stages: list[MeshBuild]) -> dict:
     for mesh in stages:
         readings.update(mesh.manifest['uv']['readings'])
     share = (derived / prims) if prims else 0.0
-    if share > UV_DERIVED_SHARE_MAX:
-        return {'derived': derived, 'prims': prims, 'share': share, 'readings': dict(readings),
-                'rule': 'derived', 'tiles': 0,
-                'note': (f'derived share above {UV_DERIVED_SHARE_MAX:.0%}: the derived UV is '
-                         'what makes the ground sheet not match the geometry; no UV was '
-                         'rewritten')}
     for mesh in stages:
-        apply_world_planar_uv(mesh, STAGE_UV_TILES)
+        apply_model_planar_uv(mesh, model, STAGE_UV_MODEL_TILES)
     return {'derived': derived, 'prims': prims, 'share': share, 'readings': dict(readings),
-            'rule': 'world-planar', 'tiles': STAGE_UV_TILES,
-            'note': (f'derived share at or below {UV_DERIVED_SHARE_MAX:.0%}: the mismatch is '
-                     f'the UV scale, so every stage vertex is now world-planar with '
-                     f'{STAGE_UV_TILES} tile per MOD bbox')}
+            'rule': 'model-planar', 'tiles': STAGE_UV_MODEL_TILES,
+            'binding': 'unsolved: one packed sheet over every stage prim (MHGU binds one '
+                       'texture per material)',
+            'note': (f'every stage vertex is model-planar with {STAGE_UV_MODEL_TILES} tiles '
+                     'per model unit: u=(x_model+1)*tiles, v=(z_model+1)*tiles; this is NOT '
+                     'a matched UV -- the material->texture binding is unsolved')}
 
 
 def build_mesh(name: str, arc_path: Path, mod: ModInfo, data: bytes,
-               texture_index: int, x_offset: float) -> MeshBuild:
+               texture_index: int, x_offset: float,
+               prims: list[Prim] | None = None) -> MeshBuild:
+    """One MeshBuild.  `prims` restricts it to a subset of the MOD's primitives: v44 calls
+    this once per (MOD, sheet) group so every mesh samples exactly one texture."""
+    prim_list = list(mod.prims if prims is None else prims)
+    if not prim_list:
+        raise PackError(f'{name}: empty primitive list')
     choices = []
-    for prim in mod.prims:
+    for prim in prim_list:
         choices.append(choose_position(data, mod, prim))
     included = [i for i, ch in enumerate(choices) if ch['kind'] is not None]
     skipped = [i for i, ch in enumerate(choices) if ch['kind'] is None]
@@ -1037,7 +1184,7 @@ def build_mesh(name: str, arc_path: Path, mod: ModInfo, data: bytes,
     total_degenerate = 0
     total_oob = 0
 
-    for i, prim in enumerate(mod.prims):
+    for i, prim in enumerate(prim_list):
         choice = choices[i]
         position_rules[choice['rule']] += 1
         if choice['kind'] is None:
@@ -1147,7 +1294,7 @@ def build_mesh(name: str, arc_path: Path, mod: ModInfo, data: bytes,
         'source_member': mod.member,
         'source_entry_index': mod.entry_index,
         'source_member_bytes': mod.size,
-        'prim_count': mod.prim_count,
+        'prim_count': len(prim_list),
         'prims_used': len(included),
         'skipped_prims': skipped,
         'skipped_count': len(skipped),
@@ -1174,7 +1321,7 @@ def build_mesh(name: str, arc_path: Path, mod: ModInfo, data: bytes,
         'prims': prim_manifest,
     }
     return MeshBuild(name, str(arc_path), mod.member, mod.size, texture_index,
-                     mod.prims, verts, indices, total_triangles, model,
+                     prim_list, verts, indices, total_triangles, model,
                      manifest['bbox'], manifest['model_bbox'], manifest,
                      len(skipped), prim_base=prim_base)
 
@@ -1182,6 +1329,12 @@ def build_mesh(name: str, arc_path: Path, mod: ModInfo, data: bytes,
 # --------------------------------------------------------------------------------------
 # skin tables (node tree + per-vertex weights, from tools/mhxx/mod_skin.py)
 # --------------------------------------------------------------------------------------
+
+def _decode_skin(raw_mod: bytes) -> dict:
+    """tools/mhxx/mod_skin.py's decode_skin() -- the reader the skin JSON came from."""
+    reader = importlib.import_module('mod_skin')
+    return reader.decode_skin(raw_mod)
+
 
 @dataclass
 class SkinTables:
@@ -1199,7 +1352,8 @@ class SkinTables:
     entries: list[dict]
 
 
-def load_skin_tables(path: Path, monster: MeshBuild, mod: ModInfo) -> SkinTables:
+def load_skin_tables(path: Path, monster: MeshBuild, mod: ModInfo,
+                     raw_mod: bytes | None = None) -> SkinTables:
     """Read the verified skin JSON and turn it into the flat tables the C header carries.
 
     Two facts this function enforces instead of assuming:
@@ -1208,6 +1362,11 @@ def load_skin_tables(path: Path, monster: MeshBuild, mod: ModInfo) -> SkinTables
       * the JSON's per-prim vertex ranges restart per prim (they equal prim.vertexStart),
         while the pack blob is one concatenated row per mesh vertex -- the row of a
         vertex is monster.prim_base[prim] + k, never the JSON vertex_start alone.
+
+    v43: when `raw_mod` is given, the JSON is re-decoded straight out of the MOD with
+    tools/mhxx/mod_skin.py's decode_skin() and the two must agree byte for byte (nodes,
+    blocks, prims and every per-vertex 4+4 weight quad).  The pivots are then computed
+    from the packed rows themselves, so "same data" is a check, not a comment.
     """
     try:
         raw = path.read_bytes()
@@ -1226,6 +1385,17 @@ def load_skin_tables(path: Path, monster: MeshBuild, mod: ModInfo) -> SkinTables
         raise PackError(f'{path}: node count {node_count} does not fit u8')
     if any(not isinstance(b, dict) or 'nodeId' not in b for b in blocks):
         raise PackError(f'{path}: block table lacks nodeId fields')
+
+    if raw_mod is not None:
+        decoded = _decode_skin(raw_mod)
+        if decoded['nodeCount'] != node_count:
+            raise PackError(f'{path}: decode_skin says {decoded["nodeCount"]} nodes, the JSON '
+                            f'{node_count}')
+        for key in ('blocks', 'prims', 'skin'):
+            if decoded.get(key) != data.get(key):
+                raise PackError(f'{path}: decode_skin(mod) differs from the JSON in {key!r} '
+                                '-- the pivots must come from the same skin data the pack '
+                                'ships')
 
     parents: list[int] = []
     for i, joint in enumerate(joints):
@@ -1256,11 +1426,15 @@ def load_skin_tables(path: Path, monster: MeshBuild, mod: ModInfo) -> SkinTables
     if any(j.get('depth') != depths[i] for i, j in enumerate(joints)):
         raise PackError(f'{path}: joint depth fields disagree with the parent array')
 
-    # Fitted pivots: the per-axis min/max of the rest_translation_world cloud is mapped
-    # onto the raw mesh0 bbox.  This is a diagnostic fit, NOT a solved node->mesh map.
-    points = [j.get('rest_translation_world') for j in joints]
-    if any(not isinstance(p, list) or len(p) != 3 for p in points):
-        raise PackError(f'{path}: rest_translation_world missing from a joint')
+    # v43 pivots: the centroid of each node's DOMINANT-weight vertices in raw mesh0 space.
+    # v39..v42 fitted the node table's rest_translation_world cloud onto the mesh bbox and
+    # then mirrored x; that cloud has nothing to do with where the vertices this node moves
+    # actually are, so the skeleton sat nowhere near the body (and mesh0's raw bbox starts at
+    # [0,0,0], so any rotation about the raw origin threw it out of the model entirely).  A
+    # node that owns vertices now sits on the mean of exactly those vertices; a node that
+    # owns none inherits the nearest ancestor that does, and only a node with no owning
+    # ancestor at all falls back to the mesh bbox centre.  The table the renderer moves and
+    # the table these pivots are computed from are the SAME bytes: `rows` below.
     mlo = monster.bbox['min']
     mhi = monster.bbox['max']
     skin_bbox = data.get('meshBbox')
@@ -1271,35 +1445,9 @@ def load_skin_tables(path: Path, monster: MeshBuild, mod: ModInfo) -> SkinTables
                 if a is None or abs(a - b) > 1e-6 * max(1.0, abs(a), abs(b)):
                     raise PackError(f'{path}: skin meshBbox differs from the pack mesh0 '
                                     f'bbox on axis {k} ({a} vs {b})')
-    plo = [min(p[k] for p in points) for k in range(3)]
-    phi = [max(p[k] for p in points) for k in range(3)]
-    fit_scale = []
-    for k in range(3):
-        span = phi[k] - plo[k]
-        if not math.isfinite(span) or span <= 0.0:
-            raise PackError(f'{path}: rest_translation_world has a zero {k} extent')
-        fit_scale.append((mhi[k] - mlo[k]) / span)
-    # v40: the device showed the whole skeleton left-right mirrored against the body, so
-    # flip x about the raw mesh0 bbox X centre after the fit.  A bare -x would translate
-    # the skeleton out of the bbox, so use (min_x + max_x) - x; y and z stay untouched.
-    mirror_x = mlo[0] + mhi[0]
-    pivots: list[tuple[float, float, float]] = []
-    for p in points:
-        q = tuple(mlo[k] + (p[k] - plo[k]) * fit_scale[k] for k in range(3))
-        if not finite3(q):
-            raise PackError(f'{path}: fitted pivot {q} is not finite')
-        for k in range(3):
-            if q[k] < mlo[k] - 1e-3 or q[k] > mhi[k] + 1e-3:
-                raise PackError(f'{path}: fitted pivot {q} leaves the mesh bbox on axis {k}')
-        q = (mirror_x - q[0], q[1], q[2])
-        if not finite3(q):
-            raise PackError(f'{path}: mirrored pivot {q} is not finite')
-        for k in range(3):
-            if q[k] < mlo[k] - 1e-3 or q[k] > mhi[k] + 1e-3:
-                raise PackError(f'{path}: mirrored pivot {q} leaves the mesh bbox on '
-                                f'axis {k}')
-        pivots.append(q)
-
+    points = [j.get('rest_translation_world') for j in joints]
+    if any(not isinstance(p, list) or len(p) != 3 for p in points):
+        raise PackError(f'{path}: rest_translation_world missing from a joint')
     rows = bytearray(len(monster.verts) * SKIN_STRIDE_OUT)
     covered: set[int] = set()
     entry_manifest = []
@@ -1365,22 +1513,97 @@ def load_skin_tables(path: Path, monster: MeshBuild, mod: ModInfo) -> SkinTables
         raise PackError(f'{path}: {skinned} rows carry weight, {len(covered)} rows were '
                         f'filled; a skinned row lost its weights')
 
+    # ---- v43 pivots: centroid of each node's dominant-weight vertices ----------------
+    # `rows` is the packed table itself, and monster.verts is the mesh0 vertex block the
+    # renderer will upload, so the pivots are computed from the exact coordinates they have
+    # to sit among -- no second decode, no fit, no mirror.
+    sums: dict[int, list[float]] = {}
+    counts: dict[int, int] = {}
+    for index, vert in enumerate(monster.verts):
+        row = rows[index * SKIN_STRIDE_OUT:(index + 1) * SKIN_STRIDE_OUT]
+        best_weight = 0
+        best_node = None
+        for j in range(4):
+            weight = row[4 + j]
+            if weight > best_weight:
+                best_weight = weight
+                best_node = row[j]
+        if best_node is None:
+            continue
+        acc = sums.setdefault(best_node, [0.0, 0.0, 0.0])
+        for k in range(3):
+            acc[k] += vert[k]
+        counts[best_node] = counts.get(best_node, 0) + 1
+    centroids: dict[int, tuple[float, float, float]] = {}
+    for node, acc in sums.items():
+        n = float(counts[node])
+        centroids[node] = (acc[0] / n, acc[1] / n, acc[2] / n)
+
+    bbox_centre: tuple[float, float, float] = ((mlo[0] + mhi[0]) * 0.5,
+                                               (mlo[1] + mhi[1]) * 0.5,
+                                               (mlo[2] + mhi[2]) * 0.5)
+    pivots: list[tuple[float, float, float]] = []
+    direct_nodes: list[int] = []
+    ancestor_nodes: list[tuple[int, int]] = []
+    bbox_nodes: list[int] = []
+    for i in range(node_count):
+        if i in centroids:
+            pivots.append(centroids[i])
+            direct_nodes.append(i)
+            continue
+        source = None
+        p = parents[i]
+        while p != NODE_PARENT_ROOT:
+            if p in centroids:
+                source = p
+                break
+            p = parents[p]
+        if source is not None:
+            pivots.append(centroids[source])
+            ancestor_nodes.append((i, source))
+        else:
+            pivots.append(bbox_centre)
+            bbox_nodes.append(i)
+
+    # Self-check: 168 components, every one inside the raw mesh0 bbox.
+    inside = 0
+    inside_components = 0
+    for i, pivot in enumerate(pivots):
+        if not finite3(pivot):
+            raise PackError(f'{path}: pivot {i} is not finite: {pivot}')
+        ok = True
+        for k in range(3):
+            if mlo[k] - 1e-6 <= pivot[k] <= mhi[k] + 1e-6:
+                inside_components += 1
+            else:
+                ok = False
+        inside += int(ok)
+    if inside != node_count:
+        raise PackError(f'{path}: only {inside}/{node_count} pivots are inside the mesh raw '
+                        f'bbox {bbox_dict(mlo, mhi)}; the weighted-vertex centroids must all '
+                        'be in it')
+
     fit = {
-        'kind': 'fitted',
-        'method': 'per-axis linear map of the 56 rest_translation_world points onto the '
-                  'mesh0 raw vertex bbox (min/max -> min/max)',
-        'source_bbox': bbox_dict(plo, phi),
+        'kind': 'weighted-vertex-centroids',
+        'method': ('per node: the mean raw mesh0 position of the vertices whose LARGEST weight '
+                   'slot names that node (the dominant weight); nodes without any such vertex '
+                   'take the position of the nearest ancestor that has one; a node with no such '
+                   'ancestor falls back to the mesh raw bbox centre'),
         'target_bbox': bbox_dict(mlo, mhi),
-        'scale': fit_scale,
-        'mirror': 'x',
-        'rule': 'fitted, x-mirrored per device report',
-        'mirror_rule': "x' = (mesh_raw_min_x + mesh_raw_max_x) - x, i.e. a flip about "
-                       'the raw mesh0 bbox X centre; y and z are the fitted values',
         'pivot_space': 'raw mesh0 space, before scene_pack_meshes[0].model',
-        'note': 'the -chain*128/S node->mesh mapping is NOT solved (10/56 pivots land '
-                'inside the mesh bbox); these pivots are fitted, the x axis is mirrored '
-                'per the v39 device report, and the motion is procedural, not the asset '
-                'animation',
+        'rule': 'pivots from weighted vertices (dominant node per vertex, mean position)',
+        'source': 'the same per-vertex table as scene_pack_skin (this function\'s `rows`)',
+        'direct_nodes': direct_nodes,
+        'from_ancestor_nodes': ancestor_nodes,
+        'bbox_center_nodes': bbox_nodes,
+        'counts': {'direct': len(direct_nodes),
+                   'from_ancestor': len(ancestor_nodes),
+                   'bbox_center': len(bbox_nodes)},
+        'inside_mesh_bbox': f'{inside}/{node_count}',
+        'note': ('the -chain*128/S node->mesh mapping is still not solved, but the pivots no '
+                 'longer come from that cloud: they are the vertices the node really owns, so '
+                 'all of them land inside the mesh bbox.  The motion is procedural, not the '
+                 'asset animation.'),
     }
     checks = {
         'rows_equal_mesh0_vertex_count': len(rows) == SKIN_STRIDE_OUT * len(monster.verts),
@@ -1390,7 +1613,12 @@ def load_skin_tables(path: Path, monster: MeshBuild, mod: ModInfo) -> SkinTables
         'parents_before_children': all(p == NODE_PARENT_ROOT or p < i
                                        for i, p in enumerate(parents)),
         'single_root': roots == 1,
-        'pivots_inside_mesh_bbox': True,
+        'pivots_inside_mesh_bbox': inside == node_count,
+        'pivots_inside_mesh_bbox_components': inside_components,
+        'pivots_inside_mesh_bbox_components_total': node_count * 3,
+        'direct_nodes': len(direct_nodes),
+        'from_ancestor_nodes': len(ancestor_nodes),
+        'bbox_center_nodes': len(bbox_nodes),
     }
     return SkinTables(str(path), sha256(raw), node_count, parents, depths, pivots, rows,
                       skinned, fit, checks, [j.get('id') for j in joints],
@@ -1400,7 +1628,8 @@ def check_skin_tables(skin: SkinTables, vertex_count: int) -> tuple[list[str], d
     """Re-read the finished tables the way the C side will and report every mismatch."""
     errors = []
     stats = {'rows': 0, 'skinned': 0, 'weight_sums_255': True, 'nodes_in_range': True,
-             'rows_equal_vertex_count': False, 'parents_ok': True, 'pivots_finite': True}
+             'rows_equal_vertex_count': False, 'parents_ok': True, 'pivots_finite': True,
+             'pivots_inside_mesh_bbox': True}
     if len(skin.rows) != vertex_count * SKIN_STRIDE_OUT:
         errors.append(f'skin: {len(skin.rows)} bytes for {vertex_count} vertices, expected '
                       f'{vertex_count * SKIN_STRIDE_OUT}')
@@ -1438,6 +1667,15 @@ def check_skin_tables(skin: SkinTables, vertex_count: int) -> tuple[list[str], d
     if not all(finite3(p) for p in skin.pivots):
         stats['pivots_finite'] = False
         errors.append('skin: a pivot is not finite')
+    stats['pivots_inside_mesh_bbox'] = bool(skin.checks.get('pivots_inside_mesh_bbox'))
+    stats['pivots_inside_mesh_bbox_text'] = skin.fit.get('inside_mesh_bbox', '?')
+    stats['pivot_counts'] = dict(skin.fit.get('counts', {}))
+    if not stats['pivots_inside_mesh_bbox']:
+        errors.append(f'skin: pivots inside the mesh raw bbox: '
+                      f'{stats["pivots_inside_mesh_bbox_text"]}, expected all of them')
+    if sum(stats['pivot_counts'].values()) != skin.node_count:
+        errors.append(f'skin: pivot sources {stats["pivot_counts"]} do not add up to '
+                      f'{skin.node_count} nodes')
     return errors, stats
 
 
@@ -1473,7 +1711,8 @@ def parse_skin_header(text: str):
     parents = [int(token.strip()) for token in par.group(2).split(',') if token.strip()]
     scalars = {}
     for name in ('scene_pack_skin_vertices', 'scene_pack_node_count',
-                 'scene_pack_skinned_vertices'):
+                 'scene_pack_skinned_vertices', 'scene_pack_pivot_direct',
+                 'scene_pack_pivot_from_ancestor', 'scene_pack_pivot_bbox_center'):
         match = re.search(name + r' = (\d+)u;', text)
         if not match:
             raise PackError(f'generated header: {name} not found')
@@ -1553,24 +1792,39 @@ def c_header(blob: bytearray, meshes: list[MeshBuild], textures: list[TexInfo],
         '};',
         f'static const unsigned int scene_pack_texture_count = {len(textures)}u;',
         '',
-        '/* v42 stage merge + UV diagnosis, logged once by the renderer so the four device\n'
-        '   symptoms each get one line: local_mods = MOD members merged into meshes[1..],\n'
-        '   local_truncated = members the merge cap dropped, uv_derived/uv_prims = the\n'
-        '   packer\'s derived-UV share over the stage prims, uv_tiles = 0 when the asset UVs\n'
-        '   were kept and N when every stage vertex was rewritten world-planar with N tiles. */',
+        ('/* v43 stage merge + UV diagnosis, logged once by the renderer so each device\n'
+         '   symptom gets one line: local_mods = MOD members merged into meshes[1..],\n'
+         '   local_truncated = members the merge cap dropped, uv_prims = the stage\n'
+         '   primitives the ONE packed sheet has to cover (the material->texture binding is\n'
+         '   unsolved), uv_derived = prims whose decoded UV fell back to the spherical one,\n'
+         '   uv_tiles = the model-planar repeats per model unit (u=(x_model+1)*n,\n'
+         '   v=(z_model+1)*n). */'),
         f'static const unsigned int scene_pack_stage_mods = {stage["mods"]}u;',
         f'static const unsigned int scene_pack_stage_truncated = {stage["truncated"]}u;',
         f'static const unsigned int scene_pack_stage_uv_derived = {stage["uv_derived"]}u;',
         f'static const unsigned int scene_pack_stage_uv_prims = {stage["uv_prims"]}u;',
         f'static const unsigned int scene_pack_stage_uv_tiles = {stage["uv_tiles"]}u;',
+        f'static const unsigned int scene_pack_sky_texture = {stage["sky_texture"]}u;',
+        f'static const unsigned int scene_pack_sky_prims = {stage["sky_prims"]}u;',
+        f'static const unsigned int scene_pack_texture_bindings = {stage["bindings"]}u;',
         '',
-        '/* v39 skin tables.  One row per scene_pack_meshes[0] vertex, in blob order:\n'
-        '   4 x u8 node index + 4 x u8 weight; slots with weight 0 hold node 0.  The\n'
-        '   pivots are FITTED into the raw mesh0 bbox, not solved, and mirrored on x\n'
-        '   about the bbox centre (device report, v40); the motion on screen is\n'
-        '   procedural, not the asset animation. */',
-        f'static const unsigned char scene_pack_skin[{len(skin.rows) // SKIN_STRIDE_OUT}]'
-        '[8] = {',
+        ('/* v43 pivots: weight-derived, not fitted.  One row per node, raw mesh0 space,\n'
+         '   before scene_pack_meshes[0].model; the count scalars say how each row was\n'
+         '   obtained (direct = centroid of the node\'s dominant-weight vertices,\n'
+         '   from_ancestor = nearest ancestor that has one, bbox_center = mesh raw bbox\n'
+         '   centre).  direct + from_ancestor + bbox_center == scene_pack_node_count and\n'
+         '   every one of them is inside the mesh raw bbox. */'),
+        f'static const unsigned int scene_pack_pivot_direct = {stage["pivot_direct"]}u;',
+        (f'static const unsigned int scene_pack_pivot_from_ancestor = '
+         f'{stage["pivot_from_ancestor"]}u;'),
+        (f'static const unsigned int scene_pack_pivot_bbox_center = '
+         f'{stage["pivot_bbox_center"]}u;'),
+        '',
+        ('/* v39 skin tables.  One row per scene_pack_meshes[0] vertex, in blob order:\n'
+         '   4 x u8 node index + 4 x u8 weight; slots with weight 0 hold node 0.  The\n'
+         '   motion on screen is procedural, not the asset animation. */'),
+        (f'static const unsigned char scene_pack_skin[{len(skin.rows) // SKIN_STRIDE_OUT}]'
+         '[8] = {'),
     ]
     for row in range(len(skin.rows) // SKIN_STRIDE_OUT):
         values = skin.rows[row * SKIN_STRIDE_OUT:(row + 1) * SKIN_STRIDE_OUT]
@@ -1591,8 +1845,8 @@ def c_header(blob: bytearray, meshes: list[MeshBuild], textures: list[TexInfo],
     lines += parent_lines
     lines += [
         '};',
-        f'static const unsigned int scene_pack_skin_vertices = '
-        f'{len(skin.rows) // SKIN_STRIDE_OUT}u;',
+        (f'static const unsigned int scene_pack_skin_vertices = '
+         f'{len(skin.rows) // SKIN_STRIDE_OUT}u;'),
         f'static const unsigned int scene_pack_node_count = {skin.node_count}u;',
         f'static const unsigned int scene_pack_skinned_vertices = {skin.skinned}u;',
         '',
@@ -1804,10 +2058,17 @@ def reverse_parse(header_path: Path, pack_path: Path, meshes: list[MeshBuild],
         'scene_pack_skin_vertices': len(skin.rows) // SKIN_STRIDE_OUT,
         'scene_pack_node_count': skin.node_count,
         'scene_pack_skinned_vertices': skin.skinned,
+        'scene_pack_pivot_direct': skin.fit['counts']['direct'],
+        'scene_pack_pivot_from_ancestor': skin.fit['counts']['from_ancestor'],
+        'scene_pack_pivot_bbox_center': skin.fit['counts']['bbox_center'],
     }
     for name, value in expected_scalars.items():
         if scalars.get(name) != value:
             errors.append(f'reverse: {name} is {scalars.get(name)}, expected {value}')
+    if sum(scalars.get(name, -1) for name in ('scene_pack_pivot_direct',
+                                              'scene_pack_pivot_from_ancestor',
+                                              'scene_pack_pivot_bbox_center')) != skin.node_count:
+        errors.append('reverse: the pivot source counts do not add up to node_count')
     if meshes and len(skin.rows) != SKIN_STRIDE_OUT * len(meshes[0].verts):
         errors.append(f'reverse: {len(skin.rows) // SKIN_STRIDE_OUT} skin rows for mesh0 with '
                       f'{len(meshes[0].verts)} vertices')
@@ -1895,19 +2156,40 @@ def main(argv: list[str] | None = None) -> int:
                 ground_tex, ground_tied = pick_tex(arc, cache, None, True, str(arc_path),
                                                    prefer=GROUND_NAME_KEY)
                 sky_tex, sky_pool, sky_rule = pick_sky_tex(arc, cache, str(arc_path))
+                # v44: the MRL names every material's sheet; mrl_bind decodes it and this
+                # plan decides which of those sheets the pack can carry.
+                try:
+                    binding = _mrl_bind.load_stage(arc_path)
+                except (_mrl_bind.MrlBindError, ArcError, OSError, struct.error):
+                    binding = None
+                by_member = tex_by_member(arc, cache)
+                plan = stage_texture_plan(binding, members, by_member) \
+                    if binding is not None and binding.bound else None
+                stage_textures: list[TexInfo] = []
+                tex_index_of: dict[tuple[str, int], int] = {}
+                if plan is not None:
+                    for pos, key in enumerate(plan['kept']):
+                        info = by_member.get(binding.texture_of[key])
+                        if info is None:
+                            raise PackError(f'stage: {binding.texture_of[key]} has no TEX')
+                        stage_textures.append(info)
+                        tex_index_of[key] = 1 + pos      # +1: the monster sheet is 0
                 stage_meshes, stage_mods, stage_dropped, stage_bytes = build_stage_meshes(
-                    arc_path, members)
+                    arc_path, members, binding=binding, plan=plan, tex_index_of=tex_index_of)
                 # One model matrix for the whole merge: the chunks keep their own raw
                 # coordinates instead of each being recentred on the origin.
                 stage_model, stage_model_bbox = stage_shared_model(stage_meshes)
-                stage_uv = stage_uv_rule(stage_meshes)
+                stage_uv = stage_uv_rule(stage_meshes, stage_model)
                 # place_actor_in_map moves the SAME monster object on every trial; the
                 # rejected candidates leave it placed on a map that is not drawn, and the
                 # next trial re-places it from the monster's own raw bbox.
                 place_actor_in_map(monster, stage_meshes, stage_model, stage_model_bbox,
                                    ACTOR_HEIGHT)
-                blob_bytes, _offsets = pack_blob([monster] + stage_meshes,
-                                                 [enemy_tex, ground_tex, sky_tex])
+                # v43: no sky sheet in the pack at all -- the device draws a procedural
+                # gradient instead (see gxm_scene.c), so a two-texture pack is the layout.
+                trial_textures = ([enemy_tex] + stage_textures) if stage_textures \
+                    else [enemy_tex, ground_tex]
+                blob_bytes, _offsets = pack_blob([monster] + stage_meshes, trial_textures)
             except (PackError, ArcError, OSError, struct.error, ValueError) as exc:
                 stage_trials.append({'arc': candidate['arc'], 'mod_bytes': candidate['mod_bytes'],
                                      'verdict': f'rejected: {exc}'})
@@ -1925,7 +2207,7 @@ def main(argv: list[str] | None = None) -> int:
                 'stage_uv': {key: stage_uv[key] for key in
                              ('derived', 'prims', 'share', 'rule', 'tiles')},
                 'ground_texture': ground_tex.member,
-                'sky_texture': sky_tex.member,
+                'sky_texture_rejected': sky_tex.member,
                 'pack_bytes': len(blob_bytes),
             }
             if len(blob_bytes) > PACK_MAX_BYTES:
@@ -1942,6 +2224,8 @@ def main(argv: list[str] | None = None) -> int:
                           model_bbox=stage_model_bbox, uv=stage_uv,
                           ground_tex=ground_tex, ground_tied=ground_tied,
                           sky_tex=sky_tex, sky_pool=sky_pool, sky_rule=sky_rule,
+                          binding=binding, plan=plan, textures=trial_textures,
+                          tex_index_of=tex_index_of,
                           mod_index=members[0][0], mod_name=members[0][1],
                           mod_data=members[0][2],
                           mod=parse_mod(members[0][2], members[0][1], members[0][0]))
@@ -1963,6 +2247,9 @@ def main(argv: list[str] | None = None) -> int:
         sky_tex = chosen['sky_tex']
         sky_pool = chosen['sky_pool']
         sky_rule = chosen['sky_rule']
+        binding = chosen['binding']
+        plan = chosen['plan']
+        textures = chosen['textures']
         stage_verts = sum(len(mesh.verts) for mesh in stage_meshes)
         stage_tris = sum(mesh.triangles for mesh in stage_meshes)
         stage_skipped = sum(mesh.skipped for mesh in stage_meshes)
@@ -1980,26 +2267,41 @@ def main(argv: list[str] | None = None) -> int:
         for mod in stage_dropped:
             print(f'stage truncated: {mod["member"].split(chr(92))[-1]} -- {mod["reason"]}')
         print(f'stage uv: derived {stage_uv["derived"]}/{stage_uv["prims"]} prims '
-              f'({stage_uv["share"]:.1%}) -> {stage_uv["rule"]}'
-              + (f' tiles={stage_uv["tiles"]}' if stage_uv['tiles'] else ''))
-        print(f'stage ground: {map_tex.member} {map_tex.width}x{map_tex.height} '
-              f'{map_tex.format_name} {map_tex.byte_count} B')
-        print(f'stage sky:    {sky_tex.member} {sky_tex.width}x{sky_tex.height} '
-              f'{sky_tex.format_name} {sky_tex.byte_count} B ({sky_rule} match)')
+              f'({stage_uv["share"]:.1%}, informational) -> {stage_uv["rule"]} '
+              f'tiles={stage_uv["tiles"]}; {stage_uv["binding"]}')
+        for pos, tex in enumerate(textures):
+            notes = 'monster' if pos == 0 else 'stage sheet'
+            print(f'texture[{pos}]: {tex.member.split(chr(92))[-1]:<24} '
+                  f'{tex.width}x{tex.height} {tex.format_name} {tex.byte_count} B ({notes})')
+        if plan is not None:
+            print(f'stage texture_bindings: {len(textures) - 1} sheet(s) kept of '
+                  f'{len(plan["refs"])} referenced, {len(plan["dropped"])} dropped; '
+                  f'{plan["bytes"]} B of sheet bytes (budget '
+                  f'{STAGE_TEXTURE_BUDGET_BYTES}); sky sheets kept '
+                  f'{[binding.texture_of[k].split(chr(92))[-1] for k in plan["sky_kept"]]}')
+        else:
+            print(f'stage texture_bindings: none -- MRL binding unavailable, one sheet '
+                  f'({map_tex.member.split(chr(92))[-1]}) covers every stage prim')
         print(f'scene: {monster.name} stands on {len(stage_meshes)} merged stage chunks '
               f'(actor height {ACTOR_HEIGHT} model units, stage width {MODEL_WIDTH})')
         meshes = [monster] + stage_meshes
-        textures = [enemy_tex, map_tex, sky_tex]
         stage_meta = {
             'mods': len(stage_meshes),
             'truncated': len(stage_dropped),
             'uv_derived': stage_uv['derived'],
             'uv_prims': stage_uv['prims'],
             'uv_tiles': stage_uv['tiles'],
+            'sky_texture': (tex_index_of[plan['sky_kept'][0]] if plan and plan['sky_kept']
+                            else 0),
+            'sky_prims': (sum(len(mesh.manifest['prims']) for mesh in stage_meshes
+                              if mesh.texture_index == tex_index_of[plan['sky_kept'][0]])
+                          if plan and plan['sky_kept'] else 0),
+            'bindings': len(textures),
         }
 
+
         # ---- skin tables (v39): node tree + per-vertex weights ---------------------
-        skin = load_skin_tables(args.skin, monster, enemy_mod)
+        skin = load_skin_tables(args.skin, monster, enemy_mod, enemy_mod_data)
         skin_errors, skin_stats = check_skin_tables(skin, len(monster.verts))
         if skin_errors:
             for line in skin_errors:
@@ -2013,11 +2315,17 @@ def main(argv: list[str] | None = None) -> int:
             raise PackError(f'skin: loader counted {skin.skinned}, re-check counted '
                             f'{skin_stats["skinned"]}')
         print(f'skin: {skin.node_count} nodes, {skin.skinned} weighted of '
-              f'{len(monster.verts)} mesh0 vertices '
-              f'(pivots fitted, motion procedural)')
-        print(f'skin pivots: {skin.fit["rule"]} -- x\' = (min_x + max_x) - x with '
-              f'min_x={skin.fit["target_bbox"]["min"][0]:.5f} '
-              f'max_x={skin.fit["target_bbox"]["max"][0]:.5f}; y/z unchanged')
+              f'{len(monster.verts)} mesh0 vertices (pivots from weighted vertices, '
+              f'motion procedural)')
+        print(f'skin pivots: {skin.fit["rule"]}; sources '
+              f'{skin_stats["pivot_counts"]["direct"]} direct, '
+              f'{skin_stats["pivot_counts"]["from_ancestor"]} from ancestor, '
+              f'{skin_stats["pivot_counts"]["bbox_center"]} bbox centre')
+        # the renderer logs the same three numbers from the header, so they are also
+        # carried there instead of only living in this printout.
+        stage_meta['pivot_direct'] = skin_stats['pivot_counts']['direct']
+        stage_meta['pivot_from_ancestor'] = skin_stats['pivot_counts']['from_ancestor']
+        stage_meta['pivot_bbox_center'] = skin_stats['pivot_counts']['bbox_center']
 
         if stage_skipped:
             print(f'WARNING: the merged stage skipped {stage_skipped} primitives; the map is '
@@ -2096,7 +2404,7 @@ def main(argv: list[str] | None = None) -> int:
                     'derived': stage_uv['derived'],
                     'prims': stage_uv['prims'],
                     'derived_share': stage_uv['share'],
-                    'threshold': UV_DERIVED_SHARE_MAX,
+                    'binding': stage_uv['binding'],
                     'readings': stage_uv['readings'],
                     'note': stage_uv['note'],
                 },
@@ -2111,7 +2419,12 @@ def main(argv: list[str] | None = None) -> int:
                             'BC1/BC3 sheet',
                 },
                 'sky': {
-                    'member': sky_tex.member,
+                    # v43: the sheet is recorded but NOT packed.  v42 proved the bytes were
+                    # exact and the panel was still a mosaic, i.e. kiri is a fog/cloud mask
+                    # rather than a colour image; the renderer now generates a gradient.
+                    'packed': False,
+                    'texture_index': None,
+                    'rejected_member': sky_tex.member,
                     'entry_index': sky_tex.entry_index,
                     'format': sky_tex.format_name,
                     'width': sky_tex.width,
@@ -2119,14 +2432,16 @@ def main(argv: list[str] | None = None) -> int:
                     'byte_count': sky_tex.byte_count,
                     'match': sky_rule,
                     'keywords': list(SKY_NAME_KEYS),
-                    'rule': ('the largest BC1/BC3 sheet whose member name contains one of '
-                             'the keywords' if sky_rule == 'name' else
-                             'no sky-named sheet parsed: the largest BC1/BC3 sheet'),
+                    'rule': ('the keyword-named BC1/BC3 sheet the v42 pack chose; v43 '
+                             'rejects it as a colour image and draws a procedural gradient '
+                             '(8x64 U8U8U8U8) instead'),
+                    'reason': ('v42 showed byte-exact dimensions/format/alignment and the '
+                               'panel was still a mosaic, so kiri is a fog/cloud mask, not '
+                               'the sky colour'),
                     'candidates': [
                         {'member': t.member, 'format': t.format_name, 'width': t.width,
                          'height': t.height, 'byte_count': t.byte_count,
                          'member_bytes': t.member_size} for t in sky_pool[:8]],
-                    'texture_index': 2,
                 },
             },
             'blob': {
@@ -2181,13 +2496,19 @@ def main(argv: list[str] | None = None) -> int:
             },
             'checks': {},
         }
-        texture_sources = (enemy_arc_path, map_arc_path, map_arc_path)
-        texture_roles = ('monster', 'stage-ground', 'stage-sky')
+        # v44: one texture per (MOD, MRL sheet) group; index 0 is always the monster sheet.
+        sky_slots = {tex_index_of[k] for k in (plan['sky_kept'] if plan else [])}
         for tex_index, (tex, offset) in enumerate(zip(textures, texture_offsets, strict=True)):
+            if tex_index == 0:
+                role = 'monster'
+            elif tex_index in sky_slots:
+                role = 'stage-sky'
+            else:
+                role = 'stage-sheet'
             manifest['textures'].append({
                 'index': tex_index,
-                'role': texture_roles[tex_index],
-                'source_arc': str(texture_sources[tex_index]),
+                'role': role,
+                'source_arc': str(enemy_arc_path if tex_index == 0 else map_arc_path),
                 'source_member': tex.member,
                 'source_entry_index': tex.entry_index,
                 'source_member_bytes': tex.member_size,
@@ -2201,6 +2522,23 @@ def main(argv: list[str] | None = None) -> int:
                 'mip_table_bytes': tex.mip_table_bytes,
                 'header_data_size': tex.header_data_size,
             })
+        manifest['texture_bindings'] = []
+        for tex_index, tex in enumerate(textures):
+            prims = sum(len(mesh.manifest['prims']) for mesh in meshes
+                        if mesh.texture_index == tex_index)
+            tris = sum(mesh.triangles for mesh in meshes
+                       if mesh.texture_index == tex_index)
+            manifest['texture_bindings'].append({
+                'texture_index': tex_index,
+                'name': tex.member.split('\\')[-1],
+                'member': tex.member,
+                'role': manifest['textures'][tex_index]['role'],
+                'prims': prims,
+                'tris': tris,
+                'meshes': [mesh.name for mesh in meshes
+                           if mesh.texture_index == tex_index],
+            })
+        manifest['mrl_binding'] = (binding.report() if binding is not None else None)
         if len(map_tied) > 1:
             manifest['textures'][1]['tied_largest_bc3'] = [
                 {'member': t.member, 'bytes': t.member_size,
@@ -2235,7 +2573,20 @@ def main(argv: list[str] | None = None) -> int:
             'skin_pivots_finite': skin_stats['pivots_finite'],
             'pack_within_budget': len(blob) <= PACK_MAX_BYTES,
             'stage_mod_within_cap': len(map_mod_data) <= STAGE_MOD_MAX,
-            'sky_texture_present': len(textures) == 3 and textures[2] is sky_tex,
+            'texture_count_within_renderer_slots': len(textures) <= 8,
+            'every_prim_has_a_texture_index': all(
+                0 <= mesh.texture_index < len(textures) for mesh in meshes),
+            'textures_referenced_equal_textures_emitted': (
+                len({mesh.texture_index for mesh in meshes}) == len(textures)),
+            'mrl_binding_decoded': bool(binding is not None and binding.bound),
+            'sky_uses_original_geometry': bool(plan and plan['sky_kept']),
+            'sky_texture_slot': stage_meta['sky_texture'],
+            'sky_prims': stage_meta['sky_prims'],
+            'skin_pivots_inside_mesh_bbox': skin_stats['pivots_inside_mesh_bbox'],
+            'skin_pivots_inside_mesh_bbox_components':
+                f"{skin.checks['pivots_inside_mesh_bbox_components']}"
+                f"/{skin.checks['pivots_inside_mesh_bbox_components_total']}",
+            'skin_pivot_sources': skin_stats['pivot_counts'],
         }
         manifest_path.write_text(json.dumps(manifest, indent=2) + '\n')
 
@@ -2266,12 +2617,12 @@ def main(argv: list[str] | None = None) -> int:
               f'{stage_trials[-1]["triangle_count"]} tris, '
               f'geometry {stage_trials[-1]["stage_geometry_bytes"]} B')
         print(f'  stage uv:   derived {stage_uv["derived"]}/{stage_uv["prims"]} prims '
-              f'({stage_uv["share"]:.1%}) -> {stage_uv["rule"]}'
-              + (f' tiles={stage_uv["tiles"]}' if stage_uv['tiles'] else ''))
+              f'({stage_uv["share"]:.1%}, informational) -> {stage_uv["rule"]} '
+              f'tiles={stage_uv["tiles"]}; {stage_uv["binding"]}')
         print(f'  stage ground: {map_tex.member} {map_tex.width}x{map_tex.height} '
               f'{map_tex.format_name} {map_tex.byte_count} B')
-        print(f'  stage sky:  {sky_tex.member} {sky_tex.width}x{sky_tex.height} '
-              f'{sky_tex.format_name} {sky_tex.byte_count} B ({sky_rule} match)')
+        print(f'  stage sky:  {sky_tex.member} not packed -- kiri mask rejected as a '
+              f'colour image, procedural gradient on the device')
         print(f'  transform blocks: monster {len(enemy_mod.blocks)} for '
               f'{enemy_mod.prim_count} prims; map {len(map_mod.blocks)} for '
               f'{map_mod.prim_count} prims')
@@ -2324,8 +2675,9 @@ def main(argv: list[str] | None = None) -> int:
               f'geometry {chosen["stage_geometry_bytes"]} B <= {STAGE_MERGE_MAX} B: '
               f'{manifest["checks"]["stage_merge_within_cap"]}')
         print(f'  stage uv: derived {stage_uv["derived"]}/{stage_uv["prims"]} prims '
-              f'({stage_uv["share"]:.1%}) -> {stage_uv["rule"]}'
-              + (f' tiles={stage_uv["tiles"]}' if stage_uv['tiles'] else ''))
+              f'({stage_uv["share"]:.1%}) -> {stage_uv["rule"]} '
+              f'tiles={stage_uv["tiles"]} (NOT a matched UV: one sheet over '
+              f'{stage_uv["prims"]} prims)')
         print(f'  skin rows == mesh0 vertex_count: '
               f'{manifest["checks"]["skin_rows_equal_mesh0_vertex_count"]}'
               f' ({len(skin.rows) // SKIN_STRIDE_OUT} rows)')
@@ -2336,12 +2688,30 @@ def main(argv: list[str] | None = None) -> int:
         print(f'  skin parents root-first: {manifest["checks"]["skin_parents_root_first"]}'
               f' (root {skin.parents.index(255)})')
         print(f'  skin pivots finite: {manifest["checks"]["skin_pivots_finite"]}')
+        print(f'  pivots inside mesh raw bbox: '
+              f'{skin_stats["pivots_inside_mesh_bbox_text"]} nodes '
+              f'({manifest["checks"]["skin_pivots_inside_mesh_bbox_components"]} '
+              f'components, every one checked)')
+        print(f'  pivot sources: {skin_stats["pivot_counts"]["direct"]} direct, '
+              f'{skin_stats["pivot_counts"]["from_ancestor"]} from ancestor, '
+              f'{skin_stats["pivot_counts"]["bbox_center"]} bbox centre '
+              f'(= {skin.node_count} nodes)')
         print(f'  skin tables: skin={len(skin.rows)} B ({len(skin.rows) // SKIN_STRIDE_OUT}'
               f' rows x 8), pivots={skin.node_count * 12} B, parents={skin.node_count} B')
         print(f'  stage candidates <= {STAGE_MOD_MAX} B: {len(candidates)} ranked, '
               f'{len(stage_trials)} tried; blob {len(blob)} B <= {PACK_MAX_BYTES} B: '
               f'{len(blob) <= PACK_MAX_BYTES}')
         print(f'  textures: {len(textures)} ({", ".join(tex.member.split(chr(92))[-1] for tex in textures)})')
+        print(f'  every prim has a texture index in range: '
+              f'{manifest["checks"]["every_prim_has_a_texture_index"]} '
+              f'({len(meshes)} meshes over {len(textures)} textures)')
+        print(f'  textures referenced == textures emitted: '
+              f'{manifest["checks"]["textures_referenced_equal_textures_emitted"]} '
+              f'({len({mesh.texture_index for mesh in meshes})} referenced, '
+              f'{len(textures)} emitted)')
+        print(f'  sky: original geometry via texture {stage_meta["sky_texture"]} '
+              f'({stage_meta["sky_prims"]} prims); MRL binding decoded: '
+              f'{manifest["checks"]["mrl_binding_decoded"]}')
         if reverse_errors:
             for line in reverse_errors:
                 eprint(f'REVERSE CHECK FAILED: {line}')

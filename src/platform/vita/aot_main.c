@@ -1,12 +1,16 @@
-// Diagnostic v42 -- the v41 scene with the four device reports each turned into a check:
-// (1) the bone lines get an Rx180 on top of mesh0's model ("bones need x-180 to match the
-// mesh"); (2) the stage is EVERY MOD member of the stage arc, not its largest member ("only
-// an arch-shaped model is visible" -- one member is one wall/bridge segment); (3) the
-// packer's derived-UV share is logged and, at <= 30%, the ground sheet is re-mapped
-// world-planar; (4) the sky sheet is checked as width*height*bpp before it is drawn.
+// Diagnostic v43 -- three device symptoms, three already-diagnosed root causes, one fix each:
+// (1) the bone lines: v42's Rx180 rotated the skeleton about the RAW coordinate origin, and
+// mesh0's raw bbox starts at [0,0,0], so it sent the whole skeleton to y<0/z<0 ("four legs
+// up, far from the dragon, under it").  The Rx180 path is DELETED; the packer now derives
+// each pivot from its weighted vertices (24 direct / 32 from ancestor, all inside the raw
+// mesh bbox) and the bones multiply mesh0's own model matrix.  (2) the stage UV is
+// model-planar ((x_model+1)*n, (z_model+1)*n, n=8) and the log says the material->texture
+// binding is unsolved -- no UV claim.  (3) the sky is a CPU-written 8x64 U8U8U8U8 gradient:
+// kiri is a fog/cloud mask, which is why v42's byte checks all passed and the panel was
+// still a mosaic.  The pack is down to two textures (monster + ground).
 //
 // The same monster on the map ground, textured with the original Switch BC block bytes and
-// drawn with depth through GXM, with 55 fitted bone segments over the body and 1,468
+// drawn with depth through GXM, with 55 weight-derived bone segments over the body and 1,468
 // weighted vertices posed on the CPU every frame.
 //
 // The offline converter (tools/mhxx/ubc_pack.py) decodes the MOD geometry and copies the
@@ -16,21 +20,17 @@
 // logged to the console and to ux0:/data/mhxx/aot.log; a SHOWN return means at least one
 // frame was really presented, nothing more.
 //
-// v42 over v41: the stage merge (meshes[1..]: m24d/a01.arc's five MOD members, 82,702
-// vertices / 97,450 triangles, all sharing one union model matrix), the bone Rx180, the
-// world-planar stage UVs (the derived share is 16.2%, below the 30% threshold) and the sky
-// byte check.  The LMT curves are still undecoded and the motion on screen is PROCEDURAL
-// (Rz(0.12*sin(1.7t + 0.6*depth)) per node); the pivots are still FITTED, x-mirrored per the
-// v40 report.
+// v43 over v42: the bone Rx180 (and its gs_rx180/bones_model path) is gone and the pivots
+// are weight-derived, so the skeleton sits in the body with no extra rotation; the stage UV
+// is a model-planar tiling with one packed sheet over every stage prim (binding unsolved,
+// said out loud); the sky is generated and no longer packed.  The LMT curves are still
+// undecoded and the motion on screen is PROCEDURAL (Rz(0.12*sin(1.7t + 0.6*depth)) per
+// node).
 //
-// v41 over v40: the device reported the stage and the whole monster upside down while the
-// bone lines sat right.  The fix is one sign in the one projection every 3D draw multiplies
-// (proj[5] = -proj[5], logged as "projection y-flipped"), so the meshes, the stage and the
-// bone lines cannot disagree.
-//
-// v40 over v39: the device reported the bone lines left-right mirrored against the body
-// ("flip them back at the dragon's horizontal position"), so the packer now fits the pivots
-// and then mirrors x about the raw mesh0 bbox X centre, x' = (min_x + max_x) - x.
+// v42 kept from v41: the stage is EVERY MOD member of the stage arc (82,702 vertices /
+// 97,450 triangles sharing one union model matrix) and the one projection whose row 1 is
+// negated (proj[5] = -proj[5], "projection y-flipped") still orients meshes, stage and bones
+// alike.
 //
 // Note: this build deliberately carries the verification assets inside the executable, so
 // the VPK holds game data.  That is a diagnostic exception to the "VPK carries only the
@@ -143,6 +143,11 @@ static const GxmScenePack gs_pack = {
     scene_pack_stage_uv_derived,
     scene_pack_stage_uv_prims,
     scene_pack_stage_uv_tiles,
+    scene_pack_pivot_direct,
+    scene_pack_pivot_from_ancestor,
+    scene_pack_pivot_bbox_center,
+    scene_pack_sky_texture,
+    scene_pack_sky_prims,
 };
 
 static void scene_failed(const char *reason)
@@ -157,15 +162,22 @@ int main(void)
 {
     GxmSceneStatus st;
 
-    aot_log("[aot-main] aot diagnostic-v42 scene probe (stage merge of every MOD member, "
-            "bone Rx180, world-planar stage UV, sky byte check)\n");
+    aot_log("[aot-main] aot diagnostic-v43 scene probe (MRL texture bindings, original sky "
+            "geometry, weight-derived pivots, model-planar stage uv)\n");
     aot_log("[aot-main] pack: %u bytes, %u meshes, %u textures, skin %u rows / %u skinned / %u nodes\n",
             scene_pack_blob_bytes, scene_pack_mesh_count, scene_pack_texture_count,
             scene_pack_skin_vertices, scene_pack_skinned_vertices, scene_pack_node_count);
-    aot_log("[aot-main] animation: procedural, NOT the asset motion (fitted pivots, x-mirrored)\n");
-    aot_log("[aot-main] v42: stage %u MODs merged (%u truncated), stage uv derived %u/%u tiles=%u\n",
-            scene_pack_stage_mods, scene_pack_stage_truncated, scene_pack_stage_uv_derived,
-            scene_pack_stage_uv_prims, scene_pack_stage_uv_tiles);
+    aot_log("[aot-main] animation: procedural, NOT the asset motion (pivots from weighted "
+            "vertices)\n");
+    aot_log("[aot-main] v44: %u texture bindings from the MRL (sky texture %u over %u "
+            "prims)\n", scene_pack_texture_bindings, scene_pack_sky_texture,
+            scene_pack_sky_prims);
+    aot_log("[aot-main] v43: pivots %u direct / %u from ancestor / %u bbox centre; stage %u "
+            "MODs merged (%u truncated); stage uv model-planar tiles=%u over %u prims\n",
+            scene_pack_pivot_direct, scene_pack_pivot_from_ancestor,
+            scene_pack_pivot_bbox_center, scene_pack_stage_mods,
+            scene_pack_stage_truncated, scene_pack_stage_uv_tiles,
+            scene_pack_stage_uv_prims);
     st = gxm_scene_show(&gs_pack);
     if (st != GXM_SCENE_SHOWN) {
         aot_log("[aot-main] scene not shown: result=%d\n", (int)st);

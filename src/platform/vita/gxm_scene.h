@@ -10,12 +10,19 @@
  * by convention rather than by a new struct field (see GXM_SCENE_SKY_TEXTURE below), so a
  * two-texture v39/v40 pack still loads and simply has no sky.
  *
- * v42 answers the four device reports: the bone lines get their own Rx180 on top of mesh0's
- * model (the whole skeleton needed x-180 to sit in the body), the stage is now EVERY MOD
- * member of the stage arc rather than its largest member (meshes[1..], one mesh per MOD,
- * one shared model matrix so the chunks keep their original coordinates), the packer's
- * derived-UV share is carried here so the renderer can log it, and the sky is checked
- * against its own width*height*bpp before it is drawn.
+ * v43 answers the three remaining device reports, each in one place:
+ *   * bones: no extra rotation at all.  v42's Rx180 turned the skeleton about the raw
+ *     coordinate origin, and mesh0's raw bbox starts at [0,0,0], so it threw the whole
+ *     skeleton under the model.  The pivots now come from the packer's weighted-vertex
+ *     centroids (pivot_direct / pivot_from_ancestor / pivot_bbox_center say how many of
+ *     each) and the bone lines multiply mesh0's OWN model matrix, exactly like the mesh.
+ *   * stage UV: model-planar tiling over the 2-unit stage (stage_uv_tiles repeats per
+ *     unit).  The stage is ONE packed sheet over every stage primitive and MHGU binds one
+ *     texture per material, so the material->texture binding is unsolved and no UV claim is
+ *     made.
+ *   * sky: the pack no longer carries a sheet (kiri is a fog/cloud mask, v42 proved its
+ *     bytes exact and the panel was still a mosaic).  The renderer fills an 8x64
+ *     U8U8U8U8 gradient on the CPU and draws it on the same full-panel quad.
  *
  * Deliberately self-contained: it re-uses native_gxm's provider/borrow contract and the
  * precompiled debug-ui GXP pair (float4 position + float2 uv in, mvp transform, textured
@@ -27,12 +34,13 @@
 
 #include <stdbool.h>
 
-/* v41 texture layout rule, produced by tools/mhxx/ubc_pack.py and not carried in a struct
- * field: textures[0] is the monster sheet, the stage meshes name their own sheet through
- * GxmSceneMesh.texture_index (the ground, index 1), and the LAST entry is the sky, which the
- * renderer draws as a full-panel quad before every other 3D draw.  A pack with fewer than
- * three textures has no sky and the renderer logs that instead of guessing one. */
-#define GXM_SCENE_MIN_TEXTURES_FOR_SKY 3u
+/* v44 texture layout, produced by tools/mhxx/ubc_pack.py: index 0 is the monster sheet and
+ * every other index is one MRL sheet, which the stage meshes name through
+ * GxmSceneMesh.texture_index.  The material -> sheet index comes from the chunk's MRL
+ * (tools/mhxx/mrl_bind.py), so the stage is drawn with the sheets it actually uses and the
+ * sky prims sample the sky sheets.  The array is sized to the renderer's 8 GXM slots.
+ */
+#define GXM_SCENE_TEXTURE_COUNT 8u
 
 /* The pack layout is produced by tools/mhxx/ubc_pack.py; keep the field order in sync. */
 typedef struct GxmSceneMesh {
@@ -65,7 +73,8 @@ typedef struct GxmScenePack {
     /* v39 skin tables for meshes[0] (see scene_pack_data.h):
        skin     one 8-byte row per meshes[0] vertex, in blob order:
                 4 x u8 node index + 4 x u8 weight (0 weight = slot unused)
-       pivots   node_count xyz in raw mesh0 space; FITTED by the packer, not solved
+       pivots   node_count xyz in raw mesh0 space -- v43: the centroid of the vertices
+                whose dominant weight names that node, never a fitted cloud
        parents  node_count parent indices, 255 = root (parents come before children)
        The motion this drives is procedural, never the asset animation. */
     const unsigned char *skin;
@@ -77,14 +86,25 @@ typedef struct GxmScenePack {
          stage_mods        MOD members merged into meshes[1..mesh_count-1] (one mesh each)
          stage_truncated   members the merge cap dropped (smallest first)
          stage_uv_derived  stage primitives whose UV fell back to the derived mapping
-         stage_uv_prims    stage primitives that carry a UV at all
-         stage_uv_tiles    0 = the packer kept the asset/derived UVs, N = every stage vertex
-                           was rewritten world-planar with N tiles per MOD bbox */
+         stage_uv_prims    stage primitives the ONE packed sheet has to cover
+         stage_uv_tiles    v43: model-planar repeats per model unit (u=(x_model+1)*n,
+                           v=(z_model+1)*n); 0 would mean no rewrite, never a match claim */
     unsigned int stage_mods;
     unsigned int stage_truncated;
     unsigned int stage_uv_derived;
     unsigned int stage_uv_prims;
     unsigned int stage_uv_tiles;
+    /* v43 pivot provenance, written by the packer; the renderer logs them so the device
+       readout says where each node's pivot came from.  They add up to node_count. */
+    unsigned int pivot_direct;        /* centroid of the node's dominant-weight vertices */
+    unsigned int pivot_from_ancestor; /* nearest ancestor that has one */
+    unsigned int pivot_bbox_center;   /* nothing above: mesh raw bbox centre */
+    /* v44 MRL binding: every stage mesh names the sheet its material uses (the packer reads
+       it out of the chunk's MRL, tools/mhxx/mrl_bind.py).  sky_texture is the pack texture
+       index of the sheet the sky geometry samples, sky_prims how many primitives it covers;
+       sky_texture == 0 means no sky sheet was packed and the CPU gradient is used instead. */
+    unsigned int sky_texture;
+    unsigned int sky_prims;
 } GxmScenePack;
 
 typedef enum GxmSceneStatus {
@@ -95,9 +115,11 @@ typedef enum GxmSceneStatus {
 /* Draws the pack until L+R+Start (or the frame budget) and returns SHOWN only when at
  * least one frame was really presented.  Logs every SDK rc it met.
  *
- * The pack carries a node tree / weight table, so the v39 build also draws bone lines and
- * poses meshes[0] with a procedural rotation.  The pivots are fitted into the raw mesh
- * bbox and the motion is generated at runtime; none of it is the asset's own animation.
+ * The pack carries a node tree / weight table, so the build also draws bone lines and poses
+ * meshes[0] with a procedural rotation.  Since v43 the pivots are the weighted vertices'
+ * centroids (all inside the raw mesh bbox) and the bone lines multiply mesh0's own model
+ * matrix -- the skeleton and the surface are one chain with nothing inserted.  The motion
+ * is generated at runtime; none of it is the asset's own animation.
  *
  * v41: the whole 3D content goes through one projection whose row 1 is negated (the device
  * showed the stage and the monster upside down), the pack's sky sheet is drawn first as a

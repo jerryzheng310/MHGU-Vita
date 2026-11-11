@@ -18,7 +18,20 @@
  *     by the camera's view rotation only, drawn with the same program pair and a tint
  *     uniform per axis.
  *
- * v42 turns each of the four device reports into a check with its own log line:
+ * v43 turns the three remaining device reports into one change each:
+ *   * bones: v42's Rx180 is GONE (gs_rx180, bones_model and their log lines are deleted).
+ *     It rotated about the raw coordinate origin, and mesh0's raw bbox starts at [0,0,0],
+ *     so a 180-degree turn about x sent the whole skeleton to y<0/z<0 -- upside down and
+ *     under the model.  The pivots are now the packer's weighted-vertex centroids (all
+ *     inside the raw mesh bbox, see scene_pack_pivot_*), and the bone lines multiply
+ *     mesh0's model matrix exactly like the mesh: one chain, nothing in between.
+ *   * stage UV: model-planar, (x_model+1)*tiles / (z_model+1)*tiles, so the single sheet
+ *     repeats instead of being stretched once over the chunk.
+ *   * sky: the pack no longer carries a sheet.  kiri is a fog/cloud mask (v42 proved its
+ *     bytes exact and the panel was still a mosaic), so the renderer fills an 8x64
+ *     U8U8U8U8 gradient on the CPU and draws it on the same full-panel quad.
+ *
+ * v42 turned each of the four device reports into a check with its own log line:
  *   * bones: mvp_bones = proj*view*Rx180*model0 -- the (x, -y, -z) the device asked for,
  *     applied after mesh0's model, with the mesh matrices untouched (gs_draw_bones).
  *   * stage: meshes[1..mesh_count-1] are EVERY MOD member of the stage arc, one mesh per
@@ -77,7 +90,7 @@
  * BC1 tile.  Everything in it is static after init, so one small block serves all three.
  * The tile sits on a 4096-byte offset like every pack texture, so its GXM alignment cannot
  * depend on a guess. */
-#define GS_OVERLAY_BYTES 0x2000u
+#define GS_OVERLAY_BYTES 0x3000u
 #define GS_SKY_VERTICES 6u                    /* the quad as two triangles (u16 indexed) */
 #define GS_GIZMO_VERTICES 6u                  /* three lines, two vertices each */
 #define GS_GIZMO_AXES 3u
@@ -88,6 +101,19 @@
 #define GS_OVL_GIZMO_VERT 192u
 #define GS_OVL_GIZMO_INDEX (GS_OVL_GIZMO_VERT + GS_GIZMO_VERTICES * GS_VERTEX_BYTES)
 #define GS_OVL_WHITE_TEX 4096u                /* same 4096-byte alignment as the pack textures */
+/* v43 sky: an 8x64 U8U8U8U8 gradient written by the CPU, 4096-aligned like every other
+ * texture data pointer.  Two texels wide enough to be a real texture, 64 rows so the
+ * gradient has no visible banding at 544 lines, and the sampler is CLAMP/linear. */
+#define GS_SKY_GRAD_W 8u
+#define GS_SKY_GRAD_H 64u
+#define GS_SKY_GRAD_BYTES (GS_SKY_GRAD_W * GS_SKY_GRAD_H * 4u)
+#define GS_OVL_SKY_GRAD 8192u
+#define GS_SKY_TOP_R 30u
+#define GS_SKY_TOP_G 50u
+#define GS_SKY_TOP_B 90u
+#define GS_SKY_HORIZON_R 150u
+#define GS_SKY_HORIZON_G 190u
+#define GS_SKY_HORIZON_B 230u
 /* The gizmo box, in panel pixels: x to the right, y down from the panel's top edge.  These
  * are fixed panel coordinates, not scene coordinates: the camera position never moves it. */
 #define GS_GIZMO_X0 880.0f
@@ -178,16 +204,15 @@ static bool s_stick_first;
 static bool s_proj_y_flipped;      /* v41: proj row 1 negated before anything is drawn */
 static bool s_bones_share_logged;
 static bool s_sky_logged;
-/* v42: Rx180 for the bone lines only (the device reported the skeleton needs x-180 to sit in
- * the body).  Row-major; applied AFTER mesh0's model, so p' = V*P*Rx*M*p and the mesh itself
- * is untouched. */
-static const float gs_rx180[16] = {1.0f, 0.0f, 0.0f, 0.0f,
-                                   0.0f, -1.0f, 0.0f, 0.0f,
-                                   0.0f, 0.0f, -1.0f, 0.0f,
-                                   0.0f, 0.0f, 0.0f, 1.0f};
+/* v43: there is no bone-only rotation.  v42's Rx180 turned the skeleton about the raw
+ * origin instead of about anything on the model, and mesh0's raw bbox starts at [0,0,0], so
+ * it moved the whole skeleton to y<0/z<0.  The bone lines now multiply mesh0's model matrix
+ * (see gs_draw_bones): the fixed pivots are what puts them in the body. */
 static bool s_stage_logged;
 static SceGxmTexture s_white_tex;  /* 8x8 BC1, all white: lets the tint be the colour */
 static bool s_white_tex_ready;     /* false only if GXM refused the tile: gizmo is skipped */
+static SceGxmTexture s_sky_tex;    /* v43: 8x64 U8U8U8U8, filled by the CPU */
+static bool s_sky_tex_ready;       /* false only if GXM refused the gradient */
 static const float gs_identity[16] = {1.0f, 0.0f, 0.0f, 0.0f,
                                       0.0f, 1.0f, 0.0f, 0.0f,
                                       0.0f, 0.0f, 1.0f, 0.0f,
@@ -485,14 +510,18 @@ static void gs_stage_report(const GxmScenePack *pack) {
         gs_log("[gxm-scene] stage: pack says %u mods merged, meshes say %u",
                pack->stage_mods, mods);
     }
-    gs_log("[gxm-scene] stage uv: derived %u/%u prims", pack->stage_uv_derived,
-           pack->stage_uv_prims);
+    /* v43: the honest statement about the stage texture.  MHGU binds one texture per
+     * material and this pack carries ONE stage sheet, so the mapping cannot match every
+     * primitive; the UV is only about texel density now. */
+    gs_log("[gxm-scene] stage: single texture over %u prims (material->texture binding "
+           "unsolved)", pack->stage_uv_prims);
     if (pack->stage_uv_tiles != 0u) {
-        gs_log("[gxm-scene] stage uv: world-planar, tiles=%u", pack->stage_uv_tiles);
+        gs_log("[gxm-scene] stage uv: model-planar tiles=%u", pack->stage_uv_tiles);
     } else {
-        gs_log("[gxm-scene] stage uv: asset/derived kept (derived share above the packer's "
-               "threshold: the derived UV is the mismatch, see docs/textures.md)");
+        gs_log("[gxm-scene] stage uv: no rewrite (pack carries no model-planar tiles)");
     }
+    gs_log("[gxm-scene] stage uv: derived %u/%u prims (informational, not a match claim)",
+           pack->stage_uv_derived, pack->stage_uv_prims);
 }
 
 /* ---- skeleton / procedural skin ------------------------------------------------------ */
@@ -839,9 +868,39 @@ static void gs_overlay_init(void) {
         white[i + 6u] = 0x00u;
         white[i + 7u] = 0x00u;
     }
+
+    /* v43 sky: 8x64 U8U8U8U8, top of the panel deep blue and the bottom row light blue,
+     * linearly interpolated per row.  Row 0 is v=0 and the quad puts v=0 on the panel's top
+     * edge, so row 0 is the zenith.  No pack bytes are involved: kiri is a fog/cloud mask,
+     * which is why every v42 byte check passed and the panel was still a mosaic. */
+    {
+        unsigned char *grad = (unsigned char *)(void *)(base + GS_OVL_SKY_GRAD);
+        unsigned int y;
+
+        for (y = 0u; y < GS_SKY_GRAD_H; y++) {
+            unsigned int t = (unsigned int)((y * 256u) / (GS_SKY_GRAD_H - 1u));
+            unsigned int r = GS_SKY_TOP_R + ((GS_SKY_HORIZON_R - GS_SKY_TOP_R) * t) / 256u;
+            unsigned int g =
+                GS_SKY_TOP_G + ((GS_SKY_HORIZON_G - GS_SKY_TOP_G) * t) / 256u;
+            unsigned int b =
+                GS_SKY_TOP_B + ((GS_SKY_HORIZON_B - GS_SKY_TOP_B) * t) / 256u;
+            unsigned int x;
+
+            for (x = 0u; x < GS_SKY_GRAD_W; x++) {
+                unsigned char *texel = grad + (y * GS_SKY_GRAD_W + x) * 4u;
+
+                texel[0] = (unsigned char)r;
+                texel[1] = (unsigned char)g;
+                texel[2] = (unsigned char)b;
+                texel[3] = 0xFFu;
+            }
+        }
+    }
     gs_log("[gxm-scene] overlay block: sky quad %u verts in clip space, gizmo %u verts "
-           "(%u lines), white tile %ux%u BC1", GS_SKY_VERTICES, GS_GIZMO_VERTICES,
-           GS_GIZMO_AXES, (unsigned)GS_WHITE_TEX_EDGE, (unsigned)GS_WHITE_TEX_EDGE);
+           "(%u lines), white tile %ux%u BC1, sky gradient %ux%u RGBA",
+           GS_SKY_VERTICES, GS_GIZMO_VERTICES, GS_GIZMO_AXES,
+           (unsigned)GS_WHITE_TEX_EDGE, (unsigned)GS_WHITE_TEX_EDGE,
+           (unsigned)GS_SKY_GRAD_W, (unsigned)GS_SKY_GRAD_H);
 }
 
 /* The gizmo's tint tile goes through the same two-step init as every pack texture. */
@@ -969,7 +1028,6 @@ static int gs_draw_bones(const GxmScenePack *pack, const float viewproj[16],
     const GxmSceneMesh *m = &pack->meshes[0];
     const unsigned char *base = (const unsigned char *)s_blks[GS_IDX_BONES].base;
     const unsigned short *indices = (const unsigned short *)(const void *)(base + GS_BONE_BYTES);
-    float bones_model[16];
     float mvp[16];
     void *vbuf = NULL;
     void *fbuf = NULL;
@@ -980,23 +1038,20 @@ static int gs_draw_bones(const GxmScenePack *pack, const float viewproj[16],
         return 0;
     }
     index_count = s_bone_segments * 2u;
-    /* v42: the device reported the bone lines need a 180-degree turn about X to sit inside
-     * the body.  The turn is applied AFTER mesh0's model -- mvp_bones = proj*view*Rx*model0,
-     * i.e. exactly (x, -y, -z) on the transformed pivot and segment endpoints -- so both
-     * ends of every segment rotate about the same origin and the skeleton stays connected.
-     * The mesh matrices are NOT touched: the surface and the skeleton are still one chain,
-     * with the device-reported turn inserted on the bone link only. */
-    gs_mat_mul(bones_model, gs_rx180, m->model);
-    gs_mvp(mvp, viewproj, bones_model);
+    /* v43: the bone vertices are in raw mesh0 space and the pivots are the weighted
+     * vertices' centroids, so the bone lines take mesh0's model matrix unchanged --
+     * mvp_bones == mvp_mesh0, one chain with no rotation inserted.  v42's Rx180 is gone;
+     * it turned the skeleton about the raw origin and threw it under the model. */
+    gs_mvp(mvp, viewproj, m->model);
     if (!s_bones_share_logged) {
         s_bones_share_logged = true;
-        gs_log("[gxm-scene] bones rotated 180 about X (device report: bones need x-180 to "
-               "match the mesh)");
-        /* Printed from the matrix actually uploaded, not from a comment: the bones multiply
-         * the same proj*view as the meshes and mesh0's model with the Rx180 in between. */
-        gs_log("[gxm-scene] bones mvp = proj*view*Rx180*model0, mesh0 mvp = "
-               "proj*view*model0 (mvp[5]=%.4f, mvp[15]=%.4f)", (double)mvp[5],
-               (double)mvp[15]);
+        gs_log("[gxm-scene] bones: pivots from weighted vertices (%u direct, %u from "
+               "ancestor)", pack->pivot_direct, pack->pivot_from_ancestor);
+        /* Printed from the matrix actually uploaded: the bones multiply the same
+         * proj*view*model0 as mesh0, and the numbers below are that shared matrix. */
+        gs_log("[gxm-scene] bones mvp = proj*view*model0 == mesh0 mvp (mvp[5]=%.4f, "
+               "mvp[15]=%.4f, %u bbox-centre pivots)", (double)mvp[5], (double)mvp[15],
+               pack->pivot_bbox_center);
     }
 
     rc = sceGxmReserveVertexDefaultUniformBuffer(s_ctx, &vbuf);
@@ -1098,51 +1153,86 @@ static void gs_gizmo_matrix(float m[16], const float view[16], float ysign) {
     m[15] = 1.0f;
 }
 
-/* The sky: the pack's last texture on a full-panel quad, drawn before any 3D content with
- * both depth test and depth write off, so nothing can be behind it and it writes nothing. */
+/* v43 sky: the CPU-written 8x64 gradient, initialised once.  Linear layout, mips=1, CLAMP on
+ * both axes -- the only sampler state a full-panel 0..1 quad needs. */
+static bool gs_sky_tex_init(void) {
+    const unsigned char *data =
+        (const unsigned char *)s_blks[GS_IDX_OVERLAY].base + GS_OVL_SKY_GRAD;
+    int rc;
+
+    memset(&s_sky_tex, 0, sizeof s_sky_tex);
+    rc = sceGxmTextureInitLinear(&s_sky_tex, data, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_RGBA,
+                                 GS_SKY_GRAD_W, GS_SKY_GRAD_H, 1u);
+    gs_log("[gxm-scene] sky gradient %ux%u U8U8U8U8 init linear rc=0x%x",
+           (unsigned)GS_SKY_GRAD_W, (unsigned)GS_SKY_GRAD_H, (unsigned)rc);
+    if (rc != 0) {
+        return false;
+    }
+    rc = sceGxmTextureSetMinFilter(&s_sky_tex, SCE_GXM_TEXTURE_FILTER_LINEAR);
+    if (rc != 0) {
+        gs_log("[gxm-scene] sky gradient min filter rc=0x%x", (unsigned)rc);
+        return false;
+    }
+    rc = sceGxmTextureSetMagFilter(&s_sky_tex, SCE_GXM_TEXTURE_FILTER_LINEAR);
+    if (rc != 0) {
+        gs_log("[gxm-scene] sky gradient mag filter rc=0x%x", (unsigned)rc);
+        return false;
+    }
+    rc = sceGxmTextureSetUAddrMode(&s_sky_tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    if (rc != 0) {
+        gs_log("[gxm-scene] sky gradient u addr rc=0x%x", (unsigned)rc);
+        return false;
+    }
+    rc = sceGxmTextureSetVAddrMode(&s_sky_tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    if (rc != 0) {
+        gs_log("[gxm-scene] sky gradient v addr rc=0x%x", (unsigned)rc);
+        return false;
+    }
+    return true;
+}
+
+/* The sky: the CPU gradient on the full-panel quad, drawn before any 3D content with both
+ * depth test and depth write off, so nothing can be behind it and it writes nothing.  No
+ * pack texture is involved any more (v43): the pack is two textures, monster + ground. */
 static int gs_draw_sky(const GxmScenePack *pack, const SceGxmTexture *textures) {
     const unsigned char *base = (const unsigned char *)s_blks[GS_IDX_OVERLAY].base;
     const unsigned short *indices =
         (const unsigned short *)(const void *)(base + GS_OVL_SKY_INDEX);
-    unsigned int sky_index;
     void *vbuf = NULL;
     void *fbuf = NULL;
     int rc;
 
-    if (pack->texture_count < 3u) {
+    /* v44: the sky prims are real stage geometry now -- each one is drawn by gs_draw_mesh
+       with the sheet its MRL material names.  The CPU gradient is only the fallback for a
+       pack that could not carry a sky sheet (sky_texture == 0). */
+    if (pack != NULL && pack->sky_texture != 0u) {
         if (!s_sky_logged) {
             s_sky_logged = true;
-            gs_log("[gxm-scene] sky: pack has %u textures, no sky sheet (v41 packs carry 3)",
-                   pack->texture_count);
+            gs_log("[gxm-scene] sky: original geometry via texture %u (%u prims)",
+                   pack->sky_texture, pack->sky_prims);
+        }
+        (void)textures;
+        return 0;
+    }
+    (void)pack;
+    (void)textures;
+    if (!s_sky_tex_ready) {
+        if (!s_sky_logged) {
+            s_sky_logged = true;
+            gs_log("[gxm-scene] sky: gradient texture unavailable, panel keeps the clear "
+                   "colour");
         }
         return 0;
     }
-    /* v41 pack layout rule, see gxm_scene.h: the sky is appended last, so the pack needs no
-     * new struct field and a two-texture v39/v40 pack simply has no sky. */
-    sky_index = pack->texture_count - 1u;
-    {
-        /* v42 symptom 4: the panel was a mosaic of colour blocks.  Three things can do that
-         * and all three are checkable here, so each is a number in the log instead of a
-         * guess: the format code (a BC3 sheet read as UBC1 is twice the pixels it has), the
-         * level-0 length (width*height*bpp), and where the bytes sit in the pack (4096).
-         * The quad below is clip-space +-1 with uv 0..1 and the sampler is CLAMP (set in
-         * gs_tex_init), so the mapping itself cannot tile or wrap the sheet. */
-        const GxmSceneTexture *t = &pack->textures[sky_index];
-        unsigned int pixels = (unsigned)t->width * (unsigned)t->height;
-        unsigned int expect = t->format == 1u ? pixels / 2u : pixels;
-
-        if (!s_sky_logged) {
-            s_sky_logged = true;
-            gs_log("[gxm-scene] sky: %ux%u %s bytes=%u (expect %u)", (unsigned)t->width,
-                   (unsigned)t->height, t->format == 1u ? "UBC1" : "UBC3", t->byte_count,
-                   expect);
-            gs_log("[gxm-scene] sky: offset 0x%x aligned4096=%d quad uv 0..1 clamp sampler "
-                   "mips=1 bytes %s", (unsigned)t->data_offset,
-                   (int)((t->data_offset % 4096u) == 0u),
-                   t->byte_count == expect ? "match width*height*bpp" : "MISMATCH");
-            gs_log("[gxm-scene] sky: tex%u of %u on the full-panel quad, drawn first with "
-                   "depth test and write off", sky_index, pack->texture_count);
-        }
+    if (!s_sky_logged) {
+        s_sky_logged = true;
+        gs_log("[gxm-scene] sky: procedural gradient 8x64 (kiri mask rejected as a colour "
+               "image)");
+        gs_log("[gxm-scene] sky: U8U8U8U8 linear, mips=1, CLAMP sampler, quad uv 0..1, "
+               "top (%u,%u,%u) -> horizon (%u,%u,%u)", (unsigned)GS_SKY_TOP_R,
+               (unsigned)GS_SKY_TOP_G, (unsigned)GS_SKY_TOP_B,
+               (unsigned)GS_SKY_HORIZON_R, (unsigned)GS_SKY_HORIZON_G,
+               (unsigned)GS_SKY_HORIZON_B);
     }
     rc = sceGxmReserveVertexDefaultUniformBuffer(s_ctx, &vbuf);
     if (rc != 0 || vbuf == NULL) {
@@ -1179,7 +1269,7 @@ static int gs_draw_sky(const GxmScenePack *pack, const SceGxmTexture *textures) 
         gs_log("[gxm-scene] sky set vertex stream rc=0x%x", (unsigned)rc);
         return gs_scene_abort(rc);
     }
-    rc = sceGxmSetFragmentTexture(s_ctx, 0u, &textures[sky_index]);
+    rc = sceGxmSetFragmentTexture(s_ctx, 0u, &s_sky_tex);
     if (rc != 0) {
         gs_log("[gxm-scene] sky set texture rc=0x%x", (unsigned)rc);
         return gs_scene_abort(rc);
@@ -1549,6 +1639,20 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
            pack->texture_count);
     /* v42: the stage merge / UV / truncation readout, once, from the staged pack. */
     gs_stage_report(pack);
+    /* v44: which sheet each mesh samples.  Printed from the staged pack, so the device
+       readout proves the renderer is using the MRL binding and not a fixed slot. */
+    {
+        unsigned int k;
+        unsigned int sky_meshes = 0u;
+        for (k = 0u; k < pack->mesh_count; k++) {
+            if (pack->sky_texture != 0u && pack->meshes[k].texture_index == pack->sky_texture)
+                sky_meshes++;
+        }
+        gs_log("[gxm-scene] texture_bindings: %u textures, %u meshes, %u sky mesh(es) via "
+               "texture %u (%u prims); every mesh samples pack->meshes[i].texture_index",
+               pack->texture_count, pack->mesh_count, sky_meshes, pack->sky_texture,
+               pack->sky_prims);
+    }
 
     /* v39: CPU-written, GPU-read vertex blocks (UNCACHED, GXM-mapped READ).  The skin block
        holds one posed 24-byte vertex per mesh0 vertex; the bone block holds 2 vertices per
@@ -1576,6 +1680,12 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
     s_white_tex_ready = gs_white_tex_init();
     if (!s_white_tex_ready) {
         gs_log("[gxm-scene] white tile unavailable: axis gizmo disabled, scene unchanged");
+    }
+    /* v43: the sky is a CPU gradient in the same overlay block, so it cannot be refused by
+     * the pack's texture count -- only by GXM itself, which is logged above. */
+    s_sky_tex_ready = gs_sky_tex_init();
+    if (!s_sky_tex_ready) {
+        gs_log("[gxm-scene] sky gradient unavailable: the sky is skipped, scene unchanged");
     }
     gs_log("[gxm-scene] axis gizmo: box x=[%u,%u] y=[%u,%u] px (fixed panel corner), view "
            "rotation only, ortho, %u lines, tints red/green/blue",

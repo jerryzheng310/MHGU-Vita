@@ -471,3 +471,97 @@ manifest 的 `stage_selection.uv` 一并记了 `readings {u16: 61, s16: 1, deriv
 | 骨线 | `proj·view·model0` | **`proj·view·Rx180·model0`** |
 | pack.bin | 2,699,264 B | **3,493,888 B**（≤ 12 MiB） |
 | 天空 | `kiri00_BM` 128² BC3 | 同（三项自检全相符，记 unknown） |
+
+## v44：MRL 材质→贴图绑定解出来了（本轮唯一目标）
+
+v39..v43 一直写着"MHGU 一个材质配一张图，绑定没解出来，所以整块地形只用一张图"。**这个说法本轮作废**：
+绑定在 MRL 里，只是字段不在记录头而在材质的参数块里。
+
+### 1. MRL 结构（`stage/m24d/a01.arc` 五对 MOD/MRL 全部按此解析）
+
+每个 stage chunk 的 MOD 和 MRL 是**同一 member 路径**的两个 member（`...-sky`、`...-a00`、`...-c00`、
+`...-c01`、`...m24a01d`）。MRL 头：
+
+```
++0x00 'MRL\0'
++0x04 u32 count_a            （所有样本都是 34）
++0x08 u32 材质记录数          （= 该 chunk 的 MOD 材质数，Scene_Material 除外）
++0x0C u32 贴图数
++0x14 u32 section1 偏移       （恒 0x1C）
++0x18 u32 section2 偏移       （= 0x1C + 贴图数*76，逐次校验相等）
+section 1: 贴图数 × 76 B = u32 类型hash(0x241f5deb=TEX) + u32 + u32 + char[64] member 路径
+section 2: 材质记录（60 B）+ 每条的参数块（608 或 800 B）
+```
+
+材质记录 `+0x04` 是**材质名的哈希**：反射 CRC-32（多项式 0xEDB88320，初值 0xFFFFFFFF），
+**不做最后异或**。`zlib.crc32(x) == name_hash(x) ^ 0xFFFFFFFF`。50/50 条记录都靠它反查到 MOD
+材质名，所以"第 i 条记录属于哪个材质"是**校验出来的恒等式**，不是顺序假设。
+
+### 2. 绑定字段：参数块 `+0x58` / `+0x7C`，1 基贴图索引
+
+| 参数块长度 | 字段偏移 | 含义 |
+| --- | --- | --- |
+| 608 B (`0x260`) | **+0x58** | 1 基贴图索引（`-1` 得 MRL 贴图表下标） |
+| 800 B (`0x320`) | **+0x7C** | 同上（800 B 变体在前面多一个参数项，所以偏移会移动） |
+
+`stage/m24d/a01.arc` 主 chunk 自检：27 个 608 B 块给出 1..7 与 18..36，16 个 800 B 块给出 8..17 与
+25..27，**并集恰好 1..36，正好覆盖 MRL 列出的 36 张贴图**，无越界、无遗漏。
+`stage/m17d/a01.arc` 独立复现：14 张贴图，608 块给 1..6/12..14，800 块给 5..11，并集 14/14。
+
+`tools/mhxx/mrl_bind.py --report` 会打印贴图表、材质名 `m00_<k>` 后缀表（后缀最大 28，**不是**贴图
+索引）、每条记录的哈希匹配、逐材质 `-> texture N <名字>`，以及 `bound: True/False`。
+
+### 3. pack 的变化（v44）
+
+| 项 | v43 | v44 |
+|---|---|---|
+| stage mesh | 5（每 MOD 一个） | **12（每 MOD×贴图组一个）** |
+| 贴图 | 2（怪物 + 地面单张） | **8（怪物 + 7 张 MRL 贴图，含 4 张天空/雾）** |
+| 每 prim 的贴图 | 全部同一张 | **按材质绑定的那张**（`texture_bindings` 表） |
+| 天空 | CPU 8×64 渐变满屏 quad | **原版 sky/kiri/enkei 贴图 + 原版 prim（53 个）** |
+| pack.bin | 3,477,504 B | **4,558,848 B**（≤ 12 MiB） |
+| 骨线枢轴 | 权重顶点质心 | 同（56/56 在 mesh raw bbox 内） |
+
+保留 `model-planar` UV（tiles=8）：UV 解码规则没变，本轮只换贴图绑定。贴图预算：每张贴图取被 prim
+引用次数（天空图优先，因为只有 8–24 KB 且天空几何要用），超出 8 个渲染槽或 6 MiB 时按引用次数截断，
+被截断的记进 `stage_texture_plan.dropped`，并回退到引用最多的那张——**不静默替换**。
+
+manifest 新增 `texture_bindings: [{texture_index, name, member, role, prims, tris, meshes}]` 与
+`mrl_binding`（mrl_bind 的完整报告），自检新增
+`every_prim_has_a_texture_index` / `textures_referenced_equal_textures_emitted` /
+`mrl_binding_decoded` / `sky_uses_original_geometry`。
+
+设备端日志：
+
+```
+[gxm-scene] texture_bindings: 8 textures, 12 meshes, 2 sky mesh(es) via texture 1 (53 prims); every mesh samples pack->meshes[i].texture_index
+[gxm-scene] sky: original geometry via texture 1 (53 prims)
+```
+
+## 九、原版材质绑定解出（v43，2026-11-11）
+
+**这是所有"贴图不匹配"的真正根因**：MOD 里 43 条材质记录只有 64 字节名字（`XfBAW_1__m00_3`），
+其余全 0，**不含贴图引用**；绑定在 **MRL** 里。
+
+- MRL 头：`MRL\0`、`+04` 绑定记录数、`+08` = MOD 材质数、`+0C` = 贴图数；`+0x28` 起贴图名，
+  每条 **76 字节**（`stage\m17d\m17a01d\m17a01d-jimen_BM` 这种），**顺序即贴图索引**。
+- 每张材质记录 `+0x04` = **crc32(材质名) 去掉最后异或**，50/50 条都能解析回 MOD 材质。
+- 贴图索引是参数块里的 **1 字节、1-based**：608 字节块在 `+0x58`、800 字节块在 `+0x7C`，取值减一。
+- 交叉验证：`stage/m24d/a01.arc` **36/36 张全覆盖无空洞**、`stage/m17d/a01.arc` 14/14。
+- 被否掉的假设：材质名后缀 `m00_<k>` **不是**贴图索引（最大 28 > 14）。
+
+工具：`tools/mhxx/mrl_bind.py --report`（绑定表 + 否证扫描）。pack 现在按真实贴图拆 mesh，
+`stage/m24d/a01.arc` 出 **12 mesh / 8 贴图**，其中 `kiri01_BM`（53 prim／74,475 三角形）、
+`enkei01_BM`、`enkei02_BM`、`kiri00_BM` 是**原版天空/远景几何**，不再用程序渐变。
+
+### v43 产物
+
+| 项 | 值 |
+| --- | --- |
+| 归档／ELF | `switch-1.4-v108`（414 对象）／`production-native-v108`，link rc 0 |
+| VPK | `build/vita-vpk/experimental-v83/MHGU-Scene43.vpk`，79,074,217 B，sha256 `8847d658…`（与 v82 **逐字节相同**） |
+| 闸门 | `aot diagnostic-v43` ×1、`pivots from weighted vertices` ×2、`texture_bindings` ×1、`sky:` ×4 |
+| 骨线 | 枢轴改用**权重顶点质心**（24 直接 + 32 祖先），自检 `pivots inside mesh raw bbox: 56/56`；`Rx180` 已删除 |
+
+仍未解：多 chunk 之间的**放置矩阵**（本版是各 MOD 原始坐标并排）、`0x0E` 轨道语义、
+144 B 块与节点树的绑定。
