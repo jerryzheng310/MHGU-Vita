@@ -743,6 +743,12 @@ static void gs_mvp(float out[16], const float viewproj[16], const float model[16
 #define GS_PIVOT_VARIANTS 8u
 
 static float s_pivots[GS_MAX_NODES * 3u];
+/* v51 binding evidence: how many of mesh0's vertices the pose actually moved this frame, and
+ * by how much.  A skeleton that is drawn on the body but drives nothing looks identical on
+ * screen to a bound one until something moves, so the numbers go in the log. */
+static unsigned int s_bound_moved;
+static float s_bound_max_delta;
+static bool s_anim_on = true;
 /* Defaults: the chain fit (the coherent skeleton -- the source whose shape the device called
  * normal) with every axis negated, and the measured-only edge filter OFF, because in chain mode
  * every node is a real joint and the filter would hide two thirds of the tree.  Switching the
@@ -998,6 +1004,8 @@ static void gs_skin_pose(const GxmScenePack *pack, float t) {
     if (!s_skin_ready) {
         return;
     }
+    s_bound_moved = 0u;
+    s_bound_max_delta = 0.0f;
     for (i = 0u; i < s_skin_nodes; i++) {
         unsigned int parent = pack->parents[i];
 
@@ -1099,9 +1107,15 @@ static void gs_skin_pose(const GxmScenePack *pack, float t) {
                 dst[1] = src[1];
                 dst[2] = src[2];
             } else {
+                float d2 = dx * dx + dy * dy + dz * dz;
+
                 dst[0] = src[0] + dx;
                 dst[1] = src[1] + dy;
                 dst[2] = src[2] + dz;
+                s_bound_moved++;
+                if (d2 > s_bound_max_delta * s_bound_max_delta) {
+                    s_bound_max_delta = sqrtf(d2);
+                }
             }
             dst[3] = 1.0f;
             dst[4] = src[4];
@@ -2773,7 +2787,7 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
             gs_mat_mul(viewproj, proj, view);
         }
         rc = gs_render_frame(pack, viewproj, view, textures,
-                             (float)s_anim_frames * GS_ANIM_RATE);
+                             s_anim_on ? (float)s_anim_frames * GS_ANIM_RATE : 0.0f);
         s_anim_frames++;
         if (rc == 0) {
             presented++;
@@ -2793,6 +2807,9 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
                    gs_fx((double)s_bone_sway_max));
             gs_log("[gxm-scene] axis gizmo: lines=%u yaw=%s pitch=%s", GS_GIZMO_AXES,
                    gs_fx((double)yaw), gs_fx((double)pitch));
+            gs_log("[gxm-scene] skin bound: %u of %u vertices moved, max |delta|=%s raw, "
+                   "animation=%s", s_bound_moved, pack->meshes[0].vertex_count,
+                   gs_fx((double)s_bound_max_delta), s_anim_on ? "on (procedural)" : "off");
         }
         {
             unsigned int edges = gs_pad_edges();
@@ -2811,6 +2828,11 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
                 s_bone_measured_only = (s_pivot_src == GS_PIVOT_SRC_OWN);
                 changed = true;
             }
+            if ((edges & SCE_CTRL_CROSS) != 0u) {
+                s_anim_on = !s_anim_on;
+                s_anim_frames = 0u;
+                changed = true;
+            }
             if ((edges & SCE_CTRL_TRIANGLE) != 0u) {
                 s_bone_measured_only = !s_bone_measured_only;
                 changed = true;
@@ -2818,8 +2840,10 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
             if (changed) {
                 gs_pivots_build(pack);
                 gs_pivots_log(pack);
-                gs_skin_pose(pack, (float)s_anim_frames * GS_ANIM_RATE);
+                gs_skin_pose(pack, 0.0f);
                 gs_skin_self_check(pack);
+                gs_log("[gxm-scene] pivot change re-checked at t=0 (the switch path used to "
+                       "re-check an ANIMATED pose against the rest invariants)");
             }
         }
         combo_now = gs_combo_held();

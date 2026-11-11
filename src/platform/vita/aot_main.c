@@ -167,10 +167,11 @@ int main(void)
 {
     GxmSceneStatus st;
 
-    aot_log("[aot-main] aot diagnostic-v50 scene probe (v49 fix: the pivot table is built\n");
-    aot_log("[aot-main] BEFORE the bone-edge count, so the lines are drawn at all; switching\n");
-    aot_log("[aot-main] refreshes the count.  R1/L1 = 8 axis-sign variants, SQUARE = source,\n");
-    aot_log("[aot-main] TRIANGLE = measured-only edges; each change logs 'bone segments now')\n");
+    aot_log("[aot-main] aot diagnostic-v51 scene probe (chain-fit variant 7 is the default:\n");
+    aot_log("[aot-main] the skeleton that overlapped the dragon on hardware; the model is bound\n");
+    aot_log("[aot-main] to it through the weighted vertices, and 'skin bound' reports every 60\n");
+    aot_log("[aot-main] frames how many moved and how far.  CROSS freezes the motion, R1/L1\n");
+    aot_log("[aot-main] variant, SQUARE source, TRIANGLE measured-only edges)\n");
     aot_log("[aot-main] pack: %u bytes, %u meshes, %u textures, skin %u rows / %u skinned / %u nodes\n",
             scene_pack_blob_bytes, scene_pack_mesh_count, scene_pack_texture_count,
             scene_pack_skin_vertices, scene_pack_skinned_vertices, scene_pack_node_count);

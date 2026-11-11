@@ -191,6 +191,87 @@ def project(m, v):
     return (x / w, y / w, z / w)
 
 
+def posed_vertices(text, blob, vertex_offset, vertex_count, piv, parents, t):
+    """The renderer's pose, in Python: node frames, skin matrices, weighted sum per vertex.
+
+    Kept identical to gs_skin_pose in gxm_scene.c (angles, phase, weights, residual form), so a
+    disagreement between this picture and the device is a real difference and not a re-derivation.
+    """
+    rows = parse_ints(text, r'scene_pack_skin\[\d+\]\[8\]\s*=\s*\{(.*?)\n\};')
+    nodes = len(piv)
+    depth = []
+    for i in range(nodes):
+        pa = parents[i]
+        depth.append(0 if pa == GS_NODES_PARENT else depth[pa] + 1)
+    pose = [[0.0] * 16 for _ in range(nodes)]
+    for i in range(nodes):
+        pa = parents[i]
+        phase = 0.6 * depth[i] + 0.25 * (i & 7)
+        ang = 0.12 * (math.sin(t * 1.7 + phase) - math.sin(phase))
+        c, sn = math.cos(ang), math.sin(ang)
+        # The node's own frame origin is its pivot RELATIVE to the parent; using the absolute
+        # pivot here is exactly the v44 double-count that twisted the skinning (it adds every
+        # level's offset twice).  First run of this function did that and reported the rest pose
+        # moving 1433 vertices by up to 860 units, which is how the bug looks in data.
+        if pa == GS_NODES_PARENT:
+            origin = piv[i]
+        else:
+            origin = [piv[i][k] - piv[pa][k] for k in range(3)]
+        local = [c, -sn, 0.0, origin[0],
+                 sn, c, 0.0, origin[1],
+                 0.0, 0.0, 1.0, origin[2],
+                 0.0, 0.0, 0.0, 1.0]
+        if pa == GS_NODES_PARENT:
+            pose[i] = local
+        else:
+            pose[i] = mat_mul(pose[pa], local)
+    skin = []
+    for i in range(nodes):
+        pv = piv[i]
+        m = [0.0] * 16
+        for r in range(3):
+            row = pose[i][r * 4:r * 4 + 4]
+            m[r * 4 + 0] = row[0]
+            m[r * 4 + 1] = row[1]
+            m[r * 4 + 2] = row[2]
+            m[r * 4 + 3] = row[3] - (row[0] * pv[0] + row[1] * pv[1] + row[2] * pv[2])
+        m[15] = 1.0
+        skin.append(m)
+    verts = struct.unpack_from(f'<{vertex_count * 6:d}f', blob, vertex_offset)
+    dst = []
+    moved = []
+    max_delta = 0.0
+    moved_count = 0
+    skinned = 0
+    for i in range(vertex_count):
+        src = list(verts[i * 6:i * 6 + 3])
+        row = rows[i * 8:(i + 1) * 8]
+        if not any(row[4:8]):
+            dst.append(src)
+            moved.append(False)
+            continue
+        skinned += 1
+        d = [0.0, 0.0, 0.0]
+        for slot in range(4):
+            w = row[4 + slot]
+            if w == 0:
+                continue
+            mtx = skin[row[slot]]
+            wt = w / 255.0
+            for k in range(3):
+                d[k] += wt * (sum(mtx[k * 4 + a] * src[a] for a in range(3)) + mtx[k * 4 + 3]
+                              - src[k])
+        out = [src[k] + d[k] for k in range(3)]
+        delta = math.sqrt(sum(x * x for x in d))
+        max_delta = max(max_delta, delta)
+        if delta > 0.05:
+            moved_count += 1
+        dst.append(out)
+        moved.append(delta > 0.05)
+    return dst, {'skinned': skinned, 'moved_count': moved_count, 'max_delta': max_delta,
+                 'moved': moved}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument('--out', default='build/vita-preview/skeleton.png')
@@ -201,6 +282,9 @@ def main() -> int:
                     help='pivot table: per-node vertex centroids, or the box-fitted rest chain')
     ap.add_argument('--variant', type=int, default=7,
                     help='axis-sign bitmask for --source chain (bit k negates axis k), 0..7')
+    ap.add_argument('--pose', type=float, default=None,
+                    help='apply the renderer pose at this time and draw the POSED vertex cloud '
+                         '(the binding), instead of the rest cloud')
     args = ap.parse_args()
 
     text = header_text()
@@ -268,6 +352,20 @@ def main() -> int:
             continue
         canvas.plot(int((p[0] * 0.5 + 0.5) * GS_W), int((1.0 - (p[1] * 0.5 + 0.5)) * GS_H),
                     (58, 62, 70))
+    if args.pose is not None:
+        dst, stats = posed_vertices(text, blob, vertex_offset, vertex_count, piv, parents,
+                                    args.pose)
+        canvas = Canvas(GS_W, GS_H)
+        for i in range(vertex_count):
+            q = project(m, dst[i])
+            if q is None:
+                continue
+            canvas.plot(int((q[0] * 0.5 + 0.5) * GS_W), int((1.0 - (q[1] * 0.5 + 0.5)) * GS_H),
+                        (200, 210, 230) if stats['moved'][i] else (70, 74, 84))
+        print(f'posed at t={args.pose}: {stats["skinned"]} vertices carry weights, '
+              f'{stats["moved_count"]} moved by more than 0.05, max |delta| '
+              f'{stats["max_delta"]:.3f} raw units')
+
     for i in range(nodes):
         p = parents[i]
         if p == GS_NODES_PARENT:
