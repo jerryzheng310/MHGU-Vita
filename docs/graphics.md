@@ -23,6 +23,30 @@
 | 材质库 | 每材质族一套 Cg shader＋uniform 语义映射 | 未实现 |
 | 呈现 | display queue ＋ `sceDisplaySetFrameBuf` | 探针路径已在真机使用（960×544） |
 
+## 已确认的 em071 身体／骨线拟合方法
+
+用户实机确认以最后一次切换为准：**ASSET f32 权重 + own-vertices pivot + measured-only 骨线**。
+该组合的身体与骨线拟合通过；纹理（含龙体）未通过，不能把本项扩大成整个场景或原版动画已还原。
+
+1. **权重来自原始 MOD**：按 prim 的完整 FVF 解出单骨、双骨及四骨布局，覆盖69 prim／10512顶点。
+   骨索引直接使用 node 行号，不能再经 `blocks[id].nodeId` 置换；非零影响以原始浮点权重判断。
+2. **保留 float32 精度**：u8兼容表不参与资产蒙皮；输出 C 权重字面量前先转换成目标float32，
+   再以9位有效数字打印，并按float32位型反读校验。避免double先截成9位造成1 ULP差异。
+3. **own-vertices pivot**：从同一份正确骨索引／权重与打包顶点中，取每节点主导权重顶点的位置均值。
+   这是可用的诊断 pivot 方法，不宣称均值就等于原始解剖关节点或已解出的inverse-bind。
+4. **骨线与身体共享姿态链**：`pose_i = pose_parent * T(pivot_i - pivot_parent) * R_i`；
+   蒙皮使用 `pose_i * T(-pivot_i)`，骨线端点取该节点姿态的平移。两者使用同一mesh model变换，
+   不再单独旋转／镜像骨线来追身体。
+5. **measured-only**：只画两端拥有自身测得pivot、且非零长度的父子边，避免继承点被误画成独立关节。
+   本次日志最后状态为55条边、过滤开启；权重覆盖为10512/10512。
+
+最后日志仍有 `variant=7 signs=(---)`，但 **own-vertices 分支并不应用这个轴符号变体**；
+不能将此验收记成chain-fit variant7通过。用户要求后续固定该组合、移除其他交互式绑定诊断切换。
+动作仍是明确标记的 `procedural`，LMT原版动作另行解决；推导权重只作为历史备选保留。
+
+证据：`evidence/scene-native-layout-v1/accepted-v53-capture-v1/aot.log`及同目录`accepted-state.json`，
+来自用户提供的`debug/aot.log`实际字节；[原始权重研究与失败记录](evidence/switch-mod-binding-v1/README.md)保留不改判。
+
 ## 能力缺口
 
 477 个 NVN 名字按 GXM 能力分类 **A 229／B 157／C 89／U 3**（证据

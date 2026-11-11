@@ -1,0 +1,10 @@
+{
+  "source": "/root/MHGU-Vita/debug/aot.log",
+  "bytes": 30207,
+  "sha256": "eaab462cf95d9032a839a815e6d97c32c716932b4c907c28ee55d65c2b243b4a",
+  "mtime_ns": 1794415521723541084,
+  "last_pivots": "[gxm-scene] pivots: source=own-vertices variant=7 signs=(---) bbox x=[5.608,118.978] y=[1.575,40.401] z=[12.196,114.482] edges drawn=55 measured_only=yes",
+  "last_weights": "[gxm-scene] weights: source=ASSET f32 (direct node rows), effective coverage 10512/10512; SELECT switches to derived",
+  "last_bound_frame": "[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=2.632 raw, weights=asset f32, animation=on (procedural)",
+  "acceptance": "User confirms final switched configuration fits dragon body; all textures visually mismatched; no texture acceptance"
+}

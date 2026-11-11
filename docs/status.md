@@ -11,7 +11,7 @@
 | 生成 C | `build/mhgu-gen/switch-1.4-v10/`，gamelib id `7a0d2ff5f685605a`，383 个生成 C；生成物不提交 |
 | ARM 归档 | `build/vita-aot-game/switch-1.4-v120/libmhgugame.a`，164,860,050 B，SHA-256 `caad3118…`，414 对象，编译 rc 0、零警告，gid 同上 |
 | 生产 ELF | `build/vita-aot-game/production-native-v118/mhgugame-native.elf`，177,894,676 B，SHA-256 `ad85649f…`；真实 SDK 链接 rc 0，仅为场景诊断入口，不表示原版流程可运行 |
-| 诊断 VPK | `build/vita-vpk/experimental-v93/MHGU-Scene53.vpk`，87,386,095 B，SHA-256 `e10a2860…`，TITLE_ID `MHGU00071`（覆盖安装），stamp `aot diagnostic-v53`；诊断例外内嵌场景包，原始资产权重版实机待验 |
+| 诊断 VPK | `build/vita-vpk/experimental-v93/MHGU-Scene53.vpk`，87,386,095 B，SHA-256 `e10a2860…`，TITLE_ID `MHGU00071`（覆盖安装），stamp `aot diagnostic-v53`；诊断例外内嵌场景包；用户确认最后切换的ASSET f32＋own-vertices＋measured-only与龙体拟合，纹理未通过 |
 | 当前入口 | `src/platform/vita/aot_main.c` 的 `main` 调 `gxm_scene_show()`：怪物站在地图地表，原始 BC3／BC1 字节作 UBC3／UBC1 纹理，带深度绘制；右摇杆（ANALOG 模式）环绕相机，不自动退出 |
 | 旧解码线 | 根 `Makefile` 的 `vita-runtime` → `src/runtime/Makefile` → `src/app/vita_main.c`＋`src/compat/3ds/`，仍是 PC 解码执行原指令流的旧底座，不是本路线 |
 | 设备验收 | **0/5 场景**（CG／菜单／选档／建角／村庄）；没有可运行的游戏 VPK |
@@ -35,7 +35,7 @@
 - **内存**：`GuestCreateSharedMemory`／`TransferMemory`／Physical 等返回非 0（无 fake 句柄）。
 - **FS**：cmd22、临时文件 live 时 Commit、journal 递归 Delete／Clean、同 root 并行挂载均显式非 0。
 - **图形**：NVN 场景提取、完整材质库与 uniform 逆向未完成；当前是资产直读的 GXM 诊断场景，不是原版游戏渲染流程。
-- **骨骼**：em071 的69 prim／10512顶点已按完整FVF解出原始骨索引与权重，默认使用直接node行号＋float32资产权重，`SELECT`可切到全量推导权重备选。旧“9044顶点无权重／需从144 B块补权重”是解码误判；144 B块是包围记录。权重解码、生成表位型反读、Vita编译链接已通过，**资产权重版形变实机未验**。pivot仍用chain-fit variant7，不是已证明的原始inverse-bind；动作仍为procedural，LMT原版动作未解。完整FVF白名单仅覆盖本模型，未知格式明确拒绝。证据见[绑定研究与实现](evidence/switch-mod-binding-v1/README.md)。
+- **骨骼**：em071 的69 prim／10512顶点已按完整FVF解出原始骨索引与权重。**用户已确认最后切换的ASSET f32＋own-vertices pivot＋measured-only骨线与龙体拟合**，本轮以此为固定目标并移除其他绑定诊断切换。最后日志的variant7不作用于own-vertices，不能误记为chain-fit验收。方法见[图形路线](graphics.md#已确认的-em071-身体骨线拟合方法)。pivot均值不等于已证明的原始inverse-bind；动作仍为procedural，LMT原版动作未解。旧“9044顶点无权重／需从144 B块补权重”是解码误判；未知FVF明确拒绝。推导权重保留为历史备选，**地图与龙体纹理目测均不匹配，尚未验收**。
 - **入口**：游戏启动链（`rt_boot_start`）在归档里，但没有被当前入口调用；恢复它需要先定纹理路线。
 
 ## 4. 设备上真实跑过什么
@@ -50,10 +50,11 @@
 | v35 场景探针（怪物 + 地图，364k 索引、两张 BC3）已构建并打包，真机读数待回 | 本轮 |
 | 骨线（v50）：`bones: 52 segments`, `edges drawn=52`, 两遍绘制（LESS + ALWAYS 叠加）在真机出现 | `debug/aot.log` 2026-11-11 21:32 |
 | 骨架 pivot 源：`chain-fit`（关节静止链按轴箱拟合到 mesh0 原始包围盒）画出的骨架与龙体重合，用户实机确认；变体 7 `(---)` 与 6 `(+--)` 两档都重合 | 同上（用户确认） |
-| 同一场景下 `own-vertices` 源（每节点主导权重顶点的质心）画出的骨边横穿身体：中位 29.5、最长 80.5 原始单位，龙身 124.3×45.4×120.1 —— 该源不是关节位置 | 主机实测，`tools/mhxx/scene_preview.py` |
+| 旧骨索引错置版本的`own-vertices`质心骨边横穿身体：中位29.5、最长80.5原始单位；不能用该旧版本的结果否定修正索引后的全量资产权重质心 | 历史主机实测；原始错置已在`switch-mod-binding-v1/`复算确认 |
 | 骨架 t=0 蒙皮无静止变形：`vertices bit-identical 10512/10512`；`skin matrix identity 48/56 (max |S-I|=0.000)`（其余 8 个是相对偏移逐层累加的浮点舍入） | `debug/aot.log`（v50，chain-fit variant=7） |
 | 旧仅1468顶点绑定方案未达到整只龙绑定，用户反馈身体仍未跟随；推导权重后被用户认可为备选 | 用户实机反馈；不作为原版资产绑定通过证据 |
-| 当前原始资产权重版：asset/derived/unknown=10512/0/0；float32生成表反读通过；`SELECT`切推导备选，`CROSS`回到静止姿态。pivot仍chain-fit，动作仍procedural | `docs/evidence/switch-mod-binding-v1/`：主机生成／真实Vita编译链接／VPK检查rc0；**设备形变待验，不计实机通过** |
+| 用户最后认可组合：ASSET f32 direct node rows，coverage10512/10512；own-vertices pivot，measured-only=yes，55骨段；身体／骨线拟合通过。仍是procedural动作，不表示原版动画验收 | `docs/evidence/scene-native-layout-v1/accepted-v53-capture-v1/`保存的设备日志＋用户明确确认 |
+| 龙与地图纹理目测不匹配；完整地图区域组成、顶点/UV声明、材质主色表与采样布局正在重新核对，未产出纹理修正版VPK | 用户实机反馈；不能用GXM初始化／Draw rc0替代视觉验收 |
 | `sceGxmDraw` 返回未公开码 `0x805b001f`（纹理数据指向 `.rodata`）；v34 改 CDRAM 暂存，**读数待回** | 同上 |
 | `sceGxmInitialize` 带 `EXTENDED_FORMAT` 被拒 `0x805b0003`；DEFAULT 下调用 ETC1 纹理初始化直接崩进程 | 同上 |
 

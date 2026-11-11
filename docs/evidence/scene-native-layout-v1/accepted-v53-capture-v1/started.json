@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json,re\nroot=Path(\"/root/MHGU-Vita\");out=root/\"docs/evidence/scene-native-layout-v1/accepted-v53-capture-v1\";p=root/\"debug/aot.log\";s=p.stat();b=p.read_bytes()\nwith (out/\"aot.log\").open(\"xb\") as f:f.write(b)\nt=b.decode(errors=\"replace\");piv=re.findall(r\"\\[gxm-scene\\] pivots: source=.*\",t);wt=re.findall(r\"\\[gxm-scene\\] weights: source=.*\",t);frames=re.findall(r\"\\[gxm-scene\\] skin bound:.*\",t)\nr={\"source\":str(p),\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"mtime_ns\":s.st_mtime_ns,\"last_pivots\":piv[-1] if piv else None,\"last_weights\":wt[-1] if wt else None,\"last_bound_frame\":frames[-1] if frames else None,\"acceptance\":\"User confirms final switched configuration fits dragon body; all textures visually mismatched; no texture acceptance\"}\nwith (out/\"accepted-state.json\").open(\"x\") as f:json.dump(r,f,indent=2)\nprint(json.dumps(r,indent=2))\ndest=root/\"build/vita-scene/native-layout-v1/source-before-freeze\";dest.mkdir(parents=True,exist_ok=False);records=[]\nfor rel in [\"src/platform/vita/gxm_scene.c\",\"src/platform/vita/gxm_scene.h\",\"src/platform/vita/aot_main.c\",\"docs/status.md\"]:\n p=root/rel;s=p.stat();b=p.read_bytes();q=dest/rel;q.parent.mkdir(parents=True,exist_ok=True)\n with q.open(\"xb\") as f:f.write(b)\n records.append({\"path\":rel,\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"mtime_ns\":s.st_mtime_ns,\"snapshot\":str(q)})\nwith (dest/\"manifest.json\").open(\"x\") as f:json.dump(records,f,indent=2)\nprint(\"source snapshots\",len(records))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-11T16:48:38.496922Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}
