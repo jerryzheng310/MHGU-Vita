@@ -1,0 +1,5 @@
+MFX IASkinBridge2wt stride 16 attrs [('Position', 0, '0x1940'), ('Weight', 6, '0x940'), ('Normal', 8, '0xac0'), ('Joint', 12, '0x1100')]
+em071_00 nodeCount 56 prims 69
+families {('2wt', 'prims'): 12, ('2wt', 'verts'): 1241, ('4u8', 'prims'): 12, ('4u8', 'verts'): 1468, ('4wt', 'prims'): 29, ('4wt', 'verts'): 7137, ('rigid', 'prims'): 16, ('rigid', 'verts'): 666}
+weight_bad 0 nonzero_float_slots 20039 outside_block_set 2310 w3_range (0.0, 0.21184094027050837) DB7 verts/slots/inblock (249, 296, 296)
+em001_00 nodeCount 43 prims 42

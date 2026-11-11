@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "import json,struct,sys,collections\nfrom pathlib import Path\nsys.path.insert(0,\"tools/mhxx\")\nimport ubc_pack as u\nD=json.loads(Path(\"build/vita-skin/em071_00.skin.json\").read_text()); rows=bad=0; examples=[]\nfor entry in D[\"skin\"]:\n for k,weights in enumerate(entry[\"weights_f32\"]):\n  for slot,w in enumerate(weights):\n   literal=u.fmt_float(w); got=float(literal[:-1]); a=struct.pack(\"<f\",w); b=struct.pack(\"<f\",got)\n   if a!=b:\n    bad+=1\n    if len(examples)<8:examples.append({\"global_row\":rows,\"prim\":entry[\"prim\"],\"vertex\":k,\"slot\":slot,\"source64\":repr(w),\"source_f32\":repr(struct.unpack(\"<f\",a)[0]),\"literal\":literal,\"expected_bits\":a.hex(),\"literal_bits\":b.hex(),\"f32_then_9g\":format(struct.unpack(\"<f\",a)[0],\".9g\")})\n  rows+=1\nprint(\"source_rows\",rows,\"mismatched_weight_literals\",bad)\nfor x in examples:print(json.dumps(x))\nprint(\"diagnosis_only_no_files_changed\")\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-11T16:16:59.517963Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

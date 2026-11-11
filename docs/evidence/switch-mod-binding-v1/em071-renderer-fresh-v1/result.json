@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/switch-mod-binding-v1/em071-renderer-fresh-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "import pathlib,hashlib,json\nroot=pathlib.Path(\"/root/MHGU-Vita\"); p=root/\"src/platform/vita/gxm_scene.c\"; dest=root/\"build/vita-skin/original-binding-v1/renderer-partial-before-pass2\"; dest.mkdir(parents=True,exist_ok=False); st=p.stat(); data=p.read_bytes()\nwith (dest/\"gxm_scene.c\").open(\"xb\") as f: f.write(data)\nr={\"path\":str(p),\"bytes\":len(data),\"sha256\":hashlib.sha256(data).hexdigest(),\"mtime_ns\":st.st_mtime_ns,\"snapshot\":str(dest/\"gxm_scene.c\"),\"state\":\"partial:14/15 hunks applied; ambiguous show reset hunk not applied; no rollback or automatic retry\"}\nwith (dest/\"manifest.json\").open(\"x\") as f: json.dump(r,f,indent=2)\nprint(json.dumps(r))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1211190,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-11T15:38:28.720172Z",
+  "finished_utc": "2026-11-11T15:38:28.762762Z",
+  "elapsed_seconds": 0.041366,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 406,
+    "sha256": "db1ce86d42bbeb5980c887df00b1e79cd3f8402e81174d70fb6bf44314485754"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

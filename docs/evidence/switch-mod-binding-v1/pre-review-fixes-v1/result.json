@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/switch-mod-binding-v1/pre-review-fixes-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "import pathlib,hashlib,json,stat\nroot=pathlib.Path(\"/root/MHGU-Vita\"); dest=root/\"build/vita-skin/original-binding-v1/before-review-fixes\"; dest.mkdir(parents=True,exist_ok=False)\npaths=[\"tools/mhxx/mod_skin.py\",\"tools/mhxx/ubc_pack.py\",\"tools/mhxx/em071_binding_report.py\",\"src/platform/vita/gxm_scene.c\"]; records=[]\nfor rel in paths:\n p=root/rel; st=p.stat(); data=p.read_bytes(); t=dest/rel; t.parent.mkdir(parents=True,exist_ok=True)\n with t.open(\"xb\") as f:f.write(data)\n r={\"path\":rel,\"bytes\":len(data),\"sha256\":hashlib.sha256(data).hexdigest(),\"mtime_ns\":st.st_mtime_ns,\"mode\":oct(stat.S_IMODE(st.st_mode)),\"snapshot\":str(t)};records.append(r);print(json.dumps(r))\nwith (dest/\"manifest.json\").open(\"x\") as f:json.dump(records,f,indent=2)\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1214168,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-11T16:02:48.212980Z",
+  "finished_utc": "2026-11-11T16:02:48.252224Z",
+  "elapsed_seconds": 0.038812,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 1196,
+    "sha256": "c6469b98f6a7f3f4b3b3631b4676b7f9df80df0ee13ee6be42d6e1ad18422654"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

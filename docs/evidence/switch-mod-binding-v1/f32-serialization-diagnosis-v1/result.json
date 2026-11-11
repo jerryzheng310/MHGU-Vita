@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/switch-mod-binding-v1/f32-serialization-diagnosis-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "import json,struct,sys,collections\nfrom pathlib import Path\nsys.path.insert(0,\"tools/mhxx\")\nimport ubc_pack as u\nD=json.loads(Path(\"build/vita-skin/em071_00.skin.json\").read_text()); rows=bad=0; examples=[]\nfor entry in D[\"skin\"]:\n for k,weights in enumerate(entry[\"weights_f32\"]):\n  for slot,w in enumerate(weights):\n   literal=u.fmt_float(w); got=float(literal[:-1]); a=struct.pack(\"<f\",w); b=struct.pack(\"<f\",got)\n   if a!=b:\n    bad+=1\n    if len(examples)<8:examples.append({\"global_row\":rows,\"prim\":entry[\"prim\"],\"vertex\":k,\"slot\":slot,\"source64\":repr(w),\"source_f32\":repr(struct.unpack(\"<f\",a)[0]),\"literal\":literal,\"expected_bits\":a.hex(),\"literal_bits\":b.hex(),\"f32_then_9g\":format(struct.unpack(\"<f\",a)[0],\".9g\")})\n  rows+=1\nprint(\"source_rows\",rows,\"mismatched_weight_literals\",bad)\nfor x in examples:print(json.dumps(x))\nprint(\"diagnosis_only_no_files_changed\")\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1216080,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-11T16:16:59.517963Z",
+  "finished_utc": "2026-11-11T16:16:59.683532Z",
+  "elapsed_seconds": 0.165082,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 1988,
+    "sha256": "05cb71e8fd78be5735e175a89cf00bec01b96e9f8546745d130c384e15b0184d"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

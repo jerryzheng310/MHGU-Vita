@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "import pathlib,hashlib,json\nroot=pathlib.Path(\"/root/MHGU-Vita\"); p=root/\"tools/mhxx/ubc_pack.py\"; dest=root/\"build/vita-skin/original-binding-v1/packer-intermediate-before-pass2\"; dest.mkdir(parents=True,exist_ok=False); st=p.stat(); data=p.read_bytes()\nwith (dest/\"ubc_pack.py\").open(\"xb\") as f: f.write(data)\nr={\"path\":str(p),\"bytes\":len(data),\"sha256\":hashlib.sha256(data).hexdigest(),\"mtime_ns\":st.st_mtime_ns,\"snapshot\":str(dest/\"ubc_pack.py\"),\"state\":\"intentional intermediate after first child edit; not generated or compiled\"}\nwith (dest/\"manifest.json\").open(\"x\") as f: json.dump(r,f,indent=2)\nprint(json.dumps(r))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-11T15:33:49.872900Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

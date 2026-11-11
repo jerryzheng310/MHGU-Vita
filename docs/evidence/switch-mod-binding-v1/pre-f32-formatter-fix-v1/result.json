@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/switch-mod-binding-v1/pre-f32-formatter-fix-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json\nroot=Path(\"/root/MHGU-Vita\"); p=root/\"tools/mhxx/ubc_pack.py\";d=root/\"build/vita-skin/original-binding-v1/before-f32-formatter-fix\";d.mkdir(parents=True,exist_ok=False);s=p.stat();b=p.read_bytes()\nwith (d/\"ubc_pack.py\").open(\"xb\") as f:f.write(b)\nr={\"path\":str(p),\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"mtime_ns\":s.st_mtime_ns,\"snapshot\":str(d/\"ubc_pack.py\")}\nwith (d/\"manifest.json\").open(\"x\") as f:json.dump(r,f,indent=2)\nprint(json.dumps(r))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1216183,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-11T16:17:47.764760Z",
+  "finished_utc": "2026-11-11T16:17:47.794670Z",
+  "elapsed_seconds": 0.029451,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 283,
+    "sha256": "5abe772cb56227e444d4ed7e1e129b3a7eef887505f400203f4c107405ce3820"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

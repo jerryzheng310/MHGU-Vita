@@ -1,0 +1,21 @@
+{
+  "path": "build/vita-vpk/experimental-v93/MHGU-Scene53.vpk",
+  "bytes": 87386095,
+  "sha256": "e10a286052e451510e49505ba8522a1b0a2bc99eabf6a85fef2a36335f29d00a",
+  "zip_bad_member": null,
+  "eboot_bytes": 233727058,
+  "eboot_matches_disk": true,
+  "gates": {
+    "aot diagnostic-v53": 1,
+    "source=ASSET f32 (direct node rows)": 1,
+    "source=DERIVED explicit SELECT": 1
+  },
+  "sfo": {
+    "STITLE": "MHGU Vita Scene Probe53",
+    "TITLE": "MHGU Vita Scene Probe53",
+    "TITLE_ID": "MHGU00071"
+  }
+}
+pack_blob {"bytes": 17498112, "path": "/root/MHGU-Vita/build/vita-ubc-scene/pack-v1/pack.bin", "sha256": "a2132569bd459422839125d678edbd0d1d9415be2d16fca26fda3425b52b0dd4"}
+skin_vertex_count 10512
+binding_counts {'source': '/root/MHGU-Vita/build/vita-skin/em071_00.skin.json', 'skinned_vertices': 10512, 'vertex_count': 10512}

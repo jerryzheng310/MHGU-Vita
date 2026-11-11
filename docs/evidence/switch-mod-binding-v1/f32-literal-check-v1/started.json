@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "import sys,json,struct\nfrom pathlib import Path\nsys.path.insert(0,\"tools/mhxx\");import ubc_pack as u\nD=json.loads(Path(\"build/vita-skin/em071_00.skin.json\").read_text());n=bad=0\nfor entry in D[\"skin\"]:\n for weights in entry[\"weights_f32\"]:\n  for w in weights:\n   n+=1;bad+=struct.pack(\"<f\",w)!=struct.pack(\"<f\",float(u.fmt_weight_f32(w)[:-1]))\nprint(\"weight_components\",n,\"float32_literal_bit_mismatches\",bad);assert n==10512*4 and bad==0\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-11T16:19:27.332383Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

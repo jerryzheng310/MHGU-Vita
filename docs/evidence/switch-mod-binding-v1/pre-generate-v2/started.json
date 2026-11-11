@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "/usr/bin/python3",
+    "-B",
+    "-c",
+    "import pathlib,hashlib,json\nroot=pathlib.Path(\"/root/MHGU-Vita\"); dest=root/\"build/vita-skin/original-binding-v1/generated-before-v53-pass2\"; dest.mkdir(parents=True,exist_ok=False); records=[]\nfor rel in [\"build/vita-skin/em071_00.skin.json\",\"build/vita-ubc-scene/pack-v1/pack.bin\",\"build/vita-ubc-scene/pack-v1/manifest.json\",\"src/platform/vita/scene_pack_data.h\"]:\n p=root/rel; st=p.stat(); t=dest/rel;t.parent.mkdir(parents=True,exist_ok=True); h=hashlib.sha256(); size=0\n with p.open(\"rb\") as src,t.open(\"xb\") as out:\n  while chunk:=src.read(1024*1024):out.write(chunk);h.update(chunk);size+=len(chunk)\n r={\"path\":rel,\"bytes\":size,\"sha256\":h.hexdigest(),\"mtime_ns\":st.st_mtime_ns,\"snapshot\":str(t)};records.append(r);print(json.dumps(r))\nwith (dest/\"manifest.json\").open(\"x\") as f:json.dump(records,f,indent=2)\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-11T16:19:52.911173Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

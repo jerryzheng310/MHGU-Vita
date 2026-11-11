@@ -1,0 +1,38 @@
+em071 raw MOD: 530296 B sha256=4d1ac800264c87783b7bee81aaf417d02b8c79d790ac153d18f8a2f8b235240f
+prims=69 vertices=10512 nodes=56
+       FVF family       prims  verts    pos   id range         sum range  max|sum-1|     min w outside
+ 0xcb68015 u8x4            12   1468   2378      0..53 1.0000000..1.0000000           0         0       0
+0x1b9a2021 blend2_f16       7    779   1041      5..37 1.0000000..1.0000000           0         0       0
+0x64593025 blend4_mixed    13   1394   2946      0..55 1.0000000..1.0000000           0         0     331
+0x707fb01c rigid1           4    318    318       6..7 1.0000000..1.0000000           0         0       0
+0x77d87024 blend4_mixed     2    164    388      0..40 1.0000000..1.0000000           0         0      34
+0xa013501f blend2_f16       1     61     67       5..6 1.0000000..1.0000000           0         0       0
+0xa8fab018 rigid1           3     83     83       6..6 1.0000000..1.0000000           0         0       0
+0xb0983013 rigid1           2     10     10       6..6 1.0000000..1.0000000           0         0       0
+0xb3921020 blend2_f16       1    152    158       5..6 1.0000000..1.0000000           0         0       0
+0xcc510026 blend4_mixed    14   5579  12125      0..55 1.0000000..1.0000000           0         0    1963
+0xd877801b rigid1           7    255    255      6..31 1.0000000..1.0000000           0         0       0
+0xdb7da014 blend2_u16       3    249    296      5..31 1.0000000..1.0000000           0         0       0
+total vertices=10512 (expected 10512)
+
+raw samples:
+  blend2_u16 fvf=0xdb7da014 prim=2 k=0 offset=0x1702c
+    bytes: 40 3d 56 21 e6 74 ff 7f 78 f8 28 f4 06 00 06 00
+    ids=[6, 6, 0, 0] f32=[1.0, 0.0, 0.0, 0.0]
+  blend2_f16 fvf=0xb3921020 prim=22 k=0 offset=0x23284
+    bytes: 64 3d a9 20 00 75 ff 7f 93 05 40 7f e4 03 85 7f 00 46 00 46 15 33 80 2f 00 00 00 00 00 00 00 00 15 33 80 2f
+    ids=[6, 6, 0, 0] f32=[1.0, 0.0, 0.0, 0.0]
+  blend4_mixed fvf=0x64593025 prim=28 k=0 offset=0x2b33c
+    bytes: 21 42 aa 21 a7 67 bf 3f b3 54 ca 7f ab a5 ed 7f 04 05 04 00 54 3a 1b 34 04 38 00 00 00 00 00 00 00 00 00 00 54 3a 1b 34
+    ids=[4, 5, 4, 0] f32=[0.498031556, 0.501953125, 0.0, 1.5319e-05]
+
+old 4u8 mapping evidence (pre-v53 JSON/source, not the new header):
+  source=/root/MHGU-Vita/build/vita-skin/em071_00.skin.json
+  12-prim scope: prims=12 vertices=1468 nonzero_slots=2378 wrong_blocks_id_nodeId=2378
+    prim 5 vertex 0: raw node 30 -> old mapped block row 29
+    prim 5 vertex 1: raw node 30 -> old mapped block row 29
+    prim 5 vertex 2: raw node 30 -> old mapped block row 29
+    prim 5 vertex 3: raw node 30 -> old mapped block row 29
+    prim 5 vertex 4: raw node 30 -> old mapped block row 29
+
+OK: 10512/10512 asset vertices decoded from the 12 FVFs; the report wrote nothing

@@ -1,0 +1,108 @@
+RUF100 [*] Unused `noqa` directive (non-enabled: `E402`)
+  --> tools/mhxx/em071_binding_report.py:25:18
+   |
+23 | REPO = Path(__file__).resolve().parents[2]
+24 | sys.path.insert(0, str(REPO / 'tools/mhxx'))
+25 | import mod_skin  # noqa: E402  (sibling reader, already in tools/mhxx)
+   |                  ^^^^^^^^^^^^
+26 |
+27 | OLD_JSON = REPO / 'build/vita-skin/em071_00.skin.json'
+   |
+help: Remove unused `noqa` directive
+   |
+24 | sys.path.insert(0, str(REPO / 'tools/mhxx'))
+   - import mod_skin  # noqa: E402  (sibling reader, already in tools/mhxx)
+25 + import mod_skin
+26 |
+   |
+
+RUF046 Value being cast to `int` is already an integer
+   --> tools/mhxx/mod_skin.py:163:28
+    |
+161 |     left = WEIGHT_SUM
+162 |     for j in range(max(active - 1, 0)):
+163 |         value = max(0, min(int(math.floor(weights[j] * WEIGHT_SUM)), left))
+    |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+164 |         out[j] = value
+165 |         left -= value
+    |
+help: Remove unnecessary `int` call
+    |
+162 |     for j in range(max(active - 1, 0)):
+    -         value = max(0, min(int(math.floor(weights[j] * WEIGHT_SUM)), left))
+163 +         value = max(0, min(math.floor(weights[j] * WEIGHT_SUM), left))
+164 |         out[j] = value
+    |
+note: This is an unsafe fix and may change runtime behavior
+
+ISC004 Unparenthesized implicit string concatenation in collection
+    --> tools/mhxx/ubc_pack.py:2414:9
+     |
+2412 |       lines += [
+2413 |           '};',
+2414 | /         f'static const unsigned int scene_pack_weight_asset_vertices = '
+2415 | |         f'{skin.asset_vertices}u;',
+     | |__________________________________^
+2416 |           f'static const unsigned int scene_pack_weight_derived_vertices = '
+2417 |           f'{skin.derived_vertices}u;',
+     |
+help: Did you forget a comma?
+help: Wrap implicitly concatenated strings in parentheses
+     |
+2413 |         '};',
+     -         f'static const unsigned int scene_pack_weight_asset_vertices = '
+     -         f'{skin.asset_vertices}u;',
+2414 +         (f'static const unsigned int scene_pack_weight_asset_vertices = '
+2415 +         f'{skin.asset_vertices}u;'),
+2416 |         f'static const unsigned int scene_pack_weight_derived_vertices = '
+     |
+note: This is an unsafe fix and may change runtime behavior
+
+ISC004 Unparenthesized implicit string concatenation in collection
+    --> tools/mhxx/ubc_pack.py:2416:9
+     |
+2414 |           f'static const unsigned int scene_pack_weight_asset_vertices = '
+2415 |           f'{skin.asset_vertices}u;',
+2416 | /         f'static const unsigned int scene_pack_weight_derived_vertices = '
+2417 | |         f'{skin.derived_vertices}u;',
+     | |____________________________________^
+2418 |           f'static const unsigned int scene_pack_weight_unknown_vertices = '
+2419 |           f'{skin.unknown_vertices}u;',
+     |
+help: Did you forget a comma?
+help: Wrap implicitly concatenated strings in parentheses
+     |
+2415 |         f'{skin.asset_vertices}u;',
+     -         f'static const unsigned int scene_pack_weight_derived_vertices = '
+     -         f'{skin.derived_vertices}u;',
+2416 +         (f'static const unsigned int scene_pack_weight_derived_vertices = '
+2417 +         f'{skin.derived_vertices}u;'),
+2418 |         f'static const unsigned int scene_pack_weight_unknown_vertices = '
+     |
+note: This is an unsafe fix and may change runtime behavior
+
+ISC004 Unparenthesized implicit string concatenation in collection
+    --> tools/mhxx/ubc_pack.py:2418:9
+     |
+2416 |           f'static const unsigned int scene_pack_weight_derived_vertices = '
+2417 |           f'{skin.derived_vertices}u;',
+2418 | /         f'static const unsigned int scene_pack_weight_unknown_vertices = '
+2419 | |         f'{skin.unknown_vertices}u;',
+     | |____________________________________^
+2420 |           f'static const float scene_pack_pivots[{skin.node_count}][3] = {{',
+2421 |       ]
+     |
+help: Did you forget a comma?
+help: Wrap implicitly concatenated strings in parentheses
+     |
+2417 |         f'{skin.derived_vertices}u;',
+     -         f'static const unsigned int scene_pack_weight_unknown_vertices = '
+     -         f'{skin.unknown_vertices}u;',
+2418 +         (f'static const unsigned int scene_pack_weight_unknown_vertices = '
+2419 +         f'{skin.unknown_vertices}u;'),
+2420 |         f'static const float scene_pack_pivots[{skin.node_count}][3] = {{',
+     |
+note: This is an unsafe fix and may change runtime behavior
+
+Found 5 errors.
+[*] 1 fixable with `--fix` (4 unsafe fixes available with `--fix --unsafe-fixes`).

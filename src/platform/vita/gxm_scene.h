@@ -28,7 +28,12 @@
  * precompiled debug-ui GXP pair (float4 position + float2 uv in, mvp transform, textured
  * fragment), and duplicates the small block/patcher setup the menu already proved on
  * hardware.  It does not touch the menu's pipeline.
- */
+ *
+ * v53 (aot diagnostic-v53): the default skin weights are the original asset floats decoded
+ * by the complete FVF (scene_pack_skin_f32, 4 x f32 per mesh0 vertex, with direct node
+ * rows in scene_pack_skin).  The u8 weight bytes are a legacy bridge, not an input to
+ * asset skinning.  SELECT switches to a separate derived mode (nearest bone segments),
+ * which is logged as derived and never mixed with or called asset weights. */
 #ifndef MHGU_GXM_SCENE_H
 #define MHGU_GXM_SCENE_H
 
@@ -91,13 +96,21 @@ typedef struct GxmScenePack {
     const GxmSceneTexture *textures;
     unsigned int texture_count;
     /* v39 skin tables for meshes[0] (see scene_pack_data.h):
-       skin     one 8-byte row per meshes[0] vertex, in blob order:
-                4 x u8 node index + 4 x u8 weight (0 weight = slot unused)
+       skin     one 8-byte row per meshes[0] vertex, in blob order: 4 x u8 DIRECT node row
+                + 4 x u8 legacy bridge weight (0 weight = slot unused).  v53 asset
+                skinning does not consume the bridge weight.
+       skin_f32 v53: 4 x original f32 asset weight per meshes[0] vertex, blob order.
+                NULL, or a non-full asset count, means asset mode must be refused rather
+                than filled from another source.
        pivots   node_count xyz in raw mesh0 space -- v43: the centroid of the vertices
                 whose dominant weight names that node, never a fitted cloud
        parents  node_count parent indices, 255 = root (parents come before children)
        The motion this drives is procedural, never the asset animation. */
     const unsigned char *skin;
+    const float *skin_f32;
+    unsigned int weight_asset_vertices;
+    unsigned int weight_derived_vertices;
+    unsigned int weight_unknown_vertices;
     const float *pivots;
     const unsigned char *parents;
     unsigned int node_count;
@@ -155,6 +168,10 @@ typedef enum GxmSceneStatus {
  * centroids (all inside the raw mesh bbox) and the bone lines multiply mesh0's own model
  * matrix -- the skeleton and the surface are one chain with nothing inserted.  The motion
  * is generated at runtime; none of it is the asset's own animation.
+ *
+ * v53: mesh0 uses the original asset f32 weights by default, with the node ids taken
+ * directly from the scene_pack_skin rows.  SELECT switches to the explicitly separate
+ * derived mode; the log names the active source every time it changes.
  *
  * v41: the whole 3D content goes through one projection whose row 1 is negated (the device
  * showed the stage and the monster upside down), the pack's sky sheet is drawn first as a

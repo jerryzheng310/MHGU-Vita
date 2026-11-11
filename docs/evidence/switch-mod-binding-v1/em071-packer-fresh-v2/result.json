@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/switch-mod-binding-v1/em071-packer-fresh-v2",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "import pathlib,hashlib,json\nroot=pathlib.Path(\"/root/MHGU-Vita\"); p=root/\"tools/mhxx/ubc_pack.py\"; dest=root/\"build/vita-skin/original-binding-v1/packer-intermediate-before-pass3\"; dest.mkdir(parents=True,exist_ok=False); st=p.stat(); data=p.read_bytes()\nwith (dest/\"ubc_pack.py\").open(\"xb\") as f: f.write(data)\nr={\"path\":str(p),\"bytes\":len(data),\"sha256\":hashlib.sha256(data).hexdigest(),\"mtime_ns\":st.st_mtime_ns,\"snapshot\":str(dest/\"ubc_pack.py\"),\"state\":\"after pass2; automatic lint flags placeholder-free f-string; not generated or compiled\"}\nwith (dest/\"manifest.json\").open(\"x\") as f: json.dump(r,f,indent=2)\nprint(json.dumps(r))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1210729,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-11T15:35:29.602742Z",
+  "finished_utc": "2026-11-11T15:35:29.632810Z",
+  "elapsed_seconds": 0.029593,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 390,
+    "sha256": "d46d50ede592c019145baf49ab6be7638e858ae7d6c0f20b1e785a9c10a1588f"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

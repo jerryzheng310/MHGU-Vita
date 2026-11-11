@@ -1,0 +1,5 @@
+Traceback (most recent call last):
+  File "<string>", line 42, in <module>
+    assert 0<=n<N,(name,p["index"],k,n)
+           ^^^^^^
+TypeError: '<' not supported between instances of 'int' and 'NoneType'

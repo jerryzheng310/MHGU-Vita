@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/switch-mod-binding-v1/report-mode-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json,stat\np=Path(\"tools/mhxx/em071_binding_report.py\"); s=p.stat(); data=p.read_bytes(); d=Path(\"build/vita-skin/original-binding-v1/report-before-mode-fix\"); d.mkdir(parents=True,exist_ok=False)\nwith (d/p.name).open(\"xb\") as f:f.write(data)\nr={\"path\":str(p),\"sha256\":hashlib.sha256(data).hexdigest(),\"bytes\":len(data),\"mtime_ns\":s.st_mtime_ns,\"mode_before\":oct(stat.S_IMODE(s.st_mode)),\"change\":\"executable permission for shebang; bytes unchanged\"}\nwith (d/\"manifest.json\").open(\"x\") as f:json.dump(r,f,indent=2)\np.chmod(stat.S_IMODE(s.st_mode)|stat.S_IXUSR|stat.S_IXGRP|stat.S_IXOTH)\nassert p.read_bytes()==data\nprint(json.dumps(r));print(\"mode_after\",oct(stat.S_IMODE(p.stat().st_mode)))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1212690,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-11T15:47:27.774182Z",
+  "finished_utc": "2026-11-11T15:47:27.814934Z",
+  "elapsed_seconds": 0.039347,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 279,
+    "sha256": "fb19108f7be0b25800511be95d390b142ace0313485fefd241911af37018c94f"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

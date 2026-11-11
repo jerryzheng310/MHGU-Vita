@@ -1,0 +1,40 @@
+{
+  "status": "child_exit_nonzero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/switch-mod-binding-v1/em071-lint-v1",
+  "argv": [
+    "python3",
+    "-m",
+    "ruff",
+    "check",
+    "tools/mhxx/mod_skin.py",
+    "tools/mhxx/ubc_pack.py",
+    "tools/mhxx/em071_binding_report.py"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1212756,
+  "child_returncode": 1,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-11T15:47:40.751949Z",
+  "finished_utc": "2026-11-11T15:47:40.938101Z",
+  "elapsed_seconds": 0.18546,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 4575,
+    "sha256": "e928cf1689e61e2ca7212adc279c1fb9c9a6395904f469eb41154c20460a7dc8"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "1",
+  "launcher_exit": 1,
+  "shell": false,
+  "timeout_seconds": null
+}

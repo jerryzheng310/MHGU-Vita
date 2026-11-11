@@ -1,0 +1,44 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/switch-mod-binding-v1/em071-archive-v1",
+  "argv": [
+    "python3",
+    "tools/vita/gen_game.py",
+    "archive",
+    "--generated",
+    "build/mhgu-gen/switch-1.4-v10",
+    "--out",
+    "build/vita-aot-game/switch-1.4-v120",
+    "--cc",
+    "/usr/bin/clang-23",
+    "--jobs",
+    "4"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1216912,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-11T16:21:27.547977Z",
+  "finished_utc": "2026-11-11T16:30:26.383057Z",
+  "elapsed_seconds": 538.834593,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 103,
+    "sha256": "55a1a46b8a44de690522c4d2b71acd2b6949b467016c7389b3307b4d11e4d6c3"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

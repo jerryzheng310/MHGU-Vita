@@ -10,8 +10,9 @@
 // still a mosaic.  The pack is down to two textures (monster + ground).
 //
 // The same monster on the map ground, textured with the original Switch BC block bytes and
-// drawn with depth through GXM, with 55 weight-derived bone segments over the body and 1,468
-// weighted vertices posed on the CPU every frame.
+// drawn with depth through GXM, with 55 weight-derived bone segments over the body and all
+// 10,512 mesh0 vertices posed from the original FVF f32 asset weights (SELECT switches to a
+// separately logged derived mode).
 //
 // The offline converter (tools/mhxx/ubc_pack.py) decodes the MOD geometry and copies the
 // original BC3 level-0 bytes out of the romfs arcs; this entry embeds that pack
@@ -31,6 +32,12 @@
 // 97,450 triangles sharing one union model matrix) and the one projection whose row 1 is
 // negated (proj[5] = -proj[5], "projection y-flipped") still orients meshes, stage and bones
 // alike.
+//
+// v53: asset weights are now the main path.  Every mesh0 vertex has the original f32 weight
+// row decoded from its complete FVF (direct node rows, no u8 round).  The old nearest-two-
+// bone fill for the vertices the old decoder missed is only an explicit SELECT mode and is
+// logged as derived, never called asset.  Pivots are still the fitted chain-fit table with
+// default variant 7; the LMT curves remain undecoded and the motion remains procedural.
 //
 // Note: this build deliberately carries the verification assets inside the executable, so
 // the VPK holds game data.  That is a diagnostic exception to the "VPK carries only the
@@ -135,6 +142,10 @@ static const GxmScenePack gs_pack = {
     scene_pack_textures,
     scene_pack_texture_count,
     (const unsigned char *)scene_pack_skin,
+    &scene_pack_skin_f32[0][0],
+    scene_pack_weight_asset_vertices,
+    scene_pack_weight_derived_vertices,
+    scene_pack_weight_unknown_vertices,
     &scene_pack_pivots[0][0],
     scene_pack_node_parent,
     scene_pack_node_count,
@@ -167,20 +178,23 @@ int main(void)
 {
     GxmSceneStatus st;
 
-    aot_log("[aot-main] aot diagnostic-v52 scene probe (the whole body is bound: the 9044\n");
-    aot_log("[aot-main] vertices with no asset skin row now use weights DERIVED from the active\n");
-    aot_log("[aot-main] skeleton, nearest two bones by 1/d -- derived, not asset weights).  CROSS\n");
-    aot_log("[aot-main] freezes the motion, R1/L1 variant, SQUARE source, TRIANGLE edges)\n");
-    aot_log("[aot-main] pack: %u bytes, %u meshes, %u textures, skin %u rows / %u skinned / %u nodes\n",
+    aot_log("[aot-main] aot diagnostic-v53 scene probe (asset weights are the main path:\n");
+    aot_log("[aot-main] all 10,512 mesh0 vertices carry original f32 weights decoded by their\n");
+    aot_log("[aot-main] complete FVF; direct node rows, no u8 round.  SELECT switches to the\n");
+    aot_log("[aot-main] DERIVED nearest-two-bone mode, logged as derived, never called asset.\n");
+    aot_log("[aot-main] CROSS freezes, R1/L1 variant, SQUARE source, TRIANGLE edges, L+R+START exits)\n");
+    aot_log("[aot-main] pack: %u bytes, %u meshes, %u textures, skin %u rows / %u asset / %u derived / %u unknown / %u nodes\n",
             scene_pack_blob_bytes, scene_pack_mesh_count, scene_pack_texture_count,
-            scene_pack_skin_vertices, scene_pack_skinned_vertices, scene_pack_node_count);
-    aot_log("[aot-main] animation: procedural, NOT the asset motion (pivots from weighted "
-            "vertices)\n");
-    aot_log("[aot-main] v46: %u texture bindings from the MRL (sky texture %u over %u "
+            scene_pack_skin_vertices, scene_pack_weight_asset_vertices,
+            scene_pack_weight_derived_vertices, scene_pack_weight_unknown_vertices,
+            scene_pack_node_count);
+    aot_log("[aot-main] animation: procedural, NOT the asset motion (chain-fit pivots, default "
+            "variant 7; derived weights are not asset weights)\n");
+    aot_log("[aot-main] v53: %u texture bindings from the MRL (sky texture %u over %u "
             "prims), %u sheets truncated by the plan (0 = every referenced sheet is in the "
             "pack)\n", scene_pack_texture_bindings, scene_pack_sky_texture,
             scene_pack_sky_prims, scene_pack_textures_truncated);
-    aot_log("[aot-main] v46: pivots %u measured / %u inherited / %u bbox centre; stage %u "
+    aot_log("[aot-main] v53: pivots %u measured / %u inherited / %u bbox centre; stage %u "
             "MODs merged (%u truncated); stage uv rule: %s over %u prims (%u derived)\n",
             scene_pack_pivot_direct, scene_pack_pivot_from_ancestor,
             scene_pack_pivot_bbox_center, scene_pack_stage_mods,
@@ -195,7 +209,8 @@ int main(void)
         return 2;
     }
     aot_log("[aot-main] ubc3 scene shown: original Switch BC bytes sampled by GXM on real "
-            "MOD geometry; the moving skeleton and surface are procedural, not asset motion\n");
+            "MOD geometry; asset f32 weights drive the body with procedural motion, not the "
+            "asset animation\n");
     fflush(stderr);
     return 0;
 }

@@ -9,9 +9,9 @@ Inputs (read-only):
   <arc-root>/stage/m17d/a01.arc  largest MOD\\0 member and the largest TEX\\0
                                  member whose header format id is BC3
   build/vita-skin/em071_00.skin.json (read-only)
-                                 the verified MOD node tree + per-vertex skin from
-                                 tools/mhxx/mod_skin.py: 56 nodes, 12 skinned prims,
-                                 1,468 weighted vertex slots
+                                 the verified MOD node tree + per-vertex asset skin from
+                                 tools/mhxx/mod_skin.py: 56 nodes, 69 prims / 10,512
+                                 vertices, every prim decoded by its complete FVF
 
 Outputs (the only files this tool writes):
 
@@ -28,14 +28,18 @@ device and no sky sheet is stored.
 
 The v39 header also carries the skin tables for mesh 0:
 
-  scene_pack_skin[vertex_count][8]   4 x u8 node index + 4 x u8 weight per blob row
-  scene_pack_pivots[56][3]           v43: the centroid of each node's dominant-weight
-                                     vertices, in raw mesh space; a node that owns no
-                                     vertex takes its nearest such ancestor's position
-                                     (scene_pack_pivot_direct / _from_ancestor /
-                                     _bbox_center count the three cases, and every row
-                                     is checked to be inside the mesh raw bbox)
-  scene_pack_node_parent[56]         parent node index, 255 = root
+  scene_pack_skin[vertex_count][8]    4 x u8 direct node row + 4 x u8 BRIDGE weight
+                                      (kept for older readers; the asset path uses
+                                      the f32 table below, never the bridge)
+  scene_pack_skin_f32[vertex_count][4] v53: the original float weights, one row per
+                                      blob vertex; zero-weight slots are 0.0f
+  scene_pack_pivots[56][3]            v43: the centroid of each node's dominant-weight
+                                      vertices, in raw mesh space; a node that owns no
+                                      vertex takes its nearest such ancestor's position
+                                      (scene_pack_pivot_direct / _from_ancestor /
+                                      _bbox_center count the three cases, and every row
+                                      is checked to be inside the mesh raw bbox)
+  scene_pack_node_parent[56]          parent node index, 255 = root
 
 The motion is procedural; it is not the asset's own animation (the LMT curves are
 not decoded).
@@ -94,8 +98,11 @@ DEFAULT_ARC_ROOT = Path('/root/MHGU-Vita/references/repacks/switch_pack/updated/
 DEFAULT_OUT_DIR = REPO / 'build/vita-ubc-scene/pack-v1'
 DEFAULT_HEADER = REPO / 'src/platform/vita/scene_pack_data.h'
 DEFAULT_SKIN = REPO / 'build/vita-skin/em071_00.skin.json'
-SKIN_STRIDE_OUT = 8          # 4 x u8 node index + 4 x u8 weight
+SKIN_STRIDE_OUT = 8          # 4 x u8 direct node row + 4 x u8 legacy bridge weight
+SKIN_F32_STRIDE = 16         # 4 x f32 original asset weight per vertex
 SKIN_WEIGHT_SUM = 255
+SKIN_WEIGHT_NEG_TOL = 1e-6
+SKIN_WEIGHT_SUM_TOL = 1e-5
 NODE_PARENT_ROOT = 255
 
 MOD_MAGIC = b'MOD\0'
@@ -290,6 +297,22 @@ def fmt_float(value: float) -> str:
     if 'e' not in text and 'E' not in text and '.' not in text:
         text += '.0'
     return text + 'f'
+
+
+def fmt_weight_f32(value: float) -> str:
+    """A weight literal for a `float` table that round-trips the TARGET f32, not the source double.
+
+    The skin JSON carries the source value as a double (128/255 is 0.5019607843137255) while
+    the C table is `float`, so the compiler rounds whatever literal it is given to the nearest
+    f32.  Formatting the double directly printed '.501960784f', whose f32 is 0x3f008080, but
+    the asset's own f32 is 0x3f008081 -- one ULP away, on 185 weight literals.  Round to f32
+    first (struct pack/unpack is IEEE round-to-nearest, the same cast the compiler does) and
+    only then format: nine significant digits round-trip ANY float32 value, so the literal the
+    compiler sees lands back on that exact f32.  The guarantee is about f32 values; it does
+    not hold for arbitrary doubles, which is why fmt_float() stays as it is for the geometry,
+    UV, texture, pivot and model tables, and only scene_pack_skin_f32 uses this.
+    """
+    return fmt_float(struct.unpack('<f', struct.pack('<f', value))[0])
 
 
 # --------------------------------------------------------------------------------------
@@ -1756,7 +1779,7 @@ class SkinTables:
     parents: list[int]
     depths: list[int]
     pivots: list[tuple[float, float, float]]
-    rows: bytearray             # node_count_vertices * 8: 4 x u8 node index + 4 x u8 weight
+    rows: bytearray             # node_count_vertices * 8: 4 x u8 node row + 4 x u8 bridge
     skinned: int
     fit: dict
     checks: dict
@@ -1767,23 +1790,33 @@ class SkinTables:
     # the host baking one guess -- see gs_pivots_build in gxm_scene.c.
     chain: list[tuple[float, float, float]]
     mesh_bbox: tuple[tuple[float, float, float], tuple[float, float, float]]
+    # v53: original f32 weights, one four-slot row per mesh0 vertex; the pack never derives
+    # or fills a weight.  asset + derived + unknown == the vertex count.
+    weights_f32: list[float]
+    asset_vertices: int
+    derived_vertices: int
+    unknown_vertices: int
+    weight_layouts: dict
+    weight_stats: dict
 
 
 def load_skin_tables(path: Path, monster: MeshBuild, mod: ModInfo,
                      raw_mod: bytes | None = None) -> SkinTables:
     """Read the verified skin JSON and turn it into the flat tables the C header carries.
 
-    Two facts this function enforces instead of assuming:
-      * the per-vertex quads in the JSON are BLOCK indices (0..559), not node indices;
-        blocks[i].nodeId resolves them to the 0..55 node space the pivots live in;
+    Facts this function enforces instead of assuming:
+      * the per-vertex ids in the JSON are DIRECT node rows (0..55), not block rows;
+        no blocks[id].nodeId permutation is applied anywhere;
       * the JSON's per-prim vertex ranges restart per prim (they equal prim.vertexStart),
         while the pack blob is one concatenated row per mesh vertex -- the row of a
-        vertex is monster.prim_base[prim] + k, never the JSON vertex_start alone.
+        vertex is monster.prim_base[prim] + k, never the JSON vertex_start alone;
+      * weights_f32 is required.  A JSON from the old 4u8-only decoder is refused, so a
+        partial table cannot be passed off as an asset weight table.
 
     v43: when `raw_mod` is given, the JSON is re-decoded straight out of the MOD with
-    tools/mhxx/mod_skin.py's decode_skin() and the two must agree byte for byte (nodes,
-    blocks, prims and every per-vertex 4+4 weight quad).  The pivots are then computed
-    from the packed rows themselves, so "same data" is a check, not a comment.
+    tools/mhxx/mod_skin.py's decode_skin() and the two must agree (nodes, blocks, prims and
+    every per-vertex 4+4 weight row).  The packer itself derives no weights: asset rows
+    come from the file, and the renderer's derived mode is a separate runtime choice.
     """
     try:
         raw = path.read_bytes()
@@ -1866,8 +1899,16 @@ def load_skin_tables(path: Path, monster: MeshBuild, mod: ModInfo,
     if any(not isinstance(p, list) or len(p) != 3 for p in points):
         raise PackError(f'{path}: rest_translation_world missing from a joint')
     rows = bytearray(len(monster.verts) * SKIN_STRIDE_OUT)
+    weights_f32 = [0.0] * (len(monster.verts) * 4)
     covered: set[int] = set()
     entry_manifest = []
+    layouts: dict[str, dict] = {}
+    outside_group = 0
+    outside_examples: list[dict] = []
+    max_sum_residual = 0.0
+    min_weight = 1.0
+    max_weight = 0.0
+    positive_slots = zero_slots = 0
     prims_by_index = {prim.index: prim for prim in mod.prims}
     for entry in data.get('skin', []):
         prim_index = entry.get('prim')
@@ -1886,49 +1927,113 @@ def load_skin_tables(path: Path, monster: MeshBuild, mod: ModInfo,
         if entry.get('vertex_start') != prim.vertex_start:
             raise PackError(f'{path}: prim {prim_index} skin vertex_start '
                             f'{entry.get("vertex_start")} != {prim.vertex_start}')
+        if entry.get('fvf') != prim.u20:
+            raise PackError(f'{path}: prim {prim_index} skin FVF {entry.get("fvf")!r} != '
+                            f'prim +0x14 {prim.u20:#010x}')
         indices = entry.get('indices')
         weights = entry.get('weights')
+        f32_rows = entry.get('weights_f32')
         if not isinstance(indices, list) or not isinstance(weights, list) or \
                 len(indices) != count or len(weights) != count:
             raise PackError(f'{path}: prim {prim_index} skin arrays do not hold {count} rows')
+        if not isinstance(f32_rows, list) or len(f32_rows) != count:
+            raise PackError(f'{path}: prim {prim_index} lacks weights_f32; regenerate the JSON '
+                            'with the FVF asset decoder in tools/mhxx/mod_skin.py')
         group = set(entry.get('blockIds') or [])
+        family = str(entry.get('family') or 'unknown')
+        prim_outside = 0
         for k in range(count):
             row = base + k
             if row in covered:
                 raise PackError(f'{path}: vertex row {row} is covered twice')
             covered.add(row)
             ids = indices[k]
-            w = weights[k]
-            if not isinstance(ids, list) or not isinstance(w, list) or \
-                    len(ids) != 4 or len(w) != 4:
+            bridge = weights[k]
+            fw = f32_rows[k]
+            if not isinstance(ids, list) or not isinstance(bridge, list) or \
+                    len(ids) != 4 or len(bridge) != 4:
                 raise PackError(f'{path}: prim {prim_index} vertex {k} is not 4+4 slots')
-            if sum(w) != SKIN_WEIGHT_SUM:
-                raise PackError(f'{path}: prim {prim_index} vertex {k} weights sum '
-                                f'{sum(w)}, expected {SKIN_WEIGHT_SUM}')
+            if not isinstance(fw, list) or len(fw) != 4 or \
+                    any(not isinstance(x, (int, float)) for x in fw):
+                raise PackError(f'{path}: prim {prim_index} vertex {k} weights_f32 is not '
+                                'four numbers')
+            if any(not math.isfinite(x) for x in fw):
+                raise PackError(f'{path}: prim {prim_index} vertex {k} has a non-finite '
+                                f'weight {fw}')
+            if any(x < -SKIN_WEIGHT_NEG_TOL for x in fw):
+                raise PackError(f'{path}: prim {prim_index} vertex {k} weight below '
+                                f'-{SKIN_WEIGHT_NEG_TOL:g}: {fw}')
+            total = sum(fw)
+            if abs(total - 1.0) > SKIN_WEIGHT_SUM_TOL:
+                raise PackError(f'{path}: prim {prim_index} vertex {k} float weight sum '
+                                f'{total!r} outside 1 +/- {SKIN_WEIGHT_SUM_TOL:g}')
+            if sum(bridge) != SKIN_WEIGHT_SUM:
+                raise PackError(f'{path}: prim {prim_index} vertex {k} legacy bridge sums '
+                                f'{sum(bridge)}, expected {SKIN_WEIGHT_SUM}')
+            max_sum_residual = max(max_sum_residual, abs(total - 1.0))
+            min_weight = min(min_weight, min(fw))
+            max_weight = max(max_weight, max(fw))
+            zero_slots += sum(1 for x in fw if x == 0.0)
             for j in range(4):
-                if w[j] == 0:
+                value = float(fw[j])
+                if value == 0.0:
                     continue
-                block_index = ids[j]
-                if not isinstance(block_index, int) or not 0 <= block_index < len(blocks):
-                    raise PackError(f'{path}: prim {prim_index} vertex {k} block '
-                                    f'{block_index!r} out of the {len(blocks)}-block table')
-                if block_index not in group:
-                    raise PackError(f'{path}: prim {prim_index} vertex {k} block '
-                                    f'{block_index} is outside the prim block group')
-                node = blocks[block_index].get('nodeId')
+                node = ids[j]
                 if not isinstance(node, int) or not 0 <= node < node_count:
-                    raise PackError(f'{path}: block {block_index} nodeId {node!r} is not '
-                                    f'in 0..{node_count - 1}')
+                    raise PackError(f'{path}: prim {prim_index} vertex {k} names node '
+                                    f'{node!r}, outside 0..{node_count - 1}')
+                if not isinstance(bridge[j], int) or not 0 <= bridge[j] <= SKIN_WEIGHT_SUM:
+                    raise PackError(f'{path}: prim {prim_index} vertex {k} bridge weight '
+                                    f'{bridge[j]!r} is not 0..{SKIN_WEIGHT_SUM}')
+                if value > 0.0:
+                    positive_slots += 1
+                    if node not in group:
+                        outside_group += 1
+                        prim_outside += 1
+                        if len(outside_examples) < 8:
+                            outside_examples.append({'prim': prim_index, 'vertex': k,
+                                                     'slot': j, 'node': node})
                 rows[row * SKIN_STRIDE_OUT + j] = node
-                rows[row * SKIN_STRIDE_OUT + 4 + j] = w[j]
+                rows[row * SKIN_STRIDE_OUT + 4 + j] = bridge[j]
+                weights_f32[row * 4 + j] = value
+        stats = layouts.setdefault(family, {
+            'prims': 0, 'vertices': 0, 'fvfs': [], 'positive_slots': 0,
+            'outside_block_group': 0})
+        stats['prims'] += 1
+        stats['vertices'] += count
+        stats['positive_slots'] += sum(1 for row in f32_rows for x in row if x > 0.0)
+        stats['outside_block_group'] += prim_outside
+        if entry.get('fvf') not in stats['fvfs']:
+            stats['fvfs'].append(entry.get('fvf'))
+            stats['fvfs'].sort()
         entry_manifest.append({'prim': prim_index, 'row_start': base, 'count': count,
-                               'blocks_in_group': len(group)})
+                               'fvf': entry.get('fvf'), 'family': family,
+                               'blocks_in_group': len(group),
+                               'positive_slots_outside_block_group': prim_outside})
 
     skinned = sum(1 for i in range(len(monster.verts))
-                  if any(rows[i * SKIN_STRIDE_OUT + 4 + j] for j in range(4)))
+                  if any(weights_f32[i * 4 + j] != 0.0 for j in range(4)))
     if skinned != len(covered):
         raise PackError(f'{path}: {skinned} rows carry weight, {len(covered)} rows were '
-                        f'filled; a skinned row lost its weights')
+                        'filled; a covered row has no weight')
+    unknown_vertices = len(monster.verts) - len(covered)
+    if unknown_vertices or skinned != len(monster.verts):
+        raise PackError(f'{path}: asset weights cover {skinned}/{len(monster.verts)} mesh0 '
+                        f'vertices ({unknown_vertices} unknown); refusing a partial asset '
+                        'table instead of shipping a silent derived fallback (the runtime '
+                        'SELECT derived path remains a separate choice)')
+    weight_stats = {
+        'source': 'asset',
+        'sum_tolerance': SKIN_WEIGHT_SUM_TOL,
+        'negative_tolerance': SKIN_WEIGHT_NEG_TOL,
+        'max_sum_residual': max_sum_residual,
+        'min_weight': min_weight,
+        'max_weight': max_weight,
+        'positive_slots': positive_slots,
+        'zero_slots': zero_slots,
+        'positive_slots_outside_block_group': outside_group,
+        'outside_block_group_examples': outside_examples,
+    }
 
     # ---- v43 pivots: centroid of each node's dominant-weight vertices ----------------
     # `rows` is the packed table itself, and monster.verts is the mesh0 vertex block the
@@ -1937,14 +2042,14 @@ def load_skin_tables(path: Path, monster: MeshBuild, mod: ModInfo,
     sums: dict[int, list[float]] = {}
     counts: dict[int, int] = {}
     for index, vert in enumerate(monster.verts):
-        row = rows[index * SKIN_STRIDE_OUT:(index + 1) * SKIN_STRIDE_OUT]
-        best_weight = 0
+        fw = weights_f32[index * 4:(index + 1) * 4]
+        best_weight = 0.0
         best_node = None
         for j in range(4):
-            weight = row[4 + j]
+            weight = fw[j]
             if weight > best_weight:
                 best_weight = weight
-                best_node = row[j]
+                best_node = rows[index * SKIN_STRIDE_OUT + j]
         if best_node is None:
             continue
         acc = sums.setdefault(best_node, [0.0, 0.0, 0.0])
@@ -2009,7 +2114,7 @@ def load_skin_tables(path: Path, monster: MeshBuild, mod: ModInfo,
         'target_bbox': bbox_dict(mlo, mhi),
         'pivot_space': 'raw mesh0 space, before scene_pack_meshes[0].model',
         'rule': 'pivots from weighted vertices (dominant node per vertex, mean position)',
-        'source': 'the same per-vertex table as scene_pack_skin (this function\'s `rows`)',
+        'source': 'scene_pack_skin_f32 (this function\'s `weights_f32`)',
         'direct_nodes': direct_nodes,
         'from_ancestor_nodes': ancestor_nodes,
         'bbox_center_nodes': bbox_nodes,
@@ -2022,11 +2127,25 @@ def load_skin_tables(path: Path, monster: MeshBuild, mod: ModInfo,
                  'all of them land inside the mesh bbox.  The motion is procedural, not the '
                  'asset animation.'),
     }
+    direct_node_rows_valid = all(
+        any(weights_f32[row * 4 + j] != 0.0 for j in range(4))
+        and all(rows[row * SKIN_STRIDE_OUT + j] < node_count
+                for j in range(4) if weights_f32[row * 4 + j] != 0.0)
+        for row in range(len(monster.verts)))
+    bridge_sums_255 = all(
+        sum(rows[row * SKIN_STRIDE_OUT + 4:row * SKIN_STRIDE_OUT + 8]) == SKIN_WEIGHT_SUM
+        for row in range(len(monster.verts)))
     checks = {
         'rows_equal_mesh0_vertex_count': len(rows) == SKIN_STRIDE_OUT * len(monster.verts),
-        'weight_sums_255': True,
-        'block_indices_inside_prim_groups': True,
-        'nodes_in_range': True,
+        'f32_rows_equal_mesh0_vertex_count': len(weights_f32) == 4 * len(monster.verts),
+        'float_weight_sums_unit_tolerance': max_sum_residual <= SKIN_WEIGHT_SUM_TOL,
+        'float_weights_finite_and_non_negative': min_weight >= -SKIN_WEIGHT_NEG_TOL,
+        'direct_node_rows_valid': direct_node_rows_valid,
+        'legacy_bridge_sums_255': bridge_sums_255,
+        'positive_slots_outside_block_group': outside_group,
+        'asset_vertices': skinned,
+        'derived_vertices': 0,
+        'unknown_vertices': unknown_vertices,
         'parents_before_children': all(p == NODE_PARENT_ROOT or p < i
                                        for i, p in enumerate(parents)),
         'single_root': roots == 1,
@@ -2042,43 +2161,80 @@ def load_skin_tables(path: Path, monster: MeshBuild, mod: ModInfo,
                       skinned, fit, checks, [j.get('id') for j in joints],
                       entry_manifest, chain,
                       ((float(mlo[0]), float(mlo[1]), float(mlo[2])),
-                       (float(mhi[0]), float(mhi[1]), float(mhi[2]))))
+                       (float(mhi[0]), float(mhi[1]), float(mhi[2]))),
+                      weights_f32, skinned, 0, unknown_vertices, layouts, weight_stats)
 
 def check_skin_tables(skin: SkinTables, vertex_count: int) -> tuple[list[str], dict]:
     """Re-read the finished tables the way the C side will and report every mismatch."""
     errors = []
-    stats = {'rows': 0, 'skinned': 0, 'weight_sums_255': True, 'nodes_in_range': True,
-             'rows_equal_vertex_count': False, 'parents_ok': True, 'pivots_finite': True,
-             'pivots_inside_mesh_bbox': True}
+    stats = {'rows': 0, 'skinned': 0, 'asset_vertices': 0, 'derived_vertices': 0,
+             'unknown_vertices': 0, 'float_weight_sums_unit': True,
+             'float_weights_finite': True, 'float_weights_non_negative': True,
+             'nonzero_nodes_in_range': True, 'bridge_sums_255': True,
+             'rows_equal_vertex_count': False, 'f32_rows_equal_vertex_count': False,
+             'parents_ok': True, 'pivots_finite': True,
+             'pivots_inside_mesh_bbox': True,
+             'positive_slots_outside_block_group': 0}
     if len(skin.rows) != vertex_count * SKIN_STRIDE_OUT:
         errors.append(f'skin: {len(skin.rows)} bytes for {vertex_count} vertices, expected '
                       f'{vertex_count * SKIN_STRIDE_OUT}')
     else:
         stats['rows_equal_vertex_count'] = True
     stats['rows'] = len(skin.rows) // SKIN_STRIDE_OUT
+    if len(skin.weights_f32) != vertex_count * 4:
+        errors.append(f'skin: f32 table holds {len(skin.weights_f32)} floats for '
+                      f'{vertex_count} vertices, expected {vertex_count * 4}')
+    else:
+        stats['f32_rows_equal_vertex_count'] = True
     if len(skin.pivots) != skin.node_count:
         errors.append(f'skin: {len(skin.pivots)} pivots for {skin.node_count} nodes')
     if len(skin.parents) != skin.node_count:
         errors.append(f'skin: {len(skin.parents)} parents for {skin.node_count} nodes')
-    for i in range(stats['rows']):
+    for i in range(vertex_count):
         row = skin.rows[i * SKIN_STRIDE_OUT:(i + 1) * SKIN_STRIDE_OUT]
-        weights = row[4:8]
-        if not any(weights):
-            if any(row[0:4]):
-                stats['nodes_in_range'] = False
+        fw = skin.weights_f32[i * 4:(i + 1) * 4]
+        if len(fw) != 4:
             continue
-        stats['skinned'] += 1
-        if sum(weights) != SKIN_WEIGHT_SUM:
-            stats['weight_sums_255'] = False
-        if any(row[j] >= skin.node_count for j in range(4)):
-            stats['nodes_in_range'] = False
+        if any(not math.isfinite(x) for x in fw):
+            stats['float_weights_finite'] = False
+        if any(x < -SKIN_WEIGHT_NEG_TOL for x in fw):
+            stats['float_weights_non_negative'] = False
+        total = sum(fw)
+        if abs(total - 1.0) > SKIN_WEIGHT_SUM_TOL:
+            stats['float_weight_sums_unit'] = False
+        if any(x != 0.0 for x in fw):
+            stats['skinned'] += 1
+            if any(row[j] >= skin.node_count for j, x in enumerate(fw) if x != 0.0):
+                stats['nonzero_nodes_in_range'] = False
+        if sum(row[4:8]) != SKIN_WEIGHT_SUM:
+            stats['bridge_sums_255'] = False
     if stats['skinned'] != skin.skinned:
         errors.append(f'skin: {stats["skinned"]} weighted rows in the table, loader said '
                       f'{skin.skinned}')
-    if not stats['weight_sums_255']:
-        errors.append('skin: a weighted row does not sum to 255')
-    if not stats['nodes_in_range']:
-        errors.append('skin: a slot names a node outside 0..node_count-1')
+    if not stats['float_weights_finite']:
+        errors.append('skin: a float weight is not finite')
+    if not stats['float_weights_non_negative']:
+        errors.append('skin: a float weight is below the negative tolerance')
+    if not stats['float_weight_sums_unit']:
+        errors.append('skin: a float weight row does not sum to 1 within tolerance')
+    if not stats['nonzero_nodes_in_range']:
+        errors.append('skin: a non-zero float weight names a node outside 0..node_count-1')
+    if not stats['bridge_sums_255']:
+        errors.append('skin: a legacy u8 bridge row does not sum to 255')
+    stats['asset_vertices'] = skin.asset_vertices
+    stats['derived_vertices'] = skin.derived_vertices
+    stats['unknown_vertices'] = skin.unknown_vertices
+    if skin.unknown_vertices != 0:
+        errors.append(f'skin: {skin.unknown_vertices} mesh0 vertices have no asset weight '
+                      'table; the em071 asset path refuses a partial table')
+    if skin.asset_vertices != vertex_count:
+        errors.append(f'skin: asset weights cover {skin.asset_vertices}/{vertex_count} '
+                      'mesh0 vertices; the em071 asset path requires all of them')
+    stats['positive_slots_outside_block_group'] = skin.weight_stats.get(
+        'positive_slots_outside_block_group', 0)
+    if skin.asset_vertices + skin.derived_vertices + skin.unknown_vertices != vertex_count:
+        errors.append(f'skin: asset {skin.asset_vertices} + derived {skin.derived_vertices} '
+                      f'+ unknown {skin.unknown_vertices} != {vertex_count} vertices')
     for i, p in enumerate(skin.parents):
         if p != NODE_PARENT_ROOT and not 0 <= p < i:
             stats['parents_ok'] = False
@@ -2100,7 +2256,7 @@ def check_skin_tables(skin: SkinTables, vertex_count: int) -> tuple[list[str], d
 
 
 def parse_skin_header(text: str):
-    """Read the four skin tables back out of the generated C header text."""
+    """Read the skin tables back out of the generated C header text."""
     head = re.search(r'scene_pack_skin\[(\d+)\]\[8\] = \{(.*?)\n\};', text, re.DOTALL)
     if not head:
         raise PackError('generated header: scene_pack_skin initializer not found')
@@ -2114,6 +2270,20 @@ def parse_skin_header(text: str):
     if len(rows) != rows_count * 8:
         raise PackError(f'generated header: scene_pack_skin holds {len(rows)} bytes, '
                         f'{rows_count} rows say {rows_count * 8}')
+    f32 = re.search(r'scene_pack_skin_f32\[(\d+)\]\[4\] = \{(.*?)\n\};', text, re.DOTALL)
+    if not f32:
+        raise PackError('generated header: scene_pack_skin_f32 initializer not found')
+    f32_count = int(f32.group(1))
+    f32_rows = []
+    for match in re.finditer(r'\{([^}]*)\}', f32.group(2)):
+        values = [float(token.strip().rstrip('f'))
+                  for token in match.group(1).split(',') if token.strip()]
+        if len(values) != 4:
+            raise PackError('generated header: a scene_pack_skin_f32 row is not four floats')
+        f32_rows.append(tuple(values))
+    if len(f32_rows) != f32_count or f32_count != rows_count:
+        raise PackError(f'generated header: scene_pack_skin_f32 has {len(f32_rows)} rows, '
+                        f'array says {f32_count}, scene_pack_skin says {rows_count}')
     piv = re.search(r'scene_pack_pivots\[(\d+)\]\[3\] = \{(.*?)\n\};', text, re.DOTALL)
     if not piv:
         raise PackError('generated header: scene_pack_pivots initializer not found')
@@ -2132,12 +2302,15 @@ def parse_skin_header(text: str):
     scalars = {}
     for name in ('scene_pack_skin_vertices', 'scene_pack_node_count',
                  'scene_pack_skinned_vertices', 'scene_pack_pivot_direct',
-                 'scene_pack_pivot_from_ancestor', 'scene_pack_pivot_bbox_center'):
+                 'scene_pack_pivot_from_ancestor', 'scene_pack_pivot_bbox_center',
+                 'scene_pack_weight_asset_vertices',
+                 'scene_pack_weight_derived_vertices',
+                 'scene_pack_weight_unknown_vertices'):
         match = re.search(name + r' = (\d+)u;', text)
         if not match:
             raise PackError(f'generated header: {name} not found')
         scalars[name] = int(match.group(1))
-    return rows_count, rows, piv_count, pivots, parents, scalars
+    return rows_count, rows, f32_count, f32_rows, piv_count, pivots, parents, scalars
 
 
 # --------------------------------------------------------------------------------------
@@ -2252,9 +2425,11 @@ def c_header(blob: bytearray, meshes: list[MeshBuild], textures: list[TexInfo],
         (f'static const unsigned int scene_pack_pivot_bbox_center = '
          f'{stage["pivot_bbox_center"]}u;'),
         '',
-        ('/* v39 skin tables.  One row per scene_pack_meshes[0] vertex, in blob order:\n'
-         '   4 x u8 node index + 4 x u8 weight; slots with weight 0 hold node 0.  The\n'
-         '   motion on screen is procedural, not the asset animation. */'),
+        ('/* v53 skin tables.  One row per scene_pack_meshes[0] vertex, in blob order.\n'
+         '   scene_pack_skin keeps 4 x u8 DIRECT node rows + 4 x u8 BRIDGE weights for\n'
+         '   older readers; zero bridge weights are never a source for the runtime.\n'
+         '   scene_pack_skin_f32 is the asset path: 4 original float weights per row,\n'
+         '   never a u8 round.  The motion on screen is procedural, not asset animation. */'),
         (f'static const unsigned char scene_pack_skin[{len(skin.rows) // SKIN_STRIDE_OUT}]'
          '[8] = {'),
     ]
@@ -2263,6 +2438,20 @@ def c_header(blob: bytearray, meshes: list[MeshBuild], textures: list[TexInfo],
         lines.append('    { ' + ', '.join(str(value) for value in values) + ' },')
     lines += [
         '};',
+        (f'static const float scene_pack_skin_f32[{len(skin.weights_f32) // 4}]'
+         '[4] = {'),
+    ]
+    for row in range(len(skin.weights_f32) // 4):
+        values = skin.weights_f32[row * 4:(row + 1) * 4]
+        lines.append('    { ' + ', '.join(fmt_weight_f32(value) for value in values) + ' },')
+    lines += [
+        '};',
+        (f'static const unsigned int scene_pack_weight_asset_vertices = '
+         f'{skin.asset_vertices}u;'),
+        (f'static const unsigned int scene_pack_weight_derived_vertices = '
+         f'{skin.derived_vertices}u;'),
+        (f'static const unsigned int scene_pack_weight_unknown_vertices = '
+         f'{skin.unknown_vertices}u;'),
         f'static const float scene_pack_pivots[{skin.node_count}][3] = {{',
     ]
     for pivot in skin.pivots:
@@ -2574,7 +2763,8 @@ def reverse_parse(header_path: Path, pack_path: Path, meshes: list[MeshBuild],
     # tables byte for byte.  This is the check that the header the C compiler sees really
     # carries the mapping the packer validated.
     try:
-        rows_count, rows, piv_count, pivots, parents, scalars = parse_skin_header(text)
+        rows_count, rows, f32_count, f32_rows, piv_count, pivots, parents, scalars = \
+            parse_skin_header(text)
     except PackError as exc:
         errors.append(f'reverse: {exc}')
         return errors
@@ -2583,6 +2773,17 @@ def reverse_parse(header_path: Path, pack_path: Path, meshes: list[MeshBuild],
                       f'{len(skin.rows) // SKIN_STRIDE_OUT}')
     if bytes(rows) != bytes(skin.rows):
         errors.append('reverse: scene_pack_skin bytes differ from the skin table')
+    expected_f32 = len(skin.weights_f32) // 4
+    if f32_count != expected_f32 or len(f32_rows) != expected_f32:
+        errors.append(f'reverse: scene_pack_skin_f32 has {f32_count}/{len(f32_rows)} rows, '
+                      f'expected {expected_f32}')
+    else:
+        for i, row in enumerate(f32_rows):
+            want = skin.weights_f32[i * 4:(i + 1) * 4]
+            if any(struct.pack('<f', a) != struct.pack('<f', b)
+                   for a, b in zip(row, want, strict=True)):
+                errors.append(f'reverse: scene_pack_skin_f32 row {i} differs')
+                break
     if piv_count != skin.node_count or len(pivots) != skin.node_count:
         errors.append(f'reverse: scene_pack_pivots has {piv_count}/{len(pivots)} rows, '
                       f'expected {skin.node_count}')
@@ -2597,6 +2798,9 @@ def reverse_parse(header_path: Path, pack_path: Path, meshes: list[MeshBuild],
         'scene_pack_skin_vertices': len(skin.rows) // SKIN_STRIDE_OUT,
         'scene_pack_node_count': skin.node_count,
         'scene_pack_skinned_vertices': skin.skinned,
+        'scene_pack_weight_asset_vertices': skin.asset_vertices,
+        'scene_pack_weight_derived_vertices': skin.derived_vertices,
+        'scene_pack_weight_unknown_vertices': skin.unknown_vertices,
         'scene_pack_pivot_direct': skin.fit['counts']['direct'],
         'scene_pack_pivot_from_ancestor': skin.fit['counts']['from_ancestor'],
         'scene_pack_pivot_bbox_center': skin.fit['counts']['bbox_center'],
@@ -2604,12 +2808,17 @@ def reverse_parse(header_path: Path, pack_path: Path, meshes: list[MeshBuild],
     for name, value in expected_scalars.items():
         if scalars.get(name) != value:
             errors.append(f'reverse: {name} is {scalars.get(name)}, expected {value}')
+    if scalars.get('scene_pack_weight_asset_vertices', 0) + \
+            scalars.get('scene_pack_weight_derived_vertices', 0) + \
+            scalars.get('scene_pack_weight_unknown_vertices', 0) != \
+            len(skin.weights_f32) // 4:
+        errors.append('reverse: asset + derived + unknown do not add up to the vertex count')
     if sum(scalars.get(name, -1) for name in ('scene_pack_pivot_direct',
                                               'scene_pack_pivot_from_ancestor',
                                               'scene_pack_pivot_bbox_center')) != skin.node_count:
         errors.append('reverse: the pivot source counts do not add up to node_count')
-    if meshes and len(skin.rows) != SKIN_STRIDE_OUT * len(meshes[0].verts):
-        errors.append(f'reverse: {len(skin.rows) // SKIN_STRIDE_OUT} skin rows for mesh0 with '
+    if meshes and len(skin.weights_f32) != 4 * len(meshes[0].verts):
+        errors.append(f'reverse: {len(skin.weights_f32) // 4} f32 skin rows for mesh0 with '
                       f'{len(meshes[0].verts)} vertices')
     return errors
 
@@ -2863,23 +3072,33 @@ def main(argv: list[str] | None = None) -> int:
         }
 
 
-        # ---- skin tables (v39): node tree + per-vertex weights ---------------------
+        # ---- skin tables (v53): node tree + original FVF asset weights ----------------
         skin = load_skin_tables(args.skin, monster, enemy_mod, enemy_mod_data)
         skin_errors, skin_stats = check_skin_tables(skin, len(monster.verts))
         if skin_errors:
             for line in skin_errors:
                 eprint(f'CHECK FAILED: {line}')
             return 1
-        # assert-style guard: scene_pack_skin rows must equal scene_pack_meshes[0].vertex_count
+        # assert-style guard: the two rows must equal mesh0's vertex count
         if len(skin.rows) != SKIN_STRIDE_OUT * len(meshes[0].verts):
             raise PackError(f'skin: {len(skin.rows) // SKIN_STRIDE_OUT} rows for mesh0 with '
+                            f'{len(meshes[0].verts)} vertices')
+        if len(skin.weights_f32) != 4 * len(meshes[0].verts):
+            raise PackError(f'skin: {len(skin.weights_f32) // 4} f32 rows for mesh0 with '
                             f'{len(meshes[0].verts)} vertices')
         if skin.skinned != skin_stats['skinned']:
             raise PackError(f'skin: loader counted {skin.skinned}, re-check counted '
                             f'{skin_stats["skinned"]}')
-        print(f'skin: {skin.node_count} nodes, {skin.skinned} weighted of '
-              f'{len(monster.verts)} mesh0 vertices (pivots from weighted vertices, '
-              f'motion procedural)')
+        print(f'skin: {skin.node_count} nodes; asset weights '
+              f'{skin.asset_vertices}/{len(monster.verts)} mesh0 vertices from f32, '
+              f'derived {skin.derived_vertices}, unknown {skin.unknown_vertices}')
+        print('skin layouts: ' + ', '.join(
+            f'{name}: {stats["prims"]} prims / {stats["vertices"]} verts'
+            for name, stats in sorted(skin.weight_layouts.items())))
+        print(f'skin float check: max sum residual '
+              f'{skin.weight_stats["max_sum_residual"]:g}, '
+              f'outside block group '
+              f'{skin.weight_stats["positive_slots_outside_block_group"]} (corroboration)')
         print(f'skin pivots: {skin.fit["rule"]}; sources '
               f'{skin_stats["pivot_counts"]["direct"]} direct, '
               f'{skin_stats["pivot_counts"]["from_ancestor"]} from ancestor, '
@@ -3025,6 +3244,13 @@ def main(argv: list[str] | None = None) -> int:
                 'node_count': skin.node_count,
                 'skinned_vertices': skin.skinned,
                 'vertex_count': len(monster.verts),
+                'weight_sources': {
+                    'asset': skin.asset_vertices,
+                    'derived': skin.derived_vertices,
+                    'unknown': skin.unknown_vertices,
+                },
+                'weight_layouts': skin.weight_layouts,
+                'weight_validation': skin.weight_stats,
                 'joint_ids': skin.joint_ids,
                 'parents': skin.parents,
                 'depths': skin.depths,
@@ -3032,19 +3258,26 @@ def main(argv: list[str] | None = None) -> int:
                 'tables': {
                     'skin': {'rows': len(skin.rows) // SKIN_STRIDE_OUT,
                              'bytes': len(skin.rows),
-                             'layout': '4 x u8 node index + 4 x u8 weight per mesh0 vertex, '
-                                       'blob order; zero-weight slots hold 0'},
+                             'layout': '4 x u8 DIRECT node row + 4 x u8 legacy bridge '
+                                       'weight per mesh0 vertex, blob order; zero bridge '
+                                       'weights are not an asset source'},
+                    'skin_f32': {'rows': len(skin.weights_f32) // 4,
+                                 'bytes': len(skin.weights_f32) * 4,
+                                 'layout': '4 x original f32 asset weight per mesh0 '
+                                           'vertex, blob order; the runtime asset path'},
                     'pivots': {'count': skin.node_count,
                                'bytes': skin.node_count * 3 * 4},
                     'parents': {'count': skin.node_count, 'bytes': skin.node_count},
                 },
-                'node_index_rule': 'the JSON per-vertex quads are BLOCK indices (0..559); '
-                                   'blocks[].nodeId resolves them to the 0..55 node index',
+                'node_index_rule': 'the JSON per-vertex ids are DIRECT node rows (0..55); '
+                                   'no blocks[id].nodeId permutation is applied',
                 'pivot_fit': skin.fit,
                 'motion': 'procedural',
                 'motion_note': 'v39 rotates nodes with Rz(0.12*sin(1.7t + 0.6*depth)) and '
                                'skins the weighted vertices with the same matrices; this '
-                               'is NOT the asset animation (the LMT curves are undecoded)',
+                               'is NOT the asset animation (the LMT curves are undecoded). '
+                               'The packer derives no weights: derived mode is a separate '
+                               'runtime SELECT choice.',
                 'checks': skin.checks,
             },
             'transform_blocks': {
@@ -3156,8 +3389,18 @@ def main(argv: list[str] | None = None) -> int:
             'stage_uv_rule': stage_uv['rule'],
             'skin_rows_equal_mesh0_vertex_count':
                 len(skin.rows) == SKIN_STRIDE_OUT * len(monster.verts),
-            'skin_weight_sums_255': skin_stats['weight_sums_255'],
-            'skin_nodes_in_range': skin_stats['nodes_in_range'],
+            'skin_f32_rows_equal_mesh0_vertex_count':
+                len(skin.weights_f32) == 4 * len(monster.verts),
+            'skin_float_weight_sums_unit': skin_stats['float_weight_sums_unit'],
+            'skin_float_weights_finite': skin_stats['float_weights_finite'],
+            'skin_float_weights_non_negative': skin_stats['float_weights_non_negative'],
+            'skin_nonzero_nodes_in_range': skin_stats['nonzero_nodes_in_range'],
+            'skin_bridge_sums_255': skin_stats['bridge_sums_255'],
+            'skin_asset_vertices': skin.asset_vertices,
+            'skin_derived_vertices': skin.derived_vertices,
+            'skin_unknown_vertices': skin.unknown_vertices,
+            'skin_positive_slots_outside_block_group':
+                skin.weight_stats['positive_slots_outside_block_group'],
             'skin_parents_root_first': skin_stats['parents_ok'],
             'skin_pivots_finite': skin_stats['pivots_finite'],
             'pack_within_budget': len(blob) <= PACK_MAX_BYTES,
@@ -3278,10 +3521,24 @@ def main(argv: list[str] | None = None) -> int:
         print(f'  skin rows == mesh0 vertex_count: '
               f'{manifest["checks"]["skin_rows_equal_mesh0_vertex_count"]}'
               f' ({len(skin.rows) // SKIN_STRIDE_OUT} rows)')
-        print(f'  skin weights sum to 255: {manifest["checks"]["skin_weight_sums_255"]}'
-              f' ({skin.skinned} weighted of {len(monster.verts)})')
-        print(f'  skin nodes in 0..{skin.node_count - 1}: '
-              f'{manifest["checks"]["skin_nodes_in_range"]}')
+        print(f'  skin f32 rows == mesh0 vertex_count: '
+              f'{manifest["checks"]["skin_f32_rows_equal_mesh0_vertex_count"]}'
+              f' ({len(skin.weights_f32) // 4} rows)')
+        print(f'  skin float weight sums within tolerance: '
+              f'{manifest["checks"]["skin_float_weight_sums_unit"]}'
+              f' (max residual {skin.weight_stats["max_sum_residual"]:g})')
+        print(f'  skin float weights finite/non-negative: '
+              f'{manifest["checks"]["skin_float_weights_finite"]}/'
+              f'{manifest["checks"]["skin_float_weights_non_negative"]}')
+        print(f'  skin non-zero nodes in 0..{skin.node_count - 1}: '
+              f'{manifest["checks"]["skin_nonzero_nodes_in_range"]}')
+        print(f'  skin asset/derived/unknown: {skin.asset_vertices}/'
+              f'{skin.derived_vertices}/{skin.unknown_vertices} of {len(monster.verts)}')
+        print(f'  skin bridge sums 255 (legacy only): '
+              f'{manifest["checks"]["skin_bridge_sums_255"]}')
+        print(f'  skin positive slots outside block group: '
+              f'{manifest["checks"]["skin_positive_slots_outside_block_group"]} '
+              f'(corroboration only)')
         print(f'  skin parents root-first: {manifest["checks"]["skin_parents_root_first"]}'
               f' (root {skin.parents.index(255)})')
         print(f'  skin pivots finite: {manifest["checks"]["skin_pivots_finite"]}')
@@ -3294,7 +3551,9 @@ def main(argv: list[str] | None = None) -> int:
               f'{skin_stats["pivot_counts"]["bbox_center"]} bbox centre '
               f'(= {skin.node_count} nodes)')
         print(f'  skin tables: skin={len(skin.rows)} B ({len(skin.rows) // SKIN_STRIDE_OUT}'
-              f' rows x 8), pivots={skin.node_count * 12} B, parents={skin.node_count} B')
+              f' rows x 8), f32={len(skin.weights_f32) * 4} B '
+              f'({len(skin.weights_f32) // 4} rows x 4), pivots={skin.node_count * 12} B, '
+              f'parents={skin.node_count} B')
         print(f'  stage candidates <= {STAGE_MOD_MAX} B: {len(candidates)} ranked, '
               f'{len(stage_trials)} tried; blob {len(blob)} B <= {PACK_MAX_BYTES} B: '
               f'{len(blob) <= PACK_MAX_BYTES}')
@@ -3326,7 +3585,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f'  reverse: {len(meshes)} meshes, {len(textures)} textures, '
               f'indices and texture bytes agree')
         print(f'  reverse: skin tables agree ({len(skin.rows) // SKIN_STRIDE_OUT} rows, '
-              f'{skin.node_count} pivots, {skin.node_count} parents)')
+              f'{len(skin.weights_f32) // 4} f32 rows, {skin.node_count} pivots, '
+              f'{skin.node_count} parents; asset/derived/unknown '
+              f'{skin.asset_vertices}/{skin.derived_vertices}/{skin.unknown_vertices})')
         return 0
     except (PackError, ArcError, OSError, struct.error, ValueError) as exc:
         eprint(f'ubc_pack: {exc}')

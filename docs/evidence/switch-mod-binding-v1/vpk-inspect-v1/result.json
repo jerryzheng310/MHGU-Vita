@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/switch-mod-binding-v1/vpk-inspect-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json,struct,zipfile\np=Path(\"build/vita-vpk/experimental-v93/MHGU-Scene53.vpk\"); sha=hashlib.sha256(p.read_bytes()).hexdigest()\nwith zipfile.ZipFile(p) as z:\n bad=z.testzip();assert bad is None;eb=z.read(\"eboot.bin\"); s=z.read(\"sce_sys/param.sfo\");gates={x:eb.count(x.encode()) for x in [\"aot diagnostic-v53\",\"source=ASSET f32 (direct node rows)\",\"source=DERIVED explicit SELECT\"]};assert all(gates.values());magic,ver,k,d,n=struct.unpack_from(\"<4sIIII\",s,0);values={}\n for i in range(n):\n  off,fmt,ln,mx,do=struct.unpack_from(\"<HHIII\",s,20+16*i);end=s.index(b\"\\x00\",k+off);name=s[k+off:end].decode()\n  if name in (\"TITLE\",\"STITLE\",\"TITLE_ID\"):values[name]=s[d+do:d+do+ln].rstrip(b\"\\x00\").decode()\n disk=Path(\"build/vita-vpk/experimental-v93/eboot.bin\").read_bytes();assert eb==disk\nassert values[\"TITLE_ID\"]==\"MHGU00071\" and values[\"TITLE\"]==\"MHGU Vita Scene Probe53\"\nprint(json.dumps({\"path\":str(p),\"bytes\":p.stat().st_size,\"sha256\":sha,\"zip_bad_member\":bad,\"eboot_bytes\":len(eb),\"eboot_matches_disk\":True,\"gates\":gates,\"sfo\":values},indent=2))\nm=json.loads(Path(\"build/vita-ubc-scene/pack-v1/manifest.json\").read_text());print(\"pack_blob\",json.dumps(m[\"blob\"],sort_keys=True));print(\"skin_vertex_count\",m[\"skin\"].get(\"vertex_count\"));print(\"binding_counts\",{k:v for k,v in m[\"skin\"].items() if isinstance(v,(int,str)) and (\"vert\" in k or \"weight\" in k or \"source\" in k)})\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1218798,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-11T16:33:49.103403Z",
+  "finished_utc": "2026-11-11T16:33:51.293535Z",
+  "elapsed_seconds": 2.189699,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 835,
+    "sha256": "c16a597405409fff02c5c9286862a6c545476c43f4203d6f95ac99afad9aeb84"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

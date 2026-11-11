@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/switch-mod-binding-v1/f32-literal-check-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "import sys,json,struct\nfrom pathlib import Path\nsys.path.insert(0,\"tools/mhxx\");import ubc_pack as u\nD=json.loads(Path(\"build/vita-skin/em071_00.skin.json\").read_text());n=bad=0\nfor entry in D[\"skin\"]:\n for weights in entry[\"weights_f32\"]:\n  for w in weights:\n   n+=1;bad+=struct.pack(\"<f\",w)!=struct.pack(\"<f\",float(u.fmt_weight_f32(w)[:-1]))\nprint(\"weight_components\",n,\"float32_literal_bit_mismatches\",bad);assert n==10512*4 and bad==0\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1216618,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-11T16:19:27.332383Z",
+  "finished_utc": "2026-11-11T16:19:27.493519Z",
+  "elapsed_seconds": 0.160671,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 57,
+    "sha256": "2ec801cdf047a3357cf4aab3f9854336c97b0d9dd0dd2da001c4abbba6abce02"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

@@ -1,0 +1,6 @@
+doc_snapshot {"path": "docs/status.md", "bytes": 7598, "sha256": "c6fa2075acce1ac5f52b2aec80a922333f4ed772e936b77bdeabb81394d29ab7", "mtime_ns": 1794404772332413664, "snapshot": "/root/MHGU-Vita/build/vita-skin/original-binding-v1/docs-before-final/docs/status.md"}
+doc_snapshot {"path": "docs/evidence/switch-mod-binding-v1/README.md", "bytes": 6366, "sha256": "83e179969992ada8decaa00978505d759c48db56f809fa48544a9464bd4932ab", "mtime_ns": 1794410095529936419, "snapshot": "/root/MHGU-Vita/build/vita-skin/original-binding-v1/docs-before-final/docs/evidence/switch-mod-binding-v1/README.md"}
+artifact {"path": "build/vita-aot-game/switch-1.4-v120/libmhgugame.a", "bytes": 164860050, "sha256": "caad3118894958de19eafe2071d51fb4df25b3854fd9d986c777e43a35b8b741"}
+artifact {"path": "build/vita-aot-game/production-native-v118/mhgugame-native.elf", "bytes": 177894676, "sha256": "ad85649faff4b95ef75d6c6d7e2823d6e49989b0d85fda8bdaec4752e0b29dab"}
+compile_units 414 compiler_nonzero 0
+compiler_warning_lines 0

@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json,stat\np=Path(\"tools/mhxx/em071_binding_report.py\"); s=p.stat(); data=p.read_bytes(); d=Path(\"build/vita-skin/original-binding-v1/report-before-mode-fix\"); d.mkdir(parents=True,exist_ok=False)\nwith (d/p.name).open(\"xb\") as f:f.write(data)\nr={\"path\":str(p),\"sha256\":hashlib.sha256(data).hexdigest(),\"bytes\":len(data),\"mtime_ns\":s.st_mtime_ns,\"mode_before\":oct(stat.S_IMODE(s.st_mode)),\"change\":\"executable permission for shebang; bytes unchanged\"}\nwith (d/\"manifest.json\").open(\"x\") as f:json.dump(r,f,indent=2)\np.chmod(stat.S_IMODE(s.st_mode)|stat.S_IXUSR|stat.S_IXGRP|stat.S_IXOTH)\nassert p.read_bytes()==data\nprint(json.dumps(r));print(\"mode_after\",oct(stat.S_IMODE(p.stat().st_mode)))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-11T15:47:27.774182Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

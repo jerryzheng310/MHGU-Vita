@@ -1,0 +1,51 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/switch-mod-binding-v1/em071-vpk-v1",
+  "argv": [
+    "python3",
+    "tools/vita/pack_diagnostic_vpk.py",
+    "--eboot",
+    "build/vita-vpk/experimental-v93/eboot.bin",
+    "--sfo",
+    "build/vita-vpk/experimental-v93/sce_sys/param.sfo",
+    "--old-title",
+    "MHGU Vita Scene Probe52",
+    "--new-title",
+    "MHGU Vita Scene Probe53",
+    "--out",
+    "build/vita-vpk/experimental-v93/MHGU-Scene53.vpk",
+    "--gate",
+    "aot diagnostic-v53",
+    "--gate",
+    "source=ASSET f32 (direct node rows)",
+    "--gate",
+    "source=DERIVED explicit SELECT"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1218700,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-11T16:33:01.327114Z",
+  "finished_utc": "2026-11-11T16:33:14.354028Z",
+  "elapsed_seconds": 13.026434,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 338,
+    "sha256": "205f6158626ae4f8e163355bba10be4738277a0d5d8b414dbf63b0c60256fa0e"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

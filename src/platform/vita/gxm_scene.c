@@ -74,7 +74,8 @@
  *   T(p_local) * Rz, posed pivot = the accumulated translation) and the skinning consumes
  *   S_i = pose_i * T(-pivot_i).  The same chain drives the bone lines and the weighted
  *   vertices, which is also why the body and the skeleton no longer point different ways: the
- *   v44 skinning dragged the 1468 weighted vertices along the doubled offsets while the lines
+ *   v44 skinning dragged the 1468 vertices the pre-v53 decoder recognized along the doubled
+ *   offsets while the lines
  *   followed a different reading of the same matrices.  Both forms are exact at angle 0, so the
  *   t=0 check has been rewritten to the invariants that actually matter: pose == T(pivot),
  *   S == identity, posed pivot == rest pivot, vertices bit-identical.
@@ -95,6 +96,11 @@
  *     packer kept the asset UVs or re-mapped them world-planar (tiles).
  *   * sky: gs_draw_sky() prints the sheet's format, real bytes and the width*height*bpp it
  *     should be, plus the offset alignment and the quad's uv/CLAMP facts.
+ *
+ * v53 (aot diagnostic-v53) -- the default skin weights are the original asset f32 weights
+ *   decoded from the complete FVF, with direct node rows and no u8 round before skinning.
+ *   SELECT switches to the separately logged derived mode; a missing/partial f32 table
+ *   refuses asset mode instead of filling holes with nearest-bone weights.
  *
  * Texture data comes straight out of the pack (level 0 of the original Switch BC bytes).
  * The layout is tried TWICE on purpose: `sceGxmTextureInitLinear` matches the bytes as
@@ -131,14 +137,15 @@
 #define GS_ORBIT_RADIUS 1.10f /* the actor is 0.30 model units tall, the stage spans 2.0 */
 #define GS_VERTEX_BYTES 24u
 #define GS_MAX_NODES 56u
-/* v52: only 1468 of mesh0's 10512 vertices carry asset weights (12 of 69 prims); the other 57
- * prims have no per-vertex skin rows at all, so they stayed in bind pose while the skeleton
- * moved -- the device report 'the body still is not bound to the skeleton'.  For those vertices
- * the renderer derives weights from the ACTIVE skeleton (nearest two bone segments, weight by
- * 1/distance), which cannot distort the rest pose because every skin matrix is the identity at
- * t=0.  The asset weights are used unchanged where they exist; these two tables are the
- * fallback and are rebuilt whenever the pivot table changes. */
+/* v53: all 10,512 mesh0 vertices carry the original asset f32 weights (69 prims across 12
+ * FVFs).  SELECT switches to a fully separate derived mode: nearest two bone segments by
+ * 1/distance, prepared from the ACTIVE pivot table.  The derived table is never mixed into
+ * an asset row, and asset mode is refused when the f32 table is missing or partial.  Every
+ * skin matrix is the identity at t=0, so neither mode can distort the rest pose. */
 #define GS_MAX_SKIN_VERTICES 12288u
+#define GS_WEIGHTS_ASSET 0u
+#define GS_WEIGHTS_DERIVED 1u
+#define GS_WEIGHTS_COUNT 2u
 #define GS_MAX_MESHES 64u                   /* v46: 1 monster + up to 63 (chunk, sheet) meshes
                                              * = the packer's STAGE_MOD_COUNT_MAX + 1 */
 /* Two nodes whose pivots are the SAME point produce a zero-length segment: that is what an
@@ -350,7 +357,6 @@ static unsigned char s_node_depth[GS_MAX_NODES];
 static bool s_skin_ready;
 static bool s_skin_bad_node_logged;
 static unsigned int s_skin_nodes;
-static unsigned int s_skinned_rows;
 static unsigned int s_bone_segments;
 static unsigned int s_bone_skipped;
 static float s_bone_sway_max;        /* raw-space distance a measured pivot moved this frame */
@@ -757,6 +763,11 @@ static float s_pivots[GS_MAX_NODES * 3u];
 static unsigned char s_geo_node[GS_MAX_SKIN_VERTICES][2];
 static unsigned char s_geo_wgt[GS_MAX_SKIN_VERTICES][2];
 static bool s_geo_ready;
+/* v53: the asset path is the default; SELECT changes this.  s_asset_ready is false only
+ * when the pack's f32 table is absent/incomplete, in which case asset mode is refused. */
+static unsigned int s_weight_src = GS_WEIGHTS_ASSET;
+static bool s_asset_ready;
+static unsigned int s_asset_vertices;
 static unsigned int s_bound_moved;
 static float s_bound_max_delta;
 static bool s_anim_on = true;
@@ -925,20 +936,8 @@ static void gs_geo_weights_build(const GxmScenePack *pack) {
         s_geo_wgt[i][1] = (unsigned char)(255u - w_one);
     }
     s_geo_ready = true;
-    {
-        unsigned int asset = 0u;
-
-        for (i = 0u; i < count; i++) {
-            const unsigned char *row = pack->skin + i * 8u;
-
-            if ((row[4] | row[5] | row[6] | row[7]) != 0u) {
-                asset++;
-            }
-        }
-        gs_log("[gxm-scene] skin weights: %u vertices from the asset rows (12 of 69 prims), "
-               "%u derived from the ACTIVE skeleton (nearest two bones, 1/d) -- derived weights "
-               "are NOT asset weights", asset, count - asset);
-    }
+    gs_log("[gxm-scene] derived weights: %u vertices prepared for the SELECT mode "
+           "(nearest two bone segments, 1/d) -- these are NOT asset weights", count);
 }
 
 static bool gs_bone_edge_drawn(const GxmScenePack *pack, unsigned int i);
@@ -999,20 +998,95 @@ static bool gs_bone_edge_drawn(const GxmScenePack *pack, unsigned int i) {
     return (dx * dx + dy * dy + dz * dz) > GS_BONE_MIN_LEN2;
 }
 
+/* v53: asset mode is usable only when the pack carries the full original f32 table.
+ * Missing, partial, or unknown rows are refused -- derived weights are never substituted
+ * into an asset row. */
+static bool gs_asset_validate(const GxmScenePack *pack) {
+    const GxmSceneMesh *m = &pack->meshes[0];
+    unsigned int i;
+    unsigned int j;
+    unsigned int asset = 0u;
+    unsigned int bad = 0u;
+
+    if (pack->skin == NULL || pack->skin_f32 == NULL) {
+        gs_log("[gxm-scene] asset weights: f32 table absent -> asset mode REFUSED");
+        return false;
+    }
+    if (pack->weight_asset_vertices != m->vertex_count ||
+        pack->weight_derived_vertices != 0u || pack->weight_unknown_vertices != 0u) {
+        gs_log("[gxm-scene] asset weights: pack coverage asset=%u derived=%u unknown=%u "
+               "for %u vertices -> asset mode REFUSED (no nearest fill)",
+               pack->weight_asset_vertices, pack->weight_derived_vertices,
+               pack->weight_unknown_vertices, m->vertex_count);
+        return false;
+    }
+    for (i = 0u; i < m->vertex_count; i++) {
+        const float *fw = &pack->skin_f32[i * 4u];
+        const unsigned char *row = &pack->skin[i * 8u];
+        unsigned int nonzero = 0u;
+
+        for (j = 0u; j < 4u; j++) {
+            float w = fw[j];
+
+            if (!(w == w) || w > 1.000001f || w < -1e-6f) {
+                bad++;
+                continue;
+            }
+            if (w != 0.0f) {
+                nonzero = 1u;
+                if (row[j] >= s_skin_nodes) {
+                    bad++;
+                }
+            }
+        }
+        if (nonzero != 0u) {
+            asset++;
+        }
+    }
+    if (bad != 0u) {
+        gs_log("[gxm-scene] asset weights: %u invalid float slots/node rows -> asset "
+               "mode REFUSED", bad);
+        return false;
+    }
+    if (asset != m->vertex_count) {
+        gs_log("[gxm-scene] asset weights: %u of %u vertices carry non-zero weights -> "
+               "asset mode REFUSED (no nearest fill)", asset, m->vertex_count);
+        return false;
+    }
+    return true;
+}
+
+/* The one place the active weight source is named.  Asset and derived are never mixed. */
+static void gs_weights_log(const GxmScenePack *pack) {
+    const GxmSceneMesh *m = &pack->meshes[0];
+
+    if (s_weight_src == GS_WEIGHTS_ASSET && s_asset_ready) {
+        gs_log("[gxm-scene] weights: source=ASSET f32 (direct node rows), effective "
+               "coverage %u/%u; SELECT switches to derived", s_asset_vertices,
+               m->vertex_count);
+        return;
+    }
+    if (!s_asset_ready) {
+        gs_log("[gxm-scene] weights: source=DERIVED (asset f32 table missing/unknown -> "
+               "asset mode REFUSED; no nearest fill into asset)");
+    } else {
+        gs_log("[gxm-scene] weights: source=DERIVED explicit SELECT (nearest two bone "
+               "segments, 1/d), NOT asset weights");
+    }
+    gs_log("[gxm-scene] weights: derived coverage %u/%u vertices", m->vertex_count,
+           m->vertex_count);
+}
+
 /* Validates the pack's skin tables and turns the parent list into depths.  The pivots are
  * the packer's FIT into the raw mesh bbox; nothing here claims they are the solved node
  * positions.  Returns false (and leaves mesh0 static) when a table is missing or broken. */
 static bool gs_skin_init(const GxmScenePack *pack) {
     const GxmSceneMesh *m = &pack->meshes[0];
     unsigned int i;
-    unsigned int j;
-    unsigned int skinned = 0u;
-    unsigned int bad = 0u;
     unsigned int max_depth = 0u;
 
     s_skin_ready = false;
     s_skin_nodes = 0u;
-    s_skinned_rows = 0u;
     s_bone_segments = 0u;
     s_bone_skipped = 0u;
     s_bone_sway_max = 0.0f;
@@ -1050,26 +1124,13 @@ static bool gs_skin_init(const GxmScenePack *pack) {
             s_bone_skipped++;
         }
     }
-    for (i = 0u; i < m->vertex_count; i++) {
-        const unsigned char *row = pack->skin + i * 8u;
-        unsigned int sum = 0u;
-
-        for (j = 0u; j < 4u; j++) {
-            sum += row[4u + j];
-            if (row[4u + j] != 0u && row[j] >= s_skin_nodes) {
-                bad++;
-            }
-        }
-        if (sum != 0u) {
-            skinned++;
-        }
+    s_asset_ready = gs_asset_validate(pack);
+    s_asset_vertices = s_asset_ready ? pack->weight_asset_vertices : 0u;
+    s_weight_src = s_asset_ready ? GS_WEIGHTS_ASSET : GS_WEIGHTS_DERIVED;
+    if (!s_asset_ready) {
+        gs_log("[gxm-scene] weights: asset mode REFUSED -> derived mode is the only "
+               "runnable path (no nearest fill into asset)");
     }
-    if (bad != 0u) {
-        gs_log("[gxm-scene] skin: %u weight slots name a node >= %u, mesh0 stays static",
-               bad, s_skin_nodes);
-        return false;
-    }
-    s_skinned_rows = skinned;
     {
         unsigned char *idx = (unsigned char *)s_blks[GS_IDX_BONES].base + GS_BONE_BYTES;
         unsigned int n;
@@ -1081,13 +1142,14 @@ static bool gs_skin_init(const GxmScenePack *pack) {
         }
     }
     s_skin_ready = true;
-    gs_log("[gxm-scene] skin: %u vertices, %u skinned, %u nodes (fitted pivots)",
-           m->vertex_count, s_skinned_rows, s_skin_nodes);
+    gs_log("[gxm-scene] skin: %u vertices, %u asset-weighted, %u nodes (asset f32 "
+           "default, derived SELECT)", m->vertex_count, s_asset_vertices, s_skin_nodes);
     gs_log("[gxm-scene] pivots: fitted by the packer into the raw mesh bbox, not solved");
     gs_log("[gxm-scene] animation: procedural, NOT the asset motion");
     gs_log("[gxm-scene] bones: %u segments between MEASURED pivots, %u skipped "
            "(pivot inherited or zero length), max depth %u, two passes (LESS depth-tested, "
            "ALWAYS overlay)", s_bone_segments, s_bone_skipped, max_depth);
+    gs_weights_log(pack);
     return true;
 }
 
@@ -1182,9 +1244,9 @@ static void gs_skin_pose(const GxmScenePack *pack, float t) {
         float *dst = (float *)(void *)(skin_base + i * GS_VERTEX_BYTES);
         const unsigned char *row = pack->skin + i * 8u;
 
-        if ((row[4] | row[5] | row[6] | row[7]) == 0u) {
-            /* v52: no asset row -> the derived nearest-bone pair.  Same residual form, so the
-             * rest pose is untouched (every skin matrix is the identity at t=0). */
+        if (s_weight_src == GS_WEIGHTS_DERIVED) {
+            /* v53: derived is a separate SELECT mode -- every vertex is derived here.  Same
+             * residual form, so the rest pose is untouched (identity matrices at t=0). */
             float dx = 0.0f;
             float dy = 0.0f;
             float dz = 0.0f;
@@ -1235,24 +1297,31 @@ static void gs_skin_pose(const GxmScenePack *pack, float t) {
             }
             continue;
         }
+        if (!s_asset_ready || pack->skin_f32 == NULL) {
+            dst[0] = src[0];
+            dst[1] = src[1];
+            dst[2] = src[2];
+            dst[3] = 1.0f;
+            dst[4] = src[4];
+            dst[5] = src[5];
+            continue;
+        }
         {
-            /* Residual form: dst = v + sum(w_i * (M_i*v - v)).  With every M_i == I each
-             * (M_i*v - v) is exactly zero, so the sum is +0.0f and the guard below writes
-             * the source vertex back unchanged -- bit for bit, including a -0.0 component. */
+            /* Asset mode: the original float weights and the direct node row.  Do not use
+             * row[4..7] (the legacy u8 bridge) and do not normalize or refill a slot. */
             float dx = 0.0f;
             float dy = 0.0f;
             float dz = 0.0f;
 
             for (j = 0u; j < 4u; j++) {
-                unsigned int w = row[4u + j];
+                float weight = pack->skin_f32[i * 4u + j];
                 unsigned int node = row[j];
                 const float *mat;
-                float weight;
                 float px;
                 float py;
                 float pz;
 
-                if (w == 0u) {
+                if (weight == 0.0f) {
                     continue;
                 }
                 if (node >= s_skin_nodes) {
@@ -1263,7 +1332,6 @@ static void gs_skin_pose(const GxmScenePack *pack, float t) {
                     continue;
                 }
                 mat = s_node_skin[node];
-                weight = (float)w * (1.0f / 255.0f);
                 px = mat[0] * src[0] + mat[1] * src[1] + mat[2] * src[2] + mat[3];
                 py = mat[4] * src[0] + mat[5] * src[1] + mat[6] * src[2] + mat[7];
                 pz = mat[8] * src[0] + mat[9] * src[1] + mat[10] * src[2] + mat[11];
@@ -2539,7 +2607,9 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
     s_ctrl_fail_logged = false;
     s_skin_ready = false;
     s_skin_nodes = 0u;
-    s_skinned_rows = 0u;
+    s_weight_src = GS_WEIGHTS_ASSET;
+    s_asset_ready = false;
+    s_asset_vertices = 0u;
     s_bone_segments = 0u;
     s_anim_frames = 0u;
     s_skin_bad_node_logged = false;
@@ -2655,8 +2725,10 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
                "pose = pose_parent * T(p_local) * Rz, skin = pose * T(-pivot))");
         gs_pivots_build(pack);
         gs_log("[gxm-scene] pivot switch: R1/L1 variant, SQUARE source, TRIANGLE "
-               "measured-only edges -- the choice and its numbers are logged on every change");
+               "measured-only edges, SELECT asset/derived weights -- the choice and its "
+               "numbers are logged on every change");
         gs_pivots_log(pack);
+        gs_weights_log(pack);
         gs_skin_pose(pack, 0.0f);
         gs_skin_self_check(pack);
     } else {
@@ -2978,8 +3050,10 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
             gs_log("[gxm-scene] axis gizmo: lines=%u yaw=%s pitch=%s", GS_GIZMO_AXES,
                    gs_fx((double)yaw), gs_fx((double)pitch));
             gs_log("[gxm-scene] skin bound: %u of %u vertices moved, max |delta|=%s raw, "
-                   "animation=%s", s_bound_moved, pack->meshes[0].vertex_count,
-                   gs_fx((double)s_bound_max_delta), s_anim_on ? "on (procedural)" : "off");
+                   "weights=%s, animation=%s", s_bound_moved, pack->meshes[0].vertex_count,
+                   gs_fx((double)s_bound_max_delta),
+                   s_weight_src == GS_WEIGHTS_ASSET ? "asset f32" : "derived",
+                   s_anim_on ? "on (procedural)" : "off");
         }
         {
             unsigned int edges = gs_pad_edges();
@@ -3003,6 +3077,15 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
                 s_anim_frames = 0u;
                 changed = true;
             }
+            if ((edges & SCE_CTRL_SELECT) != 0u) {
+                if (s_asset_ready) {
+                    s_weight_src = (s_weight_src + 1u) % GS_WEIGHTS_COUNT;
+                    changed = true;
+                } else {
+                    gs_log("[gxm-scene] SELECT: asset weights are REFUSED; derived "
+                           "mode stays active");
+                }
+            }
             if ((edges & SCE_CTRL_TRIANGLE) != 0u) {
                 s_bone_measured_only = !s_bone_measured_only;
                 changed = true;
@@ -3011,6 +3094,7 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
                 gs_pivots_build(pack);
                 gs_geo_weights_build(pack);
                 gs_pivots_log(pack);
+                gs_weights_log(pack);
                 gs_skin_pose(pack, 0.0f);
                 gs_skin_self_check(pack);
                 gs_log("[gxm-scene] pivot change re-checked at t=0 (the switch path used to "

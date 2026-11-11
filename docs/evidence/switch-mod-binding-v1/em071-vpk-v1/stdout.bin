@@ -1,0 +1,6 @@
+gate 'aot diagnostic-v53': 1
+gate 'source=ASSET f32 (direct node rows)': 1
+gate 'source=DERIVED explicit SELECT': 1
+title patched: 'MHGU Vita Scene Probe52' -> 'MHGU Vita Scene Probe53' (2 entries)
+vpk build/vita-vpk/experimental-v93/MHGU-Scene53.vpk 87386095 bytes
+sha256 e10a286052e451510e49505ba8522a1b0a2bc99eabf6a85fef2a36335f29d00a

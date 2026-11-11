@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport zipfile,struct,json\nout=Path(\"build/vita-vpk/experimental-v93\"); out.mkdir(parents=True,exist_ok=False); (out/\"sce_sys\").mkdir()\nwith zipfile.ZipFile(\"build/vita-vpk/experimental-v92/MHGU-Scene52.vpk\") as z:data=z.read(\"sce_sys/param.sfo\")\nmagic,ver,k,d,n=struct.unpack_from(\"<4sIIII\",data,0); assert magic==b\"\\x00PSF\"; values={}\nfor i in range(n):\n off,fmt,ln,mx,do=struct.unpack_from(\"<HHIII\",data,20+16*i); end=data.index(b\"\\x00\",k+off);name=data[k+off:end].decode();values[name]=data[d+do:d+do+ln].rstrip(b\"\\x00\").decode(\"utf8\",errors=\"replace\") if fmt==0x204 else \"[nontext]\"\nassert values[\"TITLE_ID\"]==\"MHGU00071\" and values[\"TITLE\"]==\"MHGU Vita Scene Probe52\"\nwith (out/\"sce_sys/param.sfo\").open(\"xb\") as f:f.write(data)\nprint(json.dumps({\"template_title\":values[\"TITLE\"],\"TITLE_ID\":values[\"TITLE_ID\"],\"template_bytes\":len(data),\"out\":str(out)}))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-11T16:32:09.351526Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

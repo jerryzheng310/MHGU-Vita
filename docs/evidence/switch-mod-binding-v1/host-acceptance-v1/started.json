@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json\nroot=Path(\"/root/MHGU-Vita\"); dest=root/\"build/vita-skin/original-binding-v1/docs-before-final\"; dest.mkdir(parents=True,exist_ok=False)\nfor rel in (\"docs/status.md\",\"docs/evidence/switch-mod-binding-v1/README.md\"):\n p=root/rel;s=p.stat();data=p.read_bytes();t=dest/rel;t.parent.mkdir(parents=True,exist_ok=True)\n with t.open(\"xb\") as f:f.write(data)\n r={\"path\":rel,\"bytes\":len(data),\"sha256\":hashlib.sha256(data).hexdigest(),\"mtime_ns\":s.st_mtime_ns,\"snapshot\":str(t)}\n with (t.parent/(t.name+\".metadata.json\")).open(\"x\") as f:json.dump(r,f,indent=2)\n print(\"doc_snapshot\",json.dumps(r))\nfor rel in (\"build/vita-aot-game/switch-1.4-v120/libmhgugame.a\",\"build/vita-aot-game/production-native-v118/mhgugame-native.elf\"):\n p=root/rel;h=hashlib.sha256()\n with p.open(\"rb\") as f:\n  while b:=f.read(1024*1024):h.update(b)\n print(\"artifact\",json.dumps({\"path\":rel,\"bytes\":p.stat().st_size,\"sha256\":h.hexdigest()}))\nr=json.loads((root/\"build/vita-aot-game/switch-1.4-v120/compile-report.json\").read_text());c=r[\"compile\"];print(\"compile_units\",len(c),\"compiler_nonzero\",sum(x[\"compilerRc\"]!=0 for x in c));assert len(c)==414 and all(x[\"compilerRc\"]==0 for x in c)\nw=0\nfor x in c:\n p=root/x[\"stderr\"]\n if p.exists():w+=p.read_bytes().lower().count(b\"warning:\")\nprint(\"compiler_warning_lines\",w)\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-11T16:35:05.580770Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

@@ -1,0 +1,37 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "tools/vita/pack_diagnostic_vpk.py",
+    "--eboot",
+    "build/vita-vpk/experimental-v93/eboot.bin",
+    "--sfo",
+    "build/vita-vpk/experimental-v93/sce_sys/param.sfo",
+    "--old-title",
+    "MHGU Vita Scene Probe52",
+    "--new-title",
+    "MHGU Vita Scene Probe53",
+    "--out",
+    "build/vita-vpk/experimental-v93/MHGU-Scene53.vpk",
+    "--gate",
+    "aot diagnostic-v53",
+    "--gate",
+    "source=ASSET f32 (direct node rows)",
+    "--gate",
+    "source=DERIVED explicit SELECT"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-11T16:33:01.327114Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

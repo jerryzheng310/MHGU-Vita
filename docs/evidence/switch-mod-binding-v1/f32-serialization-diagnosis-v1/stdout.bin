@@ -1,0 +1,10 @@
+source_rows 10512 mismatched_weight_literals 185
+{"global_row": 267, "prim": 5, "vertex": 8, "slot": 1, "source64": "0.5019607843137255", "source_f32": "0.501960813999176", "literal": "0.501960784f", "expected_bits": "8180003f", "literal_bits": "8080003f", "f32_then_9g": "0.501960814"}
+{"global_row": 268, "prim": 5, "vertex": 9, "slot": 1, "source64": "0.5019607843137255", "source_f32": "0.501960813999176", "literal": "0.501960784f", "expected_bits": "8180003f", "literal_bits": "8080003f", "f32_then_9g": "0.501960814"}
+{"global_row": 283, "prim": 5, "vertex": 24, "slot": 1, "source64": "0.5019607843137255", "source_f32": "0.501960813999176", "literal": "0.501960784f", "expected_bits": "8180003f", "literal_bits": "8080003f", "f32_then_9g": "0.501960814"}
+{"global_row": 284, "prim": 5, "vertex": 25, "slot": 1, "source64": "0.5019607843137255", "source_f32": "0.501960813999176", "literal": "0.501960784f", "expected_bits": "8180003f", "literal_bits": "8080003f", "f32_then_9g": "0.501960814"}
+{"global_row": 293, "prim": 6, "vertex": 2, "slot": 0, "source64": "0.5019607843137255", "source_f32": "0.501960813999176", "literal": "0.501960784f", "expected_bits": "8180003f", "literal_bits": "8080003f", "f32_then_9g": "0.501960814"}
+{"global_row": 294, "prim": 6, "vertex": 3, "slot": 0, "source64": "0.5019607843137255", "source_f32": "0.501960813999176", "literal": "0.501960784f", "expected_bits": "8180003f", "literal_bits": "8080003f", "f32_then_9g": "0.501960814"}
+{"global_row": 300, "prim": 6, "vertex": 9, "slot": 0, "source64": "0.5019607843137255", "source_f32": "0.501960813999176", "literal": "0.501960784f", "expected_bits": "8180003f", "literal_bits": "8080003f", "f32_then_9g": "0.501960814"}
+{"global_row": 301, "prim": 6, "vertex": 10, "slot": 0, "source64": "0.5019607843137255", "source_f32": "0.501960813999176", "literal": "0.501960784f", "expected_bits": "8180003f", "literal_bits": "8080003f", "f32_then_9g": "0.501960814"}
+diagnosis_only_no_files_changed

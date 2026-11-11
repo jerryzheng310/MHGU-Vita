@@ -32,17 +32,26 @@ Structural laws (re-checked by --selftest and by --crosscheck over an ARC dir):
   node.dist == |node.localT|                       (N/N)
   node.parentIdx < own index or 255, exactly one root, depth <= 12
 
-Per-vertex skin exists ONLY in prims with stride 20 / vtype 0xC4:
+Per-vertex skin is selected by the COMPLETE FVF word at prim +0x14 (`unk14`),
+never by vtype or stride.  The 12 layouts em071 uses:
 
-  +8   4*u8  node id   (unused slots hold a per-prim filler, usually 37)
-  +12  4*u8  weight    (sum == 255 for every vertex, unused slots 0)
+  rigid1      B0983013/D877801B/707FB01C/A8FAB018  node u8@6; weight = 1
+  blend2_u16  DB7DA014                            w0=u16@6/32767, w1=1-w0;
+                                                   nodes u16@12/@14
+  blend2_f16  A013501F (nodes f16@20/@22) and
+              1B9A2021/B3921020 (nodes f16@16/@18)  w0/w1 as above
+  u8x4        0CB68015                            nodes u8@8..11,
+                                                   weights u8@12..15 / 255
+  blend4      64593025/CC510026/77D87024          w0=u16@6/32767, nodes u8@16..19,
+                                                   w1/w2=f16@24/@26,
+                                                   w3=1-w0-w1-w2
 
-Where the vertex record carries no weight field at all (vtype 0x04 has
-normal+tangent at +8/+12 in a stride-20 buffer; strides 28/32/36/40/44 have
-normal+tangent at +8/+12 and a 4*u8 node-id quad at +16), no per-vertex weight
-exists anywhere in the record: the weight bytes are simply not stored.  Those
-prims are therefore NOT reported as skinned; the node-id quad is returned as
-`binding_quad_unverified` and the missing weight source as a note.
+A positive weight always names a node row (0..N-1); zero-weight filler bytes
+are never validated.  Float weights are kept at their decoded precision in
+`weights_f32`; `weights` is a u8 bridge for older readers only.  Tiny f16
+residuals can put a positive w3 outside the prim's block group, so blockIds
+is corroboration, not a hard rejection.  Unknown FVF words are REFUSED, not
+guessed or treated as static.
 
 Unknowns are returned in `notes`, never silently resolved.
 """
@@ -72,6 +81,24 @@ GAP_FIXED = 256          # the 4 extra (2N+4-2N) 64 B blocks
 GAP_PER_NODE = 152       # 24*N node table + 64*2N matrices
 ROOT_PARENT = 255
 WEIGHT_SUM = 255
+WEIGHT_NEG_TOL = 1e-6
+WEIGHT_SUM_TOL = 1e-5
+# The complete FVF word at prim +0x14, not vtype and not stride, is the layout key.
+# (family, expected stride, layout note)
+FVF_LAYOUT = {
+    0xB0983013: ('rigid1', 12, 'node u8@6; weight=1'),
+    0xD877801B: ('rigid1', 32, 'node u8@6; weight=1'),
+    0x707FB01C: ('rigid1', 36, 'node u8@6; weight=1'),
+    0xA8FAB018: ('rigid1', 20, 'node u8@6; weight=1'),
+    0xDB7DA014: ('blend2_u16', 16, 'w0=u16@6/32767, w1=1-w0; nodes u16@12/@14'),
+    0xA013501F: ('blend2_f16', 28, 'w0=u16@6/32767, w1=1-w0; nodes f16@20/@22'),
+    0x1B9A2021: ('blend2_f16', 40, 'w0=u16@6/32767, w1=1-w0; nodes f16@16/@18'),
+    0xB3921020: ('blend2_f16', 36, 'w0=u16@6/32767, w1=1-w0; nodes f16@16/@18'),
+    0x0CB68015: ('u8x4', 20, 'nodes u8@8..11, weights u8@12..15/255'),
+    0x64593025: ('blend4_mixed', 40, 'nodes u8@16..19; w0=u16@6/32767, w1/w2=f16@24/@26, w3=1-sum'),
+    0xCC510026: ('blend4_mixed', 44, 'nodes u8@16..19; w0=u16@6/32767, w1/w2=f16@24/@26, w3=1-sum'),
+    0x77D87024: ('blend4_mixed', 32, 'nodes u8@16..19; w0=u16@6/32767, w1/w2=f16@24/@26, w3=1-sum'),
+}
 DEFAULT_ARC = ('references/repacks/switch_pack/updated/romfs/nativeNX/arc/'
                'enemy/em071_00.arc')
 DEFAULT_MEMBER = r'enemy\em071\em071_00\mod\em071_00'
@@ -98,6 +125,111 @@ def _need(b, o, n, what):
     if o < 0 or o + n > len(b):
         raise SkinError(f'{what}: need {n} B at {o:#x}, have {len(b):#x}')
     return o
+
+
+def _half_at(b, o, what):
+    value = struct.unpack_from('<e', b, o)[0]
+    if not math.isfinite(value):
+        raise SkinError(f'{what}: non-finite f16 at +{o:#x}')
+    return value
+
+
+def _half_joint(b, o, what):
+    """A joint index stored as f16 must already be an exact integer; never round."""
+    value = _half_at(b, o, what)
+    joint = int(value)
+    if value != float(joint):
+        raise SkinError(f'{what}: f16 joint {value!r} at +{o:#x} is not an exact integer')
+    return joint
+
+
+def _check_weights(weights, what):
+    if any(not math.isfinite(x) for x in weights):
+        raise SkinError(f'{what}: non-finite weight')
+    if any(x < -WEIGHT_NEG_TOL for x in weights):
+        raise SkinError(f'{what}: weight below -{WEIGHT_NEG_TOL:g}: {weights}')
+    total = sum(weights)
+    if abs(total - 1.0) > WEIGHT_SUM_TOL:
+        raise SkinError(f'{what}: float weight sum {total!r} outside '
+                        f'1 +/- {WEIGHT_SUM_TOL:g}')
+    return total
+
+
+def _bridge_u8(weights, active):
+    """Legacy 0..255 bridge.  It is exported for old readers and never skinned."""
+    out = [0, 0, 0, 0]
+    positive = [j for j in range(active) if weights[j] > 0.0]
+    if not positive:
+        return out
+    last = positive[-1]
+    left = WEIGHT_SUM
+    for j in range(active):
+        if j == last or weights[j] <= 0.0:
+            continue
+        value = max(0, min(math.floor(weights[j] * WEIGHT_SUM), left))
+        out[j] = value
+        left -= value
+    out[last] = left
+    return out
+
+
+def decode_vertex(record: bytes, prim: dict, node_count: int, allowed: set) -> dict:
+    """Decode one vertex from its complete FVF declaration, not from vtype/stride."""
+    fvf = prim['unk14']
+    spec = FVF_LAYOUT.get(fvf)
+    what = f'prim {prim["index"]} FVF {fvf:#010x}'
+    if spec is None:
+        raise SkinError(f'{what}: unknown FVF; only the 12 em071 layouts are supported')
+    family, stride, layout = spec
+    if prim['stride'] != stride:
+        raise SkinError(f'{what}: FVF needs stride {stride}, prim has {prim["stride"]}')
+    if len(record) < stride:
+        raise SkinError(f'{what}: vertex record is {len(record)} B, need {stride}')
+    if family == 'rigid1':
+        ids = [record[6], 0, 0, 0]
+        weights_f32 = [1.0, 0.0, 0.0, 0.0]
+        weights = [WEIGHT_SUM, 0, 0, 0]
+    elif family in ('blend2_u16', 'blend2_f16'):
+        w0 = _u16(record, 6) / 32767.0
+        if family == 'blend2_u16':
+            ids = [_u16(record, 12), _u16(record, 14), 0, 0]
+        else:
+            joint_offset = 20 if fvf == 0xA013501F else 16
+            ids = [_half_joint(record, joint_offset, what),
+                   _half_joint(record, joint_offset + 2, what), 0, 0]
+        weights_f32 = [w0, 1.0 - w0, 0.0, 0.0]
+        weights = _bridge_u8(weights_f32, 2)
+    elif family == 'u8x4':
+        ids = list(record[8:12])
+        weights = list(record[12:16])
+        weights_f32 = [value / 255.0 for value in weights]
+    elif family == 'blend4_mixed':
+        ids = list(record[16:20])
+        w0 = _u16(record, 6) / 32767.0
+        w1 = _half_at(record, 24, what)
+        w2 = _half_at(record, 26, what)
+        weights_f32 = [w0, w1, w2, 1.0 - w0 - w1 - w2]
+        weights = _bridge_u8(weights_f32, 4)
+    else:  # pragma: no cover - FVF_LAYOUT is closed above
+        raise SkinError(f'{what}: unhandled family {family!r}')
+    total = _check_weights(weights_f32, what)
+    outside = 0
+    for j, weight in enumerate(weights_f32):
+        if weight == 0.0:
+            continue
+        if not 0 <= ids[j] < node_count:
+            raise SkinError(f'{what}: non-zero weight names node {ids[j]}, '
+                            f'outside 0..{node_count - 1}')
+        if weight > 0.0 and ids[j] not in allowed:
+            outside += 1
+    return {
+        'family': family, 'layout': layout, 'indices': ids,
+        'weights': weights, 'weights_f32': weights_f32,
+        'weight_sum': total, 'sum_residual': total - 1.0,
+        'positive_slots': sum(1 for w in weights_f32 if w > 0.0),
+        'zero_slots': sum(1 for w in weights_f32 if w == 0.0),
+        'outside_block_group': outside,
+    }
 
 
 # ------------------------------------------------------------------- parsing
@@ -317,7 +449,7 @@ def vertex_groups(mod: bytes, hdr: dict, prims: list[dict]) -> dict:
 
 
 def scan_offsets(mod: bytes, hdr: dict, prims: list[dict], floor: float = 0.0) -> list[dict]:
-    """Hit rate of the '4*u8 id + 4*u8 weight' signature, per stride/offset."""
+    """Auxiliary hit-rate scan for the old 4*u8 signature; never a layout decision."""
     groups = vertex_groups(mod, hdr, prims)
     rows = []
     for stride in sorted(groups):
@@ -362,48 +494,66 @@ def decode_skin(mod: bytes, scan: bool = False) -> dict:
     joints = parse_joint_table(mod, hdr, nodes)
     groups = vertex_groups(mod, hdr, prims)
 
-    skin, absent, quads = [], [], []
+    skin = []
+    families: dict[str, dict] = {}
+    positive_slots = zero_slots = outside_total = 0
+    max_sum_residual = 0.0
+    min_weight = 1.0
+    max_weight = 0.0
     for p in prims:
         base = hdr['sectionOffset'][3] + p['vertexBufferOffset']
-        s = p['stride']
-        ids, weights = [], []
-        good = 0
+        allowed = set(p['blockIds'])
+        ids, weights, weights_f32 = [], [], []
+        prim_outside = 0
         for k in range(p['vertexCount']):
-            o = base + (p['vertexStart'] + k) * s
-            ib = list(mod[o + 8:o + 12])
-            wb = list(mod[o + 12:o + 16])
-            ids.append(ib)
-            weights.append(wb)
-            if sum(wb) == WEIGHT_SUM and all(
-                    i in p['blockIds'] for i, w in zip(ib, wb, strict=False) if w > 0):
-                good += 1
-        if p['vertexCount'] and good == p['vertexCount']:
-            skin.append({'prim': p['index'], 'vertex_start': p['vertexStart'],
-                         'count': p['vertexCount'], 'stride': s,
-                         'vtype': p['vtype'], 'indices': ids, 'weights': weights,
-                         'blockIds': p['blockIds']})
-        else:
-            absent.append({'prim': p['index'], 'stride': s, 'vtype': p['vtype'],
-                           'count': p['vertexCount'],
-                           'blockIds': p['blockIds'],
-                           'weightSignature': f'{good}/{p["vertexCount"]}'})
-    for stride in sorted(groups):
-        for p in prims:
-            if p['stride'] != stride or not p['vertexCount']:
-                continue
-            base = hdr['sectionOffset'][3] + p['vertexBufferOffset']
-            allowed = set(p['blockIds'])
-            hits = tot = 0
-            for k in range(p['vertexCount']):
-                o = base + (p['vertexStart'] + k) * stride
-                quad = mod[o + 16:o + 20]
-                tot += 4
-                hits += sum(1 for x in quad if x in allowed)
-            if tot and hits / tot > 0.9:
-                quads.append({'prim': p['index'], 'stride': stride,
-                              'vtype': p['vtype'], 'offset': 16,
-                              'slotsInBlockIds': round(hits / tot, 4),
-                              'checkedSlots': tot})
+            o = base + (p['vertexStart'] + k) * p['stride']
+            rec = decode_vertex(mod[o:o + p['stride']], p, n, allowed)
+            ids.append(rec['indices'])
+            weights.append(rec['weights'])
+            weights_f32.append(rec['weights_f32'])
+            positive_slots += rec['positive_slots']
+            zero_slots += rec['zero_slots']
+            outside_total += rec['outside_block_group']
+            prim_outside += rec['outside_block_group']
+            max_sum_residual = max(max_sum_residual, abs(rec['sum_residual']))
+            min_weight = min(min_weight, min(rec['weights_f32']))
+            max_weight = max(max_weight, max(rec['weights_f32']))
+        family = FVF_LAYOUT[p['unk14']][0]
+        skin.append({'prim': p['index'], 'vertex_start': p['vertexStart'],
+                     'count': p['vertexCount'], 'stride': p['stride'],
+                     'vtype': p['vtype'], 'fvf': p['unk14'],
+                     'family': family, 'layout': FVF_LAYOUT[p['unk14']][2],
+                     'indices': ids, 'weights': weights,
+                     'weights_f32': weights_f32, 'blockIds': p['blockIds'],
+                     'positive_slots_outside_block_group': prim_outside})
+        stats = families.setdefault(family, {
+            'prims': 0, 'vertices': 0, 'positive_slots': 0, 'zero_slots': 0,
+            'outside_block_group': 0, 'max_sum_residual': 0.0,
+            'min_weight': 1.0, 'max_weight': 0.0})
+        stats['prims'] += 1
+        stats['vertices'] += p['vertexCount']
+        stats['positive_slots'] += sum(1 for w in weights_f32 for x in w if x > 0.0)
+        stats['zero_slots'] += sum(1 for w in weights_f32 for x in w if x == 0.0)
+        stats['outside_block_group'] += prim_outside
+        stats['max_sum_residual'] = max(stats['max_sum_residual'],
+                                        max((abs(sum(w) - 1.0) for w in weights_f32),
+                                            default=0.0))
+        if weights_f32:
+            stats['min_weight'] = min(stats['min_weight'],
+                                      min(min(w) for w in weights_f32))
+            stats['max_weight'] = max(stats['max_weight'],
+                                      max(max(w) for w in weights_f32))
+    weight_validation = {
+        'source': 'asset',
+        'sum_tolerance': WEIGHT_SUM_TOL,
+        'negative_tolerance': WEIGHT_NEG_TOL,
+        'max_sum_residual': max_sum_residual,
+        'min_weight': min_weight,
+        'max_weight': max_weight,
+        'positive_slots': positive_slots,
+        'zero_slots': zero_slots,
+        'positive_slots_outside_block_group': outside_total,
+    }
 
     result = {
         'header': hdr,
@@ -430,18 +580,23 @@ def decode_skin(mod: bytes, scan: bool = False) -> dict:
                   for p in prims],
         'blocks': blocks,
         'skin': skin,
-        'skin_absent': absent,
-        'binding_quad_unverified': quads,
+        'skin_absent': [],
+        'binding_quad_unverified': [],
+        'weight_source': 'asset',
+        'weight_families': families,
+        'weight_validation': weight_validation,
         'vertexCoverage': {str(s): len(v) for s, v in sorted(groups.items())},
         'meshBbox': mesh_bbox(mod, hdr, prims),
-        'notes': _notes(hdr, n, nodes, joints, skin, absent, quads, groups),
+        'notes': _notes(hdr, n, nodes, joints, skin, groups, families,
+                        weight_validation),
     }
     if scan:
         result['offsetScan'] = scan_offsets(mod, hdr, prims)
     return result
 
 
-def _notes(hdr, n, nodes, joints, skin, absent, quads, groups) -> list[str]:
+def _notes(hdr, n, nodes, joints, skin, groups, families,
+           weight_validation) -> list[str]:
     notes = [
         (f'node table: {n} x 24 B at 0x84; joint table: {len(joints)} x 32 B at '
          f'{hdr["sectionOffset"][0]:#x}'),
@@ -460,17 +615,24 @@ def _notes(hdr, n, nodes, joints, skin, absent, quads, groups) -> list[str]:
                      'field, so a tree cannot be read from the 32 B records')
         notes.append('joint xyz/r space UNRESOLVED: not node local translation and '
                      'not node world (checked per resolved id in --selftest)')
-    skinned = sum(s['count'] for s in skin)
-    notes.append('per-vertex skin (4 x u8 node id + 4 x u8 weight) decoded for '
-                 f'{len(skin)} prims / {skinned} vertex slots '
-                 f'(strides {sorted({s["stride"] for s in skin})})')
-    notes.append(f'prims without any per-vertex weight field: {len(absent)} '
-                 f'(strides {sorted({a["stride"] for a in absent})}); the weight '
-                 'bytes are not stored -> weight source UNRESOLVED')
-    if quads:
-        notes.append('prims carrying a 4 x u8 node-id quad at +16 (ids drawn from '
-                     f'the prim block group): {len(quads)} -> rigid vs blended '
-                     'binding UNRESOLVED')
+    vertices = sum(s['count'] for s in skin)
+    notes.append(f'asset weights decoded for {len(skin)} prims / {vertices} vertices; '
+                 'the selection key is the complete FVF at prim +0x14, never vtype or '
+                 'stride')
+    notes.append('weight layouts: ' + ', '.join(
+        f'{name}: {stats["prims"]} prims / {stats["vertices"]} verts'
+        for name, stats in sorted(families.items())))
+    notes.append(f'float weights are finite; sum tolerance {WEIGHT_SUM_TOL:g}, max '
+                 f'residual {weight_validation["max_sum_residual"]:g}; negative '
+                 f'tolerance {WEIGHT_NEG_TOL:g}, min weight '
+                 f'{weight_validation["min_weight"]:g}')
+    notes.append(f'positive weight slots outside the prim block group: '
+                 f'{weight_validation["positive_slots_outside_block_group"]}; '
+                 'blockIds corroborates, it does not reject (f16 w3 can be tiny)')
+    notes.append('legacy weights[] is a u8 bridge only; weights_f32[] preserves the '
+                 'original float value, so no u8 round happens before skinning')
+    notes.append('zero-weight filler bytes are not validated; every non-zero weight '
+                 'must name a node row 0..N-1')
     notes.append('vertex coverage per stride: ' + ', '.join(
         f'{s}:{len(c)}' for s, c in sorted(groups.items())))
     rot = sum(1 for nd in nodes if nd['worldChainExact'] is False)
@@ -478,9 +640,8 @@ def _notes(hdr, n, nodes, joints, skin, absent, quads, groups) -> list[str]:
         notes.append(f'{rot} node world matrices need rotation composition '
                      '(anchor - plain chain sum is a special case of '
                      'all-identity local rotations) -- UNRESOLVED')
-    notes.append('vtype 0x04 in a stride-20 buffer carries normal+tangent at '
-                 '+8/+12 instead of skin (83/83 vertices); its trailing weight '
-                 'bytes are garbage and must not be read as skin')
+    notes.append('vtype is not a layout key: the same FVF occurs with vtype 0x04 '
+                 'and 0x44, and the complete FVF selects the joint/weight offsets')
     return notes
 
 
@@ -683,39 +844,73 @@ def selftest(mod: bytes) -> int:
                f'{len({j["id"] for j in jt})} of {len(jt)}')
 
     sums = [sum(w) for s in r['skin'] for w in s['weights']]
-    nvert = len(sums)
-    _check(checks, 'skin', 'every skin vertex weight sum == 255',
-           bool(nvert) and all(x == WEIGHT_SUM for x in sums),
-           f'{sum(1 for x in sums if x == WEIGHT_SUM)}/{nvert}')
-    bad_id = slots = 0
+    f32_sums = [sum(w) for s in r['skin'] for w in s['weights_f32']]
+    nvert = len(f32_sums)
+    _check(checks, 'skin', 'every prim has a decoded FVF layout',
+           len(r['skin']) == len(r['prims']),
+           f'{len(r["skin"])}/{len(r["prims"])} prims')
+    _check(checks, 'skin', 'every asset vertex has four finite float weights',
+           bool(nvert) and all(math.isfinite(x) for s in r['skin']
+                               for w in s['weights_f32'] for x in w),
+           f'{nvert} vertices')
+    _check(checks, 'skin', 'float weight sums within tolerance',
+           bool(nvert) and all(abs(x - 1.0) <= WEIGHT_SUM_TOL for x in f32_sums),
+           f'max residual {max((abs(x - 1.0) for x in f32_sums), default=0.0):g} '
+           f'(tol {WEIGHT_SUM_TOL:g})')
+    negative = [x for s in r['skin'] for w in s['weights_f32'] for x in w if x < 0.0]
+    _check(checks, 'skin', 'no weight below the negative tolerance',
+           all(x >= -WEIGHT_NEG_TOL for x in negative),
+           f'{len(negative)} negative values, min '
+           f'{min(negative, default=0.0):g} (tol {-WEIGHT_NEG_TOL:g})')
+    bad_id = slots = outside = 0
+    used = []
     for s in r['skin']:
         allowed = set(s['blockIds'])
-        for ib, wb in zip(s['indices'], s['weights'], strict=False):
+        for ib, wb in zip(s['indices'], s['weights_f32'], strict=False):
             for i, w in zip(ib, wb, strict=False):
-                if w > 0:
-                    slots += 1
-                    bad_id += i not in allowed
-    _check(checks, 'skin', 'every used node id is in the prim block group',
-           bad_id == 0, f'{bad_id} of {slots} used slots')
-    used = [i for s in r['skin'] for ib, wb in zip(s['indices'], s['weights'], strict=False)
-            for i, w in zip(ib, wb, strict=False) if w > 0]
+                if w == 0.0:
+                    continue
+                slots += 1
+                bad_id += not 0 <= i < r['nodeCount']
+                if w > 0.0:
+                    used.append(i)
+                    outside += i not in allowed
+    _check(checks, 'skin', 'non-zero node ids are valid node rows', bad_id == 0,
+           f'{bad_id} of {slots} non-zero slots')
+    checks.append({
+        'group': 'skin',
+        'name': 'block membership is corroboration, not a hard gate',
+        'status': 'info',
+        'detail': f'{outside} positive slots outside the prim block group (recorded)',
+    })
+    _check(checks, 'skin', 'legacy u8 bridge rows sum to 255',
+           all(x == WEIGHT_SUM for x in sums),
+           f'{sum(1 for x in sums if x == WEIGHT_SUM)}/{nvert}')
+    zero_slots = sum(1 for s in r['skin'] for w in s['weights_f32'] for x in w if x == 0.0)
+    _check(checks, 'skin', 'zero-weight filler is not validated', zero_slots > 0,
+           f'{zero_slots} zero slots ignored')
+    expected = {'rigid1': (16, 666), 'blend2_u16': (3, 249),
+                'blend2_f16': (9, 992), 'u8x4': (12, 1468),
+                'blend4_mixed': (29, 7137)}
+    for family, (want_prims, want_verts) in expected.items():
+        got = r['weight_families'].get(family, {})
+        _check(checks, 'skin', f'family {family} prim/vertex count',
+               got.get('prims') == want_prims and got.get('vertices') == want_verts,
+               f'{got.get("prims")}/{got.get("vertices")}, expected '
+               f'{want_prims}/{want_verts}')
     _check(checks, 'skin', 'used node ids within 0..55 (node table)',
            all(0 <= i < 56 for i in used), f'{min(used)}..{max(used)}')
-    filler = Counter(i for s in r['skin'] for ib, wb in
-                     zip(s['indices'], s['weights'], strict=False)
-                     for i, w in zip(ib, wb, strict=False) if w == 0)
-    _check(checks, 'skin', 'zero-weight slots carry the 37 filler',
-           filler.most_common(1)[0][0] == 37 if filler else False,
-           str(filler.most_common(3)))
     sig = [row for row in r['offsetScan'] if row['both'] > 0.9]
-    _check(checks, 'skin', 'offset scan finds the weight signature', bool(sig),
+    _check(checks, 'skin', 'auxiliary offset scan still finds the u8x4 signature', bool(sig),
            str(sig))
     covered = sum(s['count'] for s in r['skin'])
     _check(checks, 'skin', 'coverage reported per stride', True,
            f'{covered}/{hdr["totalVertex"]} {r["vertexCoverage"]}')
-    overshoot = sum(1 for s in r['skin'] for ib in s['indices']
-                    for i in ib if i >= len(r['joint_table']))
-    _check(checks, 'skin', 'unused slots exceed 20 ids but none carry weight',
+    overshoot = sum(1 for s in r['skin'] for ib, wb in
+                    zip(s['indices'], s['weights_f32'], strict=False)
+                    for i, w in zip(ib, wb, strict=False)
+                    if w == 0.0 and i >= len(r['joint_table']))
+    _check(checks, 'skin', 'zero-weight filler slots may exceed joint ids but carry no weight',
            overshoot > 0, f'{overshoot} zero-weight slots >= {len(r["joint_table"])}')
 
     if n:
@@ -740,22 +935,25 @@ def selftest(mod: bytes) -> int:
         if c['group'] != group:
             group = c['group']
             print(f'  [{group}]')
-        tag = {'ok': 'ok     ', 'fail': 'FAIL   ', 'refuted': 'REFUTED'}[c['status']]
+        tag = {'ok': 'ok     ', 'fail': 'FAIL   ', 'refuted': 'REFUTED',
+               'info': 'info    '}[c['status']]
         print(f'    {tag} {c["name"]}'
               + (f'  ({c["detail"]})' if c['detail'] else ''))
     print(f'  {ok} ok, {refuted} hypotheses refuted (expected), {failed} failed '
           f'of {len(checks)} checks')
     print('  -- skin statistics --')
     if nvert:
-        print(f'    weight sums: mean {sum(sums) / nvert:.4f} min {min(sums)} '
-              f'max {max(sums)}')
+        print(f'    float weight sums: mean {sum(f32_sums) / nvert:.6f} '
+              f'min {min(f32_sums):.6f} max {max(f32_sums):.6f} '
+              f'(tol {WEIGHT_SUM_TOL:g})')
     else:
         print('    weight sums: no skinned vertices')
-    infl = Counter(sum(1 for w in wb if w > 0) for s in r['skin'] for wb in s['weights'])
+    infl = Counter(sum(1 for w in wb if w > 0.0) for s in r['skin']
+                   for wb in s['weights_f32'])
     print(f'    influences per vertex: {dict(sorted(infl.items()))}')
     print(f'    node id range (weight>0): {min(used) if used else None}..'
           f'{max(used) if used else None}')
-    print(f'    out-of-group node ids: {bad_id}')
+    print(f'    outside-block positive slots: {outside} (corroboration only)')
     print(f'    coverage per stride: {r["vertexCoverage"]}')
     print(f'    skinned slots: {covered}/{hdr["totalVertex"]}, prims without a '
           f'weight field: {len(r["skin_absent"])}')

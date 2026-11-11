@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/switch-mod-binding-v1/source-check-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "import sys,struct,collections,hashlib,pathlib\nsys.path.insert(0,\"tools/mhxx\")\nimport mod_skin as m\narc=\"references/repacks/switch_pack/updated/romfs/nativeNX/arc/enemy/em071_00.arc\"\nd=m._arc_member(arc,r\"enemy\\em071\\em071_00\\mod\\em071_00\")\nh=m.parse_header(d); ps=m.parse_prims(d,h); bs=m.parse_blocks(d,h,ps); vb=h[\"sectionOffset\"][3]\nprint(\"MOD sha256\",hashlib.sha256(d).hexdigest())\nprint(\"prim count\",len(ps),\"vertices\",sum(p[\"vertexCount\"] for p in ps))\nslots=wrong=verts=0\nfor p in ps:\n if p[\"stride\"]!=20 or p[\"vtype\"]!=0xc4: continue\n base=vb+p[\"vertexBufferOffset\"]+p[\"vertexStart\"]*p[\"stride\"]\n for k in range(p[\"vertexCount\"]):\n  row=d[base+k*20:base+(k+1)*20]; ids=row[8:12]; ws=row[12:16]; verts+=1\n  assert sum(ws)==255\n  for n,w in zip(ids,ws):\n   if not w: continue\n   assert n<56 and n in p[\"blockIds\"]\n   slots+=1; wrong+=bs[n][\"nodeId\"]!=n\nprint(\"bridge4wt verts\",verts,\"nonzero slots\",slots,\"wrong when remapped through blocks\",wrong)\nfor i in (0,2,3,4,5,23,31,42,56):\n p=ps[i]; base=vb+p[\"vertexBufferOffset\"]+p[\"vertexStart\"]*p[\"stride\"]\n print(\"prim\",i,\"FVF\",hex(p[\"unk14\"]),\"f8\",p[\"f8\"],\"stride\",p[\"stride\"],\"vc\",p[\"vertexCount\"],\"node set\",p[\"blockIds\"],\"block rows\",p[\"blockIndices\"],\"v0\",d[base:base+p[\"stride\"]].hex())\nf=pathlib.Path(\"references/repacks/switch_pack/updated/romfs/nativeNX/system/app_shader/AppShaderPackage.mfx\"); data=f.read_bytes()\nprint(\"MFX sha256\",hashlib.sha256(data).hexdigest())\nprint(\"MFX record candidates\")\nfor o in (0x30ac,0x30e4,0x3124,0x3164):\n packed=struct.unpack_from(\"<I\",data,o+0x18)[0]; cnt=packed&65535\n print(hex(o),\"packed\",hex(packed),\"attributes raw\",data[o+0x20:o+0x20+cnt*8].hex())\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1205788,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-11T15:02:00.769819Z",
+  "finished_utc": "2026-11-11T15:02:00.841243Z",
+  "elapsed_seconds": 0.070899,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 2421,
+    "sha256": "f5170bb97ba18d2bfbaa44ad29f5305bffb9a7f07855dfcbce68c5db8d6c80db"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

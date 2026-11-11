@@ -1,0 +1,2 @@
+{"path": "tools/mhxx/em071_binding_report.py", "sha256": "16d44c1cda8aabdb6be426b72073f08122a22ed9e3eeecdd1de0b0eae03d97e8", "bytes": 12882, "mtime_ns": 1794411670822821648, "mode_before": "0o644", "change": "executable permission for shebang; bytes unchanged"}
+mode_after 0o755
