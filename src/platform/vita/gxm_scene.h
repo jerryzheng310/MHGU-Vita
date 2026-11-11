@@ -101,6 +101,11 @@ typedef struct GxmScenePack {
     const float *pivots;
     const unsigned char *parents;
     unsigned int node_count;
+    /* v49: the raw rest chain (chain units) and the raw mesh0 bbox.  The node->mesh mapping
+     * is not solved, so the renderer builds the bbox-fitted pivot variant from these at
+     * runtime; see gs_pivots_build. */
+    const float *chain;
+    const float *mesh0_bbox;
     /* v42 stage merge + UV diagnosis, all written by the packer into scene_pack_data.h and
        logged once by the renderer, so each device symptom has one line:
          stage_mods        MOD members merged into meshes[1..mesh_count-1] (one mesh each)

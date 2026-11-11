@@ -138,6 +138,8 @@ static const GxmScenePack gs_pack = {
     &scene_pack_pivots[0][0],
     scene_pack_node_parent,
     scene_pack_node_count,
+    &scene_pack_chain[0][0],
+    scene_pack_mesh0_bbox,
     scene_pack_stage_mods,
     scene_pack_stage_truncated,
     scene_pack_stage_uv_derived,
@@ -165,9 +167,10 @@ int main(void)
 {
     GxmSceneStatus st;
 
-    aot_log("[aot-main] aot diagnostic-v48 scene probe (v47 UV + alpha-mask work, and the\n");
-    aot_log("[aot-main] skeleton rebuilt on node frames: pose = pose_parent * T(p_local) * Rz,\n");
-    aot_log("[aot-main] skinning through pose * T(-pivot), so bone lines and surface agree)\n");
+    aot_log("[aot-main] aot diagnostic-v49 scene probe (node->mesh joint mapping switched at\n");
+    aot_log("[aot-main] runtime: R1/L1 = 8 axis-sign variants, SQUARE = own-vertices vs\n");
+    aot_log("[aot-main] chain-fit source, TRIANGLE = measured-only edges; every change logs\n");
+    aot_log("[aot-main] 'pivots: source=.. variant=.. bbox=.. edges drawn=..')\n");
     aot_log("[aot-main] pack: %u bytes, %u meshes, %u textures, skin %u rows / %u skinned / %u nodes\n",
             scene_pack_blob_bytes, scene_pack_mesh_count, scene_pack_texture_count,
             scene_pack_skin_vertices, scene_pack_skinned_vertices, scene_pack_node_count);

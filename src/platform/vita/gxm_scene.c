@@ -713,6 +713,135 @@ static void gs_mvp(float out[16], const float viewproj[16], const float model[16
  * drew a line to wherever that ancestor happened to sit -- long crossings through the body
  * that looked like a broken skeleton rather than a bone.  With pivot_measured the probe shows
  * only the edges the data supports; the count of what it skipped is logged. */
+/* v49 -- the pivot table becomes a runtime choice.
+ *
+ * Where the asset's joints sit in the mesh's own coordinates is the one thing this project has
+ * never proven: the packer has two candidate tables and neither can be validated on the host.
+ *
+ *   PIVOT_SRC_OWN        per node, the mean raw position of the vertices that node dominates
+ *                        (the vertex weights are decoded and self-checked, so these points are
+ *                        real -- but 32 of 56 nodes own no vertex and inherit their parent's
+ *                        point, and the remaining 24 are region CENTRES, not joints: the drawn
+ *                        edges then run across the body and read as "completely deformed").
+ *   PIVOT_SRC_CHAIN      the asset rest chain (rest_translation_world), box-fitted onto mesh0's
+ *                        raw bbox per axis.  It is a real 56-node tree with real bone lengths,
+ *                        so it draws as a coherent skeleton -- but the fit's orientation is a
+ *                        guess, which is exactly the "the dragon and the skeleton face opposite
+ *                        ways" report.
+ *
+ * Rather than spend another device round on a guess, the renderer can build either table at
+ * runtime and the eight axis-sign variants of the fit, and the pad cycles them: L1/R1 step the
+ * variant, SQUARE switches the source, TRIANGLE switches "only measured edges" off.  Every
+ * change logs the active choice and its numbers, so one install settles the question.
+ */
+#define GS_PIVOT_SRC_OWN 0u
+#define GS_PIVOT_SRC_CHAIN 1u
+#define GS_PIVOT_SRC_COUNT 2u
+#define GS_PIVOT_VARIANTS 8u
+
+static float s_pivots[GS_MAX_NODES * 3u];
+/* Defaults: the chain fit (the coherent skeleton -- the source whose shape the device called
+ * normal) with every axis negated, and the measured-only edge filter OFF, because in chain mode
+ * every node is a real joint and the filter would hide two thirds of the tree.  Switching the
+ * source re-applies the filter that suits it (own-vertices needs it: 32 of its rows are
+ * duplicates inherited from an ancestor). */
+static unsigned int s_pivot_src = GS_PIVOT_SRC_CHAIN;
+static unsigned int s_pivot_variant = GS_PIVOT_VARIANTS - 1u; /* (-,-,-) */
+static bool s_bone_measured_only = false;
+
+static void gs_pivots_build(const GxmScenePack *pack) {
+    unsigned int i;
+    unsigned int k;
+
+    if (pack->pivots == NULL) {
+        return;
+    }
+    if (s_pivot_src == GS_PIVOT_SRC_OWN || pack->chain == NULL || pack->mesh0_bbox == NULL) {
+        for (i = 0u; i < pack->node_count * 3u; i++) {
+            s_pivots[i] = pack->pivots[i];
+        }
+        return;
+    }
+    {
+        /* Box fit, per axis: chain min -> mesh min, chain max -> mesh max, with the axis sign
+         * taken from s_pivot_variant's bit k (a mirrored axis is the same box fit on -p). */
+        float lo[3];
+        float hi[3];
+
+        for (k = 0u; k < 3u; k++) {
+            lo[k] = 1e30f;
+            hi[k] = -1e30f;
+        }
+        for (i = 0u; i < pack->node_count; i++) {
+            for (k = 0u; k < 3u; k++) {
+                float v = pack->chain[i * 3u + k];
+
+                if (s_pivot_variant & (1u << k)) {
+                    v = -v;
+                }
+                if (v < lo[k]) {
+                    lo[k] = v;
+                }
+                if (v > hi[k]) {
+                    hi[k] = v;
+                }
+            }
+        }
+        for (i = 0u; i < pack->node_count; i++) {
+            for (k = 0u; k < 3u; k++) {
+                float v = pack->chain[i * 3u + k];
+                float span = hi[k] - lo[k];
+                float min = pack->mesh0_bbox[k];
+                float max = pack->mesh0_bbox[3u + k];
+
+                if (s_pivot_variant & (1u << k)) {
+                    v = -v;
+                }
+                if (span <= 0.0f) {
+                    s_pivots[i * 3u + k] = 0.5f * (min + max);
+                } else {
+                    s_pivots[i * 3u + k] = min + (v - lo[k]) * ((max - min) / span);
+                }
+            }
+        }
+    }
+}
+
+static bool gs_bone_edge_drawn(const GxmScenePack *pack, unsigned int i);
+
+static void gs_pivots_log(const GxmScenePack *pack) {
+    float lo[3] = {1e30f, 1e30f, 1e30f};
+    float hi[3] = {-1e30f, -1e30f, -1e30f};
+    unsigned int drawn = 0u;
+    unsigned int i;
+    unsigned int k;
+
+    for (i = 0u; i < pack->node_count; i++) {
+        for (k = 0u; k < 3u; k++) {
+            float v = s_pivots[i * 3u + k];
+
+            if (v < lo[k]) {
+                lo[k] = v;
+            }
+            if (v > hi[k]) {
+                hi[k] = v;
+            }
+        }
+    }
+    for (i = 0u; i < pack->node_count; i++) {
+        if (gs_bone_edge_drawn(pack, i)) {
+            drawn++;
+        }
+    }
+    gs_log("[gxm-scene] pivots: source=%s variant=%u signs=(%s%s%s) bbox x=[%s,%s] "
+           "y=[%s,%s] z=[%s,%s] edges drawn=%u measured_only=%s",
+           s_pivot_src == GS_PIVOT_SRC_CHAIN ? "chain-fit" : "own-vertices", s_pivot_variant,
+           (s_pivot_variant & 1u) ? "-" : "+", (s_pivot_variant & 2u) ? "-" : "+",
+           (s_pivot_variant & 4u) ? "-" : "+", gs_fx((double)lo[0]), gs_fx((double)hi[0]),
+           gs_fx((double)lo[1]), gs_fx((double)hi[1]), gs_fx((double)lo[2]), gs_fx((double)hi[2]),
+           drawn, s_bone_measured_only ? "yes" : "no");
+}
+
 static bool gs_bone_edge_drawn(const GxmScenePack *pack, unsigned int i) {
     unsigned int parent = pack->parents[i];
     const float *a;
@@ -724,12 +853,12 @@ static bool gs_bone_edge_drawn(const GxmScenePack *pack, unsigned int i) {
     if (parent == GS_NODES_PARENT) {
         return false;
     }
-    if (pack->pivot_measured != NULL &&
+    if (s_bone_measured_only && pack->pivot_measured != NULL &&
         (pack->pivot_measured[i] == 0u || pack->pivot_measured[parent] == 0u)) {
         return false;
     }
-    a = &pack->pivots[i * 3u];
-    b = &pack->pivots[parent * 3u];
+    a = &s_pivots[i * 3u];
+    b = &s_pivots[parent * 3u];
     dx = a[0] - b[0];
     dy = a[1] - b[1];
     dz = a[2] - b[2];
@@ -872,16 +1001,16 @@ static void gs_skin_pose(const GxmScenePack *pack, float t) {
         if (parent == GS_NODES_PARENT) {
             /* The root's frame is its pivot with mesh-aligned axes: pose_rest(i) == T(pivot_i)
              * for every node, which is the invariant gs_skin_self_check() checks at t=0. */
-            gs_mat_rigid_local(s_node_pose[i], &pack->pivots[i * 3u], 0.0f);
+            gs_mat_rigid_local(s_node_pose[i], &s_pivots[i * 3u], 0.0f);
         } else {
             float local[16];
             float p_local[3];
             float phase = 0.6f * (float)s_node_depth[i] + 0.25f * (float)(i & 7u);
             float angle = 0.12f * (sinf(t * 1.7f + phase) - sinf(phase));
 
-            p_local[0] = pack->pivots[i * 3u + 0u] - pack->pivots[parent * 3u + 0u];
-            p_local[1] = pack->pivots[i * 3u + 1u] - pack->pivots[parent * 3u + 1u];
-            p_local[2] = pack->pivots[i * 3u + 2u] - pack->pivots[parent * 3u + 2u];
+            p_local[0] = s_pivots[i * 3u + 0u] - s_pivots[parent * 3u + 0u];
+            p_local[1] = s_pivots[i * 3u + 1u] - s_pivots[parent * 3u + 1u];
+            p_local[2] = s_pivots[i * 3u + 2u] - s_pivots[parent * 3u + 2u];
             gs_mat_rigid_local(local, p_local, angle);
             gs_mat_mul(s_node_pose[i], s_node_pose[parent], local);
         }
@@ -898,7 +1027,7 @@ static void gs_skin_pose(const GxmScenePack *pack, float t) {
          * mesh bit-identical. */
         for (j = 0u; j < 3u; j++) {
             const float *row = &s_node_pose[i][j * 4u];
-            const float *pv = &pack->pivots[i * 3u];
+            const float *pv = &s_pivots[i * 3u];
 
             s_node_skin[i][j * 4u + 0u] = row[0];
             s_node_skin[i][j * 4u + 1u] = row[1];
@@ -984,9 +1113,9 @@ static void gs_skin_pose(const GxmScenePack *pack, float t) {
         float worst = 0.0f;
 
         for (i = 0u; i < s_skin_nodes; i++) {
-            float dx = s_node_pos[i][0] - pack->pivots[i * 3u];
-            float dy = s_node_pos[i][1] - pack->pivots[i * 3u + 1u];
-            float dz = s_node_pos[i][2] - pack->pivots[i * 3u + 2u];
+            float dx = s_node_pos[i][0] - s_pivots[i * 3u];
+            float dy = s_node_pos[i][1] - s_pivots[i * 3u + 1u];
+            float dz = s_node_pos[i][2] - s_pivots[i * 3u + 2u];
             float d2 = dx * dx + dy * dy + dz * dz;
 
             if (d2 > worst) {
@@ -1070,7 +1199,7 @@ static void gs_skin_self_check(const GxmScenePack *pack) {
         for (j = 0u; j < 16u; j++) {
             const unsigned int r = j / 4u;
             const unsigned int c = j % 4u;
-            float want_pose = c == 3u ? pack->pivots[i * 3u + r]
+            float want_pose = c == 3u ? s_pivots[i * 3u + r]
                                       : ((r == c) ? 1.0f : 0.0f);
             float want_skin = (j % 5u) == 0u ? 1.0f : 0.0f;
             float dp = fabsf(s_node_pose[i][j] - want_pose);
@@ -1095,9 +1224,9 @@ static void gs_skin_self_check(const GxmScenePack *pack) {
         if (skin_ok) {
             identity_nodes++;
         }
-        if (s_node_pos[i][0] != pack->pivots[i * 3u + 0u] ||
-            s_node_pos[i][1] != pack->pivots[i * 3u + 1u] ||
-            s_node_pos[i][2] != pack->pivots[i * 3u + 2u]) {
+        if (s_node_pos[i][0] != s_pivots[i * 3u + 0u] ||
+            s_node_pos[i][1] != s_pivots[i * 3u + 1u] ||
+            s_node_pos[i][2] != s_pivots[i * 3u + 2u]) {
             pos_nodes++;
         }
     }
@@ -2076,6 +2205,24 @@ static bool gs_combo_held(void) {
            (SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER | SCE_CTRL_START);
 }
 
+/* One-shot button edges for the pivot switcher.  Returns the bits that went 0 -> 1 since the
+ * last call; the same peek the combo check uses, so no extra input path opens. */
+static unsigned int gs_pad_edges(void) {
+    static unsigned int previous;
+    SceCtrlData data;
+    unsigned int now;
+    unsigned int edges;
+
+    memset(&data, 0, sizeof data);
+    if (sceCtrlPeekBufferPositive(0, &data, 1) < 0) {
+        return 0u;
+    }
+    now = data.buttons;
+    edges = now & ~previous;
+    previous = now;
+    return edges;
+}
+
 static GxmSceneStatus gs_teardown(bool any_presented) {
     unsigned int i;
     int rc;
@@ -2301,6 +2448,10 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
     if (s_skin_ready) {
         gs_log("[gxm-scene] skin pose: v48 node frames (p_local = pivot - pivot_parent, "
                "pose = pose_parent * T(p_local) * Rz, skin = pose * T(-pivot))");
+        gs_pivots_build(pack);
+        gs_log("[gxm-scene] pivot switch: R1/L1 variant, SQUARE source, TRIANGLE "
+               "measured-only edges -- the choice and its numbers are logged on every change");
+        gs_pivots_log(pack);
         gs_skin_pose(pack, 0.0f);
         gs_skin_self_check(pack);
     } else {
@@ -2621,6 +2772,34 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
                    gs_fx((double)s_bone_sway_max));
             gs_log("[gxm-scene] axis gizmo: lines=%u yaw=%s pitch=%s", GS_GIZMO_AXES,
                    gs_fx((double)yaw), gs_fx((double)pitch));
+        }
+        {
+            unsigned int edges = gs_pad_edges();
+            bool changed = false;
+
+            if ((edges & SCE_CTRL_RTRIGGER) != 0u) {
+                s_pivot_variant = (s_pivot_variant + 1u) % GS_PIVOT_VARIANTS;
+                changed = true;
+            }
+            if ((edges & SCE_CTRL_LTRIGGER) != 0u) {
+                s_pivot_variant = (s_pivot_variant + GS_PIVOT_VARIANTS - 1u) % GS_PIVOT_VARIANTS;
+                changed = true;
+            }
+            if ((edges & SCE_CTRL_SQUARE) != 0u) {
+                s_pivot_src = (s_pivot_src + 1u) % GS_PIVOT_SRC_COUNT;
+                s_bone_measured_only = (s_pivot_src == GS_PIVOT_SRC_OWN);
+                changed = true;
+            }
+            if ((edges & SCE_CTRL_TRIANGLE) != 0u) {
+                s_bone_measured_only = !s_bone_measured_only;
+                changed = true;
+            }
+            if (changed) {
+                gs_pivots_build(pack);
+                gs_pivots_log(pack);
+                gs_skin_pose(pack, (float)s_anim_frames * GS_ANIM_RATE);
+                gs_skin_self_check(pack);
+            }
         }
         combo_now = gs_combo_held();
         if (combo_now && !combo_was) {

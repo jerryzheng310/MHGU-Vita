@@ -1762,6 +1762,11 @@ class SkinTables:
     checks: dict
     joint_ids: list[int]
     entries: list[dict]
+    # v49: the raw rest chain (rest_translation_world per node, chain units) and the raw
+    # mesh0 bbox.  Shipped so the device can build the fitted variant at runtime instead of
+    # the host baking one guess -- see gs_pivots_build in gxm_scene.c.
+    chain: list[tuple[float, float, float]]
+    mesh_bbox: tuple[tuple[float, float, float], tuple[float, float, float]]
 
 
 def load_skin_tables(path: Path, monster: MeshBuild, mod: ModInfo,
@@ -2032,9 +2037,12 @@ def load_skin_tables(path: Path, monster: MeshBuild, mod: ModInfo,
         'from_ancestor_nodes': len(ancestor_nodes),
         'bbox_center_nodes': len(bbox_nodes),
     }
+    chain = [(float(p[0]), float(p[1]), float(p[2])) for p in points]
     return SkinTables(str(path), sha256(raw), node_count, parents, depths, pivots, rows,
                       skinned, fit, checks, [j.get('id') for j in joints],
-                      entry_manifest)
+                      entry_manifest, chain,
+                      ((float(mlo[0]), float(mlo[1]), float(mlo[2])),
+                       (float(mhi[0]), float(mhi[1]), float(mhi[2]))))
 
 def check_skin_tables(skin: SkinTables, vertex_count: int) -> tuple[list[str], dict]:
     """Re-read the finished tables the way the C side will and report every mismatch."""
@@ -2286,6 +2294,21 @@ def c_header(blob: bytearray, meshes: list[MeshBuild], textures: list[TexInfo],
         measured_lines[-1] = measured_lines[-1][:-1]
     lines += measured_lines
     lines += [
+        '};',
+        '',
+        ('/* v49: the asset rest chain in its own units (rest_translation_world per node) and\n'
+         '   the raw mesh0 bbox.  The node->mesh mapping is NOT solved, so the renderer can build\n'
+         '   the bbox-fitted variant from these two tables at runtime and the device decides\n'
+         '   which one is right -- see gs_pivots_build. */'),
+        f'static const float scene_pack_chain[{skin.node_count}][3] = {{',
+    ]
+    for point in skin.chain:
+        lines.append('    { ' + ', '.join(fmt_float(v) for v in point) + ' },')
+    mlo, mhi = skin.mesh_bbox
+    lines += [
+        '};',
+        'static const float scene_pack_mesh0_bbox[6] = {',
+        '    ' + ', '.join(fmt_float(v) for v in (*mlo, *mhi)),
         '};',
         (f'static const unsigned int scene_pack_skin_vertices = '
          f'{len(skin.rows) // SKIN_STRIDE_OUT}u;'),
