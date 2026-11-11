@@ -35,6 +35,7 @@
 - **内存**：`GuestCreateSharedMemory`／`TransferMemory`／Physical 等返回非 0（无 fake 句柄）。
 - **FS**：cmd22、临时文件 live 时 Commit、journal 递归 Delete／Clean、同 root 并行挂载均显式非 0。
 - **图形**：NVN 场景提取未实现，材质库与 uniform 逆向未做；GXM 只到"能画一张 quad＋一行字"。
+- **骨骼**：node→mesh 的关节映射仍未证明。可用的是"关节静止链按轴箱拟合到 mesh0 包围盒"，其**轴向符号**靠真机逐档比对确定（8 档里 6/7 都重合，因为该龙体在 x 上近似对称，符号无法由形状区分）；尚未与原始资产动画对照。CPU 蒙皮只覆盖 1468 个带权顶点，其余 9044 个顶点零权重、保持静止，直到 144 B 每 prim 块绑定解出。
 - **入口**：游戏启动链（`rt_boot_start`）在归档里，但没有被当前入口调用；恢复它需要先定纹理路线。
 
 ## 4. 设备上真实跑过什么
@@ -47,6 +48,10 @@
 | `CreateThread` 首次真实成功（`core=-2` 折叠到第 3 用户核），`SetThreadCoreMask` 预启动接受 | 同上（v52／v53） |
 | GXM：1 MiB 参数缓冲、DEFAULT 上下文、RT 960×544、shader＋uniform 成立；`TextureInitSwizzled(UBC3_1BGR)` 返回 0 | 同上（v26–v33） |
 | v35 场景探针（怪物 + 地图，364k 索引、两张 BC3）已构建并打包，真机读数待回 | 本轮 |
+| 骨线（v50）：`bones: 52 segments`, `edges drawn=52`, 两遍绘制（LESS + ALWAYS 叠加）在真机出现 | `debug/aot.log` 2026-11-11 21:32 |
+| 骨架 pivot 源：`chain-fit`（关节静止链按轴箱拟合到 mesh0 原始包围盒）画出的骨架与龙体重合，用户实机确认；变体 7 `(---)` 与 6 `(+--)` 两档都重合 | 同上（用户确认） |
+| 同一场景下 `own-vertices` 源（每节点主导权重顶点的质心）画出的骨边横穿身体：中位 29.5、最长 80.5 原始单位，龙身 124.3×45.4×120.1 —— 该源不是关节位置 | 主机实测，`tools/mhxx/scene_preview.py` |
+| 骨架 t=0 蒙皮无静止变形：`vertices bit-identical 10512/10512`；`skin matrix identity 48/56 (max |S-I|=0.000)`（其余 8 个是相对偏移逐层累加的浮点舍入） | `debug/aot.log`（v50，chain-fit variant=7） |
 | `sceGxmDraw` 返回未公开码 `0x805b001f`（纹理数据指向 `.rodata`）；v34 改 CDRAM 暂存，**读数待回** | 同上 |
 | `sceGxmInitialize` 带 `EXTENDED_FORMAT` 被拒 `0x805b0003`；DEFAULT 下调用 ETC1 纹理初始化直接崩进程 | 同上 |
 

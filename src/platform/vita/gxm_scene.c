@@ -219,14 +219,17 @@ static char *gs_put_ull(char *p, unsigned long long v)
 
 static const char *gs_fx(double v)
 {
-    static char slot[4][24];
+    /* 8 slots: a log line that formats more than the ring size aliases its own arguments
+     * (the pivot bbox line formats six, and with four slots x printed z's value).
+     * gs_fx() is the float formatter for every scene log line -- see the note above. */
+    static char slot[8][24];
     static unsigned int next;
     char *out = slot[next];
     char *p = out;
     unsigned long long scaled;
     int neg = 0;
 
-    next = (next + 1u) & 3u;
+    next = (next + 1u) & 7u;
     if (!(v == v)) {
         out[0] = 'n'; out[1] = 'a'; out[2] = 'n'; out[3] = '\0';
         return out;
@@ -1207,8 +1210,12 @@ static void gs_skin_self_check(const GxmScenePack *pack) {
         for (j = 0u; j < 16u; j++) {
             const unsigned int r = j / 4u;
             const unsigned int c = j % 4u;
-            float want_pose = c == 3u ? s_pivots[i * 3u + r]
-                                      : ((r == c) ? 1.0f : 0.0f);
+            /* v51: c == 3 && r < 3 is the translation column (the pivot); c == 3 && r == 3 is
+             * the homogeneous 1.  Reading s_pivots[i*3 + r] for r == 3 went one row past this
+             * node and reported 'pose==T(pivot) 0/56, max |d| = 123.285' on a pose that was in
+             * fact exact -- the vertices were bit-identical 10512/10512 in the same line. */
+            float want_pose = (c == 3u && r < 3u) ? s_pivots[i * 3u + r]
+                                                 : ((r == c) ? 1.0f : 0.0f);
             float want_skin = (j % 5u) == 0u ? 1.0f : 0.0f;
             float dp = fabsf(s_node_pose[i][j] - want_pose);
             float ds = fabsf(s_node_skin[i][j] - want_skin);
