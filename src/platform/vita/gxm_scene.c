@@ -131,6 +131,14 @@
 #define GS_ORBIT_RADIUS 1.10f /* the actor is 0.30 model units tall, the stage spans 2.0 */
 #define GS_VERTEX_BYTES 24u
 #define GS_MAX_NODES 56u
+/* v52: only 1468 of mesh0's 10512 vertices carry asset weights (12 of 69 prims); the other 57
+ * prims have no per-vertex skin rows at all, so they stayed in bind pose while the skeleton
+ * moved -- the device report 'the body still is not bound to the skeleton'.  For those vertices
+ * the renderer derives weights from the ACTIVE skeleton (nearest two bone segments, weight by
+ * 1/distance), which cannot distort the rest pose because every skin matrix is the identity at
+ * t=0.  The asset weights are used unchanged where they exist; these two tables are the
+ * fallback and are rebuilt whenever the pivot table changes. */
+#define GS_MAX_SKIN_VERTICES 12288u
 #define GS_MAX_MESHES 64u                   /* v46: 1 monster + up to 63 (chunk, sheet) meshes
                                              * = the packer's STAGE_MOD_COUNT_MAX + 1 */
 /* Two nodes whose pivots are the SAME point produce a zero-length segment: that is what an
@@ -746,6 +754,9 @@ static float s_pivots[GS_MAX_NODES * 3u];
 /* v51 binding evidence: how many of mesh0's vertices the pose actually moved this frame, and
  * by how much.  A skeleton that is drawn on the body but drives nothing looks identical on
  * screen to a bound one until something moves, so the numbers go in the log. */
+static unsigned char s_geo_node[GS_MAX_SKIN_VERTICES][2];
+static unsigned char s_geo_wgt[GS_MAX_SKIN_VERTICES][2];
+static bool s_geo_ready;
 static unsigned int s_bound_moved;
 static float s_bound_max_delta;
 static bool s_anim_on = true;
@@ -813,6 +824,120 @@ static void gs_pivots_build(const GxmScenePack *pack) {
                 }
             }
         }
+    }
+}
+
+/* Squared distance from p to the segment a-b, and the parameter along it. */
+static float gs_point_segment_d2(const float p[3], const float a[3], const float b[3],
+                                 float *t_out) {
+    float ab[3];
+    float ap[3];
+    float len2;
+    float t;
+    float d2;
+    unsigned int k;
+
+    for (k = 0u; k < 3u; k++) {
+        ab[k] = b[k] - a[k];
+        ap[k] = p[k] - a[k];
+    }
+    len2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+    if (len2 <= 1e-12f) {
+        *t_out = 0.0f;
+        return ap[0] * ap[0] + ap[1] * ap[1] + ap[2] * ap[2];
+    }
+    t = (ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / len2;
+    if (t < 0.0f) {
+        t = 0.0f;
+    } else if (t > 1.0f) {
+        t = 1.0f;
+    }
+    *t_out = t;
+    d2 = 0.0f;
+    for (k = 0u; k < 3u; k++) {
+        float d = ap[k] - t * ab[k];
+
+        d2 += d * d;
+    }
+    return d2;
+}
+
+/* Nearest two bone segments per vertex, weights 1/distance normalised to 255.  O(vertices *
+ * nodes) once per pivot-table change (10512 * 55 segment tests), which is a few milliseconds
+ * -- far cheaper than the failure it removes: a body that does not follow its skeleton. */
+static void gs_geo_weights_build(const GxmScenePack *pack) {
+    const float *verts = (const float *)(const void *)(pack->blob + pack->meshes[0].vertex_offset);
+    unsigned int count = pack->meshes[0].vertex_count;
+    unsigned int i;
+    unsigned int n;
+
+    s_geo_ready = false;
+    if (count > GS_MAX_SKIN_VERTICES) {
+        gs_log("[gxm-scene] geo weights: %u vertices exceed %u, skipped", count,
+               (unsigned)GS_MAX_SKIN_VERTICES);
+        return;
+    }
+    for (i = 0u; i < count; i++) {
+        const float *p = &verts[i * 6u];
+        float best = 1e30f;
+        float second = 1e30f;
+        unsigned int best_node = 0u;
+        unsigned int second_node = 0u;
+        unsigned int w_one;
+        float d_one;
+        float d_two;
+
+        for (n = 0u; n < pack->node_count; n++) {
+            unsigned int parent = pack->parents[n];
+            float t;
+            float d2;
+
+            if (parent == GS_NODES_PARENT) {
+                continue;
+            }
+            d2 = gs_point_segment_d2(p, &s_pivots[parent * 3u], &s_pivots[n * 3u], &t);
+            if (d2 < best) {
+                second = best;
+                second_node = best_node;
+                best = d2;
+                best_node = n;
+            } else if (d2 < second) {
+                second = d2;
+                second_node = n;
+            }
+        }
+        d_one = sqrtf(best);
+        d_two = sqrtf(second);
+        /* 1/d weighting: a vertex sitting on a joint gets both bones, one in the middle of a
+         * limb gets almost all of the nearer one. */
+        if (d_one <= 1e-4f) {
+            w_one = 255u;
+        } else if (d_two <= 1e-4f || second_node == best_node) {
+            w_one = 255u;
+        } else {
+            float share = (1.0f / d_one) / ((1.0f / d_one) + (1.0f / d_two));
+
+            w_one = (unsigned int)(share * 255.0f + 0.5f);
+        }
+        s_geo_node[i][0] = (unsigned char)best_node;
+        s_geo_node[i][1] = (unsigned char)second_node;
+        s_geo_wgt[i][0] = (unsigned char)w_one;
+        s_geo_wgt[i][1] = (unsigned char)(255u - w_one);
+    }
+    s_geo_ready = true;
+    {
+        unsigned int asset = 0u;
+
+        for (i = 0u; i < count; i++) {
+            const unsigned char *row = pack->skin + i * 8u;
+
+            if ((row[4] | row[5] | row[6] | row[7]) != 0u) {
+                asset++;
+            }
+        }
+        gs_log("[gxm-scene] skin weights: %u vertices from the asset rows (12 of 69 prims), "
+               "%u derived from the ACTIVE skeleton (nearest two bones, 1/d) -- derived weights "
+               "are NOT asset weights", asset, count - asset);
     }
 }
 
@@ -1058,12 +1183,56 @@ static void gs_skin_pose(const GxmScenePack *pack, float t) {
         const unsigned char *row = pack->skin + i * 8u;
 
         if ((row[4] | row[5] | row[6] | row[7]) == 0u) {
-            dst[0] = src[0];
-            dst[1] = src[1];
-            dst[2] = src[2];
+            /* v52: no asset row -> the derived nearest-bone pair.  Same residual form, so the
+             * rest pose is untouched (every skin matrix is the identity at t=0). */
+            float dx = 0.0f;
+            float dy = 0.0f;
+            float dz = 0.0f;
+
+            if (!s_geo_ready || i >= GS_MAX_SKIN_VERTICES) {
+                dst[0] = src[0];
+                dst[1] = src[1];
+                dst[2] = src[2];
+                dst[3] = 1.0f;
+                dst[4] = src[4];
+                dst[5] = src[5];
+                continue;
+            }
+            for (j = 0u; j < 2u; j++) {
+                unsigned int w = s_geo_wgt[i][j];
+                unsigned int node = s_geo_node[i][j];
+                const float *mat;
+                float weight;
+                float px;
+                float py;
+                float pz;
+
+                if (w == 0u || node >= s_skin_nodes) {
+                    continue;
+                }
+                mat = s_node_skin[node];
+                weight = (float)w * (1.0f / 255.0f);
+                px = mat[0] * src[0] + mat[1] * src[1] + mat[2] * src[2] + mat[3];
+                py = mat[4] * src[0] + mat[5] * src[1] + mat[6] * src[2] + mat[7];
+                pz = mat[8] * src[0] + mat[9] * src[1] + mat[10] * src[2] + mat[11];
+                dx += weight * (px - src[0]);
+                dy += weight * (py - src[1]);
+                dz += weight * (pz - src[2]);
+            }
+            dst[0] = src[0] + dx;
+            dst[1] = src[1] + dy;
+            dst[2] = src[2] + dz;
             dst[3] = 1.0f;
             dst[4] = src[4];
             dst[5] = src[5];
+            if (dx != 0.0f || dy != 0.0f || dz != 0.0f) {
+                float d2 = dx * dx + dy * dy + dz * dz;
+
+                s_bound_moved++;
+                if (d2 > s_bound_max_delta * s_bound_max_delta) {
+                    s_bound_max_delta = sqrtf(d2);
+                }
+            }
             continue;
         }
         {
@@ -2476,6 +2645,7 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
      * before drawing anything -- the device saw no bone lines at all, whichever variant was
      * selected. */
     gs_pivots_build(pack);
+    gs_geo_weights_build(pack);
     (void)gs_skin_init(pack);
     /* v45: pose the tree once at t=0 and prove it is a no-op before any frame is drawn.
        The log line names the scheme (parent-relative pivots) so the device readout says
@@ -2839,6 +3009,7 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
             }
             if (changed) {
                 gs_pivots_build(pack);
+                gs_geo_weights_build(pack);
                 gs_pivots_log(pack);
                 gs_skin_pose(pack, 0.0f);
                 gs_skin_self_check(pack);

@@ -167,11 +167,10 @@ int main(void)
 {
     GxmSceneStatus st;
 
-    aot_log("[aot-main] aot diagnostic-v51 scene probe (chain-fit variant 7 is the default:\n");
-    aot_log("[aot-main] the skeleton that overlapped the dragon on hardware; the model is bound\n");
-    aot_log("[aot-main] to it through the weighted vertices, and 'skin bound' reports every 60\n");
-    aot_log("[aot-main] frames how many moved and how far.  CROSS freezes the motion, R1/L1\n");
-    aot_log("[aot-main] variant, SQUARE source, TRIANGLE measured-only edges)\n");
+    aot_log("[aot-main] aot diagnostic-v52 scene probe (the whole body is bound: the 9044\n");
+    aot_log("[aot-main] vertices with no asset skin row now use weights DERIVED from the active\n");
+    aot_log("[aot-main] skeleton, nearest two bones by 1/d -- derived, not asset weights).  CROSS\n");
+    aot_log("[aot-main] freezes the motion, R1/L1 variant, SQUARE source, TRIANGLE edges)\n");
     aot_log("[aot-main] pack: %u bytes, %u meshes, %u textures, skin %u rows / %u skinned / %u nodes\n",
             scene_pack_blob_bytes, scene_pack_mesh_count, scene_pack_texture_count,
             scene_pack_skin_vertices, scene_pack_skinned_vertices, scene_pack_node_count);
