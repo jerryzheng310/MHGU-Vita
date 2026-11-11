@@ -150,6 +150,7 @@ static const GxmScenePack gs_pack = {
     scene_pack_sky_prims,
     scene_pack_texture_names,
     scene_pack_textures_truncated,
+    scene_pack_pivot_measured,
 };
 
 static void scene_failed(const char *reason)
@@ -164,22 +165,25 @@ int main(void)
 {
     GxmSceneStatus st;
 
-    aot_log("[aot-main] aot diagnostic-v44 scene probe (16 texture slots, real sky sheets,\n");
-    aot_log("[aot-main] parent-relative skin pivots, texture self-checks, gizmo backdrop)\n");
+    aot_log("[aot-main] aot diagnostic-v46 scene probe (TEX width/height decoded, real mip\n");
+    aot_log("[aot-main] payload offset, asset UVs kept, 64 texture slots, gizmo matrix\n");
+    aot_log("[aot-main] restored after the backdrop, integer-fixed float log)\n");
     aot_log("[aot-main] pack: %u bytes, %u meshes, %u textures, skin %u rows / %u skinned / %u nodes\n",
             scene_pack_blob_bytes, scene_pack_mesh_count, scene_pack_texture_count,
             scene_pack_skin_vertices, scene_pack_skinned_vertices, scene_pack_node_count);
     aot_log("[aot-main] animation: procedural, NOT the asset motion (pivots from weighted "
             "vertices)\n");
-    aot_log("[aot-main] v44: %u texture bindings from the MRL (sky texture %u over %u "
-            "prims), %u sheets truncated by the plan\n", scene_pack_texture_bindings,
-            scene_pack_sky_texture, scene_pack_sky_prims, scene_pack_textures_truncated);
-    aot_log("[aot-main] v43: pivots %u direct / %u from ancestor / %u bbox centre; stage %u "
-            "MODs merged (%u truncated); stage uv model-planar tiles=%u over %u prims\n",
+    aot_log("[aot-main] v46: %u texture bindings from the MRL (sky texture %u over %u "
+            "prims), %u sheets truncated by the plan (0 = every referenced sheet is in the "
+            "pack)\n", scene_pack_texture_bindings, scene_pack_sky_texture,
+            scene_pack_sky_prims, scene_pack_textures_truncated);
+    aot_log("[aot-main] v46: pivots %u measured / %u inherited / %u bbox centre; stage %u "
+            "MODs merged (%u truncated); stage uv rule: %s over %u prims (%u derived)\n",
             scene_pack_pivot_direct, scene_pack_pivot_from_ancestor,
             scene_pack_pivot_bbox_center, scene_pack_stage_mods,
-            scene_pack_stage_truncated, scene_pack_stage_uv_tiles,
-            scene_pack_stage_uv_prims);
+            scene_pack_stage_truncated,
+            scene_pack_stage_uv_tiles == 0u ? "asset UVs kept" : "model-planar rewrite",
+            scene_pack_stage_uv_prims, scene_pack_stage_uv_derived);
     st = gxm_scene_show(&gs_pack);
     if (st != GXM_SCENE_SHOWN) {
         aot_log("[aot-main] scene not shown: result=%d\n", (int)st);

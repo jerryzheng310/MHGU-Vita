@@ -110,7 +110,13 @@ MAP_ARC = 'stage/m17d/a01.arc'   # v41: last resort only, when the inventory nam
 # v41 picks the heaviest stage chunk the asset inventory knows instead, but never lets the
 # finished pack grow past what the probe stages into one GXM-mapped block on the device.
 STAGE_MOD_MAX = 3 * 1024 * 1024       # a stage chunk is a candidate only at MOD <= 3 MiB
-PACK_MAX_BYTES = 12 * 1024 * 1024     # v42: whole blob budget, raised 8 -> 12 MiB with the merge
+# v46: the whole blob budget.  v44 held 12 MiB and that is what cut 26 of the 41 sheets the
+# stage's materials name -- and a cut sheet does not disappear, its geometry samples another
+# sheet, which is what the device showed as wrong colours.  Every sheet the MRL names in this
+# arc costs 14.9 MiB at level 0 (measured, texture_plan), the stage geometry 1.9 MiB and the
+# monster sheet 64 KiB, so 24 MiB packs the chunk with NOTHING cut while staying well inside
+# the 80 MiB texture budget the device reported (BUDGET_INFO in aot.log).
+PACK_MAX_BYTES = 24 * 1024 * 1024
 
 # ---- v42 stage merge ------------------------------------------------------------------
 # v41 packed ONE MOD member of the heaviest stage arc.  MHGU splits a stage chunk into
@@ -126,8 +132,11 @@ PACK_MAX_BYTES = 12 * 1024 * 1024     # v42: whole blob budget, raised 8 -> 12 M
 # per-chunk PLACEMENT matrices.  Those are not decoded here, so v42 only lays the same-arc
 # segments side by side in their original coordinates.
 STAGE_MERGE_MAX = 12 * 1024 * 1024    # merged stage geometry: verts*24 + indices*2
-STAGE_MOD_COUNT_MAX = 23              # one mesh per (MOD, sheet) group; the renderer's
-                                      # GS_MAX_MESHES is 24 including the monster mesh
+# One mesh per (MOD, sheet) group.  v44 needed 20 groups because most sheets were cut and
+# their prims collapsed onto the fallback sheet; with every sheet present the groups are the
+# real (chunk, material-sheet) pairs, which is more of them.  The renderer's GS_MAX_MESHES is
+# this number plus the monster mesh, and both sides print the count it used.
+STAGE_MOD_COUNT_MAX = 63
 # v43: MHGU binds ONE texture per material and the pack does not know which sheet each prim
 # names, so no single mapping can be right for all of them (the stage arc here is 74 prims
 # over one shared sheet).  The terrain is therefore mapped MODEL-PLANAR with a fixed tile
@@ -149,7 +158,7 @@ STAGE_UV_MODEL_TILES = 8              # repeats over the model-space x/z span of
 # and one 1024x1024 sheet can carry 33,000 triangles or 40).  A cut happens only when the slot
 # cap or PACK_MAX_BYTES bites, and it is logged (`textures truncated: N`), never silent.  The
 # same member named from two chunks is packed ONCE (v44 spent two slots on ki00 alone).
-STAGE_TEXTURE_MAX = 15                # + monster = 16 = the renderer's textures[16]
+STAGE_TEXTURE_MAX = 63                # + monster = 64 = the renderer's textures[64]
 SKY_SHEET_KEY = 'sky'                 # the real sky sheets: sky02..sky09 in the MRL list
 DEFAULT_MEMBERS_TSV = REPO / 'build/mhgu-assets/store-v1/members.tsv'
 # The stage arcs name their sheets on the member name: jimen = ground, enkei/kumo/sora/kiri =
@@ -171,6 +180,12 @@ TEX_FORMAT_NAME = {TEX_FORMAT_BC3: ('BC3', 1.0), TEX_FORMAT_BC1: ('BC1', 0.5)}
 # or an error -- there is no rounding to hide a mislabelled member behind.
 TEX_BLOCK_BYTES = {'BC3': 16, 'BC1': 8}
 TEX_FORMAT_BPP = {TEX_FORMAT_BC3: 1.0, TEX_FORMAT_BC1: 0.5}
+# The fixed TEX fields end at +0x14, where the u32[N] mip table starts; the pixel payload
+# follows the table at +0x14+4N.  (v44 assumed the payload began at +0x18, which shifted
+# every sheet by 4N-4 bytes -- see parse_tex.)  TEX_HEADER_MIN is only the shortest header
+# any sheet could have; the real header+mip-table size is 20+4N and parse_tex checks it
+# against the member size and the +0x10 payload field.
+TEX_TABLE_OFFSET = 20
 TEX_HEADER_MIN = 24
 
 # primitive + vertex-format facts measured on the two target members.
@@ -287,51 +302,94 @@ class TexInfo:
         return 0 if self.format_name == 'BC3' else 1
 
 
+def _tex_dim_field(value: int, lo: int, hi: int, bias: int, member: str,
+                   what: str) -> int:
+    """One power-of-two dimension stored as a single set bit at `lo + log2(dim)`.
+
+    Two set bits, or none, is a header this decoder does not understand, so it raises: the
+    alternative is to guess a size and ship a half-block-shifted sheet, which is exactly the
+    bug that made v44's textures unreadable on the device.
+    """
+    found = -1
+    for k in range(lo, hi + 1):
+        if (value >> k) & 1:
+            if found >= 0:
+                raise PackError(f'{member}: TEX +0x08 {value:#010x} sets two bits in the '
+                                f'{what} field (bits {lo}..{hi})')
+            found = k
+    if found < 0:
+        raise PackError(f'{member}: TEX +0x08 {value:#010x} sets no bit in the {what} '
+                        f'field (bits {lo}..{hi})')
+    return 1 << (found - bias)
+
+
 def parse_tex(data: bytes, member: str, entry_index: int) -> TexInfo:
-    """Read the nn::g3d TEX header and cut level 0 out of the payload."""
+    """Read the TEX\\0 container's own header and cut level 0 out of ITS payload.
+
+    The layout below was measured on stage/m24d/a01.arc and enemy/em071_00.arc on
+    2026-11-11, and every field is cross-checked against the container size and the mip
+    table rather than assumed:
+
+      +0x00  'TEX\\0'
+      +0x04  u32 0x200080a0 on every sheet seen (constant here, not decoded)
+      +0x08  u32:  bits 0..4  = mip count N = log2(max(w,h)) + 1
+                    one bit at  6 + log2(width)   -> width
+                    one bit at 19 + log2(height)  -> height
+      +0x0C  u32:  bits 8..15 = format id (0x17 BC3 1.0 B/px, 0x13 BC1 0.5 B/px)
+      +0x10  u32  pixel-payload bytes = member size - (20 + 4*N)
+      +0x14  u32[N] level offsets, level 0 == 0, so the level-1 offset IS level 0's size
+      +0x14+4N      the pixel payload: level 0, then the mips
+
+    v44 and earlier read NEITHER dimension: `edge = 1 << (levels-1)` came from the byte
+    count of everything trailing a 24-byte header, and level 0 was cut from +24.  Both were
+    wrong, and both were visible on the device: 11 sheets in this one arc were refused
+    because they are not square (m24a01d-iseki05 1024x512 with 33,794 triangles among them),
+    and the payload really starts at 20+4N, so level 0 was cut 4N-4 = 28..40 bytes early --
+    a half-block shift for every 1024-square sheet (N=11), which garbles BC blocks across
+    the whole image.  Four sheets close exactly under the new rule (em071_02 89656-56,
+    koke00 701504-64, kumo01 13876-52, sky09 24116-52 equal their +0x10 payload), and the
+    level-1 offset equals w*h*bpp for all of them.
+    """
     if len(data) < TEX_HEADER_MIN or data[:4] != TEX_MAGIC:
         raise PackError(f'{member}: not a TEX\\0 member ({len(data)} B)')
-    if len(data) < 16:
-        raise PackError(f'{member}: short TEX header ({len(data)} B)')
-    words = list(struct.unpack_from(f'<{min(16, len(data) // 4)}I', data, 0))
+    words = list(struct.unpack_from('<5I', data, 0))
     format_id = (words[3] >> 8) & 0xFF
     if format_id not in TEX_FORMAT_NAME:
         raise PackError(f'{member}: TEX format id {format_id:#04x} is not BC3/BC1 '
                         f'(word[3]={words[3]:#010x})')
     format_name, bpp = TEX_FORMAT_NAME[format_id]
+    block = TEX_BLOCK_BYTES[format_name]
+    dimword = words[2]
+    levels = dimword & 0x1F
+    if levels < 1 or levels > 15:
+        raise PackError(f'{member}: TEX +0x08 mip count {levels} is implausible '
+                        f'(word[2]={dimword:#010x})')
+    table_bytes = 4 * levels
+    if len(data) < TEX_TABLE_OFFSET + table_bytes:
+        raise PackError(f'{member}: {len(data)} B member cannot hold the 20+4*{levels} '
+                        f'B header and mip table')
+    width = _tex_dim_field(dimword, 6, 18, 6, member, 'width')
+    height = _tex_dim_field(dimword, 19, 31, 19, member, 'height')
+    if levels != max(width, height).bit_length():
+        raise PackError(f'{member}: mip count {levels} != log2(max({width},{height}))+1 '
+                        f'= {max(width, height).bit_length()}')
+    if width % 4 or height % 4:
+        raise PackError(f'{member}: {width}x{height} is not a multiple of the 4x4 BC block')
+    level0_bytes = (width // 4) * (height // 4) * block
+    payload_start = TEX_TABLE_OFFSET + table_bytes
     header_data_size = words[4]
-    table_bytes = len(data) - TEX_HEADER_MIN - header_data_size
-    if table_bytes < 0:
-        raise PackError(f'{member}: word[4] payload {header_data_size} exceeds the '
-                        f'{len(data)} B member')
-    if table_bytes % 4:
-        raise PackError(f'{member}: mip table is {table_bytes} B, not a multiple of 4')
-    levels = table_bytes // 4 + 1
-    if levels > 20:
-        raise PackError(f'{member}: implausible mip level count {levels}')
-    if levels == 1:
-        # No mip table: the only thing the container states is the level-0 byte
-        # count, so require it to be an exact square at this format's bpp.
-        if header_data_size <= 0:
-            raise PackError(f'{member}: empty TEX payload')
-        pixels = header_data_size / bpp
-        edge = round(math.sqrt(pixels))
-        if edge * edge * bpp != header_data_size:
-            raise PackError(f'{member}: level 0 is {header_data_size} B, not a square '
-                            f'at {bpp} B/px')
-    else:
-        edge = 1 << (levels - 1)
-        if words[6] and words[6] != edge * edge * bpp:
-            raise PackError(f'{member}: mip table level-1 offset {words[6]} does not match '
-                            f'{edge}x{edge}x{bpp}')
-    width = height = edge
-    level0_bytes = round(width * height * bpp)
-    if level0_bytes <= 0:
-        raise PackError(f'{member}: computed zero level-0 bytes')
-    if len(data) - TEX_HEADER_MIN < level0_bytes:
-        raise PackError(f'{member}: level 0 needs {level0_bytes} B after the 24-byte '
-                        f'header, member only has {len(data) - TEX_HEADER_MIN}')
-    level0 = data[TEX_HEADER_MIN:TEX_HEADER_MIN + level0_bytes]
+    if header_data_size != len(data) - payload_start:
+        raise PackError(f'{member}: +0x10 payload {header_data_size} != member {len(data)} '
+                        f'- payload start {payload_start} = {len(data) - payload_start}')
+    if levels > 1:
+        level1 = struct.unpack_from('<I', data, TEX_TABLE_OFFSET + 4)[0]
+        if level1 != level0_bytes:
+            raise PackError(f'{member}: mip table level-1 offset {level1} != {width}x'
+                            f'{height} {format_name} level 0 = {level0_bytes}')
+    level0 = data[payload_start:payload_start + level0_bytes]
+    if len(level0) != level0_bytes:
+        raise PackError(f'{member}: only {len(level0)} B of level 0 available, header says '
+                        f'{level0_bytes}')
     return TexInfo(entry_index, member, len(data), format_id, format_name, bpp,
                    width, height, levels, table_bytes, header_data_size, level0)
 
@@ -1002,9 +1060,9 @@ def stage_texture_plan(binding, mods: list[tuple[int, str, bytes]],
     member_tris: dict[str, int] = {}
     member_prims: dict[str, int] = {}
     member_keys: dict[str, list[tuple[str, int]]] = {}
-    for key in refs:
+    for key, tris in refs.items():
         member = binding.texture_of.get(key, '')
-        member_tris[member] = member_tris.get(member, 0) + refs[key]
+        member_tris[member] = member_tris.get(member, 0) + tris
         member_prims[member] = member_prims.get(member, 0) + groups[key]
         member_keys.setdefault(member, []).append(key)
 
@@ -1215,16 +1273,17 @@ def apply_model_planar_uv(mesh: MeshBuild, model: list[float], tiles: int) -> No
 
 
 def stage_uv_rule(stages: list[MeshBuild], model: list[float]) -> dict:
-    """Apply the v43 model-planar stage UV (one rule, no branch).
+    """Keep the decoded per-prim UVs; rewrite model-planar only when most prims have none.
 
-    v42 decided between "keep the asset/derived UVs" and a world-planar rewrite from the
-    derived-primitive share.  That branch is gone: the share was a statement about the
-    decoded UVs, not about the binding, and the binding is what is missing.  One MHGU stage
-    material names one sheet, a whole arc is 74 prims over ONE packed sheet, so every
-    mapping is wrong for most prims whatever its scale.  What this version can honestly do
-    is keep the texel density uniform: u/v from the model-space x/z with a fixed tile
-    count.  The derived share is still counted and reported, and the caller logs that the
-    material->texture binding is unsolved.
+    v43/v44 rewrote EVERY stage vertex to `u=(x_model+1)*tiles, v=(z_model+1)*tiles`.  That
+    was decided when one sheet covered all 74 prims and no mapping could be right; it stopped
+    being right in v44, when the MRL binding gave each prim its own sheet -- and it threw the
+    decoded UVs away to do it.  `scan_uv` finds a real u16 UV stream on 62 of the 74 stage
+    prims (12 fall back to the derived spherical mapping), and a sheet that is bound to its
+    own material is only drawn correctly with the UVs the asset ships.  So the rule is now
+    one branch on the measured share: keep the asset UVs while most prims have them, and fall
+    back to uniform model-planar tiling only when the decoded share collapses below half.
+    Both branches are logged by the caller with their counts.
     """
     derived = sum(mesh.manifest['uv']['sources'].get('derived', 0) for mesh in stages)
     prims = sum(sum(mesh.manifest['uv']['sources'].values()) for mesh in stages)
@@ -1232,15 +1291,26 @@ def stage_uv_rule(stages: list[MeshBuild], model: list[float]) -> dict:
     for mesh in stages:
         readings.update(mesh.manifest['uv']['readings'])
     share = (derived / prims) if prims else 0.0
-    for mesh in stages:
-        apply_model_planar_uv(mesh, model, STAGE_UV_MODEL_TILES)
+    keep_asset = prims > 0 and share <= 0.5
+    if keep_asset:
+        for mesh in stages:
+            mesh.manifest['uv']['rule'] = 'asset (decoded u16/s16 stream; derived where the '\
+                                          'scan found none)'
+            mesh.manifest['uv']['tiles'] = 0
+        rule, tiles = 'asset', 0
+        note = (f'{prims - derived}/{prims} stage prims keep the UV stream the MOD ships '
+                f'({derived} use the derived fallback); nothing is rewritten')
+    else:
+        for mesh in stages:
+            apply_model_planar_uv(mesh, model, STAGE_UV_MODEL_TILES)
+        rule, tiles = 'model-planar', STAGE_UV_MODEL_TILES
+        note = (f'only {prims - derived}/{prims} prims have a decoded UV, so every stage '
+                f'vertex is model-planar with {STAGE_UV_MODEL_TILES} tiles per model unit')
     return {'derived': derived, 'prims': prims, 'share': share, 'readings': dict(readings),
-            'rule': 'model-planar', 'tiles': STAGE_UV_MODEL_TILES,
-            'binding': 'unsolved: one packed sheet over every stage prim (MHGU binds one '
-                       'texture per material)',
-            'note': (f'every stage vertex is model-planar with {STAGE_UV_MODEL_TILES} tiles '
-                     'per model unit: u=(x_model+1)*tiles, v=(z_model+1)*tiles; this is NOT '
-                     'a matched UV -- the material->texture binding is unsolved')}
+            'rule': rule, 'tiles': tiles,
+            'binding': 'decoded from the MRL (tools/mhxx/mrl_bind.py): one sheet per '
+                       'material, crc32 name hash + the parameter-block sheet index',
+            'note': note}
 
 
 def build_mesh(name: str, arc_path: Path, mod: ModInfo, data: bytes,
@@ -1963,6 +2033,24 @@ def c_header(blob: bytearray, meshes: list[MeshBuild], textures: list[TexInfo],
         parent_lines[-1] = parent_lines[-1][:-1]
     lines.append(f'static const unsigned char scene_pack_node_parent[{skin.node_count}] = {{')
     lines += parent_lines
+    lines += [
+        '};',
+        '',
+        ('/* 1 where the node has its OWN weighted-vertex centroid, 0 where the row was\n'
+         '   inherited from an ancestor (or taken from the bbox centre).  An inherited row\n'
+         '   is a duplicate position, so a bone line drawn to it is a line to somewhere the\n'
+         '   joint is not -- the renderer draws only the edges whose BOTH ends are 1. */'),
+        f'static const unsigned char scene_pack_pivot_measured[{skin.node_count}] = {{',
+    ]
+    measured = [0] * skin.node_count
+    for node in skin.fit['direct_nodes']:
+        measured[node] = 1
+    measured_tokens = [str(value) for value in measured]
+    measured_lines = ['    ' + ', '.join(measured_tokens[start:start + 24]) + ','
+                      for start in range(0, len(measured_tokens), 24)]
+    if measured_lines:
+        measured_lines[-1] = measured_lines[-1][:-1]
+    lines += measured_lines
     lines += [
         '};',
         (f'static const unsigned int scene_pack_skin_vertices = '
@@ -2921,10 +3009,10 @@ def main(argv: list[str] | None = None) -> int:
               f'{len(stage_meshes)} meshes merged, {len(stage_dropped)} truncated; '
               f'geometry {chosen["stage_geometry_bytes"]} B <= {STAGE_MERGE_MAX} B: '
               f'{manifest["checks"]["stage_merge_within_cap"]}')
-        print(f'  stage uv: derived {stage_uv["derived"]}/{stage_uv["prims"]} prims '
-              f'({stage_uv["share"]:.1%}) -> {stage_uv["rule"]} '
-              f'tiles={stage_uv["tiles"]} (NOT a matched UV: one sheet over '
-              f'{stage_uv["prims"]} prims)')
+        print(f'  stage uv: {stage_uv["prims"] - stage_uv["derived"]}/{stage_uv["prims"]} '
+              f'prims keep the asset UV ({stage_uv["derived"]} derived, '
+              f'{stage_uv["share"]:.1%}) -> {stage_uv["rule"]} tiles={stage_uv["tiles"]}; '
+              f'sheet per material comes from the MRL binding (see texture_bindings)')
         print(f'  skin rows == mesh0 vertex_count: '
               f'{manifest["checks"]["skin_rows_equal_mesh0_vertex_count"]}'
               f' ({len(skin.rows) // SKIN_STRIDE_OUT} rows)')

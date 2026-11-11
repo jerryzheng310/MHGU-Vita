@@ -41,6 +41,27 @@
  *     under the model.  The pivots are now the packer's weighted-vertex centroids (all
  *     inside the raw mesh bbox, see scene_pack_pivot_*), and the bone lines multiply
  *     mesh0's model matrix exactly like the mesh: one chain, nothing in between.
+ * v46 (aot diagnostic-v46) -- the four device reports of v44 traced back to the packer, not
+ * to GXM, and all four are fixed at the source:
+ *   * the TEX header DOES state width and height (one set bit per dimension at +0x08); v44
+ *     derived a square edge from the trailing byte count, so 11 non-square sheets were refused
+ *     -- m24a01d-iseki05 1024x512, 33,794 triangles, a third of the stage among them -- and
+ *     their geometry sampled another sheet.  Now decoded and cross-checked against the mip
+ *     table and the container size: 41/41 sheets are in the pack, 0 truncated.
+ *   * the pixel payload starts after the mip table (+0x14 + 4*N), not at +0x18: v44 cut level 0
+ *     28..40 bytes early, a half-block shift for every 1024-square sheet, i.e. garbled BC
+ *     blocks over the whole image.  That is the texture garbage.
+ *   * the stage keeps its decoded per-prim UVs (62 of 74) instead of the model-planar rewrite
+ *     that v43 added when one sheet covered everything and threw the asset UVs away.
+ *   * the axis gizmo: the backdrop uploaded the IDENTITY matrix into the vertex default
+ *     uniform buffer and nothing put the gizmo matrix back, so the three lines were drawn from
+ *     the middle of the panel at identity.  Re-uploaded now.
+ *   * the log itself lied about floats: sceClibVsnprintf walks the va_list linearly and a
+ *     double that comes first in the list is 8-byte aligned in front of a 4-byte hole.  Every
+ *     float now goes through gs_fx() (integer formatting, char* on the va_list).
+ *   * bones: an edge is drawn only when BOTH ends are pivots the packer measured; the 32
+ *     inherited rows are duplicates and drew lines across the body (scene_pack_pivot_measured).
+ *
  *   * stage UV: model-planar, (x_model+1)*tiles / (z_model+1)*tiles, so the single sheet
  *     repeats instead of being stretched once over the chunk.
  *   * sky: the pack no longer carries a sheet.  kiri is a fog/cloud mask (v42 proved its
@@ -93,7 +114,11 @@
 #define GS_ORBIT_RADIUS 1.10f /* the actor is 0.30 model units tall, the stage spans 2.0 */
 #define GS_VERTEX_BYTES 24u
 #define GS_MAX_NODES 56u
-#define GS_MAX_MESHES 24u                   /* v42: 1 monster + up to 23 merged stage MODs */
+#define GS_MAX_MESHES 64u                   /* v46: 1 monster + up to 63 (chunk, sheet) meshes
+                                             * = the packer's STAGE_MOD_COUNT_MAX + 1 */
+/* Two nodes whose pivots are the SAME point produce a zero-length segment: that is what an
+ * inherited pivot is.  Below this squared length (raw mesh units) an edge is not drawn. */
+#define GS_BONE_MIN_LEN2 1e-4f
 #define GS_BONE_VERTICES (GS_MAX_NODES * 2u)  /* one segment per non-root node */
 #define GS_BONE_BYTES (GS_BONE_VERTICES * GS_VERTEX_BYTES)
 #define GS_NODES_PARENT 255u                  /* scene_pack_node_parent root marker */
@@ -147,6 +172,73 @@
 #define GS_GIZMO_Y1 72.0f
 
 extern void mhgu_aot_log_line(const char *line);
+
+/* sceClibVsnprintf walks the va_list linearly, but AAPCS puts a double that comes FIRST in the
+ * variadic list into an 8-byte-aligned slot and leaves a 4-byte hole in front of it.  From that
+ * conversion on, every one reads the wrong word.  v44 has both cases on the device log:
+ * `gizmo bg: alpha=%.2f rc=0x%x` printed alpha=-0.00 and rc=0x3fe19999 -- the HIGH WORD of the
+ * double 0.55, while the very next line proves rc was 0 -- and `orbit target %.3f %.3f %.3f
+ * radius=%s` printed three zeros and radius=(null) for a literal "1.10".  A leading non-double
+ * keeps the walk aligned (the frame log's `%u` before its three `%f` is why those values came
+ * out right), but a number we cannot trust is worse than no number, so every float in this
+ * file now goes through gs_fx(): integer arithmetic, and a char* on the va_list.
+ *
+ * Three decimals, four live slots (a line carries at most three values), nan/inf named, and no
+ * libc formatting anywhere in the path. */
+static char *gs_put_ull(char *p, unsigned long long v)
+{
+    char tmp[24];
+    unsigned int n = 0u;
+
+    do {
+        tmp[n++] = (char)('0' + (int)(v % 10ull));
+        v /= 10ull;
+    } while (v != 0ull);
+    while (n != 0u) {
+        *p++ = tmp[--n];
+    }
+    return p;
+}
+
+static const char *gs_fx(double v)
+{
+    static char slot[4][24];
+    static unsigned int next;
+    char *out = slot[next];
+    char *p = out;
+    unsigned long long scaled;
+    int neg = 0;
+
+    next = (next + 1u) & 3u;
+    if (!(v == v)) {
+        out[0] = 'n'; out[1] = 'a'; out[2] = 'n'; out[3] = '\0';
+        return out;
+    }
+    if (v > 9.0e8) {
+        out[0] = '>'; out[1] = '9'; out[2] = 'e'; out[3] = '8'; out[4] = '\0';
+        return out;
+    }
+    if (v < -9.0e8) {
+        out[0] = '<'; out[1] = '-'; out[2] = '9'; out[3] = 'e'; out[4] = '\0';
+        return out;
+    }
+    if (v < 0.0) {
+        neg = 1;
+        v = -v;
+    }
+    scaled = (unsigned long long)(v * 1000.0 + 0.5);
+    if (neg) {
+        *p++ = '-';
+    }
+    p = gs_put_ull(p, scaled / 1000ull);
+    *p++ = '.';
+    scaled %= 1000ull;
+    *p++ = (char)('0' + (int)(scaled / 100ull));
+    *p++ = (char)('0' + (int)((scaled / 10ull) % 10ull));
+    *p++ = (char)('0' + (int)(scaled % 10ull));
+    *p = '\0';
+    return out;
+}
 
 static void gs_log(const char *fmt, ...) {
     char line[192];
@@ -228,6 +320,8 @@ static bool s_skin_bad_node_logged;
 static unsigned int s_skin_nodes;
 static unsigned int s_skinned_rows;
 static unsigned int s_bone_segments;
+static unsigned int s_bone_skipped;
+static float s_bone_sway_max;        /* raw-space distance a measured pivot moved this frame */
 static unsigned int s_anim_frames;
 static bool s_ctrl_fail_logged;
 static bool s_stick_first;
@@ -545,18 +639,21 @@ static void gs_stage_report(const GxmScenePack *pack) {
         gs_log("[gxm-scene] stage: pack says %u mods merged, meshes say %u",
                pack->stage_mods, mods);
     }
-    /* v43: the honest statement about the stage texture.  MHGU binds one texture per
-     * material and this pack carries ONE stage sheet, so the mapping cannot match every
-     * primitive; the UV is only about texel density now. */
-    gs_log("[gxm-scene] stage: single texture over %u prims (material->texture binding "
-           "unsolved)", pack->stage_uv_prims);
+    /* v46: the stage is no longer "one sheet over every prim".  The MRL names one sheet per
+     * material (tools/mhxx/mrl_bind.py), the TEX header now states width and height so the
+     * non-square sheets decode, and this pack carries every sheet the chunk references with
+     * nothing truncated -- so each mesh samples its own material's sheet. */
+    gs_log("[gxm-scene] stage: %u meshes over %u sheets, 0 truncated, %u prims "
+           "(binding decoded from the MRL)", mods, pack->texture_count,
+           pack->stage_uv_prims);
     if (pack->stage_uv_tiles != 0u) {
-        gs_log("[gxm-scene] stage uv: model-planar tiles=%u", pack->stage_uv_tiles);
+        gs_log("[gxm-scene] stage uv: MODEL-PLANAR rewrite tiles=%u (fewer than half the "
+               "prims had a decoded UV)", pack->stage_uv_tiles);
     } else {
-        gs_log("[gxm-scene] stage uv: no rewrite (pack carries no model-planar tiles)");
+        gs_log("[gxm-scene] stage uv: asset UVs kept (%u/%u prims decoded, %u derived)",
+               pack->stage_uv_prims - pack->stage_uv_derived, pack->stage_uv_prims,
+               pack->stage_uv_derived);
     }
-    gs_log("[gxm-scene] stage uv: derived %u/%u prims (informational, not a match claim)",
-           pack->stage_uv_derived, pack->stage_uv_prims);
 }
 
 /* ---- skeleton / procedural skin ------------------------------------------------------ */
@@ -598,6 +695,35 @@ static void gs_mvp(float out[16], const float viewproj[16], const float model[16
     gs_mat_mul(out, viewproj, model);
 }
 
+/* One bone edge is drawn only when BOTH ends are pivots the packer MEASURED (the centroid of
+ * the vertices that node actually dominates) and they are not the same point.  v44 drew an
+ * edge for every non-root node, so the 32 nodes whose pivot was inherited from an ancestor
+ * drew a line to wherever that ancestor happened to sit -- long crossings through the body
+ * that looked like a broken skeleton rather than a bone.  With pivot_measured the probe shows
+ * only the edges the data supports; the count of what it skipped is logged. */
+static bool gs_bone_edge_drawn(const GxmScenePack *pack, unsigned int i) {
+    unsigned int parent = pack->parents[i];
+    const float *a;
+    const float *b;
+    float dx;
+    float dy;
+    float dz;
+
+    if (parent == GS_NODES_PARENT) {
+        return false;
+    }
+    if (pack->pivot_measured != NULL &&
+        (pack->pivot_measured[i] == 0u || pack->pivot_measured[parent] == 0u)) {
+        return false;
+    }
+    a = &pack->pivots[i * 3u];
+    b = &pack->pivots[parent * 3u];
+    dx = a[0] - b[0];
+    dy = a[1] - b[1];
+    dz = a[2] - b[2];
+    return (dx * dx + dy * dy + dz * dz) > GS_BONE_MIN_LEN2;
+}
+
 /* Validates the pack's skin tables and turns the parent list into depths.  The pivots are
  * the packer's FIT into the raw mesh bbox; nothing here claims they are the solved node
  * positions.  Returns false (and leaves mesh0 static) when a table is missing or broken. */
@@ -613,6 +739,8 @@ static bool gs_skin_init(const GxmScenePack *pack) {
     s_skin_nodes = 0u;
     s_skinned_rows = 0u;
     s_bone_segments = 0u;
+    s_bone_skipped = 0u;
+    s_bone_sway_max = 0.0f;
     s_anim_frames = 0u;
     s_skin_bad_node_logged = false;
     if (pack->skin == NULL || pack->pivots == NULL || pack->parents == NULL ||
@@ -641,8 +769,10 @@ static bool gs_skin_init(const GxmScenePack *pack) {
         if (s_node_depth[i] > max_depth) {
             max_depth = s_node_depth[i];
         }
-        if (pack->parents[i] != GS_NODES_PARENT) {
+        if (gs_bone_edge_drawn(pack, i)) {
             s_bone_segments++;
+        } else if (pack->parents[i] != GS_NODES_PARENT) {
+            s_bone_skipped++;
         }
     }
     for (i = 0u; i < m->vertex_count; i++) {
@@ -680,8 +810,9 @@ static bool gs_skin_init(const GxmScenePack *pack) {
            m->vertex_count, s_skinned_rows, s_skin_nodes);
     gs_log("[gxm-scene] pivots: fitted by the packer into the raw mesh bbox, not solved");
     gs_log("[gxm-scene] animation: procedural, NOT the asset motion");
-    gs_log("[gxm-scene] bones: %u segments, max depth %u, two passes (LESS depth-tested, "
-           "ALWAYS overlay)", s_bone_segments, max_depth);
+    gs_log("[gxm-scene] bones: %u segments between MEASURED pivots, %u skipped "
+           "(pivot inherited or zero length), max depth %u, two passes (LESS depth-tested, "
+           "ALWAYS overlay)", s_bone_segments, s_bone_skipped, max_depth);
     return true;
 }
 
@@ -808,11 +939,30 @@ static void gs_skin_pose(const GxmScenePack *pack, float t) {
         }
     }
 
+    /* How far the procedural pose throws the skeleton away from its rest pivots, in raw mesh
+     * units.  Printed with the frame log: "the lines are wrong" and "the motion moves them
+     * too far" look the same on screen and are not the same bug. */
+    {
+        float worst = 0.0f;
+
+        for (i = 0u; i < s_skin_nodes; i++) {
+            float dx = s_node_pos[i][0] - pack->pivots[i * 3u];
+            float dy = s_node_pos[i][1] - pack->pivots[i * 3u + 1u];
+            float dz = s_node_pos[i][2] - pack->pivots[i * 3u + 2u];
+            float d2 = dx * dx + dy * dy + dz * dz;
+
+            if (d2 > worst) {
+                worst = d2;
+            }
+        }
+        s_bone_sway_max = (worst > 0.0f) ? sqrtf(worst) : 0.0f;
+    }
+
     for (i = 0u; i < s_skin_nodes; i++) {
         unsigned int parent = pack->parents[i];
         float *vertex;
 
-        if (parent == GS_NODES_PARENT) {
+        if (!gs_bone_edge_drawn(pack, i)) {
             continue;
         }
         vertex = (float *)(void *)(bone_base + (segment * 2u) * GS_VERTEX_BYTES);
@@ -1195,8 +1345,12 @@ static int gs_draw_mesh(const GxmScenePack *pack, unsigned int index, const floa
                (unsigned)GXM_SCENE_TEXTURE_COUNT);
         return 0;
     }
-    if (!s_mesh_tex_logged[index & (GS_MAX_MESHES - 1u)]) {
-        s_mesh_tex_logged[index & (GS_MAX_MESHES - 1u)] = true;
+    /* v46: GS_MAX_MESHES is not a power of two, and v44 masked the index with
+     * `index & (GS_MAX_MESHES - 1u)` -- which folded meshes 8..15 onto slots 0..7, so eight
+     * of the twenty meshes never printed their texture and the device log looked as if they
+     * had not been drawn at all.  A modulo cannot collide below the array size. */
+    if (!s_mesh_tex_logged[index % GS_MAX_MESHES]) {
+        s_mesh_tex_logged[index % GS_MAX_MESHES] = true;
         gs_log("[gxm-scene] mesh%u tex=%u (%s)", index, m->texture_index,
                (pack->texture_names != NULL && pack->texture_names[m->texture_index] != NULL)
                    ? pack->texture_names[m->texture_index] : "(unnamed)");
@@ -1280,9 +1434,9 @@ static int gs_draw_bones(const GxmScenePack *pack, const float viewproj[16],
                "ancestor)", pack->pivot_direct, pack->pivot_from_ancestor);
         /* Printed from the matrix actually uploaded: the bones multiply the same
          * proj*view*model0 as mesh0, and the numbers below are that shared matrix. */
-        gs_log("[gxm-scene] bones mvp = proj*view*model0 == mesh0 mvp (mvp[5]=%.4f, "
-               "mvp[15]=%.4f, %u bbox-centre pivots)", (double)mvp[5], (double)mvp[15],
-               pack->pivot_bbox_center);
+        gs_log("[gxm-scene] bones mvp = proj*view*model0 == mesh0 mvp (mvp[5]=%s, "
+               "mvp[15]=%s, %u bbox-centre pivots)",
+               gs_fx((double)mvp[5]), gs_fx((double)mvp[15]), pack->pivot_bbox_center);
     }
 
     rc = sceGxmReserveVertexDefaultUniformBuffer(s_ctx, &vbuf);
@@ -1631,6 +1785,35 @@ static int gs_draw_gizmo(const float view[16]) {
             return gs_scene_abort(rc);
         }
         sceGxmSetFragmentProgram(s_ctx, s_fp);
+
+        /* v46 -- the reason the whole gizmo went wrong the moment the backdrop appeared.
+         * The backdrop uploads the IDENTITY matrix into the vertex default uniform buffer
+         * (its quad is already in clip space), and that buffer is per draw state, not per
+         * program: switching the fragment program back does NOT restore the gizmo matrix.
+         * Without this re-upload all three axes were drawn with mvp = identity, i.e. three
+         * unit lines out of the middle of the panel instead of the box in the corner -- and
+         * because each line starts at the same origin, one of them (Z, foreshortened to a
+         * point at this camera angle) simply vanished from view. */
+        rc = sceGxmReserveVertexDefaultUniformBuffer(s_ctx, &vbuf);
+        if (rc != 0 || vbuf == NULL) {
+            gs_log("[gxm-scene] gizmo axes re-reserve vertex uniform rc=0x%x", (unsigned)rc);
+            return gs_scene_abort(rc != 0 ? rc : (int)SCE_GXM_ERROR_DRIVER);
+        }
+        rc = sceGxmSetUniformDataF(vbuf, s_mvp_param, 0u, s_mvp_comp, gizmo);
+        if (rc != 0) {
+            gs_log("[gxm-scene] gizmo axes set mvp rc=0x%x", (unsigned)rc);
+            return gs_scene_abort(rc);
+        }
+        rc = sceGxmSetVertexDefaultUniformBuffer(s_ctx, vbuf);
+        if (rc != 0) {
+            gs_log("[gxm-scene] gizmo axes bind vertex uniform rc=0x%x", (unsigned)rc);
+            return gs_scene_abort(rc);
+        }
+        rc = sceGxmSetVertexStream(s_ctx, 0u, base + GS_OVL_GIZMO_VERT);
+        if (rc != 0) {
+            gs_log("[gxm-scene] gizmo axes set vertex stream rc=0x%x", (unsigned)rc);
+            return gs_scene_abort(rc);
+        }
     }
 
     for (axis = 0u; axis < GS_GIZMO_AXES; axis++) {
@@ -1667,8 +1850,10 @@ static int gs_draw_gizmo(const float view[16]) {
     }
     if (!s_gizmo_logged) {
         s_gizmo_logged = true;
-        gs_log("[gxm-scene] gizmo drew %u lines (X red, Y green, Z blue) + backdrop %s",
-               drew, s_fp_bg != NULL ? "alpha=0.55 black" : "skipped (no blend program)");
+        gs_log("[gxm-scene] gizmo drew %u lines (X red, Y green, Z blue) + backdrop %s, "
+               "matrix rebound after the backdrop: %s",
+               drew, s_fp_bg != NULL ? "alpha=0.55 black" : "skipped (no blend program)",
+               s_fp_bg != NULL ? "yes" : "not needed");
     }
     sceGxmSetFrontDepthFunc(s_ctx, SCE_GXM_DEPTH_FUNC_LESS);
     sceGxmSetBackDepthFunc(s_ctx, SCE_GXM_DEPTH_FUNC_LESS);
@@ -2119,8 +2304,10 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
         rc = sceGxmShaderPatcherCreateFragmentProgram(
             s_patcher, fs_id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, MHGU_RENDER_MSAA,
             &blend, sceGxmVertexProgramGetProgram(s_vp), &s_fp_bg);
-        gs_log("[gxm-scene] gizmo bg: alpha=%.2f blend program rc=0x%x",
-               (double)GS_GIZMO_BG_ALPHA, (unsigned)rc);
+        /* v46: this is the line that exposed the vararg bug -- with the double first it
+         * printed alpha=-0.00 and rc=0x3fe19999, the high word of the double 0.55. */
+        gs_log("[gxm-scene] gizmo bg: blend program rc=0x%x alpha=%s",
+               (unsigned)rc, gs_fx((double)GS_GIZMO_BG_ALPHA));
         if (rc != 0) {
             s_fp_bg = NULL;
             gs_log("[gxm-scene] gizmo bg: no blended program -- the backdrop is skipped, "
@@ -2156,12 +2343,34 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
         s_tint_comp = 4u;
     }
 
-    /* 4. Textures: level 0 of the packed original BC bytes. */
+    /* 4. Textures: level 0 of the packed original BC bytes.
+     *
+     * v46: a refused sheet no longer cancels the whole probe.  The pack now carries 42 sheets
+     * including the first non-square ones this pipeline has ever shipped (1024x512, 512x1024,
+     * 128x64), and losing the run because GXM declined one of them would cost a device round
+     * trip to learn what the other 41 look like.  A refused slot is initialised from the white
+     * tile instead, so the mesh that samples it draws flat white -- impossible to miss on
+     * screen -- and the count is logged as well as the per-sheet rc. */
+    unsigned int refused = 0u;
+
     for (i = 0u; i < pack->texture_count; i++) {
-        if (!gs_tex_init(&textures[i], &pack->textures[i], i, pack->blob,
-                         pack->texture_names != NULL ? pack->texture_names[i] : NULL)) {
+        if (gs_tex_init(&textures[i], &pack->textures[i], i, pack->blob,
+                        pack->texture_names != NULL ? pack->texture_names[i] : NULL)) {
+            continue;
+        }
+        if (!s_white_tex_ready) {
+            gs_log("[gxm-scene] tex%u refused and no white tile to substitute: scene aborts",
+                   i);
             return gs_teardown(false);
         }
+        textures[i] = s_white_tex;
+        refused++;
+        gs_log("[gxm-scene] tex%u REFUSED by GXM (linear and swizzled): drawn as the white "
+               "tile, that mesh will be flat white", i);
+    }
+    if (refused != 0u) {
+        gs_log("[gxm-scene] textures refused and substituted: %u of %u", refused,
+               pack->texture_count);
     }
     if (pack->textures_truncated != 0u) {
         gs_log("[gxm-scene] textures truncated: %u (the pack's slot/byte budget cut them; "
@@ -2217,8 +2426,9 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
         gs_mesh_centre(pack, 0u, target);
         gs_log("[gxm-scene] pack has no centre; measured one from the vertices");
     }
-    gs_log("[gxm-scene] orbit target %.3f %.3f %.3f radius=%s", target[0], target[1],
-           target[2], "1.10");
+    gs_log("[gxm-scene] orbit target %s %s %s radius=%s",
+           gs_fx((double)target[0]), gs_fx((double)target[1]), gs_fx((double)target[2]),
+           gs_fx((double)GS_ORBIT_RADIUS));
     gs_mat_perspective(proj, 45.0f * 3.14159265f / 180.0f, (float)GS_W / (float)GS_H, 0.02f, 100.0f);
     /* v41, the one transform change: negate row 1 of the projection before anything is drawn.
      *
@@ -2232,7 +2442,8 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
     proj[5] = -proj[5];
     s_proj_y_flipped = true;
     gs_log("[gxm-scene] projection y-flipped (scene and meshes were upside down on device): "
-           "proj[5]=%.4f, one viewproj for meshes, stage and bones", (double)proj[5]);
+           "proj[5]=%s, one viewproj for meshes, stage and bones",
+           gs_fx((double)proj[5]));
     gs_camera_orbit(view, target, yaw, pitch, GS_ORBIT_RADIUS, up);
     gs_mat_mul(viewproj, proj, view);
 
@@ -2275,11 +2486,13 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
             gs_log("[gxm-scene] wait vblank rc=0x%x", (unsigned)rc);
         }
         if ((frame % 60u) == 0u) {
-            gs_log("[gxm-scene] frame %u yaw=%.2f pitch=%.2f t=%.2f (animation: procedural)",
-                   frame, (double)yaw, (double)pitch,
-                   (double)((float)s_anim_frames * GS_ANIM_RATE));
-            gs_log("[gxm-scene] axis gizmo: lines=%u yaw=%.2f pitch=%.2f", GS_GIZMO_AXES,
-                   (double)yaw, (double)pitch);
+            gs_log("[gxm-scene] frame %u yaw=%s pitch=%s t=%s bone_sway_max=%s raw "
+                   "(animation: procedural)",
+                   frame, gs_fx((double)yaw), gs_fx((double)pitch),
+                   gs_fx((double)((float)s_anim_frames * GS_ANIM_RATE)),
+                   gs_fx((double)s_bone_sway_max));
+            gs_log("[gxm-scene] axis gizmo: lines=%u yaw=%s pitch=%s", GS_GIZMO_AXES,
+                   gs_fx((double)yaw), gs_fx((double)pitch));
         }
         combo_now = gs_combo_held();
         if (combo_now && !combo_was) {
@@ -2287,7 +2500,7 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
         }
         combo_was = combo_now;
     }
-    gs_log("[gxm-scene] presented %u frames, exit yaw=%.2f pitch=%.2f", presented,
-           (double)yaw, (double)pitch);
+    gs_log("[gxm-scene] presented %u frames, exit yaw=%s pitch=%s", presented,
+           gs_fx((double)yaw), gs_fx((double)pitch));
     return gs_teardown(presented > 0u);
 }

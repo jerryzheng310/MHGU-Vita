@@ -42,11 +42,18 @@
  *
  * v45 (aot diagnostic-v44): the array is sized to the renderer's 16 GXM texture slots, not
  * 8.  v44 shipped 8 sheets and the sky geometry sampled kiri/enkei masks, so sky02..sky09
- * were never on the device at all.  GXM_SCENE_TEXTURE_COUNT is the ONE number both this
- * header and the packer's slot cap (tools/mhxx/ubc_pack.py STAGE_TEXTURE_MAX + 1) follow --
- * a packer that emits more than this is refused by the check in gxm_scene_show() instead of
- * indexing past the array. */
-#define GXM_SCENE_TEXTURE_COUNT 16u
+ * were never on the device at all.
+ *
+ * v46: 64 slots.  The TEX header turned out to carry width and height (see parse_tex in
+ * tools/mhxx/ubc_pack.py): v44 derived a SQUARE edge from the trailing byte count, so the 11
+ * non-square sheets in stage/m24d/a01.arc were refused outright -- among them
+ * m24a01d-iseki05, 1024x512, 33,794 triangles, a third of the stage -- and their geometry
+ * sampled another sheet.  With them decoded, the arc's 41 sheets fit in 14.9 MiB, so the slot
+ * cap and the pack byte budget were both raised to "nothing is cut"; 64 leaves room for the
+ * next chunk.  GXM_SCENE_TEXTURE_COUNT is still the ONE number both this header and the
+ * packer's slot cap (STAGE_TEXTURE_MAX + 1) follow, and gxm_scene_show() still refuses a pack
+ * that exceeds it instead of indexing past the array. */
+#define GXM_SCENE_TEXTURE_COUNT 64u
 
 /* The pack layout is produced by tools/mhxx/ubc_pack.py; keep the field order in sync. */
 typedef struct GxmSceneMesh {
@@ -116,6 +123,11 @@ typedef struct GxmScenePack {
        names that the pack's slot or byte budget cut (0 = every referenced sheet is here). */
     const char *const *texture_names;
     unsigned int textures_truncated;
+    /* v46: one byte per node, 1 where the node has its OWN weighted-vertex centroid and 0
+       where the pivot row was inherited from an ancestor (a duplicate position) or taken from
+       the bbox centre.  A bone edge is drawn only when both of its ends are 1 -- an edge to an
+       inherited pivot is a line to a place the joint is not, and v44 drew 32 of those. */
+    const unsigned char *pivot_measured;
 } GxmScenePack;
 
 typedef enum GxmSceneStatus {
