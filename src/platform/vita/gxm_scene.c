@@ -1323,8 +1323,31 @@ static int gs_scene_abort(int rc) {
     return rc;
 }
 
+/* v47 `blend`: draw through the patched fragment program that carries the alpha-blend state
+ * (the same one the gizmo backdrop uses; GXM takes blending from the fragment program, so a
+ * mesh is blended by choosing that program, exactly as the backdrop is).  Used for the meshes
+ * whose sheet is an ALPHA MASK -- tex_is_alpha_mask in the packer measured kumo01/kumo03 as
+ * white_block_share 1.00 with colour_min 255 and alpha spanning 0..255: the alpha IS the
+ * cloud, so drawn opaque the quad is flat white and the sky behind it disappears, which is
+ * the device report 'the sky still has no texture'.  Falls back to the opaque program when no
+ * blended program exists, so the worst case is today's behaviour. */
+static bool gs_mesh_alpha_mask(const GxmScenePack *pack, unsigned int index) {
+    const GxmSceneMesh *m;
+
+    if (pack == NULL || index >= pack->mesh_count ||
+        pack->textures == NULL || index >= GS_MAX_MESHES) {
+        return false;
+    }
+    m = &pack->meshes[index];
+    if (m->texture_index >= pack->texture_count ||
+        m->texture_index >= GXM_SCENE_TEXTURE_COUNT) {
+        return false; /* gs_draw_mesh logs and skips this mesh already */
+    }
+    return (pack->textures[m->texture_index].flags & GS_TEX_FLAG_ALPHA_MASK) != 0u;
+}
+
 static int gs_draw_mesh(const GxmScenePack *pack, unsigned int index, const float viewproj[16],
-                        const SceGxmTexture *textures, const void *vertex_data) {
+                        const SceGxmTexture *textures, const void *vertex_data, bool blend) {
     const GxmSceneMesh *m = &pack->meshes[index];
     const unsigned char *base = (const unsigned char *)s_blks[GS_IDX_PACK].base;
     const void *stream = vertex_data != NULL ? vertex_data
@@ -1333,6 +1356,10 @@ static int gs_draw_mesh(const GxmScenePack *pack, unsigned int index, const floa
     void *vbuf = NULL;
     void *fbuf = NULL;
     int rc;
+
+    if (blend && s_fp_bg != NULL) {
+        sceGxmSetFragmentProgram(s_ctx, s_fp_bg); /* returns void; checked after the draw */
+    }
 
     /* v45: never index the texture array with an unchecked pack field.  A mesh whose
      * texture_index is past the pack's texture count (or past this renderer's array) is
@@ -1404,6 +1431,11 @@ static int gs_draw_mesh(const GxmScenePack *pack, unsigned int index, const floa
         gs_log("[gxm-scene] mesh%u draw rc=0x%x (%u indices)", index, (unsigned)rc,
                m->index_count);
         return gs_scene_abort(rc);
+    }
+    if (blend && s_fp_bg != NULL) {
+        /* Leave the state exactly as found: the bone lines, gizmo and sky gradient all run
+         * after the meshes and expect the unblended program. */
+        sceGxmSetFragmentProgram(s_ctx, s_fp);
     }
     return 0;
 }
@@ -1590,15 +1622,16 @@ static int gs_draw_sky(const GxmScenePack *pack, const SceGxmTexture *textures) 
     /* v44: the sky prims are real stage geometry now -- each one is drawn by gs_draw_mesh
        with the sheet its MRL material names.  The CPU gradient is only the fallback for a
        pack that could not carry a sky sheet (sky_texture == 0). */
-    if (pack != NULL && pack->sky_texture != 0u) {
-        if (!s_sky_logged) {
-            s_sky_logged = true;
-            gs_log("[gxm-scene] sky: original geometry via texture %u (%u prims)",
-                   pack->sky_texture, pack->sky_prims);
-        }
-        (void)textures;
-        return 0;
+    if (pack != NULL && pack->sky_texture != 0u && !s_sky_logged) {
+        gs_log("[gxm-scene] sky: original geometry via texture %u (%u prims), gradient kept "
+               "as the layer behind it", pack->sky_texture, pack->sky_prims);
     }
+    /* v47: the gradient is drawn even when the pack carries sky sheets.  The clouds and fog
+       (kumo01/kumo03/kiri00) are alpha masks whose colour is pure white, so what the eye reads
+       as 'the sky' is gradient + those quads; skipping the gradient because one sky sheet
+       exists left the region on the clear colour and the atmosphere quads on flat white -- the
+       device report 'sky still has no texture'.  Depth test is forced always and depth write is
+       off below, so this stays a background layer." */
     (void)pack;
     (void)textures;
     if (!s_sky_tex_ready) {
@@ -1894,7 +1927,21 @@ static int gs_render_frame(const GxmScenePack *pack, const float viewproj[16],
         return rc; /* gs_draw_sky already ended the scene */
     }
     for (i = 0u; i < pack->mesh_count; i++) {
-        rc = gs_draw_mesh(pack, i, viewproj, textures, i == 0u ? mesh0_stream : NULL);
+        if (gs_mesh_alpha_mask(pack, i)) {
+            continue; /* drawn blended below, after everything opaque is in the depth buffer */
+        }
+        rc = gs_draw_mesh(pack, i, viewproj, textures, i == 0u ? mesh0_stream : NULL,
+                          false);
+        if (rc != 0) {
+            return rc; /* gs_draw_mesh already ended the scene */
+        }
+    }
+    for (i = 0u; i < pack->mesh_count; i++) {
+        if (!gs_mesh_alpha_mask(pack, i)) {
+            continue;
+        }
+        rc = gs_draw_mesh(pack, i, viewproj, textures, i == 0u ? mesh0_stream : NULL,
+                          s_fp_bg != NULL);
         if (rc != 0) {
             return rc; /* gs_draw_mesh already ended the scene */
         }

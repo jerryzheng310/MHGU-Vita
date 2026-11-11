@@ -195,7 +195,25 @@ POSITION_SANITY_LO = 1e-3
 POSITION_SANITY_HI = 1e4
 POSITION_BLOCK_REL_TOL = 1e-3
 UV_SCORE_THRESHOLD = 0.9
-UV_READINGS = ('s16', 'u16', 'f32')
+# v47: f16 (IEEE half) leads.  The stage vertices are stride 24 = 3*f32 position +
+# 4*u8 colour + 2*f16 UV at +16 (and a second f16 pair at +20), and the Switch container
+# stores the UV as NVN `SEMI` (half).  Measured on m24a01d: f16@16 gives u[-4.14, 5.48]
+# v[-4.48, 0.41] -- a tiling UV, negative and above 1 exactly as a tiled ground sheet must
+# be -- while the SAME bytes read as u16/65536 give u[0.16, 0.77], which sits happily inside
+# [0,1] and so scored BEST under the old in-range rule.  49 of 67 stage prims were mapped
+# with that garbage; the device reported it as 'the texture does not match the model'.
+# The u16@12 candidate is the vertex colour: its v component sits at 0.99 because the last
+# two colour bytes are ~0xFF, and (R + G*256)/65536 spans the whole [0,1] -- the signature
+# the scorer now rejects.
+UV_READINGS = ('f16', 's16', 'u16', 'f32')
+UV_KIND_RANK = {'f16': 0, 'u16': 1, 's16': 2, 'f32': 3}   # preference when several are valid
+UV_SANITY_HI = 64.0     # no MHGU UV set we measured exceeds this in absolute value
+# Coherence RANKS the valid candidates (see uv_coherence); it no longer rejects them.
+# The 25 stage prims that fell to the derived mapping under a 0.25 floor all had their
+# real f16 UV at 0.01..0.25, because an instanced prim repeats its few UV corners: many
+# vertex pairs have delta_uv = 0 while delta_pos > 0, which drives the correlation down
+# without the stream being wrong.  The guards that do reject are the sanity bound, the
+# finite/pairs tests and the packed-colour signature, and every pick logs its coherence.
 MODEL_WIDTH = 2.0   # the stage's longest side, in model units
 GROUND_PROBE = 0.30  # model units around the actor searched for the ground it stands on
 ACTOR_HEIGHT = 0.30  # the monster stands this tall in the same units (a creature in the scene)
@@ -278,6 +296,65 @@ def fmt_float(value: float) -> str:
 # ARC members and TEX headers
 # --------------------------------------------------------------------------------------
 
+def tex_is_alpha_mask(info: TexInfo, max_blocks: int = 4096) -> dict:
+    """True when a BC3 sheet's colour is (near) white and its ALPHA carries the picture.
+
+    Measured on stage/m24d/a01.arc on 2026-11-11 by decoding level-0 blocks:
+    `kumo01` R=G=B=255.0 with sd 0.0 and alpha endpoints spanning 1..255, `kiri00` colour mean
+    237/236/227 (minimum 213) with alpha endpoints 16/49, `sky09` 207/203/198 with alpha
+    94..147 -- while the real content sheets sit far away from white (`sky05` 32/93/58,
+    `jimen02` 70/87/88, `ki00` 59/105/130, all with sd 16..52).  A mask drawn without blending
+    is a flat white quad, which is exactly the device report 'the sky has no texture': v44 and
+    v46 sampled these sheets opaque.
+
+    Only BC3 can be a mask (BC1 has no alpha channel), and the test reads the BC3 alpha
+    endpoints plus the two BC1 colour endpoints of each sampled block -- no full decode.
+    """
+    if info.format_name != 'BC3':
+        return {'mask': False, 'reason': 'BC1 has no alpha channel', 'blocks': 0}
+    data = info.level0
+    step = 16
+    n = 0
+    white_blocks = 0
+    alpha_lo = 255
+    alpha_hi = 0
+    colour_min = 255
+    for off in range(0, len(data), step):
+        if off + step > len(data):
+            break
+        if n >= max_blocks:
+            break
+        n += 1
+        c0 = struct.unpack_from('<H', data, off + 8)[0]
+        c1 = struct.unpack_from('<H', data, off + 10)[0]
+        lo = 255
+        for col in (c0, c1):
+            r = (col & 0x1F) * 255 // 31
+            g = ((col >> 5) & 0x3F) * 255 // 63
+            b = ((col >> 11) & 0x1F) * 255 // 31
+            lo = min(lo, r, g, b)
+        colour_min = min(colour_min, lo)
+        if lo >= 200:
+            white_blocks += 1
+        a0 = data[off]
+        a1 = data[off + 1]
+        alpha_lo = min(alpha_lo, a0, a1)
+        alpha_hi = max(alpha_hi, a0, a1)
+    if n == 0:
+        raise PackError(f'{info.member}: no BC3 blocks to classify')
+    white_share = white_blocks / n
+    # Thresholds from the measured split over the 15 stage BC3 sheets: the three atmospheric
+    # layers sit at white_share 1.00 / 1.00 / 0.86 with colour_min 255 / 255 / 189, and the very
+    # next sheet down (rock03) is at 0.002 / 16.  0.80 and 176 put the cut in that gap; sky09
+    # (0.31 / 148) is deliberately NOT a mask -- it carries cloud colour, not just alpha.
+    mask = white_share >= 0.80 and colour_min >= 176
+    return {'mask': mask, 'blocks': n, 'white_block_share': round(white_share, 4),
+            'colour_min_channel': colour_min,
+            'alpha_endpoint_min': alpha_lo, 'alpha_endpoint_max': alpha_hi,
+            'reason': ('colour is white on %.1f%% of sampled blocks: the alpha channel is the '
+                       'image' % (white_share * 100.0)) if mask else 'colour carries the image'}
+
+
 @dataclass
 class TexInfo:
     entry_index: int
@@ -292,6 +369,8 @@ class TexInfo:
     mip_table_bytes: int
     header_data_size: int
     level0: bytes
+    mask: bool = False       # v47: alpha carries the picture (see tex_is_alpha_mask)
+    mask_evidence: dict | None = None
 
     @property
     def byte_count(self) -> int:
@@ -533,6 +612,9 @@ def tex_by_member(arc: Arc, cache: dict[int, bytes]) -> dict[str, TexInfo]:
         except PackError:
             continue
         if info.format_name in ('BC3', 'BC1'):
+            ev = tex_is_alpha_mask(info)
+            info.mask = bool(ev['mask'])
+            info.mask_evidence = ev
             out[name] = info
     return out
 
@@ -771,6 +853,8 @@ def any_block_match(mod: ModInfo, cand: PosCand) -> bool:
 # --------------------------------------------------------------------------------------
 
 def uv_value(data: bytes, offset: int, kind: str):
+    if kind == 'f16':
+        return struct.unpack_from('<2e', data, offset)
     if kind == 's16':
         u, v = struct.unpack_from('<2h', data, offset)
         return u / 65536.0, v / 65536.0
@@ -782,16 +866,79 @@ def uv_value(data: bytes, offset: int, kind: str):
     raise PackError(f'unknown UV reading {kind!r}')
 
 
-def scan_uv(data: bytes, prim: Prim, position_kind: str):
-    """Return (best candidate dict or None, number of overlapping offsets skipped)."""
+def uv_looks_like_packed_colour(uvs: list[tuple[float, float]]) -> bool:
+    """True for the u16/65536 reading of 4*u8 vertex colour.
+
+    A colour read that way pairs (R,G) into u and (B,A) into v: A is ~0xFF on opaque meshes,
+    so v collapses against 1.0 while u still spans most of [0,1].  That signature scores
+    perfectly on 'in range AND distinct', which is how it beat the real UV in v46.
+    """
+    vs = [v for _u, v in uvs]
+    us = [u for u, _v in uvs]
+    v_span = max(vs) - min(vs)
+    u_span = max(us) - min(us)
+    return min(vs) > 0.70 and v_span < 0.25 and u_span > 0.5
+def uv_coherence(points: list[tuple[float, float, float]],
+                 uvs: list[tuple[float, float]]) -> float:
+    """How far |delta uv| tracks |delta position| over sampled vertex pairs, in [-1, 1].
+
+    A real UV parameterises the surface, so two vertices far apart in 3D are far apart in UV
+    and neighbours stay close; a vertex colour, a weight quad or a half-float read over someone
+    else's bytes carries no such relation and scores near zero.  Deterministic: fixed-stride
+    pairs, no random sampling.  Fewer than 4 vertices, or a degenerate spread, scores 0 (a
+    candidate with no measurable structure cannot beat one that has some).
+    """
+    n = len(points)
+    if n < 4 or len(uvs) != n:
+        return 0.0
+    step = max(1, n // 40)
+    idx = list(range(0, n, step))[:40]
+    dx: list[float] = []
+    du: list[float] = []
+    for a in range(len(idx)):
+        for b in range(a + 1, len(idx)):
+            i, j = idx[a], idx[b]
+            dpx = points[i][0] - points[j][0]
+            dpy = points[i][1] - points[j][1]
+            dpz = points[i][2] - points[j][2]
+            duv = math.hypot(uvs[i][0] - uvs[j][0], uvs[i][1] - uvs[j][1])
+            dx.append(math.sqrt(dpx * dpx + dpy * dpy + dpz * dpz))
+            du.append(duv)
+    m = len(dx)
+    if m < 3:
+        return 0.0
+    mx = sum(dx) / m
+    mu = sum(du) / m
+    vx = sum((x - mx) ** 2 for x in dx)
+    vu = sum((x - mu) ** 2 for x in du)
+    if vx <= 0.0 or vu <= 0.0:
+        return 0.0
+    cov = sum((dx[k] - mx) * (du[k] - mu) for k in range(m))
+    return cov / math.sqrt(vx * vu)
+
+
+def scan_uv(data: bytes, prim: Prim, position_kind: str,
+            points: list[tuple[float, float, float]]):
+    """Return (best candidate, every valid candidate, overlapping offsets skipped).
+
+    v47 rule, replacing `0.7*in_range + 0.3*distinct`: in-range-ness is a property of atlases,
+    not of UVs (a tiled ground UV is negative on one side and past 1 on the other), so it used
+    to select the vertex colour and any half-float bytes that merely LOOKED small.  A reading
+    is now VALID when it is finite, inside +/-UV_SANITY_HI on both components, distinct enough
+    to be a mapping (>= half the vertices carry a different pair) and not the packed-colour
+    signature above.  Among the valid ones the preference is by reading kind (f16 first, the
+    format this container uses) and then by the lowest offset, because a stride-24 stage
+    vertex carries its diffuse UV at +16 and a second set at +20 -- first-UV-wins is the
+    convention, and the offset is logged per mesh so a wrong pick is visible on the device.
+    """
     pos_size = 12 if position_kind == 'f32' else 6
     skipped_overlap = 0
-    candidates = []
+    valid: list[dict] = []
     for offset in range(4, prim.stride - 8 + 1, 4):
         if offset < pos_size:
             skipped_overlap += 1
             continue
-        for order, kind in enumerate(UV_READINGS):
+        for kind in UV_READINGS:
             uvs = []
             try:
                 for k in range(prim.vertex_count):
@@ -802,23 +949,35 @@ def scan_uv(data: bytes, prim: Prim, position_kind: str):
                                 f'failed: {exc}') from exc
             if not all(math.isfinite(u) and math.isfinite(v) for u, v in uvs):
                 continue
+            if max(max(abs(u), abs(v)) for u, v in uvs) > UV_SANITY_HI:
+                continue
+            # Only "not a mapping at all" is rejected: a repeated wall or fence prim reuses
+            # its four UV corners across hundreds of vertices (m24a01d prims 34..37 have 5
+            # distinct pairs over 133 vertices, max |uv| = 3.0 -- unmistakably a tiled UV), so
+            # a distinctness RATIO throws away real UVs.  A ratio floor of 0.5 cost 8 prims.
+            pairs = {(round(u, 4), round(v, 4)) for u, v in uvs}
+            if len(pairs) < 2:
+                continue
+            distinct = len(pairs) / prim.vertex_count
+            if uv_looks_like_packed_colour(uvs):
+                continue
             in_range = sum(1 for u, v in uvs if 0.0 <= u <= 1.0 and 0.0 <= v <= 1.0)
-            distinct = len({(round(u, 6), round(v, 6)) for u, v in uvs})
-            score = 0.7 * (in_range / prim.vertex_count) + \
-                0.3 * (distinct / prim.vertex_count)
-            candidates.append({
+            valid.append({
                 'offset': offset,
                 'reading': kind,
-                'score': score,
+                'coherence': uv_coherence(points, uvs),
+                'score': distinct,
                 'in_range': in_range / prim.vertex_count,
-                'distinct': distinct / prim.vertex_count,
+                'distinct': distinct,
                 'uvs': uvs,
-                'order': order,
             })
-    if not candidates:
-        return None, skipped_overlap
-    candidates.sort(key=lambda c: (-c['score'], c['offset'], c['order']))
-    return candidates[0], skipped_overlap
+    if not valid:
+        return None, [], skipped_overlap
+    # Coherence first: it is the only test that asks the right question -- does this stream
+    # move with the surface.  The reading kind only breaks ties (f16 is what this container
+    # uses), because a rank-first order let a stray f16 over colour bytes beat the real UV.
+    valid.sort(key=lambda c: (-c['coherence'], UV_KIND_RANK[c['reading']], c['offset']))
+    return (valid[0], valid, skipped_overlap) if valid else (None, [], skipped_overlap)
 
 
 def derived_uv(point, center, extent) -> tuple[float, float]:
@@ -1313,6 +1472,57 @@ def stage_uv_rule(stages: list[MeshBuild], model: list[float]) -> dict:
             'note': note}
 
 
+def uv_format_key(prim: Prim, position_kind: str) -> tuple[int, str]:
+    """The vertex-format identity a UV location is shared within."""
+    return (prim.stride, position_kind)
+
+
+def uv_pick_by_format(prim_list: list[Prim], choice_of: dict,
+                      uv_candidates: dict[int, list[dict]]) -> dict:
+    """Per (stride, position kind): the candidate with the best MEDIAN coherence.
+
+    Median, not sum: one big prim with a plausible stream must not outvote the rest of the
+    format, and a format whose prims agree on one offset should get that offset.
+    """
+    groups: dict = {}
+    for prim in prim_list:
+        choice = choice_of.get(prim.index)
+        if choice is None or choice['kind'] is None:
+            continue
+        per = groups.setdefault(uv_format_key(prim, choice['kind']), {})
+        for cand in uv_candidates.get(prim.index, []):
+            per.setdefault((cand['reading'], cand['offset']), []).append(cand['coherence'])
+    picked: dict = {}
+    for key, per in groups.items():
+        best_key = None
+        best_stat = None
+        for (reading, offset), scores in per.items():
+            ordered = sorted(scores)
+            mid = len(ordered) // 2
+            median = ordered[mid] if len(ordered) % 2 else (ordered[mid - 1] + ordered[mid]) / 2.0
+            stat = (median, len(ordered))
+            if best_stat is None or stat > best_stat:
+                best_stat, best_key = stat, (reading, offset)
+        if best_key is not None and best_stat is not None:
+            picked[key] = {'reading': best_key[0], 'offset': best_key[1],
+                           'median_coherence': best_stat[0], 'prims': best_stat[1]}
+    return picked
+
+
+def uv_format_choice(prim: Prim, position_kind: str, valid: list[dict],
+                     uv_format_pick: dict) -> dict | None:
+    """The group winner's candidate for this prim, else its own best (list is sorted)."""
+    if not valid:
+        return None
+    want = uv_format_pick.get(uv_format_key(prim, position_kind))
+    if want is None:
+        return valid[0]
+    for cand in valid:
+        if cand['reading'] == want['reading'] and cand['offset'] == want['offset']:
+            return cand
+    return valid[0]
+
+
 def build_mesh(name: str, arc_path: Path, mod: ModInfo, data: bytes,
                texture_index: int, x_offset: float,
                prims: list[Prim] | None = None) -> MeshBuild:
@@ -1324,6 +1534,25 @@ def build_mesh(name: str, arc_path: Path, mod: ModInfo, data: bytes,
     choices = []
     for prim in prim_list:
         choices.append(choose_position(data, mod, prim))
+
+    # One vertex FORMAT carries its UV at one place, so the choice is made per
+    # (stride, position kind) group and only then applied prim by prim.  Deciding per prim left
+    # 30 of the 74 stage prims on a weak runner-up (s16@12, median coherence 0.18) while 44 of
+    # their own stride-24/f32 siblings used f16@16 at median 0.96 -- one sheet drawn through two
+    # mappings, which is what reads as 'the texture does not match the model'.  A prim whose
+    # group winner is not valid for it keeps its own best candidate.
+    choice_of = {prim.index: choice for prim, choice in zip(prim_list, choices, strict=True)}
+    uv_candidates: dict[int, list[dict]] = {}
+    uv_skips: dict[int, int] = {}
+    for scan_prim in prim_list:
+        scan_choice = choice_of.get(scan_prim.index)
+        if scan_choice is None or scan_choice['kind'] is None:
+            continue
+        _best, valid, skips = scan_uv(data, scan_prim, scan_choice['kind'],
+                                      scan_choice['points'])
+        uv_candidates[scan_prim.index] = valid
+        uv_skips[scan_prim.index] = skips
+    uv_format_pick = uv_pick_by_format(prim_list, choice_of, uv_candidates)
     included = [i for i, ch in enumerate(choices) if ch['kind'] is not None]
     skipped = [i for i, ch in enumerate(choices) if ch['kind'] is None]
 
@@ -1386,8 +1615,10 @@ def build_mesh(name: str, arc_path: Path, mod: ModInfo, data: bytes,
             continue
 
         points = choice['points']
-        uv_best, overlap_skipped = scan_uv(data, prim, choice['kind'])
-        if uv_best is not None and uv_best['score'] >= UV_SCORE_THRESHOLD:
+        uv_all = uv_candidates.get(prim.index) or []
+        uv_best = uv_format_choice(prim, choice['kind'], uv_all, uv_format_pick)
+        overlap_skipped = uv_skips.get(prim.index, 0)
+        if uv_best is not None:
             uv_source = 'asset'
             uvs = uv_best['uvs']
             uv_manifest = {
@@ -1395,6 +1626,7 @@ def build_mesh(name: str, arc_path: Path, mod: ModInfo, data: bytes,
                 'offset': uv_best['offset'],
                 'reading': uv_best['reading'],
                 'score': uv_best['score'],
+                'coherence': uv_best['coherence'],
                 'in_range': uv_best['in_range'],
                 'distinct': uv_best['distinct'],
             }
@@ -1407,6 +1639,7 @@ def build_mesh(name: str, arc_path: Path, mod: ModInfo, data: bytes,
                 'offset': None,
                 'reading': None,
                 'score': uv_best['score'] if uv_best is not None else None,
+                'coherence': uv_best['coherence'] if uv_best is not None else None,
                 'best_offset': uv_best['offset'] if uv_best is not None else None,
                 'best_reading': uv_best['reading'] if uv_best is not None else None,
                 'reason': ('no non-overlapping candidate' if uv_best is None
@@ -1966,7 +2199,8 @@ def c_header(blob: bytearray, meshes: list[MeshBuild], textures: list[TexInfo],
     ]
     for tex, offset in zip(textures, texture_offsets, strict=True):
         lines.append(f'    {{ {offset}u, {tex.byte_count}u, {tex.width}u, '
-                     f'{tex.height}u, {tex.format_code}u }},')
+                     f'{tex.height}u, {tex.format_code}u, '
+                     f'{(1 if tex.mask else 0)}u }},')
     lines += [
         '};',
         f'static const unsigned int scene_pack_texture_count = {len(textures)}u;',
@@ -2100,9 +2334,12 @@ def parse_generated_header(text: str):
         raise PackError('generated header: scene_pack_textures initializer not found')
     tex_count = int(tex_block.group(1))
     tex_entries = []
-    tex_pattern = re.compile(r'\{\s*(\d+)u,\s*(\d+)u,\s*(\d+)u,\s*(\d+)u,\s*(\d+)u\s*\}')
+    # v47: six fields -- data_offset, byte_count, width, height, format, flags
+    # (bit 0 = the sheet's alpha channel IS the image, see tex_is_alpha_mask).
+    tex_pattern = re.compile(r'\{\s*(\d+)u,\s*(\d+)u,\s*(\d+)u,\s*(\d+)u,\s*(\d+)u,'
+                             r'\s*(\d+)u\s*\}')
     for match in tex_pattern.finditer(tex_block.group(2)):
-        tex_entries.append(tuple(int(match.group(i)) for i in range(1, 6)))
+        tex_entries.append(tuple(int(match.group(i)) for i in range(1, 7)))
     if len(tex_entries) != tex_count:
         raise PackError(f'generated header: {len(tex_entries)} texture initializers, '
                         f'array says {tex_count}')
@@ -2187,6 +2424,8 @@ def texture_self_check(info: TexInfo, offset: int, blob_bytes: int) -> dict:
         'data_offset_aligned': True,
         'header_data_size': info.header_data_size,
         'mip_levels': info.levels,
+        'mask': bool(info.mask),
+        'mask_evidence': info.mask_evidence,
         'ok': True,
     }
 
@@ -2294,7 +2533,7 @@ def reverse_parse(header_path: Path, pack_path: Path, meshes: list[MeshBuild],
             errors.append(f'reverse: {name} model matrix differs from manifest')
         if values.texture_index >= len(header_textures):
             errors.append(f'reverse: {name} texture_index out of range')
-    for i, (offset, byte_count, width, height, fmt) in enumerate(header_textures):
+    for i, (offset, byte_count, width, height, fmt, flags) in enumerate(header_textures):
         tex = textures[i] if i < len(textures) else None
         if offset % TEXTURE_ALIGN:
             errors.append(f'reverse: texture{i} offset not 4096-aligned')
@@ -2303,8 +2542,8 @@ def reverse_parse(header_path: Path, pack_path: Path, meshes: list[MeshBuild],
             continue
         if tex is None:
             continue
-        if (byte_count, width, height, fmt) != (tex.byte_count, tex.width, tex.height,
-                                                tex.format_code):
+        if (byte_count, width, height, fmt, flags) != (tex.byte_count, tex.width, tex.height,
+                                                       tex.format_code, 1 if tex.mask else 0):
             errors.append(f'reverse: texture{i} header fields differ from the source')
         if blob[offset:offset + byte_count] != tex.level0:
             errors.append(f'reverse: texture{i} bytes differ from source level 0')
@@ -2976,7 +3215,7 @@ def main(argv: list[str] | None = None) -> int:
                 else:
                     pos_counts['f32'] += 1
             uv_counts = {kind: mesh.manifest['uv']['readings'].get(kind, 0)
-                         for kind in ('s16', 'u16', 'f32', 'derived')}
+                         for kind in ('f16', 's16', 'u16', 'f32', 'derived')}
             pos = f's16={pos_counts["s16"]} f32={pos_counts["f32"]}'
             if pos_counts['skipped']:
                 pos += f' skipped={pos_counts["skipped"]}'

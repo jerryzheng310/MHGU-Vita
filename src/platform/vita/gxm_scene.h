@@ -74,7 +74,14 @@ typedef struct GxmSceneTexture {
     unsigned short width;
     unsigned short height;
     unsigned int format;        /* 0 = UBC3 (1.0 B/px), 1 = UBC1 (0.5 B/px) */
+    /* v47 bit0 = ALPHA MASK: the sheet's colour is white and its alpha channel is the image
+     * (measured by tex_is_alpha_mask in tools/mhxx/ubc_pack.py; stage/m24d kumo01 and kumo03
+     * score white_block_share 1.00, colour_min 255, alpha 0..255).  Such a mesh is drawn with
+     * the blended program after the opaque ones; see gs_draw_mesh's `blend`. */
+    unsigned int flags;
 } GxmSceneTexture;
+
+#define GS_TEX_FLAG_ALPHA_MASK 0x1u
 
 typedef struct GxmScenePack {
     const unsigned char *blob;

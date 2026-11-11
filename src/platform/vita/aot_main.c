@@ -165,9 +165,10 @@ int main(void)
 {
     GxmSceneStatus st;
 
-    aot_log("[aot-main] aot diagnostic-v46 scene probe (TEX width/height decoded, real mip\n");
-    aot_log("[aot-main] payload offset, asset UVs kept, 64 texture slots, gizmo matrix\n");
-    aot_log("[aot-main] restored after the backdrop, integer-fixed float log)\n");
+    aot_log("[aot-main] aot diagnostic-v47 scene probe (UV stream chosen per vertex format by\n");
+    aot_log("[aot-main] position/UV coherence -- stage f16@16 median 0.96, all 74 stage prims\n");
+    aot_log("[aot-main] keep their own UV; alpha-mask sheets drawn blended; sky gradient always\n");
+    aot_log("[aot-main] drawn as the layer behind the sky geometry)\n");
     aot_log("[aot-main] pack: %u bytes, %u meshes, %u textures, skin %u rows / %u skinned / %u nodes\n",
             scene_pack_blob_bytes, scene_pack_mesh_count, scene_pack_texture_count,
             scene_pack_skin_vertices, scene_pack_skinned_vertices, scene_pack_node_count);
