@@ -258,3 +258,81 @@ sha256 `a4d1b4ce7d7e98e1796af22763a3d7e8e9752f6c48744025084bc9aacfb13891`，TITL
   翻转，不是直接 `-x`，否则骨线整体平移出包围盒），Y/Z 不变；manifest 记 `skin.pivot_fit.mirror = "x"`、
   `rule = "fitted, x-mirrored per device report"`，日志行 `skin pivots: fitted, x-mirrored per device report`。
   枢轴**仍标 `fitted`**：这次只修了左右的显示方向，节点→网格映射仍未证（10/56 那条依旧成立）。
+
+## v41：整屏方向修正 / 更大场景 / 天空 / XYZ 轴
+
+**真机反馈（v40 装机）**：骨线相对镜头是对的，但**场景（地图）和龙整只倒置**。
+
+### 1. 倒置：只改投影，一条链
+
+根因假设（唯一）：GXM 的窗口变换是 `y_win = 272 + 272·clip_y/w`，而窗口第 0 行是面板**最上面**
+那一行，于是 NDC 的 `+y` 落在**屏幕下边**——世界"上"画成了屏幕"下"。这是整屏镜像，不是某只网格的
+局部问题，所以修在**所有 3D 内容共用的投影矩阵**上：
+
+```c
+proj[5] = -proj[5];   /* 行 1 取反 */        /* gxm_scene.c, 相机构建之后 */
+```
+
+日志：`[gxm-scene] projection y-flipped (scene and meshes were upside down on device): proj[5]=-1.1766, one viewproj for meshes, stage and bones`。
+
+同时把"骨线与网格同一 `viewproj`"做成结构事实，而不是注释：两侧都只调
+`gs_mvp(out, viewproj, model)`（`gs_mat_mul` 的唯一 3D 调用点），网格用各自 `model`、骨线用
+`meshes[0].model`，投影（含这次的 `proj[5]`）完全共用。第一帧骨线绘制时打印实际上传的矩阵：
+
+`[gxm-scene] bones share the mesh viewproj: one proj*view*model0 for both (mvp[5]=-0.0078, mvp[15]=...)`
+
+**没有**用"翻转模型矩阵"这种局部办法：模型侧翻转只会动一只网格，地图和骨线会各自跑偏。
+
+### 2. 更大的场景（packer 选片）
+
+`tools/mhxx/ubc_pack.py` 不再硬编码 `stage/m17d/a01.arc`，改为读资产清单
+`build/mhgu-assets/store-v1/members.tsv`：只统计 `kind = mod` 且路径正好是
+`<arc>/stage/<id>/<chunk>.arc` 的成员，按"单 MOD 字节数"降序，取**单 MOD ≤ 3 MiB** 的最重一个，
+再用**整包 ≤ 8 MiB** 兜底（超了试下一个，全部超了报错退出）——本次 299 个候选里第一个就通过：
+
+| 项 | v39/v40 | v41 |
+|---|---|---|
+| stage arc | `stage/m17d/a01.arc` | **`stage/m24d/a01.arc`** |
+| MOD 成员 | `m17a01d`（1,124,868 B） | **`m24a01d`（1,608,224 B，67 prim）** |
+| 顶点 / 三角形 | 40,930 / 34,224 | **56,395 / 70,641** |
+| 地面贴图 | `m17a01d-jimen_BM` 1024² BC1 | **`m24a01d-jimen03_BM` 1024² BC1** |
+| 天空贴图 | — | **`m24a01d-kiri00_BM` 128² BC3** |
+| pack.bin | 2,093,056 B | **2,699,264 B**（≤ 8 MiB） |
+
+地面仍取名字含 `jimen` 的贴图（BC1/BC3 均可），没有就退到最大 BC1/BC3。manifest 新增
+`stage_selection`（规则、候选清单、被拒原因、选中行的顶点/三角形/字节）与
+`textures[].role = monster | stage-ground | stage-sky`。
+
+### 3. 天空
+
+同一 stage arc 里挑名字含 `enkei`/`kumo`/`sora`/`kiri` 的 BC1/BC3 贴图，取**尺寸最大者**（本次
+`kiri00_BM` 128×128 BC3，是 `m24d/a01` 里唯一能按 TEX 头解析通过的最大"天空名"贴图；`kumo01/03`、
+`enkei03/04` 的头里 level-1 偏移与 128²×1.0 B/px 不符，解析器按既有规则拒绝，不当作候选）。
+它作为 **pack 的最后一个纹理**（`textures[2]`；`gxm_scene.h` 的 `GXM_SCENE_MIN_TEXTURES_FOR_SKY`
+记下这条约定，2 纹理的 v39/v40 包照常加载、只是没有天空）：
+
+- 全屏四边面（clip 空间 ±1，uv 0..1），mvp 传单位阵，**在所有 3D 内容之前**绘制；
+- 深度写入关、深度测试关（GXM 没有独立的"关测试"开关，用 `DEPTH_FUNC_ALWAYS` 即该状态），
+  画完把状态恢复成网格要的 `LESS` + 写使能；
+- 与其它纹理一样走 `sceGxmTextureInitLinear`（失败再 `sceGxmTextureInitSwizzled`），rc 逐条进日志：
+  `tex2 init linear rc=0x0`，以及 `[gxm-scene] sky: tex2 of 3 (128x128) on the full-panel quad, drawn first with depth test and write off`。
+
+### 4. 右上角 XYZ 轴示意
+
+同一对 GXP（`in_pos` float4 + `in_uv` float2，mvp + tint）、`SCE_GXM_PRIMITIVE_LINES`，三条各画
+一次：X 红 (1,0,0,1)、Y 绿 (0,1,0,1)、Z 蓝 (0,0,1,1)。顶点是世界空间的三条单位轴（原点→+X/+Y/+Z），
+每帧的矩阵只用**相机的 view 旋转**（view 的第 0/1 行）、不用平移，正交缩放后平移到固定像素框
+`x∈[880,940]`、`y∈[12,72]`（面板左上为原点，向下为 +y），与场景相机位置无关，只随 yaw/pitch 转。
+矩阵的 y 项带 `ysign`（本次 = −1），与 `proj[5]` 同号，保证"世界向上"在屏幕上仍朝上。
+
+tint 是**乘**在采样值上的，为了让颜色就是 tint（而不是 tint × 某个贴图texel），额外上传了一张
+8×8 全白 BC1 小贴图（`gs_white_tex`，32 B，放在同一块 overlay 内存里），uv 固定 (0.5,0.5)；
+全白字节在 linear/swizzled 两种布局下都读作白色，回退路径不会变色。
+
+日志：初始化一次 `[gxm-scene] axis gizmo: box x=[880,940] y=[12,72] px (fixed panel corner), view rotation only, ortho, 3 lines, tints red/green/blue`，
+之后每 60 帧 `[gxm-scene] axis gizmo: lines=3 yaw=0.00 pitch=0.35`。
+
+### 5. 这一版的画面预期
+
+龙正立站在 m24d 的地面上，天空（`kiri00`）铺满整屏在场景之后（z 上最远、不写深度），右上角小
+三轴随右摇杆的 yaw/pitch 一起转；骨线仍与龙身重合（与网格共用同一个 `viewproj`）。

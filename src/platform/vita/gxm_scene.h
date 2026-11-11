@@ -6,6 +6,10 @@
  * ux0:/data/mhxx/aot.log: the texture init rc, the layout that was accepted (linear
  * first, swizzled as the fallback), the draw rc, and the presented-frame count.
  *
+ * v41 adds the sky and the orientation fix; the pack layout only grows one texture slot,
+ * by convention rather than by a new struct field (see GXM_SCENE_SKY_TEXTURE below), so a
+ * two-texture v39/v40 pack still loads and simply has no sky.
+ *
  * Deliberately self-contained: it re-uses native_gxm's provider/borrow contract and the
  * precompiled debug-ui GXP pair (float4 position + float2 uv in, mvp transform, textured
  * fragment), and duplicates the small block/patcher setup the menu already proved on
@@ -15,6 +19,13 @@
 #define MHGU_GXM_SCENE_H
 
 #include <stdbool.h>
+
+/* v41 texture layout rule, produced by tools/mhxx/ubc_pack.py and not carried in a struct
+ * field: textures[0] is the monster sheet, the stage meshes name their own sheet through
+ * GxmSceneMesh.texture_index (the ground, index 1), and the LAST entry is the sky, which the
+ * renderer draws as a full-panel quad before every other 3D draw.  A pack with fewer than
+ * three textures has no sky and the renderer logs that instead of guessing one. */
+#define GXM_SCENE_MIN_TEXTURES_FOR_SKY 3u
 
 /* The pack layout is produced by tools/mhxx/ubc_pack.py; keep the field order in sync. */
 typedef struct GxmSceneMesh {
@@ -66,7 +77,13 @@ typedef enum GxmSceneStatus {
  *
  * The pack carries a node tree / weight table, so the v39 build also draws bone lines and
  * poses meshes[0] with a procedural rotation.  The pivots are fitted into the raw mesh
- * bbox and the motion is generated at runtime; none of it is the asset's own animation. */
+ * bbox and the motion is generated at runtime; none of it is the asset's own animation.
+ *
+ * v41: the whole 3D content goes through one projection whose row 1 is negated (the device
+ * showed the stage and the monster upside down), the pack's sky sheet is drawn first as a
+ * full-panel quad with depth test and write off, and an X/Y/Z line gizmo in the top-right
+ * corner follows the camera's rotation.  The bone lines upload the same viewproj as the
+ * meshes -- one chain, not two. */
 GxmSceneStatus gxm_scene_show(const GxmScenePack *pack);
 
 #endif /* MHGU_GXM_SCENE_H */

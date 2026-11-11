@@ -6,6 +6,18 @@
  * 960x544 render target), plus the two things a 3D scene needs: a real depth surface and
  * a depth-tested draw of indexed meshes.
  *
+ * v41 adds three things on top of the v40 skeleton probe:
+ *   * the picture is no longer upside down: the whole 3D content goes through ONE
+ *     projection whose row 1 is negated (proj[5] *= -1).  The window transform maps
+ *     NDC +y to the panel's BOTTOM row (y_win = 272 + 272*y_ndc, row 0 = top), so the v40
+ *     scene and the v40 map were mirrored about the horizontal axis.  The meshes, the map
+ *     and the bone lines all multiply this same viewproj.
+ *   * a sky: the pack's third texture is drawn as a full-panel quad before every other
+ *     3D draw, with depth test and depth write off.
+ *   * an axis gizmo: three lines (X red, Y green, Z blue) in the top-right corner, rotated
+ *     by the camera's view rotation only, drawn with the same program pair and a tint
+ *     uniform per axis.
+ *
  * Texture data comes straight out of the pack (level 0 of the original Switch BC bytes).
  * The layout is tried TWICE on purpose: `sceGxmTextureInitLinear` matches the bytes as
  * stored (block-linear), `sceGxmTextureInitSwizzled` matches a twiddled block order.  Both
@@ -48,6 +60,28 @@
 #define GS_PITCH_MIN 0.05f
 #define GS_PITCH_MAX 1.45f
 #define GS_BG 0x1Eu
+
+/* v41 overlay: one CPU-written block holding the sky quad, the gizmo lines and an 8x8 white
+ * BC1 tile.  Everything in it is static after init, so one small block serves all three.
+ * The tile sits on a 4096-byte offset like every pack texture, so its GXM alignment cannot
+ * depend on a guess. */
+#define GS_OVERLAY_BYTES 0x2000u
+#define GS_SKY_VERTICES 6u                    /* the quad as two triangles (u16 indexed) */
+#define GS_GIZMO_VERTICES 6u                  /* three lines, two vertices each */
+#define GS_GIZMO_AXES 3u
+#define GS_WHITE_TEX_EDGE 8u
+#define GS_WHITE_TEX_BYTES 32u                /* 8x8 BC1: 2x2 blocks x 8 B */
+#define GS_OVL_SKY_VERT 0u
+#define GS_OVL_SKY_INDEX (GS_OVL_SKY_VERT + GS_SKY_VERTICES * GS_VERTEX_BYTES)
+#define GS_OVL_GIZMO_VERT 192u
+#define GS_OVL_GIZMO_INDEX (GS_OVL_GIZMO_VERT + GS_GIZMO_VERTICES * GS_VERTEX_BYTES)
+#define GS_OVL_WHITE_TEX 4096u                /* same 4096-byte alignment as the pack textures */
+/* The gizmo box, in panel pixels: x to the right, y down from the panel's top edge.  These
+ * are fixed panel coordinates, not scene coordinates: the camera position never moves it. */
+#define GS_GIZMO_X0 880.0f
+#define GS_GIZMO_X1 940.0f
+#define GS_GIZMO_Y0 12.0f
+#define GS_GIZMO_Y1 72.0f
 
 extern void mhgu_aot_log_line(const char *line);
 
@@ -93,6 +127,7 @@ enum {
     GS_IDX_PACK,
     GS_IDX_SKIN,   /* dynamic mesh0 vertices posed on the CPU every frame */
     GS_IDX_BONES,  /* dynamic bone-line vertices + their u16 index list */
+    GS_IDX_OVERLAY, /* v41 sky quad + gizmo lines + white BC1 tile (written once) */
     GS_IDX_UBUF,
     GS_IDX_VUSSE,
     GS_IDX_FUSSE,
@@ -128,6 +163,15 @@ static unsigned int s_bone_segments;
 static unsigned int s_anim_frames;
 static bool s_ctrl_fail_logged;
 static bool s_stick_first;
+static bool s_proj_y_flipped;      /* v41: proj row 1 negated before anything is drawn */
+static bool s_bones_share_logged;
+static bool s_sky_logged;
+static SceGxmTexture s_white_tex;  /* 8x8 BC1, all white: lets the tint be the colour */
+static bool s_white_tex_ready;     /* false only if GXM refused the tile: gizmo is skipped */
+static const float gs_identity[16] = {1.0f, 0.0f, 0.0f, 0.0f,
+                                      0.0f, 1.0f, 0.0f, 0.0f,
+                                      0.0f, 0.0f, 1.0f, 0.0f,
+                                      0.0f, 0.0f, 0.0f, 1.0f};
 
 /* The provider requires a real callback; this one only marks the queue as drained. */
 static void gs_display_queue_cb(const void *cb_data) {
@@ -394,6 +438,13 @@ static void gs_mat_point(float out[3], const float m[16], const float p[3]) {
     out[2] = m[8] * p[0] + m[9] * p[1] + m[10] * p[2] + m[11];
 }
 
+/* The one transform every 3D draw in this file uploads: clip = viewproj * model * position.
+ * Meshes, the map and the bone lines all call this with the same viewproj, and the bone
+ * lines with mesh0's model, so there is one chain, not two. */
+static void gs_mvp(float out[16], const float viewproj[16], const float model[16]) {
+    gs_mat_mul(out, viewproj, model);
+}
+
 /* Validates the pack's skin tables and turns the parent list into depths.  The pivots are
  * the packer's FIT into the raw mesh bbox; nothing here claims they are the solved node
  * positions.  Returns false (and leaves mesh0 static) when a table is missing or broken. */
@@ -637,6 +688,118 @@ static bool gs_tex_init(SceGxmTexture *tex, const GxmSceneTexture *t, unsigned i
     return true;
 }
 
+/* ---- v41 overlay: sky quad, axis gizmo, white tint tile ----------------------------- */
+
+/* One 24-byte vertex of the debug-ui GXP pair: float4 position + float2 uv. */
+static void gs_vertex_write(float *dst, float x, float y, float z, float u, float v) {
+    dst[0] = x;
+    dst[1] = y;
+    dst[2] = z;
+    dst[3] = 1.0f;
+    dst[4] = u;
+    dst[5] = v;
+}
+
+/* Fills the overlay block once: the full-panel sky quad in clip space (so its mvp is the
+ * identity), the three world-space unit axes of the gizmo, and an 8x8 BC1 tile that is
+ * white in every texel -- the fragment program multiplies the sampled texel by `tint`, so a
+ * white tile is what makes the tint the colour of the line. */
+static void gs_overlay_init(void) {
+    unsigned char *base = (unsigned char *)s_blks[GS_IDX_OVERLAY].base;
+    float *sky = (float *)(void *)(base + GS_OVL_SKY_VERT);
+    unsigned short *sky_index = (unsigned short *)(void *)(base + GS_OVL_SKY_INDEX);
+    float *gizmo = (float *)(void *)(base + GS_OVL_GIZMO_VERT);
+    unsigned short *gizmo_index = (unsigned short *)(void *)(base + GS_OVL_GIZMO_INDEX);
+    unsigned char *white = (unsigned char *)(void *)(base + GS_OVL_WHITE_TEX);
+    unsigned int i;
+
+    /* uv (0,0) sits on the panel's top-left corner: clip y = -1 is window row 0. */
+    gs_vertex_write(&sky[0], -1.0f, -1.0f, 0.0f, 0.0f, 0.0f);
+    gs_vertex_write(&sky[6], 1.0f, -1.0f, 0.0f, 1.0f, 0.0f);
+    gs_vertex_write(&sky[12], 1.0f, 1.0f, 0.0f, 1.0f, 1.0f);
+    gs_vertex_write(&sky[18], -1.0f, 1.0f, 0.0f, 0.0f, 1.0f);
+    sky_index[0] = 0u;
+    sky_index[1] = 1u;
+    sky_index[2] = 2u;
+    sky_index[3] = 0u;
+    sky_index[4] = 2u;
+    sky_index[5] = 3u;
+
+    /* Three lines in world space: +X, +Y, +Z, each from the origin.  The camera rotation
+     * is applied by the per-frame matrix, so the vertices never change. */
+    gs_vertex_write(&gizmo[0], 0.0f, 0.0f, 0.0f, 0.5f, 0.5f);
+    gs_vertex_write(&gizmo[6], 1.0f, 0.0f, 0.0f, 0.5f, 0.5f);
+    gs_vertex_write(&gizmo[12], 0.0f, 0.0f, 0.0f, 0.5f, 0.5f);
+    gs_vertex_write(&gizmo[18], 0.0f, 1.0f, 0.0f, 0.5f, 0.5f);
+    gs_vertex_write(&gizmo[24], 0.0f, 0.0f, 0.0f, 0.5f, 0.5f);
+    gs_vertex_write(&gizmo[30], 0.0f, 0.0f, 1.0f, 0.5f, 0.5f);
+    for (i = 0u; i < GS_GIZMO_VERTICES; i++) {
+        gizmo_index[i] = (unsigned short)i;
+    }
+
+    /* BC1 4x4 block: colour0 = colour1 = 0xFFFF (white, opaque) and four zero index bytes,
+     * so every texel in the tile is colour0.  All-white bytes are also layout-agnostic: a
+     * swizzled fallback reads the same values. */
+    for (i = 0u; i < GS_WHITE_TEX_BYTES; i += 8u) {
+        white[i + 0u] = 0xFFu;
+        white[i + 1u] = 0xFFu;
+        white[i + 2u] = 0xFFu;
+        white[i + 3u] = 0xFFu;
+        white[i + 4u] = 0x00u;
+        white[i + 5u] = 0x00u;
+        white[i + 6u] = 0x00u;
+        white[i + 7u] = 0x00u;
+    }
+    gs_log("[gxm-scene] overlay block: sky quad %u verts in clip space, gizmo %u verts "
+           "(%u lines), white tile %ux%u BC1", GS_SKY_VERTICES, GS_GIZMO_VERTICES,
+           GS_GIZMO_AXES, (unsigned)GS_WHITE_TEX_EDGE, (unsigned)GS_WHITE_TEX_EDGE);
+}
+
+/* The gizmo's tint tile goes through the same two-step init as every pack texture. */
+static bool gs_white_tex_init(void) {
+    const unsigned char *data =
+        (const unsigned char *)s_blks[GS_IDX_OVERLAY].base + GS_OVL_WHITE_TEX;
+    int rc_linear;
+    int rc_swizzled;
+    int rc;
+
+    memset(&s_white_tex, 0, sizeof s_white_tex);
+    rc_linear = sceGxmTextureInitLinear(&s_white_tex, data, SCE_GXM_TEXTURE_FORMAT_UBC1_1BGR,
+                                        GS_WHITE_TEX_EDGE, GS_WHITE_TEX_EDGE, 1u);
+    gs_log("[gxm-scene] white tile %ux%u UBC1 init linear rc=0x%x",
+           (unsigned)GS_WHITE_TEX_EDGE, (unsigned)GS_WHITE_TEX_EDGE, (unsigned)rc_linear);
+    if (rc_linear != 0) {
+        rc_swizzled = sceGxmTextureInitSwizzled(&s_white_tex, data,
+                                                SCE_GXM_TEXTURE_FORMAT_UBC1_1BGR,
+                                                GS_WHITE_TEX_EDGE, GS_WHITE_TEX_EDGE, 1u);
+        gs_log("[gxm-scene] white tile init swizzled rc=0x%x", (unsigned)rc_swizzled);
+        if (rc_swizzled != 0) {
+            return false;
+        }
+    }
+    rc = sceGxmTextureSetMinFilter(&s_white_tex, SCE_GXM_TEXTURE_FILTER_LINEAR);
+    if (rc != 0) {
+        gs_log("[gxm-scene] white tile min filter rc=0x%x", (unsigned)rc);
+        return false;
+    }
+    rc = sceGxmTextureSetMagFilter(&s_white_tex, SCE_GXM_TEXTURE_FILTER_LINEAR);
+    if (rc != 0) {
+        gs_log("[gxm-scene] white tile mag filter rc=0x%x", (unsigned)rc);
+        return false;
+    }
+    rc = sceGxmTextureSetUAddrMode(&s_white_tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    if (rc != 0) {
+        gs_log("[gxm-scene] white tile u addr rc=0x%x", (unsigned)rc);
+        return false;
+    }
+    rc = sceGxmTextureSetVAddrMode(&s_white_tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    if (rc != 0) {
+        gs_log("[gxm-scene] white tile v addr rc=0x%x", (unsigned)rc);
+        return false;
+    }
+    return true;
+}
+
 /* ---- per-draw state ----------------------------------------------------------------- */
 
 static int gs_scene_abort(int rc) {
@@ -659,7 +822,7 @@ static int gs_draw_mesh(const GxmScenePack *pack, unsigned int index, const floa
     void *fbuf = NULL;
     int rc;
 
-    gs_mat_mul(mvp, viewproj, m->model);
+    gs_mvp(mvp, viewproj, m->model);
 
     rc = sceGxmReserveVertexDefaultUniformBuffer(s_ctx, &vbuf);
     if (rc != 0 || vbuf == NULL) {
@@ -727,7 +890,15 @@ static int gs_draw_bones(const GxmScenePack *pack, const float viewproj[16],
         return 0;
     }
     index_count = s_bone_segments * 2u;
-    gs_mat_mul(mvp, viewproj, m->model);
+    gs_mvp(mvp, viewproj, m->model);
+    if (!s_bones_share_logged) {
+        s_bones_share_logged = true;
+        /* Printed from the matrix actually uploaded, not from a comment: mesh0 and the bone
+         * lines multiply the same proj*view and the same mesh0 model, so this row-1 value
+         * (the v41 y-flip) is the one the surface under these lines was drawn with too. */
+        gs_log("[gxm-scene] bones share the mesh viewproj: one proj*view*model0 for both "
+               "(mvp[5]=%.4f, mvp[15]=%.4f)", (double)mvp[5], (double)mvp[15]);
+    }
 
     rc = sceGxmReserveVertexDefaultUniformBuffer(s_ctx, &vbuf);
     if (rc != 0 || vbuf == NULL) {
@@ -799,8 +970,209 @@ static int gs_draw_bones(const GxmScenePack *pack, const float viewproj[16],
     return 0;
 }
 
+/* The gizmo's matrix: the camera's rotation with no translation, orthographic, scaled and
+ * shifted into the fixed top-right box.  Rows 0 and 1 of the view matrix are its right and
+ * up axes, so applying them to the world axes is exactly "turn with the camera".  The y
+ * term carries `ysign`, the same sign the scene projection was given, so an axis pointing
+ * at the sky points at the panel's top edge on screen. */
+static void gs_gizmo_matrix(float m[16], const float view[16], float ysign) {
+    const float cx = (GS_GIZMO_X0 + GS_GIZMO_X1) * 0.5f / (GS_W * 0.5f) - 1.0f;
+    const float cy = (GS_GIZMO_Y0 + GS_GIZMO_Y1) * 0.5f / (GS_H * 0.5f) - 1.0f;
+    const float sx = (GS_GIZMO_X1 - GS_GIZMO_X0) * 0.5f / (GS_W * 0.5f);
+    const float sy = (GS_GIZMO_Y1 - GS_GIZMO_Y0) * 0.5f / (GS_H * 0.5f);
+
+    m[0] = sx * view[0];
+    m[1] = sx * view[1];
+    m[2] = sx * view[2];
+    m[3] = cx;
+    m[4] = ysign * sy * view[4];
+    m[5] = ysign * sy * view[5];
+    m[6] = ysign * sy * view[6];
+    m[7] = cy;
+    m[8] = 0.0f;
+    m[9] = 0.0f;
+    m[10] = 0.0f;
+    m[11] = 0.5f; /* mid depth: the gizmo is never depth-tested */
+    m[12] = 0.0f;
+    m[13] = 0.0f;
+    m[14] = 0.0f;
+    m[15] = 1.0f;
+}
+
+/* The sky: the pack's last texture on a full-panel quad, drawn before any 3D content with
+ * both depth test and depth write off, so nothing can be behind it and it writes nothing. */
+static int gs_draw_sky(const GxmScenePack *pack, const SceGxmTexture *textures) {
+    const unsigned char *base = (const unsigned char *)s_blks[GS_IDX_OVERLAY].base;
+    const unsigned short *indices =
+        (const unsigned short *)(const void *)(base + GS_OVL_SKY_INDEX);
+    unsigned int sky_index;
+    void *vbuf = NULL;
+    void *fbuf = NULL;
+    int rc;
+
+    if (pack->texture_count < 3u) {
+        if (!s_sky_logged) {
+            s_sky_logged = true;
+            gs_log("[gxm-scene] sky: pack has %u textures, no sky sheet (v41 packs carry 3)",
+                   pack->texture_count);
+        }
+        return 0;
+    }
+    /* v41 pack layout rule, see gxm_scene.h: the sky is appended last, so the pack needs no
+     * new struct field and a two-texture v39/v40 pack simply has no sky. */
+    sky_index = pack->texture_count - 1u;
+    if (!s_sky_logged) {
+        s_sky_logged = true;
+        gs_log("[gxm-scene] sky: tex%u of %u (%ux%u) on the full-panel quad, drawn first "
+               "with depth test and write off", sky_index, pack->texture_count,
+               (unsigned)pack->textures[sky_index].width,
+               (unsigned)pack->textures[sky_index].height);
+    }
+    rc = sceGxmReserveVertexDefaultUniformBuffer(s_ctx, &vbuf);
+    if (rc != 0 || vbuf == NULL) {
+        gs_log("[gxm-scene] sky reserve vertex uniform rc=0x%x", (unsigned)rc);
+        return gs_scene_abort(rc != 0 ? rc : (int)SCE_GXM_ERROR_DRIVER);
+    }
+    rc = sceGxmSetUniformDataF(vbuf, s_mvp_param, 0u, s_mvp_comp, gs_identity);
+    if (rc != 0) {
+        gs_log("[gxm-scene] sky set mvp rc=0x%x", (unsigned)rc);
+        return gs_scene_abort(rc);
+    }
+    rc = sceGxmSetVertexDefaultUniformBuffer(s_ctx, vbuf);
+    if (rc != 0) {
+        gs_log("[gxm-scene] sky bind vertex uniform rc=0x%x", (unsigned)rc);
+        return gs_scene_abort(rc);
+    }
+    rc = sceGxmReserveFragmentDefaultUniformBuffer(s_ctx, &fbuf);
+    if (rc != 0 || fbuf == NULL) {
+        gs_log("[gxm-scene] sky reserve fragment uniform rc=0x%x", (unsigned)rc);
+        return gs_scene_abort(rc != 0 ? rc : (int)SCE_GXM_ERROR_DRIVER);
+    }
+    rc = sceGxmSetUniformDataF(fbuf, s_tint_param, 0u, s_tint_comp, gs_white);
+    if (rc != 0) {
+        gs_log("[gxm-scene] sky set tint rc=0x%x", (unsigned)rc);
+        return gs_scene_abort(rc);
+    }
+    rc = sceGxmSetFragmentDefaultUniformBuffer(s_ctx, fbuf);
+    if (rc != 0) {
+        gs_log("[gxm-scene] sky bind fragment uniform rc=0x%x", (unsigned)rc);
+        return gs_scene_abort(rc);
+    }
+    rc = sceGxmSetVertexStream(s_ctx, 0u, base + GS_OVL_SKY_VERT);
+    if (rc != 0) {
+        gs_log("[gxm-scene] sky set vertex stream rc=0x%x", (unsigned)rc);
+        return gs_scene_abort(rc);
+    }
+    rc = sceGxmSetFragmentTexture(s_ctx, 0u, &textures[sky_index]);
+    if (rc != 0) {
+        gs_log("[gxm-scene] sky set texture rc=0x%x", (unsigned)rc);
+        return gs_scene_abort(rc);
+    }
+    sceGxmSetFrontDepthWriteEnable(s_ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
+    sceGxmSetBackDepthWriteEnable(s_ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
+    /* GXM has no "depth test off" switch: the always-passing compare is that state. */
+    sceGxmSetFrontDepthFunc(s_ctx, SCE_GXM_DEPTH_FUNC_ALWAYS);
+    sceGxmSetBackDepthFunc(s_ctx, SCE_GXM_DEPTH_FUNC_ALWAYS);
+    rc = sceGxmDraw(s_ctx, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, indices,
+                    GS_SKY_VERTICES);
+    if (rc != 0) {
+        gs_log("[gxm-scene] sky draw rc=0x%x", (unsigned)rc);
+        return gs_scene_abort(rc);
+    }
+    sceGxmSetFrontDepthFunc(s_ctx, SCE_GXM_DEPTH_FUNC_LESS);
+    sceGxmSetBackDepthFunc(s_ctx, SCE_GXM_DEPTH_FUNC_LESS);
+    sceGxmSetFrontDepthWriteEnable(s_ctx, SCE_GXM_DEPTH_WRITE_ENABLED);
+    sceGxmSetBackDepthWriteEnable(s_ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
+    return 0;
+}
+
+/* The axis gizmo: three SCE_GXM_PRIMITIVE_LINES draws through the same program pair, one
+ * tint per axis, in the fixed top-right box.  It is drawn last with the compare forced to
+ * always-pass and no depth write, so it is never hidden by the scene and never occludes it. */
+static int gs_draw_gizmo(const float view[16]) {
+    static const float tints[GS_GIZMO_AXES][4] = {
+        {1.0f, 0.0f, 0.0f, 1.0f}, /* +X red */
+        {0.0f, 1.0f, 0.0f, 1.0f}, /* +Y green */
+        {0.0f, 0.0f, 1.0f, 1.0f}, /* +Z blue */
+    };
+    const unsigned char *base = (const unsigned char *)s_blks[GS_IDX_OVERLAY].base;
+    const unsigned short *indices =
+        (const unsigned short *)(const void *)(base + GS_OVL_GIZMO_INDEX);
+    const float ysign = s_proj_y_flipped ? -1.0f : 1.0f;
+    float gizmo[16];
+    void *vbuf = NULL;
+    void *fbuf = NULL;
+    unsigned int axis;
+    int rc;
+
+    if (!s_white_tex_ready) {
+        return 0;
+    }
+    gs_gizmo_matrix(gizmo, view, ysign);
+    rc = sceGxmReserveVertexDefaultUniformBuffer(s_ctx, &vbuf);    if (rc != 0 || vbuf == NULL) {
+        gs_log("[gxm-scene] gizmo reserve vertex uniform rc=0x%x", (unsigned)rc);
+        return gs_scene_abort(rc != 0 ? rc : (int)SCE_GXM_ERROR_DRIVER);
+    }
+    rc = sceGxmSetUniformDataF(vbuf, s_mvp_param, 0u, s_mvp_comp, gizmo);
+    if (rc != 0) {
+        gs_log("[gxm-scene] gizmo set mvp rc=0x%x", (unsigned)rc);
+        return gs_scene_abort(rc);
+    }
+    rc = sceGxmSetVertexDefaultUniformBuffer(s_ctx, vbuf);
+    if (rc != 0) {
+        gs_log("[gxm-scene] gizmo bind vertex uniform rc=0x%x", (unsigned)rc);
+        return gs_scene_abort(rc);
+    }
+    rc = sceGxmSetFragmentTexture(s_ctx, 0u, &s_white_tex);
+    if (rc != 0) {
+        gs_log("[gxm-scene] gizmo set texture rc=0x%x", (unsigned)rc);
+        return gs_scene_abort(rc);
+    }
+    sceGxmSetFrontDepthWriteEnable(s_ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
+    sceGxmSetBackDepthWriteEnable(s_ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
+    sceGxmSetFrontDepthFunc(s_ctx, SCE_GXM_DEPTH_FUNC_ALWAYS);
+    sceGxmSetBackDepthFunc(s_ctx, SCE_GXM_DEPTH_FUNC_ALWAYS);
+    for (axis = 0u; axis < GS_GIZMO_AXES; axis++) {
+        rc = sceGxmReserveFragmentDefaultUniformBuffer(s_ctx, &fbuf);
+        if (rc != 0 || fbuf == NULL) {
+            gs_log("[gxm-scene] gizmo%u reserve fragment uniform rc=0x%x", axis,
+                   (unsigned)rc);
+            return gs_scene_abort(rc != 0 ? rc : (int)SCE_GXM_ERROR_DRIVER);
+        }
+        rc = sceGxmSetUniformDataF(fbuf, s_tint_param, 0u, s_tint_comp, tints[axis]);
+        if (rc != 0) {
+            gs_log("[gxm-scene] gizmo%u set tint rc=0x%x", axis, (unsigned)rc);
+            return gs_scene_abort(rc);
+        }
+        rc = sceGxmSetFragmentDefaultUniformBuffer(s_ctx, fbuf);
+        if (rc != 0) {
+            gs_log("[gxm-scene] gizmo%u bind fragment uniform rc=0x%x", axis,
+                   (unsigned)rc);
+            return gs_scene_abort(rc);
+        }
+        rc = sceGxmSetVertexStream(s_ctx, 0u,
+                                   base + GS_OVL_GIZMO_VERT + axis * 2u * GS_VERTEX_BYTES);
+        if (rc != 0) {
+            gs_log("[gxm-scene] gizmo%u set vertex stream rc=0x%x", axis, (unsigned)rc);
+            return gs_scene_abort(rc);
+        }
+        rc = sceGxmDraw(s_ctx, SCE_GXM_PRIMITIVE_LINES, SCE_GXM_INDEX_FORMAT_U16,
+                        indices + axis * 2u, 2u);
+        if (rc != 0) {
+            gs_log("[gxm-scene] gizmo%u draw rc=0x%x", axis, (unsigned)rc);
+            return gs_scene_abort(rc);
+        }
+    }
+    sceGxmSetFrontDepthFunc(s_ctx, SCE_GXM_DEPTH_FUNC_LESS);
+    sceGxmSetBackDepthFunc(s_ctx, SCE_GXM_DEPTH_FUNC_LESS);
+    sceGxmSetFrontDepthWriteEnable(s_ctx, SCE_GXM_DEPTH_WRITE_ENABLED);
+    sceGxmSetBackDepthWriteEnable(s_ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
+    return 0;
+}
+
 static int gs_render_frame(const GxmScenePack *pack, const float viewproj[16],
-                           const SceGxmTexture *textures, float anim_time) {
+                           const float view[16], const SceGxmTexture *textures,
+                           float anim_time) {
     const void *mesh0_stream = s_skin_ready ? (const void *)s_blks[GS_IDX_SKIN].base : NULL;
     unsigned int i;
     int rc;
@@ -823,6 +1195,12 @@ static int gs_render_frame(const GxmScenePack *pack, const float viewproj[16],
        [-1,1] mapped to [0,1] (the biko3-vita / libvita2d shape). */
     sceGxmSetViewport(s_ctx, 480.0f, 480.0f, 272.0f, 272.0f, 0.5f, 0.5f);
 
+    /* v41 draw order: sky first (nothing is behind it), then the 3D content, then the gizmo
+     * on top.  Each step sets and restores its own depth state. */
+    rc = gs_draw_sky(pack, textures);
+    if (rc != 0) {
+        return rc; /* gs_draw_sky already ended the scene */
+    }
     for (i = 0u; i < pack->mesh_count; i++) {
         rc = gs_draw_mesh(pack, i, viewproj, textures, i == 0u ? mesh0_stream : NULL);
         if (rc != 0) {
@@ -832,6 +1210,10 @@ static int gs_render_frame(const GxmScenePack *pack, const float viewproj[16],
     rc = gs_draw_bones(pack, viewproj, textures);
     if (rc != 0) {
         return rc; /* gs_draw_bones already ended the scene */
+    }
+    rc = gs_draw_gizmo(view);
+    if (rc != 0) {
+        return rc; /* gs_draw_gizmo already ended the scene */
     }
     rc = sceGxmEndScene(s_ctx, NULL, NULL);
     if (rc != 0) {
@@ -1065,6 +1447,23 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
            pack->meshes[0].vertex_count * GS_VERTEX_BYTES);
     (void)gs_skin_init(pack);
 
+    /* v41 overlay block: written once here, read by the sky quad and the gizmo every frame. */
+    if (!gs_blk_alloc(&s_blks[GS_IDX_OVERLAY], "gs_overlay", GS_OVERLAY_BYTES, GS_BLK_NONE) ||
+        !gs_blk_map(&s_blks[GS_IDX_OVERLAY], "map overlay", SCE_GXM_MEMORY_ATTRIB_READ)) {
+        return gs_teardown(false);
+    }
+    gs_overlay_init();
+    /* A refused tint tile must cost the gizmo, never the scene: the mesh/sky/bone path does
+     * not depend on this texture, so the failure is logged and the axis gizmo is skipped. */
+    s_white_tex_ready = gs_white_tex_init();
+    if (!s_white_tex_ready) {
+        gs_log("[gxm-scene] white tile unavailable: axis gizmo disabled, scene unchanged");
+    }
+    gs_log("[gxm-scene] axis gizmo: box x=[%u,%u] y=[%u,%u] px (fixed panel corner), view "
+           "rotation only, ortho, %u lines, tints red/green/blue",
+           (unsigned)GS_GIZMO_X0, (unsigned)GS_GIZMO_X1, (unsigned)GS_GIZMO_Y0,
+           (unsigned)GS_GIZMO_Y1, GS_GIZMO_AXES);
+
     if (!gs_blk_alloc(&s_blks[GS_IDX_UBUF], "gs_ubuf", GS_UBUF_BYTES, GS_BLK_NONE) ||
         !gs_blk_map(&s_blks[GS_IDX_UBUF], "map uniform", SCE_GXM_MEMORY_ATTRIB_READ) ||
         !gs_blk_alloc(&s_blks[GS_IDX_VUSSE], "gs_vus", GS_USSE_BYTES, GS_BLK_NONE) ||
@@ -1229,6 +1628,19 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
     gs_log("[gxm-scene] orbit target %.3f %.3f %.3f radius=%s", target[0], target[1],
            target[2], "1.10");
     gs_mat_perspective(proj, 45.0f * 3.14159265f / 180.0f, (float)GS_W / (float)GS_H, 0.02f, 100.0f);
+    /* v41, the one transform change: negate row 1 of the projection before anything is drawn.
+     *
+     * The device reported the stage and the whole monster upside down while the bone lines sat
+     * right, i.e. the 3D picture is mirrored about the panel's horizontal axis, not something
+     * per-mesh.  GXM's window transform is y_win = 272 + 272*clip_y/w and window row 0 is the
+     * panel's TOP row, so NDC +y lands on the bottom edge -- world-up drawn as screen-down.  The
+     * fix therefore belongs in the projection every 3D draw multiplies (meshes, the stage and
+     * the bone lines through gs_mvp()), not in any model matrix: a model-side flip would have
+     * moved one mesh and left the other two.  The gizmo takes the same sign, see gs_gizmo_matrix. */
+    proj[5] = -proj[5];
+    s_proj_y_flipped = true;
+    gs_log("[gxm-scene] projection y-flipped (scene and meshes were upside down on device): "
+           "proj[5]=%.4f, one viewproj for meshes, stage and bones", (double)proj[5]);
     gs_camera_orbit(view, target, yaw, pitch, GS_ORBIT_RADIUS, up);
     gs_mat_mul(viewproj, proj, view);
 
@@ -1257,7 +1669,7 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
             gs_camera_orbit(view, target, yaw, pitch, GS_ORBIT_RADIUS, up);
             gs_mat_mul(viewproj, proj, view);
         }
-        rc = gs_render_frame(pack, viewproj, textures,
+        rc = gs_render_frame(pack, viewproj, view, textures,
                              (float)s_anim_frames * GS_ANIM_RATE);
         s_anim_frames++;
         if (rc == 0) {
@@ -1274,6 +1686,8 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
             gs_log("[gxm-scene] frame %u yaw=%.2f pitch=%.2f t=%.2f (animation: procedural)",
                    frame, (double)yaw, (double)pitch,
                    (double)((float)s_anim_frames * GS_ANIM_RATE));
+            gs_log("[gxm-scene] axis gizmo: lines=%u yaw=%.2f pitch=%.2f", GS_GIZMO_AXES,
+                   (double)yaw, (double)pitch);
         }
         combo_now = gs_combo_held();
         if (combo_now && !combo_was) {

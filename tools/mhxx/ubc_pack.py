@@ -96,7 +96,22 @@ TEX_MAGIC = b'TEX\0'
 ENEMY_ARC = 'enemy/em071_00.arc'
 ENEMY_MOD = 'enemy\\em071\\em071_00\\mod\\em071_00'
 ENEMY_TEX = 'enemy\\em071\\em071_00\\mod\\em071_02_BM'
-MAP_ARC = 'stage/m17d/a01.arc'
+MAP_ARC = 'stage/m17d/a01.arc'   # v41: last resort only, when the inventory names nothing
+
+# ---- v41 stage selection -------------------------------------------------------------
+# The v39/v40 pack hard-coded stage/m17d/a01.arc (1,124,868 B MOD, 40,930 verts, 34,224 tris).
+# v41 picks the heaviest stage chunk the asset inventory knows instead, but never lets the
+# finished pack grow past what the probe stages into one GXM-mapped block on the device.
+STAGE_MOD_MAX = 3 * 1024 * 1024       # a stage chunk is a candidate only at MOD <= 3 MiB
+PACK_MAX_BYTES = 8 * 1024 * 1024      # the whole blob (meshes + textures) must stay under 8 MiB
+DEFAULT_MEMBERS_TSV = REPO / 'build/mhgu-assets/store-v1/members.tsv'
+# The stage arcs name their sheets on the member name: jimen = ground, enkei/kumo/sora/kiri =
+# sky/haze/cloud.  Both lists are lower-case substrings.
+GROUND_NAME_KEY = 'jimen'
+SKY_NAME_KEYS = ('enkei', 'kumo', 'sora', 'kiri')
+# Exactly <arc>/stage/<id>/<chunk>.arc: the stage root also holds the per-area item arcs
+# (stage\m24d\m24d-item), which are not maps and must not win the byte ranking.
+STAGE_ARC_RE = re.compile(r'/arc/(stage/[^/]+/[^/]+\.arc)$')
 
 # TEX word[3] bits 8..15 in the Switch container.  0x17 is the BC3/DXT5 block
 # (1.0 B/px) the probe wants; 0x13 is the 0.5 B/px BC1 block.  The level-0 byte
@@ -346,6 +361,68 @@ def pick_tex(arc: Arc, cache: dict[int, bytes], exact: str | None,
     tied = [t for t in candidates
             if t.byte_count == best.byte_count and t.member_size == best.member_size]
     return best, tied
+
+
+def pick_sky_tex(arc: Arc, cache: dict[int, bytes], context: str,
+                 keywords: tuple[str, ...] = SKY_NAME_KEYS):
+    """The largest BC1/BC3 sheet whose member name says sky (enkei/kumo/sora/kiri).
+
+    Same candidate rule as pick_tex (only headers that parse are candidates, BC1 and BC3
+    both count), ranked by level-0 pixel bytes so a 1024-square beats a 512-square
+    whatever the container size is.  `rule` in the result says whether the keywords
+    decided it or whether no sheet is sky-named and the largest BC1/BC3 was taken.
+    """
+    named: list[TexInfo] = []
+    others: list[TexInfo] = []
+    for index, name, _hash, data in arc_members(arc, cache):
+        if data[:4] != TEX_MAGIC:
+            continue
+        try:
+            info = parse_tex(data, name, index)
+        except PackError:
+            continue  # an unreadable header is not a candidate
+        if info.format_name not in ('BC3', 'BC1'):
+            continue
+        lower = name.lower()
+        (named if any(key in lower for key in keywords) else others).append(info)
+    pool = named if named else others
+    if not pool:
+        raise PackError(f'{context}: no BC3/BC1 TEX\\0 member for the sky')
+    pool.sort(key=lambda t: (-t.byte_count, -t.member_size, t.entry_index))
+    return pool[0], pool, ('name' if named else 'largest-bc')
+
+
+def stage_candidates(path: Path, limit: int = STAGE_MOD_MAX) -> list[dict]:
+    """The stage chunks the inventory ranks by their largest single MOD, heaviest first.
+
+    `members.tsv` is the store inventory (sha256, kind, bytes, arc, member, blob).  Only
+    rows the inventory decoded as `mod` count, and only arcs whose path is exactly
+    <arc>/stage/<id>/<chunk>.arc.  Entries above `limit` bytes are not candidates at all;
+    the caller tries the rest in order and stops at the first one that packs.
+    """
+    best: dict[str, dict] = {}
+    try:
+        text = path.read_text(encoding='utf-8', errors='replace')
+    except OSError as exc:
+        raise PackError(f'{path}: cannot read the asset inventory: {exc}') from exc
+    for line in text.splitlines():
+        parts = line.split('\t')
+        if len(parts) < 5 or parts[0] == 'sha256' or parts[1] != 'mod':
+            continue
+        match = STAGE_ARC_RE.search(parts[3])
+        if not match:
+            continue
+        try:
+            size = int(parts[2])
+        except ValueError:
+            continue
+        rel = match.group(1)
+        row = best.get(rel)
+        if row is None or size > row['mod_bytes']:
+            best[rel] = {'arc': rel, 'mod_bytes': size, 'member': parts[4]}
+    rows = [row for row in best.values() if 0 < row['mod_bytes'] <= limit]
+    rows.sort(key=lambda row: (-row['mod_bytes'], row['arc']))
+    return rows
 
 
 # --------------------------------------------------------------------------------------
@@ -1533,13 +1610,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--header', type=Path, default=DEFAULT_HEADER)
     parser.add_argument('--skin', type=Path, default=DEFAULT_SKIN,
                         help='node tree + per-vertex skin JSON from tools/mhxx/mod_skin.py')
+    parser.add_argument('--members-tsv', type=Path, default=DEFAULT_MEMBERS_TSV,
+                        help='store inventory the stage chunk is ranked from')
     args = parser.parse_args(argv)
 
     arc_root = args.arc_root
     out_dir = args.out_dir
     header_path = args.header
     enemy_arc_path = arc_root / ENEMY_ARC
-    map_arc_path = arc_root / MAP_ARC
 
     try:
         # ---- members ---------------------------------------------------------------
@@ -1550,15 +1628,7 @@ def main(argv: list[str] | None = None) -> int:
         enemy_tex, _ = pick_tex(enemy_arc, enemy_cache, ENEMY_TEX, False,
                                 str(enemy_arc_path))
 
-        map_arc = Arc(map_arc_path)
-        map_cache: dict[int, bytes] = {}
-        map_mod_index, map_mod_name, map_mod_data = pick_mod(
-            map_arc, map_cache, None, str(map_arc_path))
-        map_tex, map_tied = pick_tex(map_arc, map_cache, None, True, str(map_arc_path),
-                                     prefer='jimen')
-
         enemy_mod = parse_mod(enemy_mod_data, enemy_mod_name, enemy_mod_index)
-        map_mod = parse_mod(map_mod_data, map_mod_name, map_mod_index)
 
         # ---- the supervisor-requested monster transform-block verification --------
         enemy_block_note = {
@@ -1579,16 +1649,102 @@ def main(argv: list[str] | None = None) -> int:
                 'no per-prim bbox equals a block bbox for either reading, so the blocks '
                 'are not per-prim transform bounds for this member')
 
+        # ---- stage selection (v41) -------------------------------------------------
+        # v39/v40 hard-coded one map.  v41 ranks every <arc>/stage/<id>/<chunk>.arc by its
+        # largest single MOD and takes the heaviest one <= STAGE_MOD_MAX whose finished pack
+        # still fits PACK_MAX_BYTES; every rejected candidate is recorded with its reason.
+        candidates = stage_candidates(args.members_tsv)
+        if all(row['arc'] != MAP_ARC for row in candidates):
+            # the v39/v40 map stays the last resort when the inventory cannot rank it
+            candidates.append({'arc': MAP_ARC, 'mod_bytes': 0,
+                               'member': '(not ranked by the inventory)'})
+        if not candidates:
+            raise PackError(f'{args.members_tsv}: no stage chunk below {STAGE_MOD_MAX} B')
+        print(f'stage candidates: {len(candidates)} (ranked by largest single MOD, '
+              f'{STAGE_MOD_MAX} B cap, pack budget {PACK_MAX_BYTES} B)')
+
         # ---- meshes ----------------------------------------------------------------
         monster = build_mesh('em071_00', enemy_arc_path, enemy_mod, enemy_mod_data,
                              0, 0.0)
-        stage = build_mesh('m17a01d', map_arc_path, map_mod, map_mod_data,
-                           1, 0.0)
-        place_actor_in_map(monster, stage, ACTOR_HEIGHT)
+        chosen: dict | None = None
+        stage_trials: list[dict] = []
+        for candidate in candidates:
+            arc_path = arc_root / candidate['arc']
+            try:
+                arc = Arc(arc_path)
+                cache: dict[int, bytes] = {}
+                mod_index, mod_name, mod_data = pick_mod(arc, cache, None, str(arc_path))
+                ground_tex, ground_tied = pick_tex(arc, cache, None, True, str(arc_path),
+                                                   prefer=GROUND_NAME_KEY)
+                sky_tex, sky_pool, sky_rule = pick_sky_tex(arc, cache, str(arc_path))
+                mod = parse_mod(mod_data, mod_name, mod_index)
+                # The stage mesh is named after its MOD member, like the v39 'm17a01d'.
+                stage_mesh = build_mesh(mod_name.split('\\')[-1], arc_path, mod, mod_data,
+                                        1, 0.0)
+                # place_actor_in_map moves the SAME monster object on every trial; the
+                # rejected candidates leave it placed on a map that is not drawn, and the
+                # next trial re-places it from the monster's own raw bbox.
+                place_actor_in_map(monster, stage_mesh, ACTOR_HEIGHT)
+                blob_bytes, _offsets = pack_blob([monster, stage_mesh],
+                                                 [enemy_tex, ground_tex, sky_tex])
+            except (PackError, ArcError, OSError, struct.error, ValueError) as exc:
+                stage_trials.append({'arc': candidate['arc'], 'mod_bytes': candidate['mod_bytes'],
+                                     'verdict': f'rejected: {exc}'})
+                print(f'stage: {candidate["arc"]} rejected -- {exc}')
+                continue
+            trial = {
+                'arc': candidate['arc'],
+                'mod_member': mod_name,
+                'mod_bytes': len(mod_data),
+                'mod_prims': mod.prim_count,
+                'vertex_count': len(stage_mesh.verts),
+                'triangle_count': stage_mesh.triangles,
+                'skipped_prims': stage_mesh.skipped,
+                'ground_texture': ground_tex.member,
+                'sky_texture': sky_tex.member,
+                'pack_bytes': len(blob_bytes),
+            }
+            if len(blob_bytes) > PACK_MAX_BYTES:
+                trial['verdict'] = (f'rejected: pack {len(blob_bytes)} B over the '
+                                    f'{PACK_MAX_BYTES} B budget')
+                stage_trials.append(trial)
+                print(f'stage: {candidate["arc"]} rejected -- pack {len(blob_bytes)} B is '
+                      f'over {PACK_MAX_BYTES} B')
+                continue
+            trial['verdict'] = 'chosen'
+            stage_trials.append(trial)
+            chosen = dict(trial, arc_path=arc_path, mod_index=mod_index, mod_name=mod_name,
+                          mod_data=mod_data, mod=mod, mesh=stage_mesh, ground_tex=ground_tex,
+                          ground_tied=ground_tied, sky_tex=sky_tex, sky_pool=sky_pool,
+                          sky_rule=sky_rule)
+            break
+        if chosen is None:
+            raise PackError('every stage candidate was rejected; nothing to pack')
+
+        map_arc_path = chosen['arc_path']
+        map_mod_index = chosen['mod_index']
+        map_mod_name = chosen['mod_name']
+        map_mod_data = chosen['mod_data']
+        map_mod = chosen['mod']
+        stage = chosen['mesh']
+        map_tex = chosen['ground_tex']
+        map_tied = chosen['ground_tied']
+        sky_tex = chosen['sky_tex']
+        sky_pool = chosen['sky_pool']
+        sky_rule = chosen['sky_rule']
+        print(f'stage: {chosen["arc"]} member={chosen["mod_member"]} '
+              f'{chosen["mod_bytes"]} B ({chosen["mod_prims"]} prims) -> mesh '
+              f'{stage.name}: {chosen["vertex_count"]} verts / '
+              f'{chosen["triangle_count"]} tris, pack {chosen["pack_bytes"]} B '
+              f'(<= {PACK_MAX_BYTES})')
+        print(f'stage ground: {map_tex.member} {map_tex.width}x{map_tex.height} '
+              f'{map_tex.format_name} {map_tex.byte_count} B')
+        print(f'stage sky:    {sky_tex.member} {sky_tex.width}x{sky_tex.height} '
+              f'{sky_tex.format_name} {sky_tex.byte_count} B ({sky_rule} match)')
         print(f'scene: {monster.name} stands on {stage.name} '
               f'(actor height {ACTOR_HEIGHT} model units, stage width {MODEL_WIDTH})')
         meshes = [monster, stage]
-        textures = [enemy_tex, map_tex]
+        textures = [enemy_tex, map_tex, sky_tex]
 
         # ---- skin tables (v39): node tree + per-vertex weights ---------------------
         skin = load_skin_tables(args.skin, monster, enemy_mod)
@@ -1612,7 +1768,7 @@ def main(argv: list[str] | None = None) -> int:
               f'max_x={skin.fit["target_bbox"]["max"][0]:.5f}; y/z unchanged')
 
         if stage.skipped:
-            print(f'WARNING: map m17a01d skipped {stage.skipped} primitives; the map is '
+            print(f'WARNING: map {stage.name} skipped {stage.skipped} primitives; the map is '
                   f'incomplete (see manifest)')
 
         # ---- blob / header / manifest ---------------------------------------------
@@ -1641,10 +1797,50 @@ def main(argv: list[str] | None = None) -> int:
                 'enemy_mod': {'entry_index': enemy_mod_index, 'member': enemy_mod_name,
                               'bytes': len(enemy_mod_data)},
                 'enemy_texture': enemy_tex.member,
+                'members_tsv': str(args.members_tsv),
                 'map_arc': str(map_arc_path),
                 'map_mod': {'entry_index': map_mod_index, 'member': map_mod_name,
                             'bytes': len(map_mod_data)},
                 'map_texture': map_tex.member,
+                'sky_texture': sky_tex.member,
+            },
+            'stage_selection': {
+                'rule': f'the heaviest <arc>/stage/<id>/<chunk>.arc single MOD <= '
+                        f'{STAGE_MOD_MAX} B whose finished pack stays <= {PACK_MAX_BYTES} B, '
+                        'tried heaviest first',
+                'stage_mod_cap_bytes': STAGE_MOD_MAX,
+                'pack_budget_bytes': PACK_MAX_BYTES,
+                'candidates_considered': len(stage_trials),
+                'chosen': stage_trials[-1] if stage_trials else None,
+                'trials': stage_trials,
+                'ground': {
+                    'member': map_tex.member,
+                    'entry_index': map_tex.entry_index,
+                    'format': map_tex.format_name,
+                    'width': map_tex.width,
+                    'height': map_tex.height,
+                    'byte_count': map_tex.byte_count,
+                    'rule': f'member name contains {GROUND_NAME_KEY!r}, else the largest '
+                            'BC1/BC3 sheet',
+                },
+                'sky': {
+                    'member': sky_tex.member,
+                    'entry_index': sky_tex.entry_index,
+                    'format': sky_tex.format_name,
+                    'width': sky_tex.width,
+                    'height': sky_tex.height,
+                    'byte_count': sky_tex.byte_count,
+                    'match': sky_rule,
+                    'keywords': list(SKY_NAME_KEYS),
+                    'rule': ('the largest BC1/BC3 sheet whose member name contains one of '
+                             'the keywords' if sky_rule == 'name' else
+                             'no sky-named sheet parsed: the largest BC1/BC3 sheet'),
+                    'candidates': [
+                        {'member': t.member, 'format': t.format_name, 'width': t.width,
+                         'height': t.height, 'byte_count': t.byte_count,
+                         'member_bytes': t.member_size} for t in sky_pool[:8]],
+                    'texture_index': 2,
+                },
             },
             'blob': {
                 'path': str(pack_path),
@@ -1683,11 +1879,11 @@ def main(argv: list[str] | None = None) -> int:
             },
             'transform_blocks': {
                 'em071_00': enemy_block_note,
-                'm17a01d': {
+                stage.name: {
                     'blocks': len(map_mod.blocks),
                     'prims': map_mod.prim_count,
                     'per_prim_rule': len(map_mod.blocks) == map_mod.prim_count,
-                    'note': 'block i bbox equals prim i f32 bbox (45/45, error 0.0)',
+                    'note': 'block i bbox equals prim i f32 bbox where the counts agree',
                 },
             },
             'decode_decisions': {
@@ -1697,10 +1893,13 @@ def main(argv: list[str] | None = None) -> int:
             },
             'checks': {},
         }
+        texture_sources = (enemy_arc_path, map_arc_path, map_arc_path)
+        texture_roles = ('monster', 'stage-ground', 'stage-sky')
         for tex_index, (tex, offset) in enumerate(zip(textures, texture_offsets, strict=True)):
             manifest['textures'].append({
                 'index': tex_index,
-                'source_arc': str(enemy_arc_path if tex is enemy_tex else map_arc_path),
+                'role': texture_roles[tex_index],
+                'source_arc': str(texture_sources[tex_index]),
                 'source_member': tex.member,
                 'source_entry_index': tex.entry_index,
                 'source_member_bytes': tex.member_size,
@@ -1740,6 +1939,9 @@ def main(argv: list[str] | None = None) -> int:
             'skin_nodes_in_range': skin_stats['nodes_in_range'],
             'skin_parents_root_first': skin_stats['parents_ok'],
             'skin_pivots_finite': skin_stats['pivots_finite'],
+            'pack_within_budget': len(blob) <= PACK_MAX_BYTES,
+            'stage_mod_within_cap': len(map_mod_data) <= STAGE_MOD_MAX,
+            'sky_texture_present': len(textures) == 3 and textures[2] is sky_tex,
         }
         manifest_path.write_text(json.dumps(manifest, indent=2) + '\n')
 
@@ -1762,13 +1964,21 @@ def main(argv: list[str] | None = None) -> int:
               f'({map_tex.member_size} B, format {map_tex.format_id:#04x} '
               f'{map_tex.format_name} {map_tex.width}x{map_tex.height}, '
               f'{map_tex.levels} levels)')
+        print(f'  stage SEL:  {stage_trials[-1]["arc"]} member {stage_trials[-1]["mod_member"]} '
+              f'({stage_trials[-1]["mod_bytes"]} B, {stage_trials[-1]["mod_prims"]} prims, '
+              f'{stage_trials[-1]["vertex_count"]} verts, {stage_trials[-1]["triangle_count"]} tris)')
+        print(f'  stage ground: {map_tex.member} {map_tex.width}x{map_tex.height} '
+              f'{map_tex.format_name} {map_tex.byte_count} B')
+        print(f'  stage sky:  {sky_tex.member} {sky_tex.width}x{sky_tex.height} '
+              f'{sky_tex.format_name} {sky_tex.byte_count} B ({sky_rule} match)')
         print(f'  transform blocks: monster {len(enemy_mod.blocks)} for '
               f'{enemy_mod.prim_count} prims; map {len(map_mod.blocks)} for '
               f'{map_mod.prim_count} prims')
         print()
         print(f'{"mesh":<10} {"prims":>5} {"verts":>6} {"tris":>6} '
               f'{"position rules":<28} {"uv readings":<26} {"uv best":<13} texture')
-        for mesh, tex in zip(meshes, textures, strict=True):
+        for mesh in meshes:
+            tex = textures[mesh.texture_index]
             pos_counts = Counter({'s16': 0, 'f32': 0, 'skipped': 0})
             for prim in mesh.manifest['prims']:
                 rule = prim['position_rule']
@@ -1820,6 +2030,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f'  skin pivots finite: {manifest["checks"]["skin_pivots_finite"]}')
         print(f'  skin tables: skin={len(skin.rows)} B ({len(skin.rows) // SKIN_STRIDE_OUT}'
               f' rows x 8), pivots={skin.node_count * 12} B, parents={skin.node_count} B')
+        print(f'  stage candidates <= {STAGE_MOD_MAX} B: {len(candidates)} ranked, '
+              f'{len(stage_trials)} tried; blob {len(blob)} B <= {PACK_MAX_BYTES} B: '
+              f'{len(blob) <= PACK_MAX_BYTES}')
+        print(f'  textures: {len(textures)} ({", ".join(tex.member.split(chr(92))[-1] for tex in textures)})')
         if reverse_errors:
             for line in reverse_errors:
                 eprint(f'REVERSE CHECK FAILED: {line}')

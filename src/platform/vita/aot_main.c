@@ -1,7 +1,7 @@
-// Diagnostic v40 -- the UBC3 scene plus the first skeleton/skin probe: the same monster on
-// the map ground, textured with the original Switch BC block bytes and drawn with depth
-// through GXM, with 55 fitted bone segments over the body and 1,468 weighted vertices posed
-// on the CPU every frame.
+// Diagnostic v41 -- the v40 scene with the picture turned back upright, a bigger stage, a
+// sky and an axis gizmo: the same monster on the map ground, textured with the original
+// Switch BC block bytes and drawn with depth through GXM, with 55 fitted bone segments over
+// the body and 1,468 weighted vertices posed on the CPU every frame.
 //
 // The offline converter (tools/mhxx/ubc_pack.py) decodes the MOD geometry and copies the
 // original BC3 level-0 bytes out of the romfs arcs; this entry embeds that pack
@@ -13,6 +13,14 @@
 // The v40 motion on screen is PROCEDURAL (Rz(0.12*sin(1.7t + 0.6*depth)) per node) and the
 // pivots are FITTED into the mesh bbox by the packer.  Neither is the asset's own animation:
 // the LMT curves are not decoded, so nothing here replays the original motion.
+//
+// v41 over v40: the device reported the stage and the whole monster upside down while the
+// bone lines sat right.  The fix is one sign in the one projection every 3D draw multiplies
+// (proj[5] = -proj[5], logged as "projection y-flipped"), so the meshes, the stage and the
+// bone lines cannot disagree.  Also in this build: the stage is the heaviest chunk the
+// asset inventory ranks below 3 MiB (stage/m24d/a01.arc), the same arc's sky sheet is drawn
+// as a full-panel quad behind the scene, and an X/Y/Z line gizmo in the top-right corner
+// follows the camera's rotation.  v40's x-mirrored pivot fit is unchanged.
 //
 // v40 over v39: the device reported the bone lines left-right mirrored against the body
 // ("flip them back at the dragon's horizontal position"), so the packer now fits the pivots
@@ -139,11 +147,12 @@ int main(void)
 {
     GxmSceneStatus st;
 
-    aot_log("[aot-main] aot diagnostic-v40 ubc3 scene (skeleton overlay x-mirrored, procedural skin test)\n");
+    aot_log("[aot-main] aot diagnostic-v41 ubc3 scene (y-flipped projection, m24d stage, sky, axis gizmo, procedural skin test)\n");
     aot_log("[aot-main] pack: %u bytes, %u meshes, %u textures, skin %u rows / %u skinned / %u nodes\n",
             scene_pack_blob_bytes, scene_pack_mesh_count, scene_pack_texture_count,
             scene_pack_skin_vertices, scene_pack_skinned_vertices, scene_pack_node_count);
     aot_log("[aot-main] animation: procedural, NOT the asset motion (fitted pivots, x-mirrored)\n");
+    aot_log("[aot-main] v41: scene upright via one y-flipped viewproj, sky behind it, gizmo top-right\n");
     st = gxm_scene_show(&gs_pack);
     if (st != GXM_SCENE_SHOWN) {
         aot_log("[aot-main] scene not shown: result=%d\n", (int)st);
