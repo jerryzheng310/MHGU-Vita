@@ -4,6 +4,10 @@
 无需重新编码；但Switch TEX的Tegra blocklinear排列必须先离线转换为GXM所用的紧密线性块排列。
 不能因为初始化返回0就把两种布局视为相同。BC4/BC5/BC7不包含在当前场景支持范围。
 
+**来源更正**：用户确认现有v53日志由模拟器生成，v53／v54实机均启动失败，没有实机日志。
+下文旧“真机实测”口径尚无已核来源的设备证据，不能作为当前硬件能力／启动通过的证明。
+见[启动失败与来源说明](evidence/vita-launch-v54-v1/README.md)。
+
 ## 当前有效的场景纹理路径
 
 - `vertex_layout.py`按完整FVF读取MFX声明的UV0（f16×2），不再用相关度猜法线／骨编号为UV，
@@ -16,7 +20,7 @@
 - GXM使用`TextureInitLinear`，不再失败后偷偷换Swizzled；场景纹理使用REPEAT，
   UBC1/UBC3的ABGR保留alpha。透明规则不是“所有BC3都混合”：身体仍不透明，已识别白云／雾遮罩才混合。
   完整材质alpha／雾／光照、BC1 cutout、mip过滤等仍未还原。
-- 本轮包中有46张纹理；正式生成、Vita编译链接与VPK检查通过，**新画面实机未验**。
+- 本轮包中有46张纹理；正式生成、Vita编译链接与VPK检查通过，但**用户实机启动即失败，停止重复启动**。
   详见[场景整合证据](evidence/scene-native-layout-v1/README.md)。以下容量账保留原口径；§7以后是历史探针记录，不是当前实现规范。
 
 ## 1. 结论
@@ -27,8 +31,8 @@
   `U8U8U8U8_ABGR` 的 legacy 别名），不需要扩展初始化标志，且本项目现有 GXM 菜单的字体图集
   已经用 `U8U8U8U8_RGBA`＋`sceGxmTextureInitLinear` 在跑。
 - **压缩候选只有两个能进预算**：PVRTC4（35.7 MiB，余 44.3）与 UBC3 直通（71.2 MiB，余 8.8）。
-  ETC1 需要 `SCE_GXM_INITIALIZE_FLAG_EXTENDED_FORMAT`，而该标志在本机真机被拒
-  （`sceGxmInitialize` 返回 `0x805b0003`），因此 **ETC1 不可用**。
+  ETC1扩展路径在旧日志中失败（`sceGxmInitialize` 返回 `0x805b0003`）；日志硬件来源尚未独立核实，
+  不据此判定实体PSV的格式能力。当前实现未启用ETC1。
 - **当前采用**：BC1/BC3原始压缩块离线去Tegra块序后走UBC1/UBC3，不重新编码；
   原始贴图、正确UV和材质绑定是否匹配由用户实机确认，不能以Draw rc0替代。PVRTC4仅为历史候选，未启用。
 

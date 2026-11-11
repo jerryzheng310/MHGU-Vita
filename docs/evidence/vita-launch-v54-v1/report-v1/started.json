@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json\nout=Path(\"docs/evidence/vita-launch-v54-v1/report-v1\");p=Path(\"debug/aot.log\");b=p.read_bytes();s=p.stat()\nwith (out/\"available-aot.log\").open(\"xb\") as f:f.write(b)\nvpk=Path(\"build/vita-vpk/experimental-v94/MHGU-Scene54.vpk\");h=hashlib.sha256()\nwith vpk.open(\"rb\") as f:\n while c:=f.read(1024*1024):h.update(c)\nr={\"evidence_kind\":\"user report, not a captured device error trace\",\"user_report\":\"\u70b9\u56fe\u6807\u540e\u7acb\u5373\u62a5\u9519\uff0c\u70b9\u4e8c\u6b21\u9ed1\u5c4f\u6b7b\u673a\u5173\u673a\",\"error\":\"C1-14738-3\",\"host_artifact\":str(vpk),\"host_artifact_sha256\":h.hexdigest(),\"host_artifact_bytes\":vpk.stat().st_size,\"installed_artifact_hash_verified\":False,\"available_log\":{\"source\":str(p),\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"mtime_ns\":s.st_mtime_ns,\"first_line\":b.splitlines()[0].decode(errors=\"replace\")},\"v54_main_entered\":\"not established\",\"instruction_to_user\":\"Do not launch Scene54 repeatedly; no uninstall, save deletion or plugin change requested\"}\nwith (out/\"user-report.json\").open(\"x\") as f:json.dump(r,f,indent=2,ensure_ascii=False)\nprint(json.dumps(r,ensure_ascii=False,indent=2))\nD=Path(\"build/vita-scene/native-layout-v1/docs-before-launch-failure-record\");D.mkdir(parents=True,exist_ok=False)\nfor rel in (\"docs/status.md\",\"docs/evidence/scene-native-layout-v1/README.md\"):\n p=Path(rel);b=p.read_bytes();s=p.stat();t=D/rel;t.parent.mkdir(parents=True,exist_ok=True)\n with t.open(\"xb\") as f:f.write(b)\n meta={\"path\":rel,\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"mtime_ns\":s.st_mtime_ns,\"snapshot\":str(t)}\n with (t.parent/(t.name+\".metadata.json\")).open(\"x\") as f:json.dump(meta,f,indent=2)\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-11T20:31:16.139266Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

@@ -1,0 +1,11 @@
+{
+  "evidence_kind": "user clarification",
+  "verbatim": "实机没有日志，v53也是这个问题，日志是模拟器生成的",
+  "available_aot_log_origin": "simulator, per user; simulator name not established by this clarification",
+  "v53_real_device_launch": "failed, per user",
+  "v54_real_device_launch": "failed C1-14738-3; repeated launch black screen and shutdown, per user",
+  "real_device_main_entry": "not established",
+  "last_successful_real_device_version": "not yet established",
+  "binding_visual_confirmation": "simulator visual confirmation only, not hardware acceptance",
+  "earlier_claims": "Prior on-device/hardware acceptance descriptions of this capture were incorrect; preserve original raw capture and add this correction rather than rewriting logs"
+}

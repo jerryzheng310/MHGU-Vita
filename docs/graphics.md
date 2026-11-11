@@ -19,13 +19,15 @@
 | --- | --- | --- |
 | 场景提取 | NVN 入口 → 本项目 draw list（几何、材质、纹理、RT、状态） | 未实现；477 个名字与槽位已提取并按 GXM 能力分类 |
 | 资源转换 | Switch TEX／MOD → GXM 可采样格式与属性 | TEX 解析与 BC1/3/4/5/BC7 解码已实测（`tools/mhxx/switch_tex.py`）；纹理编码线见 textures.md |
-| 渲染器 | GXM：depth／blend／alpha test／cull／viewport／scissor／RT／draw | `native_gxm` 承担初始化与 context 所有权；`gxm_menu` 已在真机跑通 RT＋shader＋quad＋文字 |
+| 渲染器 | GXM：depth／blend／alpha test／cull／viewport／scissor／RT／draw | `native_gxm` 承担初始化与 context 所有权；`gxm_menu` 有RT＋shader＋quad＋文字的日志／画面记录，尚无已核来源的PSV成功验收 |
 | 材质库 | 每材质族一套 Cg shader＋uniform 语义映射 | 未实现 |
-| 呈现 | display queue ＋ `sceDisplaySetFrameBuf` | 探针路径已在真机使用（960×544） |
+| 呈现 | display queue ＋ `sceDisplaySetFrameBuf` | 探针使用960×544；当前实机启动失败，模拟器呈现不能当作实机证明 |
 
 ## 已确认的 em071 身体／骨线拟合方法
 
-用户实机确认以最后一次切换为准：**ASSET f32 权重 + own-vertices pivot + measured-only 骨线**。
+用户对**模拟器画面**的确认以最后一次切换为准：**ASSET f32 权重 + own-vertices pivot + measured-only 骨线**。
+用户随后明确v53实机同样无法启动，日志来自模拟器；此前“实机确认”的表述错误，不存在本组合的硬件验收。
+详见[来源更正与启动失败](evidence/vita-launch-v54-v1/README.md)。
 该组合的身体与骨线拟合通过；纹理（含龙体）未通过，不能把本项扩大成整个场景或原版动画已还原。
 
 1. **权重来自原始 MOD**：按 prim 的完整 FVF 解出单骨、双骨及四骨布局，覆盖69 prim／10512顶点。

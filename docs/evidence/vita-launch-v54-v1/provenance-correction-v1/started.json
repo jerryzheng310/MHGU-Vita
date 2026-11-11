@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport json,hashlib\nout=Path(\"docs/evidence/vita-launch-v54-v1/provenance-correction-v1\");r={\"evidence_kind\":\"user clarification\",\"verbatim\":\"\u5b9e\u673a\u6ca1\u6709\u65e5\u5fd7\uff0cv53\u4e5f\u662f\u8fd9\u4e2a\u95ee\u9898\uff0c\u65e5\u5fd7\u662f\u6a21\u62df\u5668\u751f\u6210\u7684\",\"available_aot_log_origin\":\"simulator, per user; simulator name not established by this clarification\",\"v53_real_device_launch\":\"failed, per user\",\"v54_real_device_launch\":\"failed C1-14738-3; repeated launch black screen and shutdown, per user\",\"real_device_main_entry\":\"not established\",\"last_successful_real_device_version\":\"not yet established\",\"binding_visual_confirmation\":\"simulator visual confirmation only, not hardware acceptance\",\"earlier_claims\":\"Prior on-device/hardware acceptance descriptions of this capture were incorrect; preserve original raw capture and add this correction rather than rewriting logs\"}\nwith (out/\"clarification.json\").open(\"x\") as f:json.dump(r,f,indent=2,ensure_ascii=False)\nD=Path(\"build/vita-scene/native-layout-v1/docs-before-provenance-correction\");D.mkdir(parents=True,exist_ok=False);R=[]\nfor rel in (\"docs/status.md\",\"docs/graphics.md\",\"docs/textures.md\",\"docs/evidence/scene-native-layout-v1/README.md\",\"docs/evidence/scene-native-layout-v1/accepted-binding.md\"):\n p=Path(rel);b=p.read_bytes();s=p.stat();t=D/rel;t.parent.mkdir(parents=True,exist_ok=True)\n with t.open(\"xb\") as f:f.write(b)\n R.append({\"path\":rel,\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"mtime_ns\":s.st_mtime_ns,\"snapshot\":str(t)})\nwith (D/\"manifest.json\").open(\"x\") as f:json.dump(R,f,indent=2)\nprint(json.dumps(r,ensure_ascii=False,indent=2));print(\"fresh_snapshot_count\",len(R))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-11T20:38:15.204470Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

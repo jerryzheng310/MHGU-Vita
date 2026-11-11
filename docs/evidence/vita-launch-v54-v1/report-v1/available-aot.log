@@ -1,0 +1,373 @@
+[aot-main] aot diagnostic-v53 scene probe (asset weights are the main path:
+[aot-main] all 10,512 mesh0 vertices carry original f32 weights decoded by their
+[aot-main] complete FVF; direct node rows, no u8 round.  SELECT switches to the
+[aot-main] DERIVED nearest-two-bone mode, logged as derived, never called asset.
+[aot-main] CROSS freezes, R1/L1 variant, SQUARE source, TRIANGLE edges, L+R+START exits)
+[aot-main] pack: 17498112 bytes, 44 meshes, 42 textures, skin 10512 rows / 10512 asset / 0 derived / 0 unknown / 56 nodes
+[aot-main] animation: procedural, NOT the asset motion (chain-fit pivots, default variant 7; derived weights are not asset weights)
+[aot-main] v53: 42 texture bindings from the MRL (sky texture 1 over 3 prims), 0 sheets truncated by the plan (0 = every referenced sheet is in the pack)
+[aot-main] v53: pivots 56 measured / 0 inherited / 0 bbox centre; stage 43 MODs merged (0 truncated); stage uv rule: asset UVs kept over 74 prims (0 derived)
+[gxm-scene] pack staged base=70400000 bytes=17498112 (meshes=44 textures=42)
+[gxm-scene] stage: 43 mods merged, 82702 verts, 97450 tris
+[gxm-scene] stage segments: mod0 centre=-0.038 -0.342 0.434 extent=1.924 0.313 1.038 verts=158 tris=174
+[gxm-scene] stage segments: mod1 centre=-0.075 0.039 -0.206 extent=0.255 0.457 0.249 verts=397 tris=619
+[gxm-scene] stage segments: mod2 centre=0.000 -0.000 -0.000 extent=2.000 0.997 1.906 verts=67 tris=60
+[gxm-scene] stage segments: mod3 centre=-0.001 -0.193 -0.023 extent=0.002 0.007 0.017 verts=309 tris=496
+[gxm-scene] stage segments: mod4 centre=-0.010 -0.164 -0.078 extent=0.057 0.043 0.046 verts=1238 tris=955
+[gxm-scene] stage segments: mod5 centre=-0.094 -0.194 -0.039 extent=0.087 0.020 0.086 verts=131 tris=195
+[gxm-scene] stage segments: mod6 centre=-0.064 -0.181 -0.072 extent=0.315 0.040 0.130 verts=494 tris=709
+[gxm-scene] stage segments: mod7 centre=0.016 -0.188 -0.048 extent=0.044 0.011 0.061 verts=1616 tris=2001
+[gxm-scene] stage segments: mod8 centre=-0.001 -0.185 -0.046 extent=0.015 0.002 0.014 verts=1634 tris=2542
+[gxm-scene] stage segments: mod9 centre=-0.022 -0.209 -0.061 extent=0.219 0.136 0.152 verts=13631 tris=17211
+[gxm-scene] stage segments: mod10 centre=0.000 -0.192 -0.026 extent=0.028 0.014 0.032 verts=24896 tris=33794
+[gxm-scene] stage segments: mod11 centre=0.004 -0.184 -0.062 extent=0.011 0.003 0.032 verts=296 tris=495
+[gxm-scene] stage segments: mod12 centre=-0.039 -0.205 -0.042 extent=0.095 0.043 0.057 verts=1200 tris=1471
+[gxm-scene] stage segments: mod13 centre=0.002 -0.185 -0.048 extent=0.031 0.003 0.029 verts=1407 tris=2013
+[gxm-scene] stage segments: mod14 centre=-0.003 -0.186 -0.043 extent=0.012 0.001 0.010 verts=95 tris=119
+[gxm-scene] stage segments: mod15 centre=0.001 -0.179 -0.048 extent=0.026 0.018 0.030 verts=2652 tris=2171
+[gxm-scene] stage segments: mod16 centre=0.011 -0.185 -0.051 extent=0.048 0.005 0.025 verts=3324 tris=2930
+[gxm-scene] stage segments: mod17 centre=-0.037 0.171 -0.084 extent=1.738 0.656 1.738 verts=23 tris=32
+[gxm-scene] stage segments: mod18 centre=0.077 -0.163 -0.115 extent=0.531 0.171 0.282 verts=87 tris=113
+[gxm-scene] stage segments: mod19 centre=-0.044 -0.159 -0.075 extent=0.222 0.010 0.113 verts=29 tris=32
+[gxm-scene] stage segments: mod20 centre=-0.008 -0.170 -0.079 extent=0.119 0.001 0.056 verts=31 tris=40
+[gxm-scene] stage segments: mod21 centre=-0.011 -0.297 0.277 extent=1.275 0.236 0.648 verts=54 tris=38
+[gxm-scene] stage segments: mod22 centre=-0.082 -0.095 -0.131 extent=0.339 0.250 0.301 verts=109 tris=148
+[gxm-scene] stage segments: mod23 centre=0.003 -0.185 -0.056 extent=0.007 0.001 0.002 verts=33 tris=18
+[gxm-scene] stage segments: mod24 centre=0.002 -0.185 -0.052 extent=0.017 0.002 0.020 verts=278 tris=340
+[gxm-scene] stage segments: mod25 centre=0.002 -0.179 -0.047 extent=0.026 0.014 0.026 verts=592 tris=506
+[gxm-scene] stage segments: mod26 centre=0.004 -0.187 -0.042 extent=0.030 0.007 0.032 verts=814 tris=883
+[gxm-scene] stage segments: mod27 centre=-0.014 -0.205 -0.007 extent=0.019 0.009 0.008 verts=8 tris=4
+[gxm-scene] stage segments: mod28 centre=-0.108 -0.191 -0.042 extent=0.059 0.020 0.080 verts=10 tris=8
+[gxm-scene] stage segments: mod29 centre=0.053 -0.184 -0.072 extent=0.081 0.035 0.130 verts=32 tris=28
+[gxm-scene] stage segments: mod30 centre=0.064 -0.189 -0.057 extent=0.080 0.017 0.067 verts=44 tris=22
+[gxm-scene] stage segments: mod31 centre=0.001 -0.181 -0.047 extent=0.027 0.011 0.029 verts=174 tris=94
+[gxm-scene] stage segments: mod32 centre=-0.016 -0.170 -0.053 extent=0.024 0.024 0.019 verts=133 tris=95
+[gxm-scene] stage segments: mod33 centre=-0.017 -0.170 -0.050 extent=0.025 0.026 0.019 verts=114 tris=76
+[gxm-scene] stage segments: mod34 centre=-0.017 -0.170 -0.050 extent=0.025 0.025 0.018 verts=133 tris=95
+[gxm-scene] stage segments: mod35 centre=-0.016 -0.171 -0.051 extent=0.024 0.023 0.022 verts=152 tris=114
+[gxm-scene] stage segments: mod36 centre=-0.003 -0.183 -0.049 extent=0.022 0.010 0.020 verts=4541 tris=3474
+[gxm-scene] stage segments: mod37 centre=-0.003 -0.183 -0.049 extent=0.022 0.010 0.020 verts=3662 tris=2394
+[gxm-scene] stage segments: mod38 centre=-0.005 -0.172 -0.052 extent=0.050 0.037 0.043 verts=17145 tris=20049
+[gxm-scene] stage segments: mod39 centre=-0.000 -0.186 -0.047 extent=0.001 0.000 0.001 verts=689 tris=664
+[gxm-scene] stage segments: mod40 centre=-0.000 -0.186 -0.047 extent=0.000 0.000 0.000 verts=57 tris=65
+[gxm-scene] stage segments: mod41 centre=0.000 -0.186 -0.047 extent=0.000 0.001 0.000 verts=149 tris=92
+[gxm-scene] stage segments: mod42 centre=-0.013 -0.171 -0.050 extent=0.025 0.012 0.010 verts=64 tris=71
+[gxm-scene] stage: 43 meshes over 42 sheets, 0 truncated, 74 prims (binding decoded from the MRL)
+[gxm-scene] stage uv: asset UVs kept (74/74 prims decoded, 0 derived)
+[gxm-scene] texture_bindings: 42 textures, 44 meshes, 2 sky mesh(es) via texture 1 (3 prims); every mesh samples pack->meshes[i].texture_index
+[gxm-scene] dynamic blocks: skin=252288 B bones=0x1000 B (UNCACHED, CPU writes)
+[gxm-scene] derived weights: 10512 vertices prepared for the SELECT mode (nearest two bone segments, 1/d) -- these are NOT asset weights
+[gxm-scene] skin: 10512 vertices, 10512 asset-weighted, 56 nodes (asset f32 default, derived SELECT)
+[gxm-scene] pivots: fitted by the packer into the raw mesh bbox, not solved
+[gxm-scene] animation: procedural, NOT the asset motion
+[gxm-scene] bones: 52 segments between MEASURED pivots, 3 skipped (pivot inherited or zero length), max depth 8, two passes (LESS depth-tested, ALWAYS overlay)
+[gxm-scene] weights: source=ASSET f32 (direct node rows), effective coverage 10512/10512; SELECT switches to derived
+[gxm-scene] skin pose: v48 node frames (p_local = pivot - pivot_parent, pose = pose_parent * T(p_local) * Rz, skin = pose * T(-pivot))
+[gxm-scene] pivot switch: R1/L1 variant, SQUARE source, TRIANGLE measured-only edges, SELECT asset/derived weights -- the choice and its numbers are logged on every change
+[gxm-scene] pivots: source=chain-fit variant=7 signs=(---) bbox x=[0.000,124.285] y=[0.000,45.355] z=[0.000,120.121] edges drawn=52 measured_only=no
+[gxm-scene] weights: source=ASSET f32 (direct node rows), effective coverage 10512/10512; SELECT switches to derived
+[gxm-scene] skin self-check t=0: pose==T(pivot) 48/56 (max |d|=0.000), skin matrix identity 48/56 (max |S-I|=0.000), posed pivot != rest pivot on 8 nodes, vertices bit-identical 10186/10512 ([gxm-scene] overlay block: sky quad 6 verts in clip space, gizmo 6 verts (3 lines), white tile 8x8 BC1, sky gradient 8x64 RGBA
+[gxm-scene] overlay layout: sky=0..156 gizmo=192..348 tile=4096..4128 (bg quad 384..492, gradient 8192..10240, block 12288 bytes)
+[gxm-scene] overlay layout: ranges disjoint, every draw reads its own data
+[gxm-scene] white tile 8x8 UBC1 init linear rc=0x0
+[gxm-scene] sky gradient 8x64 U8U8U8U8 init linear rc=0x0
+[gxm-scene] axis gizmo: box x=[880,940] y=[12,72] px (fixed panel corner), view rotation only, ortho, 3 lines, tints red/green/blue
+[gxm-scene] vertex regs: in_pos=0 in_uv=4
+[gxm-scene] gizmo bg: blend program rc=0x0 alpha=0.550
+[gxm-scene] gizmo bg: color/alpha SRC_ALPHA -> ONE_MINUS_SRC_ALPHA (ADD), depth ALWAYS, depth write off, quad covers x=[880,940] y=[12,72] px
+[gxm-scene] uniform sizes mvp=4 (matrix rows) tint=4
+[gxm-scene] tex0 em071_02_BM 256x256 UBC3 (BC3 1.0 B/px) bytes=65536
+[gxm-scene] tex0 data=88247900 offset=2887680
+[gxm-scene] tex0 init linear rc=0x0
+[gxm-scene] tex1 m24a01d-sky09_BM 128x128 UBC3 (BC3 1.0 B/px) bytes=16384
+[gxm-scene] tex1 data=88257900 offset=2953216
+[gxm-scene] tex1 init linear rc=0x0
+[gxm-scene] tex2 m24a01d-sky05_BM 1024x1024 UBC3 (BC3 1.0 B/px) bytes=1048576
+[gxm-scene] tex2 data=8825b900 offset=2969600
+[gxm-scene] tex2 init linear rc=0x0
+[gxm-scene] tex3 m24a01d-sky04_BM 1024x1024 UBC3 (BC3 1.0 B/px) bytes=1048576
+[gxm-scene] tex3 data=8835b900 offset=4018176
+[gxm-scene] tex3 init linear rc=0x0
+[gxm-scene] tex4 m24a01d-sky06_BM 1024x1024 UBC3 (BC3 1.0 B/px) bytes=1048576
+[gxm-scene] tex4 data=8845b900 offset=5066752
+[gxm-scene] tex4 init linear rc=0x0
+[gxm-scene] tex5 m24a01d-sky03_BM 1024x1024 UBC3 (BC3 1.0 B/px) bytes=1048576
+[gxm-scene] tex5 data=8855b900 offset=6115328
+[gxm-scene] tex5 init linear rc=0x0
+[gxm-scene] tex6 m24a01d-sky07_BM 1024x512 UBC1 (BC1 0.5 B/px) bytes=262144
+[gxm-scene] tex6 data=8865b900 offset=7163904
+[gxm-scene] tex6 init linear rc=0x0
+[gxm-scene] tex7 m24a01d-sky02_BM 128x128 UBC1 (BC1 0.5 B/px) bytes=8192
+[gxm-scene] tex7 data=8869b900 offset=7426048
+[gxm-scene] tex7 init linear rc=0x0
+[gxm-scene] tex8 m24a01d-iseki05_BM 1024x512 UBC1 (BC1 0.5 B/px) bytes=262144
+[gxm-scene] tex8 data=8869d900 offset=7434240
+[gxm-scene] tex8 init linear rc=0x0
+[gxm-scene] tex9 m24a01d-ki00_BM 1024x1024 UBC1 (BC1 0.5 B/px) bytes=524288
+[gxm-scene] tex9 data=886dd900 offset=7696384
+[gxm-scene] tex9 init linear rc=0x0
+[gxm-scene] tex10 m24a01d-iwa00_BM 1024x1024 UBC1 (BC1 0.5 B/px) bytes=524288
+[gxm-scene] tex10 data=8875d900 offset=8220672
+[gxm-scene] tex10 init linear rc=0x0
+[gxm-scene] tex11 m24a01d-iseki08_BM 1024x512 UBC1 (BC1 0.5 B/px) bytes=262144
+[gxm-scene] tex11 data=887dd900 offset=8744960
+[gxm-scene] tex11 init linear rc=0x0
+[gxm-scene] tex12 m24a01d-iseki07_BM 1024x1024 UBC1 (BC1 0.5 B/px) bytes=524288
+[gxm-scene] tex12 data=8881d900 offset=9007104
+[gxm-scene] tex12 init linear rc=0x0
+[gxm-scene] tex13 m24a01d-iwa01_BM 1024x1024 UBC1 (BC1 0.5 B/px) bytes=524288
+[gxm-scene] tex13 data=8889d900 offset=9531392
+[gxm-scene] tex13 init linear rc=0x0
+[gxm-scene] tex14 m24a01d-koke00_BM 1024x1024 UBC1 (BC1 0.5 B/px) bytes=524288
+[gxm-scene] tex14 data=8891d900 offset=10055680
+[gxm-scene] tex14 init linear rc=0x0
+[gxm-scene] tex15 m24a01d-jimen02_BM 1024x1024 UBC1 (BC1 0.5 B/px) bytes=524288
+[gxm-scene] tex15 data=8899d900 offset=10579968
+[gxm-scene] tex15 init linear rc=0x0
+[gxm-scene] tex16 m24a01d-mud03_BM 1024x1024 UBC1 (BC1 0.5 B/px) bytes=524288
+[gxm-scene] tex16 data=88a1d900 offset=11104256
+[gxm-scene] tex16 init linear rc=0x0
+[gxm-scene] tex17 m24a01d-mud01_BM 1024x1024 UBC1 (BC1 0.5 B/px) bytes=524288
+[gxm-scene] tex17 data=88a9d900 offset=11628544
+[gxm-scene] tex17 init linear rc=0x0
+[gxm-scene] tex18 m24a01d-gake01_BM 1024x1024 UBC1 (BC1 0.5 B/px) bytes=524288
+[gxm-scene] tex18 data=88b1d900 offset=12152832
+[gxm-scene] tex18 init linear rc=0x0
+[gxm-scene] tex19 m24a01d-jimen04_BM 1024x1024 UBC1 (BC1 0.5 B/px) bytes=524288
+[gxm-scene] tex19 data=88b9d900 offset=12677120
+[gxm-scene] tex19 init linear rc=0x0
+[gxm-scene] tex20 m24a01d-wall01_BM 64x64 UBC1 (BC1 0.5 B/px) bytes=2048
+[gxm-scene] tex20 data=88c1d900 offset=13201408
+[gxm-scene] tex20 init linear rc=0x0
+[gxm-scene] tex21 m24a01d-aptnos00_BM 1024x1024 UBC1 (BC1 0.5 B/px) bytes=524288
+[gxm-scene] tex21 data=88c1e900 offset=13205504
+[gxm-scene] tex21 init linear rc=0x0
+[gxm-scene] tex22 m24a01d-enkei01_BM 64x64 UBC1 (BC1 0.5 B/px) bytes=2048
+[gxm-scene] tex22 data=88c9e900 offset=13729792
+[gxm-scene] tex22 init linear rc=0x0
+[gxm-scene] tex23 m24a01d-tuta01_BM 1024x1024 UBC3 (BC3 1.0 B/px) bytes=1048576
+[gxm-scene] tex23 data=88c9f900 offset=13733888
+[gxm-scene] tex23 init linear rc=0x0
+[gxm-scene] tex24 m24a01d-kaidan_BM 64x64 UBC1 (BC1 0.5 B/px) bytes=2048
+[gxm-scene] tex24 data=88d9f900 offset=14782464
+[gxm-scene] tex24 init linear rc=0x0
+[gxm-scene] tex25 m24a01d-jimen03_BM 1024x1024 UBC1 (BC1 0.5 B/px) bytes=524288
+[gxm-scene] tex25 data=88da0900 offset=14786560
+[gxm-scene] tex25 init linear rc=0x0
+[gxm-scene] tex26 m24a01d-jimen05_BM 1024x1024 UBC1 (BC1 0.5 B/px) bytes=524288
+[gxm-scene] tex26 data=88e20900 offset=15310848
+[gxm-scene] tex26 init linear rc=0x0
+[gxm-scene] tex27 m24a01d-rock01_BM 1024x1024 UBC1 (BC1 0.5 B/px) bytes=524288
+[gxm-scene] tex27 data=88ea0900 offset=15835136
+[gxm-scene] tex27 init linear rc=0x0
+[gxm-scene] tex28 m24a01d-kiri01_BM 128x128 UBC1 (BC1 0.5 B/px) bytes=8192
+[gxm-scene] tex28 data=88f20900 offset=16359424
+[gxm-scene] tex28 init linear rc=0x0
+[gxm-scene] tex29 m24a01d-iseki00_BM 1024x1024 UBC1 (BC1 0.5 B/px) bytes=524288
+[gxm-scene] tex29 data=88f22900 offset=16367616
+[gxm-scene] tex29 init linear rc=0x0
+[gxm-scene] tex30 m24a01d-tuta00_BM 512x1024 UBC3 (BC3 1.0 B/px) bytes=524288
+[gxm-scene] tex30 data=88fa2900 offset=16891904
+[gxm-scene] tex30 init linear rc=0x0
+[gxm-scene] tex31 m24a01d-ki_miki_BM 64x64 UBC1 (BC1 0.5 B/px) bytes=2048
+[gxm-scene] tex31 data=89022900 offset=17416192
+[gxm-scene] tex31 init linear rc=0x0
+[gxm-scene] tex32 m24a01d-hatisu_BM 32x32 UBC1 (BC1 0.5 B/px) bytes=512
+[gxm-scene] tex32 data=89023900 offset=17420288
+[gxm-scene] tex32 init linear rc=0x0
+[gxm-scene] tex33 m24a01d-kiri00_BM 128x128 UBC3 (BC3 1.0 B/px) bytes=16384
+[gxm-scene] tex33 data=89024900 offset=17424384
+[gxm-scene] tex33 init linear rc=0x0
+[gxm-scene] tex34 m24a01d-kumo03_BM 128x64 UBC3 (BC3 1.0 B/px) bytes=8192
+[gxm-scene] tex34 data=89028900 offset=17440768
+[gxm-scene] tex34 init linear rc=0x0
+[gxm-scene] tex35 m24a01d-kumo01_BM 128x64 UBC3 (BC3 1.0 B/px) bytes=8192
+[gxm-scene] tex35 data=8902a900 offset=17448960
+[gxm-scene] tex35 init linear rc=0x0
+[gxm-scene] tex36 m24a01d-wall03_BM 128x64 UBC3 (BC3 1.0 B/px) bytes=8192
+[gxm-scene] tex36 data=8902c900 offset=17457152
+[gxm-scene] tex36 init linear rc=0x0
+[gxm-scene] tex37 m24a01d-enkei03_BM 128x64 UBC3 (BC3 1.0 B/px) bytes=8192
+[gxm-scene] tex37 data=8902e900 offset=17465344
+[gxm-scene] tex37 init linear rc=0x0
+[gxm-scene] tex38 m24a01d-sirusi_BM 64x64 UBC3 (BC3 1.0 B/px) bytes=4096
+[gxm-scene] tex38 data=89030900 offset=17473536
+[gxm-scene] tex38 init linear rc=0x0
+[gxm-scene] tex39 m24a01d-enkei02_BM 64x64 UBC1 (BC1 0.5 B/px) bytes=2048
+[gxm-scene] tex39 data=89031900 offset=17477632
+[gxm-scene] tex39 init linear rc=0x0
+[gxm-scene] tex40 m24a01d-rock03_BM 128x64 UBC3 (BC3 1.0 B/px) bytes=8192
+[gxm-scene] tex40 data=89032900 offset=17481728
+[gxm-scene] tex40 init linear rc=0x0
+[gxm-scene] tex41 m24a01d-enkei04_BM 128x64 UBC3 (BC3 1.0 B/px) bytes=8192
+[gxm-scene] tex41 data=89034900 offset=17489920
+[gxm-scene] tex41 init linear rc=0x0
+[gxm-scene] textures truncated: 0 (every sheet the MRL names is packed)
+[gxm-scene] depth: force-load=DISABLED background=1.0 (fresh depth every scene)
+[gxm-scene] rt 960x544 depth 960x544 S8D24 tiled
+[gxm-scene] orbit target 0.000 0.649 0.000 radius=1.100
+[gxm-scene] projection y-flipped (scene and meshes were upside down on device): proj[5]=-2.414, one viewproj for meshes, stage and bones
+[gxm-scene] pad sampling mode analog rc=0
+[gxm-scene] stick sample lx=127 ly=127 rx=127 ry=127
+[gxm-scene] sky: original geometry via texture 1 (3 prims), gradient kept as the layer behind it
+[gxm-scene] sky: procedural gradient 8x64 (kiri mask rejected as a colour image)
+[gxm-scene] sky: U8U8U8U8 linear, mips=1, CLAMP sampler, quad uv 0..1, top (30,50,90) -> horizon (150,190,230)
+[gxm-scene] mesh0 tex=0 (em071_02_BM)
+[gxm-scene] mesh1 tex=39 (m24a01d-enkei02_BM)
+[gxm-scene] mesh2 tex=22 (m24a01d-enkei01_BM)
+[gxm-scene] mesh3 tex=6 (m24a01d-sky07_BM)
+[gxm-scene] mesh4 tex=24 (m24a01d-kaidan_BM)
+[gxm-scene] mesh5 tex=18 (m24a01d-gake01_BM)
+[gxm-scene] mesh6 tex=27 (m24a01d-rock01_BM)
+[gxm-scene] mesh7 tex=20 (m24a01d-wall01_BM)
+[gxm-scene] mesh8 tex=16 (m24a01d-mud03_BM)
+[gxm-scene] mesh9 tex=9 (m24a01d-ki00_BM)
+[gxm-scene] mesh10 tex=10 (m24a01d-iwa00_BM)
+[gxm-scene] mesh11 tex=8 (m24a01d-iseki05_BM)
+[gxm-scene] mesh12 tex=25 (m24a01d-jimen03_BM)
+[gxm-scene] mesh13 tex=17 (m24a01d-mud01_BM)
+[gxm-scene] mesh14 tex=15 (m24a01d-jimen02_BM)
+[gxm-scene] mesh15 tex=29 (m24a01d-iseki00_BM)
+[gxm-scene] mesh16 tex=14 (m24a01d-koke00_BM)
+[gxm-scene] mesh17 tex=12 (m24a01d-iseki07_BM)
+[gxm-scene] mesh18 tex=7 (m24a01d-sky02_BM)
+[gxm-scene] mesh19 tex=1 (m24a01d-sky09_BM)
+[gxm-scene] mesh23 tex=28 (m24a01d-kiri01_BM)
+[gxm-scene] mesh24 tex=38 (m24a01d-sirusi_BM)
+[gxm-scene] mesh25 tex=26 (m24a01d-jimen05_BM)
+[gxm-scene] mesh26 tex=23 (m24a01d-tuta01_BM)
+[gxm-scene] mesh27 tex=19 (m24a01d-jimen04_BM)
+[gxm-scene] mesh28 tex=41 (m24a01d-enkei04_BM)
+[gxm-scene] mesh29 tex=40 (m24a01d-rock03_BM)
+[gxm-scene] mesh30 tex=36 (m24a01d-wall03_BM)
+[gxm-scene] mesh31 tex=37 (m24a01d-enkei03_BM)
+[gxm-scene] mesh32 tex=30 (m24a01d-tuta00_BM)
+[gxm-scene] mesh33 tex=4 (m24a01d-sky06_BM)
+[gxm-scene] mesh34 tex=5 (m24a01d-sky03_BM)
+[gxm-scene] mesh35 tex=3 (m24a01d-sky04_BM)
+[gxm-scene] mesh36 tex=2 (m24a01d-sky05_BM)
+[gxm-scene] mesh37 tex=11 (m24a01d-iseki08_BM)
+[gxm-scene] mesh38 tex=13 (m24a01d-iwa01_BM)
+[gxm-scene] mesh39 tex=9 (m24a01d-ki00_BM)
+[gxm-scene] mesh40 tex=21 (m24a01d-aptnos00_BM)
+[gxm-scene] mesh41 tex=32 (m24a01d-hatisu_BM)
+[gxm-scene] mesh42 tex=31 (m24a01d-ki_miki_BM)
+[gxm-scene] mesh43 tex=1 (m24a01d-sky09_BM)
+[gxm-scene] mesh20 tex=35 (m24a01d-kumo01_BM)
+[gxm-scene] mesh21 tex=33 (m24a01d-kiri00_BM)
+[gxm-scene] mesh22 tex=34 (m24a01d-kumo03_BM)
+[gxm-scene] bones: pivots from weighted vertices (56 direct, 0 from ancestor)
+[gxm-scene] bones mvp = proj*view*model0 == mesh0 mvp (mvp[5]=-0.015, mvp[15]=1.525, 0 bbox-centre pivots)
+[gxm-scene] gizmo drew 3 lines (X red, Y green, Z blue) + backdrop alpha=0.55 black, matrix rebound after the backdrop: yes
+[gxm-scene] frame 0 yaw=0.000 pitch=0.350 t=0.017 bone_sway_max=0.000 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 746 of 10512 vertices moved, max |delta|=0.000 raw, weights=asset f32, animation=on (procedural)
+[gxm-scene] frame 60 yaw=0.000 pitch=0.350 t=1.017 bone_sway_max=27.859 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=27.820 raw, weights=asset f32, animation=on (procedural)
+[gxm-scene] derived weights: 10512 vertices prepared for the SELECT mode (nearest two bone segments, 1/d) -- these are NOT asset weights
+[gxm-scene] pivots: source=chain-fit variant=7 signs=(---) bbox x=[0.000,124.285] y=[0.000,45.355] z=[0.000,120.121] edges drawn=52 measured_only=no
+[gxm-scene] weights: source=ASSET f32 (direct node rows), effective coverage 10512/10512; SELECT switches to derived
+[gxm-scene] skin self-check t=0: pose==T(pivot) 48/56 (max |d|=0.000), skin matrix identity 48/56 (max |S-I|=0.000), posed pivot != rest pivot on 8 nodes, vertices bit-identical 10186/10512 ([gxm-scene] pivot change re-checked at t=0 (the switch path used to re-check an ANIMATED pose against the rest invariants)
+[gxm-scene] frame 120 yaw=0.000 pitch=0.350 t=0.200 bone_sway_max=0.000 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 746 of 10512 vertices moved, max |delta|=0.000 raw, weights=asset f32, animation=off
+[gxm-scene] derived weights: 10512 vertices prepared for the SELECT mode (nearest two bone segments, 1/d) -- these are NOT asset weights
+[gxm-scene] pivots: source=own-vertices variant=7 signs=(---) bbox x=[5.608,118.978] y=[1.575,40.401] z=[12.196,114.482] edges drawn=55 measured_only=yes
+[gxm-scene] weights: source=ASSET f32 (direct node rows), effective coverage 10512/10512; SELECT switches to derived
+[gxm-scene] bone segments now 55 (3 skipped by the active pivot table)
+[gxm-scene] skin self-check t=0: pose==T(pivot) 52/56 (max |d|=0.000), skin matrix identity 52/56 (max |S-I|=0.000), posed pivot != rest pivot on 4 nodes, vertices bit-identical 9816/10512 (m[gxm-scene] pivot change re-checked at t=0 (the switch path used to re-check an ANIMATED pose against the rest invariants)
+[gxm-scene] frame 180 yaw=0.000 pitch=0.350 t=1.200 bone_sway_max=0.000 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 696 of 10512 vertices moved, max |delta|=0.000 raw, weights=asset f32, animation=off
+[gxm-scene] derived weights: 10512 vertices prepared for the SELECT mode (nearest two bone segments, 1/d) -- these are NOT asset weights
+[gxm-scene] pivots: source=own-vertices variant=7 signs=(---) bbox x=[5.608,118.978] y=[1.575,40.401] z=[12.196,114.482] edges drawn=55 measured_only=yes
+[gxm-scene] weights: source=ASSET f32 (direct node rows), effective coverage 10512/10512; SELECT switches to derived
+[gxm-scene] skin self-check t=0: pose==T(pivot) 52/56 (max |d|=0.000), skin matrix identity 52/56 (max |S-I|=0.000), posed pivot != rest pivot on 4 nodes, vertices bit-identical 9816/10512 (m[gxm-scene] pivot change re-checked at t=0 (the switch path used to re-check an ANIMATED pose against the rest invariants)
+[gxm-scene] frame 240 yaw=0.000 pitch=0.350 t=0.600 bone_sway_max=12.081 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=13.255 raw, weights=asset f32, animation=on (procedural)
+[gxm-scene] frame 300 yaw=0.000 pitch=0.350 t=1.600 bone_sway_max=30.207 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=31.534 raw, weights=asset f32, animation=on (procedural)
+[gxm-scene] frame 360 yaw=0.000 pitch=0.350 t=2.600 bone_sway_max=13.006 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=13.564 raw, weights=asset f32, animation=on (procedural)
+[gxm-scene] frame 420 yaw=0.000 pitch=0.350 t=3.600 bone_sway_max=1.110 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=1.303 raw, weights=asset f32, animation=on (procedural)
+[gxm-scene] right stick live: rx=0 ry=127
+[gxm-scene] frame 480 yaw=-0.564 pitch=0.050 t=4.600 bone_sway_max=20.161 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=-0.564 pitch=0.050
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=21.708 raw, weights=asset f32, animation=on (procedural)
+[gxm-scene] frame 540 yaw=-0.564 pitch=0.750 t=5.600 bone_sway_max=28.316 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=-0.564 pitch=0.750
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=29.160 raw, weights=asset f32, animation=on (procedural)
+[gxm-scene] derived weights: 10512 vertices prepared for the SELECT mode (nearest two bone segments, 1/d) -- these are NOT asset weights
+[gxm-scene] pivots: source=own-vertices variant=6 signs=(+--) bbox x=[5.608,118.978] y=[1.575,40.401] z=[12.196,114.482] edges drawn=55 measured_only=yes
+[gxm-scene] weights: source=ASSET f32 (direct node rows), effective coverage 10512/10512; SELECT switches to derived
+[gxm-scene] skin self-check t=0: pose==T(pivot) 52/56 (max |d|=0.000), skin matrix identity 52/56 (max |S-I|=0.000), posed pivot != rest pivot on 4 nodes, vertices bit-identical 9816/10512 (m[gxm-scene] pivot change re-checked at t=0 (the switch path used to re-check an ANIMATED pose against the rest invariants)
+[gxm-scene] derived weights: 10512 vertices prepared for the SELECT mode (nearest two bone segments, 1/d) -- these are NOT asset weights
+[gxm-scene] pivots: source=own-vertices variant=7 signs=(---) bbox x=[5.608,118.978] y=[1.575,40.401] z=[12.196,114.482] edges drawn=55 measured_only=yes
+[gxm-scene] weights: source=ASSET f32 (direct node rows), effective coverage 10512/10512; SELECT switches to derived
+[gxm-scene] skin self-check t=0: pose==T(pivot) 52/56 (max |d|=0.000), skin matrix identity 52/56 (max |S-I|=0.000), posed pivot != rest pivot on 4 nodes, vertices bit-identical 9816/10512 (m[gxm-scene] pivot change re-checked at t=0 (the switch path used to re-check an ANIMATED pose against the rest invariants)
+[gxm-scene] frame 600 yaw=-0.564 pitch=0.750 t=6.600 bone_sway_max=6.862 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=-0.564 pitch=0.750
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=7.353 raw, weights=asset f32, animation=on (procedural)
+[gxm-scene] frame 660 yaw=-0.564 pitch=0.750 t=7.600 bone_sway_max=2.863 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=-0.564 pitch=0.750
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=3.267 raw, weights=asset f32, animation=on (procedural)
+[gxm-scene] frame 720 yaw=-0.564 pitch=0.750 t=8.600 bone_sway_max=26.694 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=-0.564 pitch=0.750
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=28.339 raw, weights=asset f32, animation=on (procedural)
+[gxm-scene] frame 780 yaw=-0.564 pitch=0.750 t=9.600 bone_sway_max=22.885 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=-0.564 pitch=0.750
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=23.153 raw, weights=asset f32, animation=on (procedural)
+[gxm-scene] frame 840 yaw=-0.564 pitch=0.750 t=10.600 bone_sway_max=2.898 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=-0.564 pitch=0.750
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=3.584 raw, weights=asset f32, animation=on (procedural)
+[gxm-scene] frame 900 yaw=-0.564 pitch=1.400 t=11.600 bone_sway_max=9.760 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=-0.564 pitch=1.400
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=10.781 raw, weights=asset f32, animation=on (procedural)
+[gxm-scene] frame 960 yaw=-1.023 pitch=0.594 t=12.600 bone_sway_max=29.994 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=-1.023 pitch=0.594
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=31.427 raw, weights=asset f32, animation=on (procedural)
+[gxm-scene] frame 1020 yaw=0.377 pitch=0.569 t=13.600 bone_sway_max=15.319 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.377 pitch=0.569
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=15.697 raw, weights=asset f32, animation=on (procedural)
+[gxm-scene] frame 1080 yaw=0.377 pitch=0.569 t=14.600 bone_sway_max=1.718 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.377 pitch=0.569
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=2.082 raw, weights=asset f32, animation=on (procedural)
+[gxm-scene] frame 1140 yaw=0.377 pitch=0.050 t=15.600 bone_sway_max=17.890 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.377 pitch=0.050
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=19.357 raw, weights=asset f32, animation=on (procedural)
+[gxm-scene] frame 1200 yaw=0.377 pitch=0.050 t=16.600 bone_sway_max=29.269 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.377 pitch=0.050
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=30.269 raw, weights=asset f32, animation=on (procedural)
+[gxm-scene] frame 1260 yaw=0.377 pitch=0.050 t=17.600 bone_sway_max=8.160 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.377 pitch=0.050
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=8.670 raw, weights=asset f32, animation=on (procedural)
+[gxm-scene] frame 1320 yaw=0.377 pitch=0.050 t=18.600 bone_sway_max=1.375 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.377 pitch=0.050
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=1.591 raw, weights=asset f32, animation=on (procedural)
+[gxm-scene] frame 1380 yaw=0.377 pitch=0.050 t=19.600 bone_sway_max=25.076 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.377 pitch=0.050
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=26.725 raw, weights=asset f32, animation=on (procedural)
+[gxm-scene] frame 1440 yaw=0.377 pitch=0.050 t=20.600 bone_sway_max=24.752 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.377 pitch=0.050
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=25.187 raw, weights=asset f32, animation=on (procedural)
+[gxm-scene] frame 1500 yaw=0.377 pitch=0.050 t=21.600 bone_sway_max=3.924 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.377 pitch=0.050
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=4.430 raw, weights=asset f32, animation=on (procedural)
+[gxm-scene] frame 1560 yaw=0.377 pitch=0.050 t=22.600 bone_sway_max=7.544 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.377 pitch=0.050
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=8.398 raw, weights=asset f32, animation=on (procedural)
+[gxm-scene] frame 1620 yaw=0.377 pitch=0.050 t=23.600 bone_sway_max=29.437 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.377 pitch=0.050
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=30.960 raw, weights=asset f32, animation=on (procedural)
+[gxm-scene] frame 1680 yaw=0.377 pitch=0.725 t=24.600 bone_sway_max=17.619 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.377 pitch=0.725
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=17.791 raw, weights=asset f32, animation=on (procedural)
+[gxm-scene] frame 1740 yaw=0.377 pitch=0.725 t=25.600 bone_sway_max=2.086 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.377 pitch=0.725
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=2.632 raw, weights=asset f32, animation=on (procedural)

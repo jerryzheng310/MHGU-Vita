@@ -1,8 +1,11 @@
 # Accepted scene binding (native-layout v1)
 
-Status: the user's last on-device accepted state, frozen as the boot configuration of
-`aot diagnostic-v54`.  Nothing here is a new measurement; it is a record of the saved
-capture and the user's confirmation.
+Status correction: the user confirmed that this capture came from a simulator, and
+that v53 also fails to launch on the real PSV with no device log. The final switched
+configuration was accepted visually in the simulator, **not on hardware**. It remains
+frozen in `aot diagnostic-v54`; this is not a new measurement or a device acceptance.
+See `../vita-launch-v54-v1/README.md`. The original capture and accepted-state.json are
+preserved unchanged; earlier on-device descriptions were a provenance error.
 
 Evidence:
 

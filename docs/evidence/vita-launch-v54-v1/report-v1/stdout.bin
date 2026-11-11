@@ -1,0 +1,18 @@
+{
+  "evidence_kind": "user report, not a captured device error trace",
+  "user_report": "点图标后立即报错，点二次黑屏死机关机",
+  "error": "C1-14738-3",
+  "host_artifact": "build/vita-vpk/experimental-v94/MHGU-Scene54.vpk",
+  "host_artifact_sha256": "d2f0fe0cc70aa3c86678bd4b6e1f62d591ceef9e04406b1c35dbf22fdc3e4012",
+  "host_artifact_bytes": 88313604,
+  "installed_artifact_hash_verified": false,
+  "available_log": {
+    "source": "debug/aot.log",
+    "bytes": 30207,
+    "sha256": "eaab462cf95d9032a839a815e6d97c32c716932b4c907c28ee55d65c2b243b4a",
+    "mtime_ns": 1794415521723541084,
+    "first_line": "[aot-main] aot diagnostic-v53 scene probe (asset weights are the main path:"
+  },
+  "v54_main_entered": "not established",
+  "instruction_to_user": "Do not launch Scene54 repeatedly; no uninstall, save deletion or plugin change requested"
+}

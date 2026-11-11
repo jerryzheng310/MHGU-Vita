@@ -11,7 +11,7 @@
 | 生成 C | `build/mhgu-gen/switch-1.4-v10/`，gamelib id `7a0d2ff5f685605a`，383 个生成 C；生成物不提交 |
 | ARM 归档 | `build/vita-aot-game/switch-1.4-v121/libmhgugame.a`，164,860,930 B，SHA-256 `984dc641…`，414 对象，编译 rc 0、零警告，gid 同上 |
 | 生产 ELF | `build/vita-aot-game/production-native-v119/mhgugame-native.elf`，179,401,868 B，SHA-256 `6f6fc294…`；真实 SDK 链接 rc 0，仅为场景诊断入口，不表示原版流程可运行 |
-| 诊断 VPK | `build/vita-vpk/experimental-v94/MHGU-Scene54.vpk`，88,313,604 B，SHA-256 `d2f0fe0c…`，TITLE_ID `MHGU00071`（覆盖安装），stamp `aot diagnostic-v54`；内嵌资产仅为诊断例外；已冻结用户确认的绑定配置，原生UV／材质／去块纹理版实机待验 |
+| 诊断 VPK | `build/vita-vpk/experimental-v94/MHGU-Scene54.vpk`，88,313,604 B，SHA-256 `d2f0fe0c…`，TITLE_ID `MHGU00071`（覆盖安装），stamp `aot diagnostic-v54`；仅主机产物检查通过。**用户报告v53／v54实机均无法启动，v54点图标立即C1-14738-3，二次黑屏关机；停止重复启动** |
 | 当前入口 | `src/platform/vita/aot_main.c` 的 `main` 调 `gxm_scene_show()`：怪物站在地图地表，原始 BC3／BC1 字节作 UBC3／UBC1 纹理，带深度绘制；右摇杆（ANALOG 模式）环绕相机，不自动退出 |
 | 旧解码线 | 根 `Makefile` 的 `vita-runtime` → `src/runtime/Makefile` → `src/app/vita_main.c`＋`src/compat/3ds/`，仍是 PC 解码执行原指令流的旧底座，不是本路线 |
 | 设备验收 | **0/5 场景**（CG／菜单／选档／建角／村庄）；没有可运行的游戏 VPK |
@@ -26,7 +26,7 @@
 | IPC／服务 | `ipc.c` transport＋`sm:`／`fsp-srv`／`time:u`／`time:a`／`time:s`；`fs.c` 用真实 `sceIo*`（Pread／Pwrite／SetSize／Flush／Devctl），存档 journal；`time.c` 真 RTC64／steady／NetworkTick；`input.c` 30 个原 `nn::hid` 名接真实 `sceCtrl`（仅 Npad0 FullKey） |
 | HLE | `libc.c`（memcpy／str*／AEABI div／ARG64，跨 view 读写）、`abort.c`（真实 native abort／exit）、`movie.c`（17 个 `nn::movie` 强导入的侧表实现，不解码）、`nvn.c`（75 个 NVN 入口，未实现计数并返回 0）、`set.c`、`am.c`、`misc.c`、`lm.c`、`os_mem.c`（额度上限＋短授予） |
 | 启动库 | `boot.c` 在库内部串 `sceAppUtilInit`→memory／budget→静态表→Loader→Kernel→Dispatch→fsRoots→time／input→实际 NPDM→原 `nn::init::Start`＋原 rtld callbacks。**当前入口没有调用它** |
-| 图形 | `native_gxm.c`：真实 `sceGxmInitialize`、五块私有内存、context 所有权；`gxm_menu.c`：RT＋shader＋uniform＋`sceGxmDraw`＋`sceDisplaySetFrameBuf`，真机已跑到 Draw；`res_screen.c`：CDRAM 失败屏（无 GXM 依赖） |
+| 图形 | `native_gxm.c`：真实 `sceGxmInitialize`、五块私有内存、context 所有权；`gxm_menu.c`：RT＋shader＋uniform＋`sceGxmDraw`＋`sceDisplaySetFrameBuf`，有旧日志记录，实机来源未独立核实；`res_screen.c`：CDRAM 失败屏（无 GXM 依赖） |
 | 资源 | `etc1_store.c` 扫 `ux0:/data/mhxx/etc1store` 的 manifest＋分片 blob，逐条核对名字与精确字节；`resource_check.c` 校验 5 个 exefs blob 与 romfs 非空 |
 
 ## 3. 明确缺口
@@ -35,10 +35,14 @@
 - **内存**：`GuestCreateSharedMemory`／`TransferMemory`／Physical 等返回非 0（无 fake 句柄）。
 - **FS**：cmd22、临时文件 live 时 Commit、journal 递归 Delete／Clean、同 root 并行挂载均显式非 0。
 - **图形**：NVN 场景提取、完整材质库与 uniform 逆向未完成；当前是资产直读的 GXM 诊断场景，不是原版游戏渲染流程。
-- **骨骼**：em071 的69 prim／10512顶点已按完整FVF解出原始骨索引与权重。**用户已确认最后切换的ASSET f32＋own-vertices pivot＋measured-only骨线与龙体拟合**，当前已固定此组合并移除其他绑定诊断切换。最后日志的variant7不作用于own-vertices，不能误记为chain-fit验收。方法见[图形路线](graphics.md#已确认的-em071-身体骨线拟合方法)。pivot均值不等于已证明的原始inverse-bind；动作仍为procedural，LMT原版动作未解。旧“9044顶点无权重／需从144 B块补权重”是解码误判；未知FVF明确拒绝。推导权重保留为历史备选，**旧版地图与龙体纹理目测均不匹配；新原生布局修正版完成主机检查，实机未验**。
+- **骨骼**：em071 的69 prim／10512顶点已按完整FVF解出原始骨索引与权重。**用户在模拟器画面中确认最后切换的ASSET f32＋own-vertices pivot＋measured-only骨线与龙体拟合，不是实机验收**，当前已固定此组合并移除其他绑定诊断切换。最后日志的variant7不作用于own-vertices，不能误记为chain-fit验收。方法见[图形路线](graphics.md#已确认的-em071-身体骨线拟合方法)。pivot均值不等于已证明的原始inverse-bind；动作仍为procedural，LMT原版动作未解。旧“9044顶点无权重／需从144 B块补权重”是解码误判；未知FVF明确拒绝。推导权重保留为历史备选，**旧版地图与龙体纹理目测均不匹配；新原生布局修正版完成主机检查，实机未验**。
 - **入口**：游戏启动链（`rt_boot_start`）在归档里，但没有被当前入口调用；恢复它需要先定纹理路线。
 
-## 4. 设备上真实跑过什么
+## 4. 日志／画面记录及来源更正
+
+用户已明确：**实机没有日志，v53也是启动失败，现有日志由模拟器生成**。此前将这些记录写作“设备日志／真机通过”是证据分类错误。
+当前未确认任何可启动的实体PSV版本。下表保留历史数值供追溯，早期记录来源尚未独立核实，不能据此声称实机已运行。
+原始日志不改写；用户原话与更正见[启动失败记录](evidence/vita-launch-v54-v1/README.md)。
 
 | 事实 | 来源 |
 | --- | --- |
@@ -48,16 +52,16 @@
 | `CreateThread` 首次真实成功（`core=-2` 折叠到第 3 用户核），`SetThreadCoreMask` 预启动接受 | 同上（v52／v53） |
 | GXM：1 MiB 参数缓冲、DEFAULT 上下文、RT 960×544、shader＋uniform 成立；`TextureInitSwizzled(UBC3_1BGR)` 返回 0 | 同上（v26–v33） |
 | v35 场景探针（怪物 + 地图，364k 索引、两张 BC3）已构建并打包，真机读数待回 | 本轮 |
-| 骨线（v50）：`bones: 52 segments`, `edges drawn=52`, 两遍绘制（LESS + ALWAYS 叠加）在真机出现 | `debug/aot.log` 2026-11-11 21:32 |
-| 骨架 pivot 源：`chain-fit`（关节静止链按轴箱拟合到 mesh0 原始包围盒）画出的骨架与龙体重合，用户实机确认；变体 7 `(---)` 与 6 `(+--)` 两档都重合 | 同上（用户确认） |
+| 骨线（v50）：`bones: 52 segments`, `edges drawn=52`, 两遍绘制（LESS + ALWAYS 叠加）在旧画面记录中出现，非已核实机结果 | `debug/aot.log` 2026-11-11 21:32 |
+| 骨架 pivot 源：`chain-fit`（关节静止链按轴箱拟合到 mesh0 原始包围盒）旧画面反馈为骨架与龙体重合，非实机验收；变体 7 `(---)` 与 6 `(+--)` 两档都重合 | 同上（用户确认） |
 | 旧骨索引错置版本的`own-vertices`质心骨边横穿身体：中位29.5、最长80.5原始单位；不能用该旧版本的结果否定修正索引后的全量资产权重质心 | 历史主机实测；原始错置已在`switch-mod-binding-v1/`复算确认 |
 | 骨架 t=0 蒙皮无静止变形：`vertices bit-identical 10512/10512`；`skin matrix identity 48/56 (max |S-I|=0.000)`（其余 8 个是相对偏移逐层累加的浮点舍入） | `debug/aot.log`（v50，chain-fit variant=7） |
-| 旧仅1468顶点绑定方案未达到整只龙绑定，用户反馈身体仍未跟随；推导权重后被用户认可为备选 | 用户实机反馈；不作为原版资产绑定通过证据 |
-| 用户最后认可组合：ASSET f32 direct node rows，coverage10512/10512；own-vertices pivot，measured-only=yes，55骨段；身体／骨线拟合通过。仍是procedural动作，不表示原版动画验收 | `docs/evidence/scene-native-layout-v1/accepted-v53-capture-v1/`保存的设备日志＋用户明确确认 |
-| 旧版龙与地图纹理目测不匹配，原因含UV误读、龙单表覆盖多材质、Switch blocklinear字节直接按线性采样、铺砖UV被CLAMP | 用户实机反馈＋原始MOD/MFX/MRL/TEX复算；原失败不改判 |
-| 当前m24d/a01全区静态主体：五MOD／43地图材质mesh＋一条蒙皮流的5个龙材质批次，46纹理，SDL放置c00/c01；原生UV0、BC离线去块、ABGR＋REPEAT，零截断。落点空间硬门及float32反读通过 | [场景整合证据](evidence/scene-native-layout-v1/README.md)：正式生成、Vita编译链接、VPK检查rc0；**新画面实机待验** |
+| 旧仅1468顶点绑定方案未达到整只龙绑定，用户反馈身体仍未跟随；推导权重后被用户认可为备选 | 用户画面反馈；不作为实机或原版资产绑定通过证据 |
+| 用户最后认可组合：ASSET f32 direct node rows，coverage10512/10512；own-vertices pivot，measured-only=yes，55骨段；身体／骨线拟合通过。仍是procedural动作，不表示原版动画验收 | `docs/evidence/scene-native-layout-v1/accepted-v53-capture-v1/`保存的模拟器日志＋用户对模拟器画面的确认 |
+| 旧版龙与地图纹理目测不匹配，原因含UV误读、龙单表覆盖多材质、Switch blocklinear字节直接按线性采样、铺砖UV被CLAMP | 用户模拟器画面反馈＋原始MOD/MFX/MRL/TEX复算；原失败不改判 |
+| 当前m24d/a01全区静态主体：五MOD／43地图材质mesh＋一条蒙皮流的5个龙材质批次，46纹理，SDL放置c00/c01；原生UV0、BC离线去块、ABGR＋REPEAT，零截断。落点空间硬门及float32反读通过 | [场景整合证据](evidence/scene-native-layout-v1/README.md)：正式生成、Vita编译链接、VPK检查rc0；**用户实机启动失败，无实机画面／日志** |
 | 完整草层、items/effects、完整雾／光照／lightmap、材质alpha规则与原版LMT尚未实现；不能把五MOD静态主体称作完整原版效果 | 同上；不以猜测草或替代菜单冒充完成 |
 | `sceGxmDraw` 返回未公开码 `0x805b001f`（纹理数据指向 `.rodata`）；v34 改 CDRAM 暂存，**读数待回** | 同上 |
 | `sceGxmInitialize` 带 `EXTENDED_FORMAT` 被拒 `0x805b0003`；DEFAULT 下调用 ETC1 纹理初始化直接崩进程 | 同上 |
 
-Vita3K 只用于跑通 CPU 侧逻辑（压缩纹理初始化会让模拟器进程直接死，无返回码），不能替代真机结论。
+现有模拟器画面／日志不能替代实机结论。v53／v54均未证实进入实体PSV的main；当前优先排查共有SELF装载、导入与启动内存问题，尚未确定错误根因。
