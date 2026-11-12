@@ -54,4 +54,9 @@ LSP仅1文件确认无error、3文件超时未确认；不声称四文件LSP均�
 - 原SFO来自实际Scene61 ZIP；SELF使用成功生成的v102 VELF，最终包与SELF独立写入v103。
 - 详细结果：`artifact-inspect-v1/summary.json`。
 
-**青色3D标记尚未在PSV验证，原场景仍无视觉通过，CG／菜单等交付节点不改判。**
+## 后续PSV正向结果
+
+用户已确认青三角与绿块可见；两次56Draw均0、左上64采样为FFFFFF00、右上1024绿色/sentinel0。
+见[原始实机记录](capture-v62-v1/README.md)。**独立无uniform／纹理的最小3D控制通过，原场景仍全黑**。
+后续只收敛原顶点矩阵／defaultUB或片元varying／texture／tint路径；CG／菜单、原55Draw等交付节点不改判。
+本段更新出包时的待验状态，不改写任何旧失败或将校准扩大为游戏验收。

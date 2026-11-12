@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json\nout=Path(\"docs/evidence/vita-triangle-calibration-v1/capture-v62-v1\");p=Path(\"debug/aot.log\");b=p.read_bytes();s=p.stat();lines=b.decode(errors=\"replace\").splitlines()\nwith (out/\"psv-aot.log\").open(\"xb\") as f:f.write(b)\nassert b\"aot diagnostic-v62\" in b and b.count(b\"totalCalls=56 successCalls=56\")==2 and b.count(b\"bg=0x1E1E1E1E:512 blackRGB:0 other:64\")==2 and b.count(b\"corner=ffffff00 centre=1e1e1e1e\")==2\nkeys=(\"aot diagnostic-\",\"tri calibration\", \"sky uniform\", \"sky vbuf\", \"sky fbuf\", \"sky params\", \"draw f\", \"calib f0\", \"calib f60\", \"probe f0: 576\", \"probe f60: 576\", \"corner=ffffff00\")\nr={\"source\":str(p),\"origin\":\"real PSV per user\",\"user_report\":\"\u5b9e\u673a\u80fd\u770b\u5230\u4e09\u89d2\u5f62\u548c\u65b9\u5757\uff0c\u4f9d\u65e7\u662f\u5168\u9ed1\uff08\u539f\u573a\u666f\uff09\",\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"mtime_ns\":s.st_mtime_ns,\"positive_control\":{\"visible_green_and_cyan_per_user\":True,\"successful_draws\":56,\"old_probe_cyan_words\":64,\"corner_word\":\"FFFFFF00\",\"green_control_words\":1024},\"assessment\":\"Independent no-uniform/no-texture clipspace 3D control has positive GPU readback and visible presentation in same complete scene. Original 55 draws remain visually unresolved; focus on original vertex/matrix/default-uniform or original fragment/texture/tint path. No claim that original shaders, assets or game are accepted.\",\"selected_lines\":[x for x in lines if any(k in x for k in keys)]}\nwith (out/\"provenance.json\").open(\"x\") as f:json.dump(r,f,indent=2,ensure_ascii=False)\nprint(\"Captured positive independent cyan3D and green2D control; original scene still not accepted.\")\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-12T10:07:03.879658Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}
