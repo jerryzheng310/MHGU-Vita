@@ -1,0 +1,18 @@
+{
+  "source_arc": "nativeNX/arc/stage/m24d/a01.arc",
+  "identities": 68,
+  "converted_native_textures": 43,
+  "out_of_scope": 25,
+  "native_bytes": 16103936,
+  "scope_complete": true,
+  "game_complete": false,
+  "zip_crc_ok": true,
+  "zip_entries": 45,
+  "zip_sha256": "cdf94dae9e722cb6c537c1b3234f042ffdeebc5ad2074944197fd20b59c4a92d",
+  "frozen_v64_selected_map_textures_exact": 41,
+  "extra_converted_textures_not_in_frozen_scene": 2,
+  "contains_source_payloads_or_vpk": false,
+  "runtime_integration": "pending",
+  "virtual_romfs_source_and_build_list_restored": true,
+  "interrupted_archive132_terminal_status": "unknown; started.json only; not retried"
+}

@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport json,zipfile,hashlib,ast\nD=Path(\"build/vita-offline-assets-v1/native-m24d-v2\");s=json.loads((D/\"summary.json\").read_text());rows=[json.loads(x) for x in (D/\"manifest.jsonl\").read_text().splitlines()];ok=[r for r in rows if r[\"status\"]==\"converted\"];assert len(rows)==68 and len(ok)==43 and s[\"scopeComplete\"] and not s[\"gameComplete\"] and s[\"errors\"]==0\nwith zipfile.ZipFile(D/\"native-assets.zip\") as z:\n assert z.testzip() is None;names=z.namelist();assert len(names)==45 and all(n.startswith((\"native/textures/\",\"runtime/\")) for n in names);assert not json.loads(z.read(\"runtime/package.json\"))[\"gameComplete\"]\n for r in ok:\n  b=(D/r[\"native\"]).read_bytes();m=r[\"texture\"];assert len(b)==m[\"byteLength\"] and hashlib.sha256(b).hexdigest()==m[\"gxmSha256\"] and z.read(r[\"native\"])==b\nfrozen=json.loads(Path(\"build/vita-ubc-scene/native-area-v56-v1/manifest.json\").read_text());old=[]\ndef walk(x):\n if isinstance(x,dict):\n  if \"member\" in x and \"gxm_sha256\" in x and str(x[\"member\"]).startswith(\"stage\"):old.append(x)\n  for v in x.values():walk(v)\n elif isinstance(x,list):\n  for v in x:walk(v)\nwalk(frozen);old={x[\"member\"]:x for x in old};new={x[\"member\"]:x for x in ok};assert len(old)==41\nfor key,x in old.items():assert key in new and x[\"gxm_sha256\"]==new[key][\"texture\"][\"gxmSha256\"]\nfor rel in (\"src/aot/runtime/fs.c\",\"tools/vita/gen_game.py\"):assert Path(rel).read_bytes()==(Path(\"build/vita-mainline-return-v1/mainline-source-before\")/rel).read_bytes()\ngen=ast.parse(Path(\"tools/vita/gen_game.py\").read_text())\nfor n in gen.body:\n if isinstance(n,ast.Assign) and isinstance(n.targets[0],ast.Name) and n.targets[0].id in (\"NATIVE_SRCS\",\"NATIVE_STRICT\",\"RUNTIME_HEADERS\"):assert all(\"romfs.\" not in v.value for v in n.value.elts)\nr={\"source_arc\":\"nativeNX/arc/stage/m24d/a01.arc\",\"identities\":68,\"converted_native_textures\":43,\"out_of_scope\":25,\"native_bytes\":s[\"native\"][\"bytes\"],\"scope_complete\":True,\"game_complete\":False,\"zip_crc_ok\":True,\"zip_entries\":45,\"zip_sha256\":hashlib.sha256((D/\"native-assets.zip\").read_bytes()).hexdigest(),\"frozen_v64_selected_map_textures_exact\":len(old),\"extra_converted_textures_not_in_frozen_scene\":len(ok)-len(old),\"contains_source_payloads_or_vpk\":False,\"runtime_integration\":\"pending\",\"virtual_romfs_source_and_build_list_restored\":True,\"interrupted_archive132_terminal_status\":\"unknown; started.json only; not retried\"}\nwith Path(\"docs/evidence/vita-offline-assets-v1/native-m24d-inspect-v1/summary.json\").open(\"x\") as f:json.dump(r,f,indent=2)\nprint(json.dumps(r,indent=2))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-12T15:08:16.008239Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

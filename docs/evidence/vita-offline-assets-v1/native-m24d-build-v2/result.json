@@ -1,0 +1,46 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-offline-assets-v1/native-m24d-build-v2",
+  "argv": [
+    "python3",
+    "-B",
+    "tools/mhxx/vita_assets.py",
+    "build",
+    "--romfs",
+    "references/repacks/switch_pack/updated/romfs",
+    "--out",
+    "build/vita-offline-assets-v1/native-m24d-v2",
+    "--scope",
+    "textures",
+    "--arc",
+    "nativeNX/arc/stage/m24d/a01.arc",
+    "--zip"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 98709,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-12T15:06:21.405238Z",
+  "finished_utc": "2026-11-12T15:06:35.651449Z",
+  "elapsed_seconds": 14.245798,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 236,
+    "sha256": "6be5485d44c1270d2cfdb6c46f36fe9cb5df8543e391eeb1118aa38ab54fa037"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 10,
+    "sha256": "e0f75556e869230ab7bcdfd210c27152dc93b7dfd9e4c366d2aa6b3fe7d2b755"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

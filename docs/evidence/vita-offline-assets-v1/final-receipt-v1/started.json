@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json\nout=Path(\"docs/evidence/vita-offline-assets-v1/final-receipt-v1\");R=[]\nfor rel in (\"tools/mhxx/vita_assets.py\",\"AGENTS.md\",\"docs/offline-assets.md\",\"docs/status.md\",\"docs/plan.md\",\"docs/memory.md\",\"src/platform/vita/aot_main.c\",\"src/aot/runtime/fs.c\",\"tools/vita/gen_game.py\"):\n p=Path(rel);b=p.read_bytes();s=p.stat();R.append({\"path\":rel,\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"mtime_ns\":s.st_mtime_ns})\nfor rel,name in ((\"build/vita-offline-assets-v1/native-m24d-v2/summary.json\",\"build-summary.json\"),(\"build/vita-offline-assets-v1/native-m24d-v2/manifest.jsonl\",\"build-manifest.jsonl\"),(\"/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts/e5105950-7f92-48f5-89c6-0040a52fb270_heavy_output.md\",\"docs-writer.md\")):\n b=Path(rel).read_bytes()\n with (out/name).open(\"xb\") as f:f.write(b)\n R.append({\"source\":rel,\"copy\":str(out/name),\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest()})\nwith (out/\"receipt.json\").open(\"x\") as f:json.dump(R,f,indent=2)\nprint(\"Complete texture-subset build evidence only. Partial/uncompiled production aot_main and rejected romfs.c/h remain WIP, not this tool/doc commit. Native payloads, ZIP and original extracted bytes are not staged.\")\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-12T15:19:03.289982Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

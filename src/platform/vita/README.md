@@ -21,6 +21,8 @@
 | `memprobe/` | 独立内存探针 VPK（`make -C` 手动） | 无根 target 调用 |
 | `debug_ui.[ch]`、`native_arbiter.[ch]` | 未接线的实验源码 | 保留，不编入 |
 
-程序入口当前不是游戏启动：v64 诊断场景。下一准备项是现有 RomFS storage 与生产 boot 监管（未实施），
-之后才切回 `rt_boot_start`；见[计划](../../../docs/plan.md)。
+程序入口当前默认是生产 boot 监管候选（`rt_boot_start`＋main 结束／BUSY／RELEASED／owner／NPDM
+监管；**未 SDK 验证**）；`MHGU_DIAGNOSTIC_SCENE_LINK=1` 是 v64 诊断场景。下一队列是离线各类型
+converter → 定位真实 ARC／TEX 入口与直接文件 HLE → 接原版 boot／CG／声音／菜单；见[计划](../../../docs/plan.md)。
+原版 romfs 只作开发机离线输入，端上只直接读转换文件；PSV 不读／挂载／构造 RomFS 镜像。
 图形与纹理约束见[图形路线](../../../docs/graphics.md) 与 [纹理路线](../../../docs/textures.md)。

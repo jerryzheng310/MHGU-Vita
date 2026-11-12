@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-offline-assets-v1/policy-change-before-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json\nD=Path(\"build/vita-offline-assets-v1/before-policy-change\");D.mkdir(parents=True,exist_ok=False);R=[]\npaths=(\"src/platform/vita/aot_main.c\",\"src/aot/runtime/fs.c\",\"src/aot/runtime/romfs.c\",\"src/aot/include/romfs.h\",\"tools/vita/gen_game.py\",\"AGENTS.md\",\"README.md\",\"docs/README.md\",\"docs/status.md\",\"docs/plan.md\",\"docs/decisions.md\",\"docs/memory.md\",\"docs/mhgu-recomp-reuse.md\",\"src/aot/README.md\",\"src/platform/vita/README.md\")\nfor rel in paths:\n p=Path(rel);b=p.read_bytes();s=p.stat();q=D/rel;q.parent.mkdir(parents=True,exist_ok=True)\n with q.open(\"xb\") as f:f.write(b)\n R.append({\"path\":rel,\"snapshot\":str(q),\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"mtime_ns\":s.st_mtime_ns})\nwith (D/\"manifest.json\").open(\"x\") as f:json.dump(R,f,indent=2)\nprint(\"Latest user policy: PSV does not read RomFS; offline original input extraction/conversion, direct prepared files at runtime. Preserve rejected virtual-storage candidate and interrupted build unchanged; no build retry.\")\nprint(\"Interrupted archive terminal record exists:\",Path(\"docs/evidence/vita-production-romfs-v1/archive-v1/result.json\").exists())\nactive=[]\nfor p in Path(\"/proc\").iterdir():\n if not p.name.isdigit():continue\n try:c=(p/\"cmdline\").read_bytes().replace(b\"\\0\",b\" \").decode(errors=\"replace\")\n except OSError:continue\n if \"switch-1.4-v132\" in c and (\"gen_game.py archive\" in c or \"/clang-23 \" in c) and \"python3 -B -c\" not in c:active.append({\"pid\":p.name,\"command\":c[:220]})\nprint(\"Matching build processes:\",json.dumps(active[:16]))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 86278,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-12T14:40:41.088330Z",
+  "finished_utc": "2026-11-12T14:40:41.123822Z",
+  "elapsed_seconds": 0.035077,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 297,
+    "sha256": "a5fa16d778fd3fc865b914ce2585c24a68b6ddeaed1d0ff537f21c38865a4152"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

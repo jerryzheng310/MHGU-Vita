@@ -1,0 +1,39 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-production-romfs-v1/diff-review-v1",
+  "argv": [
+    "git",
+    "diff",
+    "--",
+    "src/platform/vita/aot_main.c",
+    "src/aot/runtime/fs.c",
+    "tools/vita/gen_game.py"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 82891,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-12T14:29:40.951281Z",
+  "finished_utc": "2026-11-12T14:29:40.956065Z",
+  "elapsed_seconds": 0.004344,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 17647,
+    "sha256": "9e3f2c3df876fd831e869183d735f61b29d9774a086491e477e36c77c2832427"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

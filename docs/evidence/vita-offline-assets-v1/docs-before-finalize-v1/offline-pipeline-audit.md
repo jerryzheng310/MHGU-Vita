@@ -1,0 +1,16 @@
+## Result
+结论：可直接跑的入口只有 `asset_store.py extract`（ARC→blobs+TSV，不转换）和 `ubc_pack.py`（固定场景→pack.bin+manifest+header，仅 actor/area）；没有单条 CLI 能完成原版 ROMFS→Vita 直读文件全链。可复用的转换核心是 `ubc_pack.py` 的 `parse_tex`+`nativeize_textures`（仅 BC1/BC3、level0、POT）；CG/BGM/GUI/LMT 只有解析/报告，旧 ZIP 工具分别绑定 raw ROMFS、VPK 或 ETC1。最小下一实现：新增 1 个 `tools/mhxx/vita_assets.py`，单命令提取+TEX 转换+manifest，unsupported 显式，scope 不全 ok 不写 ZIP。
+
+## Evidence
+- ARC：`tools/mhxx/arc.py:62 class Arc`、`:114 def member_data`、`:156 def extract_to`、`:208 def scan_archive`、`:238 def type_magic_table`、`:264 CLI`；`:104 if offset < table_end or offset + comp > len(data):`、`:127 if entry.declared_size > limit:`。实测 `em071_00.arc` `ARC\0 0x11` 621 成员、`stage/m24d/a01.arc` 68（80B entry）；默认 `:43 MAX_MEMBER_SIZE = 32 * 1024 * 1024` 不足 `sa/NX/root.arc` 58,841,740B，`asset_store.py:56 MAX_MEMBER_BYTES = 1 << 28` 才够。
+- dispatch：`asset_store.py:44 MAGIC_KIND`、`:59 def kind_of`（未知→`th<hash>`，不猜）、`:198 def cmd_extract`（blobs/+extract.tsv）、`:228 --type`；`arc.py:203 iter_arcs` 只 `*.arc`，松散 `.gui/.mp4/.tex` 不在内。
+- TEX：`ubc_pack.py:191 TEX_FORMAT_NAME = {TEX_FORMAT_BC3: ('BC3', 1.0), TEX_FORMAT_BC1: ('BC1', 0.5)}`（`:189-190` 为 0x17/0x13）、`:498 def parse_tex`（GOB→tight）、`:2588 def nativeize_textures`（tight→GXM swizzle+roundtrip+bit3）、`:523 if format_id not in TEX_FORMAT_NAME:`（其他格式拒）；仅 level0。
+- pack：`ubc_pack.py:116 ENEMY_ARC = 'enemy/em071_00.arc'`、`:119 STAGE_ARC = 'stage/m24d/a01.arc'`；`:3334 if len(monster.verts) != 10512:`、`:3354 if len(members) != 5:`；`:3274 def main` 只写 `pack.bin`/`manifest.json`/`scene_pack_data.h`（`:3661`），无 ZIP/成员选择→只选 actor/area。
+- 其他：CG 无解码（`src/aot/hle/movie.c:4 // decodes NO video`）；BGM 无工具；GUI 仅解析/转储（`gui_gfd.py:548 def main`，`--dump-section`）；LMT 仅报告（`switch_lmt.py:57 NOT proven (do not treat as animation playback)`）。`etc1_convert.py:85` 仅 ETC1、需 `--format-map`/clang；`docs/textures.md:70` 判 ETC1 为历史，不能当 BC 入口。
+- ZIP/ROMFS：`make_resource_package.py:9 ...{main,...,romfs/...}` 打 raw ROMFS+exefs，仍要设备 RomFS；v2 `:215 if not vpk.is_file():` 要 VPK；v3 `:2 Pack ONLY the ETC1 conversion store` + `:70 EXPECTED_BLOBS = 33_059` 硬编码。镜像参考 `extract_romfs.py:91 image = output / "updated/romfs.bin"`，无 CLI、用 hactool→外部前置。
+
+**最小实现（1 新文件，0 改现有；解耦则 2 文件）**：`tools/mhxx/vita_assets.py build --romfs <updated/romfs> --out <new> [--scope tex] [--zip]`。一次 `iter_arcs`+`Arc.member_data`（256MiB cap）；`kind_of` 分流；仅 `parse_tex`+`nativeize_textures` 成功者写 `native/textures/<sha16>.bc1|bc3`，追加 `manifest.jsonl`（source arc/member、raw/linear/gxm sha、bytes、format、w/h、levels、layout_profile、flags、output）；非 TEX/失败 TEX 写 `status:"unsupported"+reason`，不复制原件。`ok` 行只对应实际写出的 output 并回读 sha；未知 TEX format/BGM/CG codec 不转码，只标 unsupported；不新建测试框架。scope 内全 `ok` 且至少 1 输出才写 `native-tex.zip`（STORED、`testzip`+成员数+逐行 output sha 回读）；否则 `complete:false`、`game_complete:false`、exit 90、无 `.zip`。source 只读、out 新建、无 VPK、不解析镜像、不写 pack.bin/scene_pack_data.h。
+
+## Open questions
+- 首版 scope：推荐 `tex`（BC1/BC3 可完整交付）；若要求全类型，CG/BGM/GUI/LMT 无转换器，只能 `complete:false`。
+- 输出命名：推荐 content-hash 扁平 `textures/<sha16>...`+manifest；保留原 arc/member 路径会增碰撞/长路径风险。

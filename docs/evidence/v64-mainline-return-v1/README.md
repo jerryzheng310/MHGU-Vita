@@ -16,7 +16,10 @@
 
 - v64 实机验收：[vita-native-scene-accepted-v64-v1](../vita-native-scene-accepted-v64-v1/README.md)。
 - 历史归档说明：[docs/archive/README.md](../../archive/README.md)。
-- 活动主线：原版 CG → 可操作原版菜单；RomFS storage 与生产 boot 监管仍是准备项，未实施。
+- 活动主线：离线各类型 converter → 定位真实 ARC／TEX 资源入口与直接文件 HLE → 接原版
+  boot／CG／声音／菜单；下一正常实机仍是完整原版 CG → 可操作原版菜单（含音效）。
+- 原版 romfs 只作开发机离线输入，端上只直接读转换文件；虚拟 RomFS 候选已撤回，archive132
+  仅 started、无结果，见[已撤回候选](../vita-production-romfs-v1/README.md)。
 
 ## 边界
 

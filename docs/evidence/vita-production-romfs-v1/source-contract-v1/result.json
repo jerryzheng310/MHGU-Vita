@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-production-romfs-v1/source-contract-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport ast,hashlib,re,json,subprocess\nbase=Path(\"build/vita-mainline-return-v1/mainline-source-before\");root=Path(\"docs/evidence/static-native/engine-entry-chain-v1/aot-fs-final-review-v2/actual-source-doc17\");R=[]\nfor rel,h in ((\"src/platform/vita/aot_main.c\",\"83592688e15b99e53efc58a4b6438128f47b6b3b6796c385589b496431e41f82\"),(\"src/aot/runtime/fs.c\",\"664bc55009c0227c0ad94e4384ecb3e39184665837bd8d9fea649a1f6bd18920\"),(\"src/aot/runtime/romfs.c\",\"e981d28c97ab7df87316edf547dc2d743fecac84913ed9cb41cafd02203b5690\"),(\"src/aot/include/romfs.h\",\"0ded575474b672f5bc09550120fa7375d953be8efddab679778dc3e98d2dcb27\"),(\"tools/vita/gen_game.py\",\"5a5402bab727dad84862535121020eb99b28b048bdabcf3607c3049d16b16126\")):\n p=Path(rel);b=p.read_bytes();assert hashlib.sha256(b).hexdigest()==h,rel;R.append({\"path\":rel,\"sha256\":h,\"bytes\":len(b),\"mtime_ns\":p.stat().st_mtime_ns})\nfor rel in (\"src/aot/runtime/romfs.c\",\"src/aot/include/romfs.h\"):assert Path(rel).read_bytes()==(root/rel).read_bytes()\ndef mains(s):return re.findall(r\"^int main\\(void\\)\\n\\{[\\s\\S]*?^}\\n\",s,re.M)\na=Path(\"src/platform/vita/aot_main.c\").read_text();old=(base/\"src/platform/vita/aot_main.c\").read_text();assert len(mains(a))==2 and mains(a)[0]==mains(old)[0]\nfs=Path(\"src/aot/runtime/fs.c\").read_text();ofs=(base/\"src/aot/runtime/fs.c\").read_text();start=\"// ------------------------------------------------------------------ native host-directory filesystem\";end=\"static pthread_mutex_t g_root_lock\";assert fs.split(start,1)[1].split(end,1)[0]==ofs.split(start,1)[1].split(end,1)[0]\ncase=fs.split(\"case 202:\",1)[1].split(\"case 1005:\",1)[0];assert \"FS_IO_ERROR\" in case and \"open_romfs_storage\" not in case\nx=ast.parse((base/\"tools/vita/gen_game.py\").read_text());y=ast.parse(Path(\"tools/vita/gen_game.py\").read_text());targets={\"NATIVE_SRCS\",\"NATIVE_STRICT\",\"RUNTIME_HEADERS\"}\nfor n in y.body:\n if isinstance(n,ast.Assign) and isinstance(n.targets[0],ast.Name) and n.targets[0].id in targets:n.value.elts=[v for v in n.value.elts if not (isinstance(v,ast.Constant) and v.value in (\"src/aot/runtime/romfs.c\",\"src/aot/include/romfs.h\"))]\nassert ast.dump(x)==ast.dump(y)\nsubprocess.run([\"git\",\"diff\",\"--exit-code\",\"HEAD\",\"--\",\"src/platform/vita/gxm_scene.c\",\"src/platform/vita/gxm_scene.h\",\"src/platform/vita/debug_ui_gxp.h\",\"src/platform/vita/calibration_tri_gxp.h\",\"src/platform/vita/native_gxm.c\",\"src/platform/vita/native_arbiter.c\",\"src/platform/vita/native_arbiter.h\",\"src/aot/runtime/boot.c\",\"src/aot/runtime/kernel.c\",\"src/aot/runtime/ipc.c\"],check=True)\nwith Path(\"docs/evidence/vita-production-romfs-v1/source-contract-v1/sources.json\").open(\"x\") as f:json.dump(R,f,indent=2)\nprint(\"PASS static: restored romfs byte exact; hostFS transactional region untouched; diag main exact;202 error only; generator AST only three list entries changed; renderer/boot/kernel/IPC/paused arbiter untouched. Runtime and entry call proofs pending SDK build.\")\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 83563,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-12T14:31:23.248710Z",
+  "finished_utc": "2026-11-12T14:31:23.365622Z",
+  "elapsed_seconds": 0.116476,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 258,
+    "sha256": "e22eb06077545d1ce05302ab840d850ca87c3744dca5b980b51049e57546f90f"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

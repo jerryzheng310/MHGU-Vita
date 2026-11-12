@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-offline-assets-v1/final-review-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json,re,subprocess\nfiles=[\"AGENTS.md\",\"README.md\",\"docs/README.md\",\"docs/status.md\",\"docs/plan.md\",\"docs/decisions.md\",\"docs/memory.md\",\"docs/mhgu-recomp-reuse.md\",\"docs/offline-assets.md\",\"docs/vita-smoke-test.md\",\"docs/compatibility/README.md\",\"docs/archive/README.md\",\"src/aot/README.md\",\"src/platform/vita/README.md\",\"docs/evidence/v64-mainline-return-v1/README.md\",\"docs/evidence/vita-offline-assets-v1/README.md\",\"docs/evidence/vita-production-romfs-v1/README.md\"]\nbad=[]\nfor rel in files:\n p=Path(rel)\n for link in re.findall(r\"(?<!!)\\[[^\\]]*\\]\\(([^)]+)\\)\",p.read_text()):\n  target=link.split(\"#\",1)[0]\n  if target and not re.match(r\"^[a-zA-Z][a-zA-Z0-9+.-]*:\",target) and not (p.parent/target).exists():bad.append((rel,link))\nassert not bad,bad\nassert hashlib.sha256(Path(\"tools/mhxx/vita_assets.py\").read_bytes()).hexdigest()==\"33f2cfe9ea96baac96e85a7a11ab7939a2be00868fd26e0436387215f5111b52\"\nassert Path(\"docs/archive/memory-before-offline-policy.md\").read_bytes().split(b\"\\n\\n\",1)[1]==Path(\"build/vita-offline-assets-v1/docs-before-finalize/docs/memory.md\").read_bytes()\nfor rel in (\"src/aot/runtime/fs.c\",\"tools/vita/gen_game.py\"):assert Path(rel).read_bytes()==(Path(\"build/vita-mainline-return-v1/mainline-source-before\")/rel).read_bytes()\nassert not Path(\"docs/evidence/vita-production-romfs-v1/archive-v1/result.json\").exists()\nassert \"\u51c6\u5907\u6838\u5bf9\uff0f\u6062\u590d\" not in Path(\"docs/plan.md\").read_text() and \"\u4e0d\u88ab\u62d2\u7edd\u662f\u786c\u8981\u6c42\" not in Path(\"docs/memory.md\").read_text()\nsubprocess.run([\"git\",\"diff\",\"--exit-code\",\"HEAD\",\"--\",\"src/platform/vita/gxm_scene.c\",\"src/platform/vita/gxm_scene.h\",\"src/platform/vita/native_gxm.c\",\"src/platform/vita/debug_ui_gxp.h\",\"src/platform/vita/calibration_tri_gxp.h\"],check=True)\nsubprocess.run([\"git\",\"diff\",\"--check\",\"--\"]+files+[\"tools/mhxx/vita_assets.py\"],check=True)\nprint(\"PASS:17 active/readme doc file links; source SHA; archived memory body exact; no virtualRomFS source/build-list integration; cancelled132 no fabricated result; accepted scene untouched. No SDK build retry, no functional-game acceptance, no LSP-clean claim.\")\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 103281,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-12T15:18:09.066382Z",
+  "finished_utc": "2026-11-12T15:18:09.121449Z",
+  "elapsed_seconds": 0.054665,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 257,
+    "sha256": "112a843328ffafdb29520f442b653dac28b57123547719d7a19a25dd1ae8997f"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

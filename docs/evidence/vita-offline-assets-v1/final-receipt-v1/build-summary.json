@@ -1,0 +1,62 @@
+{
+  "errors": 0,
+  "fatalError": null,
+  "gameComplete": false,
+  "gameCompleteReason": "only the selected subset is converted; no full-game converter matrix and no runtime loader acceptance",
+  "hleSeam": {
+    "implemented": false,
+    "note": "payload+metadata must be read by a Vita loader and passed to sceGxmTextureInitSwizzled; no ROMFS mount or device-side parsing",
+    "runtimeLoader": "pending"
+  },
+  "identities": 68,
+  "native": {
+    "bytes": 16103936,
+    "files": 43,
+    "textures": 43
+  },
+  "out": "/root/MHGU-Vita/build/vita-offline-assets-v1/native-m24d-v2",
+  "romfs": "/root/MHGU-Vita/references/repacks/switch_pack/updated/romfs",
+  "schema": "mhxx-vita-assets/1",
+  "scopeComplete": true,
+  "selection": {
+    "arcCount": 1,
+    "arcs": [
+      "nativeNX/arc/stage/m24d/a01.arc"
+    ],
+    "looseSelected": 0,
+    "mode": "arc-subset",
+    "scope": "textures"
+  },
+  "source": {
+    "arcsAvailable": 14511,
+    "arcsProcessed": 1,
+    "arcsSelected": 1,
+    "extractedBytes": 24141229,
+    "extractedFiles": 68,
+    "files": 35531,
+    "looseAvailable": 21020,
+    "looseProcessed": 0,
+    "looseSelected": 0,
+    "membersRead": 68,
+    "readBytes": 24141229
+  },
+  "status": {
+    "converted": 43,
+    "failed": 0,
+    "out_of_scope": 25,
+    "unsupported": 0
+  },
+  "targetBytes": 16103936,
+  "tool": "tools/mhxx/vita_assets.py",
+  "zip": {
+    "bytes": 16148981,
+    "entries": 45,
+    "gameComplete": false,
+    "nativeFiles": 43,
+    "path": "native-assets.zip",
+    "requested": true,
+    "scope": "textures",
+    "scopeComplete": true,
+    "written": true
+  }
+}

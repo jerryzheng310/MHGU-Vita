@@ -1,0 +1,1 @@
+PASS static: restored romfs byte exact; hostFS transactional region untouched; diag main exact;202 error only; generator AST only three list entries changed; renderer/boot/kernel/IPC/paused arbiter untouched. Runtime and entry call proofs pending SDK build.

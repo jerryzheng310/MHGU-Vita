@@ -1,0 +1,74 @@
+[
+  {
+    "path": "tools/mhxx/vita_assets.py",
+    "bytes": 24586,
+    "sha256": "33f2cfe9ea96baac96e85a7a11ab7939a2be00868fd26e0436387215f5111b52",
+    "mtime_ns": 1794495605022157853
+  },
+  {
+    "path": "AGENTS.md",
+    "bytes": 6866,
+    "sha256": "dc7847cf5fec57530c77c705f9a4faffcd631fd626dc94b41e8c6578aa4febaa",
+    "mtime_ns": 1794494462598192921
+  },
+  {
+    "path": "docs/offline-assets.md",
+    "bytes": 3980,
+    "sha256": "6997f967ff527877e846e45b1c22274233dc4d63590b81c6b349cd654de3a836",
+    "mtime_ns": 1794496432013132467
+  },
+  {
+    "path": "docs/status.md",
+    "bytes": 8536,
+    "sha256": "a613590a6b3f17051ce2a9b7a9b5bdaf39de480a9999e73169337fb021c15839",
+    "mtime_ns": 1794496413307133042
+  },
+  {
+    "path": "docs/plan.md",
+    "bytes": 2743,
+    "sha256": "1de8d453e07c9f696eb5871a6aecd9c5d47ade33ccb35a54536737c9a15a6bc4",
+    "mtime_ns": 1794496413307133042
+  },
+  {
+    "path": "docs/memory.md",
+    "bytes": 2205,
+    "sha256": "2720296d0b93afe6c2bab0847ad1d834f116e53bec4109676d3d954f112003f8",
+    "mtime_ns": 1794496640192126077
+  },
+  {
+    "path": "src/platform/vita/aot_main.c",
+    "bytes": 17967,
+    "sha256": "83592688e15b99e53efc58a4b6438128f47b6b3b6796c385589b496431e41f82",
+    "mtime_ns": 1794493566346220433
+  },
+  {
+    "path": "src/aot/runtime/fs.c",
+    "bytes": 73059,
+    "sha256": "2ed2cb5e43a79dbc316650f2c6cab150f93d47b0c48dd3fb6a4e6e26719a5381",
+    "mtime_ns": 1794494573706366486
+  },
+  {
+    "path": "tools/vita/gen_game.py",
+    "bytes": 87749,
+    "sha256": "7210429bff431273dbfe5fecf4c5e83e63ac7eba87dfa3bf69ab0a9bd498899a",
+    "mtime_ns": 1794494575472283377
+  },
+  {
+    "source": "build/vita-offline-assets-v1/native-m24d-v2/summary.json",
+    "copy": "docs/evidence/vita-offline-assets-v1/final-receipt-v1/build-summary.json",
+    "bytes": 1595,
+    "sha256": "307fb5848066eed89316a39180d912d66a8c479868f9b6df31db8be9fb3cb51a"
+  },
+  {
+    "source": "build/vita-offline-assets-v1/native-m24d-v2/manifest.jsonl",
+    "copy": "docs/evidence/vita-offline-assets-v1/final-receipt-v1/build-manifest.jsonl",
+    "bytes": 65558,
+    "sha256": "fa330e1bc04eb361a4f0ee2da5139d3ba8dc9987d30d9fa6b641532d0f9fd68b"
+  },
+  {
+    "source": "/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts/e5105950-7f92-48f5-89c6-0040a52fb270_heavy_output.md",
+    "copy": "docs/evidence/vita-offline-assets-v1/final-receipt-v1/docs-writer.md",
+    "bytes": 1986,
+    "sha256": "31c1fb50a24c758b3d515cac091173d45742359a43417717abc22341518e92e7"
+  }
+]

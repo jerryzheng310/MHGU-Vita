@@ -1,0 +1,8 @@
+{
+  "path": "tools/mhxx/vita_assets.py",
+  "snapshot": "build/vita-offline-assets-v1/converter-first-write/vita_assets.py",
+  "bytes": 24385,
+  "sha256": "cc860c942be144ab85d9b8961f385fcd42d01f82481b26aafb10440355a4a0d1",
+  "mtime_ns": 1794495468184162053,
+  "state": "first write checker issues; no execution; no auto retry"
+}

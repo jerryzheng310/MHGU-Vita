@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-offline-assets-v1/final-receipt-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json\nout=Path(\"docs/evidence/vita-offline-assets-v1/final-receipt-v1\");R=[]\nfor rel in (\"tools/mhxx/vita_assets.py\",\"AGENTS.md\",\"docs/offline-assets.md\",\"docs/status.md\",\"docs/plan.md\",\"docs/memory.md\",\"src/platform/vita/aot_main.c\",\"src/aot/runtime/fs.c\",\"tools/vita/gen_game.py\"):\n p=Path(rel);b=p.read_bytes();s=p.stat();R.append({\"path\":rel,\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"mtime_ns\":s.st_mtime_ns})\nfor rel,name in ((\"build/vita-offline-assets-v1/native-m24d-v2/summary.json\",\"build-summary.json\"),(\"build/vita-offline-assets-v1/native-m24d-v2/manifest.jsonl\",\"build-manifest.jsonl\"),(\"/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts/e5105950-7f92-48f5-89c6-0040a52fb270_heavy_output.md\",\"docs-writer.md\")):\n b=Path(rel).read_bytes()\n with (out/name).open(\"xb\") as f:f.write(b)\n R.append({\"source\":rel,\"copy\":str(out/name),\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest()})\nwith (out/\"receipt.json\").open(\"x\") as f:json.dump(R,f,indent=2)\nprint(\"Complete texture-subset build evidence only. Partial/uncompiled production aot_main and rejected romfs.c/h remain WIP, not this tool/doc commit. Native payloads, ZIP and original extracted bytes are not staged.\")\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 103565,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-12T15:19:03.289982Z",
+  "finished_utc": "2026-11-12T15:19:03.320712Z",
+  "elapsed_seconds": 0.030345,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 211,
+    "sha256": "d6ecebecb996891f1ad91d2cafb48ba313933133cc2f77a4774ef6c7b00213ff"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

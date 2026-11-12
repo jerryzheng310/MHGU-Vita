@@ -1,0 +1,3 @@
+Latest user policy: PSV does not read RomFS; offline original input extraction/conversion, direct prepared files at runtime. Preserve rejected virtual-storage candidate and interrupted build unchanged; no build retry.
+Interrupted archive terminal record exists: False
+Matching build processes: []

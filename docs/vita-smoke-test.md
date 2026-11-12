@@ -20,8 +20,16 @@
 
 结果须说明来自实体 PSV、Vita3K 还是主机；不以构建成功、日志行或测试数替代画面／声音／操作确认。逐项场景含义见 [单屏与输入](psv-interaction-spec.md)、[要求](requirements.md)。
 
-## 资源与日志（交付方式不变）
+## 离线资源与日志
 
-资源根 `ux0:/data/mhxx/data`，日志与状态在父目录 `ux0:data/mhxx/runtime.log`、`ux0:data/mhxx/runtime_state.json`。把解压出的顶层 `data` 目录按层级合并到 ux0 根，不要多套一层 `data`、不要扁平化 `romfs/`；同名资源先备份，**不要删除整个 `mhxx` 父目录**。程序 VPK 与纯资源 ZIP 分开交付，资源包不夹带 VPK，用户原始资源不进 VPK。回传完整原始文件，不只截成功行、不清除失败。
+资源根仍为 `ux0:/data/mhxx/data`。原版 romfs 仅是开发机脚本输入；PSV 不读取、挂载或构造虚拟 RomFS，
+只读取转换文件与索引。程序 VPK 与转换资源 ZIP 分开；原始资源不进 VPK，也不要求 PSV 自行解包转换。
+完整资源包与原版资源加载接缝尚未就绪；当前纹理子集 ZIP 不是原版 CG／菜单候选，不要求装机试用。
+具体部署层级以完成后的原生 loader 与该版资源清单为准，不能继续沿用旧 `romfs/` 部署说明。
+同名资源先备份，已有原件／历史日志保留，**不要删除整个 `mhxx` 父目录**。
+
+v64 与当前 AOT 入口记录 `ux0:/data/mhxx/aot.log`，回传完整原始文件，不只截成功行、不清除失败。
+旧 `runtime.log`／`runtime_state.json` 只对应旧入口，不当作当前 AOT 日志要求。路线与实际边界见
+[离线资源](offline-assets.md)、[状态](status.md)。
 
 `build/vita-deploy/` 下的历史包只绑定当时那份源码，不是菜单候选，也不要求重测；追溯入口见 [当前决定](decisions.md) 与 `git log`。

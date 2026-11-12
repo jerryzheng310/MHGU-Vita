@@ -1,0 +1,1 @@
+Complete texture-subset build evidence only. Partial/uncompiled production aot_main and rejected romfs.c/h remain WIP, not this tool/doc commit. Native payloads, ZIP and original extracted bytes are not staged.

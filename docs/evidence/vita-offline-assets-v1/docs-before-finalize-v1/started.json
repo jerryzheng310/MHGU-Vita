@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport json,hashlib\nD=Path(\"build/vita-offline-assets-v1/docs-before-finalize\");D.mkdir(parents=True,exist_ok=False);R=[]\npaths=(\"README.md\",\"docs/README.md\",\"docs/status.md\",\"docs/plan.md\",\"docs/decisions.md\",\"docs/memory.md\",\"docs/mhgu-recomp-reuse.md\",\"src/aot/README.md\",\"src/platform/vita/README.md\",\"docs/archive/README.md\",\"docs/offline-assets.md\",\"docs/evidence/v64-mainline-return-v1/README.md\",\"docs/compatibility/README.md\")\nfor rel in paths:\n p=Path(rel);b=p.read_bytes();s=p.stat();q=D/rel;q.parent.mkdir(parents=True,exist_ok=True)\n with q.open(\"xb\") as f:f.write(b)\n R.append({\"path\":rel,\"snapshot\":str(q),\"sha256\":hashlib.sha256(b).hexdigest(),\"bytes\":len(b),\"mtime_ns\":s.st_mtime_ns})\nmem=(D/\"docs/memory.md\").read_bytes();q=Path(\"docs/archive/memory-before-offline-policy.md\");prefix=(\"<!-- HISTORICAL SNAPSHOT, NOT CURRENT INSTRUCTIONS. Original docs/memory.md before offline-only policy consolidation. Relative links resolve from original docs/. SHA256 \"+hashlib.sha256(mem).hexdigest()+\" -->\\n\\n\").encode()\nwith q.open(\"xb\") as f:f.write(prefix+mem)\nassert q.read_bytes().split(b\"\\n\\n\",1)[1]==mem\nwith (D/\"manifest.json\").open(\"x\") as f:json.dump(R,f,indent=2)\nout=Path(\"docs/evidence/vita-offline-assets-v1/docs-before-finalize-v1\");A=Path(\"/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts\")\nfor name,rid,agent in ((\"withdraw-writer.md\",\"390ebcac-fb6b-4c8b-a361-3a5953d7bfb2\",\"heavy\"),(\"offline-pipeline-audit.md\",\"045c5372-ba3c-41b7-a0c7-3cb1fb14404c\",\"heavy\"),(\"fs-seam-audit.md\",\"f5be26c4-fe35-4c93-a6d7-084e3fc32bd1\",\"heavy\"),(\"converter-writer.md\",\"88dd9455-04b2-4b4b-8fe1-998df328f145\",\"heavy\"),(\"sdk-file-abi-review.md\",\"905a8027-5533-4282-abb1-8bd8fa33a8e4\",\"reviewer\")):\n p=A/(rid+\"_\"+agent+\"_output.md\")\n with (out/name).open(\"xb\") as f:f.write(p.read_bytes())\nprint(\"Saved13 actual docs before final policy alignment; old memory body byte-exact archived. Raw reports retained; cp/git-status deviation in withdrawal report is not represented as process compliance. ABI is evidence for later hook work, not resource-loader implementation.\")\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-12T15:09:30.219777Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

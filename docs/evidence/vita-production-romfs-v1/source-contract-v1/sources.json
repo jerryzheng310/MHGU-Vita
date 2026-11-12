@@ -1,0 +1,32 @@
+[
+  {
+    "path": "src/platform/vita/aot_main.c",
+    "sha256": "83592688e15b99e53efc58a4b6438128f47b6b3b6796c385589b496431e41f82",
+    "bytes": 17967,
+    "mtime_ns": 1794493566346220433
+  },
+  {
+    "path": "src/aot/runtime/fs.c",
+    "sha256": "664bc55009c0227c0ad94e4384ecb3e39184665837bd8d9fea649a1f6bd18920",
+    "bytes": 75511,
+    "mtime_ns": 1794493551115220900
+  },
+  {
+    "path": "src/aot/runtime/romfs.c",
+    "sha256": "e981d28c97ab7df87316edf547dc2d743fecac84913ed9cb41cafd02203b5690",
+    "bytes": 23591,
+    "mtime_ns": 1794493537368201546
+  },
+  {
+    "path": "src/aot/include/romfs.h",
+    "sha256": "0ded575474b672f5bc09550120fa7375d953be8efddab679778dc3e98d2dcb27",
+    "bytes": 1666,
+    "mtime_ns": 1794493537369054917
+  },
+  {
+    "path": "tools/vita/gen_game.py",
+    "sha256": "5a5402bab727dad84862535121020eb99b28b048bdabcf3607c3049d16b16126",
+    "bytes": 87862,
+    "mtime_ns": 1794493584330219881
+  }
+]

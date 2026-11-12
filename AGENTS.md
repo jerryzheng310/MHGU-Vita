@@ -10,7 +10,8 @@
 - **匹配的输入已经找到**：`references/repacks/switch_pack/updated/exefs/{main,sdk,main.npdm}`（main 完整 BuildID `fb08f1d20fd1204fe7070672777f869b00000000000000000000000000000000`，元数据 `references/repacks/switch_pack/modules.json`），资源在 `references/repacks/switch_pack/updated/romfs/nativeNX/`。所有用户原件保留，不主动改或删。
 - 判断“是不是解释器”看实际执行路径，不看外形：寄存器上下文、guest 地址访问、静态函数表属 AOT ABI，不构成解释器证据。生产禁止 JIT、运行时取指／解码、逐指令 PC 分派；基准里可选的 `runtime/interp.c` 回退在 **Vita 生产必须不链接／关闭**。现存的旧解码执行后端只是待替换产物，不再是产品主线。
 - 交付目标不变：**原版 CG → 原版菜单 → 选档 → 建角 → 进村**，含 CG 音画同步、菜单／村庄 BGM 与必要音效、原版 UI 与真实 GPU。图形由 PSV GPU／原生 GXM 承担，shader 本项目重写，不用 CPU 软件渲染或自制菜单冒充；以 Switch 原版单屏 UI 为基准，不自造 UI。
-- 资源根 `ux0:/data/mhxx/data`，日志／状态在父目录 `ux0:data/mhxx`（只是目录名，不表示任何外部系统依赖）；程序 VPK 与纯资源 ZIP 分开交付，用户原始资源不进 VPK。路径与打包边界本轮不改。
+- **资源只走离线转换→端上直接文件读取**（用户最新决定）：原版 romfs 只作开发机脚本输入，脚本解包／转换并生成运行时索引；PSV 不读取或挂载原版 RomFS，也不构造虚拟 RomFS 镜像。不可用“镜像表在RAM、payload是松散文件”绕回 RomFS storage 路线。端上读取转换后的文件，Switch 调用协议由适配接缝保持；未知资源格式明确报未支持，不假转换／假成功。
+- 资源根 `ux0:/data/mhxx/data`，日志／状态在父目录 `ux0:data/mhxx`（只是目录名，不表示任何外部系统依赖）；程序 VPK 与转换资源 ZIP 分开交付，用户原始资源不进 VPK，也不要求 PSV 自行解包转换。路径与打包边界不改。
 
 ## 2. 分工与验收
 

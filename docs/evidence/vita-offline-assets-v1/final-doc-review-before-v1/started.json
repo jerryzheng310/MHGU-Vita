@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json\nD=Path(\"build/vita-offline-assets-v1/final-doc-review-before\");D.mkdir(parents=True,exist_ok=False);R=[]\nfor rel in (\"docs/vita-smoke-test.md\",\"docs/memory.md\"):\n p=Path(rel);b=p.read_bytes();s=p.stat();q=D/p.name\n with q.open(\"xb\") as f:f.write(b)\n R.append({\"path\":rel,\"snapshot\":str(q),\"bytes\":len(b),\"mtime_ns\":s.st_mtime_ns,\"sha256\":hashlib.sha256(b).hexdigest()})\nwith (D/\"manifest.json\").open(\"x\") as f:json.dump(R,f,indent=2)\nprint(\"Parent GO: align stale smoke deployment paragraph with offline-only current policy, preserve legacy files; distinguish PB1MiB config from unmeasured driver costs. No code changes.\")\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-12T15:16:52.876602Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}
