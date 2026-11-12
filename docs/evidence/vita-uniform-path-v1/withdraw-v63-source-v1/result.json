@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-uniform-path-v1/withdraw-v63-source-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json,shutil\npaths=(\"src/platform/vita/gxm_scene.c\",\"src/platform/vita/gxm_scene.h\",\"src/platform/vita/aot_main.c\")\nbefore={x[\"path\"]:x for x in json.loads(Path(\"build/vita-scene/uniform-path-v1/before-fix/manifest.json\").read_text())};current={x[\"path\"]:x for x in json.loads(Path(\"build/vita-scene/uniform-path-v1/before-withdraw-v63/manifest.json\").read_text())};jobs=[]\nfor rel in paths:\n p=Path(rel);q=Path(before[rel][\"snapshot\"]);assert hashlib.sha256(p.read_bytes()).hexdigest()==current[rel][\"sha256\"],\"Current source changed: \"+rel;assert hashlib.sha256(q.read_bytes()).hexdigest()==before[rel][\"sha256\"],\"Snapshot changed: \"+rel;jobs.append((p,q,before[rel][\"sha256\"]))\nR=[]\nfor p,q,wanted in jobs:\n shutil.copyfile(q,p);h=hashlib.sha256(p.read_bytes()).hexdigest();assert h==wanted;R.append({\"path\":str(p),\"restored_from_actual_snapshot\":str(q),\"sha256\":h,\"mtime_ns\":p.stat().st_mtime_ns})\nvpk=Path(\"build/vita-vpk/experimental-v103/MHGU-Scene62.vpk\");h=hashlib.sha256(vpk.read_bytes()).hexdigest();assert h==\"1c8a8f99e74a7c767ae9704a8a749cb8e2b108b98a835e53689055e62cca3b59\"\nsrc=Path(paths[0]).read_text();assert \"gs_uniform_bind(\" not in src and \"s_tri_mvp_fp\" not in src and \"#define GS_UBUF_BYTES 0x4000u\" in src;assert \"aot diagnostic-v62\" in Path(paths[2]).read_text()\nr={\"authorization\":\"Parent exact-byte withdrawal of proven regressive v63, after current source hash/WIP check and fresh actual backups; not an automatic rollback or whole-repo reset\",\"restored\":R,\"original_v62_vpk\":str(vpk),\"vpk_sha256\":h,\"new_package_created\":False,\"failed_v63_preserved\":True}\nwith Path(\"docs/evidence/vita-uniform-path-v1/withdraw-v63-source-v1/restoration.json\").open(\"x\") as f:json.dump(r,f,indent=2)\nprint(json.dumps(r,indent=2))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 44993,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-12T12:23:33.525696Z",
+  "finished_utc": "2026-11-12T12:23:33.598287Z",
+  "elapsed_seconds": 0.072162,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 1323,
+    "sha256": "80ad1c417313c07ff0b4057c9b004b0ef22efae3bb7fa7b24304ec452aa86339"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

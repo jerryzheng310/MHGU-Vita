@@ -29,10 +29,10 @@ BC4/BC5/BC7不包含在当前场景支持范围。
   Scene59 PSV仍黑、模拟器正常却同报清屏采样，旧回读不能单独证明原生GPU无输出。
   Scene60 Fill RAW32请求被实机UNSUPPORTED拒绝，校准未成立；Scene61仅将Fill改为目标一致typed ABGR，Copy仍RAW32。
   v61实机绿块可见且1024/1024回读一致，控制链路通过，原3D仍黑。v62只加独立自写无纹理／uniform青三角，原shader不改。
-  v62实机该青三角也可见，且左上采样读回FFFFFF00；故无uniform／纹理的3D路径已通，原55Draw仍零像素。
-  v63把原Draw的uniform改按参数真实containerIndex交付（0仍走default UB），并加原VP＋恒色FS判别三角，待实机。
+  v62实机该青三角也可见且左上采样读回FFFFFF00；独立3D控制有正向证据，原场景仍不可见，不扩大成全帧零像素证明。
+  v63错误容器假设导致本地拒绝container14、首帧SCENE FAILED，已撤回绑定改动／中心控制并恢复v62实际源码。
   纹理工具／header／完整pack仍与v56相同；**初始化成功或校准标记通过都不等于纹理画面验收**。
-  见[uniform容器交付](evidence/vita-uniform-path-v1/README.md)、[独立3D控制](evidence/vita-triangle-calibration-v1/README.md)、[typed Fill校准](evidence/vita-calibration-v1/README-v61.md)、[UBC证据](evidence/vita-ubc-hardware-v1/README.md)。
+  见[v63回归撤回](evidence/vita-uniform-path-v1/v63-regression-capture-v1/README.md)、[独立3D控制](evidence/vita-triangle-calibration-v1/README.md)、[typed Fill校准](evidence/vita-calibration-v1/README-v61.md)、[UBC证据](evidence/vita-ubc-hardware-v1/README.md)。
   以下容量账保留原口径；§7以后是历史探针记录，不是当前实现规范。
 
 ## 1. 结论

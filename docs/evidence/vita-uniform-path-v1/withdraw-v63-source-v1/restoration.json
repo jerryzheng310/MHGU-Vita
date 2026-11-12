@@ -1,0 +1,27 @@
+{
+  "authorization": "Parent exact-byte withdrawal of proven regressive v63, after current source hash/WIP check and fresh actual backups; not an automatic rollback or whole-repo reset",
+  "restored": [
+    {
+      "path": "src/platform/vita/gxm_scene.c",
+      "restored_from_actual_snapshot": "build/vita-scene/uniform-path-v1/before-fix/src/platform/vita/gxm_scene.c",
+      "sha256": "e7e6dfb136c2ebacee7942bfc60ad02ed72c5e74b0b5e320f791bef34ea28e4a",
+      "mtime_ns": 1794486213563629698
+    },
+    {
+      "path": "src/platform/vita/gxm_scene.h",
+      "restored_from_actual_snapshot": "build/vita-scene/uniform-path-v1/before-fix/src/platform/vita/gxm_scene.h",
+      "sha256": "0aad2160a1c7a0d79b8658f4ab21ab969c98a3af21afa4d37ee3d04476867712",
+      "mtime_ns": 1794486213564326537
+    },
+    {
+      "path": "src/platform/vita/aot_main.c",
+      "restored_from_actual_snapshot": "build/vita-scene/uniform-path-v1/before-fix/src/platform/vita/aot_main.c",
+      "sha256": "68a6527979b6adc2c5a1d34d11c6e9ebb8117d612cade9001ad5884627e0cceb",
+      "mtime_ns": 1794486213564481390
+    }
+  ],
+  "original_v62_vpk": "build/vita-vpk/experimental-v103/MHGU-Scene62.vpk",
+  "vpk_sha256": "1c8a8f99e74a7c767ae9704a8a749cb8e2b108b98a835e53689055e62cca3b59",
+  "new_package_created": false,
+  "failed_v63_preserved": true
+}

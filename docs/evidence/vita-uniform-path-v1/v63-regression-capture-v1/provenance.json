@@ -1,0 +1,10 @@
+{
+  "source": "debug/aot.log",
+  "origin": "real PSV per user",
+  "user_report": "实机提示scene fail，模拟器黑屏；v63 introduced regression",
+  "bytes": 31459,
+  "sha256": "fec3470510460ee477771d90b506d5a06a7773777c9446a974ad9660a6969a64",
+  "mtime_ns": 1794486041198451427,
+  "failure": "our v63 helper assumes default container0 and rejects observed mvp/tint container14 before first Draw; code-induced local refusal, not SDK unsupported or original black-screen evidence",
+  "decision": "withdraw v63 candidate; restore exact actual pre-v63 three-file snapshot; retain failed VPK/log/evidence; offer original verified v62 package rather than relabeling a rebuild"
+}

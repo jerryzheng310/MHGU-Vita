@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json,subprocess\nwanted={x[\"path\"]:x for x in json.loads(Path(\"docs/evidence/vita-triangle-calibration-v1/final-receipt-v1/receipt.json\").read_text()) if \"path\" in x}\nfor rel in (\"src/platform/vita/gxm_scene.c\",\"src/platform/vita/gxm_scene.h\",\"src/platform/vita/aot_main.c\",\"build/vita-aot-game/switch-1.4-v129/libmhgugame.a\",\"build/vita-aot-game/diagnostic-scene-v129/mhgugame-native.elf\"):\n p=Path(rel);h=hashlib.sha256()\n with p.open(\"rb\") as f:\n  while b:=f.read(1<<20):h.update(b)\n assert h.hexdigest()==wanted[rel][\"sha256\"],rel\nsubprocess.run([\"git\",\"diff\",\"--exit-code\",\"c833693\",\"--\",\"src/platform/vita/gxm_scene.c\",\"src/platform/vita/gxm_scene.h\",\"src/platform/vita/aot_main.c\"],check=True)\nfor rel,expected in ((\"build/vita-vpk/experimental-v103/MHGU-Scene62.vpk\",\"1c8a8f99e74a7c767ae9704a8a749cb8e2b108b98a835e53689055e62cca3b59\"),(\"build/vita-vpk/experimental-v104/MHGU-Scene63.vpk\",\"78a0137b220b2588ccbb909f1d8d62664cb6340fbc314acca724aceff1e3351f\")):\n assert hashlib.sha256(Path(rel).read_bytes()).hexdigest()==expected,rel\nsubprocess.run([\"git\",\"diff\",\"--check\",\"--\",\"src/platform/vita/gxm_scene.c\",\"src/platform/vita/gxm_scene.h\",\"src/platform/vita/aot_main.c\",\"docs/status.md\",\"docs/graphics.md\",\"docs/textures.md\",\"docs/evidence/vita-uniform-path-v1/README.md\"],check=True)\nprint(\"Restored source exactly matches known v62 commit and actual receipt; retained v62 archive/ELF/package hashes match; failed v63 package preserved. No source WIP or asset changes, no new package/build, no black-screen fix claimed.\")\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-12T12:28:12.266206Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

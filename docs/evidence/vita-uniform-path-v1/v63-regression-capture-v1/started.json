@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json,subprocess\nout=Path(\"docs/evidence/vita-uniform-path-v1/v63-regression-capture-v1\");p=Path(\"debug/aot.log\");b=p.read_bytes();s=p.stat()\nwith (out/\"psv-aot.log\").open(\"xb\") as f:f.write(b)\nassert b\"aot diagnostic-v63\" in b and b\"containerIndex=14 outside SCE_GXM_MAX_UNIFORM_BUFFERS=14\" in b\nr={\"source\":str(p),\"origin\":\"real PSV per user\",\"user_report\":\"\u5b9e\u673a\u63d0\u793ascene fail\uff0c\u6a21\u62df\u5668\u9ed1\u5c4f\uff1bv63 introduced regression\",\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"mtime_ns\":s.st_mtime_ns,\"failure\":\"our v63 helper assumes default container0 and rejects observed mvp/tint container14 before first Draw; code-induced local refusal, not SDK unsupported or original black-screen evidence\",\"decision\":\"withdraw v63 candidate; restore exact actual pre-v63 three-file snapshot; retain failed VPK/log/evidence; offer original verified v62 package rather than relabeling a rebuild\"}\nwith (out/\"provenance.json\").open(\"x\") as f:json.dump(r,f,indent=2,ensure_ascii=False)\nD=Path(\"build/vita-scene/uniform-path-v1/before-withdraw-v63\");D.mkdir(parents=True,exist_ok=False);R=[]\nreceipt=json.loads(Path(\"docs/evidence/vita-uniform-path-v1/final-receipt-v1/receipt.json\").read_text());known={x[\"path\"]:x for x in receipt if \"path\" in x}\nfor rel in (\"src/platform/vita/gxm_scene.c\",\"src/platform/vita/gxm_scene.h\",\"src/platform/vita/aot_main.c\",\"docs/status.md\",\"docs/graphics.md\",\"docs/textures.md\",\"docs/evidence/vita-uniform-path-v1/README.md\"):\n p=Path(rel);b=p.read_bytes();s=p.stat();t=D/rel;t.parent.mkdir(parents=True,exist_ok=True)\n with t.open(\"xb\") as f:f.write(b)\n h=hashlib.sha256(b).hexdigest();R.append({\"path\":rel,\"bytes\":len(b),\"sha256\":h,\"mtime_ns\":s.st_mtime_ns,\"snapshot\":str(t)})\n if rel in known:assert h==known[rel][\"sha256\"],\"Unexpected source divergence; stop: \"+rel\nwith (D/\"manifest.json\").open(\"x\") as f:json.dump(R,f,indent=2)\nprint(subprocess.check_output([\"git\",\"status\",\"--short\",\"--\",\"src/platform/vita/gxm_scene.c\",\"src/platform/vita/gxm_scene.h\",\"src/platform/vita/aot_main.c\"],text=True));print(\"Failure and actual current bytes saved; three sources exactly match v63 receipt, no intervening source WIP detected.\")\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-12T12:22:49.122775Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

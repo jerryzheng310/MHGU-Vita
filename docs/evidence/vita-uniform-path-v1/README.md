@@ -1,12 +1,16 @@
-# Scene63：原 Draw 的 uniform 按真实 container 交付（修复候选）
+# Scene63：uniform绑定候选已撤回（确认引入回归）
+
+**不要继续使用Scene63。** 实机日志确认mvp/tint的containerIndex均14，新helper却把14拒绝为越界，第一帧主动失败。
+这是父未核实默认容器语义就改绑定的错误，不是新的SDK／文件系统问题。以下实现描述保留作失败历史，不是当前规范。
+精确撤回及原始日志见[v63回归记录](v63-regression-capture-v1/README.md)；三源码已逐字恢复v62实际盘面，不发重命名新包。
 
 ## 目标与已知事实
 
 目标是修复实机黑屏。v61/v62 已在真机确认：绿 2D 转移标记、自写无 uniform／无纹理青三角都可见且回读匹配。
-因此平台、LCD、颜色存储、公共光栅状态已排除；原 55 次 Draw 是 rc0 但零像素。
-原程序与青三角的差别只剩 **uniform 交付** 与 **采样器／纹理路径**。
+这些控制证明独立路径可工作，不等价于排除原程序的全部状态／数据问题；原场景肉眼仍黑且采样未见其覆盖，不能扩大成全帧零像素。
+此前把候选硬缩成uniform／纹理两类并直接猜容器0为default，超出了证据。
 
-## 本轮实际改动（修复候选）
+## 历史实现（以下错误绑定路径已全部撤回）
 
 1. 新增唯一 uniform 绑定 helper，替换原 mesh／actor／bones／sky／gizmo 各路径上的
    `Reserve → SetUniformDataF → SetDefaultUniformBuffer` 三段序列（14 个调用点）。
@@ -28,14 +32,12 @@
 未改：原 GXP 字节、原 CG、绿 Fill／probe／双 buffer／四 ring／相机／资产／1 MiB PB、
 stencil／region／viewport／clip 策略、原 55 Draw 顺序与数量。
 
-## 判定方式（一次实机即可）
+## 已作废的判读假设
 
-- **场景出现**：uniform 交付就是根因，此次即修复；随后移除校准控制，回归真实场景验收。
-- **中心青三角可见但场景仍黑**：原顶点程序与 mvp 交付正常 → 缺陷在片元／采样器／纹理／tint 侧，下一轮直接修那一侧。
-- **中心青三角不可见**：原顶点程序或该 uniform 路径仍不对；日志里 `containerIndex` 的真实值与
-  自有 UB 的 set／bind rc 是主证据。
-- 若 `containerIndex` 实测为 0，则本轮不改变 GPU 读取位置（只多日志），此时该包等价于判别实验，
-  不谎称已修复。
+“container0等于default、非0必用显式槽”“画面出现即确认uniform是根因”均未经充分核实，不能继续采用。
+实测container14触发了我方本地拒绝，尚未走到Draw，故这个失败不能用于归因原VP／FP哪一侧。
+此外自有UB按container复用单槽，未完成in-flight每draw数据版本的生命周期论证，不能只改一个容器判断再重发。
+必须先回到受控v62基线，停止叠加绑定猜改。
 
 ## 正式主机记录
 
@@ -56,4 +58,5 @@ LSP 本轮未作为闸门使用（前几轮多次超时），以独立严格 Vit
 - SHA-256 `78a0137b220b2588ccbb909f1d8d62664cb6340fbc314acca724aceff1e3351f`。
 - 详细产物见 `artifact-inspect-v1/summary.json`，源码／ELF／归档 hash 见 `final-receipt-v1/`。
 
-**containerIndex 真实值与场景是否恢复尚未在 PSV 实测。本包是修复候选，不宣称黑屏已解决。**
+**实测结果：containerIndex均14，v63本地拒绝导致SCENE FAILED，候选已撤回。**
+原包、主机成功记录及失败记录均保留；它们不证明API绑定语义正确。当前源码恢复v62，原场景黑屏仍未修好。
