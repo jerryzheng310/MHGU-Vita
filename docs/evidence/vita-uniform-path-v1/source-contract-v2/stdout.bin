@@ -1,0 +1,1 @@
+PASS (v1 assertion error retained separately: it matched a comment, not code). Transfer args and both existing controls unchanged; one helper resolves real containerIndex; patcher pool remains 0x4000 with uniform slots from its end; original GXP/assets/provider untouched.

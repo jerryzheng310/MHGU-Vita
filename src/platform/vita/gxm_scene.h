@@ -287,7 +287,21 @@ typedef enum GxmSceneStatus {
  * additive: a failed program init or a non-disjoint computed overlay layout disables only
  * this control and never excludes the scene or its framebuffer store.  Teardown releases the
  * new FP/VP before the patcher and only clears a pointer on rc 0; a nonzero release rc keeps
- * the real pointer, the patcher and its host/UBUF/VUSSE/FUSSE blocks until process exit. */
+ * the real pointer, the patcher and its host/UBUF/VUSSE/FUSSE blocks until process exit.
+ * v63: comment only, no ABI change.  Every original-draw mvp/tint upload now resolves the
+ * parameter's REAL container index through sceGxmProgramParameterGetContainerIndex()
+ * (logged once on frames 0/60 with arraySize/type/resourceIndex).  container 0 keeps the
+ * existing default-uniform-buffer sequence unchanged; a nonzero container writes the same
+ * floats into this renderer's own slot in the appended tail of the UBUF block and binds it
+ * with sceGxmSet{Vertex,Fragment}UniformBuffer, with both rcs logged and a nonzero rc
+ * returning to the original call site's abort.  GS_UBUF_BYTES grows 0x4000 -> 0x5000: the
+ * patcher keeps its old 16 KiB pool at the head and the appended 4 KiB page holds 14 vertex
+ * (64 B) + 14 fragment (16 B) slots = 1120 B, so the ranges cannot overlap.  One extra
+ * calibration Draw at panel centre (476,268) uses the ORIGINAL s_vp linked to the existing
+ * constant-cyan calibration_tri_fs_gxp with identity mvp through the same helper; it
+ * separates "original VP + uniform delivery works" from the uniform-free v62 control.
+ * Frames 0/60 therefore report 57 submissions.  This is calibration only, not original
+ * UI/game acceptance.  The pack layout and every ABI above are unchanged. */
 GxmSceneStatus gxm_scene_show(const GxmScenePack *pack);
 
 /* v56/v57: the last refusal recorded by gxm_scene_show(), cleared at its start.  The buffer

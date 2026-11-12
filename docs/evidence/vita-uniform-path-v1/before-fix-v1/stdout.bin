@@ -1,0 +1,44 @@
+[
+  {
+    "path": "src/platform/vita/gxm_scene.c",
+    "bytes": 212487,
+    "sha256": "e7e6dfb136c2ebacee7942bfc60ad02ed72c5e74b0b5e320f791bef34ea28e4a",
+    "mtime_ns": 1794476420750746740,
+    "snapshot": "build/vita-scene/uniform-path-v1/before-fix/src/platform/vita/gxm_scene.c"
+  },
+  {
+    "path": "src/platform/vita/gxm_scene.h",
+    "bytes": 19897,
+    "sha256": "0aad2160a1c7a0d79b8658f4ab21ab969c98a3af21afa4d37ee3d04476867712",
+    "mtime_ns": 1794476434198746327,
+    "snapshot": "build/vita-scene/uniform-path-v1/before-fix/src/platform/vita/gxm_scene.h"
+  },
+  {
+    "path": "src/platform/vita/aot_main.c",
+    "bytes": 11462,
+    "sha256": "68a6527979b6adc2c5a1d34d11c6e9ebb8117d612cade9001ad5884627e0cceb",
+    "mtime_ns": 1794476440526746133,
+    "snapshot": "build/vita-scene/uniform-path-v1/before-fix/src/platform/vita/aot_main.c"
+  },
+  {
+    "path": "docs/status.md",
+    "bytes": 13849,
+    "sha256": "e683256c5e383866cf34191baec3453d991ea5d21f9f9cd2c9ce9ee204c8592a",
+    "mtime_ns": 1794478290098689358,
+    "snapshot": "build/vita-scene/uniform-path-v1/before-fix/docs/status.md"
+  },
+  {
+    "path": "docs/graphics.md",
+    "bytes": 8158,
+    "sha256": "bbf5fee327996947dd997efef7305db04792fd74769ede74baff8171562ea222",
+    "mtime_ns": 1794477499440713628,
+    "snapshot": "build/vita-scene/uniform-path-v1/before-fix/docs/graphics.md"
+  },
+  {
+    "path": "docs/textures.md",
+    "bytes": 59367,
+    "sha256": "644aba2fbbfd340a78c6334e5d6a08140ab91fc22115e9eac7c3f79b2dc18955",
+    "mtime_ns": 1794477510970713274,
+    "snapshot": "build/vita-scene/uniform-path-v1/before-fix/docs/textures.md"
+  }
+]

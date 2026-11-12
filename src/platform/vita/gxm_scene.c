@@ -204,6 +204,31 @@
  *     scene keeps drawing/publishing.  Teardown releases the new programs strictly: only a 0
  *     rc clears the pointer; a nonzero rc keeps the real pointer, the patcher and its
  *     host/UBUF/VUSSE/FUSSE blocks until process exit.
+ *
+ * v63 (aot diagnostic-v63) -- original-draw uniform delivery, resolved not assumed, plus one
+ * discriminating control:
+ *   * the 55 original Draws keep their order/count and their programs.  Every mvp/tint
+ *     upload now goes through one helper that reads the parameter's REAL container with
+ *     sceGxmProgramParameterGetContainerIndex() (arraySize/type/resourceIndex logged once on
+ *     frames 0/60).  container 0 keeps the v62 default-uniform-buffer sequence unchanged
+ *     (Reserve -> SetUniformDataF -> SetDefault); a nonzero container writes the same floats
+ *     into this renderer's own UB slot (appended tail of GS_IDX_UBUF) and binds it with
+ *     sceGxmSet{Vertex,Fragment}UniformBuffer at that container.  Both rcs are recorded and a
+ *     nonzero rc returns to the original call site, which keeps its abort -- no Draw is
+ *     silently issued without its uniforms.
+ *   * GS_UBUF_BYTES grows from 0x4000 to 0x5000: the patcher keeps exactly its old 16 KiB
+ *     pool at the head (pp.bufferMemSize = 0x4000) and the appended 4 KiB page holds 14
+ *     vertex slots (64 B) + 14 fragment slots (16 B) = 1120 B from offset 0x4000.  The
+ *     ranges cannot overlap: the tail starts where the patcher pool ends; the runtime log
+ *     prints sceGxmShaderPatcherGetBufferMemAllocated() and a computed disjointness verdict.
+ *   * one additional Draw: a 64px cyan triangle centred on panel (476,268) using the
+ *     ORIGINAL s_vp (debug_ui_vs_gxp) linked to the existing constant-cyan
+ *     calibration_tri_fs_gxp, with identity mvp through the same helper.  It shows whether
+ *     the original vertex program + its uniform delivery works independently of the
+ *     uniform-free v62 control.  Failure disables only this control.  Vertices/indices use
+ *     the free overlay bytes 608..680 / 688..694; the computed layout check includes them.
+ *   * frames 0/60 therefore report 57 submissions (55 original + 2 calibration controls).
+ *     CALIBRATION ONLY, not original UI/game acceptance.
  */
 #include <psp2/ctrl.h>
 #include <psp2/display.h>
@@ -248,7 +273,23 @@
 #define GS_DEPTH_W ((GS_W + SCE_GXM_TILE_SIZEX - 1u) & ~(SCE_GXM_TILE_SIZEX - 1u))
 #define GS_DEPTH_H ((GS_H + SCE_GXM_TILE_SIZEY - 1u) & ~(SCE_GXM_TILE_SIZEY - 1u))
 #define GS_DEPTH_BYTES (GS_DEPTH_W * GS_DEPTH_H * 4u) /* S8D24: 4 bytes per pixel */
-#define GS_UBUF_BYTES 0x4000u
+/* v63: the patcher keeps its old 0x4000 pool at the block head; the appended 4 KiB page
+ * holds this renderer's own non-default uniform slots.  14 vertex containers x 64 B (the
+ * real s_vp defaultUniformBufferSize) plus 14 fragment containers x 16 B (the real s_fp
+ * defaultUniformBufferSize) = 1120 B used of the 4096 B page.  The slot region starts at
+ * GS_UBUF_PATCHER_BYTES exactly where the patcher pool ends, so the two ranges cannot
+ * overlap; pp.bufferMemSize stays 0x4000 and the runtime check repeats that boundary. */
+#define GS_UBUF_PATCHER_BYTES 0x4000u
+#define GS_UBUF_VERT_SLOT_BYTES 64u
+#define GS_UBUF_FRAG_SLOT_BYTES 16u
+#define GS_UBUF_UNIFORM_SLOTS \
+    (SCE_GXM_MAX_UNIFORM_BUFFERS * (GS_UBUF_VERT_SLOT_BYTES + GS_UBUF_FRAG_SLOT_BYTES))
+#define GS_UBUF_UNIFORM_BYTES 0x1000u
+#define GS_UBUF_BYTES (GS_UBUF_PATCHER_BYTES + GS_UBUF_UNIFORM_BYTES)
+#define GS_UBUF_VERT_SLOT_OFF GS_UBUF_PATCHER_BYTES
+#define GS_UBUF_FRAG_SLOT_OFF \
+    (GS_UBUF_PATCHER_BYTES + SCE_GXM_MAX_UNIFORM_BUFFERS * GS_UBUF_VERT_SLOT_BYTES)
+#define GS_UNIFORM_NO_ID 0xFFFFFFFFu
 #define GS_USSE_BYTES 0x10000u
 #define GS_HOST_BYTES 0x10000u
 /* The playable-core bbox (pack->stage_playable_bbox) sets the default orbit radius; L/R
@@ -312,6 +353,12 @@
 #define GS_OVL_TRI_VERTICES 3u
 #define GS_OVL_TRI_INDEX 592u
 #define GS_OVL_TRI_INDICES 3u
+/* v63 centre control: three 24-byte vertices at 608..680 and three u16 indices at 688..694,
+ * in the free hole between the v62 triangle (ends 598) and the white tile (4096). */
+#define GS_OVL_TRI_MVP_VERT 608u
+#define GS_OVL_TRI_MVP_VERTICES 3u
+#define GS_OVL_TRI_MVP_INDEX 688u
+#define GS_OVL_TRI_MVP_INDICES 3u
 #define GS_OVL_WHITE_TEX 4096u                /* same 4096-byte alignment as the pack textures */
 /* v43 sky: an 8x64 U8U8U8U8 gradient written by the CPU, 4096-aligned like every other
  * texture data pointer.  Two texels wide enough to be a real texture, 64 rows so the
@@ -507,6 +554,12 @@ static SceGxmVertexProgram *s_tri_vp;
 static SceGxmFragmentProgram *s_tri_fp;
 static bool s_tri_ready;
 static bool s_tri_overlay_ok;
+/* v63: the discriminating control's fragment program is the existing constant-cyan
+ * calibration_tri_fs_gxp linked to the ORIGINAL s_vp program; it never replaces s_vp/s_fp.
+ * s_tri_mvp_ready is true only after that creation returned 0 and the computed overlay
+ * layout is clean, so a failure disables only this one control. */
+static SceGxmFragmentProgram *s_tri_mvp_fp;
+static bool s_tri_mvp_ready;
 static SceGxmRenderTarget *s_rt;
 /* v58: one surface per colour block.  s_back_idx is the ONLY buffer that is cleared and
  * rendered into; s_front_idx is the buffer the last confirmed handoff published. */
@@ -565,6 +618,10 @@ static bool s_sky_logged;
 static bool s_mesh_tex_logged[GS_MAX_MESHES];
 static bool s_gizmo_logged;
 static bool s_overlay_layout_logged;
+/* v63: the parameter's real container index is read on every draw; the real values and
+ * their arraySize/type/resourceIndex are printed once on frame 0 and once on frame 60. */
+static bool s_uniform_container_f0_logged;
+static bool s_uniform_container_f60_logged;
 /* v43: there is no bone-only rotation.  v42's Rx180 turned the skeleton about the raw
  * origin instead of about anything on the model, and mesh0's raw bbox starts at [0,0,0], so
  * it moved the whole skeleton to y<0/z<0.  The bone lines now multiply mesh0's model matrix
@@ -1916,6 +1973,9 @@ static void gs_overlay_init(void) {
         float *tri = (float *)(void *)(base + GS_OVL_TRI_VERT);
         unsigned short *tri_index =
             (unsigned short *)(void *)(base + GS_OVL_TRI_INDEX);
+        float *tri_mvp = (float *)(void *)(base + GS_OVL_TRI_MVP_VERT);
+        unsigned short *tri_mvp_index =
+            (unsigned short *)(void *)(base + GS_OVL_TRI_MVP_INDEX);
 
         /* 64x64 px at the top-left panel corner: clip y = -1 is window row 0 (the same
          * mapping as the sky quad), so 128/GS_W and 128/GS_H of clip span 64 px each. */
@@ -1930,6 +1990,25 @@ static void gs_overlay_init(void) {
                (unsigned)(GS_OVL_TRI_VERT + GS_OVL_TRI_VERTICES * GS_VERTEX_BYTES),
                (unsigned)GS_OVL_TRI_INDEX,
                (unsigned)(GS_OVL_TRI_INDEX + GS_OVL_TRI_INDICES * 2u));
+        /* v63: centre control, a 64px wide/tall triangle whose bbox centre is panel
+         * (476,268).  clip x = 2*px/GS_W - 1 and clip y = 2*py/GS_H - 1 (clip y=-1 is row
+         * 0), the same mapping as the sky/gizmo backdrop; x 444..508, y 236..300.  The
+         * vertex program is the original s_vp, so identity mvp leaves these clip values. */
+        gs_vertex_write(&tri_mvp[0], 2.0f * 476.0f / (float)GS_W - 1.0f,
+                        2.0f * 236.0f / (float)GS_H - 1.0f, 0.0f, 0.0f, 0.0f);
+        gs_vertex_write(&tri_mvp[6], 2.0f * 444.0f / (float)GS_W - 1.0f,
+                        2.0f * 300.0f / (float)GS_H - 1.0f, 0.0f, 0.0f, 0.0f);
+        gs_vertex_write(&tri_mvp[12], 2.0f * 508.0f / (float)GS_W - 1.0f,
+                        2.0f * 300.0f / (float)GS_H - 1.0f, 0.0f, 0.0f, 0.0f);
+        tri_mvp_index[0] = 0u;
+        tri_mvp_index[1] = 1u;
+        tri_mvp_index[2] = 2u;
+        gs_log("[gxm-scene] tri mvp control: verts=%u..%u indices=%u..%u, enabled",
+               (unsigned)GS_OVL_TRI_MVP_VERT,
+               (unsigned)(GS_OVL_TRI_MVP_VERT +
+                          GS_OVL_TRI_MVP_VERTICES * GS_VERTEX_BYTES),
+               (unsigned)GS_OVL_TRI_MVP_INDEX,
+               (unsigned)(GS_OVL_TRI_MVP_INDEX + GS_OVL_TRI_MVP_INDICES * 2u));
     } else {
         gs_log("[gxm-scene] tri calibration: DISABLED local layout refusal (no SDK rc); the "
                "tri range overlaps another overlay range, no pointer is used");
@@ -1954,12 +2033,18 @@ static bool gs_overlay_layout(void) {
     const unsigned int tri_v_hi = GS_OVL_TRI_VERT + GS_OVL_TRI_VERTICES * GS_VERTEX_BYTES;
     const unsigned int tri_i_lo = GS_OVL_TRI_INDEX;
     const unsigned int tri_i_hi = GS_OVL_TRI_INDEX + GS_OVL_TRI_INDICES * 2u;
+    const unsigned int tri_mvp_v_lo = GS_OVL_TRI_MVP_VERT;
+    const unsigned int tri_mvp_v_hi =
+        GS_OVL_TRI_MVP_VERT + GS_OVL_TRI_MVP_VERTICES * GS_VERTEX_BYTES;
+    const unsigned int tri_mvp_i_lo = GS_OVL_TRI_MVP_INDEX;
+    const unsigned int tri_mvp_i_hi = GS_OVL_TRI_MVP_INDEX + GS_OVL_TRI_MVP_INDICES * 2u;
     const unsigned int tile_lo = GS_OVL_WHITE_TEX;
     const unsigned int tile_hi = GS_OVL_WHITE_TEX + GS_WHITE_TEX_BYTES;
     const unsigned int grad_lo = GS_OVL_SKY_GRAD;
     const unsigned int grad_hi = GS_OVL_SKY_GRAD + GS_SKY_GRAD_BYTES;
     const bool clean = (sky_hi <= giz_lo) && (giz_hi <= bg_lo) && (bg_hi <= tri_v_lo) &&
-                       (tri_v_hi <= tri_i_lo) && (tri_i_hi <= tile_lo) &&
+                       (tri_v_hi <= tri_i_lo) && (tri_i_hi <= tri_mvp_v_lo) &&
+                       (tri_mvp_v_hi <= tri_mvp_i_lo) && (tri_mvp_i_hi <= tile_lo) &&
                        (tile_hi <= grad_lo) && (grad_hi <= GS_OVERLAY_BYTES);
 
     if (!s_overlay_layout_logged) {
@@ -1969,6 +2054,8 @@ static bool gs_overlay_layout(void) {
                tile_lo, tile_hi, bg_lo, bg_hi, grad_lo, grad_hi, (unsigned)GS_OVERLAY_BYTES);
         gs_log("[gxm-scene] overlay layout: tri verts=%u..%u indices=%u..%u",
                tri_v_lo, tri_v_hi, tri_i_lo, tri_i_hi);
+        gs_log("[gxm-scene] overlay layout: tri mvp verts=%u..%u indices=%u..%u",
+               tri_mvp_v_lo, tri_mvp_v_hi, tri_mvp_i_lo, tri_mvp_i_hi);
         gs_log("[gxm-scene] overlay layout: %s",
                clean ? "ranges disjoint, every draw reads its own data"
                      : "OVERLAP between ranges -- a draw can read another range's bytes");
@@ -2059,6 +2146,197 @@ static int gs_scene_abort(int rc) {
     return rc;
 }
 
+/* v63: one uniform delivery path for every original-VP/FP draw point.  The helper asks the
+ * SDK for the parameter's REAL container index instead of assuming the default uniform
+ * buffer; the value plus arraySize/type/resourceIndex is printed exactly once on frames 0
+ * and 60.  container 0 keeps the v62 default path identical (Reserve -> SetUniformDataF ->
+ * SetDefault).  A nonzero container writes the same components into this renderer's own slot
+ * in the appended UBUF tail and calls Set{Vertex,Fragment}UniformBuffer with that container;
+ * both rcs are recorded (success on frames 0/60, failures always) and returned, so the call
+ * site keeps its existing gs_scene_abort and no Draw runs with silently missing uniforms.
+ * The slot region starts at GS_UBUF_VERT_SLOT_OFF, i.e. where the patcher's 16 KiB pool
+ * ends; the runtime check compares sceGxmShaderPatcherGetBufferMemAllocated() with it. */
+static void gs_uniform_container_log(void) {
+    bool at0 = (s_frame_index == 0u && !s_uniform_container_f0_logged);
+    bool at60 = (s_frame_index == 60u && !s_uniform_container_f60_logged);
+    unsigned int frame;
+
+    if (!at0 && !at60) {
+        return;
+    }
+    if (at0) {
+        s_uniform_container_f0_logged = true;
+    } else {
+        s_uniform_container_f60_logged = true;
+    }
+    frame = at0 ? 0u : 60u;
+    if (s_mvp_param != NULL) {
+        gs_log("[gxm-scene] uniform container f%u mvp: containerIndex=%u arraySize=%u "
+               "type=0x%x resourceIndex=%u (real SDK values; not a semantic guess)",
+               frame, sceGxmProgramParameterGetContainerIndex(s_mvp_param),
+               sceGxmProgramParameterGetArraySize(s_mvp_param),
+               (unsigned)sceGxmProgramParameterGetType(s_mvp_param),
+               sceGxmProgramParameterGetResourceIndex(s_mvp_param));
+    } else {
+        gs_log("[gxm-scene] uniform container f%u mvp: parameter NULL (no value claimed)",
+               frame);
+    }
+    if (s_tint_param != NULL) {
+        gs_log("[gxm-scene] uniform container f%u tint: containerIndex=%u arraySize=%u "
+               "type=0x%x resourceIndex=%u (real SDK values; not a semantic guess)",
+               frame, sceGxmProgramParameterGetContainerIndex(s_tint_param),
+               sceGxmProgramParameterGetArraySize(s_tint_param),
+               (unsigned)sceGxmProgramParameterGetType(s_tint_param),
+               sceGxmProgramParameterGetResourceIndex(s_tint_param));
+    } else {
+        gs_log("[gxm-scene] uniform container f%u tint: parameter NULL (no value claimed)",
+               frame);
+    }
+}
+
+static void gs_uniform_fail_log(const char *who, unsigned int id, const char *step, int rc) {
+    if (id == GS_UNIFORM_NO_ID) {
+        gs_log("[gxm-scene] %s %s rc=0x%x", who, step, (unsigned)rc);
+    } else {
+        gs_log("[gxm-scene] %s%u %s rc=0x%x", who, id, step, (unsigned)rc);
+    }
+}
+
+static int gs_uniform_bind(bool vertex_stage, const char *who, unsigned int id,
+                           const SceGxmProgramParameter *param, const float *data,
+                           unsigned int components, void **out_buffer) {
+    const SceGxmProgram *prog;
+    unsigned char *slot;
+    unsigned int container;
+    unsigned int slot_bytes;
+    unsigned int slot_off;
+    unsigned int need_bytes;
+    unsigned int patcher_used;
+    void *vbuf = NULL;
+    void *fbuf = NULL;
+    int rc;
+
+    if (out_buffer != NULL) {
+        *out_buffer = NULL;
+    }
+    gs_uniform_container_log();
+    if (param == NULL) {
+        gs_log("[gxm-scene] %s uniform parameter is NULL; no upload and no Draw state "
+               "changed", who);
+        return GS_FRAME_LOCAL_REFUSAL;
+    }
+    container = sceGxmProgramParameterGetContainerIndex(param);
+    if (container == 0u) {
+        if (vertex_stage) {
+            rc = sceGxmReserveVertexDefaultUniformBuffer(s_ctx, &vbuf);
+            if (rc != 0 || vbuf == NULL) {
+                rc = rc != 0 ? rc : (int)SCE_GXM_ERROR_DRIVER;
+                gs_uniform_fail_log(who, id, "reserve vertex default uniform", rc);
+                return rc;
+            }
+            rc = sceGxmSetUniformDataF(vbuf, param, 0u, components, data);
+            if (rc != 0) {
+                gs_uniform_fail_log(who, id, "set mvp into default UB", rc);
+                return rc;
+            }
+            rc = sceGxmSetVertexDefaultUniformBuffer(s_ctx, vbuf);
+            if (rc != 0) {
+                gs_uniform_fail_log(who, id, "bind vertex default UB", rc);
+                return rc;
+            }
+            if (out_buffer != NULL) {
+                *out_buffer = vbuf;
+            }
+        } else {
+            rc = sceGxmReserveFragmentDefaultUniformBuffer(s_ctx, &fbuf);
+            if (rc != 0 || fbuf == NULL) {
+                rc = rc != 0 ? rc : (int)SCE_GXM_ERROR_DRIVER;
+                gs_uniform_fail_log(who, id, "reserve fragment default uniform", rc);
+                return rc;
+            }
+            rc = sceGxmSetUniformDataF(fbuf, param, 0u, components, data);
+            if (rc != 0) {
+                gs_uniform_fail_log(who, id, "set tint into default UB", rc);
+                return rc;
+            }
+            rc = sceGxmSetFragmentDefaultUniformBuffer(s_ctx, fbuf);
+            if (rc != 0) {
+                gs_uniform_fail_log(who, id, "bind fragment default UB", rc);
+                return rc;
+            }
+            if (out_buffer != NULL) {
+                *out_buffer = fbuf;
+            }
+        }
+        return 0;
+    }
+    /* Nonzero container: the default UB is not where this parameter is read from. */
+    if (container >= SCE_GXM_MAX_UNIFORM_BUFFERS) {
+        gs_log("[gxm-scene] %s containerIndex=%u outside SCE_GXM_MAX_UNIFORM_BUFFERS=%u; "
+               "no upload", who, container, (unsigned)SCE_GXM_MAX_UNIFORM_BUFFERS);
+        return GS_FRAME_LOCAL_REFUSAL;
+    }
+    slot_bytes = vertex_stage ? GS_UBUF_VERT_SLOT_BYTES : GS_UBUF_FRAG_SLOT_BYTES;
+    slot_off = vertex_stage ? GS_UBUF_VERT_SLOT_OFF : GS_UBUF_FRAG_SLOT_OFF;
+    need_bytes = components * 4u;
+    prog = vertex_stage ? sceGxmVertexProgramGetProgram(s_vp)
+                        : sceGxmFragmentProgramGetProgram(s_fp);
+    if (prog == NULL || need_bytes > slot_bytes ||
+        sceGxmProgramGetDefaultUniformBufferSize(prog) > slot_bytes) {
+        gs_log("[gxm-scene] %s own UB refusal: need=%u B slot=%u B defaultUB=%u B prog=%s",
+               who, need_bytes, slot_bytes,
+               prog != NULL ? sceGxmProgramGetDefaultUniformBufferSize(prog) : 0u,
+               prog != NULL ? "present" : "NULL");
+        return GS_FRAME_LOCAL_REFUSAL;
+    }
+    patcher_used = (s_patcher != NULL)
+                       ? sceGxmShaderPatcherGetBufferMemAllocated(s_patcher) : GS_UBUF_BYTES;
+    if (patcher_used > slot_off) {
+        gs_log("[gxm-scene] %s own UB refusal: patcher bufferMem used=%u B crosses slot "
+               "start=%u B; no overlapping write", who, patcher_used, slot_off);
+        return GS_FRAME_LOCAL_REFUSAL;
+    }
+    slot = (unsigned char *)s_blks[GS_IDX_UBUF].base + slot_off + container * slot_bytes;
+    rc = sceGxmSetUniformDataF(slot, param, 0u, components, data);
+    if (rc != 0) {
+        gs_uniform_fail_log(who, id, vertex_stage ? "set mvp into own UB"
+                                                  : "set tint into own UB", rc);
+        return rc;
+    }
+    if (vertex_stage) {
+        rc = sceGxmSetVertexUniformBuffer(s_ctx, container, slot);
+        if (rc != 0) {
+            gs_uniform_fail_log(who, id, "bind vertex uniform buffer", rc);
+            return rc;
+        }
+    } else {
+        rc = sceGxmSetFragmentUniformBuffer(s_ctx, container, slot);
+        if (rc != 0) {
+            gs_uniform_fail_log(who, id, "bind fragment uniform buffer", rc);
+            return rc;
+        }
+    }
+    if (s_frame_index == 0u || s_frame_index == 60u) {
+        gs_log("[gxm-scene] %s own UB %s container=%u addr=%08x setRc=0x0 bindRc=0x0",
+               who, vertex_stage ? "vertex" : "fragment", container,
+               (unsigned)(uintptr_t)slot);
+    }
+    if (out_buffer != NULL) {
+        *out_buffer = slot;
+    }
+    return 0;
+}
+
+static int gs_uniform_bind_mvp(const char *who, unsigned int id, const float *mvp,
+                               void **out_buffer) {
+    return gs_uniform_bind(true, who, id, s_mvp_param, mvp, s_mvp_comp, out_buffer);
+}
+
+static int gs_uniform_bind_tint(const char *who, unsigned int id, const float *tint,
+                                void **out_buffer) {
+    return gs_uniform_bind(false, who, id, s_tint_param, tint, s_tint_comp, out_buffer);
+}
+
 /* v47 `blend`: draw through the patched fragment program that carries the alpha-blend state
  * (the same one the gizmo backdrop uses; GXM takes blending from the fragment program, so a
  * mesh is blended by choosing that program, exactly as the backdrop is).  Used for the meshes
@@ -2134,34 +2412,17 @@ static int gs_draw_mesh(const GxmScenePack *pack, unsigned int index, const floa
     }
     gs_mvp(mvp, viewproj, m->model);
 
-    rc = sceGxmReserveVertexDefaultUniformBuffer(s_ctx, &vbuf);
-    if (rc != 0 || vbuf == NULL) {
-        gs_log("[gxm-scene] mesh%u reserve vertex uniform rc=0x%x", index, (unsigned)rc);
-        return gs_scene_abort(rc != 0 ? rc : (int)SCE_GXM_ERROR_DRIVER);
-    }
-    rc = sceGxmSetUniformDataF(vbuf, s_mvp_param, 0u, s_mvp_comp, mvp);
+    /* v63: the helper resolves the parameter's REAL container; container 0 keeps the exact
+     * default-UB path, a nonzero container uses the renderer's own UB slot.  A nonzero rc
+     * is logged by the helper and aborts exactly like the three calls did. */
+    rc = gs_uniform_bind_mvp("mesh", index, mvp, &vbuf);
     if (rc != 0) {
-        gs_log("[gxm-scene] mesh%u set mvp rc=0x%x", index, (unsigned)rc);
+        gs_log("[gxm-scene] mesh%u bind uniform mvp rc=0x%x", index, (unsigned)rc);
         return gs_scene_abort(rc);
     }
-    rc = sceGxmSetVertexDefaultUniformBuffer(s_ctx, vbuf);
+    rc = gs_uniform_bind_tint("mesh", index, gs_white, &fbuf);
     if (rc != 0) {
-        gs_log("[gxm-scene] mesh%u bind vertex uniform rc=0x%x", index, (unsigned)rc);
-        return gs_scene_abort(rc);
-    }
-    rc = sceGxmReserveFragmentDefaultUniformBuffer(s_ctx, &fbuf);
-    if (rc != 0 || fbuf == NULL) {
-        gs_log("[gxm-scene] mesh%u reserve fragment uniform rc=0x%x", index, (unsigned)rc);
-        return gs_scene_abort(rc != 0 ? rc : (int)SCE_GXM_ERROR_DRIVER);
-    }
-    rc = sceGxmSetUniformDataF(fbuf, s_tint_param, 0u, s_tint_comp, gs_white);
-    if (rc != 0) {
-        gs_log("[gxm-scene] mesh%u set tint rc=0x%x", index, (unsigned)rc);
-        return gs_scene_abort(rc);
-    }
-    rc = sceGxmSetFragmentDefaultUniformBuffer(s_ctx, fbuf);
-    if (rc != 0) {
-        gs_log("[gxm-scene] mesh%u bind fragment uniform rc=0x%x", index, (unsigned)rc);
+        gs_log("[gxm-scene] mesh%u bind uniform tint rc=0x%x", index, (unsigned)rc);
         return gs_scene_abort(rc);
     }
     rc = sceGxmSetVertexStream(s_ctx, 0u, stream);
@@ -2234,37 +2495,15 @@ static int gs_draw_actor_pass(const GxmScenePack *pack, const float viewproj[16]
         if (blend && s_fp_bg != NULL) {
             sceGxmSetFragmentProgram(s_ctx, s_fp_bg);
         }
-        rc = sceGxmReserveVertexDefaultUniformBuffer(s_ctx, &vbuf);
-        if (rc != 0 || vbuf == NULL) {
-            gs_log("[gxm-scene] actor batch %u reserve vertex uniform rc=0x%x", b,
-                   (unsigned)rc);
-            return gs_scene_abort(rc != 0 ? rc : (int)SCE_GXM_ERROR_DRIVER);
-        }
-        rc = sceGxmSetUniformDataF(vbuf, s_mvp_param, 0u, s_mvp_comp, mvp);
+        rc = gs_uniform_bind_mvp("actor batch ", b, mvp, &vbuf);
         if (rc != 0) {
-            gs_log("[gxm-scene] actor batch %u set mvp rc=0x%x", b, (unsigned)rc);
-            return gs_scene_abort(rc);
-        }
-        rc = sceGxmSetVertexDefaultUniformBuffer(s_ctx, vbuf);
-        if (rc != 0) {
-            gs_log("[gxm-scene] actor batch %u bind vertex uniform rc=0x%x", b,
+            gs_log("[gxm-scene] actor batch %u bind uniform mvp rc=0x%x", b,
                    (unsigned)rc);
             return gs_scene_abort(rc);
         }
-        rc = sceGxmReserveFragmentDefaultUniformBuffer(s_ctx, &fbuf);
-        if (rc != 0 || fbuf == NULL) {
-            gs_log("[gxm-scene] actor batch %u reserve fragment uniform rc=0x%x", b,
-                   (unsigned)rc);
-            return gs_scene_abort(rc != 0 ? rc : (int)SCE_GXM_ERROR_DRIVER);
-        }
-        rc = sceGxmSetUniformDataF(fbuf, s_tint_param, 0u, s_tint_comp, gs_white);
+        rc = gs_uniform_bind_tint("actor batch ", b, gs_white, &fbuf);
         if (rc != 0) {
-            gs_log("[gxm-scene] actor batch %u set tint rc=0x%x", b, (unsigned)rc);
-            return gs_scene_abort(rc);
-        }
-        rc = sceGxmSetFragmentDefaultUniformBuffer(s_ctx, fbuf);
-        if (rc != 0) {
-            gs_log("[gxm-scene] actor batch %u bind fragment uniform rc=0x%x", b,
+            gs_log("[gxm-scene] actor batch %u bind uniform tint rc=0x%x", b,
                    (unsigned)rc);
             return gs_scene_abort(rc);
         }
@@ -2342,34 +2581,14 @@ static int gs_draw_bones(const GxmScenePack *pack, const float viewproj[16],
                gs_fx((double)mvp[5]), gs_fx((double)mvp[15]), pack->pivot_bbox_center);
     }
 
-    rc = sceGxmReserveVertexDefaultUniformBuffer(s_ctx, &vbuf);
-    if (rc != 0 || vbuf == NULL) {
-        gs_log("[gxm-scene] bones reserve vertex uniform rc=0x%x", (unsigned)rc);
-        return gs_scene_abort(rc != 0 ? rc : (int)SCE_GXM_ERROR_DRIVER);
-    }
-    rc = sceGxmSetUniformDataF(vbuf, s_mvp_param, 0u, s_mvp_comp, mvp);
+    rc = gs_uniform_bind_mvp("bones", GS_UNIFORM_NO_ID, mvp, &vbuf);
     if (rc != 0) {
-        gs_log("[gxm-scene] bones set mvp rc=0x%x", (unsigned)rc);
+        gs_log("[gxm-scene] bones bind uniform mvp rc=0x%x", (unsigned)rc);
         return gs_scene_abort(rc);
     }
-    rc = sceGxmSetVertexDefaultUniformBuffer(s_ctx, vbuf);
+    rc = gs_uniform_bind_tint("bones", GS_UNIFORM_NO_ID, gs_bone_tint, &fbuf);
     if (rc != 0) {
-        gs_log("[gxm-scene] bones bind vertex uniform rc=0x%x", (unsigned)rc);
-        return gs_scene_abort(rc);
-    }
-    rc = sceGxmReserveFragmentDefaultUniformBuffer(s_ctx, &fbuf);
-    if (rc != 0 || fbuf == NULL) {
-        gs_log("[gxm-scene] bones reserve fragment uniform rc=0x%x", (unsigned)rc);
-        return gs_scene_abort(rc != 0 ? rc : (int)SCE_GXM_ERROR_DRIVER);
-    }
-    rc = sceGxmSetUniformDataF(fbuf, s_tint_param, 0u, s_tint_comp, gs_bone_tint);
-    if (rc != 0) {
-        gs_log("[gxm-scene] bones set tint rc=0x%x", (unsigned)rc);
-        return gs_scene_abort(rc);
-    }
-    rc = sceGxmSetFragmentDefaultUniformBuffer(s_ctx, fbuf);
-    if (rc != 0) {
-        gs_log("[gxm-scene] bones bind fragment uniform rc=0x%x", (unsigned)rc);
+        gs_log("[gxm-scene] bones bind uniform tint rc=0x%x", (unsigned)rc);
         return gs_scene_abort(rc);
     }
     rc = sceGxmSetVertexStream(s_ctx, 0u, base);
@@ -2524,34 +2743,17 @@ static int gs_draw_sky(const GxmScenePack *pack, const SceGxmTexture *textures) 
                (unsigned)GS_SKY_HORIZON_R, (unsigned)GS_SKY_HORIZON_G,
                (unsigned)GS_SKY_HORIZON_B);
     }
-    rc = sceGxmReserveVertexDefaultUniformBuffer(s_ctx, &vbuf);
-    if (rc != 0 || vbuf == NULL) {
-        gs_log("[gxm-scene] sky reserve vertex uniform rc=0x%x", (unsigned)rc);
-        return gs_scene_abort(rc != 0 ? rc : (int)SCE_GXM_ERROR_DRIVER);
-    }
-    rc = sceGxmSetUniformDataF(vbuf, s_mvp_param, 0u, s_mvp_comp, gs_identity);
+    /* v63: same helper as every original draw; vbuf/fbuf keep pointing at the buffer the
+     * floats were written to (default UB for container 0, own slot otherwise), so the v60
+     * snapshot below still copies the words that were actually uploaded. */
+    rc = gs_uniform_bind_mvp("sky", GS_UNIFORM_NO_ID, gs_identity, &vbuf);
     if (rc != 0) {
-        gs_log("[gxm-scene] sky set mvp rc=0x%x", (unsigned)rc);
+        gs_log("[gxm-scene] sky bind uniform mvp rc=0x%x", (unsigned)rc);
         return gs_scene_abort(rc);
     }
-    rc = sceGxmSetVertexDefaultUniformBuffer(s_ctx, vbuf);
+    rc = gs_uniform_bind_tint("sky", GS_UNIFORM_NO_ID, gs_white, &fbuf);
     if (rc != 0) {
-        gs_log("[gxm-scene] sky bind vertex uniform rc=0x%x", (unsigned)rc);
-        return gs_scene_abort(rc);
-    }
-    rc = sceGxmReserveFragmentDefaultUniformBuffer(s_ctx, &fbuf);
-    if (rc != 0 || fbuf == NULL) {
-        gs_log("[gxm-scene] sky reserve fragment uniform rc=0x%x", (unsigned)rc);
-        return gs_scene_abort(rc != 0 ? rc : (int)SCE_GXM_ERROR_DRIVER);
-    }
-    rc = sceGxmSetUniformDataF(fbuf, s_tint_param, 0u, s_tint_comp, gs_white);
-    if (rc != 0) {
-        gs_log("[gxm-scene] sky set tint rc=0x%x", (unsigned)rc);
-        return gs_scene_abort(rc);
-    }
-    rc = sceGxmSetFragmentDefaultUniformBuffer(s_ctx, fbuf);
-    if (rc != 0) {
-        gs_log("[gxm-scene] sky bind fragment uniform rc=0x%x", (unsigned)rc);
+        gs_log("[gxm-scene] sky bind uniform tint rc=0x%x", (unsigned)rc);
         return gs_scene_abort(rc);
     }
     /* v60: CPU snapshot only, after both uniform uploads/binds succeeded and before the sky
@@ -2656,19 +2858,9 @@ static int gs_draw_gizmo(const float view[16]) {
         return 0;
     }
     gs_gizmo_matrix(gizmo, view, ysign);
-    rc = sceGxmReserveVertexDefaultUniformBuffer(s_ctx, &vbuf);
-    if (rc != 0 || vbuf == NULL) {
-        gs_log("[gxm-scene] gizmo reserve vertex uniform rc=0x%x", (unsigned)rc);
-        return gs_scene_abort(rc != 0 ? rc : (int)SCE_GXM_ERROR_DRIVER);
-    }
-    rc = sceGxmSetUniformDataF(vbuf, s_mvp_param, 0u, s_mvp_comp, gizmo);
+    rc = gs_uniform_bind_mvp("gizmo", GS_UNIFORM_NO_ID, gizmo, &vbuf);
     if (rc != 0) {
-        gs_log("[gxm-scene] gizmo set mvp rc=0x%x", (unsigned)rc);
-        return gs_scene_abort(rc);
-    }
-    rc = sceGxmSetVertexDefaultUniformBuffer(s_ctx, vbuf);
-    if (rc != 0) {
-        gs_log("[gxm-scene] gizmo bind vertex uniform rc=0x%x", (unsigned)rc);
+        gs_log("[gxm-scene] gizmo bind uniform mvp rc=0x%x", (unsigned)rc);
         return gs_scene_abort(rc);
     }
     rc = sceGxmSetFragmentTexture(s_ctx, 0u, &s_white_tex);
@@ -2686,34 +2878,14 @@ static int gs_draw_gizmo(const float view[16]) {
      * switches the plain program back for the axes. */
     if (s_fp_bg != NULL) {
         sceGxmSetFragmentProgram(s_ctx, s_fp_bg);
-        rc = sceGxmReserveVertexDefaultUniformBuffer(s_ctx, &vbuf);
-        if (rc != 0 || vbuf == NULL) {
-            gs_log("[gxm-scene] gizmo bg reserve vertex uniform rc=0x%x", (unsigned)rc);
-            return gs_scene_abort(rc != 0 ? rc : (int)SCE_GXM_ERROR_DRIVER);
-        }
-        rc = sceGxmSetUniformDataF(vbuf, s_mvp_param, 0u, s_mvp_comp, gs_identity);
+        rc = gs_uniform_bind_mvp("gizmo bg", GS_UNIFORM_NO_ID, gs_identity, &vbuf);
         if (rc != 0) {
-            gs_log("[gxm-scene] gizmo bg set mvp rc=0x%x", (unsigned)rc);
+            gs_log("[gxm-scene] gizmo bg bind uniform mvp rc=0x%x", (unsigned)rc);
             return gs_scene_abort(rc);
         }
-        rc = sceGxmSetVertexDefaultUniformBuffer(s_ctx, vbuf);
+        rc = gs_uniform_bind_tint("gizmo bg", GS_UNIFORM_NO_ID, bg_tint, &fbuf);
         if (rc != 0) {
-            gs_log("[gxm-scene] gizmo bg bind vertex uniform rc=0x%x", (unsigned)rc);
-            return gs_scene_abort(rc);
-        }
-        rc = sceGxmReserveFragmentDefaultUniformBuffer(s_ctx, &fbuf);
-        if (rc != 0 || fbuf == NULL) {
-            gs_log("[gxm-scene] gizmo bg reserve fragment uniform rc=0x%x", (unsigned)rc);
-            return gs_scene_abort(rc != 0 ? rc : (int)SCE_GXM_ERROR_DRIVER);
-        }
-        rc = sceGxmSetUniformDataF(fbuf, s_tint_param, 0u, s_tint_comp, bg_tint);
-        if (rc != 0) {
-            gs_log("[gxm-scene] gizmo bg set tint rc=0x%x", (unsigned)rc);
-            return gs_scene_abort(rc);
-        }
-        rc = sceGxmSetFragmentDefaultUniformBuffer(s_ctx, fbuf);
-        if (rc != 0) {
-            gs_log("[gxm-scene] gizmo bg bind fragment uniform rc=0x%x", (unsigned)rc);
+            gs_log("[gxm-scene] gizmo bg bind uniform tint rc=0x%x", (unsigned)rc);
             return gs_scene_abort(rc);
         }
         rc = sceGxmSetVertexStream(s_ctx, 0u, base + GS_OVL_GIZMO_BG_VERT);
@@ -2737,19 +2909,9 @@ static int gs_draw_gizmo(const float view[16]) {
          * unit lines out of the middle of the panel instead of the box in the corner -- and
          * because each line starts at the same origin, one of them (Z, foreshortened to a
          * point at this camera angle) simply vanished from view. */
-        rc = sceGxmReserveVertexDefaultUniformBuffer(s_ctx, &vbuf);
-        if (rc != 0 || vbuf == NULL) {
-            gs_log("[gxm-scene] gizmo axes re-reserve vertex uniform rc=0x%x", (unsigned)rc);
-            return gs_scene_abort(rc != 0 ? rc : (int)SCE_GXM_ERROR_DRIVER);
-        }
-        rc = sceGxmSetUniformDataF(vbuf, s_mvp_param, 0u, s_mvp_comp, gizmo);
+        rc = gs_uniform_bind_mvp("gizmo axes", GS_UNIFORM_NO_ID, gizmo, &vbuf);
         if (rc != 0) {
-            gs_log("[gxm-scene] gizmo axes set mvp rc=0x%x", (unsigned)rc);
-            return gs_scene_abort(rc);
-        }
-        rc = sceGxmSetVertexDefaultUniformBuffer(s_ctx, vbuf);
-        if (rc != 0) {
-            gs_log("[gxm-scene] gizmo axes bind vertex uniform rc=0x%x", (unsigned)rc);
+            gs_log("[gxm-scene] gizmo axes bind uniform mvp rc=0x%x", (unsigned)rc);
             return gs_scene_abort(rc);
         }
         rc = sceGxmSetVertexStream(s_ctx, 0u, base + GS_OVL_GIZMO_VERT);
@@ -2760,20 +2922,9 @@ static int gs_draw_gizmo(const float view[16]) {
     }
 
     for (axis = 0u; axis < GS_GIZMO_AXES; axis++) {
-        rc = sceGxmReserveFragmentDefaultUniformBuffer(s_ctx, &fbuf);
-        if (rc != 0 || fbuf == NULL) {
-            gs_log("[gxm-scene] gizmo%u reserve fragment uniform rc=0x%x", axis,
-                   (unsigned)rc);
-            return gs_scene_abort(rc != 0 ? rc : (int)SCE_GXM_ERROR_DRIVER);
-        }
-        rc = sceGxmSetUniformDataF(fbuf, s_tint_param, 0u, s_tint_comp, tints[axis]);
+        rc = gs_uniform_bind_tint("gizmo axis ", axis, tints[axis], &fbuf);
         if (rc != 0) {
-            gs_log("[gxm-scene] gizmo%u set tint rc=0x%x", axis, (unsigned)rc);
-            return gs_scene_abort(rc);
-        }
-        rc = sceGxmSetFragmentDefaultUniformBuffer(s_ctx, fbuf);
-        if (rc != 0) {
-            gs_log("[gxm-scene] gizmo%u bind fragment uniform rc=0x%x", axis,
+            gs_log("[gxm-scene] gizmo axis %u bind uniform tint rc=0x%x", axis,
                    (unsigned)rc);
             return gs_scene_abort(rc);
         }
@@ -2881,6 +3032,20 @@ static void gs_tri_programs_init(void) {
     if (rc != 0 || s_tri_fp == NULL) {
         return;
     }
+    /* v63: the discriminating control is a SECOND fragment program made from the same
+     * registered constant-cyan calibration_tri_fs_gxp, but linked to the ORIGINAL s_vp
+     * program.  It therefore depends on the original vertex program and its mvp delivery,
+     * not on calibration_tri_vs.cg.  A failure disables only this control; a pointer already
+     * produced is kept for gs_teardown(). */
+    rc = sceGxmShaderPatcherCreateFragmentProgram(
+        s_patcher, fs_id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, MHGU_RENDER_MSAA, NULL,
+        sceGxmVertexProgramGetProgram(s_vp), &s_tri_mvp_fp);
+    gs_log("[gxm-scene] tri mvp control: create fragment program rc=0x%x fp=%08x "
+           "(original s_vp linked, constant-cyan fs)", (unsigned)rc,
+           (unsigned)(uintptr_t)s_tri_mvp_fp);
+    s_tri_mvp_ready = (rc == 0 && s_tri_mvp_fp != NULL && s_tri_overlay_ok);
+    gs_log("[gxm-scene] tri mvp control: ready=%u (overlay layout %s)",
+           s_tri_mvp_ready ? 1u : 0u, s_tri_overlay_ok ? "clean" : "refused");
     s_tri_ready = s_tri_overlay_ok;
     gs_log("[gxm-scene] tri calibration: ready=%u (overlay layout %s)",
            s_tri_ready ? 1u : 0u, s_tri_overlay_ok ? "clean" : "refused");
@@ -2933,6 +3098,55 @@ static int gs_draw_tri_control(unsigned int frame) {
                "idx=%08x count=%u 64x64px clip tri top-left; CALIBRATION ONLY", frame,
                (unsigned)((uintptr_t)base + GS_OVL_TRI_VERT),
                (unsigned)((uintptr_t)indices), (unsigned)GS_OVL_TRI_INDICES);
+    }
+    /* v63: the discriminating control.  It runs in the same pass, after the v62 triangle,
+     * through the ORIGINAL s_vp linked to the constant-cyan FS, with identity mvp delivered
+     * by the SAME helper the original draws use (gs_identity is the correct payload because
+     * these vertices are already in clip space).  If it is visible, the original vertex
+     * program plus its uniform delivery is working; if not, the container/defaultUB log
+     * lines are the evidence.  Any failure disables ONLY this control: the 55 original
+     * Draws and the v62 triangle keep running, and no succeeded rc is claimed for a failed
+     * call. */
+    if (s_tri_mvp_ready) {
+        sceGxmSetVertexProgram(s_ctx, s_vp);
+        sceGxmSetFragmentProgram(s_ctx, s_tri_mvp_fp);
+        sceGxmSetFrontDepthWriteEnable(s_ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
+        sceGxmSetBackDepthWriteEnable(s_ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
+        sceGxmSetFrontDepthFunc(s_ctx, SCE_GXM_DEPTH_FUNC_ALWAYS);
+        sceGxmSetBackDepthFunc(s_ctx, SCE_GXM_DEPTH_FUNC_ALWAYS);
+        rc = gs_uniform_bind_mvp("tri mvp", GS_UNIFORM_NO_ID, gs_identity, NULL);
+        if (rc != 0) {
+            gs_log("[gxm-scene] tri mvp control f%u: uniform bind rc=0x%x; control "
+                   "disabled, original Draws continue", frame, (unsigned)rc);
+            s_tri_mvp_ready = false;
+        } else {
+            rc = sceGxmSetVertexStream(s_ctx, 0u, base + GS_OVL_TRI_MVP_VERT);
+            if (rc != 0) {
+                gs_log("[gxm-scene] tri mvp control f%u: set vertex stream rc=0x%x; no "
+                       "Draw issued, control disabled", frame, (unsigned)rc);
+                s_tri_mvp_ready = false;
+            } else {
+                rc = gs_draw_submit(
+                    SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
+                    (const unsigned short *)(const void *)(base + GS_OVL_TRI_MVP_INDEX),
+                    GS_OVL_TRI_MVP_INDICES);
+                if (rc != 0) {
+                    gs_log("[gxm-scene] tri mvp control f%u: draw rc=0x%x; control "
+                           "disabled, original Draws continue", frame, (unsigned)rc);
+                    s_tri_mvp_ready = false;
+                } else if (frame == 0u || frame == 60u) {
+                    gs_log("[gxm-scene] tri mvp control f%u: ready=1 streamRc=0x0 "
+                           "drawRc=0x0 vs=%08x idx=%08x count=%u 64px centre (476,268); "
+                           "ORIGINAL VP + constant-cyan FS, CALIBRATION ONLY", frame,
+                           (unsigned)((uintptr_t)base + GS_OVL_TRI_MVP_VERT),
+                           (unsigned)((uintptr_t)(base + GS_OVL_TRI_MVP_INDEX)),
+                           (unsigned)GS_OVL_TRI_MVP_INDICES);
+                }
+            }
+        }
+    } else if (frame == 0u || frame == 60u) {
+        gs_log("[gxm-scene] tri mvp control f%u: skipped (program/layout disabled); no "
+               "Draw issued, no SDK 0 claimed", frame);
     }
     sceGxmSetVertexProgram(s_ctx, s_vp);
     sceGxmSetFragmentProgram(s_ctx, s_fp);
@@ -3562,6 +3776,17 @@ static GxmSceneStatus gs_teardown(bool any_presented) {
      * pointer.  A nonzero rc keeps the real pointer for tracing, keeps the patcher alive and
      * retains host/UBUF/VUSSE/FUSSE below: releasing memory a live program still references
      * would be a UAF.  This does not touch the original programs' failure handling. */
+    if (s_tri_mvp_fp != NULL) {
+        rc = sceGxmShaderPatcherReleaseFragmentProgram(s_patcher, s_tri_mvp_fp);
+        gs_log("[gxm-scene] tri mvp control: release fragment program rc=0x%x ptr=%08x %s",
+               (unsigned)rc, (unsigned)(uintptr_t)s_tri_mvp_fp,
+               rc == 0 ? "(released, pointer cleared)" : "(NOT released, pointer kept)");
+        if (rc == 0) {
+            s_tri_mvp_fp = NULL;
+        } else {
+            retain_patcher = true;
+        }
+    }
     if (s_tri_fp != NULL) {
         rc = sceGxmShaderPatcherReleaseFragmentProgram(s_patcher, s_tri_fp);
         gs_log("[gxm-scene] tri calibration: release fragment program rc=0x%x ptr=%08x %s",
@@ -3752,6 +3977,8 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
     s_tri_fp = NULL;
     s_tri_ready = false;
     s_tri_overlay_ok = false;
+    s_tri_mvp_fp = NULL;
+    s_tri_mvp_ready = false;
     s_rt = NULL;
     s_ctrl_fail_logged = false;
     s_skin_ready = false;
@@ -3766,6 +3993,8 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
     memset(s_mesh_tex_logged, 0, sizeof s_mesh_tex_logged);
     s_gizmo_logged = false;
     s_overlay_layout_logged = false;
+    s_uniform_container_f0_logged = false;
+    s_uniform_container_f60_logged = false;
     memset(&s_host_alloc, 0, sizeof s_host_alloc);
 
     /* 1. Provider: DEFAULT context (UBC needs no extended format), 1 MiB parameter buffer
@@ -3967,8 +4196,11 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
     pp.userData = &s_host_alloc;
     pp.hostAllocCallback = gs_host_alloc;
     pp.hostFreeCallback = gs_host_free;
+    /* v63: the patcher keeps exactly its previous 16 KiB pool at the block head; the
+     * appended 4 KiB page holds this renderer's own non-default uniform slots.  Two
+     * disjoint ranges in one mapping, no other allocation strategy changed. */
     pp.bufferMem = s_blks[GS_IDX_UBUF].base;
-    pp.bufferMemSize = s_blks[GS_IDX_UBUF].bytes;
+    pp.bufferMemSize = GS_UBUF_PATCHER_BYTES;
     pp.vertexUsseMem = s_blks[GS_IDX_VUSSE].base;
     pp.vertexUsseMemSize = s_blks[GS_IDX_VUSSE].bytes;
     pp.vertexUsseOffset = s_blks[GS_IDX_VUSSE].usse_offset;
@@ -4085,6 +4317,26 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
      * gizmo blend FP.  Any failure inside disables only the new control (s_tri_ready stays
      * false); it never replaces s_vp/s_fp/s_fp_bg and never fails the scene. */
     gs_tri_programs_init();
+    /* v63: prove the own-uniform-slot range and the patcher's bufferMem pool are disjoint
+     * from the SDK's real allocation count, not from an assumption.  The slots start at
+     * GS_UBUF_VERT_SLOT_OFF, exactly where the patcher's GS_UBUF_PATCHER_BYTES pool ends. */
+    {
+        unsigned int used = sceGxmShaderPatcherGetBufferMemAllocated(s_patcher);
+        unsigned int slot_end = GS_UBUF_FRAG_SLOT_OFF +
+                                SCE_GXM_MAX_UNIFORM_BUFFERS * GS_UBUF_FRAG_SLOT_BYTES;
+        bool disjoint = (used <= GS_UBUF_VERT_SLOT_OFF) && (slot_end <= GS_UBUF_BYTES);
+
+        gs_log("[gxm-scene] ubuf layout: base=%08x bytes=%u patcher pool=[0..%u) used=%u B "
+               "(SDK getter); v63 slots vert=[%u..%u) frag=[%u..%u) end=%u need=%u B of %u B "
+               "tail; disjoint=%s", (unsigned)(uintptr_t)s_blks[GS_IDX_UBUF].base,
+               (unsigned)s_blks[GS_IDX_UBUF].bytes, (unsigned)GS_UBUF_PATCHER_BYTES, used,
+               (unsigned)GS_UBUF_VERT_SLOT_OFF,
+               (unsigned)(GS_UBUF_VERT_SLOT_OFF +
+                          SCE_GXM_MAX_UNIFORM_BUFFERS * GS_UBUF_VERT_SLOT_BYTES),
+               (unsigned)GS_UBUF_FRAG_SLOT_OFF, slot_end, slot_end,
+               (unsigned)GS_UBUF_UNIFORM_SLOTS, (unsigned)GS_UBUF_UNIFORM_BYTES,
+               disjoint ? "yes" : "NO (slots would overlap the patcher pool)");
+    }
     /* v59: close the USSE address chain after the patcher has created its programs.  The
      * two getters return unsigned BYTE COUNTS, not rcs; map_offset is the value
      * sceGxmMapVertex/FragmentUsseMemory returned.  The offset algorithm and the compiled

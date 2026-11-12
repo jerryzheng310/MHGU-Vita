@@ -1,0 +1,30 @@
+{
+  "vpk": "build/vita-vpk/experimental-v104/MHGU-Scene63.vpk",
+  "bytes": 12563358,
+  "sha256": "78a0137b220b2588ccbb909f1d8d62664cb6340fbc314acca724aceff1e3351f",
+  "eboot_bytes": 19619734,
+  "eboot_sha256": "c16cc55da7242672968d1e4244a11b3a85ba479fa3a6fe8de7b9ba9d6228f05d",
+  "zip_crc_ok": true,
+  "members": [
+    "sce_sys/param.sfo",
+    "eboot.bin"
+  ],
+  "title_id": "MHGU00071",
+  "sfo_differences": [
+    "STITLE",
+    "TITLE"
+  ],
+  "archive_objects": 414,
+  "compiler_warnings": 0,
+  "entry_warnings": 0,
+  "archive_members_linked": [
+    "gxm_scene.o",
+    "native_gxm.o",
+    "res_screen.o"
+  ],
+  "native_blob_in_elf": true,
+  "triangle_gxp_in_elf": true,
+  "uniform_path": "per-draw containerIndex query; container0 keeps default UB; nonzero uses own UB slot + Set*UniformBuffer",
+  "discriminator": "centre 64px cyan via ORIGINAL s_vp + constant-cyan FS, identity mvp through same helper",
+  "hardware_result": "not measured on PSV; containerIndex values and whether original draws now render are unknown"
+}

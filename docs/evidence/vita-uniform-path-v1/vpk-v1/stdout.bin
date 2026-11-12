@@ -1,0 +1,6 @@
+gate 'aot diagnostic-v63': 1
+gate 'uniform container f%u mvp: containerIndex=': 1
+gate 'uniform container f%u tint: containerIndex=': 1
+gate 'tri mvp control f%u: ready=1': 1
+gate 'tri mvp control: create fragment program': 1
+pack-diagnostic: gate 'own UB vertex container=': absent from build/vita-vpk/experimental-v104/eboot.bin

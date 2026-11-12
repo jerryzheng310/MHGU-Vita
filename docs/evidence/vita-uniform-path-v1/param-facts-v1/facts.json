@@ -1,0 +1,22 @@
+{
+  "facts_from_real_v62": {
+    "vp_default_ub_bytes": 64,
+    "fp_default_ub_bytes": 16,
+    "in_pos_reg": 0,
+    "in_uv_reg": 4,
+    "mvp_type": "0x0",
+    "mvp_resource": 0,
+    "tint_type": "0x0",
+    "tint_resource": 0
+  },
+  "not_yet_measured": [
+    "sceGxmProgramParameterGetContainerIndex(mvp)",
+    "sceGxmProgramParameterGetContainerIndex(tint)",
+    "sceGxmProgramParameterGetArraySize(mvp)"
+  ],
+  "why": [
+    "original55 draws produce zero pixels while independent uniformless 3D control works",
+    "writing to the default UB is correct only if the parameter is in the default container"
+  ],
+  "claim_limit": "containerIndex is not yet observed on device; a nonzero value is a hypothesis, not established root cause"
+}

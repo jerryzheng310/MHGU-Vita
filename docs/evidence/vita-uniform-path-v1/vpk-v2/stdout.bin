@@ -1,0 +1,10 @@
+gate 'aot diagnostic-v63': 1
+gate 'uniform container f%u mvp: containerIndex=': 1
+gate 'uniform container f%u tint: containerIndex=': 1
+gate 'tri mvp control f%u: ready=1': 1
+gate 'tri mvp control: create fragment program': 1
+gate 'own UB %s container=': 1
+gate 'calibrated=%s': 1
+title patched: 'MHGU Vita Scene Probe62' -> 'MHGU Vita Scene Probe63' (2 entries)
+vpk build/vita-vpk/experimental-v104/MHGU-Scene63.vpk 12563358 bytes
+sha256 78a0137b220b2588ccbb909f1d8d62664cb6340fbc314acca724aceff1e3351f

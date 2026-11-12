@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-uniform-path-v1/vpk-prepare-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport zipfile,hashlib,json\nprev=Path(\"build/vita-vpk/experimental-v103/MHGU-Scene62.vpk\");d=Path(\"build/vita-vpk/experimental-v104\");d.mkdir(parents=True,exist_ok=False);p=d/\"sce_sys/param.sfo\";p.parent.mkdir()\nwith zipfile.ZipFile(prev) as z:b=z.read(\"sce_sys/param.sfo\")\nassert b\"MHGU Vita Scene Probe62\" in b and b\"MHGU00071\" in b\nwith p.open(\"xb\") as f:f.write(b)\nprint(json.dumps({\"source_zip\":str(prev),\"source_sha256\":hashlib.sha256(prev.read_bytes()).hexdigest(),\"template\":str(p),\"title\":\"MHGU Vita Scene Probe62\",\"title_id\":\"MHGU00071\"}))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 33899,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-12T10:58:03.356192Z",
+  "finished_utc": "2026-11-12T10:58:03.424389Z",
+  "elapsed_seconds": 0.067801,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 280,
+    "sha256": "73014a856c106a1de9c091492e6e062f69a8d24b0a80a1ebc8adaf088f13b05f"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport json,zipfile,hashlib,struct,re\nout=Path(\"docs/evidence/vita-uniform-path-v1/artifact-inspect-v1\");elf=Path(\"build/vita-aot-game/diagnostic-scene-v130/mhgugame-native.elf\");ed=elf.read_bytes();r=json.loads(elf.with_name(\"link-report.json\").read_text());c=r[\"checks\"][\"diagnostic_scene\"];assert r[\"state\"]==\"linked\" and r[\"entry\"][\"rc\"]==r[\"link\"][\"rc\"]==0 and not c[\"forced_game_code\"] and not c[\"missing_required\"] and not c[\"strong_undefined\"]\ncr=json.loads(Path(\"build/vita-aot-game/switch-1.4-v130/compile-report.json\").read_text())[\"compile\"];assert len(cr)==414 and all(x[\"compilerRc\"]==0 for x in cr);warnings=sum(Path(x[\"stderr\"]).read_bytes().lower().count(b\"warning:\") for x in cr);ew=Path(r[\"entry\"][\"stderr\"]).read_bytes().lower().count(b\"warning:\");assert warnings==ew==0\nmembers=sorted(set(re.findall(r\"libmhgugame\\.a\\(([^)]+)\\)\",elf.with_name(\"mhgugame-native.map\").read_text())));assert members==[\"gxm_scene.o\",\"native_gxm.o\",\"res_screen.o\"]\nblob=Path(\"build/vita-ubc-scene/native-area-v56-v1/pack.bin\").read_bytes();expected=json.loads(Path(\"docs/evidence/vita-calibration-v1/v61-artifact-inspect-v1/summary.json\").read_text())[\"native_blob_sha256\"];assert hashlib.sha256(blob).hexdigest()==expected and ed.find(blob)>=0\nsh=json.loads(Path(\"docs/evidence/vita-triangle-calibration-v1/gxp-header-v1/manifest.json\").read_text());assert hashlib.sha256(Path(sh[\"header\"]).read_bytes()).hexdigest()==sh[\"header_sha256\"]\nfor p in sh[\"programs\"]:\n b=Path(p[\"gxp\"]).read_bytes();assert hashlib.sha256(b).hexdigest()==p[\"sha256\"] and ed.find(b)>=0\nvpk=Path(\"build/vita-vpk/experimental-v104/MHGU-Scene63.vpk\");eb=Path(\"build/vita-vpk/experimental-v104/eboot.bin\").read_bytes()\ndef sfo(s):\n _,_,k,d,n=struct.unpack_from(\"<4sIIII\",s,0);v={}\n for i in range(n):\n  off,fmt,ln,mx,do=struct.unpack_from(\"<HHIII\",s,20+16*i);end=s.index(b\"\\0\",k+off);v[s[k+off:end].decode()]=s[d+do:d+do+ln]\n return v\nwith zipfile.ZipFile(vpk) as z:\n assert z.testzip() is None and z.read(\"eboot.bin\")==eb;sf=sfo(z.read(\"sce_sys/param.sfo\"));names=z.namelist()\nwith zipfile.ZipFile(\"build/vita-vpk/experimental-v103/MHGU-Scene62.vpk\") as z:old=sfo(z.read(\"sce_sys/param.sfo\"))\ndiff=sorted(k for k in sf.keys()|old.keys() if sf.get(k)!=old.get(k));assert set(diff)=={\"TITLE\",\"STITLE\"} and sf[\"TITLE_ID\"].rstrip(b\"\\0\")==b\"MHGU00071\" and sf[\"TITLE\"].rstrip(b\"\\0\")==b\"MHGU Vita Scene Probe63\"\nsummary={\"vpk\":str(vpk),\"bytes\":vpk.stat().st_size,\"sha256\":hashlib.sha256(vpk.read_bytes()).hexdigest(),\"eboot_bytes\":len(eb),\"eboot_sha256\":hashlib.sha256(eb).hexdigest(),\"zip_crc_ok\":True,\"members\":names,\"title_id\":\"MHGU00071\",\"sfo_differences\":diff,\"archive_objects\":len(cr),\"compiler_warnings\":warnings,\"entry_warnings\":ew,\"archive_members_linked\":members,\"native_blob_in_elf\":True,\"triangle_gxp_in_elf\":True,\"uniform_path\":\"per-draw containerIndex query; container0 keeps default UB; nonzero uses own UB slot + Set*UniformBuffer\",\"discriminator\":\"centre 64px cyan via ORIGINAL s_vp + constant-cyan FS, identity mvp through same helper\",\"hardware_result\":\"not measured on PSV; containerIndex values and whether original draws now render are unknown\"}\nwith (out/\"summary.json\").open(\"x\") as f:json.dump(summary,f,indent=2)\nprint(json.dumps(summary,indent=2))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-12T11:17:24.367610Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

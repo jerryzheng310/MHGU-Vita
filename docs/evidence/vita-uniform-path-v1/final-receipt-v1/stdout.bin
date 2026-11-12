@@ -1,0 +1,2 @@
+{"path": "build/vita-aot-game/switch-1.4-v130/libmhgugame.a", "bytes": 164627320, "sha256": "b136d6b6cbc31906404a80c94a3cb970b33440cf8ab0a11288d66d251efb926b", "mtime_ns": 1794482195538569475}
+{"path": "build/vita-aot-game/diagnostic-scene-v130/mhgugame-native.elf", "bytes": 19566540, "sha256": "89a5bb1d162aff27459260fce20c65ac2fa6b6d849abc0adf25ba859f23081c2", "mtime_ns": 1794482219084568752}
