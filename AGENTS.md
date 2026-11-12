@@ -5,6 +5,7 @@
 ## 1. 主线与代码基准
 
 - **代码基准是 `references/MHGURecomp`（只读，审阅版本 `c25f1c88f3acb1eb0d44b15aabf95c0833b20168`）**：Switch MHGU 1.4.0 的 32 位 ARM（AArch32）代码静态重编译为 C —— AOT 生成器、宿主 runtime、`plat_*` OS 抽象与图形／输入等后端。本项目直接复用其生成器、runtime 与代码，**复用优先，不重复手写基准已提供的原函数**；目标处理器是 VitaSDK 的 ARMv7-A／Cortex-A9。基准地图与保留评估见 [docs/mhgu-recomp-reuse.md](docs/mhgu-recomp-reuse.md)。
+- **当前实机节点（v64）**：诊断包在实体 PSV 已显示原龙／地图／天空贴图（用户确认），日志 56 Draw 全成功、55 个原 Draw uniform pair；这是诊断包里的原资源场景，不是游戏启动或原版流程验收。逐 Draw uniform 生命周期、纹理与骨线边界见 [图形路线](docs/graphics.md)、[纹理路线](docs/textures.md)、[v64 验收证据](docs/evidence/vita-native-scene-accepted-v64-v1/README.md)。下一正常节点仍是原版 CG → 可操作原版菜单（含音效），不按单个 bug 发 probe 包。
 - **系统 API 只按 Switch 侧移植**：Horizon SVC、nnSDK 以及基准 runtime kernel／HLE／services 的既有实现对接 VitaSDK；图形不做 NVN 翻译——NVN 入口只作场景提取，渲染用原生 GXM 自建，shader 本项目自写并离线编 GXP，纹理离线转 GXM 可采样格式（[docs/textures.md](docs/textures.md)）；文件、线程、同步、时间、输入、音频按 Switch 接口语义接真实 Vita 能力，保留 Switch 调用约定与对游戏可见的协议语义，句柄映射到实际 Vita 对象，不把客户机编号直接当作 Vita 内核值。接缝索引见 [Switch API 适配](docs/compatibility/README.md)。
 - **匹配的输入已经找到**：`references/repacks/switch_pack/updated/exefs/{main,sdk,main.npdm}`（main 完整 BuildID `fb08f1d20fd1204fe7070672777f869b00000000000000000000000000000000`，元数据 `references/repacks/switch_pack/modules.json`），资源在 `references/repacks/switch_pack/updated/romfs/nativeNX/`。所有用户原件保留，不主动改或删。
 - 判断“是不是解释器”看实际执行路径，不看外形：寄存器上下文、guest 地址访问、静态函数表属 AOT ABI，不构成解释器证据。生产禁止 JIT、运行时取指／解码、逐指令 PC 分派；基准里可选的 `runtime/interp.c` 回退在 **Vita 生产必须不链接／关闭**。现存的旧解码执行后端只是待替换产物，不再是产品主线。
@@ -19,7 +20,7 @@
 - 编辑已有文件前先保存当前磁盘实际字节／SHA-256／mtime（不拿 Git 内容或改过的 `.pre` 冒充）；**再次修改需要 fresh 实际副本与事前 GO**；工具 partial 失败不自动重试、不回滚、不重构中间盘面。
 - 正式命令由父会话经 `tools/mhxx/evidence_run.py` 执行：不设超时、不自动重试、不复用或清理失败输出，失败即停，修复与新运行另行授权。
 - Git 只由父会话执行：按精确范围、作者 `JerryZheng <501950452@qq.com>`、每项验收后独立 commit；不 `git add .`、不夹带未验收代码、不擅自 push／amend／rebase。
-- 子任务由 Qwen3.8 Flash 承担，按现有 agent 配置显式使用 `xhigh` 档位；不写临时模型路由或过时的 provider 硬 ID，不修改全局模型／服务配置，不派其他模型。
+- 子任务模型服从最新用户授权和本机有效模型配置；不写临时模型路由或过时的 provider 硬 ID，不修改全局模型／服务配置，不派其他模型。
 
 ## 3. 保留与环境边界
 
@@ -27,4 +28,5 @@
 - **构建必要依赖可由开发侧自行安装**（用户已许可）：只装当前构建实际需要的包，**优先项目局部环境**（例：生成器所需 `lz4` 装在 `build/vita-aot-deps/python-v1`），不装进 VPK，不改全局 SDK／模型／服务配置，也不顺手安装其他用途的依赖或做 PC／Android 编译对照。
 - 调用环境仍只参考本机 VitaSDK 与 `/root/test/WineVita/biko3-vita`；`/root/test/WineVita/toolchains` 仅作离线 shader 构建工具、不进 VPK；不复制 biko3 的 `.cg`、GXP、内嵌程序数组或游戏逻辑。
 - 文档只写已核实事实、用户明确决定与真实状态。没有各自独立证据时，不写“功能已验收”“源码等价已证明”“SDK 最终链接成功”。原始失败与违规不因后续通过而改名或改判。
+- 旧版 graphics／textures／status 正文已原样归档在 `docs/archive/`，只作历史，不是当前操作指南；活动页只留当前事实与索引。
 - 源码大小：64KB 只是审查提示，不是硬限制；超阈值核实职责即可，不因此删注释或机械拆分。

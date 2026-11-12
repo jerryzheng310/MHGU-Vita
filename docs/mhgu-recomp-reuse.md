@@ -11,7 +11,7 @@
 | --- | --- | --- |
 | `README.md`、`docs/STATUS.md` | 口径：Switch MHGU 1.4.0、`NX-NXFP2-a32`、NintendoSDK 4.4.2、AArch32→C | 输入已匹配：`references/repacks/switch_pack/updated/`（main BuildID `fb08f1d2…`） |
 | `Makefile`、`tools/gen.py` | 生成 `generated/main_NNN.c`／`sdk_NNN.c`；不提交游戏文件与生成 C | 维护副本 `tools/aot/`（MIT 保留）；`--original-instructions` 策略、`lifter.py` 双寄存器越界检查；`references/` 未改 |
-| `runtime/main.c` | 启动序 `main → boot → … → nn::init::Start` | 静态可执行：`src/aot/runtime/boot.c`；入口是 `src/platform/vita/aot_main.c`（当前为纹理探针） |
+| `runtime/main.c` | 启动序 `main → boot → … → nn::init::Start` | 静态可执行：`src/aot/runtime/boot.c`；入口是 `src/platform/vita/aot_main.c`（当前为 v64 诊断场景；`boot.c` 未从入口调用） |
 | `runtime/gamelib.c`／`gamelib.h` | 动态库形态 dlopen＋ABI／id 校验 | `gamelib_static.c` 直接绑定 `mhgugame_tables`（ABI 1＋编译期 gid 校验），不 dlopen |
 | `tools/gamelib_entry.c` | 编译期静态函数表 | 编进 `libmhgugame.a` 的接入点；表的外形不是判断执行方式的依据 |
 | `runtime/loader.c` | NSO／MOD0 装载：dynamic／hash／sym、REL／ABS32／GLOB_DAT／JUMP_SLOT／RELATIVE／TLS | `src/aot/runtime/loader.c`（三 native 视图、exact-view protect） |
@@ -32,6 +32,9 @@
 | PSV SDK 叶 | `vita_io.[ch]`、`native_mutex.[ch]`、`native_arbiter.[ch]` | `native_mutex` 被内存桥复用；`native_arbiter` 未验收、暂停；`vita_io` 只服务旧解码线 |
 | 旧解码底座 | `src/runtime/`、`src/app/vita_main.c`、`src/compat/3ds/` | 根 `Makefile` 的 `vita-runtime` 仍编它，**不是本路线**；保留未删 |
 | 手写游戏函数 | `src/recompiled/`（application、hooks、startup、type registry、boot、worker、svc_platform） | 采用基准之前的逐函数还原产物，未接生产，停止扩写 |
+
+当前 v64 诊断场景由 `src/platform/vita/gxm_scene.c` 承担，实机已显示原资源场景；生产 ELF 与轻量诊断
+link 分离，后者不链游戏表。
 
 ## 3. 判断执行方式的纪律
 

@@ -1,0 +1,33 @@
+{
+  "origin": "real PSV log and explicit user confirmation",
+  "user_verbatim": "龙、地图和天空贴图都正常了",
+  "accepted_scope": [
+    "v64 diagnostic actor rendering",
+    "map rendering",
+    "sky textures on real PSV"
+  ],
+  "not_accepted": [
+    "original MHGU CG/menu/save/create/village flow",
+    "original LMT animation",
+    "original anatomical inverse-bind joints",
+    "all game texture formats/material effects",
+    "audio/movie integration"
+  ],
+  "source": "debug/aot.log",
+  "bytes": 51892,
+  "sha256": "9232bff4fd17e155a933b76176209047f90bffe087cba2a8f9fcdc077b93a0c2",
+  "mtime_ns": 1794490137068325699,
+  "fix_commit": "bdc0621",
+  "package": "build/vita-vpk/experimental-v105/MHGU-Scene64.vpk",
+  "package_sha256": "3a712c46624dab9bee0c189872278a29a7f1aa1e7cea56bed1f03894eb7e3fd2",
+  "effective_fix": "Each original actual Draw gets its own ReserveV/write16 + ReserveF/write4 pair; no explicit rebind of reserved ring pointer; bones passes and gizmo axes get separate pairs. Combined change validated, not proof that one omitted SetDefault call alone was root.",
+  "selected_lines": [
+    "[aot-main] aot diagnostic-v64 scene probe (FROZEN accepted binding:",
+    "[aot-main] v64: each of the 55 original real Draws reserves+writes+draws its own default-uniform pair (mesh, actor batch, sky, both bone passes, gizmo backdrop and each axis); no explicit SetDefaultUniformBuffer rebind, no container remap, no new buffer/Draw; shader assets unchanged; not a proved root, not a fix.",
+    "[gxm-scene] draw f0: totalCalls=56 successCalls=56 indexCount=318676 skyCalls=1 skyIndexCount=6 lastRc=0x0 skyVert=70126000 skyIndex=70126090",
+    "[gxm-scene] uniform reservations f0: completedPairs=55 (original draw data only; not visual acceptance)",
+    "[gxm-scene] probe f0: 576 px bg=0x1E1E1E1E:0 blackRGB:2 other:574",
+    "[gxm-scene] uniform reservations f60: completedPairs=55 (original draw data only; not visual acceptance)",
+    "[gxm-scene] probe f60: 576 px bg=0x1E1E1E1E:0 blackRGB:2 other:574"
+  ]
+}

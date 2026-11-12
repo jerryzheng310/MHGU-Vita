@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json\nD=Path(\"build/vita-mainline-return-v1/docs-before\");D.mkdir(parents=True,exist_ok=False);R=[]\npaths=(\"AGENTS.md\",\"README.md\",\"docs/README.md\",\"docs/status.md\",\"docs/plan.md\",\"docs/graphics.md\",\"docs/textures.md\",\"docs/memory.md\",\"docs/decisions.md\",\"docs/vita-environment.md\",\"docs/requirements.md\",\"docs/mhgu-recomp-reuse.md\",\"src/platform/vita/README.md\",\"src/aot/README.md\")\nfor rel in paths:\n p=Path(rel);b=p.read_bytes();s=p.stat();q=D/rel;q.parent.mkdir(parents=True,exist_ok=True)\n with q.open(\"xb\") as f:f.write(b)\n R.append({\"path\":rel,\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"mtime_ns\":s.st_mtime_ns,\"snapshot\":str(q)})\nwith (D/\"manifest.json\").open(\"x\") as f:json.dump(R,f,indent=2)\nprint(\"Saved\",len(R),\"actual instruction/document files before consolidation. No edits or deletions yet.\")\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-12T14:01:31.762016Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

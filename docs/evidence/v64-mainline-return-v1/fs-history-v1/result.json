@@ -1,0 +1,41 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/v64-mainline-return-v1/fs-history-v1",
+  "argv": [
+    "git",
+    "log",
+    "-5",
+    "--format=%h%x20%s",
+    "--",
+    "src/aot/runtime/fs.c",
+    "src/aot/runtime/romfs.c",
+    "src/aot/include/romfs.h"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 74766,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-12T14:10:54.979665Z",
+  "finished_utc": "2026-11-12T14:10:55.057514Z",
+  "elapsed_seconds": 0.077312,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 504,
+    "sha256": "d56b7d377c0398b43ec94a13f70e6fc27032bfeb007e6696de478e3ee8795db7"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

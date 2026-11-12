@@ -1,0 +1,5 @@
+183540f v55: gxm_menu_show_etc1 (EXTENDED_FORMAT passthrough, real rc logging), romfs serving deleted from fs, v15 build sources; VPK+etc1store package gated
+e05d478 Lock ETC1+alpha-twin as the port's texture format (user ruling); no UBC/PVRTC probes
+28bb797 Answer the by-data-id storage open with the only data tree the device has, and log the id
+9e7be18 Give nn::os memory blocks real memory instead of a refusal
+4581276 Boot the original main, serve nn::settings, and give the guest NVN entry points

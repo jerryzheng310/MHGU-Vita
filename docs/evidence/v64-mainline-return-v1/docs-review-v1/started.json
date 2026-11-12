@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport re,json,hashlib,subprocess\nfiles=[\"AGENTS.md\",\"README.md\",\"docs/README.md\",\"docs/status.md\",\"docs/plan.md\",\"docs/graphics.md\",\"docs/textures.md\",\"docs/decisions.md\",\"docs/mhgu-recomp-reuse.md\",\"src/aot/README.md\",\"src/platform/vita/README.md\",\"docs/evidence/vita-uniform-lifetime-v1/README.md\",\"docs/archive/README.md\",\"docs/evidence/vita-native-scene-accepted-v64-v1/README.md\",\"docs/evidence/v64-mainline-return-v1/README.md\"]\nbad=[]\nfor rel in files:\n p=Path(rel);s=p.read_text()\n for link in re.findall(r\"(?<!!)\\[[^\\]]*\\]\\(([^)]+)\\)\",s):\n  target=link.split(\"#\",1)[0]\n  if target and not re.match(r\"^[a-zA-Z][a-zA-Z0-9+.-]*:\",target) and not (p.parent/target).exists():bad.append((rel,link))\nassert not bad,bad\nfor rel,limit in ((\"docs/graphics.md\",160),(\"docs/textures.md\",180),(\"docs/status.md\",130),(\"docs/plan.md\",75)):assert len(Path(rel).read_text().splitlines())<limit\nassert \"InitLinear\" not in Path(\"docs/plan.md\").read_text().split(\"## \u5df2\u9000\u51fa\u672c\u9875\")[0]\nfor name in (\"graphics\",\"textures\",\"status\"):\n b=Path(\"build/vita-mainline-return-v1/docs-before/docs/\"+name+\".md\").read_bytes();a=Path(\"docs/archive/\"+name+\"-before-v64-acceptance.md\").read_bytes();assert a.split(b\"\\n\\n\",1)[1]==b\nfor rel in (\"src/platform/vita/gxm_scene.c\",\"src/platform/vita/gxm_scene.h\",\"src/platform/vita/aot_main.c\",\"tools/vita/gen_game.py\",\"src/aot/runtime/fs.c\"):subprocess.run([\"git\",\"diff\",\"--exit-code\",\"HEAD\",\"--\",rel],check=True,stdout=subprocess.DEVNULL)\nsubprocess.run([\"git\",\"diff\",\"--check\",\"--\"]+files,check=True)\nprint(\"PASS: 15 active/readme documents relative file links resolve; concise active pages; historical bodies byte exact; no source change; no old probe queue. User visual acceptance limited to v64 diagnostic actor/map/sky.\")\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-12T14:20:15.577183Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

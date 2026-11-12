@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/v64-mainline-return-v1/review-receipt-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport json,hashlib\nout=Path(\"docs/evidence/v64-mainline-return-v1/review-receipt-v1\");base=Path(\"/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts\");R=[]\nfor name,rid,agent in ((\"doc-scout.md\",\"d771f63a-4f04-4ec3-b35a-c9caa84ca709\",\"heavy\"),(\"mainline-scout.md\",\"3a80b513-bd2b-48b3-a889-729b20254980\",\"heavy\"),(\"mainline-reuse-review.md\",\"bcf4e899-ecbb-415f-bdb1-df939da73bff\",\"reviewer\"),(\"docs-writer.md\",\"fdd94281-5e08-4ce9-817e-c0a58064e52f\",\"heavy\")):\n p=base/(rid+\"_\"+agent+\"_output.md\");b=p.read_bytes()\n with (out/name).open(\"xb\") as f:f.write(b)\n R.append({\"path\":str(p),\"copy\":str(out/name),\"sha256\":hashlib.sha256(b).hexdigest()})\nwith (out/\"manifest.json\").open(\"x\") as f:json.dump(R,f,indent=2)\nprint(\"Saved raw reports; parent rejects scout wording NVN shader translation (project uses scene extraction + own GXM shaders). No source change in this docs phase.\")\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 78721,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-12T14:20:29.821370Z",
+  "finished_utc": "2026-11-12T14:20:29.850979Z",
+  "elapsed_seconds": 0.029175,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 159,
+    "sha256": "305a7a23d5f3645dfa61a150fba6e8cdeab9d253b2333f6fbce73c17d0d2dbcb"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json,subprocess\nD=Path(\"build/vita-mainline-return-v1/mainline-source-before\");D.mkdir(parents=True,exist_ok=False);R=[]\npaths=(\"src/platform/vita/aot_main.c\",\"src/aot/runtime/fs.c\",\"src/aot/runtime/romfs.c\",\"src/aot/include/romfs.h\",\"tools/vita/gen_game.py\")\nfor rel in paths:\n p=Path(rel)\n if not p.exists():R.append({\"path\":rel,\"existed\":False});continue\n b=p.read_bytes();s=p.stat();q=D/rel;q.parent.mkdir(parents=True,exist_ok=True)\n with q.open(\"xb\") as f:f.write(b)\n R.append({\"path\":rel,\"existed\":True,\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"mtime_ns\":s.st_mtime_ns,\"snapshot\":str(q)})\nwith (D/\"manifest.json\").open(\"x\") as f:json.dump(R,f,indent=2)\nprint(subprocess.check_output([\"git\",\"status\",\"--short\",\"--\"]+list(paths),text=True));print(\"Saved actual mainline source bytes; absent RomFS files recorded. No source edit authorized until review completes.\")\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-12T14:13:14.408681Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

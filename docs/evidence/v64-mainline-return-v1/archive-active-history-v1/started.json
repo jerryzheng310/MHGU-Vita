@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json\nD=Path(\"docs/archive\");D.mkdir(parents=True,exist_ok=True);B=Path(\"build/vita-mainline-return-v1/docs-before\");R=[]\nfor name in (\"graphics\",\"textures\",\"status\"):\n src=B/(\"docs/\"+name+\".md\");b=src.read_bytes();q=D/(name+\"-before-v64-acceptance.md\");prefix=(\"<!-- HISTORICAL SNAPSHOT: NOT CURRENT INSTRUCTIONS. Original docs/\"+name+\".md before v64 acceptance consolidation. Relative links in the original body resolve from docs/, not docs/archive/. Current route: ../\"+name+\".md. Original SHA256 \"+hashlib.sha256(b).hexdigest()+\" -->\\n\\n\").encode()\n with q.open(\"xb\") as f:f.write(prefix+b)\n assert q.read_bytes()[len(prefix):]==b\n R.append({\"original\":\"docs/\"+name+\".md\",\"snapshot\":str(q),\"original_sha256\":hashlib.sha256(b).hexdigest(),\"original_bytes\":len(b),\"prefix_bytes\":len(prefix),\"body_byte_identical\":True})\nq=Path(\"build/vita-mainline-return-v1/evidence-readme-before\");q.mkdir(parents=True,exist_ok=False)\nfor rel in (\"docs/evidence/vita-uniform-lifetime-v1/README.md\",):\n p=Path(rel);b=p.read_bytes();s=p.stat();n=q/p.parent.name;n.mkdir()\n with (n/p.name).open(\"xb\") as f:f.write(b)\n R.append({\"path\":rel,\"snapshot\":str(n/p.name),\"sha256\":hashlib.sha256(b).hexdigest(),\"bytes\":len(b),\"mtime_ns\":s.st_mtime_ns})\nwith (q/\"manifest.json\").open(\"x\") as f:json.dump(R,f,indent=2)\nprint(json.dumps(R,indent=2))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-12T14:09:04.452750Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

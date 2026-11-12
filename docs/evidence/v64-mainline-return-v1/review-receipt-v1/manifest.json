@@ -1,0 +1,22 @@
+[
+  {
+    "path": "/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts/d771f63a-4f04-4ec3-b35a-c9caa84ca709_heavy_output.md",
+    "copy": "docs/evidence/v64-mainline-return-v1/review-receipt-v1/doc-scout.md",
+    "sha256": "952874a4bfa7a712c5184973bf58b9f9008c4f8ce462b74ab2153b438c9220d5"
+  },
+  {
+    "path": "/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts/3a80b513-bd2b-48b3-a889-729b20254980_heavy_output.md",
+    "copy": "docs/evidence/v64-mainline-return-v1/review-receipt-v1/mainline-scout.md",
+    "sha256": "476ff4d852c59c432adc5cab8c0b9e26efb1a0a6b5ec69f05bd73057e4820ece"
+  },
+  {
+    "path": "/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts/bcf4e899-ecbb-415f-bdb1-df939da73bff_reviewer_output.md",
+    "copy": "docs/evidence/v64-mainline-return-v1/review-receipt-v1/mainline-reuse-review.md",
+    "sha256": "55bc8654da58ed16565b3118caea31b06067de472be0adf0eff4fb8064d0614e"
+  },
+  {
+    "path": "/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts/fdd94281-5e08-4ce9-817e-c0a58064e52f_heavy_output.md",
+    "copy": "docs/evidence/v64-mainline-return-v1/review-receipt-v1/docs-writer.md",
+    "sha256": "59cde11e20e5da3ecacc2d6360172bfdc35c693d69dc63c21b1c185b054a2ac7"
+  }
+]

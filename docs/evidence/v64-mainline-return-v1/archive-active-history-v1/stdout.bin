@@ -1,0 +1,33 @@
+[
+  {
+    "original": "docs/graphics.md",
+    "snapshot": "docs/archive/graphics-before-v64-acceptance.md",
+    "original_sha256": "e11bae6767331d41a1c156657a697ec179e94d8660560490d530a4cdcc8d2d48",
+    "original_bytes": 9098,
+    "prefix_bytes": 307,
+    "body_byte_identical": true
+  },
+  {
+    "original": "docs/textures.md",
+    "snapshot": "docs/archive/textures-before-v64-acceptance.md",
+    "original_sha256": "13181bc4602ac801386e786e719e9d87bc37b668d102337f843db2e8a3e663a7",
+    "original_bytes": 59893,
+    "prefix_bytes": 307,
+    "body_byte_identical": true
+  },
+  {
+    "original": "docs/status.md",
+    "snapshot": "docs/archive/status-before-v64-acceptance.md",
+    "original_sha256": "93d5f410f43e3a42dd61efd4f9925c0071ed6a7576f2095afab9a2d41dc6ab11",
+    "original_bytes": 15187,
+    "prefix_bytes": 303,
+    "body_byte_identical": true
+  },
+  {
+    "path": "docs/evidence/vita-uniform-lifetime-v1/README.md",
+    "snapshot": "build/vita-mainline-return-v1/evidence-readme-before/vita-uniform-lifetime-v1/README.md",
+    "sha256": "166c37af8e61772c925fb8981fabbbff053b1a3ac16d0965a40beb5f2be969bd",
+    "bytes": 4029,
+    "mtime_ns": 1794489350936349831
+  }
+]

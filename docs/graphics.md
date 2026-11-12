@@ -2,97 +2,105 @@
 
 ## 决定
 
-- **不做 NVN 翻译**：不模拟 NVN 语义、不实现 nvdrv、不解码 Maxwell shader、不用 NVIDIA 专有特性。
-- **NVN 入口只作场景提取**：游戏里唯一的 NVN import 是 `nvnBootstrapLoader`；由此取得的 477 个
-  proc（主设备表 `0x1a4126c` 起、第二表 `0x1a40d94` 起）只用来读出"要画什么"——几何、纹理、
-  uniform、渲染目标、状态。
-- **渲染能力按 3DS／PICA200 级自建**：单 pass 前向渲染、少量材质参数、1～2 个方向光、简单阴影与雾。
-  接受"非像素级一致"。
-- **资产仍用 Switch `romfs/nativeNX`**：引擎自己加载与上传，不引入 3DS 资产。
-- **shader 项目自写**：用 Cg 写固定功能等价物，`open-shacccg` 在主机离线编成 GXP；Vita 上不放编译器，
-  不使用预编译私有 GXP，不复制其它项目的 `.cg`／GXP／内嵌程序数组。
-- **纹理**：见[纹理路线](textures.md)（格式选择、容量账、UBC3／PVRTC4 的实测状态）。
+- **不做 NVN→GXM 逐 API／shader 翻译**：不实现 nvdrv 或 Maxwell GPU 模拟；入口保留游戏可见调用契约，仅提取场景数据。
+- **NVN 入口只作场景提取**：游戏里唯一的 NVN import 是 `nvnBootstrapLoader`；477 个 proc 只用来读出
+  "要画什么"——几何、纹理、uniform、渲染目标、状态。当前诊断场景不从 NVN 提取，直接读离线 pack。
+- **渲染用原生 GXM 自建**：单 pass 前向、少量材质参数、方向光、简单阴影与雾；接受非像素级一致。
+- **资产仍用 Switch `romfs/nativeNX`**；shader 项目自写，Cg 离线编 GXP，Vita 上不放编译器。
+- **纹理**见[纹理路线](textures.md)：Tegra blocklinear → tight linear → GXM swizzled，BC 块不解压。
 
-## 分层与状态
+## 当前状态
 
 | 层 | 内容 | 状态 |
 | --- | --- | --- |
-| 场景提取 | NVN 入口 → 本项目 draw list（几何、材质、纹理、RT、状态） | 未实现；477 个名字与槽位已提取并按 GXM 能力分类 |
-| 资源转换 | Switch TEX／MOD → GXM 可采样格式与属性 | TEX 解析与 BC1/3/4/5/BC7 解码已实测（`tools/mhxx/switch_tex.py`）；纹理编码线见 textures.md |
-| 渲染器 | GXM：depth／blend／alpha test／cull／viewport／scissor／RT／draw | `native_gxm` 承担初始化与 context 所有权；`gxm_menu` 有RT＋shader＋quad＋文字的日志／画面记录，尚无已核来源的PSV成功验收 |
-| 材质库 | 每材质族一套 Cg shader＋uniform 语义映射 | 未实现 |
-| 呈现 | display queue ＋ `sceDisplaySetFrameBuf` | 960×544；v61实机绿2D控制可见、1024/1024回读匹配，原3D仍黑；v62独立青3D三角可见；v63回归已撤回；v64从v62改原Draw逐次uniform预留生命周期，原场景恢复待实机 |
+| 场景提取 | NVN 入口 → 本项目 draw list | 未实现；当前是离线 pack 直读 |
+| 资源转换 | TEX／MOD／MRL → GXM 可采样格式 | 当前批次 BC1／BC3 已通，见 textures |
+| 渲染器 | GXM：depth／blend／alpha／cull／viewport／scissor／RT／draw | `gxm_scene` 56 Draw 全成功；v64 实机显示原资源场景 |
+| 材质库 | 每材质族 shader＋uniform 语义 | 未实现；当前只有 5 个 actor 材质批＋43 个地图材质 mesh |
+| 呈现 | display queue＋`sceDisplaySetFrameBuf` | 960×544；前后两块 2 MiB CDRAM 颜色面；已实机显示 |
 
-## 已确认的 em071 身体／骨线拟合方法
+**v64 验收范围**：用户明确“龙、地图和天空贴图都正常了”。这是诊断包里的原资源场景（m24d 五 MOD＋
+em071 龙），不是完整游戏的原版 CG／菜单流程；56 Draw 中 55 个原 Draw 各有自己的 uniform pair，
+独立 control 1 个不需要 UB。日志与包见 [v64 证据](evidence/vita-native-scene-accepted-v64-v1/README.md)。
 
-用户对**模拟器画面**的确认以最后一次切换为准：**ASSET f32 权重 + own-vertices pivot + measured-only 骨线**。
-用户随后明确v53实机同样无法启动，日志来自模拟器；此前“实机确认”的表述错误，不存在本组合的硬件验收。
-详见[来源更正与启动失败](evidence/vita-launch-v54-v1/README.md)。
-该组合的身体与骨线拟合通过；纹理（含龙体）未通过，不能把本项扩大成整个场景或原版动画已还原。
+## v64 原 Draw uniform 生命周期（实机有效组合）
 
-1. **权重来自原始 MOD**：按 prim 的完整 FVF 解出单骨、双骨及四骨布局，覆盖69 prim／10512顶点。
-   骨索引直接使用 node 行号，不能再经 `blocks[id].nodeId` 置换；非零影响以原始浮点权重判断。
-2. **保留 float32 精度**：u8兼容表不参与资产蒙皮；输出 C 权重字面量前先转换成目标float32，
-   再以9位有效数字打印，并按float32位型反读校验。避免double先截成9位造成1 ULP差异。
-3. **own-vertices pivot**：从同一份正确骨索引／权重与打包顶点中，取每节点主导权重顶点的位置均值。
-   这是可用的诊断 pivot 方法，不宣称均值就等于原始解剖关节点或已解出的inverse-bind。
-4. **骨线与身体共享姿态链**：`pose_i = pose_parent * T(pivot_i - pivot_parent) * R_i`；
-   蒙皮使用 `pose_i * T(-pivot_i)`，骨线端点取该节点姿态的平移。两者使用同一mesh model变换，
-   不再单独旋转／镜像骨线来追身体。
-5. **measured-only**：只画两端拥有自身测得pivot、且非零长度的父子边，避免继承点被误画成独立关节。
-   本次日志最后状态为55条边、过滤开启；权重覆盖为10512/10512。
+每个真实原 Draw，在 program 已绑定后：
 
-最后日志仍有 `variant=7 signs=(---)`，但 **own-vertices 分支并不应用这个轴符号变体**；
-不能将此验收记成chain-fit variant7通过。当前已固定该组合并移除其他交互式绑定诊断切换。
-右摇杆环绕、L/R缩放镜头、CROSS静止／动作对比、L+R+START退出；L/R不再切骨架变体。
-动作仍是明确标记的 `procedural`，LMT原版动作另行解决；推导权重只作为历史备选保留。
+```c
+ReserveV();
+write_original_mvp16();
+ReserveF();
+write_original_tint4();
+Draw();
+```
 
-当前场景以m24d/a01五MOD为静态主体，c00/c01读取SDL位置；原生FVF的UV0与MRL主色表逐项绑定，
-Switch BC块离线去Tegra块序后，再转GXM块级swizzle；GPU从mapped staging采样，资产只使用InitSwizzled，失败不换白块。
-天空／远景先画、不写深度；主体写深度；已识别alpha遮罩后画。
-可玩核心包围盒仅用于镜头与统一缩放，不是已解的原版区域边界；草、完整环境与材质效果未还原。
-Scene57实机虽有持续CPU计数、无新SDK报错，用户仍确认整屏纯黑，不能据此声称已呈现。
-Scene58两块CDRAM交接查询匹配，但f0/f60各576实际GPU采样仍为CPUclear，不能视为颜色写入成功。
-Scene59仅四个context ring改UNCACHED、HOST不变，并撤回显式opaque／启动blackout覆盖；stencil／clip猜测性写入不交付。
-v59 PSV仍全黑，但正常显示的模拟器同报576清屏采样，不能以此单独证明实际无光栅输出。
-用户已授权v60在BACK提交前用GPU填32×32绿色控制块并回读，另记天空CPU uniform；不是原版UI或场景通过。
-v60实机Fill返回805b0009，标记被禁用；天空CPU uniform正确，但正向校准尚未成立。v61只将Fill改typed ABGR、Copy不变。
-v61实机已看到绿块且1024/1024绿色回读匹配；该控制缓冲的GPU转移／回读／实际显示闭环成立，原3D仍黑。
-用户批准v62在同一完整scene增加独立无uniform／纹理青三角；两份自写CG离线编译，原55Draw／原shader／资产／相机不改。
-实机已确认该青三角与绿块均可见，且左上采样读回FFFFFF00，说明独立无uniform／纹理的3D写入与显示成立；原场景仍不可见，不扩大成全帧零像素证明。
-v63未核实容器语义即按0/default分支改绑定，实测mvp/tint均14被我方guard拒绝，第一帧SCENE FAILED，属新增回归。
-该helper、自有UB尾页与中心控制已全部撤回；v64以恢复v62为基线，只把原55Draw统一到每次各自Reserve→写→Draw，
-骨线双遍、gizmo每轴各一对，不再共享／提前覆盖预留，不重绑或映射container，无新buffer／shader／标记。
-原shader实际重编与内嵌字节精确相同，sampler0匹配；无证据因此换shader。生命周期候选不是已确认黑屏根因，待PSV场景结果。
-见[逐Draw生命周期](evidence/vita-uniform-lifetime-v1/README.md)、[离线核对](evidence/vita-original-shader-audit-v1/README.md)、[v63回归撤回](evidence/vita-uniform-path-v1/v63-regression-capture-v1/README.md)、[独立3D控制](evidence/vita-triangle-calibration-v1/README.md)、[校准包](evidence/vita-calibration-v1/README.md)、[颜色采样](evidence/vita-raster-hardware-v1/README.md)、[交接](evidence/vita-black-frame-v1/README.md)及[UBC修正](evidence/vita-ubc-hardware-v1/README.md)；
-[场景整合证据](evidence/scene-native-layout-v1/README.md)保留最初UV／材质／SDL来源。
+固定约束：
 
-证据：`evidence/scene-native-layout-v1/accepted-v53-capture-v1/aot.log`及同目录`accepted-state.json`，
-来自用户提供的`debug/aot.log`实际字节；[原始权重研究与失败记录](evidence/switch-mod-binding-v1/README.md)保留不改判。
+- 不把 reserved ring 指针再 `SetDefaultUniformBuffer` 重绑，也不把它当持久 UB。
+- bones 的 LESS／ALWAYS 各一对；gizmo backdrop 一对、每轴各一对；删除提前未消费的预留。
+- default container 14 不是显式 slot 14；显式槽是 0..13。不猜 container 0，不加 static 共享 slots。
+- 不声称 `SetDefault` 必然在 native 取消 reservation；缺少 native 内部直证。
+- 独立 control 不需要 UB，不套 helper；真实 SDK rc 用原值，rc0 但指针 NULL 是本地 refusal 1，不伪造 SDK 错误。
+- 组合修复已实机验证，但各子改动未独立因果隔离。不要扩成所有 `SetDefault` API 普遍禁用；
+  稳定自有 UB 是另一生命周期方案。
+
+## 已确认的 em071 身体骨线拟合方法
+
+用户对**模拟器画面**确认的最后组合：ASSET target-f32、direct node rows、own-vertices pivot、
+measured-only 55 条边。用户随后明确 v53 实机也启动失败，日志来自模拟器；此组合不是硬件验收。
+
+1. 权重来自原始 MOD：按 prim 完整 FVF 解出单骨、双骨、四骨布局，覆盖 69 prim／10512 顶点；
+   骨索引直接使用 node 行号，不再经 `blocks[id].nodeId` 置换。旧解码的 2378 个活动 slot 曾被这个
+   置换错误改号；现保留原始 node 行号，缺失资产权重不用推导表补齐。
+2. 保留 float32：输出 C 权重前先转目标 float32，再按 9 位有效数字打印并反读位型；不用 u8 量化替代，
+   不放宽误差。
+3. own-vertices pivot：每节点取主导权重顶点的位置均值，是诊断 pivot；不等于原解剖关节点，
+   也不证明 inverse-bind 已解。
+4. 骨线与身体共享姿态链：`pose_i = pose_parent * T(pivot_i - pivot_parent) * R_i`；蒙皮用
+   `pose_i * T(-pivot_i)`，骨线端点取同一姿态平移，共用同一 mesh model 变换。
+5. measured-only：只画两端都有自身测得 pivot、且非零长度的父子边；当前 55 条。
+6. 最后日志的 `variant=7 signs=(---)` 不作用于 own-vertices；不能记成 chain-fit 验收。不再重做
+   axis-sign 校准。
+
+v64 龙显示通过不扩为 LMT／原 joints／骨线全部 PSV 验收；原 LMT 未实现，当前动画是 procedural。
+UV／texture 不得回猜测 UV、Vflip 或 planar fallback。
+
+## 当前场景与边界
+
+固定 `stage/m24d/a01.arc` 五 MOD（m24a01d、a00、c00、c01、sky），c00／c01 按 SDL mPos／mAngle
+放置；43 个地图材质 mesh＋1 个 actor mesh＝44 mesh，46 texture。actor 五材质批共享一条 10512 顶点
+skin。天空／远景先画且不写深度，主体双面写深度，已识别 alpha 遮罩后画；每 pass 恢复 program 与深度状态。
+当前 46 texture 全部经已映射 staging 的 `base+offset` 走 `InitSwizzled`；白块只作 gizmo utility，
+不是资产失败替代。硬件与缓存约定见[纹理路线](textures.md)。
 
 ## 能力缺口
 
-477 个 NVN 名字按 GXM 能力分类 **A 229／B 157／C 89／U 3**（证据
-`docs/evidence/static-native/engine-entry-chain-v1/aot-nvn-gxm-classification-v1/`）。
-C 类整体绕过：bindless 句柄与池、compute、transform feedback、storage buffer、ZCull、tiled cache、
-coverage modulation、logicOp、channel mask、native window。若游戏用 GPU 做蒙皮／剔除／粒子模拟，
-需要 CPU 侧等价实现。
+NVN 名字清单不是已实现入口数量；实时场景提取与原版流程尚未接通。完整材质库、雾／光照／lightmap、
+草 PGRS 未实现；需要的处理以原游戏实际调用与数据为准，不从名字猜功能或提前搭新框架。
 
 ## 里程碑
 
 | 里程碑 | 内容 | 状态 |
 | --- | --- | --- |
-| M1 | 只读清单：纹理格式分布、program／材质族数量、uniform 块形状 | 资产侧完成（14,511 arc／258,272 成员／越界 0）；材质与 uniform 侧面未做 |
-| M2 | debug 场景：角色可操作、持武器、场上有怪，用真实纹理与自写 shader 渲染 | 未开始；GXM 管线已由探针打通到 Draw |
+| M1 | 只读清单：纹理格式分布、材质族、uniform 块形状 | 资产侧完成；材质／uniform 侧未做 |
+| M2 | debug 场景：角色可操作、持武器、场上有怪，用真实纹理与自写 shader | 诊断场景已显示；原版流程未开始 |
 | M3 | CG 音画：解码、按时间戳调度、音频不随渲染帧率变化 | 未开始 |
 | M4 | 原版流程：菜单 → 选档 → 建角 → 村庄 | 未开始 |
 
-M2 的通过标准：角色能移动／攻击、武器与怪物可见、贴图与颜色不错乱、无持续崩溃；不要求与 Switch
-版像素一致。M3／M4 按原版 UI 与音画由用户实机确认。
-
 ## 约束
 
-- 不伪造回调、空成功实现或"能画"的声明；每个里程碑以真实产物与实机结果为准。
-- GXM 初始化参数（1 MiB 参数缓冲、DEFAULT 上下文、扩展格式被拒）见[纹理路线](textures.md) 与
-  `src/platform/vita/native_gxm.c`。
-- `open-shacccg` 只作离线编译器，工具链不进 VPK。
+- 不伪造回调、空成功或“能画”的声明；每个里程碑以真实产物与实机结果为准。
+- GXM 初始化参数（1 MiB 参数缓冲、DEFAULT 上下文、扩展格式被拒）与缓存约定见[纹理路线](textures.md)。
+- 当前已核离线管线通过 `shacc_host.py` 实际执行 SceShaccCg 3.0；项目 CG 编成 GXP，编译工具不进 VPK。
+  clean-room profile 覆盖或未验证的反汇编不能用来判定真实 SDK 输出错误。
+- 生产与诊断链接分开；轻量诊断 link 不链游戏表／生成代码。
+
+## 索引
+
+[v64 实机](evidence/vita-native-scene-accepted-v64-v1/README.md)、
+[逐 Draw 生命周期](evidence/vita-uniform-lifetime-v1/README.md)、
+[原 shader 离线核对](evidence/vita-original-shader-audit-v1/README.md)、
+[场景整合与 v53 模拟器接受](evidence/scene-native-layout-v1/README.md)、
+[骨索引误映射](evidence/switch-mod-binding-v1/README.md)、
+[历史归档](archive/README.md)。

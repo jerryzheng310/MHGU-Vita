@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json,subprocess\nout=Path(\"docs/evidence/vita-native-scene-accepted-v64-v1/capture-v1\");p=Path(\"debug/aot.log\");b=p.read_bytes();s=p.stat();assert b\"aot diagnostic-v64\" in b and b\"completedPairs=55\" in b\nwith (out/\"psv-aot.log\").open(\"xb\") as f:f.write(b)\nlines=b.decode(errors=\"replace\").splitlines();keys=(\"aot diagnostic-\",\"v64:\",\"draw f0:\",\"uniform reservations f0:\",\"uniform reservations f60:\",\"probe f0: 576\", \"probe f60: 576\")\nr={\"origin\":\"real PSV log and explicit user confirmation\",\"user_verbatim\":\"\u9f99\u3001\u5730\u56fe\u548c\u5929\u7a7a\u8d34\u56fe\u90fd\u6b63\u5e38\u4e86\",\"accepted_scope\":[\"v64 diagnostic actor rendering\",\"map rendering\",\"sky textures on real PSV\"],\"not_accepted\":[\"original MHGU CG/menu/save/create/village flow\",\"original LMT animation\",\"original anatomical inverse-bind joints\",\"all game texture formats/material effects\",\"audio/movie integration\"],\"source\":str(p),\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"mtime_ns\":s.st_mtime_ns,\"fix_commit\":\"bdc0621\",\"package\":\"build/vita-vpk/experimental-v105/MHGU-Scene64.vpk\",\"package_sha256\":\"3a712c46624dab9bee0c189872278a29a7f1aa1e7cea56bed1f03894eb7e3fd2\",\"effective_fix\":\"Each original actual Draw gets its own ReserveV/write16 + ReserveF/write4 pair; no explicit rebind of reserved ring pointer; bones passes and gizmo axes get separate pairs. Combined change validated, not proof that one omitted SetDefault call alone was root.\",\"selected_lines\":[x for x in lines if any(k in x for k in keys)]}\nassert hashlib.sha256(Path(r[\"package\"]).read_bytes()).hexdigest()==r[\"package_sha256\"]\nwith (out/\"provenance.json\").open(\"x\") as f:json.dump(r,f,indent=2,ensure_ascii=False)\nprint(json.dumps(r,indent=2,ensure_ascii=False));print(subprocess.check_output([\"git\",\"log\",\"-1\",\"--format=%h %s\"],text=True))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-12T13:59:40.169914Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

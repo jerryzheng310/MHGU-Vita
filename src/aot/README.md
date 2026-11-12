@@ -46,4 +46,7 @@ Generated game C is compiled against these headers and linked with these runtime
 
 - 生产不链接 `interp.c`，无 JIT、无运行时取指／解码。
 - 未实现的请求 fail closed，不造 Result 0、假句柄、假 TLS／exidx。
-- 当前入口 `src/platform/vita/aot_main.c` 跑的是纹理格式探针；`boot.c` 的启动链在归档里但未从入口调用。
+- 当前入口 `src/platform/vita/aot_main.c` 跑 v64 诊断场景（`gxm_scene_show`，原资源场景）；`boot.c`
+  的启动链在归档里但未从入口调用。
+- v64 已由用户在实体 PSV 确认龙／地图／天空贴图正常；这不是游戏启动或原版流程验收。生产 ELF 与
+  轻量诊断 link 分离，后者不链游戏表／生成代码。
