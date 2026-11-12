@@ -1,0 +1,20 @@
+[
+  {
+    "source": "/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts/0a9b3bdc-fd94-4cd8-b2ac-5753ba1c9238_heavy_output.md",
+    "copy": "docs/evidence/vita-raster-hardware-v1/v59-followup-records-v1/float-call-abi.md",
+    "sha256": "fedceeca658fcde727ae407745c1505e82419b36f4700e87b9de694076766827",
+    "bytes": 3871
+  },
+  {
+    "source": "/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts/7e7272ff-77fc-4271-af5e-fd54d6701182_heavy_output.md",
+    "copy": "docs/evidence/vita-raster-hardware-v1/v59-followup-records-v1/common-state.md",
+    "sha256": "f1e2eca929be50da9be8288c179942ac04e2697bdca1fcbd9e1d8c150878a470",
+    "bytes": 4663
+  },
+  {
+    "source": "/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts/2bae7da1-6183-4204-849c-42b214afad2c_heavy_output.md",
+    "copy": "docs/evidence/vita-raster-hardware-v1/v59-followup-records-v1/parameter-buffer.md",
+    "sha256": "205ebc184234e41d07340d931037fb26711d8d632cd381888fc0087d3e2b0150",
+    "bytes": 2610
+  }
+]

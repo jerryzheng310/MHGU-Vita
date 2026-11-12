@@ -55,4 +55,9 @@ v56 native blob完整18,993,152 B保持`d1ccec9f…`，ELF中逐字节一致；Z
 - SHA-256：`e2f3af8bb051966fec506c11669c1933bdc644035921828951200077f06b24c8`。
 - 详细产物见`artifact-inspect-v1/summary.json`，源／归档／ELF及停止报告见`final-receipt-v1/`。
 
-**Scene59实机画面、ring效果、ProgramCheck与新增Draw读数尚未验收**；v58仍按实机失败保存。
+## v59 后续实机反证
+
+用户确认v59仍全黑；随后提供的模拟器v59正常显示，但两者都报576清屏采样、同hash。
+两者55次Draw及ProgramCheck均0。**不能再单靠此回读通道认定实机无光栅输出**，缓存改动也未解决黑屏。
+成对原始日志、解释修正及只读复核见[v59-pair-capture-v1](v59-pair-capture-v1/README.md)。
+此前硬件未验状态仅是出包时事实；当前v59已确认视觉失败，v58失败不改判。本轮不追加猜改或新包。

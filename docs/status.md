@@ -12,7 +12,8 @@
 | ARM 归档 | `build/vita-aot-game/switch-1.4-v126/libmhgugame.a`，164,613,304 B，SHA-256 `40b0c2ae…`，414 对象，编译 rc 0、零警告，gid 同上 |
 | 生产 ELF | `build/vita-aot-game/production-native-v119/mhgugame-native.elf`，179,401,868 B，SHA-256 `6f6fc294…`；真实 SDK 链接 rc 0，仅为场景诊断入口，不表示原版流程可运行 |
 | 轻量诊断 ELF | `build/vita-aot-game/diagnostic-scene-v126/mhgugame-native.elf`；19,559,992 B，SHA-256 `bfcf7e71…`；仅gxm_scene／native_gxm／res_screen三个对象，无游戏表／生成代码，编译链接rc0、零警告。**不是完整AOT生产链接验收** |
-| 诊断 VPK | `build/vita-vpk/experimental-v99/MHGU-Scene59.vpk`，12,555,952 B，SHA-256 `e2f3af8b…`，TITLE_ID `MHGU00071`，stamp `aot diagnostic-v59`；四个context ring改UNCACHED，撤回未证实状态覆盖，增加实际Draw／ProgramCheck／只读clip观测；主机检查通过，**实机待验** |
+| 诊断 VPK | `build/vita-vpk/experimental-v99/MHGU-Scene59.vpk`，12,555,952 B，SHA-256 `e2f3af8b…`，TITLE_ID `MHGU00071`，stamp `aot diagnostic-v59`；四个context ring改UNCACHED，撤回未证实状态覆盖，增加实际Draw／ProgramCheck／只读clip观测；主机检查通过，**用户已确认实机仍全黑** |
+| Scene59成对日志 | PSV仍全黑，模拟器正常；两者55次Draw均0，却同报576清屏采样。当前回读通道不能单独证明实机无光栅输出；缓存改动未解决问题，不认定为根因 |
 | Scene58实机状态 | 问题依旧；交接查询匹配，f0/f60各576采样均为CPUclear，未观察到天空改写采样区。不是全帧零fragment证明，不等于shader已排除或LCD是唯一根因 |
 | Scene57实机状态 | 用户明确整屏纯黑、无右上角图标；46张纹理初始化0，CPU循环19260，但没有可见图像通过。单颜色buffer被下一帧重复清空是所有权风险，不宣称已证唯一根因 |
 | Scene56实机状态 | 46张UBC InitSwizzled均0，staging地址正确，绘制调用无已报错；SetFrameBuf返回80024003（地址范围物理不连续），presented 0。不能据初始化成功宣称图像或骨架已通过 |
@@ -71,4 +72,4 @@ v53／v54阶段，用户明确旧日志来自模拟器、实机无日志；此�
 | `sceGxmDraw` 返回未公开码 `0x805b001f`（纹理数据指向 `.rodata`）；v34 改 CDRAM 暂存，**读数待回** | 同上 |
 | `sceGxmInitialize` 带 `EXTENDED_FORMAT` 被拒 `0x805b0003`；DEFAULT 下调用 ETC1 纹理初始化直接崩进程 | 同上 |
 
-模拟器、CPU计数、SDK rc0不能替代实机图像。Scene58采样仍CPUclear；Scene59修context ring可见性约定并撤回未证实必需的opaque／启动blackout覆盖，不再叠加stencil或clip猜改。新画面仍待PSV；旧失败不改判。
+模拟器、CPU计数、SDK rc0不能替代实机图像。Scene58采样仍CPUclear；Scene59修context ring可见性约定并撤回未证实必需的opaque／启动blackout覆盖，不再叠加stencil或clip猜改。v59实机仍黑，模拟器正常却同报清屏采样，须先校验观测通道与存储契约，不再据此单独排除显示链路；旧失败不改判。

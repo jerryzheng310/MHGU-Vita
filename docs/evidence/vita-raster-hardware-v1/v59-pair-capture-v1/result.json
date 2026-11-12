@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-raster-hardware-v1/v59-pair-capture-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json\nout=Path(\"docs/evidence/vita-raster-hardware-v1/v59-pair-capture-v1\");R=[]\nfor rel,name,origin,visible in ((\"debug/aot.log\",\"psv-aot.log\",\"real PSV per user\",False),(\"debug/aot1.log\",\"emulator-aot1.log\",\"emulator per user\",True)):\n p=Path(rel);b=p.read_bytes();s=p.stat();lines=b.decode(errors=\"replace\").splitlines()\n with (out/name).open(\"xb\") as f:f.write(b)\n keys=(\"aot diagnostic-\",\"cache visibility\", \"program check\", \"usse:\", \"clip init\", \"draw f\", \"probe f0:\", \"probe f60:\")\n R.append({\"source\":rel,\"copy\":str(out/name),\"origin\":origin,\"visible_normal_scene_per_user\":visible,\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"mtime_ns\":s.st_mtime_ns,\"selected_lines\":[x for x in lines if any(k in x for k in keys)]})\nr={\"captures\":R,\"new_counterevidence\":\"Both v59 captures have the same 576 clear samples/hash though emulator visibly works. Raw memory transfer may not observe the emulator renderer image. Do not treat the readback alone as proven native zero-fragment output or exclusion of presentation/storage; calibrate/inspect contracts first.\",\"cache_hypothesis\":\"UNCACHE rings did not resolve real-device black screen; not a confirmed sole cause\"}\nwith (out/\"provenance.json\").open(\"x\") as f:json.dump(r,f,indent=2,ensure_ascii=False)\nprint(\"Captured real/emulator v59 separately; identical probe data has different visible results. Original captures preserved.\")\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 10044,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-12T07:29:28.110379Z",
+  "finished_utc": "2026-11-12T07:29:28.144310Z",
+  "elapsed_seconds": 0.033373,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 120,
+    "sha256": "8f94333ad012cd76a0df534f40040ba6a56bb482b8569efa5622748fccaed8a7"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

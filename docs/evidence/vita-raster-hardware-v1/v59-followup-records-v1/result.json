@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-raster-hardware-v1/v59-followup-records-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json\nout=Path(\"docs/evidence/vita-raster-hardware-v1/v59-followup-records-v1\");R=[]\nfor name,rid in ((\"float-call-abi.md\",\"0a9b3bdc-fd94-4cd8-b2ac-5753ba1c9238\"),(\"common-state.md\",\"7e7272ff-77fc-4271-af5e-fd54d6701182\"),(\"parameter-buffer.md\",\"2bae7da1-6183-4204-849c-42b214afad2c\")):\n p=Path(\"/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts\")/(rid+\"_heavy_output.md\");b=p.read_bytes()\n with (out/name).open(\"xb\") as f:f.write(b)\n R.append({\"source\":str(p),\"copy\":str(out/name),\"sha256\":hashlib.sha256(b).hexdigest(),\"bytes\":len(b)})\nwith (out/\"manifest.json\").open(\"x\") as f:json.dump(R,f,indent=2)\nD=Path(\"build/vita-scene/raster-hardware-v1/before-v59-status\");D.mkdir(parents=True,exist_ok=False);R=[]\nfor rel in (\"docs/status.md\",\"docs/evidence/vita-raster-hardware-v1/README.md\"):\n p=Path(rel);b=p.read_bytes();s=p.stat();t=D/p.name\n with t.open(\"xb\") as f:f.write(b)\n R.append({\"path\":rel,\"snapshot\":str(t),\"sha256\":hashlib.sha256(b).hexdigest(),\"bytes\":len(b),\"mtime_ns\":s.st_mtime_ns})\nwith (D/\"manifest.json\").open(\"x\") as f:json.dump(R,f,indent=2)\nprint(\"Saved three raw reviews and fresh actual documentation bytes; no rendering source was edited.\")\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 13774,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-12T07:42:20.512755Z",
+  "finished_utc": "2026-11-12T07:42:20.549945Z",
+  "elapsed_seconds": 0.036705,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 94,
+    "sha256": "0b578fa26c31433a0875882d7ab6ee3e98e22ac7058fa6d90ef960807f40a325"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}
