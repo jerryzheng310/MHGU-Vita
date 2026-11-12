@@ -1,0 +1,43 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-black-frame-v1/link-v1",
+  "argv": [
+    "python3",
+    "tools/vita/gen_game.py",
+    "link",
+    "--archive-dir",
+    "build/vita-aot-game/switch-1.4-v125",
+    "--out",
+    "build/vita-aot-game/diagnostic-scene-v125",
+    "--cc",
+    "/usr/bin/clang-23",
+    "--diagnostic-scene"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1315008,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-12T05:32:31.403024Z",
+  "finished_utc": "2026-11-12T05:32:51.561111Z",
+  "elapsed_seconds": 20.157514,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 191,
+    "sha256": "7d8837a18a2c867a714620d7f3655819e51c41cc9488ba19625ace82d47d455a"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json,re\nout=Path(\"docs/evidence/vita-black-frame-v1/capture-v1\");p=Path(\"debug/aot.log\");b=p.read_bytes();s=p.stat();text=b.decode(errors=\"replace\")\nwith (out/\"psv-aot.log\").open(\"xb\") as f:f.write(b)\ntex=re.findall(r\"tex(\\d+) init swizzled rc=(0x[0-9a-fA-F]+)\",text);frames=re.findall(r\"\\[gxm-scene\\] frame (\\d+) yaw=\",text);interesting=[l for l in text.splitlines() if any(k in l for k in (\"aot diagnostic-\",\"colour: payload=\",\"uniform sizes\",\"vertex regs\",\"set frame buffer rc=\",\"scene not shown\",\"presented \",\"frame 0 yaw=\",\"CROSS:\",\"right stick live\"))]\nr={\"origin\":\"PSV, per user\",\"user_report\":\"\u5b9e\u673a\u9ed1\u5c4f\u4e86\",\"source\":str(p),\"snapshot\":str(out/\"psv-aot.log\"),\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"mtime_ns\":s.st_mtime_ns,\"texture_init_count\":len(tex),\"texture_init_nonzero\":[x for x in tex if int(x[1],16)!=0],\"last_reported_cpu_frame_counter\":int(frames[-1]) if frames else None,\"visible_image_acceptance\":False,\"note\":\"CPU loop and API return codes do not establish visible presentation or correct GPU pixel output; full black versus corner gizmo visibility awaits photo\",\"selected_lines\":interesting}\nwith (out/\"provenance.json\").open(\"x\") as f:json.dump(r,f,indent=2,ensure_ascii=False)\nprint(json.dumps(r,indent=2,ensure_ascii=False))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-12T04:48:47.620637Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

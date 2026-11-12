@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json\np=Path(\"src/platform/vita/gxm_scene.c\");b=p.read_bytes();s=p.stat();D=Path(\"build/vita-scene/black-frame-v1/before-cleanup-guards\");D.mkdir(parents=True,exist_ok=False)\nwith (D/\"gxm_scene.c\").open(\"xb\") as f:f.write(b)\nr={\"path\":str(p),\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"mtime_ns\":s.st_mtime_ns,\"snapshot\":str(D/\"gxm_scene.c\")}\nwith (D/\"manifest.json\").open(\"x\") as f:json.dump(r,f,indent=2)\nprint(json.dumps(r))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-12T05:19:34.331190Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

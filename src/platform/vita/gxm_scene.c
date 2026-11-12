@@ -123,6 +123,24 @@
  * CLAMP.  Opaque draws never blend; BC3 white-alpha masks and BC1 3-colour cutouts are the
  * only blended passes.  Grass, items, effects, fog/lightmap and full material-alpha rules
  * remain unimplemented.
+ *
+ * v58 (aot diagnostic-v58) -- the LCD picture path only, no renderer input changes:
+ *   * two physically contiguous CDRAM colour blocks (front/back), each with its own
+ *     SceGxmColorSurface.  Only the back buffer is cleared/rendered; the published front is
+ *     never memset again -- v57 rewrote the one buffer the panel was scanning.
+ *   * every present is a real handoff: sceGxmFinish, SetFrameBuf(back, NEXTFRAME),
+ *     sceDisplayWaitSetFrameBuf, then GetFrameBuf(IMMEDIATE) must report the requested base
+ *     before that buffer becomes the front and the other one becomes the back.  One extra
+ *     vblank wait + re-query is the only retry; a second mismatch refuses the scene locally
+ *     (no fabricated rc) instead of clearing a buffer that may still be scanned.
+ *   * an explicit opaque SceGxmBlendInfo (colorMask ALL, color/alpha func NONE) instead of
+ *     passing NULL, so the unblended program's output state is stated, not implied.
+ *   * a bounded, read-only GPU probe on frames 0 and 60: a 32x32 RAW32 diagnostic block
+ *     receives nine 8x8 windows of the drawn back buffer through sceGxmTransferCopy and the
+ *     counts are read from that uncached block, never from the CDRAM alias.
+ * Blackout on init/teardown is requested with SetFrameBuf(NULL, NEXTFRAME) and the returned
+ * rc is logged; that is the SDK's documented "output is blacked out", not a proof that the
+ * panel stopped reading the old varange.
  */
 #include <psp2/ctrl.h>
 #include <psp2/display.h>
@@ -150,6 +168,19 @@
  * 0x200000 and GsBlk.bytes records that real allocation size for map/teardown. */
 #define GS_COLOR_MEM_TYPE SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW
 #define GS_COLOR_ALLOC_BYTES ((GS_FB_BYTES + 0x3FFFFu) & ~0x3FFFFu)
+/* v58: two colour blocks (front and back), each one real CDRAM allocation of that size.  Only
+ * the back buffer is cleared/rendered; the front is whatever the display was handed last. */
+#define GS_COLOR_COUNT 2u
+/* v58 probe: a separate 32x32 RAW32 linear block (4096 B) written only by the GPU transfer
+ * engine and read back through its own uncached CPU mapping. */
+#define GS_PROBE_BYTES 4096u
+#define GS_PROBE_W 32u
+#define GS_PROBE_H 32u
+#define GS_PROBE_WINDOW 8u
+#define GS_PROBE_DST_STRIDE (GS_PROBE_W * 4u)
+/* v58: app-local stop code for a latch refusal where no SDK call returned nonzero.  Positive,
+ * so it cannot be confused with a (negative) SceGxmErrorCode or with success (0). */
+#define GS_FRAME_LOCAL_REFUSAL 1
 #define GS_DEPTH_W ((GS_W + SCE_GXM_TILE_SIZEX - 1u) & ~(SCE_GXM_TILE_SIZEX - 1u))
 #define GS_DEPTH_H ((GS_H + SCE_GXM_TILE_SIZEY - 1u) & ~(SCE_GXM_TILE_SIZEY - 1u))
 #define GS_DEPTH_BYTES (GS_DEPTH_W * GS_DEPTH_H * 4u) /* S8D24: 4 bytes per pixel */
@@ -371,7 +402,8 @@ typedef struct GsBlk {
 } GsBlk;
 
 enum {
-    GS_IDX_COLOR = 0,
+    GS_IDX_COLOR0 = 0,   /* v58: front/back CDRAM colour, one surface each */
+    GS_IDX_COLOR1,
     GS_IDX_DEPTH,
     GS_IDX_PACK,
     GS_IDX_SKIN,   /* dynamic mesh0 vertices posed on the CPU every frame */
@@ -381,6 +413,7 @@ enum {
     GS_IDX_VUSSE,
     GS_IDX_FUSSE,
     GS_IDX_HOST,
+    GS_IDX_PROBE,   /* v58: 32x32 RAW32 GPU-written diagnostic block; optional */
     GS_IDX_COUNT
 };
 
@@ -396,7 +429,15 @@ static SceGxmFragmentProgram *s_fp;
  * keeps the unblended s_fp. */
 static SceGxmFragmentProgram *s_fp_bg;
 static SceGxmRenderTarget *s_rt;
-static SceGxmColorSurface s_color;
+/* v58: one surface per colour block.  s_back_idx is the ONLY buffer that is cleared and
+ * rendered into; s_front_idx is the buffer the last confirmed handoff published. */
+static SceGxmColorSurface s_color[GS_COLOR_COUNT];
+static unsigned int s_back_idx;
+static unsigned int s_front_idx;
+static bool s_front_valid;
+static bool s_display_published;   /* a SetFrameBuf(NEXTFRAME) with our base returned 0 */
+static bool s_probe_ready;         /* diagnostic block allocated/mapped: optional */
+static bool s_probe_transfer_pending; /* v58: copies submitted, TransferFinish has not returned 0 */
 static SceGxmDepthStencilSurface s_depth;
 static const SceGxmProgramParameter *s_mvp_param;
 static const SceGxmProgramParameter *s_tint_param;
@@ -493,10 +534,10 @@ static bool gs_blk_alloc(GsBlk *b, const char *name, SceSize bytes, GsBlkKind ki
     return true;
 }
 
-/* v57: the only CDRAM block.  LCD scanout rejects a main-memory varange that is not
- * physically continuous (device rc=0x80024003), so this allocation has no USER_RW_UNCACHE
- * fallback: it rounds the payload to CDRAM's 256 KiB granularity and records the real
- * allocation size in GsBlk.bytes (used by every map/unmap/free). */
+/* v57/v58: one CDRAM colour block (v58 calls this twice, front and back).  LCD scanout
+ * rejects a main-memory varange that is not physically continuous (device rc=0x80024003), so
+ * this allocation has no USER_RW_UNCACHE fallback: it rounds the payload to CDRAM's 256 KiB
+ * granularity and records the real allocation size in GsBlk.bytes (every map/unmap/free). */
 static bool gs_blk_alloc_color(GsBlk *b, const char *name) {
     SceKernelAllocMemBlockOpt opt;
     const SceSize want = (SceSize)GS_COLOR_ALLOC_BYTES;
@@ -2567,15 +2608,137 @@ static int gs_draw_gizmo(const float view[16]) {
     return 0;
 }
 
+/* v58: bounded, read-only GPU observation of the buffer that was just drawn.  Nine 8x8
+ * windows are copied by sceGxmTransferCopy into a separate 32x32 RAW32 block, and the counts
+ * are read back from THAT block, i.e. through the uncached CPU mapping the GPU wrote -- not
+ * from the CDRAM colour alias.  This is a probe, not a picture: it never feeds a pixel back
+ * into the render, and a failure here only disables later probes. */
+static void gs_probe_pixels(unsigned int frame, unsigned int draw_idx,
+                            const SceDisplayFrameBuf *req, const SceDisplayFrameBuf *cur,
+                            int get_rc) {
+    static const unsigned int src_x[3] = {0u, (GS_W - GS_PROBE_WINDOW) / 2u,
+                                          GS_W - GS_PROBE_WINDOW};
+    static const unsigned int src_y[3] = {0u, (GS_H - GS_PROBE_WINDOW) / 2u,
+                                          GS_H - GS_PROBE_WINDOW};
+    SceGxmColorSurface *src_surface = &s_color[draw_idx];
+    const void *src = NULL;
+    unsigned int src_stride_px;
+    unsigned int *dst;
+    int copy_rc[9];
+    int finish_rc;
+    unsigned int fail_count = 0u;
+    unsigned int i;
+    unsigned int j;
+    unsigned int bg_exact = 0u;
+    unsigned int black_rgb = 0u;
+    unsigned int other = 0u;
+    unsigned int hash = 2166136261u;
+
+    if (!s_probe_ready || s_probe_transfer_pending) {
+        return;
+    }
+    dst = (unsigned int *)s_blks[GS_IDX_PROBE].base;
+    src = sceGxmColorSurfaceGetData(src_surface);
+    src_stride_px = sceGxmColorSurfaceGetStrideInPixels(src_surface);
+    gs_log("[gxm-scene] probe f%u: src colour data=%08x stride=%u px (%u B) sky=%u draw=%u",
+           frame, (unsigned)(uintptr_t)src, src_stride_px, src_stride_px * 4u,
+           s_sky_tex_ready ? 1u : 0u, draw_idx);
+    gs_log("[gxm-scene] probe f%u: FB request=%08x/%u current=%08x/%u getrc=0x%x", frame,
+           (unsigned)(uintptr_t)(req != NULL ? req->base : NULL),
+           (unsigned)(req != NULL ? req->pitch : 0u),
+           (unsigned)(uintptr_t)(cur != NULL ? cur->base : NULL),
+           (unsigned)(cur != NULL ? cur->pitch : 0u), (unsigned)get_rc);
+    if (src == NULL || src_stride_px == 0u) {
+        s_probe_ready = false;
+        gs_log("[gxm-scene] probe f%u unavailable: src colour data=%08x stride=%u (local "
+               "guard, no SDK rc); later probes disabled", frame, (unsigned)(uintptr_t)src,
+               src_stride_px);
+        return;
+    }
+    s_probe_transfer_pending = true;
+    for (i = 0u; i < 3u; i++) {
+        for (j = 0u; j < 3u; j++) {
+            unsigned int n = i * 3u + j;
+
+            copy_rc[n] = sceGxmTransferCopy(
+                GS_PROBE_WINDOW, GS_PROBE_WINDOW, 0u, 0u, SCE_GXM_TRANSFER_COLORKEY_NONE,
+                SCE_GXM_TRANSFER_FORMAT_RAW32, SCE_GXM_TRANSFER_LINEAR, src, src_x[j],
+                src_y[i], (int32_t)(src_stride_px * 4u), SCE_GXM_TRANSFER_FORMAT_RAW32,
+                SCE_GXM_TRANSFER_LINEAR, dst, j * GS_PROBE_WINDOW, i * GS_PROBE_WINDOW,
+                (int32_t)GS_PROBE_DST_STRIDE, NULL, 0u, NULL);
+        }
+    }
+    finish_rc = sceGxmTransferFinish();
+    if (finish_rc == 0) {
+        s_probe_transfer_pending = false;
+    }
+    gs_log("[gxm-scene] probe f%u: copy rc %x %x %x %x %x", frame, (unsigned)copy_rc[0],
+           (unsigned)copy_rc[1], (unsigned)copy_rc[2], (unsigned)copy_rc[3],
+           (unsigned)copy_rc[4]);
+    gs_log("[gxm-scene] probe f%u: copy rc %x %x %x %x finish=0x%x", frame,
+           (unsigned)copy_rc[5], (unsigned)copy_rc[6], (unsigned)copy_rc[7],
+           (unsigned)copy_rc[8], (unsigned)finish_rc);
+    for (i = 0u; i < 9u; i++) {
+        if (copy_rc[i] != 0) {
+            fail_count++;
+        }
+    }
+    if (fail_count != 0u || finish_rc != 0) {
+        s_probe_ready = false;
+        gs_log("[gxm-scene] probe f%u unavailable: %u of 9 copies failed, finish rc=0x%x, "
+               "transfer pending=%u; later probes disabled and no sample is read (scene "
+               "state unchanged)", frame, fail_count, (unsigned)finish_rc,
+               s_probe_transfer_pending ? 1u : 0u);
+        return;
+    }
+    {
+        const unsigned int sample_w = 3u * GS_PROBE_WINDOW;
+        const unsigned int sample_h = 3u * GS_PROBE_WINDOW;
+        unsigned int sample_count = 0u;
+        /* The 3x3 window block occupies dst columns 0..23 and rows 0..23 of the 32-px
+         * stride.  Rows/columns 24..31 were never written by the nine copies, so they are
+         * not samples: reading them through the uncached mapping would count stale bytes
+         * and report a byte count the transfers never produced. */
+        volatile const unsigned int *read = (volatile const unsigned int *)dst;
+
+        for (i = 0u; i < sample_h; i++) {
+            for (j = 0u; j < sample_w; j++) {
+                unsigned int v = read[i * GS_PROBE_W + j];
+
+                sample_count++;
+                hash = (hash ^ v) * 16777619u;
+                if (v == 0x1E1E1E1Eu) {
+                    bg_exact++;
+                } else if ((v & 0x00FFFFFFu) == 0u) {
+                    black_rgb++;
+                } else {
+                    other++;
+                }
+            }
+        }
+        gs_log("[gxm-scene] probe f%u: %u px bg=0x1E1E1E1E:%u blackRGB:%u other:%u",
+               frame, sample_count, bg_exact, black_rgb, other);
+        /* The centre window starts at dst (8,8); its middle pixel is (8+4,8+4) in the
+         * 32-px stride = source (480,272), not dst[16*32+16] (the first pixel of the
+         * bottom-right window). */
+        gs_log("[gxm-scene] probe f%u: hash=%08x corner=%08x centre=%08x", frame, hash,
+               read[0], read[(GS_PROBE_WINDOW + GS_PROBE_WINDOW / 2u) * GS_PROBE_W +
+                             (GS_PROBE_WINDOW + GS_PROBE_WINDOW / 2u)]);
+    }
+}
+
 static int gs_render_frame(const GxmScenePack *pack, const float viewproj[16],
                            const float view[16], const SceGxmTexture *textures,
-                           float anim_time) {
+                           float anim_time, unsigned int frame) {
     unsigned int i;
     int rc;
 
     gs_skin_pose(pack, anim_time);
-    memset(s_blks[GS_IDX_COLOR].base, (int)GS_BG, GS_FB_BYTES);
-    rc = sceGxmBeginScene(s_ctx, 0u, s_rt, NULL, NULL, NULL, &s_color, &s_depth);
+    /* v58: draw into the back buffer only.  The front buffer belongs to the display from the
+     * moment SetFrameBuf accepted it and is not written until it comes back as the back after
+     * a confirmed handoff. */
+    memset(s_blks[GS_IDX_COLOR0 + s_back_idx].base, (int)GS_BG, GS_FB_BYTES);
+    rc = sceGxmBeginScene(s_ctx, 0u, s_rt, NULL, NULL, NULL, &s_color[s_back_idx], &s_depth);
     if (rc != 0) {
         gs_log("[gxm-scene] begin scene rc=0x%x", (unsigned)rc);
         return rc;
@@ -2674,9 +2837,15 @@ static int gs_render_frame(const GxmScenePack *pack, const float viewproj[16],
     sceGxmFinish(s_ctx);
     {
         SceDisplayFrameBuf fb;
+        SceDisplayFrameBuf cur;
+        unsigned int draw_idx = s_back_idx;
+        void *back_base = s_blks[GS_IDX_COLOR0 + draw_idx].base;
+        int wait_rc;
+        int get_rc;
+
         memset(&fb, 0, sizeof fb);
         fb.size = sizeof fb;
-        fb.base = s_blks[GS_IDX_COLOR].base;
+        fb.base = back_base;
         fb.pitch = GS_W;
         fb.width = GS_W;
         fb.height = GS_H;
@@ -2685,16 +2854,93 @@ static int gs_render_frame(const GxmScenePack *pack, const float viewproj[16],
         if (rc != 0) {
             gs_log("[gxm-scene] set frame buffer rc=0x%x phase=display type=0x%08x "
                    "base=%08x pitch=%u %ux%u bytes=%u", (unsigned)rc,
-                   (unsigned)GS_COLOR_MEM_TYPE,
-                   (unsigned)(uintptr_t)s_blks[GS_IDX_COLOR].base, (unsigned)GS_W,
-                   (unsigned)GS_W, (unsigned)GS_H, (unsigned)s_blks[GS_IDX_COLOR].bytes);
+                   (unsigned)GS_COLOR_MEM_TYPE, (unsigned)(uintptr_t)back_base,
+                   (unsigned)GS_W, (unsigned)GS_W, (unsigned)GS_H,
+                   (unsigned)s_blks[GS_IDX_COLOR0 + draw_idx].bytes);
             gs_fail_setf("rc=0x%08x SetFrameBuf phase=display type=0x%08x base=%08x "
                          "pitch=%u %ux%u bytes=%u", (unsigned)rc,
-                         (unsigned)GS_COLOR_MEM_TYPE,
-                         (unsigned)(uintptr_t)s_blks[GS_IDX_COLOR].base, (unsigned)GS_W,
-                         (unsigned)GS_W, (unsigned)GS_H,
-                         (unsigned)s_blks[GS_IDX_COLOR].bytes);
+                         (unsigned)GS_COLOR_MEM_TYPE, (unsigned)(uintptr_t)back_base,
+                         (unsigned)GS_W, (unsigned)GS_W, (unsigned)GS_H,
+                         (unsigned)s_blks[GS_IDX_COLOR0 + draw_idx].bytes);
             return rc;
+        }
+        s_display_published = true;
+        /* v58 handoff: wait for the NEXTFRAME latch instead of the old extra vblank wait,
+         * then ask the display which base it actually holds.  A mismatch is retried once,
+         * after one more vblank, WITHOUT calling SetFrameBuf again; the requested buffer is
+         * not promoted, not swapped and never cleared in that state. */
+        wait_rc = sceDisplayWaitSetFrameBuf();
+        if (wait_rc != 0) {
+            gs_log("[gxm-scene] wait set frame buffer rc=0x%x phase=display requested=%08x: "
+                   "scene stopped, no get and no front/back swap", (unsigned)wait_rc,
+                   (unsigned)(uintptr_t)back_base);
+            gs_fail_setf("rc=0x%08x WaitSetFrameBuf phase=display requested=%08x",
+                         (unsigned)wait_rc, (unsigned)(uintptr_t)back_base);
+            return wait_rc;
+        }
+        memset(&cur, 0, sizeof cur);
+        cur.size = sizeof cur;
+        get_rc = sceDisplayGetFrameBuf(&cur, SCE_DISPLAY_SETBUF_IMMEDIATE);
+        if (get_rc != 0) {
+            gs_log("[gxm-scene] get frame buffer rc=0x%x (IMMEDIATE) requested=%08x "
+                   "wait_rc=0x%x: scene stopped, no fabricated current base",
+                   (unsigned)get_rc, (unsigned)(uintptr_t)back_base, (unsigned)wait_rc);
+            gs_fail_setf("rc=0x%08x GetFrameBuf IMMEDIATE requested=%08x", (unsigned)get_rc,
+                         (unsigned)(uintptr_t)back_base);
+            return get_rc;
+        }
+        if (cur.base != back_base) {
+            SceDisplayFrameBuf cur2;
+            int wait2_rc = sceDisplayWaitVblankStartMulti(1u);
+
+            if (wait2_rc != 0) {
+                gs_log("[gxm-scene] retry wait vblank rc=0x%x phase=display-latch "
+                       "requested=%08x: scene stopped, no requery and no front/back swap",
+                       (unsigned)wait2_rc, (unsigned)(uintptr_t)back_base);
+                gs_fail_setf("rc=0x%08x WaitVblankStartMulti phase=display-latch "
+                             "requested=%08x", (unsigned)wait2_rc,
+                             (unsigned)(uintptr_t)back_base);
+                return wait2_rc;
+            }
+            memset(&cur2, 0, sizeof cur2);
+            cur2.size = sizeof cur2;
+            get_rc = sceDisplayGetFrameBuf(&cur2, SCE_DISPLAY_SETBUF_IMMEDIATE);
+            gs_log("[gxm-scene] display latch: requested=%08x current=%08x wait=0x%x "
+                   "requery rc=0x%x current=%08x", (unsigned)(uintptr_t)back_base,
+                   (unsigned)(uintptr_t)cur.base, (unsigned)wait_rc, (unsigned)get_rc,
+                   (unsigned)(uintptr_t)cur2.base);
+            if (get_rc != 0) {
+                gs_fail_setf("rc=0x%08x GetFrameBuf IMMEDIATE after retry requested=%08x",
+                             (unsigned)get_rc, (unsigned)(uintptr_t)back_base);
+                return get_rc;
+            }
+            if (cur2.base != back_base) {
+                /* Local refusal: no SDK call failed here, so no SDK rc is claimed.  The
+                 * requested buffer may still be scanned; the next clear is never reached. */
+                gs_log("[gxm-scene] display latch: local refusal (no SDK rc) requested=%08x "
+                       "current=%08x after one retry; scene stops, buffer not cleared",
+                       (unsigned)(uintptr_t)back_base, (unsigned)(uintptr_t)cur2.base);
+                gs_fail_setf("display latch mismatch requested=%08x current=%08x after "
+                             "retry (local refusal)", (unsigned)(uintptr_t)back_base,
+                             (unsigned)(uintptr_t)cur2.base);
+                /* App-local stop code: no SDK call returned nonzero here. */
+                return GS_FRAME_LOCAL_REFUSAL;
+            }
+            cur = cur2;
+            wait_rc = wait2_rc;
+        }
+        s_front_idx = draw_idx;
+        s_front_valid = true;
+        s_back_idx = draw_idx ^ 1u;
+        if (frame < 2u || (frame % 60u) == 0u) {
+            gs_log("[gxm-scene] fb f%u draw=%u back=%u front=%u fv=%u req=%08x cur=%08x "
+                   "base=%08x pitch=%u wait=0x%x", frame, draw_idx, s_back_idx, s_front_idx,
+                   s_front_valid ? 1u : 0u, (unsigned)(uintptr_t)back_base,
+                   (unsigned)(uintptr_t)cur.base, (unsigned)(uintptr_t)cur.base,
+                   (unsigned)cur.pitch, (unsigned)wait_rc);
+        }
+        if (frame == 0u || frame == 60u) {
+            gs_probe_pixels(frame, draw_idx, &fb, &cur, get_rc);
         }
     }
     return 0;
@@ -2740,7 +2986,62 @@ static GxmSceneStatus gs_teardown(bool any_presented) {
     unsigned int i;
     int rc;
     mhgu_aot_result r;
+    bool retain_color = false;
+    bool retain_probe = false;
 
+    /* v58: quiesce the GPU first, then ask the display for a black output before any colour
+     * block is unmapped.  A successful NULL request is the SDK's documented black output; it
+     * is NOT documented as releasing the varange, so the log claims only the rc.  If it fails,
+     * the colour blocks stay allocated and mapped: freeing memory the panel may still scan is
+     * worse than keeping it until process exit, and no uid is reported released. */
+    if (s_ctx != NULL) {
+        sceGxmFinish(s_ctx);
+    }
+    /* v58: sceGxmFinish(context) does not prove the independent transfer queue drained.
+     * If a probe copy was submitted and its finish never returned 0, try exactly one
+     * TransferFinish here as the resource quiesce; only a 0 rc clears the pending flag. */
+    if (s_probe_transfer_pending) {
+        int probe_finish_rc = sceGxmTransferFinish();
+
+        gs_log("[gxm-scene] teardown: probe transfer finish rc=0x%x (single quiesce attempt)",
+               (unsigned)probe_finish_rc);
+        if (probe_finish_rc == 0) {
+            s_probe_transfer_pending = false;
+        } else {
+            retain_probe = true;
+            retain_color = true;
+            gs_log("[gxm-scene] teardown: probe transfer still pending rc=0x%x; probe block "
+                   "uid=%d purpose=colour-source probe stays mapped/allocated until process "
+                   "exit, and colour blocks uid=%d/%d stay mapped/allocated until process exit "
+                   "too (transfer may still source them; nothing released)",
+                   (unsigned)probe_finish_rc, (int)s_blks[GS_IDX_PROBE].uid,
+                   (int)s_blks[GS_IDX_COLOR0].uid, (int)s_blks[GS_IDX_COLOR1].uid);
+        }
+    }
+    if (s_display_published) {
+        int black_rc = sceDisplaySetFrameBuf(NULL, SCE_DISPLAY_SETBUF_NEXTFRAME);
+
+        gs_log("[gxm-scene] teardown blackout: SetFrameBuf(NULL,NEXTFRAME) rc=0x%x",
+               (unsigned)black_rc);
+        if (black_rc != 0) {
+            retain_color = true;
+            gs_log("[gxm-scene] teardown: blackout request failed rc=0x%x; colour blocks "
+                   "uid=%d/%d stay allocated/mapped until process exit", (unsigned)black_rc,
+                   (int)s_blks[GS_IDX_COLOR0].uid, (int)s_blks[GS_IDX_COLOR1].uid);
+        } else {
+            int black_wait_rc = sceDisplayWaitSetFrameBuf();
+
+            gs_log("[gxm-scene] teardown blackout: WaitSetFrameBuf rc=0x%x",
+                   (unsigned)black_wait_rc);
+            if (black_wait_rc != 0) {
+                retain_color = true;
+                gs_log("[gxm-scene] teardown: blackout wait failed rc=0x%x; colour blocks "
+                       "uid=%d/%d stay allocated/mapped until process exit",
+                       (unsigned)black_wait_rc, (int)s_blks[GS_IDX_COLOR0].uid,
+                       (int)s_blks[GS_IDX_COLOR1].uid);
+            }
+        }
+    }
     if (s_fp_bg != NULL) {
         rc = sceGxmShaderPatcherReleaseFragmentProgram(s_patcher, s_fp_bg);
         if (rc != 0) {
@@ -2781,6 +3082,18 @@ static GxmSceneStatus gs_teardown(bool any_presented) {
         if (!b->acquired) {
             continue;
         }
+        if (retain_color && (i - 1u == GS_IDX_COLOR0 || i - 1u == GS_IDX_COLOR1)) {
+            gs_log("[gxm-scene] teardown: retain colour block %u uid=%d bytes=%u (display/transfer "
+                   "may still reference it; not unmapped, not freed)", i - 1u, (int)b->uid,
+                   (unsigned)b->bytes);
+            continue;
+        }
+        if (retain_probe && i - 1u == GS_IDX_PROBE) {
+            gs_log("[gxm-scene] teardown: retain probe block uid=%d bytes=%u (transfer "
+                   "queue not quiesced; not unmapped, not freed)", (int)b->uid,
+                   (unsigned)b->bytes);
+            continue;
+        }
         if (b->kind == GS_BLK_GXM) {
             rc = sceGxmUnmapMemory(b->base);
         } else if (b->kind == GS_BLK_VUSSE) {
@@ -2791,21 +3104,28 @@ static GxmSceneStatus gs_teardown(bool any_presented) {
             rc = 0;
         }
         if (rc != 0) {
-            gs_log("[gxm-scene] unmap block %u rc=0x%x", i - 1u, (unsigned)rc);
+            gs_log("[gxm-scene] unmap block %u uid=%d rc=0x%x; retained unknown map state, "
+                   "not freed (acquired/uid/kind kept)", i - 1u, (int)b->uid, (unsigned)rc);
+            continue;
         }
+        b->kind = GS_BLK_NONE;
         rc = sceKernelFreeMemBlock(b->uid);
         if (rc != 0) {
-            gs_log("[gxm-scene] free block %u rc=0x%x", i - 1u, (unsigned)rc);
+            gs_log("[gxm-scene] free block %u uid=%d rc=0x%x; retained (uid/base kept for "
+                   "tracing, acquired stays true)", i - 1u, (int)b->uid, (unsigned)rc);
+            continue;
         }
         b->acquired = false;
     }
     if (s_borrowed) {
         r = ngx_borrow_end();
         if (r.status != MHGU_AOT_OK) {
-            gs_log("[gxm-scene] borrow_end status=%d rc=0x%x", (int)r.status,
+            gs_log("[gxm-scene] borrow_end status=%d rc=0x%x; lease retained (s_borrowed "
+                   "stays true, no release claimed)", (int)r.status,
                    (unsigned)r.platform_error);
+        } else {
+            s_borrowed = false;
         }
-        s_borrowed = false;
     }
     return any_presented ? GXM_SCENE_SHOWN : GXM_SCENE_UNAVAILABLE;
 }
@@ -2856,6 +3176,15 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
     }
 
     memset(s_blks, 0, sizeof s_blks);
+    s_back_idx = 0u;
+    s_front_idx = 0u;
+    s_front_valid = false;
+    s_display_published = false;
+    s_probe_ready = false;
+    /* v58: the transfer-pending flag is per show.  main() enters this show once per process
+     * (the existing single-probe pattern), so resetting the flag here neither reclaims nor
+     * re-owns a retained probe block; retention is only ever decided by gs_teardown(). */
+    s_probe_transfer_pending = false;
     s_borrowed = false;
     s_ctx = NULL;
     s_patcher = NULL;
@@ -2919,9 +3248,38 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
     s_borrowed = true;
 
     /* 2. Our blocks.  Colours and depth are written by the GPU, the pack is read by it. */
-    if (!gs_blk_alloc_color(&s_blks[GS_IDX_COLOR], "gs_color") ||
-        !gs_blk_map_color(&s_blks[GS_IDX_COLOR])) {
+    if (!gs_blk_alloc_color(&s_blks[GS_IDX_COLOR0], "gs_color0") ||
+        !gs_blk_map_color(&s_blks[GS_IDX_COLOR0]) ||
+        !gs_blk_alloc_color(&s_blks[GS_IDX_COLOR1], "gs_color1") ||
+        !gs_blk_map_color(&s_blks[GS_IDX_COLOR1])) {
         return gs_teardown(false);
+    }
+    gs_log("[gxm-scene] colour double buffer: each %u B (payload %u) base0=%08x base1=%08x; "
+           "only the back is ever cleared", (unsigned)s_blks[GS_IDX_COLOR0].bytes,
+           (unsigned)GS_FB_BYTES, (unsigned)(uintptr_t)s_blks[GS_IDX_COLOR0].base,
+           (unsigned)(uintptr_t)s_blks[GS_IDX_COLOR1].base);
+    /* v58: request a black output before the first clear.  The SDK documents NULL as
+     * "output is blacked out"; that is not a documented proof that the panel stopped reading
+     * the previous varange, so only the returned rc is recorded and acted on. */
+    {
+        int black_rc = sceDisplaySetFrameBuf(NULL, SCE_DISPLAY_SETBUF_NEXTFRAME);
+        int black_wait_rc;
+
+        gs_log("[gxm-scene] display blackout: SetFrameBuf(NULL,NEXTFRAME) rc=0x%x",
+               (unsigned)black_rc);
+        if (black_rc != 0) {
+            gs_fail_setf("rc=0x%08x display blackout SetFrameBuf(NULL,NEXTFRAME)",
+                         (unsigned)black_rc);
+            return gs_teardown(false);
+        }
+        black_wait_rc = sceDisplayWaitSetFrameBuf();
+        gs_log("[gxm-scene] display blackout: WaitSetFrameBuf rc=0x%x",
+               (unsigned)black_wait_rc);
+        if (black_wait_rc != 0) {
+            gs_fail_setf("rc=0x%08x display blackout WaitSetFrameBuf",
+                         (unsigned)black_wait_rc);
+            return gs_teardown(false);
+        }
     }
     if (!gs_blk_alloc(&s_blks[GS_IDX_DEPTH], "gs_depth", GS_DEPTH_BYTES, GS_BLK_NONE) ||
         !gs_blk_map(&s_blks[GS_IDX_DEPTH], "map depth",
@@ -3019,6 +3377,22 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
         !gs_blk_alloc(&s_blks[GS_IDX_HOST], "gs_host", GS_HOST_BYTES, GS_BLK_PLAIN)) {
         return gs_teardown(false);
     }
+    /* v58 optional GPU pixel probe block: 32x32 RAW32 linear in USER_RW_UNCACHE, mapped
+     * READ|WRITE for the transfer engine.  Diagnostic only: an alloc/map failure disables the
+     * probe and never changes the scene's result. */
+    if (gs_blk_alloc(&s_blks[GS_IDX_PROBE], "gs_probe", GS_PROBE_BYTES, GS_BLK_NONE) &&
+        gs_blk_map(&s_blks[GS_IDX_PROBE], "map probe",
+                   (SceGxmMemoryAttribFlags)(SCE_GXM_MEMORY_ATTRIB_READ |
+                                             SCE_GXM_MEMORY_ATTRIB_WRITE))) {
+        s_probe_ready = true;
+        gs_log("[gxm-scene] probe block: base=%08x bytes=%u 32x32 RAW32 linear (optional)",
+               (unsigned)(uintptr_t)s_blks[GS_IDX_PROBE].base,
+               (unsigned)s_blks[GS_IDX_PROBE].bytes);
+    } else {
+        s_probe_ready = false;
+        gs_log("[gxm-scene] probe unavailable: alloc/map of the 4096 B block failed (rc "
+               "above); pixel readback disabled, scene unchanged");
+    }
     s_host_alloc.base = (unsigned char *)s_blks[GS_IDX_HOST].base;
     s_host_alloc.size = s_blks[GS_IDX_HOST].bytes;
     s_host_alloc.used = 0u;
@@ -3086,12 +3460,26 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
         gs_log("[gxm-scene] create vertex program rc=0x%x", (unsigned)rc);
         return gs_teardown(false);
     }
-    rc = sceGxmShaderPatcherCreateFragmentProgram(
-        s_patcher, fs_id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, MHGU_RENDER_MSAA, NULL,
-        sceGxmVertexProgramGetProgram(s_vp), &s_fp);
-    if (rc != 0) {
-        gs_log("[gxm-scene] create fragment program rc=0x%x", (unsigned)rc);
-        return gs_teardown(false);
+    /* v58: state the opaque output state instead of passing NULL.  colorMask ALL and
+     * color/alpha func NONE (memset leaves the factors at 0, unused with NONE).  This is a
+     * deterministic output state, not a claim that NULL was the black-screen cause. */
+    {
+        SceGxmBlendInfo opaque;
+
+        memset(&opaque, 0, sizeof opaque);
+        opaque.colorMask = SCE_GXM_COLOR_MASK_ALL;
+        opaque.colorFunc = SCE_GXM_BLEND_FUNC_NONE;
+        opaque.alphaFunc = SCE_GXM_BLEND_FUNC_NONE;
+        rc = sceGxmShaderPatcherCreateFragmentProgram(
+            s_patcher, fs_id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, MHGU_RENDER_MSAA,
+            &opaque, sceGxmVertexProgramGetProgram(s_vp), &s_fp);
+        gs_log("[gxm-scene] opaque fragment program: blend info colorMask=0x%x colorFunc=%u "
+               "alphaFunc=%u rc=0x%x", (unsigned)opaque.colorMask,
+               (unsigned)opaque.colorFunc, (unsigned)opaque.alphaFunc, (unsigned)rc);
+        if (rc != 0) {
+            gs_log("[gxm-scene] create fragment program rc=0x%x", (unsigned)rc);
+            return gs_teardown(false);
+        }
     }
     /* v45: the same GXP patched again WITH the blend state the gizmo backdrop needs.
      * SceGxmBlendInfo is the only place GXM takes blending from, so this second program is
@@ -3222,12 +3610,36 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
         gs_log("[gxm-scene] create render target rc=0x%x", (unsigned)rc);
         return gs_teardown(false);
     }
-    rc = sceGxmColorSurfaceInit(&s_color, SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR,
-                                SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT,
-                                GS_W, GS_H, GS_W, s_blks[GS_IDX_COLOR].base);
-    if (rc != 0) {
-        gs_log("[gxm-scene] color surface rc=0x%x", (unsigned)rc);
-        return gs_teardown(false);
+    for (i = 0u; i < GS_COLOR_COUNT; i++) {
+        void *data = NULL;
+        unsigned int stride_px = 0u;
+
+        rc = sceGxmColorSurfaceInit(&s_color[i], SCE_GXM_COLOR_FORMAT_A8B8G8R8,
+                                    SCE_GXM_COLOR_SURFACE_LINEAR,
+                                    SCE_GXM_COLOR_SURFACE_SCALE_NONE,
+                                    SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, GS_W, GS_H, GS_W,
+                                    s_blks[GS_IDX_COLOR0 + i].base);
+        if (rc != 0) {
+            gs_log("[gxm-scene] color surface %u rc=0x%x", i, (unsigned)rc);
+            return gs_teardown(false);
+        }
+        /* v58: read each surface's own data/stride back, so the buffer the handoff publishes
+         * is the same address the GPU rendered into.  A mismatch is a local guard, not an SDK
+         * rc; the real values are logged either way. */
+        data = sceGxmColorSurfaceGetData(&s_color[i]);
+        stride_px = sceGxmColorSurfaceGetStrideInPixels(&s_color[i]);
+        gs_log("[gxm-scene] colour surface %u: data=%08x stride=%u px block=%08x bytes=%u", i,
+               (unsigned)(uintptr_t)data, stride_px,
+               (unsigned)(uintptr_t)s_blks[GS_IDX_COLOR0 + i].base,
+               (unsigned)s_blks[GS_IDX_COLOR0 + i].bytes);
+        if (data != s_blks[GS_IDX_COLOR0 + i].base || stride_px != GS_W) {
+            gs_log("[gxm-scene] colour surface %u mismatch (local guard): data=%08x "
+                   "block=%08x stride=%u want %u", i, (unsigned)(uintptr_t)data,
+                   (unsigned)(uintptr_t)s_blks[GS_IDX_COLOR0 + i].base, stride_px,
+                   (unsigned)GS_W);
+            gs_fail_setf("colour surface %u data/stride mismatch (local guard)", i);
+            return gs_teardown(false);
+        }
     }
     rc = sceGxmDepthStencilSurfaceInit(&s_depth, SCE_GXM_DEPTH_STENCIL_FORMAT_S8D24,
                                        SCE_GXM_DEPTH_STENCIL_SURFACE_TILED, GS_DEPTH_W,
@@ -3352,18 +3764,21 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
             gs_mat_mul(viewproj, proj, view);
         }
         rc = gs_render_frame(pack, viewproj, view, textures,
-                             s_anim_on ? (float)s_anim_frames * GS_ANIM_RATE : 0.0f);
+                             s_anim_on ? (float)s_anim_frames * GS_ANIM_RATE : 0.0f, frame);
         s_anim_frames++;
         if (rc == 0) {
             presented++;
         } else {
-            gs_log("[gxm-scene] frame %u rc=0x%x", frame, (unsigned)rc);
+            if (rc == GS_FRAME_LOCAL_REFUSAL) {
+                gs_log("[gxm-scene] frame %u local refusal; see detail", frame);
+            } else {
+                gs_log("[gxm-scene] frame %u rc=0x%x", frame, (unsigned)rc);
+            }
             break;
         }
-        rc = sceDisplayWaitVblankStart();
-        if (rc != 0) {
-            gs_log("[gxm-scene] wait vblank rc=0x%x", (unsigned)rc);
-        }
+        /* v58: gs_render_frame() already waited for the NEXTFRAME latch
+         * (sceDisplayWaitSetFrameBuf); the old extra sceDisplayWaitVblankStart() here would
+         * add a second full vblank per frame and halve the rate, so it is gone. */
         if ((frame % 60u) == 0u) {
             gs_log("[gxm-scene] frame %u yaw=%s pitch=%s radius=%s t=%s "
                    "bone_sway_max=%s raw (animation: procedural)",

@@ -1,4 +1,4 @@
-// Diagnostic v57 -- the same accepted binding, on the native integrated scene.
+// Diagnostic v58 -- the same accepted binding, on the native integrated scene.
 //
 // Actor: all 10,512 mesh0 vertices keep their original f32 asset weights, direct node rows
 // and own-vertex pivot table; bone edges are measured-only and the pose chain is unchanged.
@@ -181,8 +181,11 @@ int main(void)
 {
     GxmSceneStatus st;
 
-    aot_log("[aot-main] aot diagnostic-v57 scene probe (FROZEN accepted binding:\n");
-    aot_log("[aot-main] v57: LCD colour=CDRAM contiguous; texture/geometry remain mapped main memory\n");
+    aot_log("[aot-main] aot diagnostic-v58 scene probe (FROZEN accepted binding:\n");
+    aot_log("[aot-main] v58: double CDRAM colour (front/back); synchronized handoff:\n");
+    aot_log("[aot-main]   SetFrameBuf(NEXTFRAME) + WaitSetFrameBuf + GetFrameBuf(IMMEDIATE) "
+            "check; bounded GPU pixel readback (frames 0/60, 32x32 RAW32);\n");
+    aot_log("[aot-main]   texture/geometry remain mapped main memory\n");
 #if defined(MHGU_DIAGNOSTIC_SCENE_LINK) && MHGU_DIAGNOSTIC_SCENE_LINK
     aot_log("[aot-main] diagnostic scene-only link; unused game AOT not linked; hardware boot unverified\n");
 #else

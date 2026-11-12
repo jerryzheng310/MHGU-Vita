@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport json\nr={\"evidence_kind\":\"user clarification, not photo or pixel readback\",\"verbatim\":\"\u7eaf\u9ed1\u7684\uff0c\u53f3\u4e0a\u89d2\u6ca1\u6709\u56fe\u6807\u3002\u53cd\u800c\u6a21\u62df\u5668\u662f\u6b63\u5e38\u7684\",\"device_version\":\"v57 per captured log\",\"visible_acceptance\":False,\"qualifies_earlier_capture_note\":\"User has now confirmed full black including corner icon; no photograph was supplied\"}\nwith Path(\"docs/evidence/vita-black-frame-v1/visibility-clarification-v1/user-report.json\").open(\"x\") as f:json.dump(r,f,indent=2,ensure_ascii=False)\nprint(json.dumps(r,ensure_ascii=False))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-12T05:39:26.219029Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

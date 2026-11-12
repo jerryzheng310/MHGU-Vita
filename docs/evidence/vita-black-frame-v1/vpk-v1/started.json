@@ -1,0 +1,41 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "tools/vita/pack_diagnostic_vpk.py",
+    "--eboot",
+    "build/vita-vpk/experimental-v98/eboot.bin",
+    "--sfo",
+    "build/vita-vpk/experimental-v98/sce_sys/param.sfo",
+    "--old-title",
+    "MHGU Vita Scene Probe57",
+    "--new-title",
+    "MHGU Vita Scene Probe58",
+    "--out",
+    "build/vita-vpk/experimental-v98/MHGU-Scene58.vpk",
+    "--gate",
+    "aot diagnostic-v58",
+    "--gate",
+    "double CDRAM colour (front/back)",
+    "--gate",
+    "bounded GPU pixel readback",
+    "--gate",
+    "GXM-block-swizzled offline",
+    "--gate",
+    "local refusal; see detail"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-12T05:33:24.166349Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

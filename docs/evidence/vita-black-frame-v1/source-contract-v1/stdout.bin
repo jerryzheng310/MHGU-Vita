@@ -1,0 +1,3 @@
+unchanged textures/pack header ['tools/mhxx/tex_gxm.py', 'tools/mhxx/ubc_pack.py', 'src/platform/vita/scene_pack_data.h']
+GPU sample destinations 576 unique; highest word 759 centre 396
+ABI/GXP format metadata agreement is NOT proof of hardware shader execution; pixel/scanout observations still needed

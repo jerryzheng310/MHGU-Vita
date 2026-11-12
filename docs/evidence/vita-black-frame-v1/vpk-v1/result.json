@@ -1,0 +1,55 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-black-frame-v1/vpk-v1",
+  "argv": [
+    "python3",
+    "tools/vita/pack_diagnostic_vpk.py",
+    "--eboot",
+    "build/vita-vpk/experimental-v98/eboot.bin",
+    "--sfo",
+    "build/vita-vpk/experimental-v98/sce_sys/param.sfo",
+    "--old-title",
+    "MHGU Vita Scene Probe57",
+    "--new-title",
+    "MHGU Vita Scene Probe58",
+    "--out",
+    "build/vita-vpk/experimental-v98/MHGU-Scene58.vpk",
+    "--gate",
+    "aot diagnostic-v58",
+    "--gate",
+    "double CDRAM colour (front/back)",
+    "--gate",
+    "bounded GPU pixel readback",
+    "--gate",
+    "GXM-block-swizzled offline",
+    "--gate",
+    "local refusal; see detail"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1315270,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-12T05:33:24.166349Z",
+  "finished_utc": "2026-11-12T05:33:25.298477Z",
+  "elapsed_seconds": 1.131549,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 404,
+    "sha256": "2ef58afe6b165a1bc5478915369247fab6afa93ff868b3a889c79fc48f6740bd"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

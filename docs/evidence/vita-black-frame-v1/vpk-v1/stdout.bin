@@ -1,0 +1,8 @@
+gate 'aot diagnostic-v58': 1
+gate 'double CDRAM colour (front/back)': 1
+gate 'bounded GPU pixel readback': 1
+gate 'GXM-block-swizzled offline': 1
+gate 'local refusal; see detail': 1
+title patched: 'MHGU Vita Scene Probe57' -> 'MHGU Vita Scene Probe58' (2 entries)
+vpk build/vita-vpk/experimental-v98/MHGU-Scene58.vpk 12554037 bytes
+sha256 b42916af4438d791ec5c6434d4dd4ee56fc642f941a98db8249a6a0a0bb66c1d

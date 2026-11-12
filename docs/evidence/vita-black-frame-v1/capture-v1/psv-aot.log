@@ -1,0 +1,1300 @@
+[aot-main] aot diagnostic-v57 scene probe (FROZEN accepted binding:
+[aot-main] v57: LCD colour=CDRAM contiguous; texture/geometry remain mapped main memory
+[aot-main] diagnostic scene-only link; unused game AOT not linked; hardware boot unverified
+[aot-main] weights=ASSET f32 direct node rows; pivots=own-vertex dominant centroids,
+[aot-main] NOT chain-fit and NO axis variant; bone edges measured-only.
+[aot-main] CROSS freezes/resumes the procedural motion; right stick orbits;
+[aot-main] L/R trigger zooms the orbit (L closer, R farther); SQUARE, TRIANGLE and SELECT are unbound; L+R+START exits.
+[aot-main] native UV0 from the FVF layout table; TEX de-block-linearized, then GXM-block-swizzled offline and uploaded with InitSwizzled from the staged pack (REPEAT for scene sheets; legacy row-major refused, no white substitute).
+[aot-main] pack: 18993152 bytes, 44 meshes, 46 textures, skin 10512 rows / 10512 asset / 0 derived / 0 unknown / 56 nodes
+[aot-main] animation: procedural, NOT the asset motion; derived weights are a historical non-selectable alternative
+[aot-main] v57: 46 texture bindings (5 actor batches over MRL material sheets), sky texture 5 over 21 prims, 0 sheets truncated, 1 Scene_Material prims excluded; every sheet carries GXM layout flag bit 3
+[aot-main] v57: pivots 56 measured / 0 inherited / 0 bbox centre; stage 5 MOD members (0 truncated, 44 meshes); native UV0 on 73 stage prims (0 derived, 0 planar rewrites)
+[gxm-scene] colour: payload=2088960 alloc=2097152 type=0x09408060 base=61100000 pitch=960 960x544
+[gxm-scene] pack staged base=70300000 bytes=18993152 (meshes=44 textures=46)
+[gxm-scene] stage: 5 MOD members -> 43 sheet meshes, 82557 verts, 97287 tris
+[gxm-scene] stage segment: mesh1 tex=5 centre=-2.375 6.703 -4.699 extent=7.424 13.291 7.242 verts=397 tris=619
+[gxm-scene] stage segment: mesh2 tex=6 centre=2.028 0.820 -2.053 extent=15.457 4.969 8.196 verts=87 tris=113
+[gxm-scene] stage segment: mesh3 tex=7 centre=-2.581 2.819 -2.509 extent=9.870 7.272 8.770 verts=109 tris=148
+[gxm-scene] stage segment: mesh4 tex=8 centre=-0.682 0.598 -0.188 extent=0.709 0.681 0.632 verts=152 tris=114
+[gxm-scene] stage segment: mesh5 tex=9 centre=-0.703 0.611 -0.159 extent=0.720 0.732 0.522 verts=133 tris=95
+[gxm-scene] stage segment: mesh6 tex=10 centre=-0.681 0.611 -0.235 extent=0.691 0.694 0.555 verts=133 tris=95
+[gxm-scene] stage segment: mesh7 tex=11 centre=-0.700 0.616 -0.146 extent=0.738 0.746 0.543 verts=114 tris=76
+[gxm-scene] stage segment: mesh8 tex=12 centre=-0.203 5.570 1.304 extent=58.195 29.017 55.461 verts=67 tris=60
+[gxm-scene] stage segment: mesh9 tex=13 centre=-0.428 0.610 -1.007 extent=3.472 0.022 1.636 verts=31 tris=40
+[gxm-scene] stage segment: mesh10 tex=14 centre=-0.524 -3.071 9.370 extent=37.091 6.876 18.867 verts=54 tris=38
+[gxm-scene] stage segment: mesh11 tex=15 centre=-1.476 0.930 -0.882 extent=6.452 0.279 3.280 verts=29 tris=32
+[gxm-scene] stage segment: mesh12 tex=16 centre=-1.281 10.537 -1.142 extent=50.571 19.084 50.571 verts=23 tris=32
+[gxm-scene] stage segment: mesh13 tex=17 centre=1.654 0.070 -0.366 extent=2.326 0.494 1.964 verts=44 tris=22
+[gxm-scene] stage segment: mesh14 tex=18 centre=-1.310 -7.728 13.932 extent=55.982 2.422 30.205 verts=13 tris=11
+[gxm-scene] stage segment: mesh15 tex=19 centre=-0.599 -0.385 1.103 extent=0.561 0.254 0.236 verts=8 tris=4
+[gxm-scene] stage segment: mesh16 tex=20 centre=-0.193 -0.027 0.533 extent=0.804 0.416 0.930 verts=24896 tris=33794
+[gxm-scene] stage segment: mesh17 tex=21 centre=-0.231 0.188 -0.042 extent=0.438 0.063 0.403 verts=1634 tris=2542
+[gxm-scene] stage segment: mesh18 tex=22 centre=-0.848 -0.504 -0.479 extent=6.359 3.946 4.411 verts=13631 tris=17211
+[gxm-scene] stage segment: mesh19 tex=24 centre=0.127 0.174 -0.170 extent=1.398 0.142 0.731 verts=3324 tris=2930
+[gxm-scene] stage segment: mesh20 tex=26 centre=-0.161 0.369 -0.084 extent=0.761 0.537 0.865 verts=2652 tris=2171
+[gxm-scene] stage segment: mesh21 tex=27 centre=-0.134 0.186 -0.093 extent=0.892 0.101 0.850 verts=1407 tris=2013
+[gxm-scene] stage segment: mesh22 tex=28 centre=0.257 0.092 -0.106 extent=1.283 0.312 1.789 verts=1616 tris=2001
+[gxm-scene] stage segment: mesh23 tex=29 centre=-1.346 -0.385 0.087 extent=2.754 1.242 1.658 verts=1200 tris=1471
+[gxm-scene] stage segment: mesh24 tex=30 centre=-0.506 0.791 -0.980 extent=1.669 1.256 1.330 verts=1238 tris=955
+[gxm-scene] stage segment: mesh25 tex=31 centre=-0.092 0.139 0.069 extent=0.870 0.194 0.925 verts=814 tris=883
+[gxm-scene] stage segment: mesh26 tex=32 centre=-2.059 0.305 -0.800 extent=9.168 1.170 3.769 verts=494 tris=709
+[gxm-scene] stage segment: mesh27 tex=34 centre=-0.151 0.353 -0.072 extent=0.749 0.407 0.760 verts=592 tris=506
+[gxm-scene] stage segment: mesh28 tex=35 centre=-0.230 -0.049 0.642 extent=0.062 0.215 0.490 verts=309 tris=496
+[gxm-scene] stage segment: mesh29 tex=36 centre=-0.080 0.212 -0.497 extent=0.322 0.093 0.929 verts=296 tris=495
+[gxm-scene] stage segment: mesh30 tex=37 centre=-0.149 0.196 -0.223 extent=0.503 0.064 0.589 verts=278 tris=340
+[gxm-scene] stage segment: mesh31 tex=38 centre=-2.934 -0.076 0.168 extent=2.541 0.587 2.516 verts=131 tris=195
+[gxm-scene] stage segment: mesh32 tex=39 centre=-0.290 0.171 0.043 extent=0.336 0.041 0.302 verts=95 tris=119
+[gxm-scene] stage segment: mesh33 tex=40 centre=-0.183 0.307 -0.067 extent=0.782 0.314 0.851 verts=174 tris=94
+[gxm-scene] stage segment: mesh34 tex=43 centre=1.342 0.227 -0.800 extent=2.366 1.014 3.769 verts=32 tris=28
+[gxm-scene] stage segment: mesh35 tex=44 centre=-0.113 0.198 -0.328 extent=0.209 0.039 0.057 verts=33 tris=18
+[gxm-scene] stage segment: mesh36 tex=45 centre=-3.342 0.018 0.079 extent=1.725 0.588 2.336 verts=10 tris=8
+[gxm-scene] stage segment: mesh37 tex=21 centre=-0.345 0.574 -0.218 extent=1.442 1.088 1.264 verts=17145 tris=20049
+[gxm-scene] stage segment: mesh38 tex=23 centre=-0.284 0.246 -0.114 extent=0.646 0.291 0.573 verts=4541 tris=3474
+[gxm-scene] stage segment: mesh39 tex=25 centre=-0.287 0.247 -0.109 extent=0.653 0.294 0.592 verts=3662 tris=2394
+[gxm-scene] stage segment: mesh40 tex=33 centre=-0.317 0.154 0.192 extent=0.037 0.009 0.026 verts=689 tris=664
+[gxm-scene] stage segment: mesh41 tex=41 centre=-0.029 0.177 -0.305 extent=0.006 0.022 0.006 verts=149 tris=92
+[gxm-scene] stage segment: mesh42 tex=42 centre=-0.029 0.180 -0.305 extent=0.005 0.004 0.006 verts=57 tris=65
+[gxm-scene] stage segment: mesh43 tex=6 centre=-0.569 0.608 -0.138 extent=0.716 0.343 0.292 verts=64 tris=71
+[gxm-scene] stage: 43 meshes over 46 sheets, 73 visible prims, 1 Scene_Material prims excluded (no MRL sheet; recorded, not asset loss)
+[gxm-scene] stage uv: native UV0 from the FVF layout (73 prims, 0 derived, 0 planar rewrites); one sheet per MRL material
+[gxm-scene] texture_bindings: 46 textures, 44 meshes, 1 sky mesh(es) via texture 5 (21 prims); every mesh samples pack->meshes[i].texture_index
+[gxm-scene] dynamic blocks: skin=252288 B bones=0x1000 B (UNCACHED, CPU writes)
+[gxm-scene] skin: 10512 vertices, 10512 asset-weighted, 56 nodes (asset f32 fixed accepted config)
+[gxm-scene] pivots: own-vertex dominant centroids, fixed accepted deformation fit; not the original joint solution
+[gxm-scene] animation: procedural, NOT the asset motion
+[gxm-scene] bones: 55 segments between MEASURED pivots, 0 skipped (pivot inherited or zero length), max depth 8, two passes (LESS depth-tested, ALWAYS overlay)
+[gxm-scene] weights: source=ASSET f32 (fixed accepted config, direct node rows), effective coverage 10512/10512; derived table is recorded history and not selectable
+[gxm-scene] derived weights: 10512 vertices prepared from the ACTIVE pivots as the recorded non-selectable alternative (nearest two bone segments, 1/d) -- these are NOT asset weights and cann[gxm-scene] skin pose: v48 node frames (p_local = pivot - pivot_parent, pose = pose_parent * T(p_local) * Rz, skin = pose * T(-pivot))
+[gxm-scene] pivots: source=own-vertices (fixed accepted config, no axis variant) bbox x=[5.608,118.978] y=[1.575,40.401] z=[12.196,114.482] edges drawn=55 measured_only=yes
+[gxm-scene] weights: source=ASSET f32 (fixed accepted config, direct node rows), effective coverage 10512/10512; derived table is recorded history and not selectable
+[gxm-scene] skin self-check t=0: pose==T(pivot) 52/56 (max |d|=0.000), skin matrix identity 52/56 (max |S-I|=0.000), posed pivot != rest pivot on 4 nodes, vertices bit-identical 9816/10512 (m[gxm-scene] overlay block: sky quad 6 verts in clip space, gizmo 6 verts (3 lines), white tile 8x8 RGBA8, sky gradient 8x64 RGBA
+[gxm-scene] overlay layout: sky=0..156 gizmo=192..348 tile=4096..4352 (bg quad 384..492, gradient 8192..10240, block 12288 bytes)
+[gxm-scene] overlay layout: ranges disjoint, every draw reads its own data
+[gxm-scene] white utility 8x8 RGBA8 init linear rc=0x0
+[gxm-scene] sky gradient 8x64 U8U8U8U8 init linear rc=0x0
+[gxm-scene] axis gizmo: box x=[880,940] y=[12,72] px (fixed panel corner), view rotation only, ortho, 3 lines, tints red/green/blue
+[gxm-scene] vertex regs: in_pos=0 in_uv=4
+[gxm-scene] gizmo bg: blend program rc=0x0 alpha=0.550
+[gxm-scene] gizmo bg: color/alpha SRC_ALPHA -> ONE_MINUS_SRC_ALPHA (ADD), depth ALWAYS, depth write off, quad covers x=[880,940] y=[12,72] px
+[gxm-scene] uniform sizes mvp=4 (matrix rows) tint=4
+[gxm-scene] tex0 em071_01_BM 1024x1024 UBC3_ABGR (BC3) bytes=1048576 flags=8
+[gxm-scene] tex0 staged base=70300000 blob=18993152 offset=2875392 count=1048576 data=705be000 end=706be000
+[gxm-scene] tex0 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex0 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex1 em071_05_BM 512x512 UBC1_ABGR (BC1) bytes=131072 flags=8
+[gxm-scene] tex1 staged base=70300000 blob=18993152 offset=3923968 count=131072 data=706be000 end=706de000
+[gxm-scene] tex1 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex1 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex2 em071_02_BM 256x256 UBC3_ABGR (BC3) bytes=65536 flags=8
+[gxm-scene] tex2 staged base=70300000 blob=18993152 offset=4055040 count=65536 data=706de000 end=706ee000
+[gxm-scene] tex2 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex2 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex3 em071_07_BM 512x512 UBC3_ABGR (BC3) bytes=262144 flags=8
+[gxm-scene] tex3 staged base=70300000 blob=18993152 offset=4120576 count=262144 data=706ee000 end=7072e000
+[gxm-scene] tex3 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex3 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex4 em071_04_BM 256x256 UBC3_ABGR (BC3) bytes=65536 flags=8
+[gxm-scene] tex4 staged base=70300000 blob=18993152 offset=4382720 count=65536 data=7072e000 end=7073e000
+[gxm-scene] tex4 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex4 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex5 m24a01d-enkei01_BM 64x64 UBC1_ABGR (BC1) bytes=2048 flags=12
+[gxm-scene] tex5 staged base=70300000 blob=18993152 offset=4448256 count=2048 data=7073e000 end=7073e800
+[gxm-scene] tex5 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex5 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex6 m24a01d-sky09_BM 128x128 UBC3_ABGR (BC3) bytes=16384 flags=12
+[gxm-scene] tex6 staged base=70300000 blob=18993152 offset=4452352 count=16384 data=7073f000 end=70743000
+[gxm-scene] tex6 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex6 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex7 m24a01d-kiri01_BM 128x128 UBC1_ABGR (BC1) bytes=8192 flags=12
+[gxm-scene] tex7 staged base=70300000 blob=18993152 offset=4468736 count=8192 data=70743000 end=70745000
+[gxm-scene] tex7 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex7 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex8 m24a01d-sky05_BM 1024x1024 UBC3_ABGR (BC3) bytes=1048576 flags=12
+[gxm-scene] tex8 staged base=70300000 blob=18993152 offset=4476928 count=1048576 data=70745000 end=70845000
+[gxm-scene] tex8 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex8 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex9 m24a01d-sky04_BM 1024x1024 UBC3_ABGR (BC3) bytes=1048576 flags=12
+[gxm-scene] tex9 staged base=70300000 blob=18993152 offset=5525504 count=1048576 data=70845000 end=70945000
+[gxm-scene] tex9 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex9 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex10 m24a01d-sky06_BM 1024x1024 UBC3_ABGR (BC3) bytes=1048576 flags=12
+[gxm-scene] tex10 staged base=70300000 blob=18993152 offset=6574080 count=1048576 data=70945000 end=70a45000
+[gxm-scene] tex10 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex10 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex11 m24a01d-sky03_BM 1024x1024 UBC3_ABGR (BC3) bytes=1048576 flags=12
+[gxm-scene] tex11 staged base=70300000 blob=18993152 offset=7622656 count=1048576 data=70a45000 end=70b45000
+[gxm-scene] tex11 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex11 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex12 m24a01d-sky07_BM 1024x512 UBC1_ABGR (BC1) bytes=262144 flags=12
+[gxm-scene] tex12 staged base=70300000 blob=18993152 offset=8671232 count=262144 data=70b45000 end=70b85000
+[gxm-scene] tex12 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex12 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex13 m24a01d-kiri00_BM 128x128 UBC3_ABGR (BC3) bytes=16384 flags=13
+[gxm-scene] tex13 staged base=70300000 blob=18993152 offset=8933376 count=16384 data=70b85000 end=70b89000
+[gxm-scene] tex13 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex13 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex14 m24a01d-kumo03_BM 128x64 UBC3_ABGR (BC3) bytes=8192 flags=13
+[gxm-scene] tex14 staged base=70300000 blob=18993152 offset=8949760 count=8192 data=70b89000 end=70b8b000
+[gxm-scene] tex14 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex14 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex15 m24a01d-kumo01_BM 128x64 UBC3_ABGR (BC3) bytes=8192 flags=13
+[gxm-scene] tex15 staged base=70300000 blob=18993152 offset=8957952 count=8192 data=70b8b000 end=70b8d000
+[gxm-scene] tex15 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex15 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex16 m24a01d-sky02_BM 128x128 UBC1_ABGR (BC1) bytes=8192 flags=12
+[gxm-scene] tex16 staged base=70300000 blob=18993152 offset=8966144 count=8192 data=70b8d000 end=70b8f000
+[gxm-scene] tex16 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex16 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex17 m24a01d-enkei03_BM 128x64 UBC3_ABGR (BC3) bytes=8192 flags=12
+[gxm-scene] tex17 staged base=70300000 blob=18993152 offset=8974336 count=8192 data=70b8f000 end=70b91000
+[gxm-scene] tex17 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex17 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex18 m24a01d-enkei02_BM 64x64 UBC1_ABGR (BC1) bytes=2048 flags=12
+[gxm-scene] tex18 staged base=70300000 blob=18993152 offset=8982528 count=2048 data=70b91000 end=70b91800
+[gxm-scene] tex18 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex18 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex19 m24a01d-enkei04_BM 128x64 UBC3_ABGR (BC3) bytes=8192 flags=12
+[gxm-scene] tex19 staged base=70300000 blob=18993152 offset=8986624 count=8192 data=70b92000 end=70b94000
+[gxm-scene] tex19 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex19 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex20 m24a01d-iseki05_BM 1024x512 UBC1_ABGR (BC1) bytes=262144 flags=8
+[gxm-scene] tex20 staged base=70300000 blob=18993152 offset=8994816 count=262144 data=70b94000 end=70bd4000
+[gxm-scene] tex20 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex20 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex21 m24a01d-ki00_BM 1024x1024 UBC1_ABGR (BC1) bytes=524288 flags=8
+[gxm-scene] tex21 staged base=70300000 blob=18993152 offset=9256960 count=524288 data=70bd4000 end=70c54000
+[gxm-scene] tex21 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex21 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex22 m24a01d-iwa00_BM 1024x1024 UBC1_ABGR (BC1) bytes=524288 flags=8
+[gxm-scene] tex22 staged base=70300000 blob=18993152 offset=9781248 count=524288 data=70c54000 end=70cd4000
+[gxm-scene] tex22 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex22 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex23 m24a01d-iseki08_BM 1024x512 UBC1_ABGR (BC1) bytes=262144 flags=8
+[gxm-scene] tex23 staged base=70300000 blob=18993152 offset=10305536 count=262144 data=70cd4000 end=70d14000
+[gxm-scene] tex23 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex23 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex24 m24a01d-iseki07_BM 1024x1024 UBC1_ABGR (BC1) bytes=524288 flags=8
+[gxm-scene] tex24 staged base=70300000 blob=18993152 offset=10567680 count=524288 data=70d14000 end=70d94000
+[gxm-scene] tex24 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex24 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex25 m24a01d-iwa01_BM 1024x1024 UBC1_ABGR (BC1) bytes=524288 flags=8
+[gxm-scene] tex25 staged base=70300000 blob=18993152 offset=11091968 count=524288 data=70d94000 end=70e14000
+[gxm-scene] tex25 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex25 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex26 m24a01d-koke00_BM 1024x1024 UBC1_ABGR (BC1) bytes=524288 flags=8
+[gxm-scene] tex26 staged base=70300000 blob=18993152 offset=11616256 count=524288 data=70e14000 end=70e94000
+[gxm-scene] tex26 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex26 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex27 m24a01d-jimen02_BM 1024x1024 UBC1_ABGR (BC1) bytes=524288 flags=8
+[gxm-scene] tex27 staged base=70300000 blob=18993152 offset=12140544 count=524288 data=70e94000 end=70f14000
+[gxm-scene] tex27 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex27 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex28 m24a01d-mud03_BM 1024x1024 UBC1_ABGR (BC1) bytes=524288 flags=8
+[gxm-scene] tex28 staged base=70300000 blob=18993152 offset=12664832 count=524288 data=70f14000 end=70f94000
+[gxm-scene] tex28 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex28 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex29 m24a01d-mud01_BM 1024x1024 UBC1_ABGR (BC1) bytes=524288 flags=8
+[gxm-scene] tex29 staged base=70300000 blob=18993152 offset=13189120 count=524288 data=70f94000 end=71014000
+[gxm-scene] tex29 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex29 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex30 m24a01d-gake01_BM 1024x1024 UBC1_ABGR (BC1) bytes=524288 flags=8
+[gxm-scene] tex30 staged base=70300000 blob=18993152 offset=13713408 count=524288 data=71014000 end=71094000
+[gxm-scene] tex30 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex30 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex31 m24a01d-jimen04_BM 1024x1024 UBC1_ABGR (BC1) bytes=524288 flags=8
+[gxm-scene] tex31 staged base=70300000 blob=18993152 offset=14237696 count=524288 data=71094000 end=71114000
+[gxm-scene] tex31 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex31 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex32 m24a01d-wall01_BM 64x64 UBC1_ABGR (BC1) bytes=2048 flags=8
+[gxm-scene] tex32 staged base=70300000 blob=18993152 offset=14761984 count=2048 data=71114000 end=71114800
+[gxm-scene] tex32 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex32 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex33 m24a01d-aptnos00_BM 1024x1024 UBC1_ABGR (BC1) bytes=524288 flags=8
+[gxm-scene] tex33 staged base=70300000 blob=18993152 offset=14766080 count=524288 data=71115000 end=71195000
+[gxm-scene] tex33 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex33 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex34 m24a01d-tuta01_BM 1024x1024 UBC3_ABGR (BC3) bytes=1048576 flags=8
+[gxm-scene] tex34 staged base=70300000 blob=18993152 offset=15290368 count=1048576 data=71195000 end=71295000
+[gxm-scene] tex34 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex34 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex35 m24a01d-kaidan_BM 64x64 UBC1_ABGR (BC1) bytes=2048 flags=8
+[gxm-scene] tex35 staged base=70300000 blob=18993152 offset=16338944 count=2048 data=71295000 end=71295800
+[gxm-scene] tex35 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex35 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex36 m24a01d-jimen03_BM 1024x1024 UBC1_ABGR (BC1) bytes=524288 flags=8
+[gxm-scene] tex36 staged base=70300000 blob=18993152 offset=16343040 count=524288 data=71296000 end=71316000
+[gxm-scene] tex36 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex36 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex37 m24a01d-jimen05_BM 1024x1024 UBC1_ABGR (BC1) bytes=524288 flags=8
+[gxm-scene] tex37 staged base=70300000 blob=18993152 offset=16867328 count=524288 data=71316000 end=71396000
+[gxm-scene] tex37 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex37 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex38 m24a01d-rock01_BM 1024x1024 UBC1_ABGR (BC1) bytes=524288 flags=8
+[gxm-scene] tex38 staged base=70300000 blob=18993152 offset=17391616 count=524288 data=71396000 end=71416000
+[gxm-scene] tex38 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex38 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex39 m24a01d-iseki00_BM 1024x1024 UBC1_ABGR (BC1) bytes=524288 flags=8
+[gxm-scene] tex39 staged base=70300000 blob=18993152 offset=17915904 count=524288 data=71416000 end=71496000
+[gxm-scene] tex39 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex39 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex40 m24a01d-tuta00_BM 512x1024 UBC3_ABGR (BC3) bytes=524288 flags=8
+[gxm-scene] tex40 staged base=70300000 blob=18993152 offset=18440192 count=524288 data=71496000 end=71516000
+[gxm-scene] tex40 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex40 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex41 m24a01d-ki_miki_BM 64x64 UBC1_ABGR (BC1) bytes=2048 flags=8
+[gxm-scene] tex41 staged base=70300000 blob=18993152 offset=18964480 count=2048 data=71516000 end=71516800
+[gxm-scene] tex41 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex41 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex42 m24a01d-hatisu_BM 32x32 UBC1_ABGR (BC1) bytes=512 flags=8
+[gxm-scene] tex42 staged base=70300000 blob=18993152 offset=18968576 count=512 data=71517000 end=71517200
+[gxm-scene] tex42 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex42 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex43 m24a01d-wall03_BM 128x64 UBC3_ABGR (BC3) bytes=8192 flags=8
+[gxm-scene] tex43 staged base=70300000 blob=18993152 offset=18972672 count=8192 data=71518000 end=7151a000
+[gxm-scene] tex43 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex43 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex44 m24a01d-sirusi_BM 64x64 UBC3_ABGR (BC3) bytes=4096 flags=8
+[gxm-scene] tex44 staged base=70300000 blob=18993152 offset=18980864 count=4096 data=7151a000 end=7151b000
+[gxm-scene] tex44 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex44 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex45 m24a01d-rock03_BM 128x64 UBC3_ABGR (BC3) bytes=8192 flags=8
+[gxm-scene] tex45 staged base=70300000 blob=18993152 offset=18984960 count=8192 data=7151b000 end=7151d000
+[gxm-scene] tex45 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex45 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] textures truncated: 0 (every sheet the MRL names is packed)
+[gxm-scene] actor: 69 prims kept, 17 bridge prims outside the main-colour draw, 5 dynamic batch(es)
+[gxm-scene] actor batch 0: index=0+24069 tex=0 (em071_01_BM) flags=8
+[gxm-scene] actor batch 1: index=48138+945 tex=1 (em071_05_BM) flags=8
+[gxm-scene] actor batch 2: index=50028+522 tex=2 (em071_02_BM) flags=8
+[gxm-scene] actor batch 3: index=51072+798 tex=3 (em071_07_BM) flags=8
+[gxm-scene] actor batch 4: index=52668+240 tex=4 (em071_04_BM) flags=8
+[gxm-scene] texture passes: 15 sky, 3 alpha-mask, 0 cutout, 28 opaque
+[gxm-scene] depth: force-load=DISABLED background=1.0 (fresh depth every scene)
+[gxm-scene] rt 960x544 depth 960x544 S8D24 tiled
+[gxm-scene] playable core bbox min=-0.898 -0.637 -1.000 max=0.898 0.637 1.000
+[gxm-scene] playable core diagonal=2.975 -> orbit radius=2.082 (L/R zoom)
+[gxm-scene] pack has no playable centre; measured mesh0 from the vertices
+[gxm-scene] orbit target -0.061 0.186 0.036 radius=2.082
+[gxm-scene] projection near=0.02 far=120 (covers the whole raw-coordinate background at the one stage scale)
+[gxm-scene] projection y-flipped (scene and meshes were upside down on device): proj[5]=-2.414, one viewproj for meshes, stage and bones
+[gxm-scene] pad sampling mode analog rc=0
+[gxm-scene] stick sample lx=108 ly=129 rx=120 ry=138
+[gxm-scene] sky: original geometry via texture 5 (21 prims), gradient kept as the layer behind it
+[gxm-scene] sky: procedural gradient 8x64 drawn first; packed sky/cloud/haze sheets blend over it
+[gxm-scene] sky: U8U8U8U8 linear, mips=1, CLAMP sampler, quad uv 0..1, top (30,50,90) -> horizon (150,190,230)
+[gxm-scene] mesh1 tex=5 (m24a01d-enkei01_BM)
+[gxm-scene] mesh2 tex=6 (m24a01d-sky09_BM)
+[gxm-scene] mesh3 tex=7 (m24a01d-kiri01_BM)
+[gxm-scene] mesh4 tex=8 (m24a01d-sky05_BM)
+[gxm-scene] mesh5 tex=9 (m24a01d-sky04_BM)
+[gxm-scene] mesh6 tex=10 (m24a01d-sky06_BM)
+[gxm-scene] mesh7 tex=11 (m24a01d-sky03_BM)
+[gxm-scene] mesh8 tex=12 (m24a01d-sky07_BM)
+[gxm-scene] mesh9 tex=13 (m24a01d-kiri00_BM)
+[gxm-scene] mesh10 tex=14 (m24a01d-kumo03_BM)
+[gxm-scene] mesh11 tex=15 (m24a01d-kumo01_BM)
+[gxm-scene] mesh12 tex=16 (m24a01d-sky02_BM)
+[gxm-scene] mesh13 tex=17 (m24a01d-enkei03_BM)
+[gxm-scene] mesh14 tex=18 (m24a01d-enkei02_BM)
+[gxm-scene] mesh15 tex=19 (m24a01d-enkei04_BM)
+[gxm-scene] mesh43 tex=6 (m24a01d-sky09_BM)
+[gxm-scene] actor batch sheet: tex=0 (em071_01_BM)
+[gxm-scene] mesh16 tex=20 (m24a01d-iseki05_BM)
+[gxm-scene] mesh17 tex=21 (m24a01d-ki00_BM)
+[gxm-scene] mesh18 tex=22 (m24a01d-iwa00_BM)
+[gxm-scene] mesh19 tex=24 (m24a01d-iseki07_BM)
+[gxm-scene] mesh20 tex=26 (m24a01d-koke00_BM)
+[gxm-scene] mesh21 tex=27 (m24a01d-jimen02_BM)
+[gxm-scene] mesh22 tex=28 (m24a01d-mud03_BM)
+[gxm-scene] mesh23 tex=29 (m24a01d-mud01_BM)
+[gxm-scene] mesh24 tex=30 (m24a01d-gake01_BM)
+[gxm-scene] mesh25 tex=31 (m24a01d-jimen04_BM)
+[gxm-scene] mesh26 tex=32 (m24a01d-wall01_BM)
+[gxm-scene] mesh27 tex=34 (m24a01d-tuta01_BM)
+[gxm-scene] mesh28 tex=35 (m24a01d-kaidan_BM)
+[gxm-scene] mesh29 tex=36 (m24a01d-jimen03_BM)
+[gxm-scene] mesh30 tex=37 (m24a01d-jimen05_BM)
+[gxm-scene] mesh31 tex=38 (m24a01d-rock01_BM)
+[gxm-scene] mesh32 tex=39 (m24a01d-iseki00_BM)
+[gxm-scene] mesh33 tex=40 (m24a01d-tuta00_BM)
+[gxm-scene] mesh34 tex=43 (m24a01d-wall03_BM)
+[gxm-scene] mesh35 tex=44 (m24a01d-sirusi_BM)
+[gxm-scene] mesh36 tex=45 (m24a01d-rock03_BM)
+[gxm-scene] mesh37 tex=21 (m24a01d-ki00_BM)
+[gxm-scene] mesh38 tex=23 (m24a01d-iseki08_BM)
+[gxm-scene] mesh39 tex=25 (m24a01d-iwa01_BM)
+[gxm-scene] mesh40 tex=33 (m24a01d-aptnos00_BM)
+[gxm-scene] mesh41 tex=41 (m24a01d-ki_miki_BM)
+[gxm-scene] mesh42 tex=42 (m24a01d-hatisu_BM)
+[gxm-scene] bones: pivots from weighted vertices (56 direct, 0 from ancestor)
+[gxm-scene] bones mvp = proj*view*model0 == mesh0 mvp (mvp[5]=-0.002, mvp[15]=2.142, 0 bbox-centre pivots)
+[gxm-scene] gizmo drew 3 lines (X red, Y green, Z blue) + backdrop alpha=0.55 black, matrix rebound after the backdrop: yes
+[gxm-scene] frame 0 yaw=0.000 pitch=0.350 radius=2.082 t=0.017 bone_sway_max=0.000 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 696 of 10512 vertices moved, max |delta|=0.000 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 60 yaw=0.000 pitch=0.350 radius=2.082 t=1.017 bone_sway_max=22.869 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=24.489 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 120 yaw=0.000 pitch=0.350 radius=2.082 t=2.017 bone_sway_max=26.658 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=27.291 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 180 yaw=0.000 pitch=0.350 radius=2.082 t=3.017 bone_sway_max=5.270 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=5.721 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 240 yaw=0.000 pitch=0.350 radius=2.082 t=4.017 bone_sway_max=5.145 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=5.788 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 300 yaw=0.000 pitch=0.350 radius=2.082 t=5.017 bone_sway_max=28.358 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=29.958 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 360 yaw=0.000 pitch=0.350 radius=2.082 t=6.017 bone_sway_max=20.233 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=20.295 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 420 yaw=0.000 pitch=0.350 radius=2.082 t=7.017 bone_sway_max=2.209 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=2.969 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 480 yaw=0.000 pitch=0.350 radius=2.082 t=8.017 bone_sway_max=12.744 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=13.958 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 540 yaw=0.000 pitch=0.350 radius=2.082 t=9.017 bone_sway_max=30.205 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=31.499 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 600 yaw=0.000 pitch=0.350 radius=2.082 t=10.017 bone_sway_max=12.362 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=12.964 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 660 yaw=0.000 pitch=0.350 radius=2.082 t=11.017 bone_sway_max=0.898 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=1.046 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 720 yaw=0.000 pitch=0.350 radius=2.082 t=12.017 bone_sway_max=20.777 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=22.343 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 780 yaw=0.000 pitch=0.350 radius=2.082 t=13.017 bone_sway_max=27.993 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=28.792 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 840 yaw=0.000 pitch=0.350 radius=2.082 t=14.017 bone_sway_max=6.505 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=6.989 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 900 yaw=0.000 pitch=0.350 radius=2.082 t=15.017 bone_sway_max=3.329 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=3.786 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 960 yaw=0.000 pitch=0.350 radius=2.082 t=16.017 bone_sway_max=27.100 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=28.738 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 1020 yaw=0.000 pitch=0.350 radius=2.082 t=17.017 bone_sway_max=22.326 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=22.548 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 1080 yaw=0.000 pitch=0.350 radius=2.082 t=18.017 bone_sway_max=2.634 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=3.353 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 1140 yaw=0.000 pitch=0.350 radius=2.082 t=19.017 bone_sway_max=10.402 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=11.469 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 1200 yaw=0.000 pitch=0.350 radius=2.082 t=20.017 bone_sway_max=30.089 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=31.492 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 1260 yaw=0.000 pitch=0.350 radius=2.082 t=21.017 bone_sway_max=14.669 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=15.100 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 1320 yaw=0.000 pitch=0.350 radius=2.082 t=22.017 bone_sway_max=1.571 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=1.886 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 1380 yaw=0.000 pitch=0.350 radius=2.082 t=23.017 bone_sway_max=18.538 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=20.029 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 1440 yaw=0.000 pitch=0.350 radius=2.082 t=24.017 bone_sway_max=29.034 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=29.990 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 1500 yaw=0.000 pitch=0.350 radius=2.082 t=25.017 bone_sway_max=7.793 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=8.299 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 1560 yaw=0.000 pitch=0.350 radius=2.082 t=26.017 bone_sway_max=1.765 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=2.033 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 1620 yaw=0.000 pitch=0.350 radius=2.082 t=27.017 bone_sway_max=25.556 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=27.207 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 1680 yaw=0.000 pitch=0.350 radius=2.082 t=28.017 bone_sway_max=24.249 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=24.637 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 1740 yaw=0.000 pitch=0.350 radius=2.082 t=29.017 bone_sway_max=3.624 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=4.190 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 1800 yaw=0.000 pitch=0.350 radius=2.082 t=30.017 bone_sway_max=8.152 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=9.054 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 1860 yaw=0.000 pitch=0.350 radius=2.082 t=31.017 bone_sway_max=29.628 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=31.127 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 1920 yaw=0.000 pitch=0.350 radius=2.082 t=32.017 bone_sway_max=16.978 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=17.211 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 1980 yaw=0.000 pitch=0.350 radius=2.082 t=33.017 bone_sway_max=2.007 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=2.501 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 2040 yaw=0.000 pitch=0.350 radius=2.082 t=34.017 bone_sway_max=16.203 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=17.598 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 2100 yaw=0.000 pitch=0.350 radius=2.082 t=35.017 bone_sway_max=29.755 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=30.860 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 2160 yaw=0.000 pitch=0.350 radius=2.082 t=36.017 bone_sway_max=9.173 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=9.908 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 2220 yaw=0.000 pitch=0.350 radius=2.082 t=37.017 bone_sway_max=0.483 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=0.566 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 2280 yaw=0.000 pitch=0.350 radius=2.082 t=38.017 bone_sway_max=23.760 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=25.396 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 2340 yaw=0.000 pitch=0.350 radius=2.082 t=39.017 bone_sway_max=25.959 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=26.516 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 2400 yaw=0.000 pitch=0.350 radius=2.082 t=40.017 bone_sway_max=4.732 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=5.166 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 2460 yaw=0.000 pitch=0.350 radius=2.082 t=41.017 bone_sway_max=6.045 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=6.771 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 2520 yaw=0.000 pitch=0.350 radius=2.082 t=42.017 bone_sway_max=28.830 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=30.403 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 2580 yaw=0.000 pitch=0.350 radius=2.082 t=43.017 bone_sway_max=19.235 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=19.247 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 2640 yaw=0.000 pitch=0.350 radius=2.082 t=44.017 bone_sway_max=2.200 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=2.878 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 2700 yaw=0.000 pitch=0.350 radius=2.082 t=45.017 bone_sway_max=13.826 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=15.102 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 2760 yaw=0.000 pitch=0.350 radius=2.082 t=46.017 bone_sway_max=30.142 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=31.381 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 2820 yaw=0.000 pitch=0.350 radius=2.082 t=47.017 bone_sway_max=11.325 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=11.995 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 2880 yaw=0.000 pitch=0.350 radius=2.082 t=48.017 bone_sway_max=0.516 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=0.593 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 2940 yaw=0.000 pitch=0.350 radius=2.082 t=49.017 bone_sway_max=21.751 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=23.345 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 3000 yaw=0.000 pitch=0.350 radius=2.082 t=50.017 bone_sway_max=27.420 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=28.144 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 3060 yaw=0.000 pitch=0.350 radius=2.082 t=51.017 bone_sway_max=5.934 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=6.404 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 3120 yaw=0.000 pitch=0.350 radius=2.082 t=52.017 bone_sway_max=4.128 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=4.670 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 3180 yaw=0.000 pitch=0.350 radius=2.082 t=53.017 bone_sway_max=27.711 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=29.334 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 3240 yaw=0.000 pitch=0.350 radius=2.082 t=54.017 bone_sway_max=21.390 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=21.538 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 3300 yaw=0.000 pitch=0.350 radius=2.082 t=55.017 bone_sway_max=2.228 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=3.011 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 3360 yaw=0.000 pitch=0.350 radius=2.082 t=56.017 bone_sway_max=11.461 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=12.597 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 3420 yaw=0.000 pitch=0.350 radius=2.082 t=57.017 bone_sway_max=30.185 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=31.541 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 3480 yaw=0.000 pitch=0.350 radius=2.082 t=58.017 bone_sway_max=13.615 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=14.127 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 3540 yaw=0.000 pitch=0.350 radius=2.082 t=59.017 bone_sway_max=1.293 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=1.530 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 3600 yaw=0.000 pitch=0.350 radius=2.082 t=60.017 bone_sway_max=19.573 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=21.100 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 3660 yaw=0.000 pitch=0.350 radius=2.082 t=61.017 bone_sway_max=28.598 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=29.483 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 3720 yaw=0.000 pitch=0.350 radius=2.082 t=62.017 bone_sway_max=7.202 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=7.699 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 3780 yaw=0.000 pitch=0.350 radius=2.082 t=63.017 bone_sway_max=2.444 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=2.798 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 3840 yaw=0.000 pitch=0.350 radius=2.082 t=64.017 bone_sway_max=26.293 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=27.941 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 3900 yaw=0.000 pitch=0.350 radius=2.082 t=65.017 bone_sway_max=23.397 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=23.708 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 3960 yaw=0.000 pitch=0.350 radius=2.082 t=66.017 bone_sway_max=3.157 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=3.804 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 4020 yaw=0.000 pitch=0.350 radius=2.082 t=67.017 bone_sway_max=9.163 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=10.142 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 4080 yaw=0.000 pitch=0.350 radius=2.082 t=68.017 bone_sway_max=29.880 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=31.339 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 4140 yaw=0.000 pitch=0.350 radius=2.082 t=69.017 bone_sway_max=15.929 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=16.255 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 4200 yaw=0.000 pitch=0.350 radius=2.082 t=70.017 bone_sway_max=1.838 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=2.250 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 4260 yaw=0.000 pitch=0.350 radius=2.082 t=71.017 bone_sway_max=17.276 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=18.717 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 4320 yaw=0.000 pitch=0.350 radius=2.082 t=72.017 bone_sway_max=29.467 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=30.506 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 4380 yaw=0.000 pitch=0.350 radius=2.082 t=73.017 bone_sway_max=8.513 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=9.020 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 4440 yaw=0.000 pitch=0.350 radius=2.082 t=74.017 bone_sway_max=1.030 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=1.197 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 4500 yaw=0.000 pitch=0.350 radius=2.082 t=75.017 bone_sway_max=24.608 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=26.253 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 4560 yaw=0.000 pitch=0.350 radius=2.082 t=76.017 bone_sway_max=25.209 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=25.689 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 4620 yaw=0.000 pitch=0.350 radius=2.082 t=77.017 bone_sway_max=4.214 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=4.658 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 4680 yaw=0.000 pitch=0.350 radius=2.082 t=78.017 bone_sway_max=6.984 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=7.792 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 4740 yaw=0.000 pitch=0.350 radius=2.082 t=79.017 bone_sway_max=29.235 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=30.777 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 4800 yaw=0.000 pitch=0.350 radius=2.082 t=80.017 bone_sway_max=18.216 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=18.331 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 4860 yaw=0.000 pitch=0.350 radius=2.082 t=81.017 bone_sway_max=2.142 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=2.737 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 4920 yaw=0.000 pitch=0.350 radius=2.082 t=82.017 bone_sway_max=14.912 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=16.244 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 4980 yaw=0.000 pitch=0.350 radius=2.082 t=83.017 bone_sway_max=30.008 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=31.188 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 5040 yaw=0.000 pitch=0.350 radius=2.082 t=84.017 bone_sway_max=10.304 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=11.036 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 5100 yaw=0.000 pitch=0.350 radius=2.082 t=85.017 bone_sway_max=0.088 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=0.102 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 5160 yaw=0.000 pitch=0.350 radius=2.082 t=86.017 bone_sway_max=22.690 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=24.307 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 5220 yaw=0.000 pitch=0.350 radius=2.082 t=87.017 bone_sway_max=26.788 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=27.435 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 5280 yaw=0.000 pitch=0.350 radius=2.082 t=88.017 bone_sway_max=5.376 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=5.831 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 5340 yaw=0.000 pitch=0.350 radius=2.082 t=89.017 bone_sway_max=4.975 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=5.602 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 5400 yaw=0.000 pitch=0.350 radius=2.082 t=90.017 bone_sway_max=28.259 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=29.863 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 5460 yaw=0.000 pitch=0.350 radius=2.082 t=91.017 bone_sway_max=20.424 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=20.500 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 5520 yaw=0.000 pitch=0.350 radius=2.082 t=92.017 bone_sway_max=2.206 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=2.981 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 5580 yaw=0.000 pitch=0.350 radius=2.082 t=93.017 bone_sway_max=12.534 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=13.736 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 5640 yaw=0.000 pitch=0.350 radius=2.082 t=94.017 bone_sway_max=30.209 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=31.514 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 5700 yaw=0.000 pitch=0.350 radius=2.082 t=95.017 bone_sway_max=12.565 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=13.153 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 5760 yaw=0.000 pitch=0.350 radius=2.082 t=96.017 bone_sway_max=0.967 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=1.129 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 5820 yaw=0.000 pitch=0.350 radius=2.082 t=97.017 bone_sway_max=20.584 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=22.144 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 5880 yaw=0.000 pitch=0.350 radius=2.082 t=98.017 bone_sway_max=28.098 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=28.911 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 5940 yaw=0.000 pitch=0.350 radius=2.082 t=99.017 bone_sway_max=6.617 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=7.104 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 6000 yaw=0.000 pitch=0.350 radius=2.082 t=100.017 bone_sway_max=3.180 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=3.620 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 6060 yaw=0.000 pitch=0.350 radius=2.082 t=101.017 bone_sway_max=26.974 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=28.615 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 6120 yaw=0.000 pitch=0.350 radius=2.082 t=102.017 bone_sway_max=22.504 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=22.740 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 6180 yaw=0.000 pitch=0.350 radius=2.082 t=103.017 bone_sway_max=2.716 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=3.425 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 6240 yaw=0.000 pitch=0.350 radius=2.082 t=104.017 bone_sway_max=10.199 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=11.251 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 6300 yaw=0.000 pitch=0.350 radius=2.082 t=105.017 bone_sway_max=30.062 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=31.475 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 6360 yaw=0.000 pitch=0.350 radius=2.082 t=106.017 bone_sway_max=14.875 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=15.289 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 6420 yaw=0.000 pitch=0.350 radius=2.082 t=107.017 bone_sway_max=1.620 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=1.950 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 6480 yaw=0.000 pitch=0.350 radius=2.082 t=108.017 bone_sway_max=18.334 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=19.817 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 6540 yaw=0.000 pitch=0.350 radius=2.082 t=109.017 bone_sway_max=29.111 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=30.081 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 6600 yaw=0.000 pitch=0.350 radius=2.082 t=110.017 bone_sway_max=7.909 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=8.416 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 6660 yaw=0.000 pitch=0.350 radius=2.082 t=111.017 bone_sway_max=1.639 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=1.891 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 6720 yaw=0.000 pitch=0.350 radius=2.082 t=112.017 bone_sway_max=25.407 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=27.057 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 6780 yaw=0.000 pitch=0.350 radius=2.082 t=113.017 bone_sway_max=24.410 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=24.813 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 6840 yaw=0.000 pitch=0.350 radius=2.082 t=114.017 bone_sway_max=3.718 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=4.266 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 6900 yaw=0.000 pitch=0.350 radius=2.082 t=115.017 bone_sway_max=7.959 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=8.846 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 6960 yaw=0.000 pitch=0.350 radius=2.082 t=116.017 bone_sway_max=29.571 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=31.078 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 7020 yaw=0.000 pitch=0.350 radius=2.082 t=117.017 bone_sway_max=17.181 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=17.395 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 7080 yaw=0.000 pitch=0.350 radius=2.082 t=118.017 bone_sway_max=2.034 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=2.544 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 7140 yaw=0.000 pitch=0.350 radius=2.082 t=119.017 bone_sway_max=15.994 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=17.379 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 7200 yaw=0.000 pitch=0.350 radius=2.082 t=120.017 bone_sway_max=29.803 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=30.921 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 7260 yaw=0.000 pitch=0.350 radius=2.082 t=121.017 bone_sway_max=9.305 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=10.090 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 7320 yaw=0.000 pitch=0.350 radius=2.082 t=122.017 bone_sway_max=0.384 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=0.451 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 7380 yaw=0.000 pitch=0.350 radius=2.082 t=123.017 bone_sway_max=23.590 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=25.223 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 7440 yaw=0.000 pitch=0.350 radius=2.082 t=124.017 bone_sway_max=26.100 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=26.671 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 7500 yaw=0.000 pitch=0.350 radius=2.082 t=125.017 bone_sway_max=4.835 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=5.273 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 7560 yaw=0.000 pitch=0.350 radius=2.082 t=126.017 bone_sway_max=5.867 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=6.576 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 7620 yaw=0.000 pitch=0.350 radius=2.082 t=127.017 bone_sway_max=28.743 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=30.323 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 7680 yaw=0.000 pitch=0.350 radius=2.082 t=128.017 bone_sway_max=19.431 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=19.436 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 7740 yaw=0.000 pitch=0.350 radius=2.082 t=129.017 bone_sway_max=2.206 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=2.900 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 7800 yaw=0.000 pitch=0.350 radius=2.082 t=130.017 bone_sway_max=13.615 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=14.879 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 7860 yaw=0.000 pitch=0.350 radius=2.082 t=131.017 bone_sway_max=30.160 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=31.410 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 7920 yaw=0.000 pitch=0.350 radius=2.082 t=132.017 bone_sway_max=11.526 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=12.183 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 7980 yaw=0.000 pitch=0.350 radius=2.082 t=133.017 bone_sway_max=0.594 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=0.685 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 8040 yaw=0.000 pitch=0.350 radius=2.082 t=134.017 bone_sway_max=21.564 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=23.153 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 8100 yaw=0.000 pitch=0.350 radius=2.082 t=135.017 bone_sway_max=27.536 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=28.275 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 8160 yaw=0.000 pitch=0.350 radius=2.082 t=136.017 bone_sway_max=6.044 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=6.517 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 8220 yaw=0.000 pitch=0.350 radius=2.082 t=137.017 bone_sway_max=3.969 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=4.494 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 8280 yaw=0.000 pitch=0.350 radius=2.082 t=138.017 bone_sway_max=27.597 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=29.224 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 8340 yaw=0.000 pitch=0.350 radius=2.082 t=139.017 bone_sway_max=21.575 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=21.737 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 8400 yaw=0.000 pitch=0.350 radius=2.082 t=140.017 bone_sway_max=2.305 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=3.056 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 8460 yaw=0.000 pitch=0.350 radius=2.082 t=141.017 bone_sway_max=11.254 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=12.377 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 8520 yaw=0.000 pitch=0.350 radius=2.082 t=142.017 bone_sway_max=30.172 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=31.537 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 8580 yaw=0.000 pitch=0.350 radius=2.082 t=143.017 bone_sway_max=13.820 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=14.317 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 8640 yaw=0.000 pitch=0.350 radius=2.082 t=144.017 bone_sway_max=1.351 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=1.603 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 8700 yaw=0.000 pitch=0.350 radius=2.082 t=145.017 bone_sway_max=19.373 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=20.893 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 8760 yaw=0.000 pitch=0.350 radius=2.082 t=146.017 bone_sway_max=28.688 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=29.587 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 8820 yaw=0.000 pitch=0.350 radius=2.082 t=147.017 bone_sway_max=7.316 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=7.815 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 8880 yaw=0.000 pitch=0.350 radius=2.082 t=148.017 bone_sway_max=2.308 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=2.645 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 8940 yaw=0.000 pitch=0.350 radius=2.082 t=149.017 bone_sway_max=26.154 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=27.803 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 9000 yaw=0.000 pitch=0.350 radius=2.082 t=150.017 bone_sway_max=23.566 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=23.892 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 9060 yaw=0.000 pitch=0.350 radius=2.082 t=151.017 bone_sway_max=3.245 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=3.878 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 9120 yaw=0.000 pitch=0.350 radius=2.082 t=152.017 bone_sway_max=8.964 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=9.928 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 9180 yaw=0.000 pitch=0.350 radius=2.082 t=153.017 bone_sway_max=29.837 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=31.304 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 9240 yaw=0.000 pitch=0.350 radius=2.082 t=154.017 bone_sway_max=16.134 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=16.442 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 9300 yaw=0.000 pitch=0.350 radius=2.082 t=155.017 bone_sway_max=1.875 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=2.303 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 9360 yaw=0.000 pitch=0.350 radius=2.082 t=156.017 bone_sway_max=17.069 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=18.502 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 9420 yaw=0.000 pitch=0.350 radius=2.082 t=157.017 bone_sway_max=29.529 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=30.581 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 9480 yaw=0.000 pitch=0.350 radius=2.082 t=158.017 bone_sway_max=8.641 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=9.162 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 9540 yaw=0.000 pitch=0.350 radius=2.082 t=159.017 bone_sway_max=0.919 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=1.069 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 9600 yaw=0.000 pitch=0.350 radius=2.082 t=160.017 bone_sway_max=24.447 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=26.091 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 9660 yaw=0.000 pitch=0.350 radius=2.082 t=161.017 bone_sway_max=25.359 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=25.853 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 9720 yaw=0.000 pitch=0.350 radius=2.082 t=162.017 bone_sway_max=4.313 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=4.734 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 9780 yaw=0.000 pitch=0.350 radius=2.082 t=163.017 bone_sway_max=6.799 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=7.591 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 9840 yaw=0.000 pitch=0.350 radius=2.082 t=164.017 bone_sway_max=29.161 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=30.710 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 9900 yaw=0.000 pitch=0.350 radius=2.082 t=165.017 bone_sway_max=18.415 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=18.511 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 9960 yaw=0.000 pitch=0.350 radius=2.082 t=166.017 bone_sway_max=2.157 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=2.768 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 10020 yaw=0.000 pitch=0.350 radius=2.082 t=167.017 bone_sway_max=14.700 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=16.023 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 10080 yaw=0.000 pitch=0.350 radius=2.082 t=168.017 bone_sway_max=30.040 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=31.232 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 10140 yaw=0.000 pitch=0.350 radius=2.082 t=169.017 bone_sway_max=10.501 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=11.221 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 10200 yaw=0.000 pitch=0.350 radius=2.082 t=170.017 bone_sway_max=0.175 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=0.202 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 10260 yaw=0.000 pitch=0.350 radius=2.082 t=171.017 bone_sway_max=22.511 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=24.123 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 10320 yaw=0.000 pitch=0.350 radius=2.082 t=172.017 bone_sway_max=26.915 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=27.578 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 10380 yaw=0.000 pitch=0.350 radius=2.082 t=173.017 bone_sway_max=5.484 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=5.942 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 10440 yaw=0.000 pitch=0.350 radius=2.082 t=174.017 bone_sway_max=4.807 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=5.417 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 10500 yaw=0.000 pitch=0.350 radius=2.082 t=175.017 bone_sway_max=28.158 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=29.766 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 10560 yaw=0.000 pitch=0.350 radius=2.082 t=176.017 bone_sway_max=20.614 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=20.703 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 10620 yaw=0.000 pitch=0.350 radius=2.082 t=177.017 bone_sway_max=2.200 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=2.991 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 10680 yaw=0.000 pitch=0.350 radius=2.082 t=178.017 bone_sway_max=12.325 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=13.514 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 10740 yaw=0.000 pitch=0.350 radius=2.082 t=179.017 bone_sway_max=30.210 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=31.525 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 10800 yaw=0.000 pitch=0.350 radius=2.082 t=180.017 bone_sway_max=12.768 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=13.343 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 10860 yaw=0.000 pitch=0.350 radius=2.082 t=181.017 bone_sway_max=1.034 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=1.210 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 10920 yaw=0.000 pitch=0.350 radius=2.082 t=182.017 bone_sway_max=20.389 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=21.944 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 10980 yaw=0.000 pitch=0.350 radius=2.082 t=183.017 bone_sway_max=28.200 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=29.027 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 11040 yaw=0.000 pitch=0.350 radius=2.082 t=184.017 bone_sway_max=6.730 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=7.219 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 11100 yaw=0.000 pitch=0.350 radius=2.082 t=185.017 bone_sway_max=3.033 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=3.456 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 11160 yaw=0.000 pitch=0.350 radius=2.082 t=186.017 bone_sway_max=26.847 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=28.489 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 11220 yaw=0.000 pitch=0.350 radius=2.082 t=187.017 bone_sway_max=22.680 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=22.931 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 11280 yaw=0.000 pitch=0.350 radius=2.082 t=188.017 bone_sway_max=2.799 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=3.498 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 11340 yaw=0.000 pitch=0.350 radius=2.082 t=189.017 bone_sway_max=9.996 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=11.034 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 11400 yaw=0.000 pitch=0.350 radius=2.082 t=190.017 bone_sway_max=30.032 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=31.454 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 11460 yaw=0.000 pitch=0.350 radius=2.082 t=191.017 bone_sway_max=15.080 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=15.477 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 11520 yaw=0.000 pitch=0.350 radius=2.082 t=192.017 bone_sway_max=1.666 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=2.012 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 11580 yaw=0.000 pitch=0.350 radius=2.082 t=193.017 bone_sway_max=18.130 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=19.605 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 11640 yaw=0.000 pitch=0.350 radius=2.082 t=194.017 bone_sway_max=29.185 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=30.169 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 11700 yaw=0.000 pitch=0.350 radius=2.082 t=195.017 bone_sway_max=8.025 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=8.533 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 11760 yaw=0.000 pitch=0.350 radius=2.082 t=196.017 bone_sway_max=1.516 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=1.751 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 11820 yaw=0.000 pitch=0.350 radius=2.082 t=197.017 bone_sway_max=25.255 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=26.905 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 11880 yaw=0.000 pitch=0.350 radius=2.082 t=198.017 bone_sway_max=24.569 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=24.986 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 11940 yaw=0.000 pitch=0.350 radius=2.082 t=199.017 bone_sway_max=3.812 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=4.341 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 12000 yaw=0.000 pitch=0.350 radius=2.082 t=200.017 bone_sway_max=7.767 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=8.639 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 12060 yaw=0.000 pitch=0.350 radius=2.082 t=201.017 bone_sway_max=29.511 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=31.025 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 12120 yaw=0.000 pitch=0.350 radius=2.082 t=202.017 bone_sway_max=17.383 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=17.578 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 12180 yaw=0.000 pitch=0.350 radius=2.082 t=203.017 bone_sway_max=2.059 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=2.586 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 12240 yaw=0.000 pitch=0.350 radius=2.082 t=204.017 bone_sway_max=15.784 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=17.160 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 12300 yaw=0.000 pitch=0.350 radius=2.082 t=205.017 bone_sway_max=29.849 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=30.979 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 12360 yaw=0.000 pitch=0.350 radius=2.082 t=206.017 bone_sway_max=9.497 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=10.272 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 12420 yaw=0.000 pitch=0.350 radius=2.082 t=207.017 bone_sway_max=0.287 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=0.338 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 12480 yaw=0.000 pitch=0.350 radius=2.082 t=208.017 bone_sway_max=23.419 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=25.049 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 12540 yaw=0.000 pitch=0.350 radius=2.082 t=209.017 bone_sway_max=26.237 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=26.824 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 12600 yaw=0.000 pitch=0.350 radius=2.082 t=210.017 bone_sway_max=4.939 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=5.380 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 12660 yaw=0.000 pitch=0.350 radius=2.082 t=211.017 bone_sway_max=5.690 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=6.384 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 12720 yaw=0.000 pitch=0.350 radius=2.082 t=212.017 bone_sway_max=28.654 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=30.239 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 12780 yaw=0.000 pitch=0.350 radius=2.082 t=213.017 bone_sway_max=19.626 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=19.644 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 12840 yaw=0.000 pitch=0.350 radius=2.082 t=214.017 bone_sway_max=2.210 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=2.920 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 12900 yaw=0.000 pitch=0.350 radius=2.082 t=215.017 bone_sway_max=13.405 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=14.657 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 12960 yaw=0.000 pitch=0.350 radius=2.082 t=216.017 bone_sway_max=30.175 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=31.436 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 13020 yaw=0.000 pitch=0.350 radius=2.082 t=217.017 bone_sway_max=11.727 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=12.371 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 13080 yaw=0.000 pitch=0.350 radius=2.082 t=218.017 bone_sway_max=0.670 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=0.774 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 13140 yaw=0.000 pitch=0.350 radius=2.082 t=219.017 bone_sway_max=21.376 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=22.960 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 13200 yaw=0.000 pitch=0.350 radius=2.082 t=220.017 bone_sway_max=27.650 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=28.403 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 13260 yaw=0.000 pitch=0.350 radius=2.082 t=221.017 bone_sway_max=6.154 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=6.630 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 13320 yaw=0.000 pitch=0.350 radius=2.082 t=222.017 bone_sway_max=3.811 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=4.320 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 13380 yaw=0.000 pitch=0.350 radius=2.082 t=223.017 bone_sway_max=27.481 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=29.110 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 13440 yaw=0.000 pitch=0.350 radius=2.082 t=224.017 bone_sway_max=21.758 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=21.934 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 13500 yaw=0.000 pitch=0.350 radius=2.082 t=225.017 bone_sway_max=2.382 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=3.127 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 13560 yaw=0.000 pitch=0.350 radius=2.082 t=226.017 bone_sway_max=11.048 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=12.157 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 13620 yaw=0.000 pitch=0.350 radius=2.082 t=227.017 bone_sway_max=30.156 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=31.531 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 13680 yaw=0.000 pitch=0.350 radius=2.082 t=228.017 bone_sway_max=14.024 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=14.506 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 13740 yaw=0.000 pitch=0.350 radius=2.082 t=229.017 bone_sway_max=1.407 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=1.674 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 13800 yaw=0.000 pitch=0.350 radius=2.082 t=230.017 bone_sway_max=19.173 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=20.686 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 13860 yaw=0.000 pitch=0.350 radius=2.082 t=231.017 bone_sway_max=28.775 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=29.689 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 13920 yaw=0.000 pitch=0.350 radius=2.082 t=232.017 bone_sway_max=7.431 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=7.932 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 13980 yaw=0.000 pitch=0.350 radius=2.082 t=233.017 bone_sway_max=2.173 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=2.494 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 14040 yaw=0.000 pitch=0.350 radius=2.082 t=234.017 bone_sway_max=26.013 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=27.663 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 14100 yaw=0.000 pitch=0.350 radius=2.082 t=235.017 bone_sway_max=23.733 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=24.074 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 14160 yaw=0.000 pitch=0.350 radius=2.082 t=236.017 bone_sway_max=3.335 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=3.953 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 14220 yaw=0.000 pitch=0.350 radius=2.082 t=237.017 bone_sway_max=8.767 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=9.716 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 14280 yaw=0.000 pitch=0.350 radius=2.082 t=238.017 bone_sway_max=29.791 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=31.266 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 14340 yaw=0.000 pitch=0.350 radius=2.082 t=239.017 bone_sway_max=16.338 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=16.628 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 14400 yaw=0.000 pitch=0.350 radius=2.082 t=240.017 bone_sway_max=1.910 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=2.354 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 14460 yaw=0.000 pitch=0.350 radius=2.082 t=241.017 bone_sway_max=16.860 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=18.284 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 14520 yaw=0.000 pitch=0.350 radius=2.082 t=242.017 bone_sway_max=29.588 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=30.652 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 14580 yaw=0.000 pitch=0.350 radius=2.082 t=243.017 bone_sway_max=8.770 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=9.340 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 14640 yaw=0.000 pitch=0.350 radius=2.082 t=244.017 bone_sway_max=0.810 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=0.944 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 14700 yaw=0.000 pitch=0.350 radius=2.082 t=245.017 bone_sway_max=24.284 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=25.926 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 14760 yaw=0.000 pitch=0.350 radius=2.082 t=246.017 bone_sway_max=25.507 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=26.016 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 14820 yaw=0.000 pitch=0.350 radius=2.082 t=247.017 bone_sway_max=4.413 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=4.834 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 14880 yaw=0.000 pitch=0.350 radius=2.082 t=248.017 bone_sway_max=6.615 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=7.391 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 14940 yaw=0.000 pitch=0.350 radius=2.082 t=249.017 bone_sway_max=29.085 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=30.641 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 15000 yaw=0.000 pitch=0.350 radius=2.082 t=250.017 bone_sway_max=18.615 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=18.690 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 15060 yaw=0.000 pitch=0.350 radius=2.082 t=251.017 bone_sway_max=2.171 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=2.798 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 15120 yaw=0.000 pitch=0.350 radius=2.082 t=252.017 bone_sway_max=14.489 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=15.801 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 15180 yaw=0.000 pitch=0.350 radius=2.082 t=253.017 bone_sway_max=30.069 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=31.272 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 15240 yaw=0.000 pitch=0.350 radius=2.082 t=254.017 bone_sway_max=10.699 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=11.407 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 15300 yaw=0.000 pitch=0.350 radius=2.082 t=255.017 bone_sway_max=0.260 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=0.299 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 15360 yaw=0.000 pitch=0.350 radius=2.082 t=256.017 bone_sway_max=22.329 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=23.938 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 15420 yaw=0.000 pitch=0.350 radius=2.082 t=257.017 bone_sway_max=27.040 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=27.718 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 15480 yaw=0.000 pitch=0.350 radius=2.082 t=258.017 bone_sway_max=5.592 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=6.053 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 15540 yaw=0.000 pitch=0.350 radius=2.082 t=259.017 bone_sway_max=4.640 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=5.234 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 15600 yaw=0.000 pitch=0.350 radius=2.082 t=260.017 bone_sway_max=28.053 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=29.666 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 15660 yaw=0.000 pitch=0.350 radius=2.082 t=261.017 bone_sway_max=20.804 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=20.907 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 15720 yaw=0.000 pitch=0.350 radius=2.082 t=262.017 bone_sway_max=2.193 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=2.999 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 15780 yaw=0.000 pitch=0.350 radius=2.082 t=263.017 bone_sway_max=12.115 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=13.292 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 15840 yaw=0.000 pitch=0.350 radius=2.082 t=264.017 bone_sway_max=30.208 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=31.533 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 15900 yaw=0.000 pitch=0.350 radius=2.082 t=265.017 bone_sway_max=12.973 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=13.533 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 15960 yaw=0.000 pitch=0.350 radius=2.082 t=266.017 bone_sway_max=1.100 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=1.290 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 16020 yaw=0.000 pitch=0.350 radius=2.082 t=267.017 bone_sway_max=20.194 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=21.742 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 16080 yaw=0.000 pitch=0.350 radius=2.082 t=268.017 bone_sway_max=28.300 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=29.141 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 16140 yaw=0.000 pitch=0.350 radius=2.082 t=269.017 bone_sway_max=6.844 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=7.334 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 16200 yaw=0.000 pitch=0.350 radius=2.082 t=270.017 bone_sway_max=2.887 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=3.294 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 16260 yaw=0.000 pitch=0.350 radius=2.082 t=271.017 bone_sway_max=26.716 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=28.360 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 16320 yaw=0.000 pitch=0.350 radius=2.082 t=272.017 bone_sway_max=22.856 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=23.121 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 16380 yaw=0.000 pitch=0.350 radius=2.082 t=273.017 bone_sway_max=2.884 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=3.572 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 16440 yaw=0.000 pitch=0.350 radius=2.082 t=274.017 bone_sway_max=9.793 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=10.817 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 16500 yaw=0.000 pitch=0.350 radius=2.082 t=275.017 bone_sway_max=30.000 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=31.431 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 16560 yaw=0.000 pitch=0.350 radius=2.082 t=276.017 bone_sway_max=15.285 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=15.666 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 16620 yaw=0.000 pitch=0.350 radius=2.082 t=277.017 bone_sway_max=1.711 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=2.072 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 16680 yaw=0.000 pitch=0.350 radius=2.082 t=278.017 bone_sway_max=17.924 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=19.392 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 16740 yaw=0.000 pitch=0.350 radius=2.082 t=279.017 bone_sway_max=29.258 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=30.255 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 16800 yaw=0.000 pitch=0.350 radius=2.082 t=280.017 bone_sway_max=8.141 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=8.651 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 16860 yaw=0.000 pitch=0.350 radius=2.082 t=281.017 bone_sway_max=1.395 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=1.613 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 16920 yaw=0.000 pitch=0.350 radius=2.082 t=282.017 bone_sway_max=25.102 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=26.751 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 16980 yaw=0.000 pitch=0.350 radius=2.082 t=283.017 bone_sway_max=24.726 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=25.159 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 17040 yaw=0.000 pitch=0.350 radius=2.082 t=284.017 bone_sway_max=3.908 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=4.418 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 17100 yaw=0.000 pitch=0.350 radius=2.082 t=285.017 bone_sway_max=7.575 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=8.432 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 17160 yaw=0.000 pitch=0.350 radius=2.082 t=286.017 bone_sway_max=29.448 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=30.970 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 17220 yaw=0.000 pitch=0.350 radius=2.082 t=287.017 bone_sway_max=17.585 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=17.761 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 17280 yaw=0.000 pitch=0.350 radius=2.082 t=288.017 bone_sway_max=2.082 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=2.625 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 17340 yaw=0.000 pitch=0.350 radius=2.082 t=289.017 bone_sway_max=15.573 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=16.939 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 17400 yaw=0.000 pitch=0.350 radius=2.082 t=290.017 bone_sway_max=29.892 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=31.034 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 17460 yaw=0.000 pitch=0.350 radius=2.082 t=291.017 bone_sway_max=9.691 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=10.456 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 17520 yaw=0.000 pitch=0.350 radius=2.082 t=292.017 bone_sway_max=0.194 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=0.227 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 17580 yaw=0.000 pitch=0.350 radius=2.082 t=293.017 bone_sway_max=23.246 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=24.873 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 17640 yaw=0.000 pitch=0.350 radius=2.082 t=294.017 bone_sway_max=26.373 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=26.974 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 17700 yaw=0.000 pitch=0.350 radius=2.082 t=295.017 bone_sway_max=5.044 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=5.488 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 17760 yaw=0.000 pitch=0.350 radius=2.082 t=296.017 bone_sway_max=5.515 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=6.193 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 17820 yaw=0.000 pitch=0.350 radius=2.082 t=297.017 bone_sway_max=28.563 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=30.152 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 17880 yaw=0.000 pitch=0.350 radius=2.082 t=298.017 bone_sway_max=19.820 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=19.852 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 17940 yaw=0.000 pitch=0.350 radius=2.082 t=299.017 bone_sway_max=2.212 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=2.938 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 18000 yaw=0.000 pitch=0.350 radius=2.082 t=300.017 bone_sway_max=13.195 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=14.435 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 18060 yaw=0.000 pitch=0.350 radius=2.082 t=301.017 bone_sway_max=30.187 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=31.459 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 18120 yaw=0.000 pitch=0.350 radius=2.082 t=302.017 bone_sway_max=11.927 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=12.559 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 18180 yaw=0.000 pitch=0.350 radius=2.082 t=303.017 bone_sway_max=0.744 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=0.862 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 18240 yaw=0.000 pitch=0.350 radius=2.082 t=304.017 bone_sway_max=21.187 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=22.765 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 18300 yaw=0.000 pitch=0.350 radius=2.082 t=305.017 bone_sway_max=27.761 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=28.529 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 18360 yaw=0.000 pitch=0.350 radius=2.082 t=306.017 bone_sway_max=6.265 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=6.744 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 18420 yaw=0.000 pitch=0.350 radius=2.082 t=307.017 bone_sway_max=3.657 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=4.149 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 18480 yaw=0.000 pitch=0.350 radius=2.082 t=308.017 bone_sway_max=27.362 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=28.994 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 18540 yaw=0.000 pitch=0.350 radius=2.082 t=309.017 bone_sway_max=21.940 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=22.131 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 18600 yaw=0.000 pitch=0.350 radius=2.082 t=310.017 bone_sway_max=2.461 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=3.198 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 18660 yaw=0.000 pitch=0.350 radius=2.082 t=311.017 bone_sway_max=10.842 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=11.938 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 18720 yaw=0.000 pitch=0.350 radius=2.082 t=312.017 bone_sway_max=30.138 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=31.522 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 18780 yaw=0.000 pitch=0.350 radius=2.082 t=313.017 bone_sway_max=14.230 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=14.695 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 18840 yaw=0.000 pitch=0.350 radius=2.082 t=314.017 bone_sway_max=1.461 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=1.743 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 18900 yaw=0.000 pitch=0.350 radius=2.082 t=315.017 bone_sway_max=18.972 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=20.478 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 18960 yaw=0.000 pitch=0.350 radius=2.082 t=316.017 bone_sway_max=28.860 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=29.787 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 19020 yaw=0.000 pitch=0.350 radius=2.082 t=317.017 bone_sway_max=7.546 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=8.048 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 19080 yaw=0.000 pitch=0.350 radius=2.082 t=318.017 bone_sway_max=2.041 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=2.345 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 19140 yaw=0.000 pitch=0.350 radius=2.082 t=319.017 bone_sway_max=25.870 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=27.520 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] frame 19200 yaw=0.000 pitch=0.350 radius=2.082 t=320.017 bone_sway_max=23.899 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=24.255 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] right stick live: rx=97 ry=80
+[gxm-scene] CROSS: animation frozen (procedural motion; fixed binding unchanged)
+[gxm-scene] frame 19260 yaw=-0.009 pitch=0.341 radius=2.082 t=0.333 bone_sway_max=0.000 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=-0.009 pitch=0.341
+[gxm-scene] skin bound: 696 of 10512 vertices moved, max |delta|=0.000 raw, weights=asset f32 (fixed accepted config), animation=off

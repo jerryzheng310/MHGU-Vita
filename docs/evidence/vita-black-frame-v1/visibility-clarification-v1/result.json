@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-black-frame-v1/visibility-clarification-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport json\nr={\"evidence_kind\":\"user clarification, not photo or pixel readback\",\"verbatim\":\"\u7eaf\u9ed1\u7684\uff0c\u53f3\u4e0a\u89d2\u6ca1\u6709\u56fe\u6807\u3002\u53cd\u800c\u6a21\u62df\u5668\u662f\u6b63\u5e38\u7684\",\"device_version\":\"v57 per captured log\",\"visible_acceptance\":False,\"qualifies_earlier_capture_note\":\"User has now confirmed full black including corner icon; no photograph was supplied\"}\nwith Path(\"docs/evidence/vita-black-frame-v1/visibility-clarification-v1/user-report.json\").open(\"x\") as f:json.dump(r,f,indent=2,ensure_ascii=False)\nprint(json.dumps(r,ensure_ascii=False))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1316743,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-12T05:39:26.219029Z",
+  "finished_utc": "2026-11-12T05:39:26.245500Z",
+  "elapsed_seconds": 0.025942,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 340,
+    "sha256": "f197f3a4ac949b5ce7def4fb5a0cd2ef25d65f0e13c2b3c532dabaab044a8def"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-black-frame-v1/before-review-fixes-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json\np=Path(\"src/platform/vita/gxm_scene.c\");b=p.read_bytes();s=p.stat();D=Path(\"build/vita-scene/black-frame-v1/before-review-fixes\");D.mkdir(parents=True,exist_ok=False)\nwith (D/\"gxm_scene.c\").open(\"xb\") as f:f.write(b)\nr={\"path\":str(p),\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"mtime_ns\":s.st_mtime_ns,\"snapshot\":str(D/\"gxm_scene.c\")}\nwith (D/\"manifest.json\").open(\"x\") as f:json.dump(r,f,indent=2)\nprint(json.dumps(r))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1309722,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-12T05:13:57.130024Z",
+  "finished_utc": "2026-11-12T05:13:57.177514Z",
+  "elapsed_seconds": 0.046055,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 249,
+    "sha256": "fc843dd78c550039ba157af4af96aac910be1166b33baa0a619d772f270f4e08"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

@@ -1,0 +1,23 @@
+{
+  "origin": "PSV, per user",
+  "user_report": "实机黑屏了",
+  "source": "debug/aot.log",
+  "snapshot": "docs/evidence/vita-black-frame-v1/capture-v1/psv-aot.log",
+  "bytes": 131038,
+  "sha256": "87846837ac5e77a72fd96b66e7351cfb95ba05a2068f80a7c0884d8f81c080f6",
+  "mtime_ns": 1794458339152421538,
+  "texture_init_count": 46,
+  "texture_init_nonzero": [],
+  "last_reported_cpu_frame_counter": 19260,
+  "visible_image_acceptance": false,
+  "note": "CPU loop and API return codes do not establish visible presentation or correct GPU pixel output; full black versus corner gizmo visibility awaits photo",
+  "selected_lines": [
+    "[aot-main] aot diagnostic-v57 scene probe (FROZEN accepted binding:",
+    "[gxm-scene] colour: payload=2088960 alloc=2097152 type=0x09408060 base=61100000 pitch=960 960x544",
+    "[gxm-scene] vertex regs: in_pos=0 in_uv=4",
+    "[gxm-scene] uniform sizes mvp=4 (matrix rows) tint=4",
+    "[gxm-scene] frame 0 yaw=0.000 pitch=0.350 radius=2.082 t=0.017 bone_sway_max=0.000 raw (animation: procedural)",
+    "[gxm-scene] right stick live: rx=97 ry=80",
+    "[gxm-scene] CROSS: animation frozen (procedural motion; fixed binding unchanged)"
+  ]
+}

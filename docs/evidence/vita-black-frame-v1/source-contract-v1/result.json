@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-black-frame-v1/source-contract-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport json,hashlib\nr=json.loads(Path(\"docs/evidence/vita-ubc-hardware-v1/final-receipt-v1/receipt.json\").read_text());wanted={\"tools/mhxx/tex_gxm.py\",\"tools/mhxx/ubc_pack.py\",\"src/platform/vita/scene_pack_data.h\"};seen=[]\nfor x in r:\n if x[\"path\"] in wanted:\n  p=Path(x[\"path\"]);h=hashlib.sha256()\n  with p.open(\"rb\") as f:\n   while b:=f.read(1024*1024):h.update(b)\n  assert h.hexdigest()==x[\"sha256\"];seen.append(x[\"path\"])\nassert set(seen)==wanted\nindices=[y*32+x for y in range(24) for x in range(24)];assert len(indices)==len(set(indices))==576 and max(indices)<1024;assert 12*32+12 in indices\nsrc=Path(\"src/platform/vita/gxm_scene.c\").read_text();assert \"GS_IDX_COLOR0\" in src and \"GS_IDX_COLOR1\" in src and \"GS_FRAME_LOCAL_REFUSAL\" in src and \"sceGxmTransferFinish\" in src\nprint(\"unchanged textures/pack header\",seen);print(\"GPU sample destinations\",len(indices),\"unique; highest word\",max(indices),\"centre\",12*32+12);print(\"ABI/GXP format metadata agreement is NOT proof of hardware shader execution; pixel/scanout observations still needed\")\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1312545,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-12T05:22:50.956711Z",
+  "finished_utc": "2026-11-12T05:22:51.256616Z",
+  "elapsed_seconds": 0.299377,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 303,
+    "sha256": "1ff755cf590ca998548fd561a165cbc00b760331538f9ccfdf8ef142ebba657e"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

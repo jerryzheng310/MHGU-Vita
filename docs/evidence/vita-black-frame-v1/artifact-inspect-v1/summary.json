@@ -1,0 +1,40 @@
+{
+  "vpk": "build/vita-vpk/experimental-v98/MHGU-Scene58.vpk",
+  "bytes": 12554037,
+  "sha256": "b42916af4438d791ec5c6434d4dd4ee56fc642f941a98db8249a6a0a0bb66c1d",
+  "eboot_bytes": 19605378,
+  "eboot_sha256": "328dbdac3152925554918ce4d1643eab0d64501f56f4ca13d4a2a3f68cb64ce0",
+  "zip_crc_ok": true,
+  "members": [
+    "sce_sys/param.sfo",
+    "eboot.bin"
+  ],
+  "title_id": "MHGU00071",
+  "sfo_differences": [
+    "STITLE",
+    "TITLE"
+  ],
+  "archive_objects": 414,
+  "compiler_warnings": 0,
+  "entry_warnings": 0,
+  "archive_members_linked": [
+    "gxm_scene.o",
+    "native_gxm.o",
+    "res_screen.o"
+  ],
+  "identical_v56_native_blob_in_elf": true,
+  "reviewed_source_contract": {
+    "colour_buffers": 2,
+    "bytes_per_colour": 2097152,
+    "probe_bytes": 4096,
+    "probe_windows": 9,
+    "probe_samples": 576,
+    "probe_frames": [
+      0,
+      60
+    ],
+    "wait_errors_checked": true,
+    "frame_local_refusal_not_sdk_code": true
+  },
+  "hardware_result": "not measured; user v57 pure-black report is not changed by host success"
+}

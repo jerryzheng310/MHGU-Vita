@@ -243,9 +243,19 @@ typedef enum GxmSceneStatus {
  *
  * v56: a refusal keeps one read-only detail string (SDK code first, then tex index/name and
  * stage) for the on-screen diagnostic; see gxm_scene_last_failure().
- * v57: only the LCD colour block is CDRAM, rounded to 0x200000; texture/geometry blocks stay
- * USER_RW_UNCACHE.  A colour alloc/map or SetFrameBuf refusal records its real rc and the
- * block type/base/pitch/size. */
+ * v57: only the LCD colour blocks are CDRAM, rounded to 0x200000; texture/geometry blocks
+ * stay USER_RW_UNCACHE.  A colour alloc/map or SetFrameBuf refusal records its real rc and
+ * the block type/base/pitch/size.
+ * v58: two CDRAM colour blocks (front/back), each with its own SceGxmColorSurface; only the
+ * back buffer is cleared and rendered.  A present is a real handoff -- sceGxmFinish,
+ * SetFrameBuf(NEXTFRAME), sceDisplayWaitSetFrameBuf, then GetFrameBuf(IMMEDIATE) must report
+ * the requested base (one extra vblank + re-query, never a second SetFrameBuf) before the
+ * published buffer becomes the front.  A second mismatch or a failed getter stops the scene
+ * locally instead of guessing, and teardown keeps the colour blocks allocated/mapped when
+ * the NULL blackout request cannot be confirmed.  Frames 0 and 60 also run a bounded,
+ * read-only 32x32 RAW32 GPU pixel probe (nine 8x8 windows read back from an uncached block,
+ * never from the CDRAM alias); the probe is optional and cannot change the scene's result.
+ * The pack ABI above is unchanged. */
 GxmSceneStatus gxm_scene_show(const GxmScenePack *pack);
 
 /* v56/v57: the last refusal recorded by gxm_scene_show(), cleared at its start.  The buffer
