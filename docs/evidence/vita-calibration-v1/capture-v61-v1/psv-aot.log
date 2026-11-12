@@ -1,0 +1,423 @@
+[aot-main] aot diagnostic-v61 scene probe (FROZEN accepted binding:
+[aot-main] CALIBRATION ONLY: green square x896 y0 32x32 GPU transfer fill; not original UI/game acceptance
+[aot-main] v61 typed ABGR8888 GPU fill; readback remains RAW32; v60 RAW32 request rejected; not original UI/game acceptance
+[aot-main] v60: fill is written to the current BACK before publication every frame; frames 0/60 GPU-read it back; v59 binding unchanged.
+[aot-main] v59: four GXM context rings USER_RW_UNCACHE, HOST USER_RW;
+[aot-main]   SDK default opaque blend (NULL); no startup display blackout;
+[aot-main]   actual sceGxmDraw count/rc on frames 0/60; colour clip read-only;
+[aot-main]   double CDRAM colour (front/back) synchronized handoff + bounded GPU pixel readback (frames 0/60, 32x32 RAW32);
+[aot-main]   texture/geometry remain mapped main memory
+[aot-main] diagnostic scene-only link; unused game AOT not linked; hardware boot unverified
+[aot-main] weights=ASSET f32 direct node rows; pivots=own-vertex dominant centroids,
+[aot-main] NOT chain-fit and NO axis variant; bone edges measured-only.
+[aot-main] CROSS freezes/resumes the procedural motion; right stick orbits;
+[aot-main] L/R trigger zooms the orbit (L closer, R farther); SQUARE, TRIANGLE and SELECT are unbound; L+R+START exits.
+[aot-main] native UV0 from the FVF layout table; TEX de-block-linearized, then GXM-block-swizzled offline and uploaded with InitSwizzled from the staged pack (REPEAT for scene sheets; legacy row-major refused, no white substitute).
+[aot-main] pack: 18993152 bytes, 44 meshes, 46 textures, skin 10512 rows / 10512 asset / 0 derived / 0 unknown / 56 nodes
+[aot-main] animation: procedural, NOT the asset motion; derived weights are a historical non-selectable alternative
+[aot-main] v57: 46 texture bindings (5 actor batches over MRL material sheets), sky texture 5 over 21 prims, 0 sheets truncated, 1 Scene_Material prims excluded; every sheet carries GXM layout flag bit 3
+[aot-main] v57: pivots 56 measured / 0 inherited / 0 bbox centre; stage 5 MOD members (0 truncated, 44 meshes); native UV0 on 73 stage prims (0 derived, 0 planar rewrites)
+[gxm-scene] cache visibility contract explicit: HOST 4096 B type=0x0c20d060 (USER_RW)
+[gxm-scene] cache visibility contract explicit: VDM 131072 B type=0x0c208060 (USER_RW_UNCACHE)
+[gxm-scene] cache visibility contract explicit: VERTEX 2097152 B type=0x0c208060 (USER_RW_UNCACHE)
+[gxm-scene] cache visibility contract explicit: FRAGMENT 524288 B type=0x0c208060 (USER_RW_UNCACHE)
+[gxm-scene] cache visibility contract explicit: USSE 16384 B type=0x0c208060 (USER_RW_UNCACHE)
+[gxm-scene] cache visibility contract explicit: context ptr=8234a000
+[gxm-scene] colour: payload=2088960 alloc=2097152 type=0x09408060 base=61100000 pitch=960 960x544
+[gxm-scene] colour: payload=2088960 alloc=2097152 type=0x09408060 base=61300000 pitch=960 960x544
+[gxm-scene] colour double buffer: each 2097152 B (payload 2088960) base0=61100000 base1=61300000; only the back is ever cleared
+[gxm-scene] pack staged base=70600000 bytes=18993152 (meshes=44 textures=46)
+[gxm-scene] stage: 5 MOD members -> 43 sheet meshes, 82557 verts, 97287 tris
+[gxm-scene] stage segment: mesh1 tex=5 centre=-2.375 6.703 -4.699 extent=7.424 13.291 7.242 verts=397 tris=619
+[gxm-scene] stage segment: mesh2 tex=6 centre=2.028 0.820 -2.053 extent=15.457 4.969 8.196 verts=87 tris=113
+[gxm-scene] stage segment: mesh3 tex=7 centre=-2.581 2.819 -2.509 extent=9.870 7.272 8.770 verts=109 tris=148
+[gxm-scene] stage segment: mesh4 tex=8 centre=-0.682 0.598 -0.188 extent=0.709 0.681 0.632 verts=152 tris=114
+[gxm-scene] stage segment: mesh5 tex=9 centre=-0.703 0.611 -0.159 extent=0.720 0.732 0.522 verts=133 tris=95
+[gxm-scene] stage segment: mesh6 tex=10 centre=-0.681 0.611 -0.235 extent=0.691 0.694 0.555 verts=133 tris=95
+[gxm-scene] stage segment: mesh7 tex=11 centre=-0.700 0.616 -0.146 extent=0.738 0.746 0.543 verts=114 tris=76
+[gxm-scene] stage segment: mesh8 tex=12 centre=-0.203 5.570 1.304 extent=58.195 29.017 55.461 verts=67 tris=60
+[gxm-scene] stage segment: mesh9 tex=13 centre=-0.428 0.610 -1.007 extent=3.472 0.022 1.636 verts=31 tris=40
+[gxm-scene] stage segment: mesh10 tex=14 centre=-0.524 -3.071 9.370 extent=37.091 6.876 18.867 verts=54 tris=38
+[gxm-scene] stage segment: mesh11 tex=15 centre=-1.476 0.930 -0.882 extent=6.452 0.279 3.280 verts=29 tris=32
+[gxm-scene] stage segment: mesh12 tex=16 centre=-1.281 10.537 -1.142 extent=50.571 19.084 50.571 verts=23 tris=32
+[gxm-scene] stage segment: mesh13 tex=17 centre=1.654 0.070 -0.366 extent=2.326 0.494 1.964 verts=44 tris=22
+[gxm-scene] stage segment: mesh14 tex=18 centre=-1.310 -7.728 13.932 extent=55.982 2.422 30.205 verts=13 tris=11
+[gxm-scene] stage segment: mesh15 tex=19 centre=-0.599 -0.385 1.103 extent=0.561 0.254 0.236 verts=8 tris=4
+[gxm-scene] stage segment: mesh16 tex=20 centre=-0.193 -0.027 0.533 extent=0.804 0.416 0.930 verts=24896 tris=33794
+[gxm-scene] stage segment: mesh17 tex=21 centre=-0.231 0.188 -0.042 extent=0.438 0.063 0.403 verts=1634 tris=2542
+[gxm-scene] stage segment: mesh18 tex=22 centre=-0.848 -0.504 -0.479 extent=6.359 3.946 4.411 verts=13631 tris=17211
+[gxm-scene] stage segment: mesh19 tex=24 centre=0.127 0.174 -0.170 extent=1.398 0.142 0.731 verts=3324 tris=2930
+[gxm-scene] stage segment: mesh20 tex=26 centre=-0.161 0.369 -0.084 extent=0.761 0.537 0.865 verts=2652 tris=2171
+[gxm-scene] stage segment: mesh21 tex=27 centre=-0.134 0.186 -0.093 extent=0.892 0.101 0.850 verts=1407 tris=2013
+[gxm-scene] stage segment: mesh22 tex=28 centre=0.257 0.092 -0.106 extent=1.283 0.312 1.789 verts=1616 tris=2001
+[gxm-scene] stage segment: mesh23 tex=29 centre=-1.346 -0.385 0.087 extent=2.754 1.242 1.658 verts=1200 tris=1471
+[gxm-scene] stage segment: mesh24 tex=30 centre=-0.506 0.791 -0.980 extent=1.669 1.256 1.330 verts=1238 tris=955
+[gxm-scene] stage segment: mesh25 tex=31 centre=-0.092 0.139 0.069 extent=0.870 0.194 0.925 verts=814 tris=883
+[gxm-scene] stage segment: mesh26 tex=32 centre=-2.059 0.305 -0.800 extent=9.168 1.170 3.769 verts=494 tris=709
+[gxm-scene] stage segment: mesh27 tex=34 centre=-0.151 0.353 -0.072 extent=0.749 0.407 0.760 verts=592 tris=506
+[gxm-scene] stage segment: mesh28 tex=35 centre=-0.230 -0.049 0.642 extent=0.062 0.215 0.490 verts=309 tris=496
+[gxm-scene] stage segment: mesh29 tex=36 centre=-0.080 0.212 -0.497 extent=0.322 0.093 0.929 verts=296 tris=495
+[gxm-scene] stage segment: mesh30 tex=37 centre=-0.149 0.196 -0.223 extent=0.503 0.064 0.589 verts=278 tris=340
+[gxm-scene] stage segment: mesh31 tex=38 centre=-2.934 -0.076 0.168 extent=2.541 0.587 2.516 verts=131 tris=195
+[gxm-scene] stage segment: mesh32 tex=39 centre=-0.290 0.171 0.043 extent=0.336 0.041 0.302 verts=95 tris=119
+[gxm-scene] stage segment: mesh33 tex=40 centre=-0.183 0.307 -0.067 extent=0.782 0.314 0.851 verts=174 tris=94
+[gxm-scene] stage segment: mesh34 tex=43 centre=1.342 0.227 -0.800 extent=2.366 1.014 3.769 verts=32 tris=28
+[gxm-scene] stage segment: mesh35 tex=44 centre=-0.113 0.198 -0.328 extent=0.209 0.039 0.057 verts=33 tris=18
+[gxm-scene] stage segment: mesh36 tex=45 centre=-3.342 0.018 0.079 extent=1.725 0.588 2.336 verts=10 tris=8
+[gxm-scene] stage segment: mesh37 tex=21 centre=-0.345 0.574 -0.218 extent=1.442 1.088 1.264 verts=17145 tris=20049
+[gxm-scene] stage segment: mesh38 tex=23 centre=-0.284 0.246 -0.114 extent=0.646 0.291 0.573 verts=4541 tris=3474
+[gxm-scene] stage segment: mesh39 tex=25 centre=-0.287 0.247 -0.109 extent=0.653 0.294 0.592 verts=3662 tris=2394
+[gxm-scene] stage segment: mesh40 tex=33 centre=-0.317 0.154 0.192 extent=0.037 0.009 0.026 verts=689 tris=664
+[gxm-scene] stage segment: mesh41 tex=41 centre=-0.029 0.177 -0.305 extent=0.006 0.022 0.006 verts=149 tris=92
+[gxm-scene] stage segment: mesh42 tex=42 centre=-0.029 0.180 -0.305 extent=0.005 0.004 0.006 verts=57 tris=65
+[gxm-scene] stage segment: mesh43 tex=6 centre=-0.569 0.608 -0.138 extent=0.716 0.343 0.292 verts=64 tris=71
+[gxm-scene] stage: 43 meshes over 46 sheets, 73 visible prims, 1 Scene_Material prims excluded (no MRL sheet; recorded, not asset loss)
+[gxm-scene] stage uv: native UV0 from the FVF layout (73 prims, 0 derived, 0 planar rewrites); one sheet per MRL material
+[gxm-scene] texture_bindings: 46 textures, 44 meshes, 1 sky mesh(es) via texture 5 (21 prims); every mesh samples pack->meshes[i].texture_index
+[gxm-scene] dynamic blocks: skin=252288 B bones=0x1000 B (UNCACHED, CPU writes)
+[gxm-scene] skin: 10512 vertices, 10512 asset-weighted, 56 nodes (asset f32 fixed accepted config)
+[gxm-scene] pivots: own-vertex dominant centroids, fixed accepted deformation fit; not the original joint solution
+[gxm-scene] animation: procedural, NOT the asset motion
+[gxm-scene] bones: 55 segments between MEASURED pivots, 0 skipped (pivot inherited or zero length), max depth 8, two passes (LESS depth-tested, ALWAYS overlay)
+[gxm-scene] weights: source=ASSET f32 (fixed accepted config, direct node rows), effective coverage 10512/10512; derived table is recorded history and not selectable
+[gxm-scene] derived weights: 10512 vertices prepared from the ACTIVE pivots as the recorded non-selectable alternative (nearest two bone segments, 1/d) -- these are NOT asset weights and cann[gxm-scene] skin pose: v48 node frames (p_local = pivot - pivot_parent, pose = pose_parent * T(p_local) * Rz, skin = pose * T(-pivot))
+[gxm-scene] pivots: source=own-vertices (fixed accepted config, no axis variant) bbox x=[5.608,118.978] y=[1.575,40.401] z=[12.196,114.482] edges drawn=55 measured_only=yes
+[gxm-scene] weights: source=ASSET f32 (fixed accepted config, direct node rows), effective coverage 10512/10512; derived table is recorded history and not selectable
+[gxm-scene] skin self-check t=0: pose==T(pivot) 52/56 (max |d|=0.000), skin matrix identity 52/56 (max |S-I|=0.000), posed pivot != rest pivot on 4 nodes, vertices bit-identical 9816/10512 (m[gxm-scene] overlay block: sky quad 6 verts in clip space, gizmo 6 verts (3 lines), white tile 8x8 RGBA8, sky gradient 8x64 RGBA
+[gxm-scene] overlay layout: sky=0..156 gizmo=192..348 tile=4096..4352 (bg quad 384..492, gradient 8192..10240, block 12288 bytes)
+[gxm-scene] overlay layout: ranges disjoint, every draw reads its own data
+[gxm-scene] white utility 8x8 RGBA8 init linear rc=0x0
+[gxm-scene] sky gradient 8x64 U8U8U8U8 init linear rc=0x0
+[gxm-scene] axis gizmo: box x=[880,940] y=[12,72] px (fixed panel corner), view rotation only, ortho, 3 lines, tints red/green/blue
+[gxm-scene] probe block: base=70125000 bytes=4096 32x32 RAW32 linear (optional)
+[gxm-scene] program check vs name=debug_ui_vs_gxp rc=0x0
+[gxm-scene] program check fs name=debug_ui_fs_gxp rc=0x0
+[gxm-scene] vertex regs: in_pos=0 in_uv=4
+[gxm-scene] gizmo bg: blend program rc=0x0 alpha=0.550
+[gxm-scene] gizmo bg: color/alpha SRC_ALPHA -> ONE_MINUS_SRC_ALPHA (ADD), depth ALWAYS, depth write off, quad covers x=[880,940] y=[12,72] px
+[gxm-scene] vertex usse: block base=70130000 map_offset=0 block_bytes=65536 allocated=224 B (byte count, not rc)
+[gxm-scene] fragment usse: block base=71820000 map_offset=67125248 block_bytes=65536 allocated=384 B (byte count, not rc)
+[gxm-scene] uniform sizes mvp=4 (matrix rows) tint=4
+[gxm-scene] tex0 em071_01_BM 1024x1024 UBC3_ABGR (BC3) bytes=1048576 flags=8
+[gxm-scene] tex0 staged base=70600000 blob=18993152 offset=2875392 count=1048576 data=708be000 end=709be000
+[gxm-scene] tex0 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex0 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex1 em071_05_BM 512x512 UBC1_ABGR (BC1) bytes=131072 flags=8
+[gxm-scene] tex1 staged base=70600000 blob=18993152 offset=3923968 count=131072 data=709be000 end=709de000
+[gxm-scene] tex1 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex1 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex2 em071_02_BM 256x256 UBC3_ABGR (BC3) bytes=65536 flags=8
+[gxm-scene] tex2 staged base=70600000 blob=18993152 offset=4055040 count=65536 data=709de000 end=709ee000
+[gxm-scene] tex2 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex2 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex3 em071_07_BM 512x512 UBC3_ABGR (BC3) bytes=262144 flags=8
+[gxm-scene] tex3 staged base=70600000 blob=18993152 offset=4120576 count=262144 data=709ee000 end=70a2e000
+[gxm-scene] tex3 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex3 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex4 em071_04_BM 256x256 UBC3_ABGR (BC3) bytes=65536 flags=8
+[gxm-scene] tex4 staged base=70600000 blob=18993152 offset=4382720 count=65536 data=70a2e000 end=70a3e000
+[gxm-scene] tex4 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex4 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex5 m24a01d-enkei01_BM 64x64 UBC1_ABGR (BC1) bytes=2048 flags=12
+[gxm-scene] tex5 staged base=70600000 blob=18993152 offset=4448256 count=2048 data=70a3e000 end=70a3e800
+[gxm-scene] tex5 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex5 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex6 m24a01d-sky09_BM 128x128 UBC3_ABGR (BC3) bytes=16384 flags=12
+[gxm-scene] tex6 staged base=70600000 blob=18993152 offset=4452352 count=16384 data=70a3f000 end=70a43000
+[gxm-scene] tex6 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex6 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex7 m24a01d-kiri01_BM 128x128 UBC1_ABGR (BC1) bytes=8192 flags=12
+[gxm-scene] tex7 staged base=70600000 blob=18993152 offset=4468736 count=8192 data=70a43000 end=70a45000
+[gxm-scene] tex7 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex7 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex8 m24a01d-sky05_BM 1024x1024 UBC3_ABGR (BC3) bytes=1048576 flags=12
+[gxm-scene] tex8 staged base=70600000 blob=18993152 offset=4476928 count=1048576 data=70a45000 end=70b45000
+[gxm-scene] tex8 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex8 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex9 m24a01d-sky04_BM 1024x1024 UBC3_ABGR (BC3) bytes=1048576 flags=12
+[gxm-scene] tex9 staged base=70600000 blob=18993152 offset=5525504 count=1048576 data=70b45000 end=70c45000
+[gxm-scene] tex9 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex9 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex10 m24a01d-sky06_BM 1024x1024 UBC3_ABGR (BC3) bytes=1048576 flags=12
+[gxm-scene] tex10 staged base=70600000 blob=18993152 offset=6574080 count=1048576 data=70c45000 end=70d45000
+[gxm-scene] tex10 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex10 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex11 m24a01d-sky03_BM 1024x1024 UBC3_ABGR (BC3) bytes=1048576 flags=12
+[gxm-scene] tex11 staged base=70600000 blob=18993152 offset=7622656 count=1048576 data=70d45000 end=70e45000
+[gxm-scene] tex11 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex11 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex12 m24a01d-sky07_BM 1024x512 UBC1_ABGR (BC1) bytes=262144 flags=12
+[gxm-scene] tex12 staged base=70600000 blob=18993152 offset=8671232 count=262144 data=70e45000 end=70e85000
+[gxm-scene] tex12 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex12 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex13 m24a01d-kiri00_BM 128x128 UBC3_ABGR (BC3) bytes=16384 flags=13
+[gxm-scene] tex13 staged base=70600000 blob=18993152 offset=8933376 count=16384 data=70e85000 end=70e89000
+[gxm-scene] tex13 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex13 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex14 m24a01d-kumo03_BM 128x64 UBC3_ABGR (BC3) bytes=8192 flags=13
+[gxm-scene] tex14 staged base=70600000 blob=18993152 offset=8949760 count=8192 data=70e89000 end=70e8b000
+[gxm-scene] tex14 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex14 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex15 m24a01d-kumo01_BM 128x64 UBC3_ABGR (BC3) bytes=8192 flags=13
+[gxm-scene] tex15 staged base=70600000 blob=18993152 offset=8957952 count=8192 data=70e8b000 end=70e8d000
+[gxm-scene] tex15 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex15 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex16 m24a01d-sky02_BM 128x128 UBC1_ABGR (BC1) bytes=8192 flags=12
+[gxm-scene] tex16 staged base=70600000 blob=18993152 offset=8966144 count=8192 data=70e8d000 end=70e8f000
+[gxm-scene] tex16 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex16 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex17 m24a01d-enkei03_BM 128x64 UBC3_ABGR (BC3) bytes=8192 flags=12
+[gxm-scene] tex17 staged base=70600000 blob=18993152 offset=8974336 count=8192 data=70e8f000 end=70e91000
+[gxm-scene] tex17 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex17 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex18 m24a01d-enkei02_BM 64x64 UBC1_ABGR (BC1) bytes=2048 flags=12
+[gxm-scene] tex18 staged base=70600000 blob=18993152 offset=8982528 count=2048 data=70e91000 end=70e91800
+[gxm-scene] tex18 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex18 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex19 m24a01d-enkei04_BM 128x64 UBC3_ABGR (BC3) bytes=8192 flags=12
+[gxm-scene] tex19 staged base=70600000 blob=18993152 offset=8986624 count=8192 data=70e92000 end=70e94000
+[gxm-scene] tex19 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex19 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex20 m24a01d-iseki05_BM 1024x512 UBC1_ABGR (BC1) bytes=262144 flags=8
+[gxm-scene] tex20 staged base=70600000 blob=18993152 offset=8994816 count=262144 data=70e94000 end=70ed4000
+[gxm-scene] tex20 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex20 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex21 m24a01d-ki00_BM 1024x1024 UBC1_ABGR (BC1) bytes=524288 flags=8
+[gxm-scene] tex21 staged base=70600000 blob=18993152 offset=9256960 count=524288 data=70ed4000 end=70f54000
+[gxm-scene] tex21 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex21 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex22 m24a01d-iwa00_BM 1024x1024 UBC1_ABGR (BC1) bytes=524288 flags=8
+[gxm-scene] tex22 staged base=70600000 blob=18993152 offset=9781248 count=524288 data=70f54000 end=70fd4000
+[gxm-scene] tex22 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex22 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex23 m24a01d-iseki08_BM 1024x512 UBC1_ABGR (BC1) bytes=262144 flags=8
+[gxm-scene] tex23 staged base=70600000 blob=18993152 offset=10305536 count=262144 data=70fd4000 end=71014000
+[gxm-scene] tex23 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex23 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex24 m24a01d-iseki07_BM 1024x1024 UBC1_ABGR (BC1) bytes=524288 flags=8
+[gxm-scene] tex24 staged base=70600000 blob=18993152 offset=10567680 count=524288 data=71014000 end=71094000
+[gxm-scene] tex24 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex24 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex25 m24a01d-iwa01_BM 1024x1024 UBC1_ABGR (BC1) bytes=524288 flags=8
+[gxm-scene] tex25 staged base=70600000 blob=18993152 offset=11091968 count=524288 data=71094000 end=71114000
+[gxm-scene] tex25 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex25 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex26 m24a01d-koke00_BM 1024x1024 UBC1_ABGR (BC1) bytes=524288 flags=8
+[gxm-scene] tex26 staged base=70600000 blob=18993152 offset=11616256 count=524288 data=71114000 end=71194000
+[gxm-scene] tex26 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex26 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex27 m24a01d-jimen02_BM 1024x1024 UBC1_ABGR (BC1) bytes=524288 flags=8
+[gxm-scene] tex27 staged base=70600000 blob=18993152 offset=12140544 count=524288 data=71194000 end=71214000
+[gxm-scene] tex27 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex27 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex28 m24a01d-mud03_BM 1024x1024 UBC1_ABGR (BC1) bytes=524288 flags=8
+[gxm-scene] tex28 staged base=70600000 blob=18993152 offset=12664832 count=524288 data=71214000 end=71294000
+[gxm-scene] tex28 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex28 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex29 m24a01d-mud01_BM 1024x1024 UBC1_ABGR (BC1) bytes=524288 flags=8
+[gxm-scene] tex29 staged base=70600000 blob=18993152 offset=13189120 count=524288 data=71294000 end=71314000
+[gxm-scene] tex29 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex29 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex30 m24a01d-gake01_BM 1024x1024 UBC1_ABGR (BC1) bytes=524288 flags=8
+[gxm-scene] tex30 staged base=70600000 blob=18993152 offset=13713408 count=524288 data=71314000 end=71394000
+[gxm-scene] tex30 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex30 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex31 m24a01d-jimen04_BM 1024x1024 UBC1_ABGR (BC1) bytes=524288 flags=8
+[gxm-scene] tex31 staged base=70600000 blob=18993152 offset=14237696 count=524288 data=71394000 end=71414000
+[gxm-scene] tex31 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex31 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex32 m24a01d-wall01_BM 64x64 UBC1_ABGR (BC1) bytes=2048 flags=8
+[gxm-scene] tex32 staged base=70600000 blob=18993152 offset=14761984 count=2048 data=71414000 end=71414800
+[gxm-scene] tex32 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex32 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex33 m24a01d-aptnos00_BM 1024x1024 UBC1_ABGR (BC1) bytes=524288 flags=8
+[gxm-scene] tex33 staged base=70600000 blob=18993152 offset=14766080 count=524288 data=71415000 end=71495000
+[gxm-scene] tex33 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex33 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex34 m24a01d-tuta01_BM 1024x1024 UBC3_ABGR (BC3) bytes=1048576 flags=8
+[gxm-scene] tex34 staged base=70600000 blob=18993152 offset=15290368 count=1048576 data=71495000 end=71595000
+[gxm-scene] tex34 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex34 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex35 m24a01d-kaidan_BM 64x64 UBC1_ABGR (BC1) bytes=2048 flags=8
+[gxm-scene] tex35 staged base=70600000 blob=18993152 offset=16338944 count=2048 data=71595000 end=71595800
+[gxm-scene] tex35 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex35 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex36 m24a01d-jimen03_BM 1024x1024 UBC1_ABGR (BC1) bytes=524288 flags=8
+[gxm-scene] tex36 staged base=70600000 blob=18993152 offset=16343040 count=524288 data=71596000 end=71616000
+[gxm-scene] tex36 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex36 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex37 m24a01d-jimen05_BM 1024x1024 UBC1_ABGR (BC1) bytes=524288 flags=8
+[gxm-scene] tex37 staged base=70600000 blob=18993152 offset=16867328 count=524288 data=71616000 end=71696000
+[gxm-scene] tex37 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex37 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex38 m24a01d-rock01_BM 1024x1024 UBC1_ABGR (BC1) bytes=524288 flags=8
+[gxm-scene] tex38 staged base=70600000 blob=18993152 offset=17391616 count=524288 data=71696000 end=71716000
+[gxm-scene] tex38 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex38 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex39 m24a01d-iseki00_BM 1024x1024 UBC1_ABGR (BC1) bytes=524288 flags=8
+[gxm-scene] tex39 staged base=70600000 blob=18993152 offset=17915904 count=524288 data=71716000 end=71796000
+[gxm-scene] tex39 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex39 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex40 m24a01d-tuta00_BM 512x1024 UBC3_ABGR (BC3) bytes=524288 flags=8
+[gxm-scene] tex40 staged base=70600000 blob=18993152 offset=18440192 count=524288 data=71796000 end=71816000
+[gxm-scene] tex40 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex40 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex41 m24a01d-ki_miki_BM 64x64 UBC1_ABGR (BC1) bytes=2048 flags=8
+[gxm-scene] tex41 staged base=70600000 blob=18993152 offset=18964480 count=2048 data=71816000 end=71816800
+[gxm-scene] tex41 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex41 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex42 m24a01d-hatisu_BM 32x32 UBC1_ABGR (BC1) bytes=512 flags=8
+[gxm-scene] tex42 staged base=70600000 blob=18993152 offset=18968576 count=512 data=71817000 end=71817200
+[gxm-scene] tex42 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex42 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex43 m24a01d-wall03_BM 128x64 UBC3_ABGR (BC3) bytes=8192 flags=8
+[gxm-scene] tex43 staged base=70600000 blob=18993152 offset=18972672 count=8192 data=71818000 end=7181a000
+[gxm-scene] tex43 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex43 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex44 m24a01d-sirusi_BM 64x64 UBC3_ABGR (BC3) bytes=4096 flags=8
+[gxm-scene] tex44 staged base=70600000 blob=18993152 offset=18980864 count=4096 data=7181a000 end=7181b000
+[gxm-scene] tex44 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex44 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] tex45 m24a01d-rock03_BM 128x64 UBC3_ABGR (BC3) bytes=8192 flags=8
+[gxm-scene] tex45 staged base=70600000 blob=18993152 offset=18984960 count=8192 data=7181b000 end=7181d000
+[gxm-scene] tex45 init swizzled rc=0x0 (native GXM UBC block order; no linear retry)
+[gxm-scene] tex45 sampler: linear min/mag, REPEAT/REPEAT
+[gxm-scene] textures truncated: 0 (every sheet the MRL names is packed)
+[gxm-scene] actor: 69 prims kept, 17 bridge prims outside the main-colour draw, 5 dynamic batch(es)
+[gxm-scene] actor batch 0: index=0+24069 tex=0 (em071_01_BM) flags=8
+[gxm-scene] actor batch 1: index=48138+945 tex=1 (em071_05_BM) flags=8
+[gxm-scene] actor batch 2: index=50028+522 tex=2 (em071_02_BM) flags=8
+[gxm-scene] actor batch 3: index=51072+798 tex=3 (em071_07_BM) flags=8
+[gxm-scene] actor batch 4: index=52668+240 tex=4 (em071_04_BM) flags=8
+[gxm-scene] texture passes: 15 sky, 3 alpha-mask, 0 cutout, 28 opaque
+[gxm-scene] colour surface 0 clip init=(0,0)-(959,543) enabled=1 (read-only)
+[gxm-scene] colour surface 0: data=61100000 stride=960 px block=61100000 bytes=2097152
+[gxm-scene] colour surface 1 clip init=(0,0)-(959,543) enabled=1 (read-only)
+[gxm-scene] colour surface 1: data=61300000 stride=960 px block=61300000 bytes=2097152
+[gxm-scene] depth: force-load=DISABLED background=1.0 (fresh depth every scene)
+[gxm-scene] rt 960x544 depth 960x544 S8D24 tiled
+[gxm-scene] playable core bbox min=-0.898 -0.637 -1.000 max=0.898 0.637 1.000
+[gxm-scene] playable core diagonal=2.975 -> orbit radius=2.082 (L/R zoom)
+[gxm-scene] pack has no playable centre; measured mesh0 from the vertices
+[gxm-scene] orbit target -0.061 0.186 0.036 radius=2.082
+[gxm-scene] projection near=0.02 far=120 (covers the whole raw-coordinate background at the one stage scale)
+[gxm-scene] projection y-flipped (scene and meshes were upside down on device): proj[5]=-2.414, one viewproj for meshes, stage and bones
+[gxm-scene] pad sampling mode analog rc=0
+[gxm-scene] stick sample lx=104 ly=129 rx=138 ry=138
+[gxm-scene] sky: original geometry via texture 5 (21 prims), gradient kept as the layer behind it
+[gxm-scene] sky: procedural gradient 8x64 drawn first; packed sky/cloud/haze sheets blend over it
+[gxm-scene] sky: U8U8U8U8 linear, mips=1, CLAMP sampler, quad uv 0..1, top (30,50,90) -> horizon (150,190,230)
+[gxm-scene] sky uniform f0: vbuf=70200000 fbuf=70180000 upload=16/4 defaultUniformBufferSize vprog=64 fprog=16 (raw, no unit assumed)
+[gxm-scene] sky vbuf f0 w[0..3]=3f800000 00000000 00000000 00000000
+[gxm-scene] sky vbuf f0 w[4..7]=00000000 3f800000 00000000 00000000
+[gxm-scene] sky vbuf f0 w[8..11]=00000000 00000000 3f800000 00000000
+[gxm-scene] sky vbuf f0 w[12..15]=00000000 00000000 00000000 3f800000
+[gxm-scene] sky fbuf f0 w[0..3]=3f800000 3f800000 3f800000 3f800000
+[gxm-scene] sky params: mvp type=0x0 res=0; tint type=0x0 res=0 (read-only)
+[gxm-scene] mesh1 tex=5 (m24a01d-enkei01_BM)
+[gxm-scene] mesh2 tex=6 (m24a01d-sky09_BM)
+[gxm-scene] mesh3 tex=7 (m24a01d-kiri01_BM)
+[gxm-scene] mesh4 tex=8 (m24a01d-sky05_BM)
+[gxm-scene] mesh5 tex=9 (m24a01d-sky04_BM)
+[gxm-scene] mesh6 tex=10 (m24a01d-sky06_BM)
+[gxm-scene] mesh7 tex=11 (m24a01d-sky03_BM)
+[gxm-scene] mesh8 tex=12 (m24a01d-sky07_BM)
+[gxm-scene] mesh9 tex=13 (m24a01d-kiri00_BM)
+[gxm-scene] mesh10 tex=14 (m24a01d-kumo03_BM)
+[gxm-scene] mesh11 tex=15 (m24a01d-kumo01_BM)
+[gxm-scene] mesh12 tex=16 (m24a01d-sky02_BM)
+[gxm-scene] mesh13 tex=17 (m24a01d-enkei03_BM)
+[gxm-scene] mesh14 tex=18 (m24a01d-enkei02_BM)
+[gxm-scene] mesh15 tex=19 (m24a01d-enkei04_BM)
+[gxm-scene] mesh43 tex=6 (m24a01d-sky09_BM)
+[gxm-scene] actor batch sheet: tex=0 (em071_01_BM)
+[gxm-scene] mesh16 tex=20 (m24a01d-iseki05_BM)
+[gxm-scene] mesh17 tex=21 (m24a01d-ki00_BM)
+[gxm-scene] mesh18 tex=22 (m24a01d-iwa00_BM)
+[gxm-scene] mesh19 tex=24 (m24a01d-iseki07_BM)
+[gxm-scene] mesh20 tex=26 (m24a01d-koke00_BM)
+[gxm-scene] mesh21 tex=27 (m24a01d-jimen02_BM)
+[gxm-scene] mesh22 tex=28 (m24a01d-mud03_BM)
+[gxm-scene] mesh23 tex=29 (m24a01d-mud01_BM)
+[gxm-scene] mesh24 tex=30 (m24a01d-gake01_BM)
+[gxm-scene] mesh25 tex=31 (m24a01d-jimen04_BM)
+[gxm-scene] mesh26 tex=32 (m24a01d-wall01_BM)
+[gxm-scene] mesh27 tex=34 (m24a01d-tuta01_BM)
+[gxm-scene] mesh28 tex=35 (m24a01d-kaidan_BM)
+[gxm-scene] mesh29 tex=36 (m24a01d-jimen03_BM)
+[gxm-scene] mesh30 tex=37 (m24a01d-jimen05_BM)
+[gxm-scene] mesh31 tex=38 (m24a01d-rock01_BM)
+[gxm-scene] mesh32 tex=39 (m24a01d-iseki00_BM)
+[gxm-scene] mesh33 tex=40 (m24a01d-tuta00_BM)
+[gxm-scene] mesh34 tex=43 (m24a01d-wall03_BM)
+[gxm-scene] mesh35 tex=44 (m24a01d-sirusi_BM)
+[gxm-scene] mesh36 tex=45 (m24a01d-rock03_BM)
+[gxm-scene] mesh37 tex=21 (m24a01d-ki00_BM)
+[gxm-scene] mesh38 tex=23 (m24a01d-iseki08_BM)
+[gxm-scene] mesh39 tex=25 (m24a01d-iwa01_BM)
+[gxm-scene] mesh40 tex=33 (m24a01d-aptnos00_BM)
+[gxm-scene] mesh41 tex=41 (m24a01d-ki_miki_BM)
+[gxm-scene] mesh42 tex=42 (m24a01d-hatisu_BM)
+[gxm-scene] bones: pivots from weighted vertices (56 direct, 0 from ancestor)
+[gxm-scene] bones mvp = proj*view*model0 == mesh0 mvp (mvp[5]=-0.002, mvp[15]=2.142, 0 bbox-centre pivots)
+[gxm-scene] gizmo drew 3 lines (X red, Y green, Z blue) + backdrop alpha=0.55 black, matrix rebound after the backdrop: yes
+[gxm-scene] draw f0: totalCalls=55 successCalls=55 indexCount=318673 skyCalls=1 skyIndexCount=6 lastRc=0x0 skyVert=70126000 skyIndex=70126090
+[gxm-scene] calib f0: GPU fill rc=0x0 finish=0x0 color=FF00FF00 format=U8U8U8U8_ABGR/0x00060000 (requested) base=61100000 draw=0 x=896 y=0 32x32 stride=3840 (back only)
+[gxm-scene] calib f0 readback: 1024 px green=1024 sentinel=0 other=0 hash=b372adc5 (plain 32-bit mix, not CRC) first=ff00ff00 centre=ff00ff00
+[gxm-scene] calib f0: calibrated=all1024green
+[gxm-scene] fb f0 draw=0 back=1 front=0 fv=1 req=61100000 cur=61100000 base=61100000 pitch=960 wait=0x0
+[gxm-scene] probe f0: src colour data=61100000 stride=960 px (3840 B) sky=1 draw=0
+[gxm-scene] probe f0: FB request=61100000/960 current=61100000/960 getrc=0x0
+[gxm-scene] probe f0: copy rc 0 0 0 0 0
+[gxm-scene] probe f0: copy rc 0 0 0 0 finish=0x0
+[gxm-scene] probe f0: 576 px bg=0x1E1E1E1E:576 blackRGB:0 other:0
+[gxm-scene] probe f0: hash=997a9ac5 corner=1e1e1e1e centre=1e1e1e1e
+[gxm-scene] frame 0 yaw=0.000 pitch=0.350 radius=2.082 t=0.017 bone_sway_max=0.000 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 696 of 10512 vertices moved, max |delta|=0.000 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] fb f1 draw=1 back=0 front=1 fv=1 req=61300000 cur=61300000 base=61300000 pitch=960 wait=0x0
+[gxm-scene] sky uniform f60: vbuf=70295878 fbuf=701cdcf8 upload=16/4 defaultUniformBufferSize vprog=64 fprog=16 (raw, no unit assumed)
+[gxm-scene] sky vbuf f60 w[0..3]=3f800000 00000000 00000000 00000000
+[gxm-scene] sky vbuf f60 w[4..7]=00000000 3f800000 00000000 00000000
+[gxm-scene] sky vbuf f60 w[8..11]=00000000 00000000 3f800000 00000000
+[gxm-scene] sky vbuf f60 w[12..15]=00000000 00000000 00000000 3f800000
+[gxm-scene] sky fbuf f60 w[0..3]=3f800000 3f800000 3f800000 3f800000
+[gxm-scene] sky params: mvp type=0x0 res=0; tint type=0x0 res=0 (read-only)
+[gxm-scene] draw f60: totalCalls=55 successCalls=55 indexCount=318673 skyCalls=1 skyIndexCount=6 lastRc=0x0 skyVert=70126000 skyIndex=70126090
+[gxm-scene] calib f60: GPU fill rc=0x0 finish=0x0 color=FF00FF00 format=U8U8U8U8_ABGR/0x00060000 (requested) base=61100000 draw=0 x=896 y=0 32x32 stride=3840 (back only)
+[gxm-scene] calib f60 readback: 1024 px green=1024 sentinel=0 other=0 hash=b372adc5 (plain 32-bit mix, not CRC) first=ff00ff00 centre=ff00ff00
+[gxm-scene] calib f60: calibrated=all1024green
+[gxm-scene] fb f60 draw=0 back=1 front=0 fv=1 req=61100000 cur=61100000 base=61100000 pitch=960 wait=0x0
+[gxm-scene] probe f60: src colour data=61100000 stride=960 px (3840 B) sky=1 draw=0
+[gxm-scene] probe f60: FB request=61100000/960 current=61100000/960 getrc=0x0
+[gxm-scene] probe f60: copy rc 0 0 0 0 0
+[gxm-scene] probe f60: copy rc 0 0 0 0 finish=0x0
+[gxm-scene] probe f60: 576 px bg=0x1E1E1E1E:576 blackRGB:0 other:0
+[gxm-scene] probe f60: hash=997a9ac5 corner=1e1e1e1e centre=1e1e1e1e
+[gxm-scene] frame 60 yaw=0.000 pitch=0.350 radius=2.082 t=1.017 bone_sway_max=22.869 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=24.489 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] fb f120 draw=0 back=1 front=0 fv=1 req=61100000 cur=61100000 base=61100000 pitch=960 wait=0x0
+[gxm-scene] frame 120 yaw=0.000 pitch=0.350 radius=2.082 t=2.017 bone_sway_max=26.658 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=27.291 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] fb f180 draw=0 back=1 front=0 fv=1 req=61100000 cur=61100000 base=61100000 pitch=960 wait=0x0
+[gxm-scene] frame 180 yaw=0.000 pitch=0.350 radius=2.082 t=3.017 bone_sway_max=5.270 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=5.721 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] fb f240 draw=0 back=1 front=0 fv=1 req=61100000 cur=61100000 base=61100000 pitch=960 wait=0x0
+[gxm-scene] frame 240 yaw=0.000 pitch=0.350 radius=2.082 t=4.017 bone_sway_max=5.145 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=5.788 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] fb f300 draw=0 back=1 front=0 fv=1 req=61100000 cur=61100000 base=61100000 pitch=960 wait=0x0
+[gxm-scene] frame 300 yaw=0.000 pitch=0.350 radius=2.082 t=5.017 bone_sway_max=28.358 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=29.958 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] fb f360 draw=0 back=1 front=0 fv=1 req=61100000 cur=61100000 base=61100000 pitch=960 wait=0x0
+[gxm-scene] frame 360 yaw=0.000 pitch=0.350 radius=2.082 t=6.017 bone_sway_max=20.233 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=20.295 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)
+[gxm-scene] fb f420 draw=0 back=1 front=0 fv=1 req=61100000 cur=61100000 base=61100000 pitch=960 wait=0x0
+[gxm-scene] frame 420 yaw=0.000 pitch=0.350 radius=2.082 t=7.017 bone_sway_max=2.209 raw (animation: procedural)
+[gxm-scene] axis gizmo: lines=3 yaw=0.000 pitch=0.350
+[gxm-scene] skin bound: 10363 of 10512 vertices moved, max |delta|=2.969 raw, weights=asset f32 (fixed accepted config), animation=on (procedural)

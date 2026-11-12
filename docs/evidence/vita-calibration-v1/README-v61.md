@@ -29,6 +29,7 @@
 - SHA-256：`f7ccbc419e4beca627e9d3fccbbaf84df1848007433d90f2c6b3ae348929de33`。
 - 产物详情：`v61-artifact-inspect-v1/summary.json`；源码及报告：`v61-final-receipt-v1/`。
 
-**ABGR Fill是否被PSV接受尚未确认**。这是修正请求类型，不是已确认黑屏修复，更不是游戏功能通过。
-退出旧程序覆盖安装后，观察右上角附近绿色小方块并回传v61完整日志；判断顺序仍按[校准说明](README.md)。
+出包时尚未有ABGR Fill实机结果；后续用户已确认绿块可见，f0/f60 Fill/Finish0、1024/1024回读绿色且sentinel0。
+见[原始实机正向记录](capture-v61-v1/README.md)。**2D transfer／该控制块回读／实际显示闭环已成立，但原3D场景仍全黑**。
+不能把它当作3D shader或游戏功能通过。下一步收敛3D链路，暂不再改文件系统或LCD缓冲；判断边界仍按[校准说明](README.md)。
 原v60失败及所有旧包保留，不将本次主机成功改写为旧Fill支持。

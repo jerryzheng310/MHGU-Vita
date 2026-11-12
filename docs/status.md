@@ -12,7 +12,8 @@
 | ARM 归档 | `build/vita-aot-game/switch-1.4-v128/libmhgugame.a`，164,617,476 B，SHA-256 `11e7aa73…`，414 对象，编译 rc 0、零警告，gid 同上 |
 | 生产 ELF | `build/vita-aot-game/production-native-v119/mhgugame-native.elf`，179,401,868 B，SHA-256 `6f6fc294…`；真实 SDK 链接 rc 0，仅为场景诊断入口，不表示原版流程可运行 |
 | 轻量诊断 ELF | `build/vita-aot-game/diagnostic-scene-v128/mhgugame-native.elf`；19,561,828 B，SHA-256 `46b015fd…`；仅gxm_scene／native_gxm／res_screen三个对象，无游戏表／生成代码，编译链接rc0、零警告。**不是完整AOT生产链接验收** |
-| 校准 VPK | `build/vita-vpk/experimental-v101/MHGU-Scene61.vpk`，12,558,401 B，SHA-256 `f7ccbc41…`，TITLE_ID `MHGU00071`，stamp `aot diagnostic-v61`；仅改GPU Fill为目标一致的typed ABGR，Copy仍RAW32；主机检查通过，**实机校准待验，不是游戏画面通过** |
+| 校准 VPK | `build/vita-vpk/experimental-v101/MHGU-Scene61.vpk`，12,558,401 B，SHA-256 `f7ccbc41…`，TITLE_ID `MHGU00071`，stamp `aot diagnostic-v61`；仅改GPU Fill为目标一致的typed ABGR，Copy仍RAW32；主机检查通过；**实机绿块可见且1024/1024回读匹配，2D控制校准成立；原3D场景仍全黑** |
+| Scene61实机状态 | 用户看到绿块，Fill／Finish0，两次1024绿色、sentinel0；该缓冲transfer→回读→实际显示有正向闭环。55次Draw0、CPU identity／tint1仍不证明3D工作，后续集中查3D链路 |
 | Scene60实机状态 | 全黑无绿；Fill请求RAW32被805b0009拒绝、Finish0后标记禁用，正向校准未成立。天空CPU快照identity／tint1正确，不证明GPU消费；不能把无绿归因显示链路 |
 | Scene59成对日志 | PSV仍全黑，模拟器正常；两者55次Draw均0，却同报576清屏采样。当前回读通道不能单独证明实机无光栅输出；缓存改动未解决问题，不认定为根因 |
 | Scene58实机状态 | 问题依旧；交接查询匹配，f0/f60各576采样均为CPUclear，未观察到天空改写采样区。不是全帧零fragment证明，不等于shader已排除或LCD是唯一根因 |
@@ -73,4 +74,4 @@ v53／v54阶段，用户明确旧日志来自模拟器、实机无日志；此�
 | `sceGxmDraw` 返回未公开码 `0x805b001f`（纹理数据指向 `.rodata`）；v34 改 CDRAM 暂存，**读数待回** | 同上 |
 | `sceGxmInitialize` 带 `EXTENDED_FORMAT` 被拒 `0x805b0003`；DEFAULT 下调用 ETC1 纹理初始化直接崩进程 | 同上 |
 
-模拟器、CPU计数、SDK rc0不能替代实机图像。Scene58采样仍CPUclear；Scene59修context ring可见性约定并撤回未证实必需的opaque／启动blackout覆盖，不再叠加stencil或clip猜改。v59实机仍黑，模拟器正常却同报清屏采样，须先校验观测通道与存储契约，不再据此单独排除显示链路。用户已授权Scene60正向校准：GPU写入已知绿色32×32块并回读，CPU snapshot记录天空uniform，不改shader／光栅状态／相机；v60实机Fill请求被UNSUPPORTED拒绝、未写绿；v61只修该请求类型为目标ABGR并保留原Copy，支持情况仍待PSV日志，旧失败不改判。
+模拟器、CPU计数、SDK rc0不能替代实机图像。Scene58采样仍CPUclear；Scene59修context ring可见性约定并撤回未证实必需的opaque／启动blackout覆盖，不再叠加stencil或clip猜改。v59实机仍黑，模拟器正常却同报清屏采样，须先校验观测通道与存储契约，不再据此单独排除显示链路。用户已授权Scene60正向校准：GPU写入已知绿色32×32块并回读，CPU snapshot记录天空uniform，不改shader／光栅状态／相机；v60实机Fill请求被UNSUPPORTED拒绝、未写绿；v61修typed ABGR后实机绿块可见、1024/1024回读一致，2D控制链路成立；原3D仍黑，下一步仅收敛3D路径，不把校准等价游戏通过，旧失败不改判。

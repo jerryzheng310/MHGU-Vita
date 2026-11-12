@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-calibration-v1/capture-v61-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json\nout=Path(\"docs/evidence/vita-calibration-v1/capture-v61-v1\");p=Path(\"debug/aot.log\");b=p.read_bytes();s=p.stat();lines=b.decode(errors=\"replace\").splitlines()\nwith (out/\"psv-aot.log\").open(\"xb\") as f:f.write(b)\nassert b\"aot diagnostic-v61\" in b and b.count(b\"1024 px green=1024 sentinel=0 other=0\")==2 and b.count(b\"calibrated=all1024green\")==2\nkeys=(\"aot diagnostic-\",\"sky uniform\",\"sky vbuf\",\"sky fbuf\",\"sky params\",\"draw f0:\",\"draw f60:\",\"calib f0\",\"calib f60\",\"probe f0: 576\",\"probe f60: 576\")\nr={\"source\":str(p),\"origin\":\"real PSV per user\",\"user_report\":\"\u5b9e\u673a\u7eaf\u9ed1\u4e4b\u4e0b\u53f3\u4e0a\u89d2\u6709\u4e2a\u7eff\u8272\u65b9\u5757\",\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"mtime_ns\":s.st_mtime_ns,\"positive_control\":{\"visible_green_per_user\":True,\"frame0_and60_copy_green\":1024,\"sentinel\":0,\"fill_and_finish_rc\":0},\"assessment\":\"This control rectangle has positive evidence of GPU transfer write/readback and physical visible presentation. 55 successful Draw submissions and CPU identity/tint snapshots do not establish working 3D shader execution. Original scene remains visually black; do not reopen filesystem/LCD guesses or claim all-frame zero fragments.\",\"selected_lines\":[x for x in lines if any(k in x for k in keys)]}\nwith (out/\"provenance.json\").open(\"x\") as f:json.dump(r,f,indent=2,ensure_ascii=False)\nprint(json.dumps(r,indent=2,ensure_ascii=False))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 16017,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-12T09:22:53.135625Z",
+  "finished_utc": "2026-11-12T09:22:53.165442Z",
+  "elapsed_seconds": 0.029407,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 3279,
+    "sha256": "34a0b8195cec8fb5c9ba190163bbdd7af04810b2e2666b4f7ee1b98cc02829cb"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

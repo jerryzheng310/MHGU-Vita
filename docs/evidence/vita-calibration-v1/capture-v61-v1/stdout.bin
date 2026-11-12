@@ -1,0 +1,42 @@
+{
+  "source": "debug/aot.log",
+  "origin": "real PSV per user",
+  "user_report": "实机纯黑之下右上角有个绿色方块",
+  "bytes": 37005,
+  "sha256": "8ab412217c5ce0e90182890b973a92a83a7dd38d8b08089415a412c301cbce50",
+  "mtime_ns": 1794475145743785878,
+  "positive_control": {
+    "visible_green_per_user": true,
+    "frame0_and60_copy_green": 1024,
+    "sentinel": 0,
+    "fill_and_finish_rc": 0
+  },
+  "assessment": "This control rectangle has positive evidence of GPU transfer write/readback and physical visible presentation. 55 successful Draw submissions and CPU identity/tint snapshots do not establish working 3D shader execution. Original scene remains visually black; do not reopen filesystem/LCD guesses or claim all-frame zero fragments.",
+  "selected_lines": [
+    "[aot-main] aot diagnostic-v61 scene probe (FROZEN accepted binding:",
+    "[gxm-scene] sky uniform f0: vbuf=70200000 fbuf=70180000 upload=16/4 defaultUniformBufferSize vprog=64 fprog=16 (raw, no unit assumed)",
+    "[gxm-scene] sky vbuf f0 w[0..3]=3f800000 00000000 00000000 00000000",
+    "[gxm-scene] sky vbuf f0 w[4..7]=00000000 3f800000 00000000 00000000",
+    "[gxm-scene] sky vbuf f0 w[8..11]=00000000 00000000 3f800000 00000000",
+    "[gxm-scene] sky vbuf f0 w[12..15]=00000000 00000000 00000000 3f800000",
+    "[gxm-scene] sky fbuf f0 w[0..3]=3f800000 3f800000 3f800000 3f800000",
+    "[gxm-scene] sky params: mvp type=0x0 res=0; tint type=0x0 res=0 (read-only)",
+    "[gxm-scene] draw f0: totalCalls=55 successCalls=55 indexCount=318673 skyCalls=1 skyIndexCount=6 lastRc=0x0 skyVert=70126000 skyIndex=70126090",
+    "[gxm-scene] calib f0: GPU fill rc=0x0 finish=0x0 color=FF00FF00 format=U8U8U8U8_ABGR/0x00060000 (requested) base=61100000 draw=0 x=896 y=0 32x32 stride=3840 (back only)",
+    "[gxm-scene] calib f0 readback: 1024 px green=1024 sentinel=0 other=0 hash=b372adc5 (plain 32-bit mix, not CRC) first=ff00ff00 centre=ff00ff00",
+    "[gxm-scene] calib f0: calibrated=all1024green",
+    "[gxm-scene] probe f0: 576 px bg=0x1E1E1E1E:576 blackRGB:0 other:0",
+    "[gxm-scene] sky uniform f60: vbuf=70295878 fbuf=701cdcf8 upload=16/4 defaultUniformBufferSize vprog=64 fprog=16 (raw, no unit assumed)",
+    "[gxm-scene] sky vbuf f60 w[0..3]=3f800000 00000000 00000000 00000000",
+    "[gxm-scene] sky vbuf f60 w[4..7]=00000000 3f800000 00000000 00000000",
+    "[gxm-scene] sky vbuf f60 w[8..11]=00000000 00000000 3f800000 00000000",
+    "[gxm-scene] sky vbuf f60 w[12..15]=00000000 00000000 00000000 3f800000",
+    "[gxm-scene] sky fbuf f60 w[0..3]=3f800000 3f800000 3f800000 3f800000",
+    "[gxm-scene] sky params: mvp type=0x0 res=0; tint type=0x0 res=0 (read-only)",
+    "[gxm-scene] draw f60: totalCalls=55 successCalls=55 indexCount=318673 skyCalls=1 skyIndexCount=6 lastRc=0x0 skyVert=70126000 skyIndex=70126090",
+    "[gxm-scene] calib f60: GPU fill rc=0x0 finish=0x0 color=FF00FF00 format=U8U8U8U8_ABGR/0x00060000 (requested) base=61100000 draw=0 x=896 y=0 32x32 stride=3840 (back only)",
+    "[gxm-scene] calib f60 readback: 1024 px green=1024 sentinel=0 other=0 hash=b372adc5 (plain 32-bit mix, not CRC) first=ff00ff00 centre=ff00ff00",
+    "[gxm-scene] calib f60: calibrated=all1024green",
+    "[gxm-scene] probe f60: 576 px bg=0x1E1E1E1E:576 blackRGB:0 other:0"
+  ]
+}
