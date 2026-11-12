@@ -267,7 +267,16 @@ typedef enum GxmSceneStatus {
  * frame after EndScene+sceGxmFinish and before its first SetFrameBuf.  Frames 0/60 copy that
  * block into the existing probe block and report real readback counts; fill/copy failures
  * carry the real SDK rc and never fabricate a pixel.  This is a calibration marker, not
- * original UI/game acceptance.  The pack layout and all inputs above are unchanged. */
+ * original UI/game acceptance.  The pack layout and all inputs above are unchanged.
+ * v61: comment only, no ABI change.  The calibration fill now states the typed destination
+ * layout of the BACK colour surface, SCE_GXM_TRANSFER_FORMAT_U8U8U8U8_ABGR (0x00060000,
+ * A8B8G8R8), instead of RAW32; v60's RAW32 request returned 0x805b0009 UNSUPPORTED on the
+ * device and is not re-described as supported.  The colour word stays 0xFF00FF00 (opaque
+ * green in that layout).  Every sceGxmTransferCopy stays RAW32 -- the 32-bit word view of the
+ * same surface -- so the frames 0/60 readback words, the fill/copy rc handling, the
+ * disable/pending state, the pre-publication timing, ownership, probe and uniform snapshots
+ * are unchanged.  This is a correctly typed request, not proof that the device accepts it;
+ * only the log and any readback can say.  The pack ABI above is unchanged. */
 GxmSceneStatus gxm_scene_show(const GxmScenePack *pack);
 
 /* v56/v57: the last refusal recorded by gxm_scene_show(), cleared at its start.  The buffer

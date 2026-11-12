@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json\nout=Path(\"docs/evidence/vita-calibration-v1/v61-final-receipt-v1\");R=[]\nfor rel in (\"src/platform/vita/gxm_scene.c\",\"src/platform/vita/gxm_scene.h\",\"src/platform/vita/aot_main.c\",\"src/platform/vita/debug_ui_gxp.h\",\"build/vita-aot-game/switch-1.4-v128/libmhgugame.a\",\"build/vita-aot-game/diagnostic-scene-v128/mhgugame-native.elf\"):\n p=Path(rel);s=p.stat();h=hashlib.sha256()\n with p.open(\"rb\") as f:\n  while b:=f.read(1024*1024):h.update(b)\n x={\"path\":rel,\"bytes\":s.st_size,\"sha256\":h.hexdigest(),\"mtime_ns\":s.st_mtime_ns};R.append(x)\n if rel==\"src/platform/vita/gxm_scene.c\":assert x[\"sha256\"]==\"6706038d1c61fa99019c2d43e37841f91dd8ce8b32dbe0bb5a314acdbe1ba383\"\n if rel.endswith((\"libmhgugame.a\",\"mhgugame-native.elf\")):print(json.dumps(x))\np=Path(\"/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts/7e6ab1a0-a275-4af6-84d8-aeaf101dff6b_heavy_output.md\");b=p.read_bytes()\nwith (out/\"source-report.md\").open(\"xb\") as f:f.write(b)\nR.append({\"source\":str(p),\"copy\":str(out/\"source-report.md\"),\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest()})\np=Path(\"build/vita-aot-game/diagnostic-scene-v128/link-report.json\")\nwith (out/\"link-report.json\").open(\"xb\") as f:f.write(p.read_bytes())\nwith (out/\"receipt.json\").open(\"x\") as f:json.dump(R,f,indent=2)\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-12T09:12:38.092765Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

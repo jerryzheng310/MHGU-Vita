@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json\nout=Path(\"docs/evidence/vita-calibration-v1/capture-v60-v1\");p=Path(\"debug/aot.log\");b=p.read_bytes();s=p.stat()\nwith (out/\"psv-aot.log\").open(\"xb\") as f:f.write(b)\nlines=b.decode(errors=\"replace\").splitlines();keys=(\"aot diagnostic-\",\"sky uniform\",\"sky vbuf\",\"sky fbuf\",\"sky params\",\"calib f0:\",\"calib f0 unavailable\", \"calib f60:\")\nr={\"source\":str(p),\"origin\":\"real PSV per user\",\"user_report\":\"\u5b9e\u673a\u4f9d\u65e7\u662f\u5168\u9ed1\uff0c\u6ca1\u770b\u5230\u7eff\u8272\u5757\",\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"mtime_ns\":s.st_mtime_ns,\"selected_lines\":[x for x in lines if any(k in x for k in keys)],\"assessment\":\"Fill request RAW32 rejected rc805b0009, Finish0 and marker disabled. No successful control fill/readback; absence of green cannot establish a presentation failure. CPU sky words show identity and all-one tint, not GPU consumption proof.\"}\nwith (out/\"provenance.json\").open(\"x\") as f:json.dump(r,f,indent=2,ensure_ascii=False)\nD=Path(\"build/vita-scene/calibration-v1/before-abgr-fill\");D.mkdir(parents=True,exist_ok=False);R=[]\nfor rel in (\"src/platform/vita/gxm_scene.c\",\"src/platform/vita/gxm_scene.h\",\"src/platform/vita/aot_main.c\",\"docs/status.md\",\"docs/graphics.md\",\"docs/textures.md\"):\n p=Path(rel);b=p.read_bytes();s=p.stat();t=D/rel;t.parent.mkdir(parents=True,exist_ok=True)\n with t.open(\"xb\") as f:f.write(b)\n R.append({\"path\":rel,\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"mtime_ns\":s.st_mtime_ns,\"snapshot\":str(t)})\nwith (D/\"manifest.json\").open(\"x\") as f:json.dump(R,f,indent=2)\nprint(json.dumps(r,indent=2,ensure_ascii=False))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-12T08:57:27.521893Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

@@ -1,0 +1,57 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-calibration-v1/v61-vpk-v1",
+  "argv": [
+    "python3",
+    "tools/vita/pack_diagnostic_vpk.py",
+    "--eboot",
+    "build/vita-vpk/experimental-v101/eboot.bin",
+    "--sfo",
+    "build/vita-vpk/experimental-v101/sce_sys/param.sfo",
+    "--old-title",
+    "MHGU Vita Scene Probe60",
+    "--new-title",
+    "MHGU Vita Scene Probe61",
+    "--out",
+    "build/vita-vpk/experimental-v101/MHGU-Scene61.vpk",
+    "--gate",
+    "aot diagnostic-v61",
+    "--gate",
+    "v61 typed ABGR8888 GPU fill",
+    "--gate",
+    "format=U8U8U8U8_ABGR/0x%08x (requested)",
+    "--gate",
+    "calibrated=%s",
+    "--gate",
+    "sky uniform f%u:",
+    "--gate",
+    "frame not published"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 13831,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-12T09:11:26.984393Z",
+  "finished_utc": "2026-11-12T09:11:28.098323Z",
+  "elapsed_seconds": 1.113517,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 421,
+    "sha256": "1e22e89ad3d3ea3548b2bc876deb2abe4b1f5fc791a2d4555a0e6e8a30311568"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

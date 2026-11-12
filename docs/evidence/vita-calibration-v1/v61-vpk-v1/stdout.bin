@@ -1,0 +1,9 @@
+gate 'aot diagnostic-v61': 1
+gate 'v61 typed ABGR8888 GPU fill': 1
+gate 'format=U8U8U8U8_ABGR/0x%08x (requested)': 1
+gate 'calibrated=%s': 1
+gate 'sky uniform f%u:': 1
+gate 'frame not published': 3
+title patched: 'MHGU Vita Scene Probe60' -> 'MHGU Vita Scene Probe61' (2 entries)
+vpk build/vita-vpk/experimental-v101/MHGU-Scene61.vpk 12558401 bytes
+sha256 f7ccbc419e4beca627e9d3fccbbaf84df1848007433d90f2c6b3ae348929de33

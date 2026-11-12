@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-calibration-v1/v61-source-contract-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport re,json,hashlib,subprocess\nsrc=Path(\"src/platform/vita/gxm_scene.c\").read_text();old=Path(\"build/vita-scene/calibration-v1/before-abgr-fill/src/platform/vita/gxm_scene.c\").read_text()\ndef call(s,name):return re.findall(r\"\\b\"+name+r\"\\([^;]*?\\);\",s)\nfill=call(src,\"sceGxmTransferFill\");assert len(fill)==1 and \"SCE_GXM_TRANSFER_FORMAT_U8U8U8U8_ABGR\" in fill[0]\nassert call(src,\"sceGxmTransferCopy\")==call(old,\"sceGxmTransferCopy\") and len(call(src,\"sceGxmTransferCopy\"))==2\nassert \"aot diagnostic-v61\" in Path(\"src/platform/vita/aot_main.c\").read_text()\nassert src.count(\"sceDisplaySetFrameBuf(NULL,\")==1\nfor block in (\"VDM\",\"VERTEX\",\"FRAGMENT\",\"USSE\"):assert f\"cfg.blocks[NGX_BLOCK_{block}].type = SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE;\" in src\nassert \"cfg.init.parameterBufferSize = 0x100000;\" in src and \"MHGU_RENDER_MSAA, NULL,\" in src\nfor forbidden in (\"sceGxmSetFrontStencilFunc(\",\"sceGxmSetBackStencilFunc(\",\"sceGxmSetRegionClip(\",\"sceGxmSetViewportEnable(\",\"sceGxmColorSurfaceSetClip(\"):assert forbidden not in src\nsubprocess.run([\"git\",\"diff\",\"--exit-code\",\"HEAD\",\"--\",\"tools/mhxx/tex_gxm.py\",\"tools/mhxx/ubc_pack.py\",\"src/platform/vita/debug_ui_gxp.h\",\"src/platform/vita/native_gxm.c\",\"src/platform/vita/native_gxm.h\"],check=True)\nr=json.loads(Path(\"docs/evidence/vita-ubc-hardware-v1/final-receipt-v1/receipt.json\").read_text());x=next(x for x in r if x.get(\"path\")==\"src/platform/vita/scene_pack_data.h\");h=hashlib.sha256()\nwith Path(x[\"path\"]).open(\"rb\") as f:\n while b:=f.read(1024*1024):h.update(b)\nassert h.hexdigest()==x[\"sha256\"]\nprint(\"PASS: Fill typed ABGR only; both Copy calls exactly unchanged; native provider/GXP/assets/state unchanged; v61 stamp. Actual driver acceptance is not established.\")\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 11195,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-12T09:00:55.801126Z",
+  "finished_utc": "2026-11-12T09:00:56.134697Z",
+  "elapsed_seconds": 0.333159,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 163,
+    "sha256": "e31a37bb51924c90f9c2b0b03d6d46f5f2a6c3b9ec6395388fed8f3d9c7d5f0f"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

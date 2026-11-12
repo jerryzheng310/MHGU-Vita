@@ -1,0 +1,29 @@
+{
+  "source": "debug/aot.log",
+  "origin": "real PSV per user",
+  "user_report": "实机依旧是全黑，没看到绿色块",
+  "bytes": 38719,
+  "sha256": "f5fdcbf613fd56a11e214e2f87d23200b66a0a114316670a891cb4ba93999f16",
+  "mtime_ns": 1794473708905829984,
+  "selected_lines": [
+    "[aot-main] aot diagnostic-v60 scene probe (FROZEN accepted binding:",
+    "[gxm-scene] sky uniform f0: vbuf=70200000 fbuf=70180000 upload=16/4 defaultUniformBufferSize vprog=64 fprog=16 (raw, no unit assumed)",
+    "[gxm-scene] sky vbuf f0 w[0..3]=3f800000 00000000 00000000 00000000",
+    "[gxm-scene] sky vbuf f0 w[4..7]=00000000 3f800000 00000000 00000000",
+    "[gxm-scene] sky vbuf f0 w[8..11]=00000000 00000000 3f800000 00000000",
+    "[gxm-scene] sky vbuf f0 w[12..15]=00000000 00000000 00000000 3f800000",
+    "[gxm-scene] sky fbuf f0 w[0..3]=3f800000 3f800000 3f800000 3f800000",
+    "[gxm-scene] sky params: mvp type=0x0 res=0; tint type=0x0 res=0 (read-only)",
+    "[gxm-scene] calib f0: GPU fill rc=0x805b0009 finish=0x0 color=FF00FF00 base=61100000 draw=0 x=896 y=0 32x32 stride=3840 (back only)",
+    "[gxm-scene] calib f0 unavailable: fill rc=0x805b0009 finish=0; no marker is claimed and later fills are disabled, the world continues",
+    "[gxm-scene] sky uniform f60: vbuf=70295878 fbuf=701cdcf8 upload=16/4 defaultUniformBufferSize vprog=64 fprog=16 (raw, no unit assumed)",
+    "[gxm-scene] sky vbuf f60 w[0..3]=3f800000 00000000 00000000 00000000",
+    "[gxm-scene] sky vbuf f60 w[4..7]=00000000 3f800000 00000000 00000000",
+    "[gxm-scene] sky vbuf f60 w[8..11]=00000000 00000000 3f800000 00000000",
+    "[gxm-scene] sky vbuf f60 w[12..15]=00000000 00000000 00000000 3f800000",
+    "[gxm-scene] sky fbuf f60 w[0..3]=3f800000 3f800000 3f800000 3f800000",
+    "[gxm-scene] sky params: mvp type=0x0 res=0; tint type=0x0 res=0 (read-only)",
+    "[gxm-scene] calib f60: fills disabled after an earlier fill error; no green marker is claimed"
+  ],
+  "assessment": "Fill request RAW32 rejected rc805b0009, Finish0 and marker disabled. No successful control fill/readback; absence of green cannot establish a presentation failure. CPU sky words show identity and all-one tint, not GPU consumption proof."
+}

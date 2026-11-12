@@ -171,6 +171,21 @@
  *     publication and leaves the existing pending/retain path to keep the blocks.
  *   * gs_draw_sky also snapshots the 16+4 uploaded default-uniform words and the raw program
  *     default-uniform-buffer sizes on frames 0/60; nothing about the upload changes.
+ *
+ * v61 (aot diagnostic-v61) -- calibration request typing only, no renderer input change:
+ *   * v60 asked the transfer engine to fill with SCE_GXM_TRANSFER_FORMAT_RAW32 and the device
+ *     returned 0x805b0009 (SCE_GXM_ERROR_UNSUPPORTED) for that request; no green was observed.
+ *     That rc is kept as a failed RAW32 request, not retroactively reported as support.
+ *   * the only behavioural change: gs_calibration_pre_present() now passes
+ *     SCE_GXM_TRANSFER_FORMAT_U8U8U8U8_ABGR (0x00060000) to sceGxmTransferFill, i.e. the typed
+ *     layout of the BACK colour surface created with SCE_GXM_COLOR_FORMAT_A8B8G8R8.  The
+ *     colour word stays 0xFF00FF00, which in A8B8G8R8 is opaque green.
+ *   * every sceGxmTransferCopy stays RAW32 unchanged (a plain 32-bit word view of that
+ *     surface), so the frames 0/60 readback, its compares and its counts are the same words.
+ *     The fill/finish error handling, disable flags, pending state, pre-publication timing,
+ *     ownership, pixel probe and uniform snapshots are unchanged.
+ *   * the fill log prints the requested format, not a driver-read one: this revision is a
+ *     correctly typed request, not a claim that the device accepts the fill.
  */
 #include <psp2/ctrl.h>
 #include <psp2/display.h>
@@ -2842,13 +2857,19 @@ static void gs_probe_pixels(unsigned int frame, unsigned int draw_idx,
     }
 }
 
-/* v60: calibration only.  The GPU transfer engine fills a fixed 32x32 bright-green block in
- * the current BACK colour block after EndScene+sceGxmFinish and before that buffer is
- * published.  It is a visible marker for the user, not game/UI acceptance.  A failed fill
- * disables only later fills; a failed finish stops the frame before publication and leaves
- * the transfer pending for the existing teardown quiesce/retain path.  Frames 0/60 also copy
- * the block into the existing 4 KiB probe block and read that mapping back; a failed copy
- * disables only this readback.  No pixel is fabricated and no CPU colour write is used. */
+/* v60/v61: calibration only.  The GPU transfer engine fills a fixed 32x32 bright-green block
+ * in the current BACK colour block after EndScene+sceGxmFinish and before that buffer is
+ * published.  It is a visible marker for the user, not game/UI acceptance.  v61 requests the
+ * fill with the typed destination layout of that surface -- the BACK colour block is created
+ * as SCE_GXM_COLOR_FORMAT_A8B8G8R8, so the request is
+ * SCE_GXM_TRANSFER_FORMAT_U8U8U8U8_ABGR (0x00060000) instead of v60's RAW32, whose device
+ * request returned 0x805b0009 UNSUPPORTED.  The colour word stays 0xFF00FF00 (A=FF,R=00,
+ * G=FF,B=00 in that layout: opaque green).  The frames 0/60 readback keeps
+ * sceGxmTransferCopy in RAW32 -- a plain 32-bit word view of the same surface -- so the
+ * compared words and their counts do not change.  A failed fill disables only later fills; a
+ * failed finish stops the frame before publication and leaves the transfer pending for the
+ * existing teardown quiesce/retain path; a failed copy disables only this readback.  No pixel
+ * is fabricated and no CPU colour write is used. */
 static int gs_calibration_pre_present(unsigned int frame, unsigned int draw_idx,
                                       void *back_base) {
     const uint32_t green = 0xFF00FF00u;
@@ -2865,16 +2886,22 @@ static int gs_calibration_pre_present(unsigned int frame, unsigned int draw_idx,
 
     if (s_calib_fill_enabled) {
         s_probe_transfer_pending = true;
-        fill_rc = sceGxmTransferFill(green, SCE_GXM_TRANSFER_FORMAT_RAW32, back_base, x, y, w,
-                                     h, (int32_t)(GS_W * 4u), NULL, 0u, NULL);
+        /* v61: the destination is an A8B8G8R8 colour surface, so the fill request states that
+         * typed format.  The word 0xFF00FF00 is A=FF,R=00,G=FF,B=00 there, i.e. opaque green;
+         * the fill request itself is the only change, nothing is read back from the driver's
+         * interpretation of it. */
+        fill_rc = sceGxmTransferFill(green, SCE_GXM_TRANSFER_FORMAT_U8U8U8U8_ABGR,
+                                     back_base, x, y, w, h, (int32_t)(GS_W * 4u), NULL, 0u,
+                                     NULL);
         finish_rc = sceGxmTransferFinish();
         if (finish_rc == 0) {
             s_probe_transfer_pending = false;
         }
         if (log_now || fill_rc != 0 || finish_rc != 0) {
             gs_log("[gxm-scene] calib f%u: GPU fill rc=0x%x finish=0x%x color=FF00FF00 "
-                   "base=%08x draw=%u x=%u y=%u %ux%u stride=%u (back only)", frame,
-                   (unsigned)fill_rc, (unsigned)finish_rc,
+                   "format=U8U8U8U8_ABGR/0x%08x (requested) base=%08x draw=%u x=%u y=%u "
+                   "%ux%u stride=%u (back only)", frame, (unsigned)fill_rc,
+                   (unsigned)finish_rc, (unsigned)SCE_GXM_TRANSFER_FORMAT_U8U8U8U8_ABGR,
                    (unsigned)(uintptr_t)back_base, draw_idx, x, y, w, h,
                    (unsigned)(GS_W * 4u));
         }

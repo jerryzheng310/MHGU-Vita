@@ -1,4 +1,4 @@
-// Diagnostic v60 -- the same accepted binding, on the native integrated scene.
+// Diagnostic v61 -- the same accepted binding, on the native integrated scene.
 //
 // Actor: all 10,512 mesh0 vertices keep their original f32 asset weights, direct node rows
 // and own-vertex pivot table; bone edges are measured-only and the pose chain is unchanged.
@@ -181,9 +181,11 @@ int main(void)
 {
     GxmSceneStatus st;
 
-    aot_log("[aot-main] aot diagnostic-v60 scene probe (FROZEN accepted binding:\n");
+    aot_log("[aot-main] aot diagnostic-v61 scene probe (FROZEN accepted binding:\n");
     aot_log("[aot-main] CALIBRATION ONLY: green square x896 y0 32x32 GPU transfer fill; not "
             "original UI/game acceptance\n");
+    aot_log("[aot-main] v61 typed ABGR8888 GPU fill; readback remains RAW32; v60 RAW32 "
+            "request rejected; not original UI/game acceptance\n");
     aot_log("[aot-main] v60: fill is written to the current BACK before publication every "
             "frame; frames 0/60 GPU-read it back; v59 binding unchanged.\n");
     aot_log("[aot-main] v59: four GXM context rings USER_RW_UNCACHE, HOST USER_RW;\n");

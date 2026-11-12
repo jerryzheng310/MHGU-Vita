@@ -1,0 +1,41 @@
+{
+  "vpk": "build/vita-vpk/experimental-v101/MHGU-Scene61.vpk",
+  "bytes": 12558401,
+  "sha256": "f7ccbc419e4beca627e9d3fccbbaf84df1848007433d90f2c6b3ae348929de33",
+  "eboot_bytes": 19611706,
+  "eboot_sha256": "c07022975b2b1ef6223ae9498799e9b0689dc01354aa35e9b150c4ade3318daa",
+  "zip_crc_ok": true,
+  "members": [
+    "sce_sys/param.sfo",
+    "eboot.bin"
+  ],
+  "zip_compression": {
+    "sce_sys/param.sfo": {
+      "method": 8,
+      "original": 912,
+      "compressed": 367
+    },
+    "eboot.bin": {
+      "method": 8,
+      "original": 19611706,
+      "compressed": 12557808
+    }
+  },
+  "title_id": "MHGU00071",
+  "sfo_differences": [
+    "STITLE",
+    "TITLE"
+  ],
+  "archive_objects": 414,
+  "compiler_warnings": 0,
+  "entry_warnings": 0,
+  "archive_members_linked": [
+    "gxm_scene.o",
+    "native_gxm.o",
+    "res_screen.o"
+  ],
+  "native_blob_in_elf": true,
+  "native_blob_sha256": "d1ccec9f60f6336f93c66b187260026a4784b40b87f5333df79475b2509a7454",
+  "calibration_change": "Fill requests U8U8U8U8_ABGR 0x00060000; every Copy RAW32 unchanged; green/location/size/fences/ownership/rendering state unchanged",
+  "hardware_result": "not measured; v60 RAW32 Fill rejected805b0009. Native ABGR request not yet confirmed on PSV."
+}
