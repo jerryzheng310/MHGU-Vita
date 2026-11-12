@@ -1,0 +1,56 @@
+[
+  {
+    "source": "build/vita-aot-game/diagnostic-scene-v124/link-report.json",
+    "copy": "docs/evidence/vita-scanout-hardware-v1/final-receipt-v1/link-report.json",
+    "bytes": 15112,
+    "sha256": "a89f53bca54df93e4fc5716aa5a0c5bd7009be9e1f5cf8728cb9d25f76cb185a"
+  },
+  {
+    "source": "/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts/0032f146-d7dc-41c6-94cf-4aab94f45656_heavy_output.md",
+    "copy": "docs/evidence/vita-scanout-hardware-v1/final-receipt-v1/readonly-review.md",
+    "bytes": 3331,
+    "sha256": "6b3383a6067c086c01be457ddef3b9f1593d165847fe69fec6e44d973721016d"
+  },
+  {
+    "source": "/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts/b79d3959-3acb-41fc-b6bf-0a90125628d1_heavy_output.md",
+    "copy": "docs/evidence/vita-scanout-hardware-v1/final-receipt-v1/implementation.md",
+    "bytes": 1707,
+    "sha256": "dfd7cd63b3fd775cfd3243de8874d8d59c4af6c42c4b5c37d3615afcf33816c5"
+  },
+  {
+    "path": "src/platform/vita/gxm_scene.c",
+    "bytes": 155746,
+    "sha256": "f8dc35b80473a2b24b57eb97d7686303a1e29f64d04b8024ba9080fabb93f8bd",
+    "mtime_ns": 1794446779436263743
+  },
+  {
+    "path": "src/platform/vita/gxm_scene.h",
+    "bytes": 16112,
+    "sha256": "ca26f34bb1c636bdf821b609d6a5e62f0c36f3cc484799c15d32d09a8630e279",
+    "mtime_ns": 1794446825682260374
+  },
+  {
+    "path": "src/platform/vita/aot_main.c",
+    "bytes": 10166,
+    "sha256": "17ca2c9488a29b91fbd0e8782a0577fe0b90a3698b16d05a98877330685fff7d",
+    "mtime_ns": 1794446811047261440
+  },
+  {
+    "path": "src/platform/vita/res_screen.c",
+    "bytes": 11831,
+    "sha256": "f4892c0a3f142f6120e5080e9205ea869b95d81dbf3cd76048268fffe239c360",
+    "mtime_ns": 1794446800956262175
+  },
+  {
+    "path": "build/vita-aot-game/switch-1.4-v124/libmhgugame.a",
+    "bytes": 164601920,
+    "sha256": "fb3f7ad76102e18e405356ddf4e8955de660d22ea9861b79ce35844235010e5a",
+    "mtime_ns": 1794447669786358450
+  },
+  {
+    "path": "build/vita-aot-game/diagnostic-scene-v124/mhgugame-native.elf",
+    "bytes": 19554340,
+    "sha256": "3d5bea48b601feca43868e958665420913102e81cb8e524dd787d5c2d4cab459",
+    "mtime_ns": 1794447706406013542
+  }
+]

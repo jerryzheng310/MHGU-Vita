@@ -1,0 +1,30 @@
+[
+  {
+    "path": "src/platform/vita/gxm_scene.c",
+    "bytes": 151875,
+    "sha256": "6dd83f5578be4b623be2c02e4ef761e6ddcf63f82a0f59cf00bc6260cb7ab96b",
+    "mtime_ns": 1794435569895080436,
+    "snapshot": "build/vita-scene/scanout-hardware-v1/before-fix/src/platform/vita/gxm_scene.c"
+  },
+  {
+    "path": "src/platform/vita/gxm_scene.h",
+    "bytes": 15777,
+    "sha256": "438f3e991e6e4500b5e21c3576a3c1c9afe4b03219fb2ebdcc4e16cbf9ddf384",
+    "mtime_ns": 1794435216678106170,
+    "snapshot": "build/vita-scene/scanout-hardware-v1/before-fix/src/platform/vita/gxm_scene.h"
+  },
+  {
+    "path": "src/platform/vita/aot_main.c",
+    "bytes": 10060,
+    "sha256": "2fe68059a4854b6356dd0b432ae8269a9c091302cb175d5c5d160852a471ffae",
+    "mtime_ns": 1794435092360115228,
+    "snapshot": "build/vita-scene/scanout-hardware-v1/before-fix/src/platform/vita/aot_main.c"
+  },
+  {
+    "path": "src/platform/vita/res_screen.c",
+    "bytes": 11630,
+    "sha256": "569507ee539b093c27cf780e35d61c92e285f142720b90cd0c1070da72c5de0f",
+    "mtime_ns": 1794436448301016438,
+    "snapshot": "build/vita-scene/scanout-hardware-v1/before-fix/src/platform/vita/res_screen.c"
+  }
+]

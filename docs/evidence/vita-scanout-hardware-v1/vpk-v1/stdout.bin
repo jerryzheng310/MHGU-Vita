@@ -1,0 +1,8 @@
+gate 'aot diagnostic-v57': 1
+gate 'LCD colour=CDRAM contiguous': 1
+gate 'SetFrameBuf phase=display': 1
+gate 'GXM-block-swizzled offline': 1
+gate 'no white substitute': 2
+title patched: 'MHGU Vita Scene Probe56' -> 'MHGU Vita Scene Probe57' (2 entries)
+vpk build/vita-vpk/experimental-v97/MHGU-Scene57.vpk 12549535 bytes
+sha256 78fba36df4391ba4ad2f4b3822fd7c52204cb007e9a2aea0bbc3572a5413dc99

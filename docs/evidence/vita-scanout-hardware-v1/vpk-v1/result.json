@@ -1,0 +1,55 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-scanout-hardware-v1/vpk-v1",
+  "argv": [
+    "python3",
+    "tools/vita/pack_diagnostic_vpk.py",
+    "--eboot",
+    "build/vita-vpk/experimental-v97/eboot.bin",
+    "--sfo",
+    "build/vita-vpk/experimental-v97/sce_sys/param.sfo",
+    "--old-title",
+    "MHGU Vita Scene Probe56",
+    "--new-title",
+    "MHGU Vita Scene Probe57",
+    "--out",
+    "build/vita-vpk/experimental-v97/MHGU-Scene57.vpk",
+    "--gate",
+    "aot diagnostic-v57",
+    "--gate",
+    "LCD colour=CDRAM contiguous",
+    "--gate",
+    "SetFrameBuf phase=display",
+    "--gate",
+    "GXM-block-swizzled offline",
+    "--gate",
+    "no white substitute"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1286144,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-12T01:42:06.445160Z",
+  "finished_utc": "2026-11-12T01:42:07.562002Z",
+  "elapsed_seconds": 1.116267,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 392,
+    "sha256": "aeeb9c9763ba8fa8f61d5fff688ef9120cd48a45b89ec0e71c608c1d09fdb5bd"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

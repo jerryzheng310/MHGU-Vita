@@ -25,8 +25,10 @@ BC4/BC5/BC7不包含在当前场景支持范围。
   透明规则不是“所有BC3都混合”；完整材质alpha／雾／光照、mip过滤等仍未还原。
 - Scene55实机失败后显示的“ROMFS IS EMPTY”是旧预烘焙错误图，入口没有ROMFS检查。
   Scene56错误屏真正渲染传入的阶段／纹理／SDK rc，本地校验注明未调用SDK。
-- Scene56的46张图已过离线块保留、几何／绑定不变、Vita编译链接与VPK检查，**新GPU采样仍待实机确认**。
-  详见[实机UBC证据](evidence/vita-ubc-hardware-v1/README.md)。以下容量账保留原口径；§7以后是历史探针记录，不是当前实现规范。
+- Scene56实机46张Swizzled初始化均0，暂存地址正确，但LCD提交因物理不连续失败、0帧呈现；不能据描述符成功验收纹理画面。
+  Scene57只修CDRAM扫描输出及错误屏输入，纹理／header／pack的hash与v56相同；**图像仍待实机确认**。
+  见[扫描输出证据](evidence/vita-scanout-hardware-v1/README.md)、[UBC证据](evidence/vita-ubc-hardware-v1/README.md)。
+  以下容量账保留原口径；§7以后是历史探针记录，不是当前实现规范。
 
 ## 1. 结论
 

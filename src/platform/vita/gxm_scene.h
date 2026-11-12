@@ -242,12 +242,17 @@ typedef enum GxmSceneStatus {
  * meshes -- one chain, not two.
  *
  * v56: a refusal keeps one read-only detail string (SDK code first, then tex index/name and
- * stage) for the on-screen diagnostic; see gxm_scene_last_failure(). */
+ * stage) for the on-screen diagnostic; see gxm_scene_last_failure().
+ * v57: only the LCD colour block is CDRAM, rounded to 0x200000; texture/geometry blocks stay
+ * USER_RW_UNCACHE.  A colour alloc/map or SetFrameBuf refusal records its real rc and the
+ * block type/base/pitch/size. */
 GxmSceneStatus gxm_scene_show(const GxmScenePack *pack);
 
-/* v56: the last refusal recorded by gxm_scene_show(), cleared at its start.  The buffer is
- * static and read-only to the caller; it always returns a non-NULL honest fallback when no
- * texture/layout/bounds/init failure was recorded.  It never reports the ROMFS image state. */
+/* v56/v57: the last refusal recorded by gxm_scene_show(), cleared at its start.  The buffer
+ * is static and read-only to the caller; it always returns a non-NULL honest fallback when
+ * no colour CDRAM alloc/map, texture/layout/bounds/init or SetFrameBuf failure was recorded.
+ * It survives teardown so res_screen_show() can render the real SDK rc.  It never reports
+ * the ROMFS image state. */
 const char *gxm_scene_last_failure(void);
 
 #endif /* MHGU_GXM_SCENE_H */

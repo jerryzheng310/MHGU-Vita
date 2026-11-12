@@ -1,0 +1,34 @@
+[
+  {
+    "source": "debug/aot.log",
+    "origin": "PSV, per user identification",
+    "snapshot": "docs/evidence/vita-scanout-hardware-v1/capture-v1/psv-aot.log",
+    "bytes": 28727,
+    "sha256": "56a8ab147c33c4d473036982c40914b68864da6d800b7356c666156f88384d12",
+    "mtime_ns": 1794446010383319774,
+    "texture_init_count": 46,
+    "texture_init_nonzero": [],
+    "selected_lines": [
+      "[aot-main] aot diagnostic-v56 scene probe (FROZEN accepted binding:",
+      "[gxm-scene] set frame buffer rc=0x80024003",
+      "[gxm-scene] frame 0 rc=0x80024003",
+      "[gxm-scene] presented 0 frames, exit yaw=0.000 pitch=0.350",
+      "[aot-main] scene not shown: result=1",
+      "[res-screen] 3 text lines shown (scale 2), fb uid=1074004257 kept, waiting for START",
+      "[res-screen] sceCtrlReadBufferPositive rc=0x80340001, holding instead"
+    ]
+  },
+  {
+    "source": "debug/aot1.log",
+    "origin": "simulator, per user identification",
+    "snapshot": "docs/evidence/vita-scanout-hardware-v1/capture-v1/simulator-aot.log",
+    "bytes": 38682,
+    "sha256": "ecb8f412915acf0101fb6d1641b3ef9d5b85ec175618f4443603757711caed12",
+    "mtime_ns": 1794439110291822494,
+    "texture_init_count": 46,
+    "texture_init_nonzero": [],
+    "selected_lines": [
+      "[aot-main] aot diagnostic-v56 scene probe (FROZEN accepted binding:"
+    ]
+  }
+]

@@ -24,11 +24,12 @@
    in the tree as history; they are not included here and not reconnected to a ROMFS check.
    The real rendered text path is res_screen_show_lines(), already used by the memory probe.
 
-   Memory type: SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW first, because that is where frame
-   buffers live on real hardware, and USER_RW_UNCACHE as a fallback.  The main memory
-   fallback is what the previous version got wrong in the other direction: it asked for
-   CDRAM while GXM rings still held it and got 0x80024309
-   (SCE_KERNEL_ERROR_NO_FREE_PHYSICAL_PAGE_CDRAM).  No ring is allocated here any more.
+   Memory type: SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW only, rounded to the 256 KiB CDRAM
+   granularity.  v57 removes the old USER_RW_UNCACHE fallback: a main-memory block is not
+   guaranteed to be one physically continuous varange, and the LCD scanout path rejects
+   exactly that with 0x80024003 (SCE_KERNEL_ERROR_VARANGE_IS_NOT_PHYSICAL_CONTINUOUS).  A
+   refused CDRAM allocation is logged with its real rc and reports the screen unavailable;
+   no ring is allocated here any more (the old CDRAM refusal 0x80024309 came from rings).
 
    Every SDK result is reported by name and code; a silent early return is what made the
    first version undiagnosable. */
@@ -98,41 +99,35 @@ static void *g_fb_base;
 
 static int fb_alloc(void) {
     SceKernelAllocMemBlockOpt opt;
-    int kinds[2];
-    unsigned int k;
+    const SceSize want = (SceSize)((RS_FB_BYTES + 0x3FFFFu) & ~0x3FFFFu);
     SceUID uid;
     int rc;
 
-    /* CDRAM first (the real frame buffer memory), plain main memory second. */
-    kinds[0] = (int)SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW;
-    kinds[1] = (int)SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE;
-    for (k = 0u; k < 2u; k++) {
-        memset(&opt, 0, sizeof opt);
-        opt.size = (SceSize)sizeof opt;
-        /* CDRAM blocks allocate at 256 KiB granularity: 960x544x4 is 2,088,960,
-         * which drew 0x80024309 on both platforms (measured); round up, and keep
-         * the same page-rounded size for the UNCACHE fallback so SetFrameBuf's
-         * requirements cannot depend on the kind that happened to allocate. */
-        SceSize want = (SceSize)((RS_FB_BYTES + 0x3FFFFu) & ~0x3FFFFu);
-        uid = sceKernelAllocMemBlock("mhgu_res_fb", (SceKernelMemBlockType)kinds[k],
-                                     want, &opt);
-        if (uid < 0) {
-            rs_log("[res-screen] alloc frame buffer kind=%d failed rc=0x%x", kinds[k],
-                   (unsigned)uid);
-            continue;
-        }
-        rc = sceKernelGetMemBlockBase(uid, &g_fb_base);
-        if (rc < 0) {
-            rs_log("[res-screen] getbase frame buffer failed rc=0x%x", (unsigned)rc);
-            (void)sceKernelFreeMemBlock(uid);
-            continue;
-        }
-        g_fb_uid = uid;
-        rs_log("[res-screen] frame buffer kind=%d uid=%d base=%p", kinds[k], (int)uid,
-               g_fb_base);
-        return 0;
+    /* v57: CDRAM only.  960x544x4 is 0x1FE000 and CDRAM allocates at 256 KiB
+     * granularity, so the block is 0x200000.  There is deliberately no
+     * USER_RW_UNCACHE fallback: main memory is not guaranteed physically continuous
+     * and SetFrameBuf rejects such a varange with 0x80024003. */
+    memset(&opt, 0, sizeof opt);
+    opt.size = (SceSize)sizeof opt;
+    uid = sceKernelAllocMemBlock("mhgu_res_fb", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
+                                 want, &opt);
+    if (uid < 0) {
+        rs_log("[res-screen] alloc frame buffer CDRAM type=0x%08x bytes=%u failed rc=0x%x",
+               (unsigned)SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, (unsigned)want,
+               (unsigned)uid);
+        return -1;
     }
-    return -1;
+    rc = sceKernelGetMemBlockBase(uid, &g_fb_base);
+    if (rc < 0 || g_fb_base == NULL) {
+        rs_log("[res-screen] getbase frame buffer failed rc=0x%x", (unsigned)rc);
+        (void)sceKernelFreeMemBlock(uid);
+        return -1;
+    }
+    g_fb_uid = uid;
+    rs_log("[res-screen] frame buffer CDRAM type=0x%08x bytes=%u uid=%d base=%p",
+           (unsigned)SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, (unsigned)want, (int)uid,
+           g_fb_base);
+    return 0;
 }
 
 ResScreenStatus res_screen_show(const char *line1, const char *line2) {
@@ -205,20 +200,25 @@ static void rs_draw_char(unsigned char *base, unsigned int x, unsigned int y, un
 
 /* Holds the frame until START is pressed, so the numbers can be read or photographed instead of flashing
  * past.  Input is polled with the real call; if the pad is not available the frame is still held for the
- * full budget, because a held frame is the fallback that costs nothing. */
+ * full budget, because a held frame is the fallback that costs nothing.
+ *
+ * v57: the PSV controller port is 0, not 0x300 (the device returned 0x80340001 for 0x300).
+ * SceCtrlData is read only when the call reports a port (rc > 0); rc == 0 leaves it untouched. */
 static int rs_wait_start(unsigned int budget_micros)
 {
     SceCtrlData pad;
     unsigned int waited = 0u;
     int rc;
 
+    memset(&pad, 0, sizeof pad);
     while (waited < budget_micros) {
-        rc = sceCtrlReadBufferPositive(0x300, &pad, 1);
+        rc = sceCtrlReadBufferPositive(0, &pad, 1);
         if (rc < 0) {
-            rs_log("[res-screen] sceCtrlReadBufferPositive rc=0x%x, holding instead", (unsigned)rc);
+            rs_log("[res-screen] sceCtrlReadBufferPositive port0 rc=0x%x, holding instead",
+                   (unsigned)rc);
             return (int)sceKernelDelayThread(budget_micros);
         }
-        if ((pad.buttons & SCE_CTRL_START) != 0u) {
+        if (rc > 0 && (pad.buttons & SCE_CTRL_START) != 0u) {
             return 0;
         }
         rc = (int)sceKernelDelayThread(50000u);

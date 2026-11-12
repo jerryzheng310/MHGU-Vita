@@ -144,6 +144,12 @@
 #define GS_W 960u
 #define GS_H 544u
 #define GS_FB_BYTES (GS_W * GS_H * 4u)
+/* v57: LCD scanout needs one physically contiguous varange, so the colour block alone is
+ * CDRAM (0x09408060) instead of USER_MAIN_NC_RW (0x0C208060).  The rendered payload stays
+ * GS_FB_BYTES; CDRAM allocates at 256 KiB granularity, so only the block is rounded to
+ * 0x200000 and GsBlk.bytes records that real allocation size for map/teardown. */
+#define GS_COLOR_MEM_TYPE SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW
+#define GS_COLOR_ALLOC_BYTES ((GS_FB_BYTES + 0x3FFFFu) & ~0x3FFFFu)
 #define GS_DEPTH_W ((GS_W + SCE_GXM_TILE_SIZEX - 1u) & ~(SCE_GXM_TILE_SIZEX - 1u))
 #define GS_DEPTH_H ((GS_H + SCE_GXM_TILE_SIZEY - 1u) & ~(SCE_GXM_TILE_SIZEY - 1u))
 #define GS_DEPTH_BYTES (GS_DEPTH_W * GS_DEPTH_H * 4u) /* S8D24: 4 bytes per pixel */
@@ -229,8 +235,9 @@ extern void mhgu_aot_log_line(const char *line);
 /* v56: one honest, read-only failure record for the on-screen diagnostic.  The screen has
  * room for a few rendered lines, so the SDK code comes FIRST and the texture name/stage
  * after it; the full record is always in aot.log.  Cleared at the start of every show and
- * filled only by a real refusal (InitSwizzled/filter/address rc, layout flag, bounds) --
- * never by an asset substitute and never with a fabricated code. */
+ * filled only by a real refusal (colour CDRAM alloc/map rc, InitSwizzled/filter/address rc,
+ * layout flag, bounds, SetFrameBuf) -- never by an asset substitute and never with a
+ * fabricated code. */
 #define GS_FAIL_DETAIL_MAX 128u
 static char s_fail_detail[GS_FAIL_DETAIL_MAX];
 
@@ -483,6 +490,68 @@ static bool gs_blk_alloc(GsBlk *b, const char *name, SceSize bytes, GsBlkKind ki
     b->bytes = bytes;
     b->kind = kind;
     b->acquired = true;
+    return true;
+}
+
+/* v57: the only CDRAM block.  LCD scanout rejects a main-memory varange that is not
+ * physically continuous (device rc=0x80024003), so this allocation has no USER_RW_UNCACHE
+ * fallback: it rounds the payload to CDRAM's 256 KiB granularity and records the real
+ * allocation size in GsBlk.bytes (used by every map/unmap/free). */
+static bool gs_blk_alloc_color(GsBlk *b, const char *name) {
+    SceKernelAllocMemBlockOpt opt;
+    const SceSize want = (SceSize)GS_COLOR_ALLOC_BYTES;
+    SceUID uid;
+    int rc;
+
+    memset(&opt, 0, sizeof opt);
+    opt.size = (SceSize)sizeof opt;
+    uid = sceKernelAllocMemBlock(name, GS_COLOR_MEM_TYPE, want, &opt);
+    if (uid < 0) {
+        gs_log("[gxm-scene] colour alloc failed type=0x%08x request=%u payload=%u rc=0x%x",
+               (unsigned)GS_COLOR_MEM_TYPE, (unsigned)want, (unsigned)GS_FB_BYTES,
+               (unsigned)uid);
+        gs_fail_setf("rc=0x%08x colour CDRAM alloc type=0x%08x bytes=%u", (unsigned)uid,
+                     (unsigned)GS_COLOR_MEM_TYPE, (unsigned)want);
+        return false;
+    }
+    rc = sceKernelGetMemBlockBase(uid, &b->base);
+    if (rc != 0 || b->base == NULL) {
+        if (rc != 0) {
+            gs_log("[gxm-scene] colour getbase failed type=0x%08x rc=0x%x",
+                   (unsigned)GS_COLOR_MEM_TYPE, (unsigned)rc);
+            gs_fail_setf("rc=0x%08x colour getbase type=0x%08x", (unsigned)rc,
+                         (unsigned)GS_COLOR_MEM_TYPE);
+        } else {
+            gs_log("[gxm-scene] colour getbase returned base=NULL with rc=0");
+            gs_fail_setf("colour base=NULL; local guard after getbase rc=0 (no SDK code)");
+        }
+        (void)sceKernelFreeMemBlock(uid);
+        return false;
+    }
+    b->uid = uid;
+    b->bytes = want;
+    b->kind = GS_BLK_NONE;
+    b->acquired = true;
+    gs_log("[gxm-scene] colour: payload=%u alloc=%u type=0x%08x base=%08x pitch=%u %ux%u",
+           (unsigned)GS_FB_BYTES, (unsigned)b->bytes, (unsigned)GS_COLOR_MEM_TYPE,
+           (unsigned)(uintptr_t)b->base, (unsigned)GS_W, (unsigned)GS_W, (unsigned)GS_H);
+    return true;
+}
+
+static bool gs_blk_map_color(GsBlk *b) {
+    int rc = sceGxmMapMemory(b->base, b->bytes,
+                             (SceGxmMemoryAttribFlags)(SCE_GXM_MEMORY_ATTRIB_READ |
+                                                       SCE_GXM_MEMORY_ATTRIB_WRITE));
+
+    if (rc != 0) {
+        gs_log("[gxm-scene] map colour failed type=0x%08x bytes=%u base=%08x rc=0x%x",
+               (unsigned)GS_COLOR_MEM_TYPE, (unsigned)b->bytes,
+               (unsigned)(uintptr_t)b->base, (unsigned)rc);
+        gs_fail_setf("rc=0x%08x map colour type=0x%08x bytes=%u", (unsigned)rc,
+                     (unsigned)GS_COLOR_MEM_TYPE, (unsigned)b->bytes);
+        return false;
+    }
+    b->kind = GS_BLK_GXM;
     return true;
 }
 
@@ -2614,7 +2683,17 @@ static int gs_render_frame(const GxmScenePack *pack, const float viewproj[16],
         fb.pixelformat = SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;
         rc = sceDisplaySetFrameBuf(&fb, SCE_DISPLAY_SETBUF_NEXTFRAME);
         if (rc != 0) {
-            gs_log("[gxm-scene] set frame buffer rc=0x%x", (unsigned)rc);
+            gs_log("[gxm-scene] set frame buffer rc=0x%x phase=display type=0x%08x "
+                   "base=%08x pitch=%u %ux%u bytes=%u", (unsigned)rc,
+                   (unsigned)GS_COLOR_MEM_TYPE,
+                   (unsigned)(uintptr_t)s_blks[GS_IDX_COLOR].base, (unsigned)GS_W,
+                   (unsigned)GS_W, (unsigned)GS_H, (unsigned)s_blks[GS_IDX_COLOR].bytes);
+            gs_fail_setf("rc=0x%08x SetFrameBuf phase=display type=0x%08x base=%08x "
+                         "pitch=%u %ux%u bytes=%u", (unsigned)rc,
+                         (unsigned)GS_COLOR_MEM_TYPE,
+                         (unsigned)(uintptr_t)s_blks[GS_IDX_COLOR].base, (unsigned)GS_W,
+                         (unsigned)GS_W, (unsigned)GS_H,
+                         (unsigned)s_blks[GS_IDX_COLOR].bytes);
             return rc;
         }
     }
@@ -2840,10 +2919,8 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
     s_borrowed = true;
 
     /* 2. Our blocks.  Colours and depth are written by the GPU, the pack is read by it. */
-    if (!gs_blk_alloc(&s_blks[GS_IDX_COLOR], "gs_color", GS_FB_BYTES, GS_BLK_NONE) ||
-        !gs_blk_map(&s_blks[GS_IDX_COLOR], "map color",
-                    (SceGxmMemoryAttribFlags)(SCE_GXM_MEMORY_ATTRIB_READ |
-                                              SCE_GXM_MEMORY_ATTRIB_WRITE))) {
+    if (!gs_blk_alloc_color(&s_blks[GS_IDX_COLOR], "gs_color") ||
+        !gs_blk_map_color(&s_blks[GS_IDX_COLOR])) {
         return gs_teardown(false);
     }
     if (!gs_blk_alloc(&s_blks[GS_IDX_DEPTH], "gs_depth", GS_DEPTH_BYTES, GS_BLK_NONE) ||

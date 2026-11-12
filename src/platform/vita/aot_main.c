@@ -1,4 +1,4 @@
-// Diagnostic v56 -- the same accepted binding, on the native integrated scene.
+// Diagnostic v57 -- the same accepted binding, on the native integrated scene.
 //
 // Actor: all 10,512 mesh0 vertices keep their original f32 asset weights, direct node rows
 // and own-vertex pivot table; bone edges are measured-only and the pose chain is unchanged.
@@ -181,7 +181,8 @@ int main(void)
 {
     GxmSceneStatus st;
 
-    aot_log("[aot-main] aot diagnostic-v56 scene probe (FROZEN accepted binding:\n");
+    aot_log("[aot-main] aot diagnostic-v57 scene probe (FROZEN accepted binding:\n");
+    aot_log("[aot-main] v57: LCD colour=CDRAM contiguous; texture/geometry remain mapped main memory\n");
 #if defined(MHGU_DIAGNOSTIC_SCENE_LINK) && MHGU_DIAGNOSTIC_SCENE_LINK
     aot_log("[aot-main] diagnostic scene-only link; unused game AOT not linked; hardware boot unverified\n");
 #else
@@ -202,13 +203,13 @@ int main(void)
             scene_pack_node_count);
     aot_log("[aot-main] animation: procedural, NOT the asset motion; derived weights are a "
             "historical non-selectable alternative\n");
-    aot_log("[aot-main] v56: %u texture bindings (%u actor batches over MRL material "
+    aot_log("[aot-main] v57: %u texture bindings (%u actor batches over MRL material "
             "sheets), sky texture %u over %u prims, %u sheets truncated, %u "
             "Scene_Material prims excluded; every sheet carries GXM layout flag bit 3\n",
             scene_pack_texture_bindings, scene_pack_actor_batch_count,
             scene_pack_sky_texture, scene_pack_sky_prims, scene_pack_textures_truncated,
             scene_pack_stage_scene_prims);
-    aot_log("[aot-main] v56: pivots %u measured / %u inherited / %u bbox centre; stage %u "
+    aot_log("[aot-main] v57: pivots %u measured / %u inherited / %u bbox centre; stage %u "
             "MOD members (%u truncated, %u meshes); native UV0 on %u stage prims (0 derived, "
             "0 planar rewrites)\n",
             scene_pack_pivot_direct, scene_pack_pivot_from_ancestor,

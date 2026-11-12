@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json\nout=Path(\"docs/evidence/vita-scanout-hardware-v1/final-receipt-v1\");R=[]\nfor name,p in ((\"link-report.json\",Path(\"build/vita-aot-game/diagnostic-scene-v124/link-report.json\")),(\"readonly-review.md\",Path(\"/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts/0032f146-d7dc-41c6-94cf-4aab94f45656_heavy_output.md\")),(\"implementation.md\",Path(\"/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts/b79d3959-3acb-41fc-b6bf-0a90125628d1_heavy_output.md\"))):\n b=p.read_bytes()\n with (out/name).open(\"xb\") as f:f.write(b)\n R.append({\"source\":str(p),\"copy\":str(out/name),\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest()})\nfor rel in (\"src/platform/vita/gxm_scene.c\",\"src/platform/vita/gxm_scene.h\",\"src/platform/vita/aot_main.c\",\"src/platform/vita/res_screen.c\",\"build/vita-aot-game/switch-1.4-v124/libmhgugame.a\",\"build/vita-aot-game/diagnostic-scene-v124/mhgugame-native.elf\"):\n p=Path(rel);s=p.stat();h=hashlib.sha256()\n with p.open(\"rb\") as f:\n  while b:=f.read(1024*1024):h.update(b)\n x={\"path\":rel,\"bytes\":s.st_size,\"sha256\":h.hexdigest(),\"mtime_ns\":s.st_mtime_ns};R.append(x)\n if rel.endswith((\"libmhgugame.a\",\"mhgugame-native.elf\")):print(json.dumps(x))\nwith (out/\"receipt.json\").open(\"x\") as f:json.dump(R,f,indent=2)\nD=Path(\"build/vita-scene/scanout-hardware-v1/docs-before-final\");D.mkdir(parents=True,exist_ok=False);M=[]\nfor rel in (\"docs/status.md\",\"docs/graphics.md\",\"docs/textures.md\"):\n p=Path(rel);b=p.read_bytes();s=p.stat();t=D/rel;t.parent.mkdir(parents=True,exist_ok=True)\n with t.open(\"xb\") as f:f.write(b)\n M.append({\"path\":rel,\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"mtime_ns\":s.st_mtime_ns,\"snapshot\":str(t)})\nwith (D/\"manifest.json\").open(\"x\") as f:json.dump(M,f,indent=2)\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-12T01:44:39.588211Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

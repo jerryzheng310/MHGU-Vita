@@ -21,7 +21,7 @@
 | 资源转换 | Switch TEX／MOD → GXM 可采样格式与属性 | TEX 解析与 BC1/3/4/5/BC7 解码已实测（`tools/mhxx/switch_tex.py`）；纹理编码线见 textures.md |
 | 渲染器 | GXM：depth／blend／alpha test／cull／viewport／scissor／RT／draw | `native_gxm` 承担初始化与 context 所有权；`gxm_menu` 有RT＋shader＋quad＋文字的日志／画面记录，尚无已核来源的PSV成功验收 |
 | 材质库 | 每材质族一套 Cg shader＋uniform 语义映射 | 未实现 |
-| 呈现 | display queue ＋ `sceDisplaySetFrameBuf` | 探针使用960×544；v55实机已进main／GXM，但UBC Linear失败，无3D呈现；v56新采样待验 |
+| 呈现 | display queue ＋ `sceDisplaySetFrameBuf` | 960×544；v56实机46张UBC初始化0，但扫描输出物理不连续、0帧；v57扫描输出待验 |
 
 ## 已确认的 em071 身体／骨线拟合方法
 
@@ -51,7 +51,9 @@
 Switch BC块离线去Tegra块序后，再转GXM块级swizzle；GPU从mapped staging采样，资产只使用InitSwizzled，失败不换白块。
 天空／远景先画、不写深度；主体写深度；已识别alpha遮罩后画。
 可玩核心包围盒仅用于镜头与统一缩放，不是已解的原版区域边界；草、完整环境与材质效果未还原。
-Scene56通过主机产物检查，新Swizzled路径及画面待用户实机验收。见[实机UBC故障与修正](evidence/vita-ubc-hardware-v1/README.md)；
+Scene56实机46张Swizzled初始化均0，但LCD提交因地址不连续失败、0帧呈现。
+Scene57仅将LCD颜色缓冲改为2 MiB CDRAM，其余GPU数据仍在mapped main memory；扫描输出与画面待实机确认。
+见[扫描输出修正](evidence/vita-scanout-hardware-v1/README.md)、[UBC故障与修正](evidence/vita-ubc-hardware-v1/README.md)；
 [场景整合证据](evidence/scene-native-layout-v1/README.md)保留最初UV／材质／SDL来源。
 
 证据：`evidence/scene-native-layout-v1/accepted-v53-capture-v1/aot.log`及同目录`accepted-state.json`，

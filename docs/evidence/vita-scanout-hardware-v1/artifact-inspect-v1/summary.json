@@ -1,0 +1,35 @@
+{
+  "vpk": "build/vita-vpk/experimental-v97/MHGU-Scene57.vpk",
+  "bytes": 12549535,
+  "sha256": "78fba36df4391ba4ad2f4b3822fd7c52204cb007e9a2aea0bbc3572a5413dc99",
+  "eboot_bytes": 19599930,
+  "eboot_sha256": "7a08b0fbff301a8670285b35f2383381b22b6a79a9443783a65dd4f2a8069f87",
+  "zip_crc_ok": true,
+  "members": [
+    "sce_sys/param.sfo",
+    "eboot.bin"
+  ],
+  "title_id": "MHGU00071",
+  "sfo_differences": [
+    "TITLE",
+    "STITLE"
+  ],
+  "archive_objects": 414,
+  "compiler_warnings": 0,
+  "entry_warnings": 0,
+  "archive_members_linked": [
+    "gxm_scene.o",
+    "native_gxm.o",
+    "res_screen.o"
+  ],
+  "identical_v56_native_blob_in_elf": true,
+  "colour_source_contract": {
+    "payload_bytes": 2088960,
+    "allocated_bytes": 2097152,
+    "type": "SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW",
+    "no_scattered_main_fallback": true,
+    "scope": "reviewed source and compile; not an observed v57 device allocation"
+  },
+  "controller_source_port": 0,
+  "hardware_scanout": "awaits PSV; v56 texture initialization passed but presented zero frames"
+}

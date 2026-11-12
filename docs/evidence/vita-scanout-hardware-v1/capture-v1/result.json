@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-scanout-hardware-v1/capture-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json,re\nout=Path(\"docs/evidence/vita-scanout-hardware-v1/capture-v1\");R=[]\nfor src,origin,name in ((\"debug/aot.log\",\"PSV, per user identification\",\"psv-aot.log\"),(\"debug/aot1.log\",\"simulator, per user identification\",\"simulator-aot.log\")):\n p=Path(src);b=p.read_bytes();s=p.stat()\n with (out/name).open(\"xb\") as f:f.write(b)\n text=b.decode(errors=\"replace\");tex=re.findall(r\"tex(\\d+) init swizzled rc=(0x[0-9a-fA-F]+)\",text);important=[x for x in text.splitlines() if any(k in x for k in (\"aot diagnostic-\",\"set frame buffer rc=\",\"frame 0 rc=\",\"presented \",\"scene not shown\",\"text lines shown\",\"sceCtrlReadBufferPositive\"))];R.append({\"source\":src,\"origin\":origin,\"snapshot\":str(out/name),\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"mtime_ns\":s.st_mtime_ns,\"texture_init_count\":len(tex),\"texture_init_nonzero\":[x for x in tex if int(x[1],16)!=0],\"selected_lines\":important})\nwith (out/\"provenance.json\").open(\"x\") as f:json.dump(R,f,indent=2,ensure_ascii=False)\nprint(json.dumps(R,indent=2,ensure_ascii=False))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1282219,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-12T01:17:04.843653Z",
+  "finished_utc": "2026-11-12T01:17:04.874974Z",
+  "elapsed_seconds": 0.030816,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 1346,
+    "sha256": "8d0196c544b2c5ddfbfd01759080a70a25e01f258923d7a082fd344057c3ece9"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}
