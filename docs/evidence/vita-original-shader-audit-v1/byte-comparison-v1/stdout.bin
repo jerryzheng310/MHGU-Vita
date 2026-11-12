@@ -1,0 +1,22 @@
+[
+  {
+    "stage": "v",
+    "old_bytes": 308,
+    "new_bytes": 308,
+    "old_sha256": "c54bb84083723eb9c67950bf59804a88797a6fc2f93b45a5979e6822be9e0702",
+    "new_sha256": "c54bb84083723eb9c67950bf59804a88797a6fc2f93b45a5979e6822be9e0702",
+    "embedded_equals_original": true,
+    "fresh_equals_original": true,
+    "different_offsets": []
+  },
+  {
+    "stage": "f",
+    "old_bytes": 320,
+    "new_bytes": 320,
+    "old_sha256": "68adc6812e55380da1b3ff314a2196bddd93397b39f13e4764b6cd632c85d2d3",
+    "new_sha256": "68adc6812e55380da1b3ff314a2196bddd93397b39f13e4764b6cd632c85d2d3",
+    "embedded_equals_original": true,
+    "fresh_equals_original": true,
+    "different_offsets": []
+  }
+]

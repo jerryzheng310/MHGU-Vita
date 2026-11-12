@@ -21,7 +21,7 @@
 | 资源转换 | Switch TEX／MOD → GXM 可采样格式与属性 | TEX 解析与 BC1/3/4/5/BC7 解码已实测（`tools/mhxx/switch_tex.py`）；纹理编码线见 textures.md |
 | 渲染器 | GXM：depth／blend／alpha test／cull／viewport／scissor／RT／draw | `native_gxm` 承担初始化与 context 所有权；`gxm_menu` 有RT＋shader＋quad＋文字的日志／画面记录，尚无已核来源的PSV成功验收 |
 | 材质库 | 每材质族一套 Cg shader＋uniform 语义映射 | 未实现 |
-| 呈现 | display queue ＋ `sceDisplaySetFrameBuf` | 960×544；v61实机绿2D控制可见、1024/1024回读匹配，原3D仍黑；v62独立青3D三角可见；v63误拒container14导致回归，源码已恢复v62 |
+| 呈现 | display queue ＋ `sceDisplaySetFrameBuf` | 960×544；v61实机绿2D控制可见、1024/1024回读匹配，原3D仍黑；v62独立青3D三角可见；v63回归已撤回；v64从v62改原Draw逐次uniform预留生命周期，原场景恢复待实机 |
 
 ## 已确认的 em071 身体／骨线拟合方法
 
@@ -61,8 +61,10 @@ v61实机已看到绿块且1024/1024绿色回读匹配；该控制缓冲的GPU�
 用户批准v62在同一完整scene增加独立无uniform／纹理青三角；两份自写CG离线编译，原55Draw／原shader／资产／相机不改。
 实机已确认该青三角与绿块均可见，且左上采样读回FFFFFF00，说明独立无uniform／纹理的3D写入与显示成立；原场景仍不可见，不扩大成全帧零像素证明。
 v63未核实容器语义即按0/default分支改绑定，实测mvp/tint均14被我方guard拒绝，第一帧SCENE FAILED，属新增回归。
-该helper、自有UB尾页与中心控制已全部撤回，三源码恢复实际v62副本；原黑屏仍未修好，停止依据未验证容器假设改绑。
-见[v63回归撤回](evidence/vita-uniform-path-v1/v63-regression-capture-v1/README.md)、[独立3D控制](evidence/vita-triangle-calibration-v1/README.md)、[校准包](evidence/vita-calibration-v1/README.md)、[颜色采样](evidence/vita-raster-hardware-v1/README.md)、[交接](evidence/vita-black-frame-v1/README.md)及[UBC修正](evidence/vita-ubc-hardware-v1/README.md)；
+该helper、自有UB尾页与中心控制已全部撤回；v64以恢复v62为基线，只把原55Draw统一到每次各自Reserve→写→Draw，
+骨线双遍、gizmo每轴各一对，不再共享／提前覆盖预留，不重绑或映射container，无新buffer／shader／标记。
+原shader实际重编与内嵌字节精确相同，sampler0匹配；无证据因此换shader。生命周期候选不是已确认黑屏根因，待PSV场景结果。
+见[逐Draw生命周期](evidence/vita-uniform-lifetime-v1/README.md)、[离线核对](evidence/vita-original-shader-audit-v1/README.md)、[v63回归撤回](evidence/vita-uniform-path-v1/v63-regression-capture-v1/README.md)、[独立3D控制](evidence/vita-triangle-calibration-v1/README.md)、[校准包](evidence/vita-calibration-v1/README.md)、[颜色采样](evidence/vita-raster-hardware-v1/README.md)、[交接](evidence/vita-black-frame-v1/README.md)及[UBC修正](evidence/vita-ubc-hardware-v1/README.md)；
 [场景整合证据](evidence/scene-native-layout-v1/README.md)保留最初UV／材质／SDL来源。
 
 证据：`evidence/scene-native-layout-v1/accepted-v53-capture-v1/aot.log`及同目录`accepted-state.json`，

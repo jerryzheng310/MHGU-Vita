@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-uniform-lifetime-v1/source-contract-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json,re,subprocess\nsrc=Path(\"src/platform/vita/gxm_scene.c\").read_text();old=Path(\"build/vita-scene/uniform-lifetime-v1/before-fix/src/platform/vita/gxm_scene.c\").read_text()\ndef body(s,n):\n m=re.search(r\"^static (?:int|void|bool|GxmSceneStatus) \"+re.escape(n)+r\"\\([\\s\\S]*?^}\\n\",s,re.M);assert m,n;return m.group()\ndef calls(s,n):return [re.sub(r\"\\s+\",\"\",x) for x in re.findall(r\"\\b\"+re.escape(n)+r\"\\([^;]*?\\);\",s)]\nfor n in (\"gs_draw_tri_control\",\"gs_tri_programs_init\",\"gs_calibration_pre_present\",\"gs_probe_pixels\",\"gs_teardown\",\"gs_draw_submit\",\"gs_scene_abort\"):assert body(src,n)==body(old,n),n\nfor n in (\"sceGxmTransferFill\",\"sceGxmTransferCopy\",\"gs_draw_submit\",\"sceGxmSetFrontDepthFunc\",\"sceGxmSetBackDepthFunc\",\"sceGxmSetFrontDepthWriteEnable\",\"sceGxmSetBackDepthWriteEnable\"):assert calls(src,n)==calls(old,n),n\nfor n in (\"sceGxmSetVertexDefaultUniformBuffer(\",\"sceGxmSetFragmentDefaultUniformBuffer(\",\"sceGxmSetVertexUniformBuffer(\",\"sceGxmSetFragmentUniformBuffer(\",\"gs_uniform_bind(\",\"s_tri_mvp_fp\",\"GS_UNIFORM_LOCAL_REFUSAL\"):assert n not in src,n\nassert src.count(\"sceGxmReserveVertexDefaultUniformBuffer(s_ctx\")==1 and src.count(\"sceGxmReserveFragmentDefaultUniformBuffer(s_ctx\")==1\nassert len(re.findall(r\"rc = gs_reserve_draw_uniforms\\(\",src))==7\nbones=body(src,\"gs_draw_bones\");assert bones.count(\"rc = gs_reserve_draw_uniforms(\")==2 and bones.count(\"rc = gs_draw_submit(\")==2\ngizmo=body(src,\"gs_draw_gizmo\");assert gizmo.count(\"rc = gs_reserve_draw_uniforms(\")==2 and gizmo.index(\"if (s_fp_bg != NULL)\")<gizmo.index(\"rc = gs_reserve_draw_uniforms(\") and gizmo.index(\"for (axis = 0u;\")<gizmo.index(\"rc = gs_reserve_draw_uniforms(gizmo, tints[axis]\")\nassert \"#define GS_UBUF_BYTES 0x4000u\" in src and \"cfg.init.parameterBufferSize = 0x100000;\" in src\nassert \"aot diagnostic-v64\" in Path(\"src/platform/vita/aot_main.c\").read_text()\nfor n in (\"sceGxmSetFrontStencilFunc(\",\"sceGxmSetBackStencilFunc(\",\"sceGxmSetRegionClip(\",\"sceGxmSetViewportEnable(\",\"sceGxmColorSurfaceSetClip(\"):assert n not in src,n\nsubprocess.run([\"git\",\"diff\",\"--exit-code\",\"HEAD\",\"--\",\"tools/mhxx/tex_gxm.py\",\"tools/mhxx/ubc_pack.py\",\"src/platform/vita/debug_ui_gxp.h\",\"src/platform/vita/calibration_tri_gxp.h\",\"src/platform/vita/shaders/calibration_tri_v.cg\",\"src/platform/vita/shaders/calibration_tri_f.cg\",\"src/platform/vita/native_gxm.c\",\"src/platform/vita/native_gxm.h\"],check=True)\nr=json.loads(Path(\"docs/evidence/vita-ubc-hardware-v1/final-receipt-v1/receipt.json\").read_text());x=next(x for x in r if x.get(\"path\")==\"src/platform/vita/scene_pack_data.h\");h=hashlib.sha256()\nwith Path(x[\"path\"]).open(\"rb\") as f:\n while b:=f.read(1<<20):h.update(b)\nassert h.hexdigest()==x[\"sha256\"]\nprint(\"PASS: existing control/probe/teardown bodies exact; Draw args/state order unchanged; seven per-Draw reservation sites, bones2 and each gizmo axis explicitly paired; no explicit rebind or container mapping; original shader/assets/provider unchanged. Static contract only, hardware root unknown.\")\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 60361,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-12T13:02:52.789638Z",
+  "finished_utc": "2026-11-12T13:02:53.194007Z",
+  "elapsed_seconds": 0.403864,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 294,
+    "sha256": "490b2f3080f3d824d6f4d7ac4d3c65155573b03be2fdf43cbab399dd9329f516"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

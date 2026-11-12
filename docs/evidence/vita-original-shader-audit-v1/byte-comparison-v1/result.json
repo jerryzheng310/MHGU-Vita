@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-original-shader-audit-v1/byte-comparison-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json,re\nout=Path(\"docs/evidence/vita-original-shader-audit-v1/byte-comparison-v1\");header=Path(\"src/platform/vita/debug_ui_gxp.h\").read_text();R=[]\nfor stage,symbol in ((\"v\",\"debug_ui_vs_gxp\"),(\"f\",\"debug_ui_fs_gxp\")):\n old=Path(\"build/vita-gxp/debug-ui-v1\")/(\"ui_menu_\"+stage+\".gxp\");new=Path(\"build/vita-gxp/original-shader-audit-v1\")/old.name;a=old.read_bytes();b=new.read_bytes();body=re.search(re.escape(symbol)+r\"\\[[^\\]]*\\].*?=\\s*\\{(.*?)\\};\",header,re.S).group(1);h=bytes(int(z,16) for z in re.findall(r\"0x([0-9a-fA-F]{2})\",body));assert h==a\n R.append({\"stage\":stage,\"old_bytes\":len(a),\"new_bytes\":len(b),\"old_sha256\":hashlib.sha256(a).hexdigest(),\"new_sha256\":hashlib.sha256(b).hexdigest(),\"embedded_equals_original\":h==a,\"fresh_equals_original\":a==b,\"different_offsets\":[i for i in range(max(len(a),len(b))) if a[i:i+1]!=b[i:i+1]]})\nwith (out/\"comparison.json\").open(\"x\") as f:json.dump(R,f,indent=2)\nprint(json.dumps(R,indent=2))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 49031,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-12T12:33:31.988821Z",
+  "finished_utc": "2026-11-12T12:33:32.019305Z",
+  "elapsed_seconds": 0.030085,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 691,
+    "sha256": "8fbac1eac3e9e2e8f5304d71dfd8c780a3e82401d648f03868d96b1806824cfe"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

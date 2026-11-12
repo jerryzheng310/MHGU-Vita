@@ -1,0 +1,9 @@
+gate 'aot diagnostic-v64': 1
+gate 'uniform reservations f%u: completedPairs=': 1
+gate 'no explicit SetDefaultUniformBuffer rebind': 1
+gate 'no container remap': 1
+gate 'tri calibration f%u: ready=1': 1
+gate 'calibrated=%s': 1
+title patched: 'MHGU Vita Scene Probe63' -> 'MHGU Vita Scene Probe64' (2 entries)
+vpk build/vita-vpk/experimental-v105/MHGU-Scene64.vpk 12559794 bytes
+sha256 3a712c46624dab9bee0c189872278a29a7f1aa1e7cea56bed1f03894eb7e3fd2

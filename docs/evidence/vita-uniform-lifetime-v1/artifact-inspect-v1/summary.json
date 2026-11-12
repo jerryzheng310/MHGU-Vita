@@ -1,0 +1,30 @@
+{
+  "vpk": "build/vita-vpk/experimental-v105/MHGU-Scene64.vpk",
+  "bytes": 12559794,
+  "sha256": "3a712c46624dab9bee0c189872278a29a7f1aa1e7cea56bed1f03894eb7e3fd2",
+  "eboot_bytes": 19612518,
+  "eboot_sha256": "8750c27abbb7be270c0cdb33e6dc0d06cf39de9191b796f26a8b905dba8151fc",
+  "zip_crc_ok": true,
+  "members": [
+    "sce_sys/param.sfo",
+    "eboot.bin"
+  ],
+  "title_id": "MHGU00071",
+  "sfo_differences": [
+    "STITLE",
+    "TITLE"
+  ],
+  "archive_objects": 414,
+  "compiler_warnings": 0,
+  "entry_warnings": 0,
+  "archive_members_linked": [
+    "gxm_scene.o",
+    "native_gxm.o",
+    "res_screen.o"
+  ],
+  "native_blob_in_elf": true,
+  "native_blob_sha256": "d1ccec9f60f6336f93c66b187260026a4784b40b87f5333df79475b2509a7454",
+  "original_and_control_gxp_exact_in_elf": true,
+  "candidate": "each actual original Draw reserves+writes its own default V/F pair, no explicit rebind or container remap; bones2passes and gizmo axes paired; no new resources/shaders/markers",
+  "hardware_result": "not measured; native side effects of prior redundant SetDefault not proven; original scene restoration still unverified"
+}

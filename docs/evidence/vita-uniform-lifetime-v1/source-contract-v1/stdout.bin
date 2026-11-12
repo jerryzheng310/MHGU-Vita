@@ -1,0 +1,1 @@
+PASS: existing control/probe/teardown bodies exact; Draw args/state order unchanged; seven per-Draw reservation sites, bones2 and each gizmo axis explicitly paired; no explicit rebind or container mapping; original shader/assets/provider unchanged. Static contract only, hardware root unknown.

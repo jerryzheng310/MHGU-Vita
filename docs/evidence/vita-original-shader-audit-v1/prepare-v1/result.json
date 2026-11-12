@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-original-shader-audit-v1/prepare-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json\nout=Path(\"docs/evidence/vita-original-shader-audit-v1/prepare-v1\");D=Path(\"build/vita-gxp/original-shader-audit-v1\");D.mkdir(parents=True,exist_ok=False);R=[]\nfor stage in (\"v\",\"f\"):\n for ext in (\"cg\",\"gxp\"):\n  p=Path(\"build/vita-gxp/debug-ui-v1\")/(\"ui_menu_\"+stage+\".\"+ext);b=p.read_bytes();s=p.stat();q=out/p.name\n  with q.open(\"xb\") as f:f.write(b)\n  R.append({\"source\":str(p),\"copy\":str(q),\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"mtime_ns\":s.st_mtime_ns})\nfor rel in (\"src/platform/vita/debug_ui_gxp.h\",\"/root/test/WineVita/toolchains/shacc_host.py\",\"/root/test/WineVita/toolchains/libshacccg.elf\"):\n p=Path(rel);b=p.read_bytes();R.append({\"source\":rel,\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest()})\nwith (out/\"manifest.json\").open(\"x\") as f:json.dump(R,f,indent=2)\nprint(\"Preserved original project CG/GXP inputs and compiler identity; fresh exclusive shader output directory created; no runtime source modified.\")\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 48578,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-12T12:32:50.176579Z",
+  "finished_utc": "2026-11-12T12:32:50.242703Z",
+  "elapsed_seconds": 0.065632,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 141,
+    "sha256": "a957604a502b42e3f9e5843878a32096a6407a13edfbd4163c5da1cd597391f6"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

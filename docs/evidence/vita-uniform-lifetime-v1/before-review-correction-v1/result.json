@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-uniform-lifetime-v1/before-review-correction-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json\nD=Path(\"build/vita-scene/uniform-lifetime-v1/before-review-correction\");D.mkdir(parents=True,exist_ok=False);R=[]\nfor rel in (\"src/platform/vita/gxm_scene.c\",\"src/platform/vita/gxm_scene.h\",\"src/platform/vita/aot_main.c\"):\n p=Path(rel);b=p.read_bytes();s=p.stat();q=D/p.name\n with q.open(\"xb\") as f:f.write(b)\n R.append({\"path\":rel,\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"mtime_ns\":s.st_mtime_ns,\"snapshot\":str(q)})\nwith (D/\"manifest.json\").open(\"x\") as f:json.dump(R,f,indent=2)\nprint(\"Actual source saved before narrow review correction: correct default-container comment and reuse existing local refusal code.\")\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 58998,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-12T13:00:07.497779Z",
+  "finished_utc": "2026-11-12T13:00:07.529003Z",
+  "elapsed_seconds": 0.030755,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 126,
+    "sha256": "09da228ebd3d0e5d4f50e8135a5ba049ea1c8e854b9e3245f4dcaf162a5e71a5"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

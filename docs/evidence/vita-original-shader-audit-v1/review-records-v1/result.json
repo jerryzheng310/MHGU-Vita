@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-original-shader-audit-v1/review-records-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json\nout=Path(\"docs/evidence/vita-original-shader-audit-v1/review-records-v1\");R=[]\nfor name,rid in ((\"uniform-contract.md\",\"2dc5ae07-dbd9-41dc-b865-819afe844d2f\"),(\"shader-link.md\",\"6c0ca8ec-e4cc-4899-9b7f-52d18b0cec80\"),(\"emulator-contract.md\",\"5dcc6692-2d24-48de-a7fe-2d673ede1741\")):\n p=Path(\"/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts\")/(rid+\"_heavy_output.md\");b=p.read_bytes()\n with (out/name).open(\"xb\") as f:f.write(b)\n R.append({\"source\":str(p),\"copy\":str(out/name),\"sha256\":hashlib.sha256(b).hexdigest(),\"bytes\":len(b)})\nr={\"reports\":R,\"parent_assessment\":{\"accepted\":[\"Original VS/FS fresh real-SDK output equals existing GXP/header byte for byte\",\"container14 is the default-container label, not explicit slot14\",\"Vita3K module Reserve selects default pointer immediately; SetDefault primarily updates pointer; direct native PDS delivery is not modeled in this module\"],\"rejected\":[\"Clean-room profile coverage or unvalidated instruction decoding proves real SDK-generated GXP is bad\",\"Sampler0 is wrong merely because scene is black\",\"Pointer-rebind after Reserve is proven forbidden by currently available native documentation\"],\"status\":\"No root cause proved and no rendering source edited; canonical Reserve-only candidate under independent review, not accepted solely by compiler or emulator success.\"}}\nwith (out/\"assessment.json\").open(\"x\") as f:json.dump(r,f,indent=2)\nprint(\"Preserved raw reviews with explicit accepted/rejected conclusions; no source changes.\")\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 55194,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-12T12:49:31.589908Z",
+  "finished_utc": "2026-11-12T12:49:31.619954Z",
+  "elapsed_seconds": 0.029617,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 86,
+    "sha256": "87b16591d2864ef8388d68224b2ff33db2e9f034a3076eafffb36ed0e484d877"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

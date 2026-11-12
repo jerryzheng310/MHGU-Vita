@@ -1,0 +1,8 @@
+{
+  "source_zip": "build/vita-vpk/experimental-v104/MHGU-Scene63.vpk",
+  "source_sha256": "78a0137b220b2588ccbb909f1d8d62664cb6340fbc314acca724aceff1e3351f",
+  "template": "build/vita-vpk/experimental-v105/sce_sys/param.sfo",
+  "title": "MHGU Vita Scene Probe63",
+  "title_id": "MHGU00071",
+  "scope": "Only structurally verified title metadata from actual preceding ZIP; withdrawn v63 eboot/code are NOT reused. New binary built from restored v62 plus narrow per-Draw lifetime fix."
+}

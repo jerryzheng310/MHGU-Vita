@@ -9,10 +9,11 @@
 | 基准与输入 | 只读 `references/MHGURecomp` `c25f1c88…`；输入 `references/repacks/switch_pack/updated/exefs/{main,sdk,main.npdm}`，资源 `updated/romfs/nativeNX/` |
 | 生成器 | 维护副本 `tools/aot/`（MIT 保留）；`gen.py` 增 `--original-instructions`（默认关，generate 总显式传），`lifter.py` 增双寄存器越界检查，neon／nso 与基准逐字节一致；`references/` 未改 |
 | 生成 C | `build/mhgu-gen/switch-1.4-v10/`，gamelib id `7a0d2ff5f685605a`，383 个生成 C；生成物不提交 |
-| 恢复基线ARM归档 | `build/vita-aot-game/switch-1.4-v129/libmhgugame.a`，164,622,708 B，SHA-256 `32cd2e10…`，414 对象，编译 rc 0、零警告；当前三源码已逐字恢复该v62实际盘面。v130失败候选保留，不作为当前基线 |
+| ARM归档 | `build/vita-aot-game/switch-1.4-v131/libmhgugame.a`，164,619,568 B，SHA-256 `782e1478…`，414 对象，编译rc0、零警告；v64从恢复的v62基线修逐Draw uniform生命周期，v130回归候选保留但不复用 |
 | 生产 ELF | `build/vita-aot-game/production-native-v119/mhgugame-native.elf`，179,401,868 B，SHA-256 `6f6fc294…`；真实 SDK 链接 rc 0，仅为场景诊断入口，不表示原版流程可运行 |
-| 恢复基线诊断ELF | `build/vita-aot-game/diagnostic-scene-v129/mhgugame-native.elf`；19,563,816 B，SHA-256 `9efeaf8d…`；三个图形对象，无游戏表／生成代码。v130链接虽通过却已确认运行回归，保留而不推荐 |
+| 轻量诊断ELF | `build/vita-aot-game/diagnostic-scene-v131/mhgugame-native.elf`，19,562,188 B，SHA-256 `25cfc542…`；三个图形对象，无游戏表／生成代码／强未定义，entry零警告。不是完整游戏链接／功能验收 |
 | 已撤回VPK | Scene63 `experimental-v104/MHGU-Scene63.vpk`（SHA `78a0137b…`）确认新增回归：container14被我方helper误拒为越界，首帧SCENE FAILED；原包和日志保留，**停止推荐使用** |
+| 当前修复候选VPK | `build/vita-vpk/experimental-v105/MHGU-Scene64.vpk`，12,559,794 B，SHA-256 `3a712c46…`，TITLE_ID `MHGU00071`；原55Draw逐次Reserve/write/Draw，移除显式重绑及共享预留，不新增buffer／shader／标记；主机检查通过，**实机场景恢复待验，根因未确认** |
 | 恢复参考VPK | 原`build/vita-vpk/experimental-v103/MHGU-Scene62.vpk`，12,561,012 B，SHA-256 `1c8a8f99…`，TITLE_ID `MHGU00071`；重核hash，未新建／重命名包。恢复到两个标记可见、原场景仍黑的受控状态，不是修复 |
 | Scene62实机状态 | 用户看到青三角＋绿块；56Draw0，左上64采样为FFFFFF00、绿1024/1024。独立无uniform／纹理3D管线及颜色显示有正向证据；原VP矩阵／defaultUB与原FP纹理／tint路径已缩为两个候选 |
 | Scene63回归责任 | 父未经核实就假定容器0为default、非0是显式槽，实测mvp/tint均14，在第一帧被本地拒绝。已撤回全部绑定helper／UB尾页／中心控制，三源码由事前真实副本恢复，无Git整仓重置、无用户WIP覆盖 |
@@ -48,13 +49,13 @@
 - **FS**：cmd22、临时文件 live 时 Commit、journal 递归 Delete／Clean、同 root 并行挂载均显式非 0。
 - **图形**：NVN 场景提取、完整材质库与 uniform 逆向未完成；当前是资产直读的 GXM 诊断场景，不是原版游戏渲染流程。
 - **骨骼**：em071 的69 prim／10512顶点已按完整FVF解出原始骨索引与权重。**用户在模拟器画面中确认最后切换的ASSET f32＋own-vertices pivot＋measured-only骨线与龙体拟合，不是实机验收**，当前已固定此组合并移除其他绑定诊断切换。最后日志的variant7不作用于own-vertices，不能误记为chain-fit验收。方法见[图形路线](graphics.md#已确认的-em071-身体骨线拟合方法)。pivot均值不等于已证明的原始inverse-bind；动作仍为procedural，LMT原版动作未解。旧“9044顶点无权重／需从144 B块补权重”是解码误判；未知FVF明确拒绝。推导权重保留为历史备选，**旧版地图与龙体纹理目测均不匹配；新原生布局修正版完成主机检查，实机未验**。
-- **入口**：游戏启动链（`rt_boot_start`）仍在完整归档里，当前恢复到Scene62轻量诊断源码，不链接它或游戏表。默认完整AOT链接模式保留，但不表示巨大生产镜像已解决硬件装载；CG／菜单主线尚未运行。
+- **入口**：游戏启动链（`rt_boot_start`）仍在完整归档里，当前Scene64轻量诊断仍不链接它或游戏表，基于恢复v62后的原Draw生命周期整改。默认完整AOT链接模式保留，但不表示巨大生产镜像已解决硬件装载；CG／菜单主线尚未运行。
 
 ## 4. 日志／画面记录及来源更正
 
 v53／v54阶段，用户明确旧日志来自模拟器、实机无日志；此前将旧记录称为“真机通过”是证据分类错误。
 后续Scene55实机日志确认main已运行但UBC Linear失败；Scene56确认46张Swizzled初始化0、LCD提交不连续失败；**Scene57虽未再报提交错误、CPU持续循环，用户仍明确全黑**。Scene58交接及回读API0但576采样仍CPUclear。这些均不是3D画面通过。
-原始日志分别保留；最新见[v63回归与撤回](evidence/vita-uniform-path-v1/v63-regression-capture-v1/README.md)，此前见[独立3D三角校准](evidence/vita-triangle-calibration-v1/README.md)，此前见[typed Fill校准修正](evidence/vita-calibration-v1/README-v61.md)，此前见[正向校准包](evidence/vita-calibration-v1/README.md)，此前见[3D颜色采样与输入可见性](evidence/vita-raster-hardware-v1/README.md)，此前见[纯黑与交接修正](evidence/vita-black-frame-v1/README.md)，此前见[扫描输出修复](evidence/vita-scanout-hardware-v1/README.md)，此前见[实机UBC修复](evidence/vita-ubc-hardware-v1/README.md)及[旧来源更正](evidence/vita-launch-v54-v1/README.md)。
+原始日志分别保留；最新见[逐Draw uniform生命周期候选](evidence/vita-uniform-lifetime-v1/README.md)与[原shader／模拟器离线核对](evidence/vita-original-shader-audit-v1/README.md)，此前见[v63回归与撤回](evidence/vita-uniform-path-v1/v63-regression-capture-v1/README.md)，此前见[独立3D三角校准](evidence/vita-triangle-calibration-v1/README.md)，此前见[typed Fill校准修正](evidence/vita-calibration-v1/README-v61.md)，此前见[正向校准包](evidence/vita-calibration-v1/README.md)，此前见[3D颜色采样与输入可见性](evidence/vita-raster-hardware-v1/README.md)，此前见[纯黑与交接修正](evidence/vita-black-frame-v1/README.md)，此前见[扫描输出修复](evidence/vita-scanout-hardware-v1/README.md)，此前见[实机UBC修复](evidence/vita-ubc-hardware-v1/README.md)及[旧来源更正](evidence/vita-launch-v54-v1/README.md)。
 下表历史数值保留供追溯，来源尚未独立核实的早期条目不作设备通过证明。
 
 | 事实 | 来源 |
@@ -77,4 +78,4 @@ v53／v54阶段，用户明确旧日志来自模拟器、实机无日志；此�
 | `sceGxmDraw` 返回未公开码 `0x805b001f`（纹理数据指向 `.rodata`）；v34 改 CDRAM 暂存，**读数待回** | 同上 |
 | `sceGxmInitialize` 带 `EXTENDED_FORMAT` 被拒 `0x805b0003`；DEFAULT 下调用 ETC1 纹理初始化直接崩进程 | 同上 |
 
-模拟器、CPU计数、SDK rc0不能替代实机图像。Scene58采样仍CPUclear；Scene59修context ring可见性约定并撤回未证实必需的opaque／启动blackout覆盖，不再叠加stencil或clip猜改。v59实机仍黑，模拟器正常却同报清屏采样，须先校验观测通道与存储契约，不再据此单独排除显示链路。用户已授权Scene60正向校准：GPU写入已知绿色32×32块并回读，CPU snapshot记录天空uniform，不改shader／光栅状态／相机；v60实机Fill请求被UNSUPPORTED拒绝、未写绿；v61修typed ABGR后实机绿块可见、1024/1024回读一致，2D控制链路成立；原3D仍黑。用户已批准v62独立无uniform／纹理3D青三角对照，原55Draw／shader／资产／相机不改，实机已确认独立青三角与绿块可见，原场景仍黑；v63错误地把container14拒绝为越界，已确认新增回归并撤回。当前三源码逐字恢复v62，参考包仍用原Scene62；原场景黑屏尚未修复，不再据未核实的容器假设改绑定，所有旧失败不改判。
+模拟器、CPU计数、SDK rc0不能替代实机图像。Scene58采样仍CPUclear；Scene59修context ring可见性约定并撤回未证实必需的opaque／启动blackout覆盖，不再叠加stencil或clip猜改。v59实机仍黑，模拟器正常却同报清屏采样，须先校验观测通道与存储契约，不再据此单独排除显示链路。用户已授权Scene60正向校准：GPU写入已知绿色32×32块并回读，CPU snapshot记录天空uniform，不改shader／光栅状态／相机；v60实机Fill请求被UNSUPPORTED拒绝、未写绿；v61修typed ABGR后实机绿块可见、1024/1024回读一致，2D控制链路成立；原3D仍黑。用户已批准v62独立无uniform／纹理3D青三角对照，原55Draw／shader／资产／相机不改，实机已确认独立青三角与绿块可见，原场景仍黑；v63错误地把container14拒绝为越界，已确认新增回归并撤回。v64以恢复的v62为基线，将原Draw统一到逐次预留／写入／消费，不重新映射容器，不增资源或标记。原shader重编逐字相同，未作为替换理由；新候选能否恢复原场景尚待PSV，不声称根因已证，所有旧失败不改判。

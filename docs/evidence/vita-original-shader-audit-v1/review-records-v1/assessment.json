@@ -1,0 +1,35 @@
+{
+  "reports": [
+    {
+      "source": "/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts/2dc5ae07-dbd9-41dc-b865-819afe844d2f_heavy_output.md",
+      "copy": "docs/evidence/vita-original-shader-audit-v1/review-records-v1/uniform-contract.md",
+      "sha256": "71f3202c23ce6f3983e2ca62a167b60d6e7b1e3a6927c730cad827d8005c4446",
+      "bytes": 4757
+    },
+    {
+      "source": "/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts/6c0ca8ec-e4cc-4899-9b7f-52d18b0cec80_heavy_output.md",
+      "copy": "docs/evidence/vita-original-shader-audit-v1/review-records-v1/shader-link.md",
+      "sha256": "58285cfb3351104c9dc33ca73fba61d0f324e3e7df5453a08da98111fe8d777e",
+      "bytes": 3396
+    },
+    {
+      "source": "/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts/5dcc6692-2d24-48de-a7fe-2d673ede1741_heavy_output.md",
+      "copy": "docs/evidence/vita-original-shader-audit-v1/review-records-v1/emulator-contract.md",
+      "sha256": "28c57ddf1e2635ade2c42f0b827544d8f1f8ce362dbdf1b87ddc998aa985caf3",
+      "bytes": 3678
+    }
+  ],
+  "parent_assessment": {
+    "accepted": [
+      "Original VS/FS fresh real-SDK output equals existing GXP/header byte for byte",
+      "container14 is the default-container label, not explicit slot14",
+      "Vita3K module Reserve selects default pointer immediately; SetDefault primarily updates pointer; direct native PDS delivery is not modeled in this module"
+    ],
+    "rejected": [
+      "Clean-room profile coverage or unvalidated instruction decoding proves real SDK-generated GXP is bad",
+      "Sampler0 is wrong merely because scene is black",
+      "Pointer-rebind after Reserve is proven forbidden by currently available native documentation"
+    ],
+    "status": "No root cause proved and no rendering source edited; canonical Reserve-only candidate under independent review, not accepted solely by compiler or emulator success."
+  }
+}

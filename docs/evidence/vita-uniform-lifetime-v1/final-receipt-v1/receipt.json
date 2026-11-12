@@ -1,0 +1,62 @@
+[
+  {
+    "path": "src/platform/vita/gxm_scene.c",
+    "bytes": 209205,
+    "sha256": "666b568f4c4c985064b4d611bb06b8a0ca2c20f82032a00e55c214144b1c7796",
+    "mtime_ns": 1794488489822376264
+  },
+  {
+    "path": "src/platform/vita/gxm_scene.h",
+    "bytes": 20522,
+    "sha256": "701d898dbcfe1beb0facf19c54e50a0e76062c5a7fb1bdd990782b977b149f7a",
+    "mtime_ns": 1794488235471384071
+  },
+  {
+    "path": "src/platform/vita/aot_main.c",
+    "bytes": 11840,
+    "sha256": "3a59f4b9e2c1834ea6c8ce68d606f96d82e7ab1d8bddef17047767b7ce4a951d",
+    "mtime_ns": 1794488235471384071
+  },
+  {
+    "path": "src/platform/vita/debug_ui_gxp.h",
+    "bytes": 4312,
+    "sha256": "362fad5d2d2738a99c705fc4d3558b1d4e2484a8b466ff2de9e0d95e1d7ce061",
+    "mtime_ns": 1793941500421186764
+  },
+  {
+    "path": "src/platform/vita/calibration_tri_gxp.h",
+    "bytes": 3272,
+    "sha256": "eb0290d245ac01ec8fa9162b92b7c8142a66216f076578d73091499d7db45561",
+    "mtime_ns": 1794476107784587051
+  },
+  {
+    "path": "build/vita-aot-game/switch-1.4-v131/libmhgugame.a",
+    "bytes": 164619568,
+    "sha256": "782e14783ae0c6784460ea85464d1d3b05de11d8c02bbadd12261feaae4b721a",
+    "mtime_ns": 1794489115282357064
+  },
+  {
+    "path": "build/vita-aot-game/diagnostic-scene-v131/mhgugame-native.elf",
+    "bytes": 19562188,
+    "sha256": "25cfc5422c02553817cd94ead0b0cdd0c74c235ddc628aa1e7617fd1cf774677",
+    "mtime_ns": 1794489152142355933
+  },
+  {
+    "source": "/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts/ea9be0e9-442c-4b95-a14f-11b3300b6564_reviewer_output.md",
+    "copy": "docs/evidence/vita-uniform-lifetime-v1/final-receipt-v1/independent-review.md",
+    "bytes": 1966,
+    "sha256": "03e149b2503fe77e513e42d68e12974c0a177b767f5ac3c99f3f4452fe592d82"
+  },
+  {
+    "source": "/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts/5f040eca-1a14-422c-a921-c0b0bc9cea0d_heavy_output.md",
+    "copy": "docs/evidence/vita-uniform-lifetime-v1/final-receipt-v1/implementation.md",
+    "bytes": 1560,
+    "sha256": "ee9e74696e86495bcaac4c9d589e98cf55dae145c114534b40d30f3f3cafae05"
+  },
+  {
+    "source": "/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts/5ad19452-5b14-42ab-95c3-ec5094de0e00_heavy_output.md",
+    "copy": "docs/evidence/vita-uniform-lifetime-v1/final-receipt-v1/narrow-review-correction.md",
+    "bytes": 1592,
+    "sha256": "ed7ef22f4e39576e8f283359a398a77b6ca1e8a385febaa7937f7b2e2a425c8b"
+  }
+]

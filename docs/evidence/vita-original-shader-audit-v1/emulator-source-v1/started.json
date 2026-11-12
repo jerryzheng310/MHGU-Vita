@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport urllib.request,hashlib,json\nurl=\"https://raw.githubusercontent.com/Vita3K/Vita3K/master/vita3k/modules/SceGxm/SceGxm.cpp\";out=Path(\"docs/evidence/vita-original-shader-audit-v1/emulator-source-v1\");req=urllib.request.Request(url,headers={\"User-Agent\":\"MHGU-Vita-local-interop-audit\"})\nwith urllib.request.urlopen(req) as response:b=response.read()\nassert b\"sceGxmReserveVertexDefaultUniformBuffer\" in b and b\"sceGxmSetVertexDefaultUniformBuffer\" in b\np=out/\"SceGxm.cpp\"\nwith p.open(\"xb\") as f:f.write(b)\nr={\"url\":url,\"saved\":str(p),\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"scope\":\"public emulator implementation reference only; no private SDK download or shader copy; upstream master is not proof of user emulator exact revision\"}\nwith (out/\"source.json\").open(\"x\") as f:json.dump(r,f,indent=2)\nprint(json.dumps(r,indent=2))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-12T12:35:03.756822Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

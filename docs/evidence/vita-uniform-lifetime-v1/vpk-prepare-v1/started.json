@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport zipfile,hashlib,json\nprev=Path(\"build/vita-vpk/experimental-v104/MHGU-Scene63.vpk\");d=Path(\"build/vita-vpk/experimental-v105\");d.mkdir(parents=True,exist_ok=False);p=d/\"sce_sys/param.sfo\";p.parent.mkdir()\nwith zipfile.ZipFile(prev) as z:b=z.read(\"sce_sys/param.sfo\")\nassert b\"MHGU Vita Scene Probe63\" in b and b\"MHGU00071\" in b\nwith p.open(\"xb\") as f:f.write(b)\nr={\"source_zip\":str(prev),\"source_sha256\":hashlib.sha256(prev.read_bytes()).hexdigest(),\"template\":str(p),\"title\":\"MHGU Vita Scene Probe63\",\"title_id\":\"MHGU00071\",\"scope\":\"Only structurally verified title metadata from actual preceding ZIP; withdrawn v63 eboot/code are NOT reused. New binary built from restored v62 plus narrow per-Draw lifetime fix.\"}\nwith Path(\"docs/evidence/vita-uniform-lifetime-v1/vpk-prepare-v1/template.json\").open(\"x\") as f:json.dump(r,f,indent=2)\nprint(json.dumps(r,indent=2))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-12T12:55:17.234245Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

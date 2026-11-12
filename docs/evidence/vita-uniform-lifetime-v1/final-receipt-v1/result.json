@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-uniform-lifetime-v1/final-receipt-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json\nout=Path(\"docs/evidence/vita-uniform-lifetime-v1/final-receipt-v1\");R=[]\nfor rel in (\"src/platform/vita/gxm_scene.c\",\"src/platform/vita/gxm_scene.h\",\"src/platform/vita/aot_main.c\",\"src/platform/vita/debug_ui_gxp.h\",\"src/platform/vita/calibration_tri_gxp.h\",\"build/vita-aot-game/switch-1.4-v131/libmhgugame.a\",\"build/vita-aot-game/diagnostic-scene-v131/mhgugame-native.elf\"):\n p=Path(rel);s=p.stat();h=hashlib.sha256()\n with p.open(\"rb\") as f:\n  while b:=f.read(1<<20):h.update(b)\n x={\"path\":rel,\"bytes\":s.st_size,\"sha256\":h.hexdigest(),\"mtime_ns\":s.st_mtime_ns};R.append(x)\n if rel==\"src/platform/vita/gxm_scene.c\":assert x[\"sha256\"]==\"666b568f4c4c985064b4d611bb06b8a0ca2c20f82032a00e55c214144b1c7796\"\n if rel.endswith((\"libmhgugame.a\",\"mhgugame-native.elf\")):print(json.dumps(x))\nfor name,rid,agent in ((\"independent-review.md\",\"ea9be0e9-442c-4b95-a14f-11b3300b6564\",\"reviewer\"),(\"implementation.md\",\"5f040eca-1a14-422c-a921-c0b0bc9cea0d\",\"heavy\"),(\"narrow-review-correction.md\",\"5ad19452-5b14-42ab-95c3-ec5094de0e00\",\"heavy\")):\n p=Path(\"/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts\")/(rid+\"_\"+agent+\"_output.md\");b=p.read_bytes()\n with (out/name).open(\"xb\") as f:f.write(b)\n R.append({\"source\":str(p),\"copy\":str(out/name),\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest()})\np=Path(\"build/vita-aot-game/diagnostic-scene-v131/link-report.json\")\nwith (out/\"link-report.json\").open(\"xb\") as f:f.write(p.read_bytes())\nwith (out/\"receipt.json\").open(\"x\") as f:json.dump(R,f,indent=2)\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 64007,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-12T13:14:23.512257Z",
+  "finished_utc": "2026-11-12T13:14:23.958454Z",
+  "elapsed_seconds": 0.445796,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 397,
+    "sha256": "d3fc50e6a83ed95f120c58e46bbbff7112c44fc21c80657cb261de1ec704b27f"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

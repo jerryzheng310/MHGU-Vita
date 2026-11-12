@@ -1,0 +1,45 @@
+[
+  {
+    "source": "build/vita-gxp/debug-ui-v1/ui_menu_v.cg",
+    "copy": "docs/evidence/vita-original-shader-audit-v1/prepare-v1/ui_menu_v.cg",
+    "bytes": 245,
+    "sha256": "404bb8197f8283f1760223babd2085f3140d9145346e1aa3120800e573312820",
+    "mtime_ns": 1793941476016193583
+  },
+  {
+    "source": "build/vita-gxp/debug-ui-v1/ui_menu_v.gxp",
+    "copy": "docs/evidence/vita-original-shader-audit-v1/prepare-v1/ui_menu_v.gxp",
+    "bytes": 308,
+    "sha256": "c54bb84083723eb9c67950bf59804a88797a6fc2f93b45a5979e6822be9e0702",
+    "mtime_ns": 1793941479163812725
+  },
+  {
+    "source": "build/vita-gxp/debug-ui-v1/ui_menu_f.cg",
+    "copy": "docs/evidence/vita-original-shader-audit-v1/prepare-v1/ui_menu_f.cg",
+    "bytes": 186,
+    "sha256": "bee3210cbdff2f0d6942511d6b030b5f378a1ff538b065720f99898cdfa2d80b",
+    "mtime_ns": 1793941476017004503
+  },
+  {
+    "source": "build/vita-gxp/debug-ui-v1/ui_menu_f.gxp",
+    "copy": "docs/evidence/vita-original-shader-audit-v1/prepare-v1/ui_menu_f.gxp",
+    "bytes": 320,
+    "sha256": "68adc6812e55380da1b3ff314a2196bddd93397b39f13e4764b6cd632c85d2d3",
+    "mtime_ns": 1793941481797691539
+  },
+  {
+    "source": "src/platform/vita/debug_ui_gxp.h",
+    "bytes": 4312,
+    "sha256": "362fad5d2d2738a99c705fc4d3558b1d4e2484a8b466ff2de9e0d95e1d7ce061"
+  },
+  {
+    "source": "/root/test/WineVita/toolchains/shacc_host.py",
+    "bytes": 2642,
+    "sha256": "877190a74499d1d8255953566927adc78fad03a2384a309f54fd5546abea13fe"
+  },
+  {
+    "source": "/root/test/WineVita/toolchains/libshacccg.elf",
+    "bytes": 3403824,
+    "sha256": "93f91c98efbd7967ebb282eb89cd8d22c72587543344a8fc706d7e78fadf1767"
+  }
+]

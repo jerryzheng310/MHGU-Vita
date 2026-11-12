@@ -287,7 +287,14 @@ typedef enum GxmSceneStatus {
  * additive: a failed program init or a non-disjoint computed overlay layout disables only
  * this control and never excludes the scene or its framebuffer store.  Teardown releases the
  * new FP/VP before the patcher and only clears a pointer on rc 0; a nonzero release rc keeps
- * the real pointer, the patcher and its host/UBUF/VUSSE/FUSSE blocks until process exit. */
+ * the real pointer, the patcher and its host/UBUF/VUSSE/FUSSE blocks until process exit.
+ * v64: comment only, no ABI change.  Each of the original 55 real Draws reserves, writes and
+ * then draws its own vertex/fragment default-uniform pair on the existing 14 default
+ * containers (slots 0..13): the 13 explicit SetVertex/FragmentDefaultUniformBuffer calls are
+ * gone, no container index is remapped, no buffer is created and no Draw is added.  The
+ * per-Draw pair applies to mesh, actor batch, sky, both bone passes and every gizmo element;
+ * the uniformless v62 calibration triangle is unchanged.  This records a lifecycle, not a
+ * proved root cause and not a visual fix.  The pack ABI above is unchanged. */
 GxmSceneStatus gxm_scene_show(const GxmScenePack *pack);
 
 /* v56/v57: the last refusal recorded by gxm_scene_show(), cleared at its start.  The buffer

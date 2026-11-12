@@ -1,0 +1,7 @@
+{
+  "url": "https://raw.githubusercontent.com/Vita3K/Vita3K/master/vita3k/modules/SceGxm/SceGxm.cpp",
+  "saved": "docs/evidence/vita-original-shader-audit-v1/emulator-source-v1/SceGxm.cpp",
+  "bytes": 250120,
+  "sha256": "cdf000c5582a749ac7942cb816f4c9395b98a5afa4a579ae408dbec2a3b8a180",
+  "scope": "public emulator implementation reference only; no private SDK download or shader copy; upstream master is not proof of user emulator exact revision"
+}

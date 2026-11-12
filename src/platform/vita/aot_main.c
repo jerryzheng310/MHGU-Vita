@@ -1,4 +1,4 @@
-// Diagnostic v62 -- the same accepted binding, on the native integrated scene.
+// Diagnostic v64 -- the same accepted binding, on the native integrated scene.
 //
 // Actor: all 10,512 mesh0 vertices keep their original f32 asset weights, direct node rows
 // and own-vertex pivot table; bone edges are measured-only and the pose chain is unchanged.
@@ -181,13 +181,17 @@ int main(void)
 {
     GxmSceneStatus st;
 
-    aot_log("[aot-main] aot diagnostic-v62 scene probe (FROZEN accepted binding:\n");
+    aot_log("[aot-main] aot diagnostic-v64 scene probe (FROZEN accepted binding:\n");
     aot_log("[aot-main] CALIBRATION ONLY: green2D top-right 32x32 GPU transfer fill at x896 "
             "y0; cyan3D top-left 64px triangle, float4 POSITION passthrough in clip space, "
             "no texture/matrix/uniform\n");
     aot_log("[aot-main] v62: the original 55 Draws in the one full scene are kept, +1 = 56 "
             "submitted per frame; the +1 is the new calibration control only, not original "
             "UI/game acceptance.  A triangle init/layout failure disables only the control.\n");
+    aot_log("[aot-main] v64: each of the 55 original real Draws reserves+writes+draws its own "
+            "default-uniform pair (mesh, actor batch, sky, both bone passes, gizmo backdrop "
+            "and each axis); no explicit SetDefaultUniformBuffer rebind, no container remap, "
+            "no new buffer/Draw; shader assets unchanged; not a proved root, not a fix.\n");
     aot_log("[aot-main] v61 typed ABGR8888 GPU fill; readback remains RAW32; v60 RAW32 "
             "request rejected; not original UI/game acceptance\n");
     aot_log("[aot-main] v60: fill is written to the current BACK before publication every "

@@ -1,0 +1,40 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-original-shader-audit-v1/fragment-recompile-v1",
+  "argv": [
+    "/usr/bin/python3",
+    "/root/test/WineVita/toolchains/shacc_host.py",
+    "/root/MHGU-Vita/build/vita-gxp/debug-ui-v1/ui_menu_f.cg",
+    "--stage",
+    "fragment",
+    "--out",
+    "/root/MHGU-Vita/build/vita-gxp/original-shader-audit-v1/ui_menu_f.gxp"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 48828,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-12T12:33:12.632829Z",
+  "finished_utc": "2026-11-12T12:33:15.453841Z",
+  "elapsed_seconds": 2.820572,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 180,
+    "sha256": "e621c7ba626906cbfb963e2c3c9ffc9d9481a90ecebf90a8c0da5335b9abbdeb"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}
