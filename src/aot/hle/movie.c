@@ -227,9 +227,10 @@ static const char *key_text(uint32_t addr, char *buf, size_t size) {
     return buf;
 }
 
-// 0 through each Find* out parameter, one checked 32-bit store each.  'i' and 'x' are BOTH four bytes in
-// this ABI (AArch32 `long` is 32-bit), so even FindInt64's `long *` takes exactly one word.  A null out
-// pointer is reported and skipped, never written through.  Returns how many pointers really took a 0.
+// 0 through each Find* out parameter carried in a register, one checked 32-bit store each.  FindInt32's
+// `i` (`Pi`) and FindString's `PS2_` pointer are one word; FindInt64's `x` (`Px`) is `long long *` and is
+// eight bytes even in this AArch32 ABI, so that one uses zero_out64 below.  A null out pointer is reported
+// and skipped, never written through.  Returns how many pointers really took a 0.
 static int zero_out(Cpu *c, int first, int count, const char *sym) {
     int written = 0;
     for (int i = 0; i < count; i++) {
@@ -243,6 +244,32 @@ static int zero_out(Cpu *c, int first, int count, const char *sym) {
         written++;
     }
     return written;
+}
+
+// 0 through FindInt64's `long long *` out parameter: a full eight-byte zero, not one AArch32 word.  The
+// same null guard as zero_out applies, and the store goes through the bridge's checked 64-bit accessor.
+static int zero_out64(Cpu *c, int first, const char *sym) {
+    uint32_t p = ARG((unsigned)first);
+    if (p == 0u) {
+        if (spend(&g_bad_hits, MOVIE_SPAM_MAX))
+            LOG("[movie] %s got a null out parameter (register %d); nothing written there\n", sym, first);
+        return 0;
+    }
+    ST64(p, 0u);
+    return 1;
+}
+
+// FindRect's fifth and sixth arguments (the width and height out pointers) arrive on the caller's outgoing
+// stack under AAPCS, never in the callee-saved r4/r5.  Same null guard and 32-bit store as zero_out.
+static int zero_stack_out(Cpu *c, int index, const char *sym) {
+    uint32_t p = STK(index);
+    if (p == 0u) {
+        if (spend(&g_bad_hits, MOVIE_SPAM_MAX))
+            LOG("[movie] %s got a null out parameter (stack word %d); nothing written there\n", sym, index);
+        return 0;
+    }
+    ST32(p, 0u);
+    return 1;
 }
 
 // The one answer every MediaData query gives, and the record of it: no container was ever opened through
@@ -578,7 +605,7 @@ HLE_FUNC("_ZNK5movie9MediaData9FindInt64EPKcPx", movie_media_find_int64) {
     int written;
 
     key_text(ARG(1), key, sizeof key);
-    written = zero_out(c, 2, 1, sym);  // 'x' is AArch32 long: 4 bytes, so one word, not two
+    written = zero_out64(c, 2, sym);  // 'x' is `long long *` (`Px`): eight bytes, not one AArch32 word
     media_answer(c, sym, ARG(0), key, written);
 }
 HLE_FUNC("_ZNK5movie9MediaData10FindStringEPKcPS2_", movie_media_find_string) {
@@ -596,6 +623,8 @@ HLE_FUNC("_ZNK5movie9MediaData8FindRectEPKcPiS3_S3_S3_", movie_media_find_rect) 
     int written;
 
     key_text(ARG(1), key, sizeof key);
-    written = zero_out(c, 2, 4, sym);
+    written = zero_out(c, 2, 2, sym);      // r2/r3: x/y out pointers
+    written += zero_stack_out(c, 0, sym);  // stack word 0: w out pointer
+    written += zero_stack_out(c, 1, sym);  // stack word 1: h out pointer
     media_answer(c, sym, ARG(0), key, written);
 }

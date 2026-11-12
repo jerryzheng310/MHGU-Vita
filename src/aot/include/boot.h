@@ -20,7 +20,7 @@ typedef enum {
 
 typedef struct RtBootPaths {
     const char *exefs;   // directory holding main, sdk and main.npdm
-    const char *romfs;   // base directory scanned by the real RomFS
+    const char *romfs;   // legacy name: prepared direct-file root; no image/scan
     const char *save;
     const char *sdcard;
 } RtBootPaths;

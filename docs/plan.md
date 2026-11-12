@@ -1,15 +1,15 @@
 # 当前计划
 
 唯一有效队列。事实盘面见[实际状态](status.md)，目标见[要求](requirements.md)，
-离线转换见[离线资源](offline-assets.md)。
+离线转换见[离线资源](offline-assets.md)，电影边界见[原生媒体](native-media.md)，本轮证据见[首版准备记录](evidence/vita-first-native-release-v1/README.md)。
 
 ## 队列
 
 | 序 | 工作 | 完成口径 |
 | --- | --- | --- |
-| 1 | **补齐离线各类型 converter**（纹理首阶段已做） | 每类资源有真实离线转换或明确 `unsupported`，不假转换；`scopeComplete` 只对当前选择成立；`gameComplete` 只有完整 game loader 验收后才可能为 true。当前 CG／BGM／GUI／LMT 未完成，完整游戏目录 ZIP 未完成 |
-| 2 | **定位真实 ARC／TEX 资源入口＋直接文件 HLE** | 定位原版 loader／callback；按已核 `nn::fs` ABI（FileHandle 4 B、OpenFile／ReadFile／GetSize／MountRom）把原调用接到转换后的直接文件；PSV 不读／挂载／构造 RomFS，不恢复 fsp storage；不给 guest 返回 native BC 冒充 TEX／ARC；不加日志 forward 探针 |
-| 3 | **接原版 boot／CG／声音／菜单**（下一正常节点） | 生产入口跑 `rt_boot_start` 并完成 main 结束／BUSY／RELEASED／owner／NPDM 监管；用户实机确认完整原版 CG 出声出画、可继续／跳过、不残留旧帧旧音；随后可操作原版菜单，含 BGM 与按键音效 |
+| 1 | **补齐离线各类型 converter**（纹理首阶段已做） | 每类资源有真实离线转换或明确 `unsupported`，不假转换；`scopeComplete` 只对当前选择成立；`gameComplete` 只有完整 game loader 验收后才可能为 true。10 段 CG 的原生流／索引已准备，端上播放未接；BGM／GUI／LMT 与完整游戏目录 ZIP 未完成 |
+| 2 | **定位真实 ARC／TEX 资源入口＋直接文件 HLE** | 文件层已通过 SDK 原 MountHost＋只读 HostFs 编译／双链接；继续接原 ARC-entry／factory／native TEX GPU 消费，不把文件层通过当完整资源 loader；PSV 不读／挂载／构造 RomFS，不恢复 fsp storage；不给 guest 返回 native BC 冒充 TEX／ARC；不加日志 forward 探针 |
+| 3 | **接原版 boot／CG／声音／菜单**（下一正常节点） | 生产 boot 监管已 SDK 编译／链接，接真实 Extractor／Decoder／音频／GXM／原片 EOS 时钟后，用户实机确认完整原版 CG 出声出画、可继续／跳过、不残留旧帧旧音；随后可操作原版菜单，含 BGM 与按键音效 |
 | 4 | 选档 → 建角 → 进村 | 逐项以真实画面、声音与操作验收 |
 
 ## 验收口径

@@ -106,19 +106,23 @@ int ipc_handle_request(Cpu *c, uint32_t handle);
 uint32_t ipc_connect_named_port(const char *name);
 
 // ---- fs.c: native roots of the fsp-srv file systems
-// The caller supplies real native device paths.  rt_fs_set_roots verifies them (romfs_base must already
-// exist and be a directory; save_root/sdcard_root are created with a real sceIoMkdir) and builds the
-// base-only RomFS image; only a fully successful init publishes ready.  There is deliberately no boot
-// caller and no default path here.
+// The caller supplies real native device paths.  rt_fs_set_roots verifies them (romfs_base is the
+// prepared direct-file asset root and must already exist as a directory; save_root/sdcard_root are
+// created with a real sceIoMkdir) and publishes that asset root for a read-only HostFs mount.  It never
+// scans the tree or builds a RomFS image.  Only a fully successful init publishes ready.  There is
+// deliberately no boot caller and no default path here.
 typedef struct RtFsRoots {
-    const char *romfs_base;   // e.g. "ux0:/data/mhxx/data/romfs"; must already exist
+    const char *romfs_base;   // legacy field: prepared direct-file root; no image/scan, already exists
     const char *save_root;    // e.g. "ux0:/data/mhxx/save"; real mkdir if absent
     const char *sdcard_root;  // e.g. "ux0:/data/mhxx/sdcard"; real mkdir if absent
 } RtFsRoots;
-// false: non-canonical/missing path, a failed real mkdir, a failed real stat or a failed RomFS build.
-// A second call while ready is refused; nothing is republished or rolled back.
+// false: non-canonical/missing path, a failed real mkdir, a failed real stat or an asset root that is
+// absent/not a directory.  A second call while ready is refused; nothing is republished or rolled back.
 bool rt_fs_set_roots(const RtFsRoots *roots);
 bool rt_fs_ready(void);
+// The canonical prepared asset root, or NULL until ready.  Once published it is process-lifetime and
+// immutable (a second set_roots call is refused), so the pointer may be used without holding the lock.
+const char *rt_fs_asset_root(void);
 
 // ---- time.c: real RTC/RNG/steady provider (deliberately no boot caller)
 // init/ready/shutdown and the network/uuid availability are separate: ready() means the local device

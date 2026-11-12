@@ -26,7 +26,7 @@ python3 -B tools/mhxx/vita_assets.py build \
 ## 输出
 
 - `extracted/<sha256>.bin`：原版解包字节，按内容寻址；只是开发机中间物，**不进 ZIP**。
-- `native/textures/<identity>.<bc1|bc3>`：唯一已证的 native 输出——GXM swizzled level 0 BC1／BC3
+- `native/textures/<identity>.<bc1|bc3>`：此纹理工具支持的 native 输出——GXM swizzled level 0 BC1／BC3
   payload。identity 是对最终字节＋format＋尺寸＋mip／layout＋flags 的完整 SHA-256；写入前后回读长度与 SHA。
 - `manifest.jsonl`：每个 identity 一行（源 ARC／成员、类型、源 SHA、extracted 引用、状态、原因、native 路径与元数据）。
 - `summary.json`：converted／failed／unsupported／out_of_scope、选择、源统计、native 字节、
@@ -44,7 +44,7 @@ runtime native loader 仍 pending，必须由 Vita loader 读 metadata＋payload
 
 `--scope textures` 把非 TEX 标 `out_of_scope`；不支持的 TEX 仍阻塞完成。`--scope all` 把未知／非 TEX
 标 `unsupported`，因此完整游戏目录不会完成。`scopeComplete` 要求至少一个真实 native 文件、零 failed、
-零 unsupported；`gameComplete` 恒 false。CG／movie、BGM、GUI、LMT 和完整 game loader 未完成。
+零 unsupported；`gameComplete` 恒 false。**此工具不转换电影**；另有[电影离线管线](native-media.md)，已完成 10 段的原生流／索引准备，但未接端上播放。BGM、GUI、LMT 和完整 game loader 未完成。
 
 ## 实跑记录
 
@@ -55,9 +55,22 @@ runtime native loader 仍 pending，必须由 Vita loader 读 metadata＋payload
 - `native-m24d-inspect-v1`：独立全 SHA／CRC 通过；v64 场景用到的 41 张地图 payload 逐字相同，
   另 2 张新增未被旧场景使用（不扩大实机验收）。
 - 这些只对应 `nativeNX/arc/stage/m24d/a01.arc` 的纹理子集，不写成完整游戏资源或 `gameComplete`；
-  正式最后归档仍 v131，archive132 中断且无结果。
+  archive132 中断且无结果；后续独立构建 v136 已完成 416 对象归档／双模式链接，不是功能验收。
+
+## 全输入清点与直接文件接口
+
+`tools/mhxx/vita_asset_inventory.py` 实跑：14,511 ARC／258,272 members，21,020 loose files；
+35,531 files、266 type hashes，其中 238 类未识别。只做表／有界前缀清点，不等于完整解压 CRC 检验或格式转换。
+记录在 `build/vita-first-native-release-v1/full-inventory-v1/`。
+
+生产文件适配保留 `nn::fs::MountRom` ABI，转调真实 SDK `MountHost` 与 mount/accessor 表；
+fsp cmd17 使用真实只读 HostFs，根为 `ux0:/data/mhxx/data/native/cpu`，必须是已存在的目录。
+缓存只记录直接路径，不是 RomFS image；IStorage 200／202／203 仍拒绝。
+416 对象归档与生产／诊断链接通过，不代表原资源入口已接通：原 ARC 解压流不能直接装入 native payload，
+ARC member identity／factory／native TEX GPU 消费仍需安全接缝，不能照搬原 ARC 当作转换完成。
 
 ## 待办
 
-补齐各类型 converter → 定位真实 ARC／TEX 资源入口＋直接文件 HLE → 接原版 boot／CG／声音／菜单。
+补齐其它类型 converter／真实 ARC-entry 与 TEX native seam → 接真实媒体解码、声音、GXM 呈现与原版菜单。
 Switch 调用协议保留；不恢复 fsp storage，不把 native BC bytes 当 TEX／ARC 返回 guest。
+完整游戏资源 ZIP 与可用首版 VPK 尚未就绪，见[当前证据](evidence/vita-first-native-release-v1/README.md)。

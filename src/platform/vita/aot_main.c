@@ -1,3 +1,9 @@
+// Two compile-time entries in this one file.  The default build (MHGU_DIAGNOSTIC_SCENE_LINK
+// unset/0) is the production Native AOT supervisor: one rt_boot_start call, then supervision of
+// the original nn::init::Start thread; it never calls the scene, UI or a provider and never
+// initializes/shuts down AppUtil itself.  MHGU_DIAGNOSTIC_SCENE_LINK=1 is the explicit diagnostic
+// v64 scene probe below.
+//
 // Diagnostic v64 -- the same accepted binding, on the native integrated scene.
 //
 // Actor: all 10,512 mesh0 vertices keep their original f32 asset weights, direct node rows
@@ -26,16 +32,23 @@
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/clib.h>
-#include <psp2/kernel/processmgr.h>  // sceKernelExitProcess for the diagnostic fatal hook
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>  // fflush(stderr) on the exit paths only
 
+#if defined(MHGU_DIAGNOSTIC_SCENE_LINK) && MHGU_DIAGNOSTIC_SCENE_LINK
+#include <psp2/kernel/processmgr.h>  // sceKernelExitProcess for the diagnostic fatal hook
+
 #include "gxm_scene.h"
 #include "res_screen.h"
 #include "scene_pack_data.h"
+#else
+#include <psp2/kernel/threadmgr.h>  // sceKernelDelayThread in the production supervisor
+
+#include "boot.h"
+#endif
 
 #define AOT_DIR_ROOT "ux0:/data"
 #define AOT_DIR      "ux0:/data/mhxx"
@@ -129,6 +142,7 @@ void mhgu_etc1_progress(unsigned rows, unsigned ok)
     aot_log("[aot-main] store scan progress: rows=%u ok=%u\n", rows, ok);
 }
 
+#if defined(MHGU_DIAGNOSTIC_SCENE_LINK) && MHGU_DIAGNOSTIC_SCENE_LINK
 static const GxmScenePack gs_pack = {
     scene_pack_blob,
     scene_pack_blob_bytes,
@@ -249,3 +263,148 @@ int main(void)
     fflush(stderr);
     return 0;
 }
+#else
+#define AOT_EXEFS   "ux0:/data/mhxx/data"
+#define AOT_ASSET_ROOT "ux0:/data/mhxx/data/native/cpu"
+#define AOT_SAVE    "ux0:/data/mhxx/save"
+#define AOT_SDCARD  "ux0:/data/mhxx/sdcard"
+#define AOT_WAIT_US 10000u
+
+static void record_result(const char *what, mhgu_aot_result r)
+{
+    aot_log("[aot-main] %s: status=%d platform_error=%d detail=%u\n",
+            what, (int)r.status, r.platform_error, r.detail);
+}
+
+static void record_info(const char *what, const RtBootInfo *i)
+{
+    aot_log("[aot-main] %s: stage=%d main_started=%d main_finished=%d "
+            "owner_held=%d npdm_fd_owned=%d npdm_close_error=%d apputil_attempted=%d "
+            "apputil_succeeded=%d apputil_rc=%d last=(%d,%d,%u)\n",
+            what, (int)i->stage, (int)i->main_started, (int)i->main_finished,
+            (int)i->owner_held, (int)i->npdm_fd_owned, i->npdm_close_error,
+            (int)i->apputil_init_attempted, (int)i->apputil_init_succeeded,
+            i->apputil_init_rc, (int)i->last_result.status,
+            i->last_result.platform_error, i->last_result.detail);
+}
+
+static int delay_checked(void)
+{
+    int rc = sceKernelDelayThread(AOT_WAIT_US);
+    if (rc != 0) {
+        aot_log("[aot-main] sceKernelDelayThread failed: rc=%d\n", rc);
+        return -1;
+    }
+    return 0;
+}
+
+static int wait_main_finished(RtBootInfo *info)
+{
+    for (;;) {
+        if (info->stage == RT_BOOT_FAILED) {
+            record_info("failed stage", info);
+            return -1;
+        }
+        if (info->stage != RT_BOOT_RUNNING || !info->main_started ||
+            !info->owner_held) {
+            record_info("unexpected live boot state", info);
+            return -1;
+        }
+        if (info->main_finished)
+            return 0;
+        if (delay_checked() != 0)
+            return -1;
+        mhgu_aot_result r = rt_boot_query(info);
+        if (r.status != MHGU_AOT_OK) {
+            record_result("rt_boot_query failed", r);
+            return -1;
+        }
+    }
+}
+
+/* Every failure path returns 1: the process is ending as a fatal result, not as a proven normal
+ * release.  Before that, one best-effort query records the real ownership state; if the boot still
+ * owns the main hold or the pending NPDM descriptor, release is tried exactly once and its raw
+ * result (including BUSY or a real close failure) is recorded.  There is no wait for an unknown
+ * state and no claim that cleanup succeeded. */
+static int fatal_exit(const char *what)
+{
+    RtBootInfo info;
+    mhgu_aot_result q = rt_boot_query(&info);
+
+    if (q.status == MHGU_AOT_OK) {
+        record_info("failure state", &info);
+        if (info.owner_held || info.npdm_fd_owned) {
+            mhgu_aot_result rel = rt_boot_release();
+            record_result("failure cleanup rt_boot_release", rel);
+            aot_log("[aot-main] failure cleanup ownership before release: owner_held=%d "
+                    "npdm_fd_owned=%d npdm_close_error=%d; the release result above is raw and "
+                    "a BUSY/close failure is not cleanup\n",
+                    (int)info.owner_held, (int)info.npdm_fd_owned, info.npdm_close_error);
+        }
+    } else {
+        record_result("failure-record query failed", q);
+    }
+    aot_log("[aot-main] fatal: %s; returning 1 is a fatal OS process termination, not a normal "
+            "release proof\n", what);
+    fflush(stderr);
+    return 1;
+}
+
+int main(void)
+{
+    const RtBootPaths paths = {AOT_EXEFS, AOT_ASSET_ROOT, AOT_SAVE, AOT_SDCARD};
+    mhgu_aot_result r;
+    RtBootInfo info;
+
+    r = rt_boot_start(&paths);
+    if (r.status != MHGU_AOT_OK) {
+        record_result("rt_boot_start failed", r);
+        return fatal_exit("rt_boot_start failed");
+    }
+    r = rt_boot_query(&info);
+    if (r.status != MHGU_AOT_OK) {
+        record_result("initial rt_boot_query failed", r);
+        return fatal_exit("initial rt_boot_query failed");
+    }
+    record_info("start record (not AppUtil/UI readiness)", &info);
+    if (wait_main_finished(&info) != 0)
+        return fatal_exit("wait for the original Guest main failed");
+
+    for (;;) {
+        r = rt_boot_release();
+        if (r.status == MHGU_AOT_ERR_BUSY) {
+            r = rt_boot_query(&info);
+            if (r.status != MHGU_AOT_OK) {
+                record_result("rt_boot_query after BUSY failed", r);
+                return fatal_exit("rt_boot_query after BUSY failed");
+            }
+            if (wait_main_finished(&info) != 0)
+                return fatal_exit("wait after BUSY failed");
+            continue;
+        }
+        if (r.status != MHGU_AOT_OK) {
+            record_result("rt_boot_release failed", r);
+            return fatal_exit("rt_boot_release failed");
+        }
+        break;
+    }
+
+    r = rt_boot_query(&info);
+    if (r.status != MHGU_AOT_OK) {
+        record_result("post-release rt_boot_query failed", r);
+        return fatal_exit("post-release rt_boot_query failed");
+    }
+    if (info.stage != RT_BOOT_RELEASED || !info.main_finished ||
+        info.owner_held || info.npdm_fd_owned) {
+        record_info("post-release state mismatch", &info);
+        return fatal_exit("post-release state mismatch");
+    }
+    aot_log("[aot-main] original Guest main finished; boot-owned main hold/pending NPDM "
+            "processed; return 0 is supervisor completion only, not GameScene/UI/provider "
+            "teardown; other Guest workers may still live and the SDK CRT exit ends the OS "
+            "process\n");
+    fflush(stderr);
+    return 0;
+}
+#endif

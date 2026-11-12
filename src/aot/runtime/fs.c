@@ -1,6 +1,7 @@
-// fsp-srv: save data and the SD card backed by native files.  The RomFS layer is deleted in this
-// build (diagnostic v15): no romfs image is built or served, and commands that would open one are
-// refused with the log line below instead of a silent empty storage.
+// fsp-srv: save data, the SD card and one prepared direct-file asset root backed by native files.
+// No RomFS image is built or scanned: the legacy romfs_base field names the real asset directory,
+// which the SDK host-filesystem mount reaches through HostFs (cmd 17).  Synthetic-storage commands
+// (200/202/203) are still refused with the log line below instead of a silent empty storage.
 // Native I/O is the VitaSDK's sceIo interface (64-bit SceOff; SceUID 0 is a valid descriptor); a guest
 // buffer is only ever reached through mhgu_aot_read/write, never cast to a host pointer.
 #include <limits.h>
@@ -1604,6 +1605,7 @@ static pthread_mutex_t g_root_lock = PTHREAD_MUTEX_INITIALIZER;
 static bool g_roots_ready;
 static char g_save_root[FS_ROOT_MAX];
 static char g_sdcard_root[FS_ROOT_MAX];
+static char g_asset_root[FS_ROOT_MAX];
 
 bool rt_fs_ready(void) {
     pthread_mutex_lock(&g_root_lock);
@@ -1612,17 +1614,21 @@ bool rt_fs_ready(void) {
     return ready;
 }
 
+// The ready asset root is process-lifetime: once g_roots_ready is published, rt_fs_set_roots refuses
+// every second call before touching these arrays, so the returned pointer stays immutable.
+const char *rt_fs_asset_root(void) {
+    pthread_mutex_lock(&g_root_lock);
+    const char *root = (g_roots_ready && g_asset_root[0]) ? g_asset_root : NULL;
+    pthread_mutex_unlock(&g_root_lock);
+    return root;
+}
+
 bool rt_fs_set_roots(const RtFsRoots *roots) {
-    char save[FS_ROOT_MAX], sdcard[FS_ROOT_MAX];
-    static bool romfs_ignored;
-    if (!roots || !roots->save_root || !roots->sdcard_root) return false;
-    /* The RomFS layer is deleted in this build: roots->romfs_base is kept in the interface so
-       boot callers need no change, but it is accepted as-is and never stat'ed, scanned or
-       stored.  The one line below is the whole record of that decision. */
-    if (!romfs_ignored) {
-        romfs_ignored = true;
-        LOG("[fs] romfs layer deleted, root ignored (romfs_base=%s)\n",
-            roots->romfs_base ? roots->romfs_base : "(null)");
+    char save[FS_ROOT_MAX], sdcard[FS_ROOT_MAX], asset[FS_ROOT_MAX];
+    if (!roots || !roots->romfs_base || !roots->save_root || !roots->sdcard_root) return false;
+    if (!canon_root(roots->romfs_base, asset, sizeof asset)) {
+        LOG("[fs] prepared asset root is not a canonical device path\n");
+        return false;
     }
     if (!canon_root(roots->save_root, save, sizeof save) ||
         !canon_root(roots->sdcard_root, sdcard, sizeof sdcard)) {
@@ -1636,7 +1642,15 @@ bool rt_fs_set_roots(const RtFsRoots *roots) {
         return false;
     }
     bool ok = true;
-    if (!ensure_dir(save)) {
+    /* The legacy romfs_base is the prepared direct-file tree: it must already be a real directory.
+       This never scans it, builds an image, or creates a missing asset directory. */
+    SceIoStat asset_st;
+    memset(&asset_st, 0, sizeof asset_st);
+    if (sceIoGetstat(asset, &asset_st) < 0 || !SCE_S_ISDIR(asset_st.st_mode)) {
+        LOG("[fs] prepared asset root %s is missing or not a directory\n", asset);
+        ok = false;
+    }
+    if (ok && !ensure_dir(save)) {
         LOG("[fs] save root %s could not be created/verified\n", save);
         ok = false;
     }
@@ -1647,6 +1661,7 @@ bool rt_fs_set_roots(const RtFsRoots *roots) {
     if (ok) {
         snprintf(g_save_root, sizeof g_save_root, "%s", save);
         snprintf(g_sdcard_root, sizeof g_sdcard_root, "%s", sdcard);
+        snprintf(g_asset_root, sizeof g_asset_root, "%s", asset);
         g_roots_ready = true;
     }
     pthread_mutex_unlock(&g_root_lock);
@@ -1785,6 +1800,36 @@ SERVICE("fsp-srv", fsp_srv) {
         return;
     }
     switch (req->cmd) {
+    case 17: {  // detail::OpenHostFileSystem: the SDK host-filesystem mount reaches this path
+        if (!rt_fs_ready()) { resp->result = FS_IO_ERROR; break; }
+        const char *asset = rt_fs_asset_root();
+        if (!asset) { resp->result = FS_IO_ERROR; break; }
+        /* BufferArgumentInfo<0,25,769>: one X descriptor, a fixed 0x301-byte path.
+         * No InRaw; data_size may include SDK CMIF tail padding. */
+        if (req->nx != 1 || req->x[0].size != 0x301u ||
+            req->x[0].addr > UINT32_MAX || req->x[0].size > GUEST_SPACE - req->x[0].addr) {
+            resp->result = FS_INVALID_ARG;
+            break;
+        }
+        char path[0x301], canon[FS_ROOT_MAX];
+        if (!guest_read((uint32_t)req->x[0].addr, 0x301, path)) {
+            resp->result = FS_IO_ERROR;
+            break;
+        }
+        size_t len = name_len(path, sizeof path);
+        if (len == 0 || len == sizeof path) { resp->result = FS_INVALID_ARG; break; }
+        path[len] = 0;
+        if (!canon_root(path, canon, sizeof canon)) { resp->result = FS_INVALID_ARG; break; }
+        if (strcmp(canon, asset) != 0) {
+            LOG("[fs] host filesystem path %s is not the configured asset root\n", canon);
+            resp->result = FS_INVALID_ARG;
+            break;
+        }
+        Service *svc = open_host_fs(asset, false, true);
+        if (!svc) resp->result = FS_IO_ERROR;
+        else ipc_return_object(resp, svc);
+        break;
+    }
     case 18: {  // OpenSdCardFileSystem
         if (!rt_fs_ready()) { resp->result = FS_IO_ERROR; break; }
         Service *svc = open_host_fs(g_sdcard_root, false, false);
