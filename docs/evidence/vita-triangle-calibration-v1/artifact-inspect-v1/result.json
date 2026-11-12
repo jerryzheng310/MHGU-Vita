@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-triangle-calibration-v1/artifact-inspect-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport json,zipfile,hashlib,struct,re\nout=Path(\"docs/evidence/vita-triangle-calibration-v1/artifact-inspect-v1\");elf=Path(\"build/vita-aot-game/diagnostic-scene-v129/mhgugame-native.elf\");ed=elf.read_bytes();r=json.loads(elf.with_name(\"link-report.json\").read_text());c=r[\"checks\"][\"diagnostic_scene\"];assert r[\"state\"]==\"linked\" and r[\"entry\"][\"rc\"]==r[\"link\"][\"rc\"]==0 and not c[\"forced_game_code\"] and not c[\"missing_required\"] and not c[\"strong_undefined\"]\ncr=json.loads(Path(\"build/vita-aot-game/switch-1.4-v129/compile-report.json\").read_text())[\"compile\"];assert len(cr)==414 and all(x[\"compilerRc\"]==0 for x in cr);warnings=sum(Path(x[\"stderr\"]).read_bytes().lower().count(b\"warning:\") for x in cr);ew=Path(r[\"entry\"][\"stderr\"]).read_bytes().lower().count(b\"warning:\");assert warnings==ew==0\nmembers=sorted(set(re.findall(r\"libmhgugame\\.a\\(([^)]+)\\)\",elf.with_name(\"mhgugame-native.map\").read_text())));assert members==[\"gxm_scene.o\",\"native_gxm.o\",\"res_screen.o\"]\nblob=Path(\"build/vita-ubc-scene/native-area-v56-v1/pack.bin\").read_bytes();expected=json.loads(Path(\"docs/evidence/vita-calibration-v1/v61-artifact-inspect-v1/summary.json\").read_text())[\"native_blob_sha256\"];assert len(expected)==64 and hashlib.sha256(blob).hexdigest()==expected and ed.find(blob)>=0\nsh=json.loads(Path(\"docs/evidence/vita-triangle-calibration-v1/gxp-header-v1/manifest.json\").read_text());assert hashlib.sha256(Path(sh[\"header\"]).read_bytes()).hexdigest()==sh[\"header_sha256\"]\nfor p in sh[\"programs\"]:\n b=Path(p[\"gxp\"]).read_bytes();assert len(b)==p[\"bytes\"] and hashlib.sha256(b).hexdigest()==p[\"sha256\"] and ed.find(b)>=0\nvpk=Path(\"build/vita-vpk/experimental-v103/MHGU-Scene62.vpk\");eb=Path(\"build/vita-vpk/experimental-v103/eboot.bin\").read_bytes()\ndef sfo(s):\n _,_,k,d,n=struct.unpack_from(\"<4sIIII\",s,0);v={}\n for i in range(n):\n  off,fmt,ln,mx,do=struct.unpack_from(\"<HHIII\",s,20+16*i);end=s.index(b\"\\0\",k+off);v[s[k+off:end].decode()]=s[d+do:d+do+ln]\n return v\nwith zipfile.ZipFile(vpk) as z:\n assert z.testzip() is None and z.read(\"eboot.bin\")==eb;sf=sfo(z.read(\"sce_sys/param.sfo\"));names=z.namelist()\nwith zipfile.ZipFile(\"build/vita-vpk/experimental-v101/MHGU-Scene61.vpk\") as z:old=sfo(z.read(\"sce_sys/param.sfo\"))\ndiff=sorted(k for k in sf.keys()|old.keys() if sf.get(k)!=old.get(k));assert set(diff)=={\"TITLE\",\"STITLE\"} and sf[\"TITLE_ID\"].rstrip(b\"\\0\")==b\"MHGU00071\" and sf[\"TITLE\"].rstrip(b\"\\0\")==b\"MHGU Vita Scene Probe62\"\nsummary={\"vpk\":str(vpk),\"bytes\":vpk.stat().st_size,\"sha256\":hashlib.sha256(vpk.read_bytes()).hexdigest(),\"eboot_bytes\":len(eb),\"eboot_sha256\":hashlib.sha256(eb).hexdigest(),\"zip_crc_ok\":True,\"members\":names,\"title_id\":\"MHGU00071\",\"sfo_differences\":diff,\"archive_objects\":len(cr),\"compiler_warnings\":warnings,\"entry_warnings\":ew,\"archive_members_linked\":members,\"native_blob_in_elf\":True,\"native_blob_sha256\":expected,\"triangle_shader_programs\":sh[\"programs\"],\"triangle_gxp_in_elf\":True,\"calibration\":\"one new independent no-uniform/no-texture cyan3D Draw after 55 original Draws; green2D and original helpers unchanged, no phase or skipping\",\"hardware_result\":\"not measured; no claim that cyan3D or original scene is visible\"}\nwith (out/\"summary.json\").open(\"x\") as f:json.dump(summary,f,indent=2)\nprint(json.dumps(summary,indent=2))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 26090,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-12T09:56:06.930768Z",
+  "finished_utc": "2026-11-12T09:56:07.369670Z",
+  "elapsed_seconds": 0.438453,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 1518,
+    "sha256": "27ae6f970d2bbda311532eccb493240c6d2dee170496fc7488cfffbae77f1b1f"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

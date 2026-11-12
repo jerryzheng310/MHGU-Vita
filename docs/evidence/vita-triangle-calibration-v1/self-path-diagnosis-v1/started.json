@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport json,hashlib,zipfile\ncorrect=Path(\"build/vita-vpk/experimental-v102/mhgugame-native.velf\");bad=Path(\"build/vita-aot-game/diagnostic-scene-v129/mhgugame-native.velf\");failed=Path(\"build/vita-vpk/experimental-v102/eboot.bin\");assert correct.is_file() and correct.stat().st_size>0 and not bad.exists()\nr={\"correct_input\":str(correct),\"bytes\":correct.stat().st_size,\"sha256\":hashlib.sha256(correct.read_bytes()).hexdigest(),\"mistyped_input\":str(bad),\"mistyped_exists\":bad.exists(),\"failed_output_exists\":failed.exists(),\"failed_output_bytes\":failed.stat().st_size if failed.exists() else None,\"decision\":\"Retain failed output/attempt; authorize corrected SELF in new experimental-v103, no source or ELF rebuild.\"}\nd=Path(\"build/vita-vpk/experimental-v103\");d.mkdir(parents=True,exist_ok=False);sfo=d/\"sce_sys/param.sfo\";sfo.parent.mkdir()\nwith zipfile.ZipFile(\"build/vita-vpk/experimental-v101/MHGU-Scene61.vpk\") as z:b=z.read(\"sce_sys/param.sfo\")\nassert b\"MHGU Vita Scene Probe61\" in b\nwith sfo.open(\"xb\") as f:f.write(b)\nwith Path(\"docs/evidence/vita-triangle-calibration-v1/self-path-diagnosis-v1/diagnosis.json\").open(\"x\") as f:json.dump(r,f,indent=2)\nprint(json.dumps(r,indent=2))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-12T09:55:14.483010Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

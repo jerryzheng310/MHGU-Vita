@@ -1,0 +1,57 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-triangle-calibration-v1/vpk-v1",
+  "argv": [
+    "python3",
+    "tools/vita/pack_diagnostic_vpk.py",
+    "--eboot",
+    "build/vita-vpk/experimental-v103/eboot.bin",
+    "--sfo",
+    "build/vita-vpk/experimental-v103/sce_sys/param.sfo",
+    "--old-title",
+    "MHGU Vita Scene Probe61",
+    "--new-title",
+    "MHGU Vita Scene Probe62",
+    "--out",
+    "build/vita-vpk/experimental-v103/MHGU-Scene62.vpk",
+    "--gate",
+    "aot diagnostic-v62",
+    "--gate",
+    "cyan3D top-left 64px triangle",
+    "--gate",
+    "tri calibration: program check vs",
+    "--gate",
+    "tri calibration f%u: ready=1",
+    "--gate",
+    "CALIBRATION ONLY",
+    "--gate",
+    "calibrated=%s"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 25948,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-12T09:55:31.505317Z",
+  "finished_utc": "2026-11-12T09:55:32.601303Z",
+  "elapsed_seconds": 1.095594,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 426,
+    "sha256": "fe23f5cb33a6498132658d7f6cde914544899acadd160068817cdc572928800a"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

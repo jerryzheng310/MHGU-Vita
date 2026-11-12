@@ -1,0 +1,26 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "/usr/bin/python3",
+    "/root/test/WineVita/toolchains/shacc_host.py",
+    "/root/MHGU-Vita/src/platform/vita/shaders/calibration_tri_f.cg",
+    "--stage",
+    "fragment",
+    "--out",
+    "/root/MHGU-Vita/build/vita-gxp/triangle-calibration-v1/calibration_tri_f.gxp"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-12T09:34:44.655786Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

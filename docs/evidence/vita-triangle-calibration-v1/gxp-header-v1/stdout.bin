@@ -1,0 +1,19 @@
+{
+  "header": "src/platform/vita/calibration_tri_gxp.h",
+  "header_sha256": "eb0290d245ac01ec8fa9162b92b7c8142a66216f076578d73091499d7db45561",
+  "programs": [
+    {
+      "gxp": "build/vita-gxp/triangle-calibration-v1/calibration_tri_v.gxp",
+      "bytes": 240,
+      "sha256": "a30ecafa3e7608545f8ac086052fa0a770bd293c38598a63815ca1809c45f067",
+      "symbol": "calibration_tri_vs_gxp"
+    },
+    {
+      "gxp": "build/vita-gxp/triangle-calibration-v1/calibration_tri_f.gxp",
+      "bytes": 220,
+      "sha256": "f08b47b8e0028d6b3c47bd270aeffed3aff3fad30a9493f890019b9b59ed6fa5",
+      "symbol": "calibration_tri_fs_gxp"
+    }
+  ],
+  "generation": "Only byte embedding of fresh project-owned compiler output; no third-party shader input"
+}

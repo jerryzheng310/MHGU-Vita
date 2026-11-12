@@ -1,0 +1,36 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-triangle-calibration-v1/elf-create-v1",
+  "argv": [
+    "/usr/local/vitasdk/bin/vita-elf-create",
+    "build/vita-aot-game/diagnostic-scene-v129/mhgugame-native.elf",
+    "build/vita-vpk/experimental-v102/mhgugame-native.velf"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 25639,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-12T09:54:21.884362Z",
+  "finished_utc": "2026-11-12T09:54:22.176431Z",
+  "elapsed_seconds": 0.291684,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

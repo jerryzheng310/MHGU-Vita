@@ -1,0 +1,58 @@
+{
+  "gs_draw_mesh": {
+    "v1_match_start_current": null,
+    "v1_match_start_baseline": null,
+    "v1_bytes_current": null,
+    "v1_bytes_baseline": null,
+    "anchored_equal": true,
+    "anchored_bytes": 4655
+  },
+  "gs_draw_actor_pass": {
+    "v1_match_start_current": null,
+    "v1_match_start_baseline": null,
+    "v1_bytes_current": null,
+    "v1_bytes_baseline": null,
+    "anchored_equal": true,
+    "anchored_bytes": 4893
+  },
+  "gs_draw_bones": {
+    "v1_match_start_current": null,
+    "v1_match_start_baseline": null,
+    "v1_bytes_current": null,
+    "v1_bytes_baseline": null,
+    "anchored_equal": true,
+    "anchored_bytes": 5478
+  },
+  "gs_draw_sky": {
+    "v1_match_start_current": null,
+    "v1_match_start_baseline": null,
+    "v1_bytes_current": null,
+    "v1_bytes_baseline": null,
+    "anchored_equal": true,
+    "anchored_bytes": 7088
+  },
+  "gs_draw_gizmo": {
+    "v1_match_start_current": null,
+    "v1_match_start_baseline": null,
+    "v1_bytes_current": null,
+    "v1_bytes_baseline": null,
+    "anchored_equal": true,
+    "anchored_bytes": 8180
+  },
+  "gs_probe_pixels": {
+    "v1_match_start_current": null,
+    "v1_match_start_baseline": null,
+    "v1_bytes_current": null,
+    "v1_bytes_baseline": null,
+    "anchored_equal": true,
+    "anchored_bytes": 5346
+  },
+  "gs_calibration_pre_present": {
+    "v1_match_start_current": null,
+    "v1_match_start_baseline": null,
+    "v1_bytes_current": null,
+    "v1_bytes_baseline": null,
+    "anchored_equal": true,
+    "anchored_bytes": 6400
+  }
+}

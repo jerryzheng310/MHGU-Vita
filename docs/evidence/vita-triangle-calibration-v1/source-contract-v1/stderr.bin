@@ -1,0 +1,5 @@
+Traceback (most recent call last):
+  File "<string>", line 9, in <module>
+    a=re.search(pattern,src,re.S);b=re.search(pattern,old,re.S);assert a and b and a.group()==b.group(),name
+                                                                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: gs_draw_mesh

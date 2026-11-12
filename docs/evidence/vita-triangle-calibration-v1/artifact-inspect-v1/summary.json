@@ -1,0 +1,44 @@
+{
+  "vpk": "build/vita-vpk/experimental-v103/MHGU-Scene62.vpk",
+  "bytes": 12561012,
+  "sha256": "1c8a8f99e74a7c767ae9704a8a749cb8e2b108b98a835e53689055e62cca3b59",
+  "eboot_bytes": 19615290,
+  "eboot_sha256": "311b3b7809f9beb9c761ef1251eafc65cafea7a5ec053b251b2b4e6317915171",
+  "zip_crc_ok": true,
+  "members": [
+    "sce_sys/param.sfo",
+    "eboot.bin"
+  ],
+  "title_id": "MHGU00071",
+  "sfo_differences": [
+    "STITLE",
+    "TITLE"
+  ],
+  "archive_objects": 414,
+  "compiler_warnings": 0,
+  "entry_warnings": 0,
+  "archive_members_linked": [
+    "gxm_scene.o",
+    "native_gxm.o",
+    "res_screen.o"
+  ],
+  "native_blob_in_elf": true,
+  "native_blob_sha256": "d1ccec9f60f6336f93c66b187260026a4784b40b87f5333df79475b2509a7454",
+  "triangle_shader_programs": [
+    {
+      "gxp": "build/vita-gxp/triangle-calibration-v1/calibration_tri_v.gxp",
+      "bytes": 240,
+      "sha256": "a30ecafa3e7608545f8ac086052fa0a770bd293c38598a63815ca1809c45f067",
+      "symbol": "calibration_tri_vs_gxp"
+    },
+    {
+      "gxp": "build/vita-gxp/triangle-calibration-v1/calibration_tri_f.gxp",
+      "bytes": 220,
+      "sha256": "f08b47b8e0028d6b3c47bd270aeffed3aff3fad30a9493f890019b9b59ed6fa5",
+      "symbol": "calibration_tri_fs_gxp"
+    }
+  ],
+  "triangle_gxp_in_elf": true,
+  "calibration": "one new independent no-uniform/no-texture cyan3D Draw after 55 original Draws; green2D and original helpers unchanged, no phase or skipping",
+  "hardware_result": "not measured; no claim that cyan3D or original scene is visible"
+}

@@ -1,0 +1,40 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-triangle-calibration-v1/vertex-compile-v1",
+  "argv": [
+    "/usr/bin/python3",
+    "/root/test/WineVita/toolchains/shacc_host.py",
+    "/root/MHGU-Vita/src/platform/vita/shaders/calibration_tri_v.cg",
+    "--stage",
+    "vertex",
+    "--out",
+    "/root/MHGU-Vita/build/vita-gxp/triangle-calibration-v1/calibration_tri_v.gxp"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 19814,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-12T09:34:34.651503Z",
+  "finished_utc": "2026-11-12T09:34:36.958996Z",
+  "elapsed_seconds": 2.307082,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 180,
+    "sha256": "c6f2020dadf0e717674c8e60f3c89dd169e3fd2b3cd28e32ccebe1f4e4d30dee"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

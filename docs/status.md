@@ -9,10 +9,10 @@
 | 基准与输入 | 只读 `references/MHGURecomp` `c25f1c88…`；输入 `references/repacks/switch_pack/updated/exefs/{main,sdk,main.npdm}`，资源 `updated/romfs/nativeNX/` |
 | 生成器 | 维护副本 `tools/aot/`（MIT 保留）；`gen.py` 增 `--original-instructions`（默认关，generate 总显式传），`lifter.py` 增双寄存器越界检查，neon／nso 与基准逐字节一致；`references/` 未改 |
 | 生成 C | `build/mhgu-gen/switch-1.4-v10/`，gamelib id `7a0d2ff5f685605a`，383 个生成 C；生成物不提交 |
-| ARM 归档 | `build/vita-aot-game/switch-1.4-v128/libmhgugame.a`，164,617,476 B，SHA-256 `11e7aa73…`，414 对象，编译 rc 0、零警告，gid 同上 |
+| ARM 归档 | `build/vita-aot-game/switch-1.4-v129/libmhgugame.a`，164,622,708 B，SHA-256 `32cd2e10…`，414 对象，编译 rc 0、零警告，gid 同上 |
 | 生产 ELF | `build/vita-aot-game/production-native-v119/mhgugame-native.elf`，179,401,868 B，SHA-256 `6f6fc294…`；真实 SDK 链接 rc 0，仅为场景诊断入口，不表示原版流程可运行 |
-| 轻量诊断 ELF | `build/vita-aot-game/diagnostic-scene-v128/mhgugame-native.elf`；19,561,828 B，SHA-256 `46b015fd…`；仅gxm_scene／native_gxm／res_screen三个对象，无游戏表／生成代码，编译链接rc0、零警告。**不是完整AOT生产链接验收** |
-| 校准 VPK | `build/vita-vpk/experimental-v101/MHGU-Scene61.vpk`，12,558,401 B，SHA-256 `f7ccbc41…`，TITLE_ID `MHGU00071`，stamp `aot diagnostic-v61`；仅改GPU Fill为目标一致的typed ABGR，Copy仍RAW32；主机检查通过；**实机绿块可见且1024/1024回读匹配，2D控制校准成立；原3D场景仍全黑** |
+| 轻量诊断 ELF | `build/vita-aot-game/diagnostic-scene-v129/mhgugame-native.elf`；19,563,816 B，SHA-256 `9efeaf8d…`；仅gxm_scene／native_gxm／res_screen三个对象，无游戏表／生成代码，编译链接rc0、零警告。**不是完整AOT生产链接验收** |
+| 校准 VPK | `build/vita-vpk/experimental-v103/MHGU-Scene62.vpk`，12,561,012 B，SHA-256 `1c8a8f99…`，TITLE_ID `MHGU00071`，stamp `aot diagnostic-v62`；保留绿2D控制，新增无uniform／纹理的独立青3D三角；原55Draw保留，主机检查通过，**青三角实机待验，不是原场景通过** |
 | Scene61实机状态 | 用户看到绿块，Fill／Finish0，两次1024绿色、sentinel0；该缓冲transfer→回读→实际显示有正向闭环。55次Draw0、CPU identity／tint1仍不证明3D工作，后续集中查3D链路 |
 | Scene60实机状态 | 全黑无绿；Fill请求RAW32被805b0009拒绝、Finish0后标记禁用，正向校准未成立。天空CPU快照identity／tint1正确，不证明GPU消费；不能把无绿归因显示链路 |
 | Scene59成对日志 | PSV仍全黑，模拟器正常；两者55次Draw均0，却同报576清屏采样。当前回读通道不能单独证明实机无光栅输出；缓存改动未解决问题，不认定为根因 |
@@ -45,13 +45,13 @@
 - **FS**：cmd22、临时文件 live 时 Commit、journal 递归 Delete／Clean、同 root 并行挂载均显式非 0。
 - **图形**：NVN 场景提取、完整材质库与 uniform 逆向未完成；当前是资产直读的 GXM 诊断场景，不是原版游戏渲染流程。
 - **骨骼**：em071 的69 prim／10512顶点已按完整FVF解出原始骨索引与权重。**用户在模拟器画面中确认最后切换的ASSET f32＋own-vertices pivot＋measured-only骨线与龙体拟合，不是实机验收**，当前已固定此组合并移除其他绑定诊断切换。最后日志的variant7不作用于own-vertices，不能误记为chain-fit验收。方法见[图形路线](graphics.md#已确认的-em071-身体骨线拟合方法)。pivot均值不等于已证明的原始inverse-bind；动作仍为procedural，LMT原版动作未解。旧“9044顶点无权重／需从144 B块补权重”是解码误判；未知FVF明确拒绝。推导权重保留为历史备选，**旧版地图与龙体纹理目测均不匹配；新原生布局修正版完成主机检查，实机未验**。
-- **入口**：游戏启动链（`rt_boot_start`）仍在完整归档里，当前Scene61轻量诊断ELF不链接它或游戏表。默认完整AOT链接模式保留，但不表示巨大生产镜像已解决硬件装载；CG／菜单主线尚未运行。
+- **入口**：游戏启动链（`rt_boot_start`）仍在完整归档里，当前Scene62轻量诊断ELF不链接它或游戏表。默认完整AOT链接模式保留，但不表示巨大生产镜像已解决硬件装载；CG／菜单主线尚未运行。
 
 ## 4. 日志／画面记录及来源更正
 
 v53／v54阶段，用户明确旧日志来自模拟器、实机无日志；此前将旧记录称为“真机通过”是证据分类错误。
 后续Scene55实机日志确认main已运行但UBC Linear失败；Scene56确认46张Swizzled初始化0、LCD提交不连续失败；**Scene57虽未再报提交错误、CPU持续循环，用户仍明确全黑**。Scene58交接及回读API0但576采样仍CPUclear。这些均不是3D画面通过。
-原始日志分别保留；最新见[typed Fill校准修正](evidence/vita-calibration-v1/README-v61.md)，此前见[正向校准包](evidence/vita-calibration-v1/README.md)，此前见[3D颜色采样与输入可见性](evidence/vita-raster-hardware-v1/README.md)，此前见[纯黑与交接修正](evidence/vita-black-frame-v1/README.md)，此前见[扫描输出修复](evidence/vita-scanout-hardware-v1/README.md)，此前见[实机UBC修复](evidence/vita-ubc-hardware-v1/README.md)及[旧来源更正](evidence/vita-launch-v54-v1/README.md)。
+原始日志分别保留；最新见[独立3D三角校准](evidence/vita-triangle-calibration-v1/README.md)，此前见[typed Fill校准修正](evidence/vita-calibration-v1/README-v61.md)，此前见[正向校准包](evidence/vita-calibration-v1/README.md)，此前见[3D颜色采样与输入可见性](evidence/vita-raster-hardware-v1/README.md)，此前见[纯黑与交接修正](evidence/vita-black-frame-v1/README.md)，此前见[扫描输出修复](evidence/vita-scanout-hardware-v1/README.md)，此前见[实机UBC修复](evidence/vita-ubc-hardware-v1/README.md)及[旧来源更正](evidence/vita-launch-v54-v1/README.md)。
 下表历史数值保留供追溯，来源尚未独立核实的早期条目不作设备通过证明。
 
 | 事实 | 来源 |
@@ -74,4 +74,4 @@ v53／v54阶段，用户明确旧日志来自模拟器、实机无日志；此�
 | `sceGxmDraw` 返回未公开码 `0x805b001f`（纹理数据指向 `.rodata`）；v34 改 CDRAM 暂存，**读数待回** | 同上 |
 | `sceGxmInitialize` 带 `EXTENDED_FORMAT` 被拒 `0x805b0003`；DEFAULT 下调用 ETC1 纹理初始化直接崩进程 | 同上 |
 
-模拟器、CPU计数、SDK rc0不能替代实机图像。Scene58采样仍CPUclear；Scene59修context ring可见性约定并撤回未证实必需的opaque／启动blackout覆盖，不再叠加stencil或clip猜改。v59实机仍黑，模拟器正常却同报清屏采样，须先校验观测通道与存储契约，不再据此单独排除显示链路。用户已授权Scene60正向校准：GPU写入已知绿色32×32块并回读，CPU snapshot记录天空uniform，不改shader／光栅状态／相机；v60实机Fill请求被UNSUPPORTED拒绝、未写绿；v61修typed ABGR后实机绿块可见、1024/1024回读一致，2D控制链路成立；原3D仍黑，下一步仅收敛3D路径，不把校准等价游戏通过，旧失败不改判。
+模拟器、CPU计数、SDK rc0不能替代实机图像。Scene58采样仍CPUclear；Scene59修context ring可见性约定并撤回未证实必需的opaque／启动blackout覆盖，不再叠加stencil或clip猜改。v59实机仍黑，模拟器正常却同报清屏采样，须先校验观测通道与存储契约，不再据此单独排除显示链路。用户已授权Scene60正向校准：GPU写入已知绿色32×32块并回读，CPU snapshot记录天空uniform，不改shader／光栅状态／相机；v60实机Fill请求被UNSUPPORTED拒绝、未写绿；v61修typed ABGR后实机绿块可见、1024/1024回读一致，2D控制链路成立；原3D仍黑。用户已批准v62独立无uniform／纹理3D青三角对照，原55Draw／shader／资产／相机不改，尚待实机；不把校准等价游戏通过，旧失败不改判。

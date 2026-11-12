@@ -1,0 +1,9 @@
+gate 'aot diagnostic-v62': 1
+gate 'cyan3D top-left 64px triangle': 1
+gate 'tri calibration: program check vs': 1
+gate 'tri calibration f%u: ready=1': 1
+gate 'CALIBRATION ONLY': 2
+gate 'calibrated=%s': 1
+title patched: 'MHGU Vita Scene Probe61' -> 'MHGU Vita Scene Probe62' (2 entries)
+vpk build/vita-vpk/experimental-v103/MHGU-Scene62.vpk 12561012 bytes
+sha256 1c8a8f99e74a7c767ae9704a8a749cb8e2b108b98a835e53689055e62cca3b59

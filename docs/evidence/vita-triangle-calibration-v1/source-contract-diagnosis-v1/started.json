@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport re,json,hashlib\nsrc=Path(\"src/platform/vita/gxm_scene.c\").read_text();old=Path(\"build/vita-scene/triangle-calibration-v1/before-fix/src/platform/vita/gxm_scene.c\").read_text();r={}\nfor name in (\"gs_draw_mesh\",\"gs_draw_actor_pass\",\"gs_draw_bones\",\"gs_draw_sky\",\"gs_draw_gizmo\",\"gs_probe_pixels\",\"gs_calibration_pre_present\"):\n bad=r\"static [^\\n]+\\b\"+name+r\"\\([^;]*?\\n}\\n\";good=r\"^static (?:int|void) \"+name+r\"\\([\\s\\S]*?^}\\n\";a=re.search(bad,src,re.S);b=re.search(bad,old,re.S);x=re.search(good,src,re.M);y=re.search(good,old,re.M)\n r[name]={\"v1_match_start_current\":src.count(\"\\n\",0,a.start())+1 if a else None,\"v1_match_start_baseline\":old.count(\"\\n\",0,b.start())+1 if b else None,\"v1_bytes_current\":len(a.group()) if a else None,\"v1_bytes_baseline\":len(b.group()) if b else None,\"anchored_equal\":bool(x and y and x.group()==y.group()),\"anchored_bytes\":len(x.group()) if x else None}\nprint(json.dumps(r,indent=2))\nwith Path(\"docs/evidence/vita-triangle-calibration-v1/source-contract-diagnosis-v1/diagnosis.json\").open(\"x\") as f:json.dump(r,f,indent=2)\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-12T09:44:02.721562Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

@@ -1,0 +1,1 @@
+Fresh project CG compiler outputs are exactly embedded in aligned header; VS240/FS220 bytes, no runtime compiler or third-party shader input.

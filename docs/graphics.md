@@ -21,7 +21,7 @@
 | 资源转换 | Switch TEX／MOD → GXM 可采样格式与属性 | TEX 解析与 BC1/3/4/5/BC7 解码已实测（`tools/mhxx/switch_tex.py`）；纹理编码线见 textures.md |
 | 渲染器 | GXM：depth／blend／alpha test／cull／viewport／scissor／RT／draw | `native_gxm` 承担初始化与 context 所有权；`gxm_menu` 有RT＋shader＋quad＋文字的日志／画面记录，尚无已核来源的PSV成功验收 |
 | 材质库 | 每材质族一套 Cg shader＋uniform 语义映射 | 未实现 |
-| 呈现 | display queue ＋ `sceDisplaySetFrameBuf` | 960×544；v60 Fill RAW32请求被拒、校准未成立；v61仅修typed ABGR Fill请求，支持／显示待PSV |
+| 呈现 | display queue ＋ `sceDisplaySetFrameBuf` | 960×544；v61实机绿2D控制可见、1024/1024回读匹配，原3D仍黑；v62独立青3D三角待实机 |
 
 ## 已确认的 em071 身体／骨线拟合方法
 
@@ -57,8 +57,10 @@ Scene59仅四个context ring改UNCACHED、HOST不变，并撤回显式opaque／�
 v59 PSV仍全黑，但正常显示的模拟器同报576清屏采样，不能以此单独证明实际无光栅输出。
 用户已授权v60在BACK提交前用GPU填32×32绿色控制块并回读，另记天空CPU uniform；不是原版UI或场景通过。
 v60实机Fill返回805b0009，标记被禁用；天空CPU uniform正确，但正向校准尚未成立。v61只将Fill改typed ABGR、Copy不变。
-shader／资产／相机／光栅状态未改，双buffer与退出保护保留；新请求是否被PSV接受待确认。
-见[typed Fill校准](evidence/vita-calibration-v1/README-v61.md)、[校准包](evidence/vita-calibration-v1/README.md)、[颜色采样](evidence/vita-raster-hardware-v1/README.md)、[交接](evidence/vita-black-frame-v1/README.md)及[UBC修正](evidence/vita-ubc-hardware-v1/README.md)；
+v61实机已看到绿块且1024/1024绿色回读匹配；该控制缓冲的GPU转移／回读／实际显示闭环成立，原3D仍黑。
+用户批准v62在同一完整scene增加独立无uniform／纹理青三角；两份自写CG离线编译，原55Draw／原shader／资产／相机不改。
+它仍承受完整scene负载，缺失时不能直接定罪原shader；出现也不是原版场景通过。
+见[独立3D控制](evidence/vita-triangle-calibration-v1/README.md)、[typed Fill校准](evidence/vita-calibration-v1/README-v61.md)、[校准包](evidence/vita-calibration-v1/README.md)、[颜色采样](evidence/vita-raster-hardware-v1/README.md)、[交接](evidence/vita-black-frame-v1/README.md)及[UBC修正](evidence/vita-ubc-hardware-v1/README.md)；
 [场景整合证据](evidence/scene-native-layout-v1/README.md)保留最初UV／材质／SDL来源。
 
 证据：`evidence/scene-native-layout-v1/accepted-v53-capture-v1/aot.log`及同目录`accepted-state.json`，

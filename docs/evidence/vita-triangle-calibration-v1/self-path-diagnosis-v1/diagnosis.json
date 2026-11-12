@@ -1,0 +1,10 @@
+{
+  "correct_input": "build/vita-vpk/experimental-v102/mhgugame-native.velf",
+  "bytes": 19611194,
+  "sha256": "cacbf37094579d7d602212c54ff05998d37794bdc8e075adbfb4e53dcc9bedb7",
+  "mistyped_input": "build/vita-aot-game/diagnostic-scene-v129/mhgugame-native.velf",
+  "mistyped_exists": false,
+  "failed_output_exists": false,
+  "failed_output_bytes": null,
+  "decision": "Retain failed output/attempt; authorize corrected SELF in new experimental-v103, no source or ELF rebuild."
+}

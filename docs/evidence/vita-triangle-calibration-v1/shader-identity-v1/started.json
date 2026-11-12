@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json,re\nr=json.loads(Path(\"docs/evidence/vita-triangle-calibration-v1/gxp-header-v1/manifest.json\").read_text());h=Path(r[\"header\"]).read_text();assert hashlib.sha256(h.encode()).hexdigest()==r[\"header_sha256\"]\nfor x in r[\"programs\"]:\n b=Path(x[\"gxp\"]).read_bytes();assert len(b)==x[\"bytes\"] and hashlib.sha256(b).hexdigest()==x[\"sha256\"]\n body=re.search(re.escape(x[\"symbol\"])+r\"\\[\\].*?=\\s*\\{(.*?)\\};\",h,re.S).group(1);embedded=bytes(int(z,16) for z in re.findall(r\"0x([0-9a-f]{2})\",body));assert embedded==b\nv=Path(\"src/platform/vita/shaders/calibration_tri_v.cg\").read_text();f=Path(\"src/platform/vita/shaders/calibration_tri_f.cg\").read_text();assert \"out_pos = in_pos;\" in v and \"out_color = float4(0.0f, 1.0f, 1.0f, 1.0f);\" in f\nprint(\"Fresh project CG compiler outputs are exactly embedded in aligned header; VS240/FS220 bytes, no runtime compiler or third-party shader input.\")\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-12T09:38:02.361566Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

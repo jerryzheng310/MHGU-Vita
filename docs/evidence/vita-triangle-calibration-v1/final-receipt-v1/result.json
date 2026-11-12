@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-triangle-calibration-v1/final-receipt-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json\nout=Path(\"docs/evidence/vita-triangle-calibration-v1/final-receipt-v1\");R=[]\nfor rel in (\"src/platform/vita/gxm_scene.c\",\"src/platform/vita/gxm_scene.h\",\"src/platform/vita/aot_main.c\",\"src/platform/vita/calibration_tri_gxp.h\",\"src/platform/vita/shaders/calibration_tri_v.cg\",\"src/platform/vita/shaders/calibration_tri_f.cg\",\"src/platform/vita/debug_ui_gxp.h\",\"build/vita-aot-game/switch-1.4-v129/libmhgugame.a\",\"build/vita-aot-game/diagnostic-scene-v129/mhgugame-native.elf\"):\n p=Path(rel);s=p.stat();h=hashlib.sha256()\n with p.open(\"rb\") as f:\n  while b:=f.read(1024*1024):h.update(b)\n x={\"path\":rel,\"bytes\":s.st_size,\"sha256\":h.hexdigest(),\"mtime_ns\":s.st_mtime_ns};R.append(x)\n if rel==\"src/platform/vita/gxm_scene.c\":assert x[\"sha256\"]==\"e7e6dfb136c2ebacee7942bfc60ad02ed72c5e74b0b5e320f791bef34ea28e4a\"\n if rel.endswith((\"libmhgugame.a\",\"mhgugame-native.elf\")):print(json.dumps(x))\nfor name,rid in ((\"plan.md\",\"460db194-4868-4f39-b268-04831d54177f\"),(\"cg-creation.md\",\"bb29d8f3-6d6e-4b74-a7e1-cb48bff5a771\"),(\"integration.md\",\"bcfc7ed0-566e-4fd0-a2cc-eb1096f82915\")):\n p=Path(\"/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts\")/(rid+\"_heavy_output.md\");b=p.read_bytes()\n with (out/name).open(\"xb\") as f:f.write(b)\n R.append({\"source\":str(p),\"copy\":str(out/name),\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest()})\np=Path(\"build/vita-aot-game/diagnostic-scene-v129/link-report.json\")\nwith (out/\"link-report.json\").open(\"xb\") as f:f.write(p.read_bytes())\nwith (out/\"receipt.json\").open(\"x\") as f:json.dump(R,f,indent=2)\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 26238,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-12T09:56:43.668901Z",
+  "finished_utc": "2026-11-12T09:56:44.116335Z",
+  "elapsed_seconds": 0.447038,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 397,
+    "sha256": "8d74f10d75ebc49c26eba100de1e6ed04e183320c8a4e5d44b6765a636bbbc14"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

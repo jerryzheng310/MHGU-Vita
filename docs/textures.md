@@ -28,9 +28,10 @@ BC4/BC5/BC7不包含在当前场景支持范围。
 - Scene56实机46张Swizzled初始化均0，暂存地址正确，但LCD提交因物理不连续失败；Scene57不再报该错误却被用户确认全黑。
   Scene59 PSV仍黑、模拟器正常却同报清屏采样，旧回读不能单独证明原生GPU无输出。
   Scene60 Fill RAW32请求被实机UNSUPPORTED拒绝，校准未成立；Scene61仅将Fill改为目标一致typed ABGR，Copy仍RAW32。
-  不继续猜改纹理或shader；CPU uniform快照正确不代表GPU已消费。
+  v61实机绿块可见且1024/1024回读一致，控制链路通过，原3D仍黑。v62只加独立自写无纹理／uniform青三角，原shader不改。
+  CPU uniform快照正确不代表GPU已消费；新青三角是否显示仍待实机。
   纹理工具／header／完整pack仍与v56相同；**初始化成功或校准标记通过都不等于纹理画面验收**。
-  见[typed Fill校准](evidence/vita-calibration-v1/README-v61.md)、[校准包](evidence/vita-calibration-v1/README.md)、[颜色采样与输入](evidence/vita-raster-hardware-v1/README.md)、[UBC证据](evidence/vita-ubc-hardware-v1/README.md)。
+  见[独立3D控制](evidence/vita-triangle-calibration-v1/README.md)、[typed Fill校准](evidence/vita-calibration-v1/README-v61.md)、[颜色采样与输入](evidence/vita-raster-hardware-v1/README.md)、[UBC证据](evidence/vita-ubc-hardware-v1/README.md)。
   以下容量账保留原口径；§7以后是历史探针记录，不是当前实现规范。
 
 ## 1. 结论

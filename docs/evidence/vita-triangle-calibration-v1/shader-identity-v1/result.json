@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-triangle-calibration-v1/shader-identity-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json,re\nr=json.loads(Path(\"docs/evidence/vita-triangle-calibration-v1/gxp-header-v1/manifest.json\").read_text());h=Path(r[\"header\"]).read_text();assert hashlib.sha256(h.encode()).hexdigest()==r[\"header_sha256\"]\nfor x in r[\"programs\"]:\n b=Path(x[\"gxp\"]).read_bytes();assert len(b)==x[\"bytes\"] and hashlib.sha256(b).hexdigest()==x[\"sha256\"]\n body=re.search(re.escape(x[\"symbol\"])+r\"\\[\\].*?=\\s*\\{(.*?)\\};\",h,re.S).group(1);embedded=bytes(int(z,16) for z in re.findall(r\"0x([0-9a-f]{2})\",body));assert embedded==b\nv=Path(\"src/platform/vita/shaders/calibration_tri_v.cg\").read_text();f=Path(\"src/platform/vita/shaders/calibration_tri_f.cg\").read_text();assert \"out_pos = in_pos;\" in v and \"out_color = float4(0.0f, 1.0f, 1.0f, 1.0f);\" in f\nprint(\"Fresh project CG compiler outputs are exactly embedded in aligned header; VS240/FS220 bytes, no runtime compiler or third-party shader input.\")\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 20926,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-12T09:38:02.361566Z",
+  "finished_utc": "2026-11-12T09:38:02.392414Z",
+  "elapsed_seconds": 0.030447,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 142,
+    "sha256": "0c503057614a485535f31d637aad464a39d99c334a72dc6cc7e86c9fca5abffa"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

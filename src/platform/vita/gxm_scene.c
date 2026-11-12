@@ -186,6 +186,24 @@
  *     ownership, pixel probe and uniform snapshots are unchanged.
  *   * the fill log prints the requested format, not a driver-read one: this revision is a
  *     correctly typed request, not a claim that the device accepts the fill.
+ *
+ * v62 (aot diagnostic-v62) -- Scene62 minimal 3D calibration control only, no renderer input
+ * change:
+ *   * one extra Draw in the SAME full scene, after the gizmo and before EndScene: a 64x64 px
+ *     cyan triangle in the top-left panel corner, vertex program float4 POSITION passthrough
+ *     (clip-space vertices, uv0 unused), fragment program constant cyan (0,1,1,1), no
+ *     texture, no matrix, no uniform.  The pair is this project's own
+ *     calibration_tri_{v,f}.cg, compiled offline into calibration_tri_gxp.h.
+ *   * the 55 existing Draws (1 sky + 5 actor batches + 43 stage meshes + 2 bone passes + 4
+ *     gizmo) are unchanged; frames 0/60 therefore report 56 submissions.  That +1 is the new
+ *     control only and is not game/UI acceptance.
+ *   * the triangle lives in bytes 512..598 of the existing 12 KiB overlay block (TRI_VERT=512,
+ *     TRI_INDEX=592; no new kernel allocation or mapping).  gs_overlay_layout computes the
+ *     disjointness of every range including these two.  A failed program init or a
+ *     non-disjoint layout disables only this control: no original shader is replaced and the
+ *     scene keeps drawing/publishing.  Teardown releases the new programs strictly: only a 0
+ *     rc clears the pointer; a nonzero rc keeps the real pointer, the patcher and its
+ *     host/UBUF/VUSSE/FUSSE blocks until process exit.
  */
 #include <psp2/ctrl.h>
 #include <psp2/display.h>
@@ -199,6 +217,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "calibration_tri_gxp.h"
 #include "debug_ui_gxp.h"
 #include "gxm_scene.h"
 #include "native_gxm.h"
@@ -285,6 +304,14 @@
 #define GS_OVL_GIZMO_BG_INDEX (GS_OVL_GIZMO_BG_VERT + GS_OVL_GIZMO_BG_VERTS * GS_VERTEX_BYTES)
 #define GS_OVL_GIZMO_BG_INDICES 6u
 #define GS_GIZMO_BG_ALPHA 0.55f
+/* v62 Scene62 calibration triangle: three 24-byte vertices at 512..584 and three u16
+ * indices at 592..598, in the free hole between the gizmo backdrop (ends 492) and the white
+ * tile (4096).  It stays inside the existing 12 KiB overlay block, so there is no new kernel
+ * allocation and no extra mapping. */
+#define GS_OVL_TRI_VERT 512u
+#define GS_OVL_TRI_VERTICES 3u
+#define GS_OVL_TRI_INDEX 592u
+#define GS_OVL_TRI_INDICES 3u
 #define GS_OVL_WHITE_TEX 4096u                /* same 4096-byte alignment as the pack textures */
 /* v43 sky: an 8x64 U8U8U8U8 gradient written by the CPU, 4096-aligned like every other
  * texture data pointer.  Two texels wide enough to be a real texture, 64 rows so the
@@ -473,6 +500,13 @@ static SceGxmFragmentProgram *s_fp;
  * patched fragment program, so a translucent draw needs its own program object; the scene
  * keeps the unblended s_fp. */
 static SceGxmFragmentProgram *s_fp_bg;
+/* v62: the Scene62 calibration control's own programs.  s_tri_ready is true only after both
+ * creations returned 0; s_tri_overlay_ok is the computed overlay-layout verdict.  Neither is
+ * a substitute for the scene programs above. */
+static SceGxmVertexProgram *s_tri_vp;
+static SceGxmFragmentProgram *s_tri_fp;
+static bool s_tri_ready;
+static bool s_tri_overlay_ok;
 static SceGxmRenderTarget *s_rt;
 /* v58: one surface per colour block.  s_back_idx is the ONLY buffer that is cleared and
  * rendered into; s_front_idx is the buffer the last confirmed handoff published. */
@@ -1772,7 +1806,7 @@ static void gs_vertex_write(float *dst, float x, float y, float z, float u, floa
  * identity), the three world-space unit axes of the gizmo, and an 8x8 RGBA8 utility tile
  * that is white in every texel -- the fragment program multiplies the sampled texel by
  * `tint`, so a white tile is what makes the tint the colour of the line. */
-static void gs_overlay_layout(void);
+static bool gs_overlay_layout(void);
 
 static void gs_overlay_init(void) {
     unsigned char *base = (unsigned char *)s_blks[GS_IDX_OVERLAY].base;
@@ -1873,7 +1907,33 @@ static void gs_overlay_init(void) {
            GS_SKY_VERTICES, GS_GIZMO_VERTICES, GS_GIZMO_AXES,
            (unsigned)GS_WHITE_TEX_EDGE, (unsigned)GS_WHITE_TEX_EDGE,
            (unsigned)GS_SKY_GRAD_W, (unsigned)GS_SKY_GRAD_H);
-    gs_overlay_layout();
+    /* v62: the calibration triangle is written only after the SAME macro-level disjointness
+     * check the other ranges are judged by.  If the computed condition ever failed, these
+     * bytes are not written and the control is disabled locally (no SDK rc): no pointer into
+     * a colliding range is used. */
+    s_tri_overlay_ok = gs_overlay_layout();
+    if (s_tri_overlay_ok) {
+        float *tri = (float *)(void *)(base + GS_OVL_TRI_VERT);
+        unsigned short *tri_index =
+            (unsigned short *)(void *)(base + GS_OVL_TRI_INDEX);
+
+        /* 64x64 px at the top-left panel corner: clip y = -1 is window row 0 (the same
+         * mapping as the sky quad), so 128/GS_W and 128/GS_H of clip span 64 px each. */
+        gs_vertex_write(&tri[0], -1.0f, -1.0f, 0.0f, 0.0f, 0.0f);
+        gs_vertex_write(&tri[6], -1.0f + 128.0f / (float)GS_W, -1.0f, 0.0f, 0.0f, 0.0f);
+        gs_vertex_write(&tri[12], -1.0f, -1.0f + 128.0f / (float)GS_H, 0.0f, 0.0f, 0.0f);
+        tri_index[0] = 0u;
+        tri_index[1] = 1u;
+        tri_index[2] = 2u;
+        gs_log("[gxm-scene] tri calibration: verts=%u..%u indices=%u..%u, enabled",
+               (unsigned)GS_OVL_TRI_VERT,
+               (unsigned)(GS_OVL_TRI_VERT + GS_OVL_TRI_VERTICES * GS_VERTEX_BYTES),
+               (unsigned)GS_OVL_TRI_INDEX,
+               (unsigned)(GS_OVL_TRI_INDEX + GS_OVL_TRI_INDICES * 2u));
+    } else {
+        gs_log("[gxm-scene] tri calibration: DISABLED local layout refusal (no SDK rc); the "
+               "tri range overlaps another overlay range, no pointer is used");
+    }
 }
 
 /* v45: print the overlay block's ranges and prove they do not overlap.
@@ -1883,30 +1943,37 @@ static void gs_overlay_init(void) {
  * starts at 288 B, i.e. bytes 384..408 of the block -- past the gizmo vertices.  The ranges
  * below are printed from the same macros the draws use, and the verdict is computed, not
  * claimed: every pair is compared and a collision would be logged as OVERLAP. */
-static void gs_overlay_layout(void) {
+static bool gs_overlay_layout(void) {
     const unsigned int sky_lo = GS_OVL_SKY_VERT;
     const unsigned int sky_hi = GS_OVL_SKY_INDEX + GS_SKY_VERTICES * 2u;
     const unsigned int giz_lo = GS_OVL_GIZMO_VERT;
     const unsigned int giz_hi = GS_OVL_GIZMO_INDEX + GS_GIZMO_VERTICES * 2u;
     const unsigned int bg_lo = GS_OVL_GIZMO_BG_VERT;
     const unsigned int bg_hi = GS_OVL_GIZMO_BG_INDEX + GS_OVL_GIZMO_BG_INDICES * 2u;
+    const unsigned int tri_v_lo = GS_OVL_TRI_VERT;
+    const unsigned int tri_v_hi = GS_OVL_TRI_VERT + GS_OVL_TRI_VERTICES * GS_VERTEX_BYTES;
+    const unsigned int tri_i_lo = GS_OVL_TRI_INDEX;
+    const unsigned int tri_i_hi = GS_OVL_TRI_INDEX + GS_OVL_TRI_INDICES * 2u;
     const unsigned int tile_lo = GS_OVL_WHITE_TEX;
     const unsigned int tile_hi = GS_OVL_WHITE_TEX + GS_WHITE_TEX_BYTES;
     const unsigned int grad_lo = GS_OVL_SKY_GRAD;
     const unsigned int grad_hi = GS_OVL_SKY_GRAD + GS_SKY_GRAD_BYTES;
-    const bool clean = (sky_hi <= giz_lo) && (giz_hi <= bg_lo) && (bg_hi <= tile_lo) &&
+    const bool clean = (sky_hi <= giz_lo) && (giz_hi <= bg_lo) && (bg_hi <= tri_v_lo) &&
+                       (tri_v_hi <= tri_i_lo) && (tri_i_hi <= tile_lo) &&
                        (tile_hi <= grad_lo) && (grad_hi <= GS_OVERLAY_BYTES);
 
-    if (s_overlay_layout_logged) {
-        return;
+    if (!s_overlay_layout_logged) {
+        s_overlay_layout_logged = true;
+        gs_log("[gxm-scene] overlay layout: sky=%u..%u gizmo=%u..%u tile=%u..%u (bg quad "
+               "%u..%u, gradient %u..%u, block %u bytes)", sky_lo, sky_hi, giz_lo, giz_hi,
+               tile_lo, tile_hi, bg_lo, bg_hi, grad_lo, grad_hi, (unsigned)GS_OVERLAY_BYTES);
+        gs_log("[gxm-scene] overlay layout: tri verts=%u..%u indices=%u..%u",
+               tri_v_lo, tri_v_hi, tri_i_lo, tri_i_hi);
+        gs_log("[gxm-scene] overlay layout: %s",
+               clean ? "ranges disjoint, every draw reads its own data"
+                     : "OVERLAP between ranges -- a draw can read another range's bytes");
     }
-    s_overlay_layout_logged = true;
-    gs_log("[gxm-scene] overlay layout: sky=%u..%u gizmo=%u..%u tile=%u..%u (bg quad "
-           "%u..%u, gradient %u..%u, block %u bytes)", sky_lo, sky_hi, giz_lo, giz_hi,
-           tile_lo, tile_hi, bg_lo, bg_hi, grad_lo, grad_hi, (unsigned)GS_OVERLAY_BYTES);
-    gs_log("[gxm-scene] overlay layout: %s",
-           clean ? "ranges disjoint, every draw reads its own data"
-                 : "OVERLAP between ranges -- a draw can read another range's bytes");
+    return clean;
 }
 
 /* v56: the gizmo utility is an 8x8 RGBA8 linear texture (256 B, all white).  Real RGBA8
@@ -2738,6 +2805,144 @@ static int gs_draw_gizmo(const float view[16]) {
     return 0;
 }
 
+/* v62: the Scene62 calibration control's own GXP pair.  calibration_tri_vs.cg has only a
+ * `float4 in_pos` input and calibration_tri_fs.cg returns the constant cyan (0,1,1,1); both
+ * were compiled offline by SceShaccCg3.0 and embedded as calibration_tri_{v,f}_gxp by
+ * calibration_tri_gxp.h.  There is no uniform and no texture, so no mvp/tint parameter is
+ * looked up and no default uniform buffer is reserved for these programs.
+ *
+ * Every step logs its REAL rc (and the real in_pos resourceIndex); any pointer already
+ * produced is kept for gs_teardown().  A failure only leaves s_tri_ready false: it never
+ * replaces s_vp/s_fp/s_fp_bg and never fails the scene. */
+static void gs_tri_programs_init(void) {
+    SceGxmShaderPatcherId vs_id;
+    SceGxmShaderPatcherId fs_id;
+    SceGxmVertexAttribute attr;
+    SceGxmVertexStream stream;
+    const SceGxmProgram *vs_prog = (const SceGxmProgram *)(const void *)calibration_tri_vs_gxp;
+    const SceGxmProgram *fs_prog = (const SceGxmProgram *)(const void *)calibration_tri_fs_gxp;
+    const SceGxmProgramParameter *p_pos;
+    unsigned int reg = 0u;
+    int rc;
+
+    s_tri_ready = false;
+    rc = sceGxmProgramCheck(vs_prog);
+    gs_log("[gxm-scene] tri calibration: program check vs rc=0x%x", (unsigned)rc);
+    if (rc != 0) {
+        return;
+    }
+    rc = sceGxmShaderPatcherRegisterProgram(s_patcher, vs_prog, &vs_id);
+    gs_log("[gxm-scene] tri calibration: register vs rc=0x%x", (unsigned)rc);
+    if (rc != 0) {
+        return;
+    }
+    rc = sceGxmProgramCheck(fs_prog);
+    gs_log("[gxm-scene] tri calibration: program check fs rc=0x%x", (unsigned)rc);
+    if (rc != 0) {
+        return;
+    }
+    rc = sceGxmShaderPatcherRegisterProgram(s_patcher, fs_prog, &fs_id);
+    gs_log("[gxm-scene] tri calibration: register fs rc=0x%x", (unsigned)rc);
+    if (rc != 0) {
+        return;
+    }
+    /* Raw default-uniform-buffer sizes, printed exactly as the getters return them.  They
+     * are expected to be 0 for this pair, but 0 is NOT a refusal condition. */
+    gs_log("[gxm-scene] tri calibration: defaultUB raw vs=%u fs=%u bytes (expected 0, not a "
+           "refusal)", sceGxmProgramGetDefaultUniformBufferSize(vs_prog),
+           sceGxmProgramGetDefaultUniformBufferSize(fs_prog));
+    p_pos = sceGxmProgramFindParameterByName(vs_prog, "in_pos");
+    if (p_pos == NULL) {
+        gs_log("[gxm-scene] tri calibration: in_pos missing from the GXP; control disabled");
+        return;
+    }
+    reg = sceGxmProgramParameterGetResourceIndex(p_pos);
+    gs_log("[gxm-scene] tri calibration: in_pos resourceIndex=%u", reg);
+    memset(&attr, 0, sizeof attr);
+    attr.streamIndex = 0u;
+    attr.offset = 0u;
+    attr.format = SCE_GXM_ATTRIBUTE_FORMAT_F32;
+    attr.componentCount = 4u;
+    attr.regIndex = (uint16_t)reg;
+    stream.stride = (uint16_t)GS_VERTEX_BYTES;
+    stream.indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
+    rc = sceGxmShaderPatcherCreateVertexProgram(s_patcher, vs_id, &attr, 1u, &stream, 1u,
+                                                &s_tri_vp);
+    gs_log("[gxm-scene] tri calibration: create vertex program rc=0x%x vp=%08x",
+           (unsigned)rc, (unsigned)(uintptr_t)s_tri_vp);
+    if (rc != 0 || s_tri_vp == NULL) {
+        return;
+    }
+    rc = sceGxmShaderPatcherCreateFragmentProgram(
+        s_patcher, fs_id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, MHGU_RENDER_MSAA, NULL,
+        sceGxmVertexProgramGetProgram(s_tri_vp), &s_tri_fp);
+    gs_log("[gxm-scene] tri calibration: create fragment program rc=0x%x fp=%08x",
+           (unsigned)rc, (unsigned)(uintptr_t)s_tri_fp);
+    if (rc != 0 || s_tri_fp == NULL) {
+        return;
+    }
+    s_tri_ready = s_tri_overlay_ok;
+    gs_log("[gxm-scene] tri calibration: ready=%u (overlay layout %s)",
+           s_tri_ready ? 1u : 0u, s_tri_overlay_ok ? "clean" : "refused");
+}
+
+/* v62: the ONE new Draw in the full scene.  It runs inside the same pass, after the gizmo and
+ * before EndScene: no separate phase, no original draw skipped, no interaction switch.  It
+ * touches only the vertex/fragment program, stream 0 and the depth test (ALWAYS, no write):
+ * no stencil/region-clip/viewport-enable/colour-clip/cull state is changed.  The original
+ * s_vp/s_fp and the normal LESS / front-write-on / back-write-off state are restored before
+ * returning.  The stream is NOT claimed to be readable back: every later original draw sets
+ * its own stream 0 next frame.
+ *
+ * Boundary: the calibration control is additive.  When s_tri_ready is false this returns 0
+ * without a Draw, so the scene still runs every original draw and still publishes/stores its
+ * framebuffer; only a real SetVertexStream/Draw error goes through gs_scene_abort. */
+static int gs_draw_tri_control(unsigned int frame) {
+    const unsigned char *base = (const unsigned char *)s_blks[GS_IDX_OVERLAY].base;
+    const unsigned short *indices =
+        (const unsigned short *)(const void *)(base + GS_OVL_TRI_INDEX);
+    int rc;
+
+    if (!s_tri_ready) {
+        if (frame == 0u || frame == 60u) {
+            gs_log("[gxm-scene] tri calibration f%u: skipped (program init or layout "
+                   "disabled); no Draw issued, no SDK 0 claimed", frame);
+        }
+        return 0;
+    }
+    sceGxmSetVertexProgram(s_ctx, s_tri_vp);
+    sceGxmSetFragmentProgram(s_ctx, s_tri_fp);
+    sceGxmSetFrontDepthWriteEnable(s_ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
+    sceGxmSetBackDepthWriteEnable(s_ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
+    sceGxmSetFrontDepthFunc(s_ctx, SCE_GXM_DEPTH_FUNC_ALWAYS);
+    sceGxmSetBackDepthFunc(s_ctx, SCE_GXM_DEPTH_FUNC_ALWAYS);
+    rc = sceGxmSetVertexStream(s_ctx, 0u, base + GS_OVL_TRI_VERT);
+    if (rc != 0) {
+        gs_log("[gxm-scene] tri calibration f%u: set vertex stream rc=0x%x; no Draw issued",
+               frame, (unsigned)rc);
+        return gs_scene_abort(rc);
+    }
+    rc = gs_draw_submit(SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, indices,
+                        GS_OVL_TRI_INDICES);
+    if (rc != 0) {
+        gs_log("[gxm-scene] tri calibration f%u: draw rc=0x%x", frame, (unsigned)rc);
+        return gs_scene_abort(rc);
+    }
+    if (frame == 0u || frame == 60u) {
+        gs_log("[gxm-scene] tri calibration f%u: ready=1 streamRc=0x0 drawRc=0x0 vs=%08x "
+               "idx=%08x count=%u 64x64px clip tri top-left; CALIBRATION ONLY", frame,
+               (unsigned)((uintptr_t)base + GS_OVL_TRI_VERT),
+               (unsigned)((uintptr_t)indices), (unsigned)GS_OVL_TRI_INDICES);
+    }
+    sceGxmSetVertexProgram(s_ctx, s_vp);
+    sceGxmSetFragmentProgram(s_ctx, s_fp);
+    sceGxmSetFrontDepthFunc(s_ctx, SCE_GXM_DEPTH_FUNC_LESS);
+    sceGxmSetBackDepthFunc(s_ctx, SCE_GXM_DEPTH_FUNC_LESS);
+    sceGxmSetFrontDepthWriteEnable(s_ctx, SCE_GXM_DEPTH_WRITE_ENABLED);
+    sceGxmSetBackDepthWriteEnable(s_ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
+    return 0;
+}
+
 /* v58: bounded, read-only GPU observation of the buffer that was just drawn.  Nine 8x8
  * windows are copied by sceGxmTransferCopy into a separate 32x32 RAW32 block, and the counts
  * are read back from THAT block, i.e. through the uncached CPU mapping the GPU wrote -- not
@@ -3121,6 +3326,14 @@ static int gs_render_frame(const GxmScenePack *pack, const float viewproj[16],
     if (rc != 0) {
         return rc; /* gs_draw_gizmo already ended the scene */
     }
+    /* v62: Scene62 calibration control -- exactly one extra Draw in this same full scene
+     * (the original 55 draws are all kept; frames 0/60 report 56).  It is not a separate
+     * phase and has no interaction switch.  If the triangle is absent/disabled, this call
+     * returns 0: the scene and its framebuffer/PB store are not conditional on it. */
+    rc = gs_draw_tri_control(frame);
+    if (rc != 0) {
+        return rc; /* gs_draw_tri_control already ended the scene */
+    }
     rc = sceGxmEndScene(s_ctx, NULL, NULL);
     if (rc != 0) {
         gs_log("[gxm-scene] end scene rc=0x%x", (unsigned)rc);
@@ -3290,6 +3503,7 @@ static GxmSceneStatus gs_teardown(bool any_presented) {
     mhgu_aot_result r;
     bool retain_color = false;
     bool retain_probe = false;
+    bool retain_patcher = false;
 
     /* v58: quiesce the GPU first, then ask the display for a black output before any colour
      * block is unmapped.  A successful NULL request is the SDK's documented black output; it
@@ -3344,6 +3558,32 @@ static GxmSceneStatus gs_teardown(bool any_presented) {
             }
         }
     }
+    /* v62: the calibration control's programs are released FIRST, and only a 0 rc clears its
+     * pointer.  A nonzero rc keeps the real pointer for tracing, keeps the patcher alive and
+     * retains host/UBUF/VUSSE/FUSSE below: releasing memory a live program still references
+     * would be a UAF.  This does not touch the original programs' failure handling. */
+    if (s_tri_fp != NULL) {
+        rc = sceGxmShaderPatcherReleaseFragmentProgram(s_patcher, s_tri_fp);
+        gs_log("[gxm-scene] tri calibration: release fragment program rc=0x%x ptr=%08x %s",
+               (unsigned)rc, (unsigned)(uintptr_t)s_tri_fp,
+               rc == 0 ? "(released, pointer cleared)" : "(NOT released, pointer kept)");
+        if (rc == 0) {
+            s_tri_fp = NULL;
+        } else {
+            retain_patcher = true;
+        }
+    }
+    if (s_tri_vp != NULL) {
+        rc = sceGxmShaderPatcherReleaseVertexProgram(s_patcher, s_tri_vp);
+        gs_log("[gxm-scene] tri calibration: release vertex program rc=0x%x ptr=%08x %s",
+               (unsigned)rc, (unsigned)(uintptr_t)s_tri_vp,
+               rc == 0 ? "(released, pointer cleared)" : "(NOT released, pointer kept)");
+        if (rc == 0) {
+            s_tri_vp = NULL;
+        } else {
+            retain_patcher = true;
+        }
+    }
     if (s_fp_bg != NULL) {
         rc = sceGxmShaderPatcherReleaseFragmentProgram(s_patcher, s_fp_bg);
         if (rc != 0) {
@@ -3373,11 +3613,17 @@ static GxmSceneStatus gs_teardown(bool any_presented) {
         s_rt = NULL;
     }
     if (s_patcher != NULL) {
-        rc = sceGxmShaderPatcherDestroy(s_patcher);
-        if (rc != 0) {
-            gs_log("[gxm-scene] destroy patcher rc=0x%x", (unsigned)rc);
+        if (retain_patcher) {
+            gs_log("[gxm-scene] teardown: patcher NOT destroyed (a new calibration program "
+                   "release failed); patcher + host/UBUF/VUSSE/FUSSE blocks stay until "
+                   "process exit, no release is claimed");
+        } else {
+            rc = sceGxmShaderPatcherDestroy(s_patcher);
+            if (rc != 0) {
+                gs_log("[gxm-scene] destroy patcher rc=0x%x", (unsigned)rc);
+            }
+            s_patcher = NULL;
         }
-        s_patcher = NULL;
     }
     for (i = GS_IDX_COUNT; i > 0u; i--) {
         GsBlk *b = &s_blks[i - 1u];
@@ -3394,6 +3640,13 @@ static GxmSceneStatus gs_teardown(bool any_presented) {
             gs_log("[gxm-scene] teardown: retain probe block uid=%d bytes=%u (transfer "
                    "queue not quiesced; not unmapped, not freed)", (int)b->uid,
                    (unsigned)b->bytes);
+            continue;
+        }
+        if (retain_patcher && (i - 1u == GS_IDX_HOST || i - 1u == GS_IDX_UBUF ||
+                               i - 1u == GS_IDX_VUSSE || i - 1u == GS_IDX_FUSSE)) {
+            gs_log("[gxm-scene] teardown: retain patcher block %u uid=%d bytes=%u "
+                   "(calibration program release failed; patcher still live; not unmapped, "
+                   "not freed)", i - 1u, (int)b->uid, (unsigned)b->bytes);
             continue;
         }
         if (b->kind == GS_BLK_GXM) {
@@ -3495,6 +3748,10 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
     s_vp = NULL;
     s_fp = NULL;
     s_fp_bg = NULL;
+    s_tri_vp = NULL;
+    s_tri_fp = NULL;
+    s_tri_ready = false;
+    s_tri_overlay_ok = false;
     s_rt = NULL;
     s_ctrl_fail_logged = false;
     s_skin_ready = false;
@@ -3824,6 +4081,10 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
                    (unsigned)GS_GIZMO_Y0, (unsigned)GS_GIZMO_Y1);
         }
     }
+    /* v62: create the calibration control's own GXP pair after the original VP/FP and the
+     * gizmo blend FP.  Any failure inside disables only the new control (s_tri_ready stays
+     * false); it never replaces s_vp/s_fp/s_fp_bg and never fails the scene. */
+    gs_tri_programs_init();
     /* v59: close the USSE address chain after the patcher has created its programs.  The
      * two getters return unsigned BYTE COUNTS, not rcs; map_offset is the value
      * sceGxmMapVertex/FragmentUsseMemory returned.  The offset algorithm and the compiled

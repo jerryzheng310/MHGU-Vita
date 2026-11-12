@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json\nD=Path(\"build/vita-gxp/triangle-calibration-v1\");out=Path(\"src/platform/vita/calibration_tri_gxp.h\");parts=[\"/* Generated only from this project calibration_tri_{v,f}.cg by the recorded offline SceShaccCg runs. */\\n#ifndef MHGU_CALIBRATION_TRI_GXP_H\\n#define MHGU_CALIBRATION_TRI_GXP_H\\n\"];R=[]\nfor stage,sym in ((\"v\",\"calibration_tri_vs_gxp\"),(\"f\",\"calibration_tri_fs_gxp\")):\n p=D/(\"calibration_tri_\"+stage+\".gxp\");b=p.read_bytes();assert b[:4]==b\"GXP\\x00\" and len(b)>128\n parts.append(\"static const unsigned char \"+sym+\"[] __attribute__((aligned(4))) = {\\n\")\n for i in range(0,len(b),12):parts.append(\"    \"+\", \".join(\"0x%02x\"%x for x in b[i:i+12])+\",\\n\")\n parts.append(\"};\\n\");R.append({\"gxp\":str(p),\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"symbol\":sym})\nparts.append(\"#endif\\n\")\nwith out.open(\"x\") as f:f.write(\"\".join(parts))\nr={\"header\":str(out),\"header_sha256\":hashlib.sha256(out.read_bytes()).hexdigest(),\"programs\":R,\"generation\":\"Only byte embedding of fresh project-owned compiler output; no third-party shader input\"}\nwith Path(\"docs/evidence/vita-triangle-calibration-v1/gxp-header-v1/manifest.json\").open(\"x\") as f:json.dump(r,f,indent=2)\nprint(json.dumps(r,indent=2))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-12T09:35:07.759644Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

@@ -1,0 +1,8 @@
+// MHGU-Vita project calibration shader (written for this repo, minimal 3D calibration).
+// Fragment stage of the clip-space passthrough triangle: constant fill color.
+// No textures and no uniforms are used by this shader.
+// Cyan is a calibration marker, not the original UI acceptance color.
+void main(out float4 out_color : COLOR)
+{
+    out_color = float4(0.0f, 1.0f, 1.0f, 1.0f);
+}

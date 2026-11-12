@@ -276,7 +276,18 @@ typedef enum GxmSceneStatus {
  * same surface -- so the frames 0/60 readback words, the fill/copy rc handling, the
  * disable/pending state, the pre-publication timing, ownership, probe and uniform snapshots
  * are unchanged.  This is a correctly typed request, not proof that the device accepts it;
- * only the log and any readback can say.  The pack ABI above is unchanged. */
+ * only the log and any readback can say.  The pack ABI above is unchanged.
+ * v62: comment only, no ABI change.  The calibration build adds ONE Draw to the same full
+ * scene: a 64x64 px cyan triangle in the top-left panel corner, drawn after the existing
+ * gizmo and before EndScene through this project's own calibration_tri_{v,f}.cg (float4
+ * POSITION passthrough in clip space, constant cyan fragment, no texture/matrix/uniform).
+ * The original 55 Draws are all kept, so frames 0/60 report 56 submissions; that +1 is the
+ * new control only, not original UI/game acceptance.  The triangle's vertices/indices live
+ * at bytes 512..598 of the existing 12 KiB overlay block (no new allocation/mapping).  It is
+ * additive: a failed program init or a non-disjoint computed overlay layout disables only
+ * this control and never excludes the scene or its framebuffer store.  Teardown releases the
+ * new FP/VP before the patcher and only clears a pointer on rc 0; a nonzero release rc keeps
+ * the real pointer, the patcher and its host/UBUF/VUSSE/FUSSE blocks until process exit. */
 GxmSceneStatus gxm_scene_show(const GxmScenePack *pack);
 
 /* v56/v57: the last refusal recorded by gxm_scene_show(), cleared at its start.  The buffer

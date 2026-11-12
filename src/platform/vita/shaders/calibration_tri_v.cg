@@ -1,0 +1,9 @@
+// MHGU-Vita project calibration shader (written for this repo, minimal 3D calibration).
+// Vertex passthrough in clip space: the input position is already in clip space.
+// No textures and no uniforms are used by this shader.
+// The cyan color drawn by the matching fragment shader is a calibration marker,
+// not the original UI acceptance color.
+void main(float4 in_pos : POSITION, out float4 out_pos : POSITION)
+{
+    out_pos = in_pos;
+}
