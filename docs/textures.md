@@ -26,8 +26,9 @@ BC4/BC5/BC7不包含在当前场景支持范围。
 - Scene55实机失败后显示的“ROMFS IS EMPTY”是旧预烘焙错误图，入口没有ROMFS检查。
   Scene56错误屏真正渲染传入的阶段／纹理／SDK rc，本地校验注明未调用SDK。
 - Scene56实机46张Swizzled初始化均0，暂存地址正确，但LCD提交因物理不连续失败；Scene57不再报该错误却被用户确认全黑。
-  Scene58修前后台复用风险并记录实际GPU像素，纹理工具／header／pack与v56相同；**初始化成功不等于纹理画面验收**。
-  见[纯黑与观测](evidence/vita-black-frame-v1/README.md)、[扫描输出证据](evidence/vita-scanout-hardware-v1/README.md)、[UBC证据](evidence/vita-ubc-hardware-v1/README.md)。
+  Scene58 GPU回读的576采样仍为CPUclear；Scene59转查context ring可见性，撤回未证实状态覆盖，未继续猜改纹理。
+  纹理工具／header／完整pack仍与v56相同；**初始化成功不等于纹理画面验收**。
+  见[颜色采样与输入](evidence/vita-raster-hardware-v1/README.md)、[纯黑与观测](evidence/vita-black-frame-v1/README.md)、[UBC证据](evidence/vita-ubc-hardware-v1/README.md)。
   以下容量账保留原口径；§7以后是历史探针记录，不是当前实现规范。
 
 ## 1. 结论

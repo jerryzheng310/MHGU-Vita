@@ -1,0 +1,1 @@
+PASS: four GPU rings NC; CPU host unchanged; seven real Draw sites share one API wrapper; no unproven state setters or startup blackout; teardown blackout retained; opaque NULL; assets/header/tools/GXP/native provider unchanged

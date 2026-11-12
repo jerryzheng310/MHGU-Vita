@@ -133,14 +133,32 @@
  *     before that buffer becomes the front and the other one becomes the back.  One extra
  *     vblank wait + re-query is the only retry; a second mismatch refuses the scene locally
  *     (no fabricated rc) instead of clearing a buffer that may still be scanned.
- *   * an explicit opaque SceGxmBlendInfo (colorMask ALL, color/alpha func NONE) instead of
- *     passing NULL, so the unblended program's output state is stated, not implied.
  *   * a bounded, read-only GPU probe on frames 0 and 60: a 32x32 RAW32 diagnostic block
  *     receives nine 8x8 windows of the drawn back buffer through sceGxmTransferCopy and the
  *     counts are read from that uncached block, never from the CDRAM alias.
- * Blackout on init/teardown is requested with SetFrameBuf(NULL, NEXTFRAME) and the returned
- * rc is logged; that is the SDK's documented "output is blacked out", not a proof that the
- * panel stopped reading the old varange.
+ * Blackout at teardown is requested with SetFrameBuf(NULL, NEXTFRAME) and the returned rc is
+ * logged; that is the SDK's documented "output is blacked out", not a proof that the panel
+ * stopped reading the old varange.  Initialization requests no blackout.
+ *
+ * v59 (aot diagnostic-v59) -- explicit GPU input visibility and submission accounting:
+ *   * the four context ring blocks (VDM, VERTEX, FRAGMENT, USSE) are requested as
+ *     USER_RW_UNCACHE at their existing sizes, attributes and init flags; HOST remains
+ *     USER_RW.  This states the cache visibility contract; it does not claim the SDK's old
+ *     default was wrong, and it is not a claim that the SDK never flushes internally.
+ *   * revert unproven state overrides from the paused previous revision: no stencil func/ref,
+ *     viewport-enable or region-clip setter after BeginScene, no colour SetClip/post-set
+ *     guard, no explicit opaque blend, and no startup display blackout.  This is a revert,
+ *     not a claim that those overrides were proved harmful or the unique root.
+ *   * the opaque fragment program passes NULL (the SDK/v57 default blend) and keeps the real
+ *     creation rc check; s_fp_bg keeps its explicit alpha blend unchanged.
+ *   * each colour surface's clip and enabled state are logged read-only at init; the default
+ *     clip is not treated as a refusal (no SDK call here returns an rc).
+ *   * the packaged VS/FS pass sceGxmProgramCheck before register; a nonzero rc is a refusal
+ *     carrying the real code.  After program creation the patcher's USSE block CPU base, map
+ *     offset and allocated byte counts are logged to close the address.
+ *   * frames 0/60 print one bounded submission line from the same wrapper every actual
+ *     sceGxmDraw call goes through: total/success/index count, sky call count and addresses,
+ *     and the last real rc.  The pixel probe remains separate and optional.
  */
 #include <psp2/ctrl.h>
 #include <psp2/display.h>
@@ -438,6 +456,17 @@ static bool s_front_valid;
 static bool s_display_published;   /* a SetFrameBuf(NEXTFRAME) with our base returned 0 */
 static bool s_probe_ready;         /* diagnostic block allocated/mapped: optional */
 static bool s_probe_transfer_pending; /* v58: copies submitted, TransferFinish has not returned 0 */
+/* v59: bounded per-frame submission counters.  Only gs_draw_submit() updates them, and it
+ * wraps every real sceGxmDraw call; these are not mesh/buffer-print counts. */
+static unsigned int s_draw_attempted;
+static unsigned int s_draw_succeeded;
+static unsigned int s_draw_indices;
+static int s_draw_last_rc;
+static unsigned int s_sky_draw_calls;
+static unsigned int s_sky_vert_addr;
+static unsigned int s_sky_index_addr;
+static unsigned int s_sky_index_count;
+static unsigned int s_frame_index;
 static SceGxmDepthStencilSurface s_depth;
 static const SceGxmProgramParameter *s_mvp_param;
 static const SceGxmProgramParameter *s_tint_param;
@@ -1891,8 +1920,40 @@ static bool gs_white_tex_init(void) {
 
 /* ---- per-draw state ----------------------------------------------------------------- */
 
+/* v59: every real sceGxmDraw call goes through this one wrapper.  attempted increments
+ * before the call; succeeded/indexCount only when it returns 0.  The call sites keep their
+ * existing rc handling unchanged. */
+static int gs_draw_submit(SceGxmPrimitiveType primitive, SceGxmIndexFormat format,
+                          const void *indices, unsigned int count) {
+    int rc;
+
+    s_draw_attempted++;
+    rc = sceGxmDraw(s_ctx, primitive, format, indices, count);
+    s_draw_last_rc = rc;
+    if (rc == 0) {
+        s_draw_succeeded++;
+        s_draw_indices += count;
+    }
+    return rc;
+}
+
+/* v59: bounded submission record on frames 0 and 60 only.  It runs after EndScene and
+ * before the optional pixel probe, so a probe refusal cannot suppress it. */
+static void gs_draw_report(unsigned int frame) {
+    if (frame != 0u && frame != 60u) {
+        return;
+    }
+    gs_log("[gxm-scene] draw f%u: totalCalls=%u successCalls=%u indexCount=%u skyCalls=%u "
+           "skyIndexCount=%u lastRc=0x%x skyVert=%08x skyIndex=%08x", frame,
+           s_draw_attempted, s_draw_succeeded, s_draw_indices, s_sky_draw_calls,
+           s_sky_index_count, (unsigned)s_draw_last_rc, s_sky_vert_addr, s_sky_index_addr);
+}
+
 static int gs_scene_abort(int rc) {
-    int rc2 = sceGxmEndScene(s_ctx, NULL, NULL);
+    int rc2;
+
+    gs_draw_report(s_frame_index);
+    rc2 = sceGxmEndScene(s_ctx, NULL, NULL);
 
     if (rc2 != 0) {
         gs_log("[gxm-scene] abort end scene rc=0x%x (after rc=0x%x)", (unsigned)rc2, (unsigned)rc);
@@ -2015,9 +2076,9 @@ static int gs_draw_mesh(const GxmScenePack *pack, unsigned int index, const floa
         gs_log("[gxm-scene] mesh%u set texture rc=0x%x", index, (unsigned)rc);
         return gs_scene_abort(rc);
     }
-    rc = sceGxmDraw(s_ctx, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
-                    (const unsigned short *)(const void *)(base + m->index_offset),
-                    m->index_count);
+    rc = gs_draw_submit(SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
+                        (const unsigned short *)(const void *)(base + m->index_offset),
+                        m->index_count);
     if (rc != 0) {
         gs_log("[gxm-scene] mesh%u draw rc=0x%x (%u indices)", index, (unsigned)rc,
                m->index_count);
@@ -2127,10 +2188,10 @@ static int gs_draw_actor_pass(const GxmScenePack *pack, const float viewproj[16]
             gs_log("[gxm-scene] actor batch sheet: tex=%u (%s)",
                    batch->texture_index, name != NULL ? name : "(unnamed)");
         }
-        rc = sceGxmDraw(s_ctx, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
-                        (const unsigned short *)(const void *)(
-                            base + m->index_offset + batch->index_offset),
-                        batch->index_count);
+        rc = gs_draw_submit(SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
+                            (const unsigned short *)(const void *)(
+                                base + m->index_offset + batch->index_offset),
+                            batch->index_count);
         if (rc != 0) {
             gs_log("[gxm-scene] actor batch %u draw rc=0x%x (%u indices)", b,
                    (unsigned)rc, batch->index_count);
@@ -2231,16 +2292,16 @@ static int gs_draw_bones(const GxmScenePack *pack, const float viewproj[16],
     sceGxmSetBackDepthWriteEnable(s_ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
     sceGxmSetFrontDepthFunc(s_ctx, SCE_GXM_DEPTH_FUNC_LESS);
     sceGxmSetBackDepthFunc(s_ctx, SCE_GXM_DEPTH_FUNC_LESS);
-    rc = sceGxmDraw(s_ctx, SCE_GXM_PRIMITIVE_LINES, SCE_GXM_INDEX_FORMAT_U16, indices,
-                    index_count);
+    rc = gs_draw_submit(SCE_GXM_PRIMITIVE_LINES, SCE_GXM_INDEX_FORMAT_U16, indices,
+                        index_count);
     if (rc != 0) {
         gs_log("[gxm-scene] bones draw (LESS) rc=0x%x (%u indices)", (unsigned)rc, index_count);
         return gs_scene_abort(rc);
     }
     sceGxmSetFrontDepthFunc(s_ctx, SCE_GXM_DEPTH_FUNC_ALWAYS);
     sceGxmSetBackDepthFunc(s_ctx, SCE_GXM_DEPTH_FUNC_ALWAYS);
-    rc = sceGxmDraw(s_ctx, SCE_GXM_PRIMITIVE_LINES, SCE_GXM_INDEX_FORMAT_U16, indices,
-                    index_count);
+    rc = gs_draw_submit(SCE_GXM_PRIMITIVE_LINES, SCE_GXM_INDEX_FORMAT_U16, indices,
+                        index_count);
     if (rc != 0) {
         gs_log("[gxm-scene] bones draw (ALWAYS) rc=0x%x (%u indices)", (unsigned)rc,
                index_count);
@@ -2410,8 +2471,12 @@ static int gs_draw_sky(const GxmScenePack *pack, const SceGxmTexture *textures) 
     /* GXM has no "depth test off" switch: the always-passing compare is that state. */
     sceGxmSetFrontDepthFunc(s_ctx, SCE_GXM_DEPTH_FUNC_ALWAYS);
     sceGxmSetBackDepthFunc(s_ctx, SCE_GXM_DEPTH_FUNC_ALWAYS);
-    rc = sceGxmDraw(s_ctx, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, indices,
-                    GS_SKY_VERTICES);
+    s_sky_draw_calls++;
+    s_sky_vert_addr = (unsigned)(uintptr_t)(base + GS_OVL_SKY_VERT);
+    s_sky_index_addr = (unsigned)(uintptr_t)indices;
+    s_sky_index_count = GS_SKY_VERTICES;
+    rc = gs_draw_submit(SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, indices,
+                        GS_SKY_VERTICES);
     if (rc != 0) {
         gs_log("[gxm-scene] sky draw rc=0x%x", (unsigned)rc);
         return gs_scene_abort(rc);
@@ -2524,8 +2589,8 @@ static int gs_draw_gizmo(const float view[16]) {
             gs_log("[gxm-scene] gizmo bg set vertex stream rc=0x%x", (unsigned)rc);
             return gs_scene_abort(rc);
         }
-        rc = sceGxmDraw(s_ctx, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
-                        bg_indices, GS_OVL_GIZMO_BG_INDICES);
+        rc = gs_draw_submit(SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
+                            bg_indices, GS_OVL_GIZMO_BG_INDICES);
         if (rc != 0) {
             gs_log("[gxm-scene] gizmo bg draw rc=0x%x", (unsigned)rc);
             return gs_scene_abort(rc);
@@ -2586,8 +2651,8 @@ static int gs_draw_gizmo(const float view[16]) {
             gs_log("[gxm-scene] gizmo%u set vertex stream rc=0x%x", axis, (unsigned)rc);
             return gs_scene_abort(rc);
         }
-        rc = sceGxmDraw(s_ctx, SCE_GXM_PRIMITIVE_LINES, SCE_GXM_INDEX_FORMAT_U16,
-                        indices + axis * 2u, 2u);
+        rc = gs_draw_submit(SCE_GXM_PRIMITIVE_LINES, SCE_GXM_INDEX_FORMAT_U16,
+                            indices + axis * 2u, 2u);
         if (rc != 0) {
             gs_log("[gxm-scene] gizmo%u draw rc=0x%x", axis, (unsigned)rc);
             return gs_scene_abort(rc);
@@ -2733,6 +2798,16 @@ static int gs_render_frame(const GxmScenePack *pack, const float viewproj[16],
     unsigned int i;
     int rc;
 
+    s_frame_index = frame;
+    s_draw_attempted = 0u;
+    s_draw_succeeded = 0u;
+    s_draw_indices = 0u;
+    s_draw_last_rc = 0;
+    s_sky_draw_calls = 0u;
+    s_sky_vert_addr = 0u;
+    s_sky_index_addr = 0u;
+    s_sky_index_count = 0u;
+
     gs_skin_pose(pack, anim_time);
     /* v58: draw into the back buffer only.  The front buffer belongs to the display from the
      * moment SetFrameBuf accepted it and is not written until it comes back as the back after
@@ -2741,8 +2816,12 @@ static int gs_render_frame(const GxmScenePack *pack, const float viewproj[16],
     rc = sceGxmBeginScene(s_ctx, 0u, s_rt, NULL, NULL, NULL, &s_color[s_back_idx], &s_depth);
     if (rc != 0) {
         gs_log("[gxm-scene] begin scene rc=0x%x", (unsigned)rc);
+        gs_draw_report(frame);
         return rc;
     }
+    /* v59: revert unproven state overrides.  No stencil func/ref, viewport-enable or
+     * region-clip setter is issued here; the pass-specific depth states below are unchanged.
+     * This is a revert, not a claim that those states were harmful or the unique root. */
     sceGxmSetVertexProgram(s_ctx, s_vp);
     sceGxmSetFragmentProgram(s_ctx, s_fp);
     sceGxmSetCullMode(s_ctx, SCE_GXM_CULL_NONE);
@@ -2832,8 +2911,10 @@ static int gs_render_frame(const GxmScenePack *pack, const float viewproj[16],
     rc = sceGxmEndScene(s_ctx, NULL, NULL);
     if (rc != 0) {
         gs_log("[gxm-scene] end scene rc=0x%x", (unsigned)rc);
+        gs_draw_report(frame);
         return rc;
     }
+    gs_draw_report(frame);
     sceGxmFinish(s_ctx);
     {
         SceDisplayFrameBuf fb;
@@ -3208,7 +3289,10 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
     memset(&s_host_alloc, 0, sizeof s_host_alloc);
 
     /* 1. Provider: DEFAULT context (UBC needs no extended format), 1 MiB parameter buffer
-       (0x40000 drew SCE_GXM_ERROR_DRIVER on hardware), SDK-default rings in USER_RW. */
+       (0x40000 drew SCE_GXM_ERROR_DRIVER on hardware).  v59 cache visibility contract
+       explicit: HOST remains USER_RW; the four context rings (VDM, VERTEX, FRAGMENT, USSE)
+       are requested USER_RW_UNCACHE at the same sizes, attributes and init flags.  This
+       states the contract; it does not claim the SDK's old default was wrong. */
     memset(&cfg, 0, sizeof cfg);
     cfg.init.flags = (unsigned int)SCE_GXM_INITIALIZE_FLAG_DEFAULT;
     cfg.init.displayQueueMaxPendingCount = 2u;
@@ -3218,16 +3302,34 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
     cfg.blocks[NGX_BLOCK_HOST].bytes = 0x1000u;
     cfg.blocks[NGX_BLOCK_HOST].type = SCE_KERNEL_MEMBLOCK_TYPE_USER_RW;
     cfg.blocks[NGX_BLOCK_VDM].bytes = SCE_GXM_DEFAULT_VDM_RING_BUFFER_SIZE;
-    cfg.blocks[NGX_BLOCK_VDM].type = SCE_KERNEL_MEMBLOCK_TYPE_USER_RW;
+    cfg.blocks[NGX_BLOCK_VDM].type = SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE;
     cfg.blocks[NGX_BLOCK_VERTEX].bytes = SCE_GXM_DEFAULT_VERTEX_RING_BUFFER_SIZE;
-    cfg.blocks[NGX_BLOCK_VERTEX].type = SCE_KERNEL_MEMBLOCK_TYPE_USER_RW;
+    cfg.blocks[NGX_BLOCK_VERTEX].type = SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE;
     cfg.blocks[NGX_BLOCK_FRAGMENT].bytes = SCE_GXM_DEFAULT_FRAGMENT_RING_BUFFER_SIZE;
-    cfg.blocks[NGX_BLOCK_FRAGMENT].type = SCE_KERNEL_MEMBLOCK_TYPE_USER_RW;
+    cfg.blocks[NGX_BLOCK_FRAGMENT].type = SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE;
     cfg.blocks[NGX_BLOCK_USSE].bytes = SCE_GXM_DEFAULT_FRAGMENT_USSE_RING_BUFFER_SIZE;
-    cfg.blocks[NGX_BLOCK_USSE].type = SCE_KERNEL_MEMBLOCK_TYPE_USER_RW;
+    cfg.blocks[NGX_BLOCK_USSE].type = SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE;
     cfg.attrs[0] = (SceGxmMemoryAttribFlags)(SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE);
     cfg.attrs[1] = (SceGxmMemoryAttribFlags)(SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE);
     cfg.attrs[2] = (SceGxmMemoryAttribFlags)(SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE);
+    /* NgxInfo exposes ownership/mapping masks and byte totals only; it has no per-block
+     * uid/type fields, so no uid/type is invented here.  These lines are the requested
+     * contract; the context pointer is logged from the real borrow below. */
+    gs_log("[gxm-scene] cache visibility contract explicit: HOST %u B type=0x%08x (USER_RW)",
+           (unsigned)cfg.blocks[NGX_BLOCK_HOST].bytes,
+           (unsigned)cfg.blocks[NGX_BLOCK_HOST].type);
+    gs_log("[gxm-scene] cache visibility contract explicit: VDM %u B type=0x%08x "
+           "(USER_RW_UNCACHE)", (unsigned)cfg.blocks[NGX_BLOCK_VDM].bytes,
+           (unsigned)cfg.blocks[NGX_BLOCK_VDM].type);
+    gs_log("[gxm-scene] cache visibility contract explicit: VERTEX %u B type=0x%08x "
+           "(USER_RW_UNCACHE)", (unsigned)cfg.blocks[NGX_BLOCK_VERTEX].bytes,
+           (unsigned)cfg.blocks[NGX_BLOCK_VERTEX].type);
+    gs_log("[gxm-scene] cache visibility contract explicit: FRAGMENT %u B type=0x%08x "
+           "(USER_RW_UNCACHE)", (unsigned)cfg.blocks[NGX_BLOCK_FRAGMENT].bytes,
+           (unsigned)cfg.blocks[NGX_BLOCK_FRAGMENT].type);
+    gs_log("[gxm-scene] cache visibility contract explicit: USSE %u B type=0x%08x "
+           "(USER_RW_UNCACHE)", (unsigned)cfg.blocks[NGX_BLOCK_USSE].bytes,
+           (unsigned)cfg.blocks[NGX_BLOCK_USSE].type);
     r = ngx_start(&cfg);
     if (r.status != MHGU_AOT_OK && r.status != MHGU_AOT_ERR_ALREADY) {
         if (ngx_query(&info).status == MHGU_AOT_OK && info.snapshot_valid) {
@@ -3246,6 +3348,8 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
         return GXM_SCENE_UNAVAILABLE;
     }
     s_borrowed = true;
+    gs_log("[gxm-scene] cache visibility contract explicit: context ptr=%08x",
+           (unsigned)(uintptr_t)s_ctx);
 
     /* 2. Our blocks.  Colours and depth are written by the GPU, the pack is read by it. */
     if (!gs_blk_alloc_color(&s_blks[GS_IDX_COLOR0], "gs_color0") ||
@@ -3258,29 +3362,9 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
            "only the back is ever cleared", (unsigned)s_blks[GS_IDX_COLOR0].bytes,
            (unsigned)GS_FB_BYTES, (unsigned)(uintptr_t)s_blks[GS_IDX_COLOR0].base,
            (unsigned)(uintptr_t)s_blks[GS_IDX_COLOR1].base);
-    /* v58: request a black output before the first clear.  The SDK documents NULL as
-     * "output is blacked out"; that is not a documented proof that the panel stopped reading
-     * the previous varange, so only the returned rc is recorded and acted on. */
-    {
-        int black_rc = sceDisplaySetFrameBuf(NULL, SCE_DISPLAY_SETBUF_NEXTFRAME);
-        int black_wait_rc;
-
-        gs_log("[gxm-scene] display blackout: SetFrameBuf(NULL,NEXTFRAME) rc=0x%x",
-               (unsigned)black_rc);
-        if (black_rc != 0) {
-            gs_fail_setf("rc=0x%08x display blackout SetFrameBuf(NULL,NEXTFRAME)",
-                         (unsigned)black_rc);
-            return gs_teardown(false);
-        }
-        black_wait_rc = sceDisplayWaitSetFrameBuf();
-        gs_log("[gxm-scene] display blackout: WaitSetFrameBuf rc=0x%x",
-               (unsigned)black_wait_rc);
-        if (black_wait_rc != 0) {
-            gs_fail_setf("rc=0x%08x display blackout WaitSetFrameBuf",
-                         (unsigned)black_wait_rc);
-            return gs_teardown(false);
-        }
-    }
+    /* v59: revert the unproven startup blackout.  This back buffer has never been published,
+     * so no SetFrameBuf(NULL)/Wait is issued before the first clear; teardown keeps its own
+     * NULL blackout before any colour block is unmapped. */
     if (!gs_blk_alloc(&s_blks[GS_IDX_DEPTH], "gs_depth", GS_DEPTH_BYTES, GS_BLK_NONE) ||
         !gs_blk_map(&s_blks[GS_IDX_DEPTH], "map depth",
                     (SceGxmMemoryAttribFlags)(SCE_GXM_MEMORY_ATTRIB_READ |
@@ -3416,11 +3500,25 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
         gs_log("[gxm-scene] patcher create rc=0x%x", (unsigned)rc);
         return gs_teardown(false);
     }
+    /* v59: validate the packaged program bytes before register.  A zero rc means the SDK
+     * accepted the program; it is not evidence that the GPU executed it. */
+    rc = sceGxmProgramCheck((const SceGxmProgram *)(const void *)debug_ui_vs_gxp);
+    gs_log("[gxm-scene] program check vs name=debug_ui_vs_gxp rc=0x%x", (unsigned)rc);
+    if (rc != 0) {
+        gs_fail_setf("rc=0x%08x program check stage=vs name=debug_ui_vs_gxp", (unsigned)rc);
+        return gs_teardown(false);
+    }
     rc = sceGxmShaderPatcherRegisterProgram(s_patcher,
                                             (const SceGxmProgram *)(const void *)debug_ui_vs_gxp,
                                             &vs_id);
     if (rc != 0) {
         gs_log("[gxm-scene] register vs rc=0x%x", (unsigned)rc);
+        return gs_teardown(false);
+    }
+    rc = sceGxmProgramCheck((const SceGxmProgram *)(const void *)debug_ui_fs_gxp);
+    gs_log("[gxm-scene] program check fs name=debug_ui_fs_gxp rc=0x%x", (unsigned)rc);
+    if (rc != 0) {
+        gs_fail_setf("rc=0x%08x program check stage=fs name=debug_ui_fs_gxp", (unsigned)rc);
         return gs_teardown(false);
     }
     rc = sceGxmShaderPatcherRegisterProgram(s_patcher,
@@ -3460,26 +3558,14 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
         gs_log("[gxm-scene] create vertex program rc=0x%x", (unsigned)rc);
         return gs_teardown(false);
     }
-    /* v58: state the opaque output state instead of passing NULL.  colorMask ALL and
-     * color/alpha func NONE (memset leaves the factors at 0, unused with NONE).  This is a
-     * deterministic output state, not a claim that NULL was the black-screen cause. */
-    {
-        SceGxmBlendInfo opaque;
-
-        memset(&opaque, 0, sizeof opaque);
-        opaque.colorMask = SCE_GXM_COLOR_MASK_ALL;
-        opaque.colorFunc = SCE_GXM_BLEND_FUNC_NONE;
-        opaque.alphaFunc = SCE_GXM_BLEND_FUNC_NONE;
-        rc = sceGxmShaderPatcherCreateFragmentProgram(
-            s_patcher, fs_id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, MHGU_RENDER_MSAA,
-            &opaque, sceGxmVertexProgramGetProgram(s_vp), &s_fp);
-        gs_log("[gxm-scene] opaque fragment program: blend info colorMask=0x%x colorFunc=%u "
-               "alphaFunc=%u rc=0x%x", (unsigned)opaque.colorMask,
-               (unsigned)opaque.colorFunc, (unsigned)opaque.alphaFunc, (unsigned)rc);
-        if (rc != 0) {
-            gs_log("[gxm-scene] create fragment program rc=0x%x", (unsigned)rc);
-            return gs_teardown(false);
-        }
+    /* v59: revert unproven state overrides -- pass NULL (the SDK default blend) as v57 did.
+     * The real creation rc is still checked; a failure stays an SDK failure, not a guess. */
+    rc = sceGxmShaderPatcherCreateFragmentProgram(
+        s_patcher, fs_id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, MHGU_RENDER_MSAA, NULL,
+        sceGxmVertexProgramGetProgram(s_vp), &s_fp);
+    if (rc != 0) {
+        gs_log("[gxm-scene] create fragment program rc=0x%x", (unsigned)rc);
+        return gs_teardown(false);
     }
     /* v45: the same GXP patched again WITH the blend state the gizmo backdrop needs.
      * SceGxmBlendInfo is the only place GXM takes blending from, so this second program is
@@ -3515,6 +3601,20 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
                    (unsigned)GS_GIZMO_Y0, (unsigned)GS_GIZMO_Y1);
         }
     }
+    /* v59: close the USSE address chain after the patcher has created its programs.  The
+     * two getters return unsigned BYTE COUNTS, not rcs; map_offset is the value
+     * sceGxmMapVertex/FragmentUsseMemory returned.  The offset algorithm and the compiled
+     * program bytes are unchanged. */
+    gs_log("[gxm-scene] vertex usse: block base=%08x map_offset=%u block_bytes=%u "
+           "allocated=%u B (byte count, not rc)",
+           (unsigned)(uintptr_t)s_blks[GS_IDX_VUSSE].base,
+           s_blks[GS_IDX_VUSSE].usse_offset, (unsigned)s_blks[GS_IDX_VUSSE].bytes,
+           sceGxmShaderPatcherGetVertexUsseMemAllocated(s_patcher));
+    gs_log("[gxm-scene] fragment usse: block base=%08x map_offset=%u block_bytes=%u "
+           "allocated=%u B (byte count, not rc)",
+           (unsigned)(uintptr_t)s_blks[GS_IDX_FUSSE].base,
+           s_blks[GS_IDX_FUSSE].usse_offset, (unsigned)s_blks[GS_IDX_FUSSE].bytes,
+           sceGxmShaderPatcherGetFragmentUsseMemAllocated(s_patcher));
     {
         const SceGxmProgram *vprog = sceGxmVertexProgramGetProgram(s_vp);
         const SceGxmProgram *fprog = sceGxmFragmentProgramGetProgram(s_fp);
@@ -3622,6 +3722,22 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
         if (rc != 0) {
             gs_log("[gxm-scene] color surface %u rc=0x%x", i, (unsigned)rc);
             return gs_teardown(false);
+        }
+        /* v59: read the initial clip and enabled state only.  The default clip is not
+         * compared against a wanted extent and is not a refusal; no SDK call here returns an
+         * rc.  SetClip is deliberately not called (revert of an unproven override). */
+        {
+            unsigned int clip_x0 = 0u;
+            unsigned int clip_y0 = 0u;
+            unsigned int clip_x1 = 0u;
+            unsigned int clip_y1 = 0u;
+            SceBool clip_enabled;
+
+            sceGxmColorSurfaceGetClip(&s_color[i], &clip_x0, &clip_y0, &clip_x1, &clip_y1);
+            clip_enabled = sceGxmColorSurfaceIsEnabled(&s_color[i]);
+            gs_log("[gxm-scene] colour surface %u clip init=(%u,%u)-(%u,%u) enabled=%u "
+                   "(read-only)", i, clip_x0, clip_y0, clip_x1, clip_y1,
+                   (unsigned)clip_enabled);
         }
         /* v58: read each surface's own data/stride back, so the buffer the handoff publishes
          * is the same address the GPU rendered into.  A mismatch is a local guard, not an SDK
@@ -3806,7 +3922,7 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
         }
         combo_was = combo_now;
     }
-    gs_log("[gxm-scene] presented %u frames, exit yaw=%s pitch=%s", presented,
-           gs_fx((double)yaw), gs_fx((double)pitch));
+    gs_log("[gxm-scene] SDK framebuffer submissions %u; not visual acceptance, exit yaw=%s "
+           "pitch=%s", presented, gs_fx((double)yaw), gs_fx((double)pitch));
     return gs_teardown(presented > 0u);
 }

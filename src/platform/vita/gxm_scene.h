@@ -255,7 +255,13 @@ typedef enum GxmSceneStatus {
  * the NULL blackout request cannot be confirmed.  Frames 0 and 60 also run a bounded,
  * read-only 32x32 RAW32 GPU pixel probe (nine 8x8 windows read back from an uncached block,
  * never from the CDRAM alias); the probe is optional and cannot change the scene's result.
- * The pack ABI above is unchanged. */
+ * v59: header comment only, no ABI change.  The four GXM context ring blocks (VDM, VERTEX,
+ * FRAGMENT, USSE) are requested USER_RW_UNCACHE at their existing sizes, attributes and init
+ * flags; HOST stays USER_RW.  Frames 0/60 log one bounded record for the actual sceGxmDraw
+ * calls; colour clip/enabled is read-only.  Unproven state overrides from the paused revision
+ * (stencil/viewport/region-clip setters, colour SetClip/guard, explicit opaque blend, startup
+ * blackout) are reverted; that is a revert, not a claim those states were harmful or the
+ * unique root.  The pack ABI above is unchanged. */
 GxmSceneStatus gxm_scene_show(const GxmScenePack *pack);
 
 /* v56/v57: the last refusal recorded by gxm_scene_show(), cleared at its start.  The buffer

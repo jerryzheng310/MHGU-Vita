@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json\nout=Path(\"docs/evidence/vita-raster-hardware-v1/review-records-v1\");R=[]\nfor name,rid in ((\"state-review.md\",\"4a0c1ab4-eb4e-4a13-b32e-d04663e8ae56\"),(\"compiler-review.md\",\"eb07e4d8-3bcf-478e-a153-7a645bb10929\"),(\"input-review.md\",\"86893356-8619-433d-bb56-87810fc808d8\"),(\"usse-review.md\",\"2ff22a32-afd2-44f8-ab68-41d0007acea9\"),(\"ring-cache-review.md\",\"b6ccba58-1dcf-47d6-a0d1-417958e6dfff\")):\n p=Path(\"/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts\")/(rid+\"_heavy_output.md\");b=p.read_bytes()\n with (out/name).open(\"xb\") as f:f.write(b)\n R.append({\"source\":str(p),\"copy\":str(out/name),\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest()})\nwith (out/\"manifest.json\").open(\"x\") as f:json.dump(R,f,indent=2)\nD=Path(\"build/vita-scene/raster-hardware-v1/docs-before-final\");D.mkdir(parents=True,exist_ok=False);M=[]\nfor rel in (\"docs/status.md\",\"docs/graphics.md\",\"docs/textures.md\"):\n p=Path(rel);b=p.read_bytes();s=p.stat();t=D/rel;t.parent.mkdir(parents=True,exist_ok=True)\n with t.open(\"xb\") as f:f.write(b)\n M.append({\"path\":rel,\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"mtime_ns\":s.st_mtime_ns,\"snapshot\":str(t)})\nwith (D/\"manifest.json\").open(\"x\") as f:json.dump(M,f,indent=2)\nprint(\"Saved five raw reviews; claims are not all accepted. Patcher UBUF is not the default uniform ring. Geometry/metadata matching does not prove vertex/fragment execution. Scope deviation in cache review recursive src search retained as reported, not acceptance evidence.\")\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-12T06:37:52.306956Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

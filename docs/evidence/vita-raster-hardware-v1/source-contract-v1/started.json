@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport json,hashlib,re,subprocess\nold=json.loads(Path(\"docs/evidence/vita-ubc-hardware-v1/final-receipt-v1/receipt.json\").read_text());wanted={\"tools/mhxx/tex_gxm.py\",\"tools/mhxx/ubc_pack.py\",\"src/platform/vita/scene_pack_data.h\"};seen=[]\nfor x in old:\n if x[\"path\"] in wanted:\n  p=Path(x[\"path\"]);h=hashlib.sha256()\n  with p.open(\"rb\") as f:\n   while b:=f.read(1024*1024):h.update(b)\n  assert h.hexdigest()==x[\"sha256\"];seen.append(x[\"path\"])\nassert set(seen)==wanted\nsrc=Path(\"src/platform/vita/gxm_scene.c\").read_text()\nfor block in (\"VDM\",\"VERTEX\",\"FRAGMENT\",\"USSE\"):assert f\"cfg.blocks[NGX_BLOCK_{block}].type = SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE;\" in src\nassert \"cfg.blocks[NGX_BLOCK_HOST].type = SCE_KERNEL_MEMBLOCK_TYPE_USER_RW;\" in src\nfor forbidden in (\"sceGxmSetFrontStencilFunc(\",\"sceGxmSetBackStencilFunc(\",\"sceGxmSetRegionClip(\",\"sceGxmSetViewportEnable(\",\"sceGxmColorSurfaceSetClip(\",\"SceGxmBlendInfo opaque\", \"display blackout: SetFrameBuf\"):assert forbidden not in src,forbidden\nassert src.count(\"sceDisplaySetFrameBuf(NULL,\")==1 and src.count(\"sceGxmDraw(\")==1\nassert len(re.findall(r\"rc = gs_draw_submit\\(\",src))==7\nassert \"MHGU_RENDER_MSAA, NULL,\" in src and \"sceGxmColorSurfaceGetClip(\" in src\nassert \"aot diagnostic-v59\" in Path(\"src/platform/vita/aot_main.c\").read_text()\nsubprocess.run([\"git\",\"diff\",\"--exit-code\",\"HEAD\",\"--\",\"src/platform/vita/debug_ui_gxp.h\",\"src/platform/vita/native_gxm.c\",\"src/platform/vita/native_gxm.h\"],check=True)\nprint(\"PASS: four GPU rings NC; CPU host unchanged; seven real Draw sites share one API wrapper; no unproven state setters or startup blackout; teardown blackout retained; opaque NULL; assets/header/tools/GXP/native provider unchanged\")\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-12T06:58:45.406289Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

@@ -1,0 +1,59 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-raster-hardware-v1/vpk-v1",
+  "argv": [
+    "python3",
+    "tools/vita/pack_diagnostic_vpk.py",
+    "--eboot",
+    "build/vita-vpk/experimental-v99/eboot.bin",
+    "--sfo",
+    "build/vita-vpk/experimental-v99/sce_sys/param.sfo",
+    "--old-title",
+    "MHGU Vita Scene Probe58",
+    "--new-title",
+    "MHGU Vita Scene Probe59",
+    "--out",
+    "build/vita-vpk/experimental-v99/MHGU-Scene59.vpk",
+    "--gate",
+    "aot diagnostic-v59",
+    "--gate",
+    "four GXM context rings USER_RW_UNCACHE",
+    "--gate",
+    "no startup display blackout",
+    "--gate",
+    "draw f%u: totalCalls=",
+    "--gate",
+    "program check vs name=",
+    "--gate",
+    "clip init=",
+    "--gate",
+    "scene submission loop completed (not visual acceptance)"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 3878,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-12T07:08:59.244446Z",
+  "finished_utc": "2026-11-12T07:09:00.356088Z",
+  "elapsed_seconds": 1.111238,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 490,
+    "sha256": "f349edd0d4228c9ff2441df3663396b3e87eb6bd0c18a6872317aff3a75dd8fb"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

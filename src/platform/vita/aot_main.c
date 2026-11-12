@@ -1,4 +1,4 @@
-// Diagnostic v58 -- the same accepted binding, on the native integrated scene.
+// Diagnostic v59 -- the same accepted binding, on the native integrated scene.
 //
 // Actor: all 10,512 mesh0 vertices keep their original f32 asset weights, direct node rows
 // and own-vertex pivot table; bone edges are measured-only and the pose chain is unchanged.
@@ -181,10 +181,12 @@ int main(void)
 {
     GxmSceneStatus st;
 
-    aot_log("[aot-main] aot diagnostic-v58 scene probe (FROZEN accepted binding:\n");
-    aot_log("[aot-main] v58: double CDRAM colour (front/back); synchronized handoff:\n");
-    aot_log("[aot-main]   SetFrameBuf(NEXTFRAME) + WaitSetFrameBuf + GetFrameBuf(IMMEDIATE) "
-            "check; bounded GPU pixel readback (frames 0/60, 32x32 RAW32);\n");
+    aot_log("[aot-main] aot diagnostic-v59 scene probe (FROZEN accepted binding:\n");
+    aot_log("[aot-main] v59: four GXM context rings USER_RW_UNCACHE, HOST USER_RW;\n");
+    aot_log("[aot-main]   SDK default opaque blend (NULL); no startup display blackout;\n");
+    aot_log("[aot-main]   actual sceGxmDraw count/rc on frames 0/60; colour clip read-only;\n");
+    aot_log("[aot-main]   double CDRAM colour (front/back) synchronized handoff + bounded GPU "
+            "pixel readback (frames 0/60, 32x32 RAW32);\n");
     aot_log("[aot-main]   texture/geometry remain mapped main memory\n");
 #if defined(MHGU_DIAGNOSTIC_SCENE_LINK) && MHGU_DIAGNOSTIC_SCENE_LINK
     aot_log("[aot-main] diagnostic scene-only link; unused game AOT not linked; hardware boot unverified\n");
@@ -226,9 +228,10 @@ int main(void)
         fflush(stderr);
         return 2;
     }
-    aot_log("[aot-main] native scene shown: five MRL actor sheets over one skinned mesh, "
-            "fixed m24d/a01 with five MODs, GXM-swizzled BC1/BC3 through InitSwizzled; "
-            "procedural motion only (LMT, grass, items, fog/lightmap not implemented)\n");
+    aot_log("[aot-main] scene submission loop completed (not visual acceptance): five MRL "
+            "actor sheets over one skinned mesh, fixed m24d/a01 with five MODs, GXM-swizzled "
+            "BC1/BC3 through InitSwizzled; procedural motion only (LMT, grass, items, "
+            "fog/lightmap not implemented)\n");
     fflush(stderr);
     return 0;
 }

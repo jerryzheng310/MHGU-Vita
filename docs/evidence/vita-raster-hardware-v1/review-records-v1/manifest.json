@@ -1,0 +1,32 @@
+[
+  {
+    "source": "/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts/4a0c1ab4-eb4e-4a13-b32e-d04663e8ae56_heavy_output.md",
+    "copy": "docs/evidence/vita-raster-hardware-v1/review-records-v1/state-review.md",
+    "bytes": 4412,
+    "sha256": "8845d2a9f0ca437eeccb79d1b20f806914383f9c868b34f24f4ebcaccba67464"
+  },
+  {
+    "source": "/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts/eb07e4d8-3bcf-478e-a153-7a645bb10929_heavy_output.md",
+    "copy": "docs/evidence/vita-raster-hardware-v1/review-records-v1/compiler-review.md",
+    "bytes": 5146,
+    "sha256": "492d4130fbd0bec1b540386b5bf2d329bb055f2c9efdacec703a78364794e359"
+  },
+  {
+    "source": "/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts/86893356-8619-433d-bb56-87810fc808d8_heavy_output.md",
+    "copy": "docs/evidence/vita-raster-hardware-v1/review-records-v1/input-review.md",
+    "bytes": 2790,
+    "sha256": "e49ce7e950ef881b9b4cba4a3b4e82637852e0264286ebe5be8ed76aea22ad6f"
+  },
+  {
+    "source": "/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts/2ff22a32-afd2-44f8-ab68-41d0007acea9_heavy_output.md",
+    "copy": "docs/evidence/vita-raster-hardware-v1/review-records-v1/usse-review.md",
+    "bytes": 2946,
+    "sha256": "03ebbfff635ca4ab6dabb169e26a4de8f831c9dfac215ab21b8c8cc9b3dbbd42"
+  },
+  {
+    "source": "/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts/b6ccba58-1dcf-47d6-a0d1-417958e6dfff_heavy_output.md",
+    "copy": "docs/evidence/vita-raster-hardware-v1/review-records-v1/ring-cache-review.md",
+    "bytes": 2748,
+    "sha256": "89b7ad7d66335f2162e141256d9840107cca5c4c62f81d15fe755e6ba72d5d28"
+  }
+]

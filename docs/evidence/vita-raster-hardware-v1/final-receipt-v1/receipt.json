@@ -1,0 +1,50 @@
+[
+  {
+    "path": "src/platform/vita/gxm_scene.c",
+    "bytes": 185841,
+    "sha256": "dce597f7b9b7f57c03c1f60fa15db71c5c1392b0472df2edb09735ea58341822",
+    "mtime_ns": 1794465842662874856
+  },
+  {
+    "path": "src/platform/vita/gxm_scene.h",
+    "bytes": 17542,
+    "sha256": "5f3119c15c751c92c985a519ccfa6fbb16af14205a59a5178d9bba2218779686",
+    "mtime_ns": 1794465923790868945
+  },
+  {
+    "path": "src/platform/vita/aot_main.c",
+    "bytes": 10621,
+    "sha256": "0fd76535388c6fe451555b04d2c6620f89502465d6638c00e53fe40775846593",
+    "mtime_ns": 1794465853794874045
+  },
+  {
+    "path": "src/platform/vita/debug_ui_gxp.h",
+    "bytes": 4312,
+    "sha256": "362fad5d2d2738a99c705fc4d3558b1d4e2484a8b466ff2de9e0d95e1d7ce061",
+    "mtime_ns": 1793941500421186764
+  },
+  {
+    "path": "build/vita-aot-game/switch-1.4-v126/libmhgugame.a",
+    "bytes": 164613304,
+    "sha256": "40b0c2ae1071da121be2b5ed1a21f0c53214c4f60b415251cdcfcadb519ede65",
+    "mtime_ns": 1794467279835825624
+  },
+  {
+    "path": "build/vita-aot-game/diagnostic-scene-v126/mhgugame-native.elf",
+    "bytes": 19559992,
+    "sha256": "bfcf7e71d13bf7c0e1760df83a869122cf6a0d8d9fdac25f7496b01c395f83ae",
+    "mtime_ns": 1794467316110822839
+  },
+  {
+    "source": "/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts/6f9d2eef-0f95-4e22-9da1-4ba03396c2cf_heavy_output.md",
+    "copy": "docs/evidence/vita-raster-hardware-v1/final-receipt-v1/initial-write-stopped.md",
+    "bytes": 2370,
+    "sha256": "57986efb4e264d1a6c0e24df53f6ce4652236b0374ba59ae4257afda0e76d49b"
+  },
+  {
+    "source": "/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts/c3a1e3f9-7466-4eca-9fbb-ba6ed2f4dd41_heavy_output.md",
+    "copy": "docs/evidence/vita-raster-hardware-v1/final-receipt-v1/narrow-write.md",
+    "bytes": 1235,
+    "sha256": "500f562b214a9fada6b8195540934418b3848f03ce7119cd67fa28c7a4763ca7"
+  }
+]

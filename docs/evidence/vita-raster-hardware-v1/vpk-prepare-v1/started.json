@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport zipfile,hashlib,json\nprev=Path(\"build/vita-vpk/experimental-v98/MHGU-Scene58.vpk\");d=Path(\"build/vita-vpk/experimental-v99\");d.mkdir(parents=True,exist_ok=False);p=d/\"sce_sys/param.sfo\";p.parent.mkdir()\nwith zipfile.ZipFile(prev) as z:b=z.read(\"sce_sys/param.sfo\")\nassert b\"MHGU Vita Scene Probe58\" in b and b\"MHGU00071\" in b\nwith p.open(\"xb\") as f:f.write(b)\nprint(json.dumps({\"source_zip\":str(prev),\"source_sha256\":hashlib.sha256(prev.read_bytes()).hexdigest(),\"template\":str(p),\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"title\":\"MHGU Vita Scene Probe58\",\"title_id\":\"MHGU00071\"}))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-12T06:34:57.436116Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

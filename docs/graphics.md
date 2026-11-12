@@ -21,7 +21,7 @@
 | 资源转换 | Switch TEX／MOD → GXM 可采样格式与属性 | TEX 解析与 BC1/3/4/5/BC7 解码已实测（`tools/mhxx/switch_tex.py`）；纹理编码线见 textures.md |
 | 渲染器 | GXM：depth／blend／alpha test／cull／viewport／scissor／RT／draw | `native_gxm` 承担初始化与 context 所有权；`gxm_menu` 有RT＋shader＋quad＋文字的日志／画面记录，尚无已核来源的PSV成功验收 |
 | 材质库 | 每材质族一套 Cg shader＋uniform 语义映射 | 未实现 |
-| 呈现 | display queue ＋ `sceDisplaySetFrameBuf` | 960×544；v57实机SDK无新报错且循环持续，但用户全黑；v58双缓冲交接与像素观测待验 |
+| 呈现 | display queue ＋ `sceDisplaySetFrameBuf` | 960×544；v58交接匹配、GPU回读采样仍CPUclear；v59 context rings UNCACHED与实际Draw观测待实机 |
 
 ## 已确认的 em071 身体／骨线拟合方法
 
@@ -52,9 +52,10 @@ Switch BC块离线去Tegra块序后，再转GXM块级swizzle；GPU从mapped stag
 天空／远景先画、不写深度；主体写深度；已识别alpha遮罩后画。
 可玩核心包围盒仅用于镜头与统一缩放，不是已解的原版区域边界；草、完整环境与材质效果未还原。
 Scene57实机虽有持续CPU计数、无新SDK报错，用户仍确认整屏纯黑，不能据此声称已呈现。
-Scene58两块各2 MiB CDRAM分别承担front/back，等待并查询交接后才复用旧front；其余GPU数据仍在mapped main memory。
-加入frame0/60有界GPU像素回读与显式opaque颜色写入，未改shader字节；新画面与观测均待实机确认。
-见[纯黑与交接修正](evidence/vita-black-frame-v1/README.md)、[扫描输出](evidence/vita-scanout-hardware-v1/README.md)及[UBC修正](evidence/vita-ubc-hardware-v1/README.md)；
+Scene58两块CDRAM交接查询匹配，但f0/f60各576实际GPU采样仍为CPUclear，不能视为颜色写入成功。
+Scene59仅四个context ring改UNCACHED、HOST不变，并撤回显式opaque／启动blackout覆盖；stencil／clip猜测性写入不交付。
+保留双buffer与退出保护，增加真实Draw计数、ProgramCheck与只读clip观测；shader／资产未改，新画面待PSV。
+见[颜色采样与输入可见性](evidence/vita-raster-hardware-v1/README.md)、[交接](evidence/vita-black-frame-v1/README.md)及[UBC修正](evidence/vita-ubc-hardware-v1/README.md)；
 [场景整合证据](evidence/scene-native-layout-v1/README.md)保留最初UV／材质／SDL来源。
 
 证据：`evidence/scene-native-layout-v1/accepted-v53-capture-v1/aot.log`及同目录`accepted-state.json`，

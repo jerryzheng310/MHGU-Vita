@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json\nout=Path(\"docs/evidence/vita-raster-hardware-v1/capture-v1\");p=Path(\"debug/aot.log\");b=p.read_bytes();s=p.stat();lines=b.decode(errors=\"replace\").splitlines()\nwith (out/\"psv-aot.log\").open(\"xb\") as f:f.write(b)\nselected=[x for x in lines if any(k in x for k in (\"aot diagnostic-\",\"colour double buffer:\",\"colour surface \",\"fb f0 \",\"fb f1 \",\"fb f60 \",\"probe f0:\",\"probe f60:\",\"scene not shown\",\"local refusal\"))]\nr={\"source\":str(p),\"origin\":\"PSV, per user\",\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"mtime_ns\":s.st_mtime_ns,\"user_report\":\"\u95ee\u9898\u4f9d\u65e7\uff1b\u6b64\u524d\u660e\u786e\u7eaf\u9ed1\u3001\u53f3\u4e0a\u89d2\u65e0\u56fe\u6807\",\"selected_lines\":selected,\"interpretation_limit\":\"576 samples at two frames retained CPU clear value, not a whole-frame proof; expected full-screen sky did not alter sampled regions. Successful handoff/readback API calls do not prove visible 3D output.\"}\nwith (out/\"provenance.json\").open(\"x\") as f:json.dump(r,f,indent=2,ensure_ascii=False)\nprint(json.dumps(r,indent=2,ensure_ascii=False))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-12T06:17:36.407035Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

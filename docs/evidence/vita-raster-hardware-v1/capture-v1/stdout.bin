@@ -1,0 +1,30 @@
+{
+  "source": "debug/aot.log",
+  "origin": "PSV, per user",
+  "bytes": 42620,
+  "sha256": "635d90eaf23f7fbed1ac01c05db4cee7207209103facb11c317ce887d03aecbc",
+  "mtime_ns": 1794463678624032521,
+  "user_report": "问题依旧；此前明确纯黑、右上角无图标",
+  "selected_lines": [
+    "[aot-main] aot diagnostic-v58 scene probe (FROZEN accepted binding:",
+    "[gxm-scene] colour double buffer: each 2097152 B (payload 2088960) base0=61100000 base1=61300000; only the back is ever cleared",
+    "[gxm-scene] colour surface 0: data=61100000 stride=960 px block=61100000 bytes=2097152",
+    "[gxm-scene] colour surface 1: data=61300000 stride=960 px block=61300000 bytes=2097152",
+    "[gxm-scene] fb f0 draw=0 back=1 front=0 fv=1 req=61100000 cur=61100000 base=61100000 pitch=960 wait=0x0",
+    "[gxm-scene] probe f0: src colour data=61100000 stride=960 px (3840 B) sky=1 draw=0",
+    "[gxm-scene] probe f0: FB request=61100000/960 current=61100000/960 getrc=0x0",
+    "[gxm-scene] probe f0: copy rc 0 0 0 0 0",
+    "[gxm-scene] probe f0: copy rc 0 0 0 0 finish=0x0",
+    "[gxm-scene] probe f0: 576 px bg=0x1E1E1E1E:576 blackRGB:0 other:0",
+    "[gxm-scene] probe f0: hash=997a9ac5 corner=1e1e1e1e centre=1e1e1e1e",
+    "[gxm-scene] fb f1 draw=1 back=0 front=1 fv=1 req=61300000 cur=61300000 base=61300000 pitch=960 wait=0x0",
+    "[gxm-scene] fb f60 draw=0 back=1 front=0 fv=1 req=61100000 cur=61100000 base=61100000 pitch=960 wait=0x0",
+    "[gxm-scene] probe f60: src colour data=61100000 stride=960 px (3840 B) sky=1 draw=0",
+    "[gxm-scene] probe f60: FB request=61100000/960 current=61100000/960 getrc=0x0",
+    "[gxm-scene] probe f60: copy rc 0 0 0 0 0",
+    "[gxm-scene] probe f60: copy rc 0 0 0 0 finish=0x0",
+    "[gxm-scene] probe f60: 576 px bg=0x1E1E1E1E:576 blackRGB:0 other:0",
+    "[gxm-scene] probe f60: hash=997a9ac5 corner=1e1e1e1e centre=1e1e1e1e"
+  ],
+  "interpretation_limit": "576 samples at two frames retained CPU clear value, not a whole-frame proof; expected full-screen sky did not alter sampled regions. Successful handoff/readback API calls do not prove visible 3D output."
+}

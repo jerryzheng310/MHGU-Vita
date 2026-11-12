@@ -1,0 +1,10 @@
+gate 'aot diagnostic-v59': 1
+gate 'four GXM context rings USER_RW_UNCACHE': 1
+gate 'no startup display blackout': 1
+gate 'draw f%u: totalCalls=': 1
+gate 'program check vs name=': 1
+gate 'clip init=': 1
+gate 'scene submission loop completed (not visual acceptance)': 1
+title patched: 'MHGU Vita Scene Probe58' -> 'MHGU Vita Scene Probe59' (2 entries)
+vpk build/vita-vpk/experimental-v99/MHGU-Scene59.vpk 12555952 bytes
+sha256 e2f3af8bb051966fec506c11669c1933bdc644035921828951200077f06b24c8

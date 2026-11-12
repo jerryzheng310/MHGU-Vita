@@ -1,0 +1,44 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-raster-hardware-v1/archive-v1",
+  "argv": [
+    "python3",
+    "tools/vita/gen_game.py",
+    "archive",
+    "--generated",
+    "build/mhgu-gen/switch-1.4-v10",
+    "--out",
+    "build/vita-aot-game/switch-1.4-v126",
+    "--cc",
+    "/usr/bin/clang-23",
+    "--jobs",
+    "4"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1296,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-12T06:59:00.737867Z",
+  "finished_utc": "2026-11-12T07:08:01.822792Z",
+  "elapsed_seconds": 541.084511,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 103,
+    "sha256": "8ff130689b941b4149b11b0a3c0e084dfee3bc956e568f78aa05a627848b5f6f"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}
