@@ -21,7 +21,7 @@
 | 资源转换 | Switch TEX／MOD → GXM 可采样格式与属性 | TEX 解析与 BC1/3/4/5/BC7 解码已实测（`tools/mhxx/switch_tex.py`）；纹理编码线见 textures.md |
 | 渲染器 | GXM：depth／blend／alpha test／cull／viewport／scissor／RT／draw | `native_gxm` 承担初始化与 context 所有权；`gxm_menu` 有RT＋shader＋quad＋文字的日志／画面记录，尚无已核来源的PSV成功验收 |
 | 材质库 | 每材质族一套 Cg shader＋uniform 语义映射 | 未实现 |
-| 呈现 | display queue ＋ `sceDisplaySetFrameBuf` | 960×544；v58交接匹配、GPU回读采样仍CPUclear；v59 context rings UNCACHED与实际Draw观测待实机 |
+| 呈现 | display queue ＋ `sceDisplaySetFrameBuf` | 960×544；v59 PSV全黑、模拟器正常却同报清屏采样；v60 GPU绿色控制块／回读正向校准待实机 |
 
 ## 已确认的 em071 身体／骨线拟合方法
 
@@ -54,8 +54,10 @@ Switch BC块离线去Tegra块序后，再转GXM块级swizzle；GPU从mapped stag
 Scene57实机虽有持续CPU计数、无新SDK报错，用户仍确认整屏纯黑，不能据此声称已呈现。
 Scene58两块CDRAM交接查询匹配，但f0/f60各576实际GPU采样仍为CPUclear，不能视为颜色写入成功。
 Scene59仅四个context ring改UNCACHED、HOST不变，并撤回显式opaque／启动blackout覆盖；stencil／clip猜测性写入不交付。
-保留双buffer与退出保护，增加真实Draw计数、ProgramCheck与只读clip观测；shader／资产未改，新画面待PSV。
-见[颜色采样与输入可见性](evidence/vita-raster-hardware-v1/README.md)、[交接](evidence/vita-black-frame-v1/README.md)及[UBC修正](evidence/vita-ubc-hardware-v1/README.md)；
+v59 PSV仍全黑，但正常显示的模拟器同报576清屏采样，不能以此单独证明实际无光栅输出。
+用户已授权v60在BACK提交前用GPU填32×32绿色控制块并回读，另记天空CPU uniform；不是原版UI或场景通过。
+shader／资产／相机／光栅状态未改，双buffer与退出保护保留；正向校准尚待PSV。
+见[校准包](evidence/vita-calibration-v1/README.md)、[颜色采样](evidence/vita-raster-hardware-v1/README.md)、[交接](evidence/vita-black-frame-v1/README.md)及[UBC修正](evidence/vita-ubc-hardware-v1/README.md)；
 [场景整合证据](evidence/scene-native-layout-v1/README.md)保留最初UV／材质／SDL来源。
 
 证据：`evidence/scene-native-layout-v1/accepted-v53-capture-v1/aot.log`及同目录`accepted-state.json`，

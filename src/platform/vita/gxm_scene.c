@@ -159,6 +159,18 @@
  *   * frames 0/60 print one bounded submission line from the same wrapper every actual
  *     sceGxmDraw call goes through: total/success/index count, sky call count and addresses,
  *     and the last real rc.  The pixel probe remains separate and optional.
+ *
+ * v60 (aot diagnostic-v60) -- calibration only, no renderer input change:
+ *   * after EndScene succeeds and sceGxmFinish returns, every frame asks the GPU transfer
+ *     engine to fill a fixed 32x32 0xFF00FF00 RAW32 block at x=896,y=0 of the current BACK
+ *     colour block, before that buffer is first published.  This is a visible calibration
+ *     marker, not original UI/game acceptance and not a claim that the black screen is fixed.
+ *   * frames 0/60 copy that block into the existing 4 KiB probe block after a CPU sentinel and
+ *     read the uncached mapping back; counts/hash are printed, never fed into the picture.
+ *     A fill error disables only later fills; a transfer-finish error stops the frame before
+ *     publication and leaves the existing pending/retain path to keep the blocks.
+ *   * gs_draw_sky also snapshots the 16+4 uploaded default-uniform words and the raw program
+ *     default-uniform-buffer sizes on frames 0/60; nothing about the upload changes.
  */
 #include <psp2/ctrl.h>
 #include <psp2/display.h>
@@ -456,6 +468,10 @@ static bool s_front_valid;
 static bool s_display_published;   /* a SetFrameBuf(NEXTFRAME) with our base returned 0 */
 static bool s_probe_ready;         /* diagnostic block allocated/mapped: optional */
 static bool s_probe_transfer_pending; /* v58: copies submitted, TransferFinish has not returned 0 */
+/* v60: calibration marker state.  A nonzero fill disables later fills (the world continues);
+ * a failed copy readback disables only that readback.  Neither flag ever fabricates pixels. */
+static bool s_calib_fill_enabled;
+static bool s_calib_copy_enabled;
 /* v59: bounded per-frame submission counters.  Only gs_draw_submit() updates them, and it
  * wraps every real sceGxmDraw call; these are not mesh/buffer-print counts. */
 static unsigned int s_draw_attempted;
@@ -2456,6 +2472,40 @@ static int gs_draw_sky(const GxmScenePack *pack, const SceGxmTexture *textures) 
         gs_log("[gxm-scene] sky bind fragment uniform rc=0x%x", (unsigned)rc);
         return gs_scene_abort(rc);
     }
+    /* v60: CPU snapshot only, after both uniform uploads/binds succeeded and before the sky
+     * draw.  The words are copied as u32 so no float vararg or strict-aliasing rule is bent;
+     * this says what the CPU wrote, not that the GPU consumed it.  The upload stays 16/4. */
+    if (s_frame_index == 0u || s_frame_index == 60u) {
+        const SceGxmProgram *vprog = sceGxmVertexProgramGetProgram(s_vp);
+        const SceGxmProgram *fprog = sceGxmFragmentProgramGetProgram(s_fp);
+        unsigned int vbuf_size =
+            vprog != NULL ? sceGxmProgramGetDefaultUniformBufferSize(vprog) : 0u;
+        unsigned int fbuf_size =
+            fprog != NULL ? sceGxmProgramGetDefaultUniformBufferSize(fprog) : 0u;
+        uint32_t vb_words[16];
+        uint32_t fb_words[4];
+        unsigned int wi;
+
+        memcpy(vb_words, vbuf, sizeof vb_words);
+        memcpy(fb_words, fbuf, sizeof fb_words);
+        gs_log("[gxm-scene] sky uniform f%u: vbuf=%08x fbuf=%08x upload=%u/%u "
+               "defaultUniformBufferSize vprog=%u fprog=%u (raw, no unit assumed)",
+               s_frame_index, (unsigned)(uintptr_t)vbuf, (unsigned)(uintptr_t)fbuf,
+               s_mvp_comp, s_tint_comp, vbuf_size, fbuf_size);
+        for (wi = 0u; wi < 16u; wi += 4u) {
+            gs_log("[gxm-scene] sky vbuf f%u w[%u..%u]=%08x %08x %08x %08x", s_frame_index,
+                   wi, wi + 3u, (unsigned)vb_words[wi], (unsigned)vb_words[wi + 1u],
+                   (unsigned)vb_words[wi + 2u], (unsigned)vb_words[wi + 3u]);
+        }
+        gs_log("[gxm-scene] sky fbuf f%u w[0..3]=%08x %08x %08x %08x", s_frame_index,
+               (unsigned)fb_words[0], (unsigned)fb_words[1], (unsigned)fb_words[2],
+               (unsigned)fb_words[3]);
+        gs_log("[gxm-scene] sky params: mvp type=0x%x res=%u; tint type=0x%x res=%u "
+               "(read-only)", (unsigned)sceGxmProgramParameterGetType(s_mvp_param),
+               sceGxmProgramParameterGetResourceIndex(s_mvp_param),
+               (unsigned)sceGxmProgramParameterGetType(s_tint_param),
+               sceGxmProgramParameterGetResourceIndex(s_tint_param));
+    }
     rc = sceGxmSetVertexStream(s_ctx, 0u, base + GS_OVL_SKY_VERT);
     if (rc != 0) {
         gs_log("[gxm-scene] sky set vertex stream rc=0x%x", (unsigned)rc);
@@ -2792,6 +2842,142 @@ static void gs_probe_pixels(unsigned int frame, unsigned int draw_idx,
     }
 }
 
+/* v60: calibration only.  The GPU transfer engine fills a fixed 32x32 bright-green block in
+ * the current BACK colour block after EndScene+sceGxmFinish and before that buffer is
+ * published.  It is a visible marker for the user, not game/UI acceptance.  A failed fill
+ * disables only later fills; a failed finish stops the frame before publication and leaves
+ * the transfer pending for the existing teardown quiesce/retain path.  Frames 0/60 also copy
+ * the block into the existing 4 KiB probe block and read that mapping back; a failed copy
+ * disables only this readback.  No pixel is fabricated and no CPU colour write is used. */
+static int gs_calibration_pre_present(unsigned int frame, unsigned int draw_idx,
+                                      void *back_base) {
+    const uint32_t green = 0xFF00FF00u;
+    const uint32_t sentinel = 0xA55AA55Au;
+    const unsigned int x = 896u;
+    const unsigned int y = 0u;
+    const unsigned int w = 32u;
+    const unsigned int h = 32u;
+    const bool log_now = (frame == 0u || frame == 60u);
+    const unsigned int words = GS_PROBE_W * GS_PROBE_H;
+    bool fill_ok = false;
+    int fill_rc;
+    int finish_rc;
+
+    if (s_calib_fill_enabled) {
+        s_probe_transfer_pending = true;
+        fill_rc = sceGxmTransferFill(green, SCE_GXM_TRANSFER_FORMAT_RAW32, back_base, x, y, w,
+                                     h, (int32_t)(GS_W * 4u), NULL, 0u, NULL);
+        finish_rc = sceGxmTransferFinish();
+        if (finish_rc == 0) {
+            s_probe_transfer_pending = false;
+        }
+        if (log_now || fill_rc != 0 || finish_rc != 0) {
+            gs_log("[gxm-scene] calib f%u: GPU fill rc=0x%x finish=0x%x color=FF00FF00 "
+                   "base=%08x draw=%u x=%u y=%u %ux%u stride=%u (back only)", frame,
+                   (unsigned)fill_rc, (unsigned)finish_rc,
+                   (unsigned)(uintptr_t)back_base, draw_idx, x, y, w, h,
+                   (unsigned)(GS_W * 4u));
+        }
+        if (finish_rc != 0) {
+            gs_fail_setf("rc=0x%08x TransferFinish phase=calibration-fill fill=0x%08x "
+                         "base=%08x x=%u y=%u (frame not published)",
+                         (unsigned)finish_rc, (unsigned)fill_rc,
+                         (unsigned)(uintptr_t)back_base, x, y);
+            gs_log("[gxm-scene] calib f%u: finish failed, frame not published; transfer stays "
+                   "pending for the existing teardown quiesce/retain path", frame);
+            return finish_rc;
+        }
+        if (fill_rc != 0) {
+            s_calib_fill_enabled = false;
+            gs_log("[gxm-scene] calib f%u unavailable: fill rc=0x%x finish=0; no marker is "
+                   "claimed and later fills are disabled, the world continues", frame,
+                   (unsigned)fill_rc);
+            return 0;
+        }
+        fill_ok = true;
+    } else if (log_now) {
+        gs_log("[gxm-scene] calib f%u: fills disabled after an earlier fill error; no green "
+               "marker is claimed", frame);
+    }
+    if (!fill_ok || !log_now || !s_calib_copy_enabled) {
+        return 0;
+    }
+    if (!s_probe_ready || s_probe_transfer_pending) {
+        s_calib_copy_enabled = false;
+        gs_log("[gxm-scene] calib f%u readback unavailable: probe_ready=%u pending=%u; fill "
+               "marker remains for visual observation, no sample read", frame,
+               s_probe_ready ? 1u : 0u, s_probe_transfer_pending ? 1u : 0u);
+        return 0;
+    }
+    {
+        unsigned int *dst = (unsigned int *)s_blks[GS_IDX_PROBE].base;
+        volatile const unsigned int *read;
+        unsigned int green_count = 0u;
+        unsigned int sentinel_count = 0u;
+        unsigned int other_count = 0u;
+        unsigned int hash = 2166136261u;
+        unsigned int i;
+        int copy_rc;
+        int copy_finish_rc;
+
+        if (dst == NULL) {
+            s_calib_copy_enabled = false;
+            gs_log("[gxm-scene] calib f%u readback unavailable: probe base=NULL (local guard, "
+                   "no SDK rc); no sample read", frame);
+            return 0;
+        }
+        read = (volatile const unsigned int *)dst;
+        for (i = 0u; i < words; i++) {
+            dst[i] = sentinel;
+        }
+        s_probe_transfer_pending = true;
+        copy_rc = sceGxmTransferCopy(w, h, 0u, 0u, SCE_GXM_TRANSFER_COLORKEY_NONE,
+                                     SCE_GXM_TRANSFER_FORMAT_RAW32, SCE_GXM_TRANSFER_LINEAR,
+                                     back_base, x, y, (int32_t)(GS_W * 4u),
+                                     SCE_GXM_TRANSFER_FORMAT_RAW32, SCE_GXM_TRANSFER_LINEAR,
+                                     dst, 0u, 0u, (int32_t)GS_PROBE_DST_STRIDE, NULL, 0u, NULL);
+        copy_finish_rc = sceGxmTransferFinish();
+        if (copy_finish_rc == 0) {
+            s_probe_transfer_pending = false;
+        }
+        if (copy_rc != 0 || copy_finish_rc != 0) {
+            s_calib_copy_enabled = false;
+            gs_log("[gxm-scene] calib f%u readback unavailable: copy rc=0x%x finish=0x%x "
+                   "pending=%u; no sample read (fill marker unchanged)",
+                   frame, (unsigned)copy_rc, (unsigned)copy_finish_rc,
+                   s_probe_transfer_pending ? 1u : 0u);
+            if (copy_finish_rc != 0) {
+                gs_fail_setf("rc=0x%08x TransferFinish phase=calibration-copy copy=0x%08x "
+                             "base=%08x (frame not published)", (unsigned)copy_finish_rc,
+                             (unsigned)copy_rc, (unsigned)(uintptr_t)back_base);
+                gs_log("[gxm-scene] calib f%u: finish failed, frame not published; transfer "
+                       "stays pending for the existing teardown quiesce/retain path", frame);
+                return copy_finish_rc;
+            }
+            return 0;
+        }
+        for (i = 0u; i < words; i++) {
+            unsigned int v = read[i];
+
+            hash = (hash ^ v) * 16777619u;
+            if (v == green) {
+                green_count++;
+            } else if (v == sentinel) {
+                sentinel_count++;
+            } else {
+                other_count++;
+            }
+        }
+        gs_log("[gxm-scene] calib f%u readback: %u px green=%u sentinel=%u other=%u "
+               "hash=%08x (plain 32-bit mix, not CRC) first=%08x centre=%08x", frame,
+               words, green_count, sentinel_count, other_count, hash, read[0],
+               read[16u * GS_PROBE_W + 16u]);
+        gs_log("[gxm-scene] calib f%u: calibrated=%s", frame,
+               green_count == words ? "all1024green" : "not-all-green");
+    }
+    return 0;
+}
+
 static int gs_render_frame(const GxmScenePack *pack, const float viewproj[16],
                            const float view[16], const SceGxmTexture *textures,
                            float anim_time, unsigned int frame) {
@@ -2923,7 +3109,15 @@ static int gs_render_frame(const GxmScenePack *pack, const float viewproj[16],
         void *back_base = s_blks[GS_IDX_COLOR0 + draw_idx].base;
         int wait_rc;
         int get_rc;
+        int calib_rc;
 
+        /* v60: EndScene and sceGxmFinish above already succeeded.  Fill/readback the BACK
+         * block now, before this frame's first SetFrameBuf; a failed finish returns its real
+         * rc and this frame publishes nothing. */
+        calib_rc = gs_calibration_pre_present(frame, draw_idx, back_base);
+        if (calib_rc != 0) {
+            return calib_rc;
+        }
         memset(&fb, 0, sizeof fb);
         fb.size = sizeof fb;
         fb.base = back_base;
@@ -3266,6 +3460,8 @@ GxmSceneStatus gxm_scene_show(const GxmScenePack *pack) {
      * (the existing single-probe pattern), so resetting the flag here neither reclaims nor
      * re-owns a retained probe block; retention is only ever decided by gs_teardown(). */
     s_probe_transfer_pending = false;
+    s_calib_fill_enabled = true;
+    s_calib_copy_enabled = true;
     s_borrowed = false;
     s_ctx = NULL;
     s_patcher = NULL;

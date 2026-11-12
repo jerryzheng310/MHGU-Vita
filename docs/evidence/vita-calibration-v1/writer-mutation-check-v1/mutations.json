@@ -1,0 +1,31 @@
+{
+  "calls": [
+    {
+      "path": "/root/MHGU-Vita/src/platform/vita/gxm_scene.c",
+      "blocks": 6
+    },
+    {
+      "path": "/root/MHGU-Vita/src/platform/vita/gxm_scene.h",
+      "blocks": 1
+    },
+    {
+      "path": "/root/MHGU-Vita/src/platform/vita/aot_main.c",
+      "blocks": 2
+    }
+  ],
+  "results": [
+    {
+      "is_error": false,
+      "result": "Successfully replaced 6 block(s) in /root/MHGU-Vita/src/platform/vita/gxm_scene.c.\n\u2713 C/C++ clean \u00b7 1059ms"
+    },
+    {
+      "is_error": false,
+      "result": "Successfully replaced 1 block(s) in /root/MHGU-Vita/src/platform/vita/gxm_scene.h.\n\u2713 C/C++ clean \u00b7 403ms"
+    },
+    {
+      "is_error": false,
+      "result": "Successfully replaced 2 block(s) in /root/MHGU-Vita/src/platform/vita/aot_main.c."
+    }
+  ],
+  "limit": "Three edit tool results verified; no original final report or formal build result was present. Parent review and fresh formal build are still required."
+}

@@ -1,0 +1,1 @@
+gen_game: build/vita-aot-game/diagnostic-scene-v127/mhgugame-native.elf (diagnostic scene-only link rc 0; unused game AOT not linked; not production AOT verification; no SELF/VPK/device run)

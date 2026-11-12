@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport json\np=Path(\"/root/.pi/agent/sessions/--root-MHGU-Vita--/2026-11-10T10-25-33-726Z_01a1c4fd-dc1c-72f1-9ec5-3cfa35178702/b3d45477-ca3a-45e4-bd59-2ea471bc7531/run-0/session.jsonl\");calls=[];results=[]\nfor line in p.read_text().splitlines():\n r=json.loads(line);m=r.get(\"message\",{});content=m.get(\"content\",[])\n if m.get(\"role\")==\"assistant\" and isinstance(content,list):\n  for x in content:\n   if x.get(\"type\")==\"toolCall\" and x.get(\"name\")==\"edit\":calls.append({\"path\":x.get(\"arguments\",{}).get(\"path\"),\"blocks\":len(x.get(\"arguments\",{}).get(\"edits\",[]))})\n if m.get(\"role\")==\"toolResult\" and m.get(\"toolName\")==\"edit\":\n  t=\"\\n\".join(x.get(\"text\",\"\") for x in content if x.get(\"type\")==\"text\") if isinstance(content,list) else str(content);results.append({\"is_error\":m.get(\"isError\",False),\"result\":t[:1200]})\nassert len(calls)==3 and len(set(x[\"path\"] for x in calls))==3 and len(results)==3 and all(not x[\"is_error\"] and \"Successfully replaced\" in x[\"result\"] for x in results)\nr={\"calls\":calls,\"results\":results,\"limit\":\"Three edit tool results verified; no original final report or formal build result was present. Parent review and fresh formal build are still required.\"}\nwith Path(\"docs/evidence/vita-calibration-v1/writer-mutation-check-v1/mutations.json\").open(\"x\") as f:json.dump(r,f,indent=2)\nprint(json.dumps(r,indent=2))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-12T08:22:44.654547Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

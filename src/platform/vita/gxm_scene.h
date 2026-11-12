@@ -261,7 +261,13 @@ typedef enum GxmSceneStatus {
  * calls; colour clip/enabled is read-only.  Unproven state overrides from the paused revision
  * (stencil/viewport/region-clip setters, colour SetClip/guard, explicit opaque blend, startup
  * blackout) are reverted; that is a revert, not a claim those states were harmful or the
- * unique root.  The pack ABI above is unchanged. */
+ * unique root.  The pack ABI above is unchanged.
+ * v60: comment only, no ABI change.  The calibration build adds one GPU transfer fill of a
+ * fixed 32x32 bright-green RAW32 block (x=896,y=0) into the current BACK colour block every
+ * frame after EndScene+sceGxmFinish and before its first SetFrameBuf.  Frames 0/60 copy that
+ * block into the existing probe block and report real readback counts; fill/copy failures
+ * carry the real SDK rc and never fabricate a pixel.  This is a calibration marker, not
+ * original UI/game acceptance.  The pack layout and all inputs above are unchanged. */
 GxmSceneStatus gxm_scene_show(const GxmScenePack *pack);
 
 /* v56/v57: the last refusal recorded by gxm_scene_show(), cleared at its start.  The buffer

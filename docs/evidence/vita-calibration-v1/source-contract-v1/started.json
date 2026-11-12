@@ -1,0 +1,23 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport json,hashlib,subprocess\nold=json.loads(Path(\"docs/evidence/vita-ubc-hardware-v1/final-receipt-v1/receipt.json\").read_text());wanted={\"tools/mhxx/tex_gxm.py\",\"tools/mhxx/ubc_pack.py\",\"src/platform/vita/scene_pack_data.h\"};seen=[]\nfor x in old:\n if x[\"path\"] in wanted:\n  p=Path(x[\"path\"]);h=hashlib.sha256()\n  with p.open(\"rb\") as f:\n   while b:=f.read(1024*1024):h.update(b)\n  assert h.hexdigest()==x[\"sha256\"];seen.append(x[\"path\"])\nassert set(seen)==wanted\nsrc=Path(\"src/platform/vita/gxm_scene.c\").read_text();start=src.index(\"static int gs_render_frame(\");body=src[start:src.index(\"static GxmSceneStatus gs_teardown\",start)]\nassert body.index(\"sceGxmEndScene(\")<body.index(\"sceGxmFinish(\")<body.index(\"calib_rc = gs_calibration_pre_present(\")<body.index(\"sceDisplaySetFrameBuf(\")\nassert src.count(\"sceGxmTransferFill(\")==1 and src.count(\"sceDisplaySetFrameBuf(NULL,\")==1\nassert \"const uint32_t green = 0xFF00FF00u;\" in src and \"const uint32_t sentinel = 0xA55AA55Au;\" in src\nassert \"const unsigned int x = 896u;\" in src and \"const unsigned int w = 32u;\" in src and \"const unsigned int h = 32u;\" in src\ncontrol={y*960+x for y in range(32) for x in range(896,928)};windows={y*960+x for y0 in (0,268,536) for x0 in (0,476,952) for y in range(y0,y0+8) for x in range(x0,x0+8)};assert len(control)==1024 and len(windows)==576 and not control&windows\nfor block in (\"VDM\",\"VERTEX\",\"FRAGMENT\",\"USSE\"):assert f\"cfg.blocks[NGX_BLOCK_{block}].type = SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE;\" in src\nfor forbidden in (\"sceGxmSetFrontStencilFunc(\",\"sceGxmSetBackStencilFunc(\",\"sceGxmSetRegionClip(\",\"sceGxmSetViewportEnable(\",\"sceGxmColorSurfaceSetClip(\",\"SceGxmBlendInfo opaque\"):assert forbidden not in src\nassert \"MHGU_RENDER_MSAA, NULL,\" in src and \"cfg.init.parameterBufferSize = 0x100000;\" in src\nassert \"memcpy(vb_words, vbuf, sizeof vb_words);\" in src and \"memcpy(fb_words, fbuf, sizeof fb_words);\" in src\nassert \"aot diagnostic-v60\" in Path(\"src/platform/vita/aot_main.c\").read_text()\nsubprocess.run([\"git\",\"diff\",\"--exit-code\",\"HEAD\",\"--\",\"src/platform/vita/debug_ui_gxp.h\",\"src/platform/vita/native_gxm.c\",\"src/platform/vita/native_gxm.h\"],check=True)\nprint(\"PASS: back-only fill after End/Finish before first publish; 1024 control pixels disjoint from 576 old windows; sentinel only diagnostic destination; unchanged asset/header/tools/GXP/provider and prior state; CPU uniform snapshot only, no device result claimed\")\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-12T08:24:47.397354Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}

@@ -1,0 +1,1 @@
+I've verified all three files match the parent's before-fix SHA-256 manifest exactly. Now making the single multi-hunk edit per file.

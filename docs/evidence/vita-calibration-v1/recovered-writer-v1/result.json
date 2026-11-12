@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-calibration-v1/recovered-writer-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport json,hashlib\np=Path(\"/root/.pi/agent/sessions/--root-MHGU-Vita--/2026-11-10T10-25-33-726Z_01a1c4fd-dc1c-72f1-9ec5-3cfa35178702/b3d45477-ca3a-45e4-bd59-2ea471bc7531/run-0/session.jsonl\");out=Path(\"docs/evidence/vita-calibration-v1/recovered-writer-v1\");records=[json.loads(x) for x in p.read_text().splitlines() if x.strip()];texts=[];tools=[]\nfor r in records:\n m=r.get(\"message\",{});c=m.get(\"content\",[])\n if m.get(\"role\")==\"assistant\" and isinstance(c,list):\n  for x in c:\n   if x.get(\"type\")==\"text\":texts.append(x.get(\"text\",\"\"))\n   if x.get(\"type\")==\"toolCall\":\n    a=x.get(\"arguments\",{});tools.append({\"name\":x.get(\"name\"),\"path\":a.get(\"path\") if isinstance(a,dict) else None})\nwith (out/\"last-assistant-text.md\").open(\"x\") as f:f.write(texts[-1] if texts else \"No assistant text recovered; completion not established.\")\nr={\"session\":str(p),\"session_bytes\":p.stat().st_size,\"session_sha256\":hashlib.sha256(p.read_bytes()).hexdigest(),\"records\":len(records),\"assistant_text_records\":len(texts),\"tool_calls\":tools,\"management_status\":\"run not found in current extension cache; session recovered without rerunning writer\"}\nwith (out/\"recovery.json\").open(\"x\") as f:json.dump(r,f,indent=2)\nD=Path(\"build/vita-scene/calibration-v1/post-source-recovery\");D.mkdir(parents=True,exist_ok=False);R=[]\nfor rel in (\"src/platform/vita/gxm_scene.c\",\"src/platform/vita/gxm_scene.h\",\"src/platform/vita/aot_main.c\"):\n q=Path(rel);b=q.read_bytes();s=q.stat();t=D/q.name\n with t.open(\"xb\") as f:f.write(b)\n R.append({\"path\":rel,\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"mtime_ns\":s.st_mtime_ns,\"snapshot\":str(t)})\nwith (D/\"manifest.json\").open(\"x\") as f:json.dump(R,f,indent=2)\nprint(\"Recovered records\",len(records),\"assistant text entries\",len(texts));print(\"mutation calls\",[x for x in tools if x[\"name\"] in (\"edit\",\"write\")]);print(\"No writer rerun; current source captured.\")\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1870,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-12T08:19:00.745479Z",
+  "finished_utc": "2026-11-12T08:19:00.781647Z",
+  "elapsed_seconds": 0.035357,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 328,
+    "sha256": "684d2c93513b94f0431219e972a85b35d2db63666c73842fcd5007d9ec70b88a"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-calibration-v1/asset-identity-check-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json\nexpected=\"d1ccec9f60f6336f93c66b187260026a4784b40b87f5333df79475b2509a7454\"\nassert len(expected)==64\np=Path(\"build/vita-ubc-scene/native-area-v56-v1/pack.bin\");b=p.read_bytes();actual=hashlib.sha256(b).hexdigest();assert actual==expected\nelf=Path(\"build/vita-aot-game/diagnostic-scene-v127/mhgugame-native.elf\").read_bytes();assert elf.find(b)>=0\nsummary=json.loads(Path(\"docs/evidence/vita-calibration-v1/artifact-inspect-v1/summary.json\").read_text());assert summary[\"native_blob_sha256\"]==expected\nr={\"expected_v56_sha256\":expected,\"actual_sha256\":actual,\"bytes\":len(b),\"exact_blob_in_elf\":True,\"inspection_correction\":\"artifact-inspect-v1 had disabled conditional hash assertions; its printed hash was real and full ELF inclusion did run, but unchanged-hash acceptance uses this actual assertion instead. Prior record preserved, no source/build retry or output reuse.\"}\nwith Path(\"docs/evidence/vita-calibration-v1/asset-identity-check-v1/identity.json\").open(\"x\") as f:json.dump(r,f,indent=2)\nprint(json.dumps(r,indent=2))\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 6988,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-12T08:36:29.289986Z",
+  "finished_utc": "2026-11-12T08:36:29.388021Z",
+  "elapsed_seconds": 0.097631,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 512,
+    "sha256": "2f447534cc11bbc1e358f9e48ae5e7a85cc3682c14b6034b36b2db67bf235dcc"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

@@ -1,0 +1,3 @@
+Recovered records 65 assistant text entries 1
+mutation calls [{'name': 'edit', 'path': '/root/MHGU-Vita/src/platform/vita/gxm_scene.c'}, {'name': 'edit', 'path': '/root/MHGU-Vita/src/platform/vita/gxm_scene.h'}, {'name': 'edit', 'path': '/root/MHGU-Vita/src/platform/vita/aot_main.c'}]
+No writer rerun; current source captured.

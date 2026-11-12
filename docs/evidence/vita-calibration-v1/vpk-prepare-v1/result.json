@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-calibration-v1/vpk-prepare-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport zipfile,hashlib,json\nprev=Path(\"build/vita-vpk/experimental-v99/MHGU-Scene59.vpk\");d=Path(\"build/vita-vpk/experimental-v100\");d.mkdir(parents=True,exist_ok=False);p=d/\"sce_sys/param.sfo\";p.parent.mkdir()\nwith zipfile.ZipFile(prev) as z:b=z.read(\"sce_sys/param.sfo\")\nassert b\"MHGU Vita Scene Probe59\" in b and b\"MHGU00071\" in b\nwith p.open(\"xb\") as f:f.write(b)\nprint(json.dumps({\"source_zip\":str(prev),\"source_sha256\":hashlib.sha256(prev.read_bytes()).hexdigest(),\"template\":str(p),\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"title\":\"MHGU Vita Scene Probe59\",\"title_id\":\"MHGU00071\"}))\nD=Path(\"build/vita-scene/calibration-v1/docs-before-final\");D.mkdir(parents=True,exist_ok=False);M=[]\nfor rel in (\"docs/status.md\",\"docs/graphics.md\",\"docs/textures.md\"):\n p=Path(rel);b=p.read_bytes();s=p.stat();t=D/rel;t.parent.mkdir(parents=True,exist_ok=True)\n with t.open(\"xb\") as f:f.write(b)\n M.append({\"path\":rel,\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest(),\"mtime_ns\":s.st_mtime_ns,\"snapshot\":str(t)})\nwith (D/\"manifest.json\").open(\"x\") as f:json.dump(M,f,indent=2)\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 17213,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-12T08:01:50.759979Z",
+  "finished_utc": "2026-11-12T08:01:50.838971Z",
+  "elapsed_seconds": 0.078452,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 371,
+    "sha256": "80695907b06583bdc3184d0950c89acbbdaa1f3fa9a238ef437883b450c4df7e"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

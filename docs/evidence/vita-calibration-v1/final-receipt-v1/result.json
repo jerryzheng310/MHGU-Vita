@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-calibration-v1/final-receipt-v1",
+  "argv": [
+    "python3",
+    "-B",
+    "-c",
+    "from pathlib import Path\nimport hashlib,json\nout=Path(\"docs/evidence/vita-calibration-v1/final-receipt-v1\");R=[]\nfor rel in (\"src/platform/vita/gxm_scene.c\",\"src/platform/vita/gxm_scene.h\",\"src/platform/vita/aot_main.c\",\"src/platform/vita/debug_ui_gxp.h\",\"build/vita-aot-game/switch-1.4-v127/libmhgugame.a\",\"build/vita-aot-game/diagnostic-scene-v127/mhgugame-native.elf\"):\n p=Path(rel);s=p.stat();h=hashlib.sha256()\n with p.open(\"rb\") as f:\n  while b:=f.read(1024*1024):h.update(b)\n x={\"path\":rel,\"bytes\":s.st_size,\"sha256\":h.hexdigest(),\"mtime_ns\":s.st_mtime_ns};R.append(x)\n if rel==\"src/platform/vita/gxm_scene.c\":assert x[\"sha256\"]==\"40cf02e0a546a7ff973a31b2e00a44726a0acc932ae130dd04ab66b26bf8864f\"\n if rel.endswith((\"libmhgugame.a\",\"mhgugame-native.elf\")):print(json.dumps(x))\np=Path(\"/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts/92b558fa-9008-4030-9fe0-0e2b7a032bed_heavy_output.md\");b=p.read_bytes()\nwith (out/\"source-review.md\").open(\"xb\") as f:f.write(b)\nR.append({\"source\":str(p),\"copy\":str(out/\"source-review.md\"),\"bytes\":len(b),\"sha256\":hashlib.sha256(b).hexdigest()})\np=Path(\"build/vita-aot-game/diagnostic-scene-v127/link-report.json\")\nwith (out/\"link-report.json\").open(\"xb\") as f:f.write(p.read_bytes())\nwith (out/\"receipt.json\").open(\"x\") as f:json.dump(R,f,indent=2)\n"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 7129,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-12T08:37:02.309270Z",
+  "finished_utc": "2026-11-12T08:37:02.745835Z",
+  "elapsed_seconds": 0.436167,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 397,
+    "sha256": "d61dcb751d90c4357ee5f02add97565a627880de78e3b68b866f00f92c4fca08"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

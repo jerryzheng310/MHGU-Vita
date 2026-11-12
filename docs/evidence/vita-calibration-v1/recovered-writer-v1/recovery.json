@@ -1,0 +1,158 @@
+{
+  "session": "/root/.pi/agent/sessions/--root-MHGU-Vita--/2026-11-10T10-25-33-726Z_01a1c4fd-dc1c-72f1-9ec5-3cfa35178702/b3d45477-ca3a-45e4-bd59-2ea471bc7531/run-0/session.jsonl",
+  "session_bytes": 304430,
+  "session_sha256": "ba4822be64a52b8d479050fcf366fe056fb089ecbc52c3e0f07daab2faef9ae4",
+  "records": 65,
+  "assistant_text_records": 1,
+  "tool_calls": [
+    {
+      "name": "bash",
+      "path": null
+    },
+    {
+      "name": "bash",
+      "path": null
+    },
+    {
+      "name": "bash",
+      "path": null
+    },
+    {
+      "name": "grep",
+      "path": "/root/MHGU-Vita/src/platform/vita/gxm_scene.c"
+    },
+    {
+      "name": "read",
+      "path": "/root/MHGU-Vita/src/platform/vita/gxm_scene.c"
+    },
+    {
+      "name": "read",
+      "path": "/root/MHGU-Vita/src/platform/vita/gxm_scene.c"
+    },
+    {
+      "name": "read",
+      "path": "/root/MHGU-Vita/src/platform/vita/gxm_scene.c"
+    },
+    {
+      "name": "read",
+      "path": "/root/MHGU-Vita/src/platform/vita/gxm_scene.c"
+    },
+    {
+      "name": "read",
+      "path": "/root/MHGU-Vita/src/platform/vita/gxm_scene.c"
+    },
+    {
+      "name": "read",
+      "path": "/root/MHGU-Vita/src/platform/vita/gxm_scene.c"
+    },
+    {
+      "name": "bash",
+      "path": null
+    },
+    {
+      "name": "bash",
+      "path": null
+    },
+    {
+      "name": "bash",
+      "path": null
+    },
+    {
+      "name": "bash",
+      "path": null
+    },
+    {
+      "name": "bash",
+      "path": null
+    },
+    {
+      "name": "bash",
+      "path": null
+    },
+    {
+      "name": "read",
+      "path": "/root/MHGU-Vita/src/platform/vita/aot_main.c"
+    },
+    {
+      "name": "read",
+      "path": "/root/MHGU-Vita/src/platform/vita/gxm_scene.h"
+    },
+    {
+      "name": "read",
+      "path": "/root/MHGU-Vita/src/platform/vita/gxm_scene.c"
+    },
+    {
+      "name": "grep",
+      "path": "/root/MHGU-Vita/src/platform/vita/gxm_scene.c"
+    },
+    {
+      "name": "read",
+      "path": "/root/MHGU-Vita/src/platform/vita/gxm_scene.c"
+    },
+    {
+      "name": "read",
+      "path": "/root/MHGU-Vita/src/platform/vita/gxm_scene.c"
+    },
+    {
+      "name": "read",
+      "path": "/root/MHGU-Vita/src/platform/vita/gxm_scene.c"
+    },
+    {
+      "name": "read",
+      "path": "/root/MHGU-Vita/src/platform/vita/gxm_scene.c"
+    },
+    {
+      "name": "bash",
+      "path": null
+    },
+    {
+      "name": "bash",
+      "path": null
+    },
+    {
+      "name": "read",
+      "path": "/root/MHGU-Vita/src/platform/vita/gxm_scene.c"
+    },
+    {
+      "name": "bash",
+      "path": null
+    },
+    {
+      "name": "bash",
+      "path": null
+    },
+    {
+      "name": "read",
+      "path": "/root/MHGU-Vita/src/platform/vita/gxm_scene.c"
+    },
+    {
+      "name": "edit",
+      "path": "/root/MHGU-Vita/src/platform/vita/gxm_scene.c"
+    },
+    {
+      "name": "edit",
+      "path": "/root/MHGU-Vita/src/platform/vita/gxm_scene.h"
+    },
+    {
+      "name": "edit",
+      "path": "/root/MHGU-Vita/src/platform/vita/aot_main.c"
+    },
+    {
+      "name": "read",
+      "path": "/root/MHGU-Vita/src/platform/vita/gxm_scene.c"
+    },
+    {
+      "name": "grep",
+      "path": "/root/MHGU-Vita/src/platform/vita/gxm_scene.c"
+    },
+    {
+      "name": "read",
+      "path": "/root/MHGU-Vita/src/platform/vita/gxm_scene.c"
+    },
+    {
+      "name": "read",
+      "path": "/root/MHGU-Vita/src/platform/vita/gxm_scene.c"
+    }
+  ],
+  "management_status": "run not found in current extension cache; session recovered without rerunning writer"
+}

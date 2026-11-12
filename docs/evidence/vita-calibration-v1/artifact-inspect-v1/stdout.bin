@@ -1,0 +1,59 @@
+{
+  "vpk": "build/vita-vpk/experimental-v100/MHGU-Scene60.vpk",
+  "bytes": 12558378,
+  "sha256": "d79826eeef36a931b153d052cacbb457266700732055998eeca2d851e371502e",
+  "eboot_bytes": 19611650,
+  "eboot_sha256": "fd7154f70e447b7196fe8771a2aa7c0efbb0f4e42afec0cc839964cf826a4ce4",
+  "zip_crc_ok": true,
+  "members": [
+    "sce_sys/param.sfo",
+    "eboot.bin"
+  ],
+  "zip_compression": {
+    "sce_sys/param.sfo": {
+      "method": 8,
+      "original": 912,
+      "compressed": 367
+    },
+    "eboot.bin": {
+      "method": 8,
+      "original": 19611650,
+      "compressed": 12557785
+    }
+  },
+  "title_id": "MHGU00071",
+  "sfo_differences": [
+    "STITLE",
+    "TITLE"
+  ],
+  "archive_objects": 414,
+  "compiler_warnings": 0,
+  "entry_warnings": 0,
+  "archive_members_linked": [
+    "gxm_scene.o",
+    "native_gxm.o",
+    "res_screen.o"
+  ],
+  "native_blob_in_elf": true,
+  "native_blob_sha256": "d1ccec9f60f6336f93c66b187260026a4784b40b87f5333df79475b2509a7454",
+  "calibration": {
+    "marker_xy": [
+      896,
+      0
+    ],
+    "marker_size": [
+      32,
+      32
+    ],
+    "word": "FF00FF00",
+    "gpu_fill_before_publish": true,
+    "samples": 1024,
+    "readback_frames": [
+      0,
+      60
+    ],
+    "old576_windows_disjoint": true,
+    "cpu_uniform_snapshot_only": true
+  },
+  "hardware_result": "not measured; calibration only, no game visual acceptance"
+}

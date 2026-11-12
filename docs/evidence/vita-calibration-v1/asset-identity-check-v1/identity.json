@@ -1,0 +1,7 @@
+{
+  "expected_v56_sha256": "d1ccec9f60f6336f93c66b187260026a4784b40b87f5333df79475b2509a7454",
+  "actual_sha256": "d1ccec9f60f6336f93c66b187260026a4784b40b87f5333df79475b2509a7454",
+  "bytes": 18993152,
+  "exact_blob_in_elf": true,
+  "inspection_correction": "artifact-inspect-v1 had disabled conditional hash assertions; its printed hash was real and full ELF inclusion did run, but unchanged-hash acceptance uses this actual assertion instead. Prior record preserved, no source/build retry or output reuse."
+}

@@ -1,0 +1,23 @@
+[
+  {
+    "path": "src/platform/vita/gxm_scene.c",
+    "bytes": 185841,
+    "sha256": "dce597f7b9b7f57c03c1f60fa15db71c5c1392b0472df2edb09735ea58341822",
+    "mtime_ns": 1794465842662874856,
+    "snapshot": "build/vita-scene/calibration-v1/before-fix/gxm_scene.c"
+  },
+  {
+    "path": "src/platform/vita/gxm_scene.h",
+    "bytes": 17542,
+    "sha256": "5f3119c15c751c92c985a519ccfa6fbb16af14205a59a5178d9bba2218779686",
+    "mtime_ns": 1794465923790868945,
+    "snapshot": "build/vita-scene/calibration-v1/before-fix/gxm_scene.h"
+  },
+  {
+    "path": "src/platform/vita/aot_main.c",
+    "bytes": 10621,
+    "sha256": "0fd76535388c6fe451555b04d2c6620f89502465d6638c00e53fe40775846593",
+    "mtime_ns": 1794465853794874045,
+    "snapshot": "build/vita-scene/calibration-v1/before-fix/aot_main.c"
+  }
+]

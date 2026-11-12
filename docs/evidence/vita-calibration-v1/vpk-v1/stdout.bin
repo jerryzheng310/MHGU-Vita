@@ -1,0 +1,10 @@
+gate 'aot diagnostic-v60': 1
+gate 'CALIBRATION ONLY: green square x896 y0 32x32': 1
+gate 'calibrated=%s': 1
+gate 'all1024green': 1
+gate 'sky uniform f%u:': 1
+gate 'defaultUniformBufferSize vprog=': 1
+gate 'frame not published': 3
+title patched: 'MHGU Vita Scene Probe59' -> 'MHGU Vita Scene Probe60' (2 entries)
+vpk build/vita-vpk/experimental-v100/MHGU-Scene60.vpk 12558378 bytes
+sha256 d79826eeef36a931b153d052cacbb457266700732055998eeca2d851e371502e
