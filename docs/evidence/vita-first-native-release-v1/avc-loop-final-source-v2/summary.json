@@ -1,0 +1,25 @@
+{
+  "files": [
+    {
+      "path": "src/platform/vita/avc_probe_main.c",
+      "bytes": 74834,
+      "sha256": "e067e5b308ced1e856d37f9a4d8c874f48737846023e3cb726653d88fee9669f",
+      "diffHunks": 8
+    },
+    {
+      "path": "src/platform/vita/avc_probe_video.c",
+      "bytes": 35805,
+      "sha256": "e3911f1af6c6f065509deb454501201c2b983eb8c55ee0f5df6cbfea80473591",
+      "diffHunks": 6
+    },
+    {
+      "path": "src/platform/vita/avc_probe_video.h",
+      "bytes": 4091,
+      "sha256": "27c9cc361d57613cbed2ceca0ae7326d5b53b99053ab9c5a9439ba685e28711c",
+      "diffHunks": 1
+    }
+  ],
+  "frozenUnchanged": true,
+  "scope": "logger gate, absolute preview deadline, ctrl/gpu provenance, local refusal provenance, header visual claim correction; no matrix/expected/resources/frozen GXM changes",
+  "PSVExecuted": false
+}

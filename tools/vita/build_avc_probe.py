@@ -3,13 +3,18 @@
 
 This helper is deliberately narrow:
 
-  * it compiles exactly three objects -- the new probe entry and the two
-    existing real readers src/platform/vita/movie_store.c and
-    src/platform/vita/movie_catalog.c;
-  * it links those objects with the installed VitaSDK gcc and the explicit
-    local stubs libSceVideodec_stub.a, libSceSysmodule_stub.a,
-    libSceSysmem_stub.a, libSceLibKernel_stub.a and (because the real store
-    uses sceIo*) libSceIofilemgr_stub.a;
+  * it compiles exactly six objects -- the probe entry, the new probe-only GXM
+    RGBA preview presenter, the two existing real readers
+    src/platform/vita/movie_store.c and src/platform/vita/movie_catalog.c, the
+    real native GXM context provider src/platform/vita/native_gxm.c and the
+    native mutex backend src/platform/vita/native_mutex.c;
+  * it links those objects with the installed VitaSDK gcc, libpthread.a and the
+    explicit local stubs libSceVideodec_stub.a, libSceSysmodule_stub.a,
+    libSceSysmem_stub.a, libSceLibKernel_stub.a, libSceIofilemgr_stub.a,
+    libSceGxm_stub.a, libSceDisplay_stub.a, libSceCtrl_stub.a and
+    libSceKernelThreadMgr_stub.a;
+  * the preview presenter uses only the project's own debug_ui_gxp.h program
+    pair; no biko3/GPL shader, no copied GXP and no game/menu logic is linked;
   * it never links the AOT archive, never uses --whole-archive, never invents
     HLE/services/GID gates, and never produces/copies a velf, fself, SFO or
     VPK.  The parent owns those later packaging stages and the MHGU00071
@@ -49,22 +54,31 @@ import subprocess
 import sys
 from typing import Any
 
-PROBE_NAME = "mhgu-avc-abi-probe-v1"
+PROBE_NAME = "mhgu-avc-abi-probe-v2"
 REPO_ROOT = os.path.realpath(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 )
 
 ENTRY_SRC = "src/platform/vita/avc_probe_main.c"
+VIDEO_SRC = "src/platform/vita/avc_probe_video.c"
 STORE_SRC = "src/platform/vita/movie_store.c"
 CATALOG_SRC = "src/platform/vita/movie_catalog.c"
-SOURCES = (ENTRY_SRC, STORE_SRC, CATALOG_SRC)
+NATIVE_GXM_SRC = "src/platform/vita/native_gxm.c"
+NATIVE_MUTEX_SRC = "src/platform/vita/native_mutex.c"
+SOURCES = (ENTRY_SRC, VIDEO_SRC, STORE_SRC, CATALOG_SRC, NATIVE_GXM_SRC,
+           NATIVE_MUTEX_SRC)
 
-# The three objects are exhaustive by construction.
+# The six objects are exhaustive by construction.
 OBJECTS = (
     (ENTRY_SRC, "avc_probe_main.o", "compile-avc-probe-main"),
+    (VIDEO_SRC, "avc_probe_video.o", "compile-avc-probe-video"),
     (STORE_SRC, "movie_store.o", "compile-movie-store"),
     (CATALOG_SRC, "movie_catalog.o", "compile-movie-catalog"),
+    (NATIVE_GXM_SRC, "native_gxm.o", "compile-native-gxm"),
+    (NATIVE_MUTEX_SRC, "native_mutex.o", "compile-native-mutex"),
 )
+
+PTHREAD_LIB = "libpthread.a"
 
 STUBS = (
     "libSceVideodec_stub.a",
@@ -72,6 +86,10 @@ STUBS = (
     "libSceSysmem_stub.a",
     "libSceLibKernel_stub.a",
     "libSceIofilemgr_stub.a",
+    "libSceGxm_stub.a",
+    "libSceDisplay_stub.a",
+    "libSceCtrl_stub.a",
+    "libSceKernelThreadMgr_stub.a",
 )
 
 COMPILE_FLAGS = (
@@ -229,7 +247,7 @@ def run_logged(report: dict[str, Any], outdir: str, logs: str,
 
 
 def validate_inputs(cc: str, sdk: str, sysroot: str, gcc: str,
-                    newlib_include: str) -> None:
+                    newlib_include: str, aot_include: str) -> None:
     paths = [
         (cc, "clang executable"),
         (gcc, "VitaSDK gcc executable"),
@@ -239,6 +257,8 @@ def validate_inputs(cc: str, sdk: str, sysroot: str, gcc: str,
     for path, what in paths:
         if not os.path.isfile(path):
             raise SystemExit("error: missing {}: {}".format(what, path))
+    if not os.path.isdir(aot_include):
+        raise SystemExit("error: missing AOT include directory: " + aot_include)
     if not os.access(cc, os.X_OK):
         raise SystemExit("error: clang is not executable: " + cc)
     if not os.access(gcc, os.X_OK):
@@ -274,7 +294,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--cc",
         required=True,
-        help="clang executable used for the three objects",
+        help="clang executable used for the six objects",
     )
     parser.add_argument(
         "--sdk",
@@ -304,13 +324,17 @@ def main(argv: list[str] | None = None) -> int:
            else os.path.join(sdk, "bin", "arm-vita-eabi-gcc"))
     newlib_include = (os.path.abspath(args.newlib_include)
                       if args.newlib_include else DEFAULT_NEWLIB)
+    aot_include = os.path.join(REPO_ROOT, "src", "aot", "include")
 
-    validate_inputs(cc, sdk, sysroot, gcc, newlib_include)
+    validate_inputs(cc, sdk, sysroot, gcc, newlib_include, aot_include)
 
     stub_paths = [os.path.join(sysroot, "lib", name) for name in STUBS]
     for path in stub_paths:
         if not os.path.isfile(path):
             raise SystemExit("error: missing local SDK stub: " + path)
+    pthread_path = os.path.join(sysroot, "lib", PTHREAD_LIB)
+    if not os.path.isfile(pthread_path):
+        raise SystemExit("error: missing explicit library: " + pthread_path)
 
     # Read-only input records are computed before the exclusive output tree is
     # created, so a missing/unreadable input cannot leave a half-built tree.
@@ -322,6 +346,7 @@ def main(argv: list[str] | None = None) -> int:
         file_record(path, REPO_ROOT, "explicit-sdk-stub")
         for path in stub_paths
     ]
+    pthread_record = file_record(pthread_path, REPO_ROOT, "explicit-lib")
     cc_record = artifact_record(cc)
     gcc_record = artifact_record(gcc)
 
@@ -354,8 +379,9 @@ def main(argv: list[str] | None = None) -> int:
         "probe": PROBE_NAME,
         "state": "started",
         "scope": (
-            "standalone AVC ABI log probe ELF only; no velf/fself/SFO/VPK, "
-            "no packaging, no hardware run, no production claim"
+            "standalone AVC ABI log probe plus probe-only GXM RGBA loop preview "
+            "ELF only; no velf/fself/SFO/VPK, no packaging, no hardware run, "
+            "no production/CG/menu/audio-sync claim"
         ),
         "argv": sys.argv,
         "repo": REPO_ROOT,
@@ -368,6 +394,7 @@ def main(argv: list[str] | None = None) -> int:
         "newlib_include": newlib_include,
         "sources": source_records,
         "stubs": stub_records,
+        "pthread": pthread_record,
         "objects": [],
         "link": {},
         "elf": None,
@@ -375,8 +402,12 @@ def main(argv: list[str] | None = None) -> int:
         "commands": commands,
         "checks": {},
         "boundaries": [
-            "Only the probe entry plus existing movie_store.c and "
-            "movie_catalog.c are compiled.",
+            "Six objects only: the probe entry, the probe-only GXM RGBA "
+            "preview presenter, existing movie_store.c/movie_catalog.c readers, "
+            "the real native GXM provider and the native mutex backend.",
+            "The GXM preview uses the project's own debug_ui_gxp.h program pair "
+            "and copies decoder RGBA bytes through a private staging texture; "
+            "no decoder buffer is GPU-mapped and no game/menu logic is linked.",
             "No AOT archive, --whole-archive, HLE/services/GID gate, "
             "private SDK or copied third-party implementation is linked.",
             "No velf, fself, SFO, VPK or TITLE_ID work is done here; the "
@@ -384,7 +415,8 @@ def main(argv: list[str] | None = None) -> int:
             "No network, no retry, no timeout and no cleanup of a failed "
             "output tree.",
             "This helper does not run the probe and does not claim hardware "
-            "results, production readiness, CG/menu/UI/GPU-cache readiness.",
+            "results, production readiness, CG/menu/UI/GPU-cache readiness "
+            "or audio/video sync.",
         ],
         "packaging": (
             "not performed; parent runs vita-elf-create/vita-make-fself/VPK "
@@ -404,6 +436,7 @@ def main(argv: list[str] | None = None) -> int:
         "--sysroot=" + sysroot,
         "-isystem", newlib_include,
         "-I", os.path.join(REPO_ROOT, "src", "platform", "vita"),
+        "-I", aot_include,
     ]
 
     object_paths: list[str] = []
@@ -427,6 +460,7 @@ def main(argv: list[str] | None = None) -> int:
         "-o", elf_path,
     ] + object_paths + [
         "-Wl,--start-group",
+        pthread_path,
     ] + stub_paths + [
         "-lc",
         "-lm",
@@ -435,8 +469,9 @@ def main(argv: list[str] | None = None) -> int:
     ]
 
     # These are construction invariants, checked before the child sees them.
-    if len(object_paths) != 3:
-        fail_with_report(report, outdir, "internal object count is not three")
+    if len(object_paths) != len(OBJECTS):
+        fail_with_report(report, outdir,
+                         "internal object count is not the configured six")
     if any("--whole-archive" in argument for argument in link_argv):
         fail_with_report(report, outdir, "whole-archive is forbidden")
     if any("mhgugame" in argument or "AOT" in argument for argument in link_argv):
@@ -450,7 +485,7 @@ def main(argv: list[str] | None = None) -> int:
         "stdout_file": link_entry["stdout_file"],
         "stderr_file": link_entry["stderr_file"],
         "rc_file": link_entry["rc_file"],
-        "libraries": ["-lc", "-lm", "-lgcc"],
+        "libraries": ["libpthread.a", "-lc", "-lm", "-lgcc"],
         "explicit_stubs": [os.path.basename(path) for path in stub_paths],
         "whole_archive": False,
         "aot_archive": False,
@@ -472,7 +507,11 @@ def main(argv: list[str] | None = None) -> int:
     report["checks"] = {
         "object_count": len(object_paths),
         "object_names": [os.path.basename(path) for path in object_paths],
-        "only_probe_and_existing_readers": True,
+        "object_sources": [source for source, _, _ in OBJECTS],
+        "only_probe_and_support_objects": True,
+        "gxm_preview_present": True,
+        "gxm_shader_source": "project src/platform/vita/debug_ui_gxp.h only",
+        "pthread_linked": True,
         "explicit_stub_count": len(stub_paths),
         "no_whole_archive": True,
         "no_aot_archive": True,

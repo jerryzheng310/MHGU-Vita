@@ -1,0 +1,43 @@
+{
+  "elf": {
+    "bytes": 282168,
+    "path": "/root/MHGU-Vita/build/vita-avc-abi-probe-v2/sdk-loop-v2/mhgu-avc-abi-probe-v2.elf",
+    "sha256": "4471f4771cc296041fd6e61cc43b5c68170ef63d98185748d840b269b7b72d74"
+  },
+  "objects": 6,
+  "compilerWarnings": 0,
+  "linkWarnings": 0,
+  "sources": [
+    {
+      "path": "src/platform/vita/avc_probe_main.c",
+      "bytes": 74834,
+      "sha256": "e067e5b308ced1e856d37f9a4d8c874f48737846023e3cb726653d88fee9669f"
+    },
+    {
+      "path": "src/platform/vita/avc_probe_video.c",
+      "bytes": 35805,
+      "sha256": "e3911f1af6c6f065509deb454501201c2b983eb8c55ee0f5df6cbfea80473591"
+    },
+    {
+      "path": "src/platform/vita/avc_probe_video.h",
+      "bytes": 4091,
+      "sha256": "27c9cc361d57613cbed2ceca0ae7326d5b53b99053ab9c5a9439ba685e28711c"
+    },
+    {
+      "path": "tools/vita/build_avc_probe.py",
+      "bytes": 19919,
+      "sha256": "8e01afb3e4de65bf5e5dda449f657d8d08743605dbfe2f96d87a400c4c1b43d7"
+    }
+  ],
+  "frozenUnchanged": [
+    "src/platform/vita/aot_main.c",
+    "src/platform/vita/gxm_scene.c",
+    "src/platform/vita/native_gxm.c",
+    "src/platform/vita/native_mutex.c",
+    "src/platform/vita/debug_ui_gxp.h",
+    "tools/vita/gen_game.py"
+  ],
+  "PSVExecuted": false,
+  "scope": "ABC logs unchanged, then separate real GPU movie05 preview; no audio/full-game acceptance; staging upload copy not software decode/render",
+  "diagnostics": "3 C paths primary LSP clean; Python existing sys attr/aux findings retained, not all-lint clean"
+}
