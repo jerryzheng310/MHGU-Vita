@@ -1,0 +1,61 @@
+{
+  "objects": 6,
+  "compileAndLinkRc": 0,
+  "compilerWarnings": 0,
+  "linkWarnings": 0,
+  "elf": {
+    "bytes": 285288,
+    "path": "/root/MHGU-Vita/build/vita-avc-abi-probe-v7/sdk-v1/mhgu-avc-abi-probe-v7.elf",
+    "sha256": "da56323410f26f179cb1d40b34b64c5937d9fed57d313aa44c2c1652ab10ff1a"
+  },
+  "sources": [
+    {
+      "bytes": 84433,
+      "path": "src/platform/vita/avc_probe_main.c",
+      "role": "source",
+      "sha256": "9d1ae2192765fab66e8bedec22090457f71060ed621cd4c0e386e3e55345def3"
+    },
+    {
+      "bytes": 48296,
+      "path": "src/platform/vita/avc_probe_video.c",
+      "role": "source",
+      "sha256": "fe2e251e23154dc956cd605d90fec26687d19ec1ad8882ec0b1dc2a80109049c"
+    },
+    {
+      "bytes": 25314,
+      "path": "src/platform/vita/movie_store.c",
+      "role": "source",
+      "sha256": "3322e815456aa85cead381784bb219b71be5ea5ff66a2bce7d0142ebe50a65de"
+    },
+    {
+      "bytes": 16429,
+      "path": "src/platform/vita/movie_catalog.c",
+      "role": "source",
+      "sha256": "3641c2178c5445794aed3cccd9724e58e971c49f31ff451830afc2f9e8c2bcf7"
+    },
+    {
+      "bytes": 19813,
+      "path": "src/platform/vita/native_gxm.c",
+      "role": "source",
+      "sha256": "99521d04add37fdfcceb2c25e33a8e095ef466d451c58a3678353012ed84fef9"
+    },
+    {
+      "bytes": 7159,
+      "path": "src/platform/vita/native_mutex.c",
+      "role": "source",
+      "sha256": "cf78c5f3c03a27f6f3d1110ff725388eade21f9e04604f7c59d9aa9d85335591"
+    }
+  ],
+  "PSVExecuted": false,
+  "parentReview": "read entire avc_scene_draw/avc_ladder_run/present: every variant real BeginScene..Draw..EndScene, abort path still EndScene with end_rc, Finish only on success, only V1/V3 adoptable, diagnostic variants never publish, frames increments only after publish",
+  "parentRuling": "presenter does not read main static g_stop_all; ladder is bounded to four scenes inside one present and main checks stop before/after. Accepted as-is, no cross-TU coupling added",
+  "primaryLSP": "both changed C files clean",
+  "ladderVariants": {
+    "V1_strided_tex": "InitLinearStrided(staging,3840) bound = v6 baseline reproducing 0x805B001F",
+    "V2_no_tex": "no SetFragmentTexture isolates texture-state causality",
+    "V3_linear_tex": "InitLinear(staging,mip1) isolates LINEAR_STRIDED layout",
+    "V4_strided_othermem": "InitLinearStrided on the other 2MiB CDRAM scanout isolates staging mapping"
+  },
+  "limits": "undocumented rc needs this empirical isolation; no variant success, picture, orientation or drain claim before PSV log",
+  "priorFailedAttempt": "docs/.../avc-loop07-velf-v1: vita-elf-create could not write because parent had not created self-v1 yet; directory now exists, velf rerun as velf-v2"
+}

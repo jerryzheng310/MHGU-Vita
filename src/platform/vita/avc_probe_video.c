@@ -62,6 +62,15 @@ typedef struct AvcPreviewVertex {
 static_assert(sizeof(AvcPreviewVertex) == 24u,
               "probe vertex must stay in_pos float4 + in_uv float2");
 
+/* One-shot present ladder modes.  Only V1 and V3 can become the adopted video
+ * texture; V2 and V4 are diagnostic and never publish a picture. */
+typedef enum AvcPreviewTexMode {
+    AVC_PREVIEW_TEX_V1_STRIDED = 1,
+    AVC_PREVIEW_TEX_V2_NONE = 2,
+    AVC_PREVIEW_TEX_V3_LINEAR = 3,
+    AVC_PREVIEW_TEX_V4_STRIDED_OTHERMEM = 4
+} AvcPreviewTexMode;
+
 typedef struct AvcPreviewState {
     int started;
     int failed;
@@ -94,6 +103,9 @@ typedef struct AvcPreviewState {
     unsigned int front;
     int front_valid;
     uint32_t frames;
+    int ladder_done;
+    int tex_variant;
+    int tex_ready;
 } AvcPreviewState;
 
 static AvcPreviewState g_video;
@@ -278,13 +290,261 @@ static void avc_host_free(void *user, void *mem)
     (void)mem;
 }
 
-static int avc_scene_abort(const char *stage, int rc)
+/* One complete scene for one texture mode.  The texture object is rebuilt
+ * during the ladder and then reused; the caller decides whether the result is
+ * publishable.  A real failure keeps the original scene-abort log and never
+ * becomes a synthetic success. */
+static int avc_scene_draw(unsigned int draw, int tex_mode, int trace,
+                          const char **out_stage, int *out_end_rc)
 {
-    int end_rc = sceGxmEndScene(g_video.ctx, NULL, NULL);
+    static const float mvp[16] = {
+        1.0f, 0.0f, 0.0f, 0.0f,
+        0.0f, 1.0f, 0.0f, 0.0f,
+        0.0f, 0.0f, 1.0f, 0.0f,
+        0.0f, 0.0f, 0.0f, 1.0f
+    };
+    static const float tint[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    SceGxmTexture other_tex;
+    SceGxmTexture *tex = &g_video.tex;
+    const void *tex_data = g_video.staging.base;
+    void *vbuf = NULL;
+    void *fbuf = NULL;
+    const char *stage = "texture-init";
+    int end_rc = 0;
+    int rc;
 
+    if (out_stage != NULL) {
+        *out_stage = stage;
+    }
+    if (out_end_rc != NULL) {
+        *out_end_rc = 0;
+    }
+
+    if (tex_mode != AVC_PREVIEW_TEX_V2_NONE) {
+        int linear = tex_mode == AVC_PREVIEW_TEX_V3_LINEAR;
+        int need_init = !g_video.ladder_done || !g_video.tex_ready ||
+                        tex_mode != g_video.tex_variant;
+
+        if (tex_mode == AVC_PREVIEW_TEX_V4_STRIDED_OTHERMEM) {
+            tex = &other_tex;
+            tex_data = g_video.scanout[draw ^ 1u].base;
+            need_init = 1;
+        }
+        if (need_init) {
+            memset(tex, 0, sizeof *tex);
+            if (linear) {
+                rc = sceGxmTextureInitLinear(
+                    tex, tex_data, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR,
+                    AVC_PROBE_VIDEO_WIDTH, AVC_PROBE_VIDEO_HEIGHT, 1u);
+            } else {
+                rc = sceGxmTextureInitLinearStrided(
+                    tex, tex_data, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR,
+                    AVC_PROBE_VIDEO_WIDTH, AVC_PROBE_VIDEO_HEIGHT,
+                    AVC_PROBE_VIDEO_STRIDE_BYTES);
+            }
+            if (trace) {
+                avc_vlog("PLAY ladder texture mode=%s data=0x%08X "
+                         "texture_bytes=%u stride=%u mip=1 rc=0x%08X",
+                         linear ? "linear" : "linear-strided",
+                         (unsigned int)(uintptr_t)tex_data,
+                         (unsigned int)AVC_PROBE_VIDEO_FRAME_BYTES,
+                         (unsigned int)AVC_PROBE_VIDEO_STRIDE_BYTES,
+                         (unsigned int)rc);
+            }
+            if (rc != 0) {
+                return rc;
+            }
+            rc = sceGxmTextureSetMagFilter(tex,
+                                           SCE_GXM_TEXTURE_FILTER_POINT);
+            if (trace) {
+                avc_vlog("PLAY ladder texture-mag rc=0x%08X",
+                         (unsigned int)rc);
+            }
+            if (rc != 0) {
+                avc_vlog("PLAY texture mag rc=0x%08X fatal=0 continue=1 "
+                         "sampler_state=partial", (unsigned int)rc);
+            }
+            rc = sceGxmTextureSetUAddrMode(tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
+            if (trace) {
+                avc_vlog("PLAY ladder texture-uaddr rc=0x%08X",
+                         (unsigned int)rc);
+            }
+            if (rc != 0) {
+                avc_vlog("PLAY texture uaddr rc=0x%08X fatal=0 continue=1 "
+                         "sampler_state=partial", (unsigned int)rc);
+            }
+            rc = sceGxmTextureSetVAddrMode(tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
+            if (trace) {
+                avc_vlog("PLAY ladder texture-vaddr rc=0x%08X",
+                         (unsigned int)rc);
+            }
+            if (rc != 0) {
+                avc_vlog("PLAY texture vaddr rc=0x%08X fatal=0 continue=1 "
+                         "sampler_state=partial", (unsigned int)rc);
+            }
+        }
+    }
+
+    stage = "begin-scene";
+    if (out_stage != NULL) {
+        *out_stage = stage;
+    }
+    rc = sceGxmBeginScene(g_video.ctx, 0u, g_video.rt, NULL, NULL, NULL,
+                          &g_video.color[draw], &g_video.depth_disabled);
+    if (trace) {
+        avc_vlog("PLAY ladder begin-scene scanout=%u rc=0x%08X", draw,
+                 (unsigned int)rc);
+    } else {
+        avc_vlog("PLAY begin-scene scanout=%u rc=0x%08X", draw,
+                 (unsigned int)rc);
+    }
+    if (rc != 0) {
+        return rc;
+    }
+
+    sceGxmSetVertexProgram(g_video.ctx, g_video.vp);
+    sceGxmSetFragmentProgram(g_video.ctx, g_video.fp);
+    sceGxmSetCullMode(g_video.ctx, SCE_GXM_CULL_NONE);
+    sceGxmSetViewport(g_video.ctx, 480.0f, 480.0f, 272.0f, 272.0f,
+                      0.5f, 0.5f);
+
+    stage = "reserve-vertex";
+    if (out_stage != NULL) {
+        *out_stage = stage;
+    }
+    rc = sceGxmReserveVertexDefaultUniformBuffer(g_video.ctx, &vbuf);
+    if (trace) {
+        avc_vlog("PLAY ladder stage=%s rc=0x%08X", stage, (unsigned int)rc);
+    }
+    if (rc != 0) {
+        goto scene_failed;
+    }
+    if (vbuf == NULL) {
+        stage = "reserve-vertex-null";
+        if (out_stage != NULL) {
+            *out_stage = stage;
+        }
+        rc = 0;
+        goto scene_failed;
+    }
+
+    stage = "set-mvp";
+    if (out_stage != NULL) {
+        *out_stage = stage;
+    }
+    rc = sceGxmSetUniformDataF(vbuf, g_video.mvp_param, 0u, 16u, mvp);
+    if (trace) {
+        avc_vlog("PLAY ladder stage=%s rc=0x%08X", stage, (unsigned int)rc);
+    }
+    if (rc != 0) {
+        goto scene_failed;
+    }
+
+    stage = "reserve-fragment";
+    if (out_stage != NULL) {
+        *out_stage = stage;
+    }
+    rc = sceGxmReserveFragmentDefaultUniformBuffer(g_video.ctx, &fbuf);
+    if (trace) {
+        avc_vlog("PLAY ladder stage=%s rc=0x%08X", stage, (unsigned int)rc);
+    }
+    if (rc != 0) {
+        goto scene_failed;
+    }
+    if (fbuf == NULL) {
+        stage = "reserve-fragment-null";
+        if (out_stage != NULL) {
+            *out_stage = stage;
+        }
+        rc = 0;
+        goto scene_failed;
+    }
+
+    stage = "set-tint";
+    if (out_stage != NULL) {
+        *out_stage = stage;
+    }
+    rc = sceGxmSetUniformDataF(fbuf, g_video.tint_param, 0u, 4u, tint);
+    if (trace) {
+        avc_vlog("PLAY ladder stage=%s rc=0x%08X", stage, (unsigned int)rc);
+    }
+    if (rc != 0) {
+        goto scene_failed;
+    }
+
+    stage = "set-vertex-stream";
+    if (out_stage != NULL) {
+        *out_stage = stage;
+    }
+    rc = sceGxmSetVertexStream(g_video.ctx, 0u, g_video.verts.base);
+    if (trace) {
+        avc_vlog("PLAY ladder stage=%s rc=0x%08X", stage, (unsigned int)rc);
+    }
+    if (rc != 0) {
+        goto scene_failed;
+    }
+
+    if (tex_mode != AVC_PREVIEW_TEX_V2_NONE) {
+        stage = "set-fragment-texture";
+        if (out_stage != NULL) {
+            *out_stage = stage;
+        }
+        rc = sceGxmSetFragmentTexture(g_video.ctx, g_video.tex_unit, tex);
+        if (trace) {
+            avc_vlog("PLAY ladder stage=%s rc=0x%08X", stage,
+                     (unsigned int)rc);
+        }
+        if (rc != 0) {
+            goto scene_failed;
+        }
+    }
+
+    stage = "draw";
+    if (out_stage != NULL) {
+        *out_stage = stage;
+    }
+    rc = sceGxmDraw(g_video.ctx, SCE_GXM_PRIMITIVE_TRIANGLE_STRIP,
+                    SCE_GXM_INDEX_FORMAT_U16, g_video.indices.base, 4u);
+    if (trace) {
+        avc_vlog("PLAY ladder stage=%s rc=0x%08X", stage, (unsigned int)rc);
+    }
+    if (rc != 0) {
+        goto scene_failed;
+    }
+
+    stage = "end-scene";
+    rc = sceGxmEndScene(g_video.ctx, NULL, NULL);
+    end_rc = rc;
+    if (out_end_rc != NULL) {
+        *out_end_rc = end_rc;
+    }
+    if (trace) {
+        avc_vlog("PLAY ladder end-scene scanout=%u rc=0x%08X", draw,
+                 (unsigned int)rc);
+    } else {
+        avc_vlog("PLAY end-scene scanout=%u rc=0x%08X", draw,
+                 (unsigned int)rc);
+    }
+    if (rc != 0) {
+        return rc;
+    }
+    sceGxmFinish(g_video.ctx);
+    if (trace) {
+        avc_vlog("PLAY ladder gpu-finish scanout=%u rc=void", draw);
+    }
+    if (out_stage != NULL) {
+        *out_stage = NULL;
+    }
+    return 0;
+
+scene_failed:
+    end_rc = sceGxmEndScene(g_video.ctx, NULL, NULL);
+    if (out_end_rc != NULL) {
+        *out_end_rc = end_rc;
+    }
     avc_vlog("PLAY scene-abort stage=%s rc=0x%08X end_rc=0x%08X",
              stage, (unsigned int)rc, (unsigned int)end_rc);
-    return avc_fail(stage, rc);
+    return rc;
 }
 
 static int avc_publish(unsigned int scanout_index)
@@ -844,18 +1104,63 @@ int avc_probe_video_start(AvcProbeVideoLogFn log_fn)
     return AVC_PROBE_VIDEO_OK;
 }
 
+static int avc_ladder_run(unsigned int draw)
+{
+    static const char *const names[4] = {
+        "V1_strided_tex",
+        "V2_no_tex",
+        "V3_linear_tex",
+        "V4_strided_othermem"
+    };
+    static const int modes[4] = {
+        AVC_PREVIEW_TEX_V1_STRIDED,
+        AVC_PREVIEW_TEX_V2_NONE,
+        AVC_PREVIEW_TEX_V3_LINEAR,
+        AVC_PREVIEW_TEX_V4_STRIDED_OTHERMEM
+    };
+    unsigned int i;
+    int last_rc = 0;
+
+    avc_vlog("PLAY ladder policy=once video_variants_only=1 "
+             "undocumented_rc=0x805B001F");
+    for (i = 0u; i < 4u; i++) {
+        const char *stage = NULL;
+        int end_rc = 0;
+        int rc = avc_scene_draw(draw, modes[i], 1, &stage, &end_rc);
+
+        avc_vlog("PLAY ladder variant=%s draw_rc=0x%08X end_rc=0x%08X",
+                 names[i], (unsigned int)rc, (unsigned int)end_rc);
+        if (rc != 0) {
+            last_rc = rc;
+            if (stage != NULL) {
+                avc_vlog("PLAY ladder variant=%s stage=%s first_rc=0x%08X",
+                         names[i], stage, (unsigned int)rc);
+            }
+            continue;
+        }
+        if (i == 0u || i == 2u) {
+            g_video.tex_variant = modes[i];
+            g_video.tex_ready = 1;
+            g_video.ladder_done = 1;
+            avc_vlog("PLAY ladder-adopted variant=%s video_texture=1",
+                     names[i]);
+            return AVC_PROBE_VIDEO_OK;
+        }
+        avc_vlog("PLAY ladder-diagnostic variant=%s diagnostic_only=1 "
+                 "publish=0 picture=not_video", names[i]);
+    }
+    g_video.ladder_done = 1;
+    avc_vlog("PLAY ladder-result adopted=none video_texture=0 variants=%u "
+             "display_disabled=1 no_retry=1 owner_retained=1 "
+             "last_rc=0x%08X", i, (unsigned int)last_rc);
+    return avc_fail("ladder", last_rc);
+}
+
 int avc_probe_video_present(const void *rgba, uint32_t bytes)
 {
-    static const float mvp[16] = {
-        1.0f, 0.0f, 0.0f, 0.0f,
-        0.0f, 1.0f, 0.0f, 0.0f,
-        0.0f, 0.0f, 1.0f, 0.0f,
-        0.0f, 0.0f, 0.0f, 1.0f
-    };
-    static const float tint[4] = {1.0f, 1.0f, 1.0f, 1.0f};
-    void *vbuf = NULL;
-    void *fbuf = NULL;
     unsigned int draw;
+    const char *stage = NULL;
+    int end_rc = 0;
     int rc;
 
     if (!g_video.started || g_video.failed) {
@@ -882,64 +1187,23 @@ int avc_probe_video_present(const void *rgba, uint32_t bytes)
              (unsigned int)bytes, g_video.finished);
 
     draw = g_video.front_valid ? (g_video.front ^ 1u) : 0u;
-    rc = sceGxmBeginScene(g_video.ctx, 0u, g_video.rt, NULL, NULL, NULL,
-                          &g_video.color[draw], &g_video.depth_disabled);
-    avc_vlog("PLAY begin-scene scanout=%u rc=0x%08X", draw,
-             (unsigned int)rc);
-    if (rc != 0) {
-        return avc_fail("begin-scene", rc);
+    if (!g_video.ladder_done) {
+        rc = avc_ladder_run(draw);
+        if (rc != AVC_PROBE_VIDEO_OK) {
+            return rc;
+        }
+    } else {
+        if (g_video.tex_variant != AVC_PREVIEW_TEX_V1_STRIDED &&
+            g_video.tex_variant != AVC_PREVIEW_TEX_V3_LINEAR) {
+            g_video.local_failure = 1;
+            return avc_fail("adopted-variant", 0);
+        }
+        rc = avc_scene_draw(draw, g_video.tex_variant, 0, &stage, &end_rc);
+        if (rc != 0) {
+            return avc_fail(stage, rc);
+        }
     }
 
-    sceGxmSetVertexProgram(g_video.ctx, g_video.vp);
-    sceGxmSetFragmentProgram(g_video.ctx, g_video.fp);
-    sceGxmSetCullMode(g_video.ctx, SCE_GXM_CULL_NONE);
-    sceGxmSetViewport(g_video.ctx, 480.0f, 480.0f, 272.0f, 272.0f,
-                      0.5f, 0.5f);
-
-    rc = sceGxmReserveVertexDefaultUniformBuffer(g_video.ctx, &vbuf);
-    if (rc != 0) {
-        return avc_scene_abort("reserve-vertex", rc);
-    }
-    if (vbuf == NULL) {
-        return avc_scene_abort("reserve-vertex-null", 0);
-    }
-    rc = sceGxmSetUniformDataF(vbuf, g_video.mvp_param, 0u, 16u, mvp);
-    if (rc != 0) {
-        return avc_scene_abort("set-mvp", rc);
-    }
-    rc = sceGxmReserveFragmentDefaultUniformBuffer(g_video.ctx, &fbuf);
-    if (rc != 0) {
-        return avc_scene_abort("reserve-fragment", rc);
-    }
-    if (fbuf == NULL) {
-        return avc_scene_abort("reserve-fragment-null", 0);
-    }
-    rc = sceGxmSetUniformDataF(fbuf, g_video.tint_param, 0u, 4u, tint);
-    if (rc != 0) {
-        return avc_scene_abort("set-tint", rc);
-    }
-
-    rc = sceGxmSetVertexStream(g_video.ctx, 0u, g_video.verts.base);
-    if (rc != 0) {
-        return avc_scene_abort("set-vertex-stream", rc);
-    }
-    rc = sceGxmSetFragmentTexture(g_video.ctx, g_video.tex_unit,
-                                  &g_video.tex);
-    if (rc != 0) {
-        return avc_scene_abort("set-fragment-texture", rc);
-    }
-    rc = sceGxmDraw(g_video.ctx, SCE_GXM_PRIMITIVE_TRIANGLE_STRIP,
-                    SCE_GXM_INDEX_FORMAT_U16, g_video.indices.base, 4u);
-    if (rc != 0) {
-        return avc_scene_abort("draw", rc);
-    }
-    rc = sceGxmEndScene(g_video.ctx, NULL, NULL);
-    avc_vlog("PLAY end-scene scanout=%u rc=0x%08X", draw, (unsigned int)rc);
-    if (rc != 0) {
-        return avc_fail("end-scene", rc);
-    }
-
-    sceGxmFinish(g_video.ctx);
     g_video.finished = 1;
     avc_vlog("PLAY gpu-finish scanout=%u before-publish=1", draw);
     rc = avc_publish(draw);
