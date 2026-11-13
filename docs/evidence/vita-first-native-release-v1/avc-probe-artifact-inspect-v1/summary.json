@@ -1,0 +1,60 @@
+{
+  "probeOnly": true,
+  "PSVExecuted": false,
+  "gameReady": false,
+  "userAuthorization": "日志探针验证视频缓存/排空ABI，可酌情联网搜索",
+  "program": {
+    "path": "build/vita-vpk/avc-abi-probe-v2/MHGU-AVC-ABI-Probe01.vpk",
+    "bytes": 35858,
+    "sha256": "1f0d50e550721d2ffd7d153c759320a92d8174e8f830d1d67e953e458b4c8097",
+    "members": [
+      "eboot.bin",
+      "sce_sys/param.sfo"
+    ]
+  },
+  "resources": {
+    "path": "build/vita-first-native-release-v1/avc-abi-probe-assets-v1/MHGU-AVC-ABI-Probe01-Resources.zip",
+    "bytes": 24501758,
+    "sha256": "d77b0cd799edd1fa62015f36a07d848321336846616a0eadf748e828ca526bd3",
+    "memberCount": 4,
+    "movieKey": "nativeNX/movie/movie05.mp4",
+    "videoAU": 1535,
+    "extractAt": "ux0:/data/mhxx/",
+    "runtimeRoot": "ux0:/data/mhxx/data/native/probe-avc-v1"
+  },
+  "log": "ux0:/data/mhxx/avc-abi-probe-v1.log",
+  "exclusiveLog": true,
+  "titleID": "MHGU00071",
+  "titleChanges": [
+    {
+      "field": "TITLE",
+      "old": "MHGU Vita Scene Probe64",
+      "new": "MHGU Vita AVC Probe0001"
+    },
+    {
+      "field": "STITLE",
+      "old": "MHGU Vita Scene Probe64",
+      "new": "MHGU Vita AVC Probe0001"
+    }
+  ],
+  "otherSfoBytesUnchanged": true,
+  "sfoChangedByteCount": 26,
+  "noGXMOrAudio": true,
+  "noOriginalInputsOrAcceptedGraphicsModified": true,
+  "sdkObjects": 3,
+  "sdkELFbytes": 166336,
+  "sdkELFsha256": "a274ec2158f7ce808908609265fa59e06f4fdaa1abac08dd96ef66969fc9d022",
+  "warnings": 0,
+  "limitations": [
+    "buffer/drain/PTS/pitch actual semantics await PSV log",
+    "pre-close footer cannot persist its own failed close, exit status becomes nonzero",
+    "maxAU allocation bound derives all clips but current probe stream only movie05",
+    "not CG/menu/GPU cache/audio synchronization acceptance"
+  ],
+  "retainedFailures": [
+    "child unauthorized compile2 returncode unknown masked by head; never parent evidence",
+    "initial C static review BLOCK fixed with fresh actual snapshot GO",
+    "parent SDK inspection v1 quoting SyntaxError; SDK outputs unchanged",
+    "pack v1 Probe63 argument rejected; actual immutable Scene64 SFO Probe64 used by v2"
+  ]
+}

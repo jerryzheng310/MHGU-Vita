@@ -1,0 +1,35 @@
+{
+  "probeOnly": true,
+  "gameComplete": false,
+  "resourceRoot": "ux0:/data/mhxx/data/native/probe-avc-v1",
+  "resourceKey": "nativeNX/movie/movie05.mp4",
+  "nativeClipUnchanged": true,
+  "videoAU": 1535,
+  "audioPackets": 2403,
+  "clipDurationUs": 51251251,
+  "catalogBytes": 176,
+  "catalogSha256": "0a52eeb2b7c0e553a579c5f2e4afcd0c20c8e0227353e7e3a52391ac54895f32",
+  "files": [
+    {
+      "path": "data/native/probe-avc-v1/clips/732272083262414af94f17118dce7f7946d4e5d753e503c53a71cec834f4afaf/clip.idx",
+      "bytes": 252128,
+      "sha256": "eeb077a24cadc0735a218973b6c3439e0b24114cec47f4b4d1b48dc49d3465c8"
+    },
+    {
+      "path": "data/native/probe-avc-v1/clips/732272083262414af94f17118dce7f7946d4e5d753e503c53a71cec834f4afaf/video.h264",
+      "bytes": 22607978,
+      "sha256": "7c1616875d299efbd86c3d2ddc5024ae6a09c34f3876131f4405ea9cdd77a257"
+    },
+    {
+      "path": "data/native/probe-avc-v1/clips/732272083262414af94f17118dce7f7946d4e5d753e503c53a71cec834f4afaf/audio.aac",
+      "bytes": 1640448,
+      "sha256": "5d96d55df5be84fb6094a522072a21df8aef054cde82c0ac4e6e05a196ab15fd"
+    }
+  ],
+  "zip": {
+    "path": "build/vita-first-native-release-v1/avc-abi-probe-assets-v1/MHGU-AVC-ABI-Probe01-Resources.zip",
+    "bytes": 24501758,
+    "sha256": "d77b0cd799edd1fa62015f36a07d848321336846616a0eadf748e828ca526bd3"
+  },
+  "scope": "complete genuine movie05 native store, exact copied records/payloads; one-entry true MVMC subset. Separate probe subtree never overwrites production native/media catalog or originals. No video re-encode, synthetic frame, romfs, fake CG/menu, or VPK readiness."
+}

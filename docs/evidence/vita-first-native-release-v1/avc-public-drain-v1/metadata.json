@@ -1,0 +1,45 @@
+{
+  "userAuthorization": "日志探针验证视频缓存/排空ABI，可酌情联网搜索",
+  "sources": [
+    {
+      "url": "https://raw.githubusercontent.com/Vita3K/Vita3K/3fba77ebd9697b9ac42622b15da4509edcf7d219/vita3k/modules/SceVideodec/SceVideodecUser.cpp",
+      "finalURL": "https://raw.githubusercontent.com/Vita3K/Vita3K/3fba77ebd9697b9ac42622b15da4509edcf7d219/vita3k/modules/SceVideodec/SceVideodecUser.cpp",
+      "file": "vita3k-SceVideodecUser.cpp",
+      "bytes": 17879,
+      "sha256": "a1f1c42cde1a4ea594c829020465813133e19e3b9fd258e8eece255c5e30da14",
+      "boundedLineRanges": [
+        [
+          325,
+          365
+        ]
+      ]
+    },
+    {
+      "url": "https://raw.githubusercontent.com/xfangfang/wiliwili/2f583df3edeca2c67d4e48da715cc473d75aa15a/scripts/psv/ffmpeg/ffmpeg.patch",
+      "finalURL": "https://raw.githubusercontent.com/xfangfang/wiliwili/2f583df3edeca2c67d4e48da715cc473d75aa15a/scripts/psv/ffmpeg/ffmpeg.patch",
+      "file": "wiliwili-ffmpeg.patch",
+      "bytes": 65224,
+      "sha256": "2d38529d10c74560db3909cf8c2f3e359b128c04fb29f6dd0085770ed81cef6c",
+      "boundedLineRanges": [
+        [
+          820,
+          827
+        ],
+        [
+          858,
+          872
+        ],
+        [
+          1584,
+          1598
+        ],
+        [
+          1675,
+          1770
+        ]
+      ]
+    }
+  ],
+  "scope": "Public open-source usage/signature evidence only, no private SDK archive or SDK install. Only public SceVideodec exported wrappers Stop/Flush/AvailableSize are candidates, independently agree on signatures. Ignore Internal/UnmapMem/SetDecodeMode prototype sections; no implementation/shader/GXP copied into product.",
+  "limits": "Vita3K Stop reuses last-frame metadata and cannot prove hardware drain/pixel writes. Hardware client Stop call is useful corroboration, but numOfOutput/multiframe/repeatedStop/PTS/canaries still need authorized PSV log probe."
+}

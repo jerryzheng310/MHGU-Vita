@@ -1,0 +1,6 @@
+## Review
+- Correct: `:328` 独占 `os.mkdir`，已存在直接 rc2 不动盘；三源逐条记真 argv/stdout/stderr/rc（`:167-227`），spawn 失败 rc=None，失败即 `state=failed`+exit1，未跑的 link 保持 `{}`，无 shell/timeout/retry/cleanup/head；link 有 `-Wl,-q/-Map` 与显式 start-group（`:101-108`, `:431-451`）。实核本机：五 stub、clang-23、`build/vita-local-deps/vita-newlib-headers-0da3cb1dbdb8/sys/features.h`、SDK `include/bits/posix_opt.h` 均在；`sceKernelExitProcess` 由 LibKernel stub 导出（`libSceLibKernel_stub.a` 成员），stub 集足够；`-isystem overlay` 与 `--sysroot` 顺序同 `gen_game.py:647`，target/-mthumb/-mfpu/-mfloat-abi 与 GEN_CFLAGS 一致；未碰 SDK/source/AOT/GID。`sys.stderr`/`sys.argv` 的 Pyright 旧误诊保留、无 ignore，不作问题。
+- Finding: P2 `tools/vita/build_avc_probe.py:77-99` COMPILE_FLAGS 缺 `-fshort-enums`、用 `-O2`；生产编同两源是 `-O1 … -fshort-enums`（`gen_game.py:118-120`、`docs/vita-environment.md:38`）。已核 `psp2/videodec.h` 结构体无 enum 成员，故不影响观测 ABI；最小 patch：加 `"-fshort-enums",`（并齐 `-O1`）。
+- Finding: P2 `:362-367` sdk/sysroot/newlib_include 只记路径无 hash，overlay 头字节不可追溯；最小 patch：把 `:236` 已校验的 `newlib_include/sys/features.h` 用 `file_record` 写入 report。
+- Finding: P2 `:337-345` logs/obj 建目录失败 return 2，outdir 已在却无 report.json；最小 patch：该 OSError 分支先写最小 failed report 再返回 2。
+- Merge verdict: OK with notes（无 P0/P1）。须由父会话实跑一次：`python3 tools/vita/build_avc_probe.py --outdir NEW --cc /usr/bin/clang-23 --sdk /usr/local/vitasdk`，核对 rc 与 report。

@@ -1,0 +1,27 @@
+{
+  "userAuthorization": "日志探针验证视频缓存/排空ABI，可酌情联网搜索",
+  "url": "https://raw.githubusercontent.com/xyzz/vita-moonlight/701a8e7f/src/video/vita.c",
+  "finalURL": "https://raw.githubusercontent.com/xyzz/vita-moonlight/701a8e7f/src/video/vita.c",
+  "bytes": 18406,
+  "sha256": "f6fd04bfc70045dd6fc0d28acc1e898fc4e5ab025e25a6e07119040df35412bd",
+  "license": "GPLv3-or-later source snapshot for API-usage evidence only; not copied into product code/shaders/logic",
+  "actualUsage": [
+    {
+      "line": 453,
+      "text": "  picture.frame.framePitch = image_scaling.texture_width;"
+    },
+    {
+      "line": 391,
+      "text": "    decoderblock = sceKernelAllocMemBlock(\"decoder\", SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW, sz, NULL);"
+    },
+    {
+      "line": 446,
+      "text": "  array_picture.numOfElm = 1;"
+    },
+    {
+      "line": 65,
+      "text": "#define AV_INPUT_BUFFER_PADDING_SIZE 64"
+    }
+  ],
+  "limits": "Working-client usage is not proof for this Vita or drain/PTS; header still only six typed functions. No private SDK download/install or service/config changes."
+}
