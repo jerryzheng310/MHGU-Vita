@@ -7,6 +7,15 @@
  *   <directory>/video.h264  native Annex B H.264 access units
  *   <directory>/audio.aac   native ADTS AAC-LC frames
  *
+ * Two audio read views are exposed and they are not interchangeable:
+ *  - movie_store_read_packet(track==AUDIO) keeps the existing raw-packet
+ *    contract: the bytes at packet.offset are the raw AAC payload with the
+ *    ADTS header excluded.
+ *  - movie_store_read_audio_frame returns the original complete ADTS frame at
+ *    that same raw offset: the unchanged 7- or 9-byte header (including any
+ *    CRC bytes) followed by the raw payload.  It validates the header already
+ *    present in audio.aac and never rebuilds or appends one.
+ *
  * It never reads MP4, ROMFS, ffmpeg output or a ZIP/VPK.  It is not a decoder,
  * an Extractor, an AvPlayer, an audio-output path or a guest-handle provider;
  * the future HLE layer may map a host token onto a MovieStore pointer, but the
@@ -120,6 +129,19 @@ MovieStoreResult movie_store_read_packet(MovieStore *store, uint32_t track,
                                          uint32_t index, void *dst,
                                          uint32_t capacity, uint32_t *bytes_read,
                                          MovieStoreStatus *result);
+/* Read one audio packet as its original complete ADTS frame (header plus raw
+ * payload and original CRC bytes) rather than the raw-packet view above.
+ * index is an audio packet index (MOVIE_STORE_TRACK_AUDIO only); audio_header
+ * revalidates the bytes immediately before the packet's raw offset.  capacity
+ * must hold header_bytes + packet.size or RANGE is returned before dst is
+ * written (bytes_read is set to 0 on entry).  A short sceIoPread is
+ * NATIVE_IO with the actual partial byte count; a negative rc is NATIVE_IO
+ * with that real rc preserved.  The store's existing single-caller serial
+ * contract applies; no decoder and no reconstructed header is involved. */
+MovieStoreResult movie_store_read_audio_frame(MovieStore *store, uint32_t index,
+                                              void *dst, uint32_t capacity,
+                                              uint32_t *bytes_read,
+                                              MovieStoreStatus *result);
 MovieStoreResult movie_store_close(MovieStore **store,
                                    MovieStoreStatus *result);
 

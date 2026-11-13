@@ -1,0 +1,109 @@
+{
+  "objects": 418,
+  "compilerWarnings": 0,
+  "artifacts": [
+    {
+      "mode": "production-native-v142",
+      "bytes": 159956892,
+      "sha256": "433575fa060c294a6766a7a4fcaca1918d1c94abdc0d4ef4dda2c8572c64d522",
+      "entryWarnings": 0,
+      "link": "rc0"
+    },
+    {
+      "mode": "diagnostic-scene-v142",
+      "bytes": 19562188,
+      "sha256": "25cfc5422c02553817cd94ead0b0cdd0c74c235ddc628aa1e7617fd1cf774677",
+      "entryWarnings": 0,
+      "link": "rc0"
+    }
+  ],
+  "sources": [
+    {
+      "path": "src/aot/hle/movie.c",
+      "bytes": 67805,
+      "sha256": "b29a4546fdd9d275010294a07912984b23d9f220b22b87d150622dca1004c5b1"
+    },
+    {
+      "path": "src/platform/vita/native_aac.c",
+      "bytes": 19890,
+      "sha256": "3b9e9f8f246f2b3b491e470accbc54a439b5574bde4a954ed9c3f9dee8a8cb9a"
+    },
+    {
+      "path": "src/platform/vita/native_aac.h",
+      "bytes": 9473,
+      "sha256": "7d8f0f8e8eab4ad15670099352d3c399eb0fe39775dd34c02f33d7d338001d4b"
+    },
+    {
+      "path": "src/platform/vita/movie_store.c",
+      "bytes": 25221,
+      "sha256": "699a8bfd2f010d62e18abb03fb6d784cb36103f1dd8cbe88f294be8c936a5d5b"
+    },
+    {
+      "path": "src/platform/vita/movie_store.h",
+      "bytes": 7231,
+      "sha256": "a8c006c1ceb03c1542d7225b732a6560e36f9cef54a2817e988deada4130f484"
+    },
+    {
+      "path": "tools/vita/gen_game.py",
+      "bytes": 88329,
+      "sha256": "3bbb2c3a131107a5c8bbf6579967dd35a708025eb4a5af7b9d944d7ef1423322"
+    }
+  ],
+  "wireStatus": [
+    {
+      "name": "MOVIE_STATUS_OK",
+      "literal": "0",
+      "value": 0,
+      "hex": "0x0"
+    },
+    {
+      "name": "MOVIE_STATUS_STATE",
+      "literal": "0x1000",
+      "value": 4096,
+      "hex": "0x1000"
+    },
+    {
+      "name": "MOVIE_STATUS_SEEK_EOS",
+      "literal": "0x1002",
+      "value": 4098,
+      "hex": "0x1002"
+    },
+    {
+      "name": "MOVIE_STATUS_FORMAT",
+      "literal": "0x1006",
+      "value": 4102,
+      "hex": "0x1006"
+    },
+    {
+      "name": "MOVIE_STATUS_NO_SAMPLE",
+      "literal": "0x2000",
+      "value": 8192,
+      "hex": "0x2000"
+    },
+    {
+      "name": "MOVIE_STATUS_READ_ERROR",
+      "literal": "0x5007",
+      "value": 20487,
+      "hex": "0x5007"
+    }
+  ],
+  "deviceExecution": false,
+  "DecoderConnected": false,
+  "AudioOutputConnected": false,
+  "definedCodecSymbols": {
+    "native_aac_open": [
+      "native_aac_open T 87f57cb4 3bc"
+    ],
+    "native_aac_decode_adts": [
+      "native_aac_decode_adts T 87f581a6 1e6"
+    ],
+    "native_aac_close": [
+      "native_aac_close T 87f5843c ce"
+    ],
+    "movie_store_read_audio_frame": [
+      "movie_store_read_audio_frame T 87f57aa6 136"
+    ]
+  },
+  "reviewSha256": "732303ea5c1e4ccdaa7df7120db9f88cfca533559b8157c004c913fb61ba1ede",
+  "diagnostics": "five current C/source files individually probed clean; earlier six-path batch one timeout not called clean; auxiliary reserved-identifier findings on six C11 _Static_assert keywords retained, no suppression, actual -std=c11 SDK compile rc0"
+}

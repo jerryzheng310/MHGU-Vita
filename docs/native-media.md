@@ -1,7 +1,8 @@
 # 原版影片：离线准备与端上读取
 
 当前完成的是**原生压缩流＋时间索引＋真实 SceIo 文件读取＋Extractor 接口**，不是 CG 播放。
-Decoder、硬件解码、PCM 音频输出、GXM 呈现、同步与末帧／EOS 调度尚未连接。
+独立 AAC-LC SceAudiodec 组件已实现并 SDK 编译，尚未接 Decoder HLE，也未硬件执行。
+视频解码、PCM 音频输出、GXM 呈现、同步与末帧／EOS 调度尚未连接。
 不以 AvPlayer 空壳、假 sample 或返回成功的 stub 代替这些接口。
 
 ## 已核实产物
@@ -73,10 +74,24 @@ header 保存尺寸、48 kHz／双声道、两轨数量、原片 clipDuration、
 UID 0 有效；短读返回实际部分长度且不报完整成功；失败 close 保留对象和失败 FD，不能丢失所有权。
 调用者须串行，不可并发 close/read。
 
-组件与真实 Extractor 已编入 v140 的 417 对象严格归档并完成双模式链接；`media-component-link-scope-v1` 已核最终生产 ELF
+组件、真实 Extractor 与 AAC 单帧 SDK 组件已编入 v142 的 418 对象严格归档并完成双模式链接；`media-component-link-scope-v1` 已核最终生产 ELF
 确实保留 `movie_catalog_open/lookup`、`movie_store_open/read_packet` 定义，不仅是未使用归档对象。
 **未在 PSV 执行该读取组件或解码**。
 公开 SDK 缺少部分解码时间戳／缓冲／结束语义的证据，不能借组件编译通过虚称播放已接。
+
+## AAC-LC SDK 组件（尚未接播放）
+
+`native_aac.[ch]` 真实调用 public AUDIOCODEC module、SceAudiodec Init／Create／Decode／ClearContext／Delete／Term，
+不是 AvPlayer 或成功 stub。仅支持 ADTS／LC／48 kHz／双声道／16bit；模块引用按 process lifetime 持有，
+AAC library／decoder／ES／PCM 各自记录所有权，handle0 有效；Delete／Term 失败保留 owner，不先 free。
+ES 1536B、PCM 8192B 均按 SDK 的 256B 对齐；返回实际 outputPcmSize，0 输出不捏造静音，不假定每包固定 1024 samples。
+不新增未声明的 Flush／EOS API，不把 inputEsSize 的 raw 回读虚称为精确消费保证。
+
+`movie_store_read_audio_frame` 复用已验证的前置原 ADTS header，从原文件一次读完整帧（CRC 在 9B header 内）；
+原 `read_packet` 仍返回 raw AAC。容量不足不写 dst，bytes_read 在入口置0，短读返回实际部分且不成功。
+全 51,490 帧实测最大 ADTS 989B，小于 SDK 1536B 上限，无需因此改写原音频。
+`native-aac-final-review-v1` 核实 418 对象、零编译／入口警告、双链接及最终 ELF 中实际 decoder 定义。
+这些调用**尚无 Decoder HLE 调用者，未执行 SDK 解码、未接 SceAudioOut、没有声音／CG 验收**。
 
 ## Extractor 与元数据接口
 
@@ -95,7 +110,8 @@ UID 0 有效；短读返回实际部分长度且不报完整成功；失败 clos
 
 独立复核拦下了初版 EOF 后 Seek 不可恢复；v138 虽编译通过仍被拒收，修复、原始 D0 证明及最终 v140 结果分别保留。
 `native-extractor-final-review-v1` 核实零编译／入口警告与双链接，功能与实机结果仍未验。
-源文件约 67KB，职责为单一电影 SDK 适配／Extractor／Buffer／MediaData，不为尺寸机械拆分。
+源文件约 68KB，职责为单一电影 SDK 适配／Extractor／Buffer／MediaData，不为尺寸机械拆分。
+随后还发现五个状态宏漏 `0x` 的数值错误；现已纠正并以 C11 断言约束，旧 v140／commit 不改判，见[原始修正记录](evidence/vita-first-native-release-v1/movie-wire-status-correction.md)。
 
 ## 保留的失败与纠正
 

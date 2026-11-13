@@ -1,0 +1,93 @@
+{
+  "sdkHeader": "/usr/local/vitasdk/arm-vita-eabi/include/psp2/audiodec.h",
+  "sdkAacType": "SCE_AUDIODEC_TYPE_AAC=0x1005",
+  "alignmentBytes": 256,
+  "maxEsBytes": 1536,
+  "maxPcmSamples": 2048,
+  "allPackets": 51490,
+  "largestAdtsFrameBytes": 989,
+  "allFitDeclaredEsLimit": true,
+  "clips": [
+    {
+      "resourceKey": "nativeNX/movie/movie00.mp4",
+      "packetCount": 10603,
+      "maxAdtsFrameBytes": 989,
+      "maxRawAacBytes": 982,
+      "largestSourcePosition": 236286680,
+      "fitsVitaSdkMaxEs1536": true
+    },
+    {
+      "resourceKey": "nativeNX/movie/movie01.mp4",
+      "packetCount": 4932,
+      "maxAdtsFrameBytes": 957,
+      "maxRawAacBytes": 950,
+      "largestSourcePosition": 62903632,
+      "fitsVitaSdkMaxEs1536": true
+    },
+    {
+      "resourceKey": "nativeNX/movie/movie02.mp4",
+      "packetCount": 2821,
+      "maxAdtsFrameBytes": 979,
+      "maxRawAacBytes": 972,
+      "largestSourcePosition": 16078152,
+      "fitsVitaSdkMaxEs1536": true
+    },
+    {
+      "resourceKey": "nativeNX/movie/movie03.mp4",
+      "packetCount": 2109,
+      "maxAdtsFrameBytes": 921,
+      "maxRawAacBytes": 914,
+      "largestSourcePosition": 81050,
+      "fitsVitaSdkMaxEs1536": true
+    },
+    {
+      "resourceKey": "nativeNX/movie/movie04.mp4",
+      "packetCount": 2148,
+      "maxAdtsFrameBytes": 905,
+      "maxRawAacBytes": 898,
+      "largestSourcePosition": 5733017,
+      "fitsVitaSdkMaxEs1536": true
+    },
+    {
+      "resourceKey": "nativeNX/movie/movie05.mp4",
+      "packetCount": 2403,
+      "maxAdtsFrameBytes": 881,
+      "maxRawAacBytes": 874,
+      "largestSourcePosition": 22636725,
+      "fitsVitaSdkMaxEs1536": true
+    },
+    {
+      "resourceKey": "nativeNX/movie/movie06.mp4",
+      "packetCount": 8259,
+      "maxAdtsFrameBytes": 982,
+      "maxRawAacBytes": 975,
+      "largestSourcePosition": 67682789,
+      "fitsVitaSdkMaxEs1536": true
+    },
+    {
+      "resourceKey": "nativeNX/movie/movie07.mp4",
+      "packetCount": 2193,
+      "maxAdtsFrameBytes": 912,
+      "maxRawAacBytes": 905,
+      "largestSourcePosition": 18838981,
+      "fitsVitaSdkMaxEs1536": true
+    },
+    {
+      "resourceKey": "nativeNX/movie/movie08.mp4",
+      "packetCount": 6091,
+      "maxAdtsFrameBytes": 942,
+      "maxRawAacBytes": 935,
+      "largestSourcePosition": 28425229,
+      "fitsVitaSdkMaxEs1536": true
+    },
+    {
+      "resourceKey": "nativeNX/movie/movie09.mp4",
+      "packetCount": 9931,
+      "maxAdtsFrameBytes": 975,
+      "maxRawAacBytes": 968,
+      "largestSourcePosition": 147718514,
+      "fitsVitaSdkMaxEs1536": true
+    }
+  ],
+  "note": "artifact bounds only, no AAC decoder initialized/run, no arbitrary maximum or hardware success claim"
+}

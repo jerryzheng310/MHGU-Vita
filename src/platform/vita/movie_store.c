@@ -682,6 +682,73 @@ MovieStoreResult movie_store_read_packet(MovieStore *store, uint32_t track,
     return set_result(result, MOVIE_STORE_OK, 0);
 }
 
+MovieStoreResult movie_store_read_audio_frame(MovieStore *store, uint32_t index,
+                                              void *dst, uint32_t capacity,
+                                              uint32_t *bytes_read,
+                                              MovieStoreStatus *result)
+{
+    MovieStorePacket packet;
+    MovieStoreResult r;
+    uint32_t header_bytes = 0;
+    uint8_t header[7] = {0, 0, 0, 0, 0, 0, 0};
+    uint64_t frame_offset;
+    uint64_t frame_size;
+    int native_error = 0;
+    int rc;
+
+    if (bytes_read != NULL) {
+        *bytes_read = 0;
+    }
+    if (store == NULL || !store->ready || dst == NULL || bytes_read == NULL) {
+        return set_result(result, MOVIE_STORE_STATE, 0);
+    }
+    r = movie_store_get_packet(store, MOVIE_STORE_TRACK_AUDIO, index, &packet,
+                               NULL);
+    if (r != MOVIE_STORE_OK) {
+        return set_result(result, r, 0);
+    }
+    if (!store->audio_open) {
+        return set_result(result, MOVIE_STORE_STATE, 0);
+    }
+    r = audio_header(store, packet.offset, packet.size, &header_bytes, header,
+                     &native_error);
+    if (r != MOVIE_STORE_OK) {
+        return set_result(result, r, native_error);
+    }
+
+    /* packet.offset is the raw payload offset; the original ADTS header sits
+     * immediately before it.  audio_header already proved that the stored
+     * frame length covers exactly header_bytes + packet.size. */
+    if (packet.offset < (uint64_t)header_bytes) {
+        return set_result(result, MOVIE_STORE_LOCAL_FORMAT, 0);
+    }
+    frame_offset = packet.offset - (uint64_t)header_bytes;
+    if (packet.size > (uint64_t)UINT32_MAX - (uint64_t)header_bytes) {
+        return set_result(result, MOVIE_STORE_RANGE, 0);
+    }
+    frame_size = packet.size + (uint64_t)header_bytes;
+    if (frame_offset > (uint64_t)INT64_MAX ||
+        frame_size > (uint64_t)INT64_MAX - frame_offset ||
+        frame_size > (uint64_t)SIZE_MAX ||
+        frame_size > (uint64_t)UINT32_MAX) {
+        return set_result(result, MOVIE_STORE_RANGE, 0);
+    }
+    if (frame_size > (uint64_t)capacity) {
+        return set_result(result, MOVIE_STORE_RANGE, 0);
+    }
+
+    rc = sceIoPread(store->audio_fd, dst, (SceSize)frame_size,
+                    (SceOff)frame_offset);
+    if (rc < 0) {
+        return set_result(result, MOVIE_STORE_NATIVE_IO, rc);
+    }
+    *bytes_read = (uint32_t)rc;
+    if ((uint64_t)rc != frame_size) {
+        return set_result(result, MOVIE_STORE_NATIVE_IO, 0);
+    }
+    return set_result(result, MOVIE_STORE_OK, 0);
+}
+
 MovieStoreResult movie_store_close(MovieStore **store,
                                    MovieStoreStatus *result)
 {
