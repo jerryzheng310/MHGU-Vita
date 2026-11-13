@@ -1,0 +1,139 @@
+[20:25:12.766] |I| [config::init_config]: log-level: trace
+[20:25:13.167] |I| [main]: Vita3K v0.2.1 4194-b4e35ed3
+[20:25:13.167] |I| [main]: OS: Windows 11 Version 26H2
+[20:25:13.167] |I| [main]: CPU: AMD Ryzen 5 PRO 6650U with Radeon Graphics | 12 Threads | 2.90 GHz | AVX+ | FMA3
+[20:25:13.167] |I| [main]: Available ram memory: 15651 MiB
+[20:25:13.167] |I| [app::init]: Base path: "D:\vita3k\"
+[20:25:13.167] |I| [app::init]: VitaFS path: "C:\Users\Jerry\AppData\Roaming\Vita3K\Vita3K\"
+[20:25:13.169] |E| [discordrpc::init]: Failed to initialize Discord Rich Presence, err_code: 4
+[20:25:13.169] |I| [export_library_init_taihen]: taiHEN: HLE module initialized
+[20:25:13.417] |I| [ThemeManager::apply_theme_entry]: Loaded stylesheet 'dark' from :/themes/dark/dark.qss
+[20:25:19.283] |D| [app::AppSessionController::set_phase]: App session phase: Idle -> Launching
+[20:25:19.404] |I| [renderer::vulkan::VKState::create]: Vulkan device: AMD Radeon(TM) Graphics
+[20:25:19.404] |I| [renderer::vulkan::VKState::create]: Driver version: 2.0.342
+[20:25:19.435] |I| [renderer::vulkan::ScreenRenderer::setup]: Your device support high deep stencil quality
+[20:25:19.435] |I| [renderer::vulkan::ScreenRenderer::setup]: Present mode: FifoRelaxed
+[20:25:19.742] |I| [renderer::State::init_overlay_font_dirs]: Overlay font firmware dir: C:\Users\Jerry\AppData\Roaming\Vita3K\Vita3K\sa0\data\font\pvf/
+[20:25:19.742] |I| [renderer::State::init_overlay_font_dirs]: Overlay font system dirs: 1 entries
+[20:25:19.742] |D| [renderer::State::init_overlay_font_dirs]:   system font dir: C:/WINDOWS/Fonts/
+[20:25:19.744] |I| [renderer::vulkan::VKState::late_init]: Using shader interlock for accurate framebuffer fetch emulation
+[20:25:19.744] |I| [renderer::vulkan::VKState::late_init]: Using the following memory mapping method: Double buffer
+[20:25:19.746] |I| [renderer::vulkan::PipelineCache::set_async_compilation]: Enabling asynchronous pipeline compilation with 4 threads
+[20:25:20.395] |I| [load_app_impl]: CPU Optimisation state: true
+[20:25:20.395] |I| [load_app_impl]: ngs state: true
+[20:25:20.395] |I| [load_app_impl]: Resolution multiplier: 1
+[20:25:20.395] |I| [load_app_impl]: modules mode: Automatic
+[20:25:20.395] |I| [load_app_impl]: Title: MHGU Vita AVC Probe0007
+[20:25:20.395] |I| [load_app_impl]: Serial: MHGU00071
+[20:25:20.395] |I| [load_app_impl]: Version: 0.00
+[20:25:20.395] |I| [load_app_impl]: Category: gd
+[20:25:20.397] |I| [load_module]: Loading module "app0:eboot.bin"
+[20:25:20.398] |T| [load_self]: ELF Header: e_type: 0xFE04, e_machine: 0x28, e_version: 0x1, e_entry: 0x12B80, e_phoff: 0x34, e_shoff: 0x0, e_flags: 0x5000000, e_ehsize: 0x34, e_phentsize: 0x20, e_phnum: 0x3, e_shentsize: 0x0, e_shnum: 0x0, e_shstrndx: 0x0
+[20:25:20.399] |I| [load_self]: Loaded module segment 0 @ [0x81000000 - 0x81013320 / 0x81000000] (size: 0x00013320) of module app0:eboot.bin
+[20:25:20.399] |I| [load_self]: Loaded module segment 1 @ [0x81030000 - 0x812EA150 / 0x81030000] (size: 0x002BA150) of module app0:eboot.bin
+[20:25:20.399] |I| [load_self]: Linking SELF app0:eboot.bin...
+[20:25:20.399] |I| [load_self]: eboot.bin module NID: 0xF07C8FEB
+[20:25:20.399] |D| [load_var_exports]: 	NID 0x6C2224BA (NID_MODULE_INFO) at 0x81012B80
+[20:25:20.399] |D| [load_var_exports]: 	NID 0x70FBA1E7 (SCE_PROC_PARAMS) at 0x81012BDC
+[20:25:20.399] |I| [load_module::<lambda_2>::operator ()]: Module mhgu-avc-abi-probe-v7.elf (at "app0:eboot.bin") loaded
+[20:25:20.399] |I| [load_app_impl]: Main executable mhgu-avc-abi-probe-v7.elf (eboot.bin) loaded
+[20:25:20.399] |I| [get_patches]: Found 0 patches for titleid MHGU00071
+[20:25:20.399] |I| [load_module]: Loading module "os0:kd/bootimage.skprx"
+[20:25:20.431] |T| [load_self]: ELF Header: e_type: 0xFE04, e_machine: 0x28, e_version: 0x1, e_entry: 0x0, e_phoff: 0x34, e_shoff: 0x0, e_flags: 0x5000000, e_ehsize: 0x34, e_phentsize: 0x20, e_phnum: 0x3, e_shentsize: 0x0, e_shnum: 0x0, e_shstrndx: 0x0
+[20:25:20.432] |I| [load_self]: Loaded module segment 0 @ [0x80005000 - 0x8030FE5C / 0x81000000] (size: 0x0030AE5C) of module os0:kd/bootimage.skprx
+[20:25:20.432] |I| [load_self]: Linking SELF os0:kd/bootimage.skprx...
+[20:25:20.432] |D| [load_var_exports]: 	NID 0x936C8A78 (SYSLYB) at 0x800050D8
+[20:25:20.432] |D| [load_var_exports]: 	NID 0x6C2224BA (NID_MODULE_INFO) at 0x80005000
+[20:25:20.432] |I| [load_module::<lambda_2>::operator ()]: Module SceKernelBootimage (at "os0:kd/bootimage.skprx") loaded
+[20:25:20.432] |I| [load_module]: Loading module "os0:kd/sysmodule.skprx"
+[20:25:20.432] |T| [load_self]: ELF Header: e_type: 0xFE04, e_machine: 0x28, e_version: 0x1, e_entry: 0x1010, e_phoff: 0x34, e_shoff: 0x0, e_flags: 0x5000000, e_ehsize: 0x34, e_phentsize: 0x20, e_phnum: 0x3, e_shentsize: 0x0, e_shnum: 0x0, e_shstrndx: 0x0
+[20:25:20.432] |I| [load_self]: Loaded module segment 0 @ [0x80310000 - 0x80312D74 / 0x81000000] (size: 0x00002D74) of module os0:kd/sysmodule.skprx
+[20:25:20.432] |I| [load_self]: Loaded module segment 1 @ [0x80313000 - 0x80313004 / 0x81003000] (size: 0x00000004) of module os0:kd/sysmodule.skprx
+[20:25:20.432] |I| [load_self]: Linking ELF os0:kd/sysmodule.skprx...
+[20:25:20.432] |D| [load_var_exports]: 	NID 0x936C8A78 (SYSLYB) at 0x80311468
+[20:25:20.432] |D| [load_var_exports]: 	NID 0x6C2224BA (NID_MODULE_INFO) at 0x80311010
+[20:25:20.432] |D| [load_var_imports]: 	NID NOT FOUND 0x99EEBD1F (UNRECOGNISED) at 0x80312CD0, setting to stub value 0xDEADBEEF
+[20:25:20.432] |I| [load_module::<lambda_2>::operator ()]: Module SceSysmodule (at "os0:kd/sysmodule.skprx") loaded
+[20:25:20.432] |I| [load_module]: Loading module "vs0:sys/external/libc.suprx"
+[20:25:20.436] |T| [load_self]: ELF Header: e_type: 0xFE04, e_machine: 0x28, e_version: 0x1, e_entry: 0x3C4DC, e_phoff: 0x34, e_shoff: 0x0, e_flags: 0x5000000, e_ehsize: 0x34, e_phentsize: 0x20, e_phnum: 0x5, e_shentsize: 0x0, e_shnum: 0x0, e_shstrndx: 0x0
+[20:25:20.437] |I| [load_self]: vs0:sys/external/libc.suprx: Skipping special segment 0x6FFFFF01...
+[20:25:20.437] |I| [load_self]: Loaded module segment 0 @ [0x80315000 - 0x803668A4 / 0x81000000] (size: 0x000518A4) of module vs0:sys/external/libc.suprx
+[20:25:20.437] |I| [load_self]: Loaded module segment 1 @ [0x80367000 - 0x803698A0 / 0x81052000] (size: 0x000028A0) of module vs0:sys/external/libc.suprx
+[20:25:20.437] |I| [load_self]: Linking SELF vs0:sys/external/libc.suprx...
+[20:25:20.437] |D| [load_var_exports]: 	NID 0x936C8A78 (SYSLYB) at 0x8035C314
+[20:25:20.437] |D| [load_var_exports]: 	NID 0x6C2224BA (NID_MODULE_INFO) at 0x803514DC
+[20:25:20.437] |I| [load_module::<lambda_2>::operator ()]: Module SceLibc (at "vs0:sys/external/libc.suprx") loaded
+[20:25:20.437] |I| [load_module]: Loading module "vs0:sys/external/libfios2.suprx"
+[20:25:20.439] |T| [load_self]: ELF Header: e_type: 0xFE04, e_machine: 0x28, e_version: 0x1, e_entry: 0x23F08, e_phoff: 0x34, e_shoff: 0x0, e_flags: 0x5000000, e_ehsize: 0x34, e_phentsize: 0x20, e_phnum: 0x5, e_shentsize: 0x0, e_shnum: 0x0, e_shstrndx: 0x0
+[20:25:20.439] |I| [load_self]: vs0:sys/external/libfios2.suprx: Skipping special segment 0x6FFFFF01...
+[20:25:20.439] |I| [load_self]: Loaded module segment 0 @ [0x8036A000 - 0x80396CBF / 0x81000000] (size: 0x0002CCBF) of module vs0:sys/external/libfios2.suprx
+[20:25:20.439] |I| [load_self]: Loaded module segment 1 @ [0x80397000 - 0x8039C255 / 0x8102D000] (size: 0x00005255) of module vs0:sys/external/libfios2.suprx
+[20:25:20.439] |I| [load_self]: Linking SELF vs0:sys/external/libfios2.suprx...
+[20:25:20.439] |D| [load_var_exports]: 	NID 0x936C8A78 (SYSLYB) at 0x80396BC8
+[20:25:20.439] |D| [load_var_exports]: 	NID 0x6C2224BA (NID_MODULE_INFO) at 0x8038DF08
+[20:25:20.439] |I| [load_module::<lambda_2>::operator ()]: Module SceLibFios2 (at "vs0:sys/external/libfios2.suprx") loaded
+[20:25:20.439] |I| [load_module]: Loading module "vs0:sys/external/libSceFt2.suprx"
+[20:25:20.442] |T| [load_self]: ELF Header: e_type: 0xFE04, e_machine: 0x28, e_version: 0x1, e_entry: 0x3BF10, e_phoff: 0x34, e_shoff: 0x0, e_flags: 0x5000000, e_ehsize: 0x34, e_phentsize: 0x20, e_phnum: 0x3, e_shentsize: 0x0, e_shnum: 0x0, e_shstrndx: 0x0
+[20:25:20.442] |I| [load_self]: Loaded module segment 0 @ [0x8039D000 - 0x803EDF04 / 0x81000000] (size: 0x00050F04) of module vs0:sys/external/libSceFt2.suprx
+[20:25:20.442] |I| [load_self]: Loaded module segment 1 @ [0x803EE000 - 0x803EE2F4 / 0x81051000] (size: 0x000002F4) of module vs0:sys/external/libSceFt2.suprx
+[20:25:20.442] |I| [load_self]: Linking SELF vs0:sys/external/libSceFt2.suprx...
+[20:25:20.442] |D| [load_var_exports]: 	NID 0x936C8A78 (SYSLYB) at 0x803D97DC
+[20:25:20.442] |D| [load_var_exports]: 	NID 0x6C2224BA (NID_MODULE_INFO) at 0x803D8F10
+[20:25:20.442] |I| [load_module::<lambda_2>::operator ()]: Module SceLibft2 (at "vs0:sys/external/libSceFt2.suprx") loaded
+[20:25:20.443] |I| [load_module]: Loading module "vs0:sys/external/libpvf.suprx"
+[20:25:20.443] |T| [load_self]: ELF Header: e_type: 0xFE04, e_machine: 0x28, e_version: 0x1, e_entry: 0xE300, e_phoff: 0x34, e_shoff: 0x0, e_flags: 0x5000000, e_ehsize: 0x34, e_phentsize: 0x20, e_phnum: 0x3, e_shentsize: 0x0, e_shnum: 0x0, e_shstrndx: 0x0
+[20:25:20.444] |I| [load_self]: Loaded module segment 0 @ [0x803EF000 - 0x803FEF14 / 0x81000000] (size: 0x0000FF14) of module vs0:sys/external/libpvf.suprx
+[20:25:20.444] |I| [load_self]: Loaded module segment 1 @ [0x803FF000 - 0x803FF008 / 0x81010000] (size: 0x00000008) of module vs0:sys/external/libpvf.suprx
+[20:25:20.444] |I| [load_self]: Linking SELF vs0:sys/external/libpvf.suprx...
+[20:25:20.444] |D| [load_var_exports]: 	NID 0x936C8A78 (SYSLYB) at 0x803FD710
+[20:25:20.444] |D| [load_var_exports]: 	NID 0x6C2224BA (NID_MODULE_INFO) at 0x803FD300
+[20:25:20.444] |I| [load_module::<lambda_2>::operator ()]: Module SceLibPvf (at "vs0:sys/external/libpvf.suprx") loaded
+[20:25:20.444] |D| [load_taihen_config]: taiHEN: no config.txt found
+[20:25:20.445] |I| [renderer::vulkan::PipelineCache::read_pipeline_cache]: Found pipeline cache, reading...
+[20:25:20.447] |I| [renderer::vulkan::PipelineCache::read_pipeline_cache]: Pipeline cache read and loaded
+[20:25:20.461] |D| [start_module]: Running module_start of library: SceSysmodule at address 0x80310CC9
+[20:25:20.536] |W| [export_ksceKernelRegisterProcEventHandler::<lambda_1>::operator ()]: Stubbed ksceKernelRegisterProcEventHandler import called. (Immediately run create and start callbacks on current thread)
+[20:25:20.536] |I| [start_module]: Module SceSysmodule (at "os0:kd/sysmodule.skprx") module_start returned 0x0
+[20:25:20.537] |D| [start_module]: Running module_start of library: SceLibc at address 0x80315871
+[20:25:20.554] |T| [open_file]: sceKernelGetStdin: Opening terminal tty0:
+[20:25:20.554] |T| [open_file]: sceKernelGetStdout: Opening terminal tty0:
+[20:25:20.554] |T| [open_file]: sceKernelGetStderr: Opening terminal tty0:
+[20:25:20.564] |I| [start_module]: Module SceLibc (at "vs0:sys/external/libc.suprx") module_start returned 0x0
+[20:25:20.565] |D| [start_module]: Running module_start of library: SceLibFios2 at address 0x8036A001
+[20:25:20.581] |W| [export_sceKernelGetProcessId::<lambda_1>::operator ()]: Stubbed sceKernelGetProcessId import called. (pid: 1)
+[20:25:20.581] |I| [start_module]: Module SceLibFios2 (at "vs0:sys/external/libfios2.suprx") module_start returned 0x0
+[20:25:20.582] |D| [app::AppSessionController::set_phase]: App session phase: Launching -> Running
+[20:25:20.583] |I| [MainWindow::boot_game_once]: Game started: MHGU Vita AVC Probe0007 (MHGU00071)
+[20:25:20.584] |I| [renderer::vulkan::VKState::precompile_shader]: Program Compiled 1/4
+[20:25:20.585] |D| [overlay::font::initialize_codepage::<lambda_1>::operator ()]: Overlay font: loaded 'C:/WINDOWS/Fonts/Arial.ttf' (index 0) for character 0x50 (codepage 0)
+[20:25:20.595] |D| [overlay::font::initialize_codepage::<lambda_1>::operator ()]: Overlay font: loaded 'C:/WINDOWS/Fonts/Arial.ttf' (index 0) for character 0x31 (codepage 0)
+[20:25:20.601] |D| [overlay::font::initialize_codepage::<lambda_1>::operator ()]: Overlay font: loaded 'C:/WINDOWS/Fonts/Arial.ttf' (index 0) for character 0x32 (codepage 0)
+[20:25:20.616] |I| [renderer::vulkan::VKState::precompile_shader]: Program Compiled 2/4
+[20:25:20.618] |I| [renderer::vulkan::VKState::precompile_shader]: Program Compiled 3/4
+[20:25:20.618] |I| [renderer::vulkan::VKState::precompile_shader]: Program Compiled 4/4
+[20:25:20.661] |I| [export_sceIoOpen]: Opening file: tty0:
+[20:25:20.661] |T| [open_file]: sceIoOpen: Opening terminal tty0:
+[20:25:20.661] |I| [export_sceIoOpen]: Opening file: tty0:
+[20:25:20.661] |T| [open_file]: sceIoOpen: Opening terminal tty0:
+[20:25:20.661] |I| [export_sceIoOpen]: Opening file: tty0:
+[20:25:20.661] |T| [open_file]: sceIoOpen: Opening terminal tty0:
+[20:25:20.670] |I| [export_sceIoOpen]: Opening file: ux0:/data/mhxx/avc-abi-probe-v7.log
+[20:25:20.670] |T| [open_file]: sceIoOpen: Opening file ux0:/data/mhxx/avc-abi-probe-v7.log (ux0:/data/mhxx/avc-abi-probe-v7.log), fd: 0x6
+[20:25:20.674] |I| [export_sceIoOpen]: Opening file: ux0:/data/mhxx/data/native/probe-avc-v1/catalog.bin
+[20:25:20.675] |T| [open_file]: sceIoOpen: Opening file ux0:/data/mhxx/data/native/probe-avc-v1/catalog.bin (ux0:/data/mhxx/data/native/probe-avc-v1/catalog.bin), fd: 0x7
+[20:25:20.681] |I| [export_sceIoOpen]: Opening file: ux0:/data/mhxx/data/native/probe-avc-v1/clips/732272083262414af94f17118dce7f7946d4e5d753e503c53a71cec834f4afaf/clip.idx
+[20:25:20.682] |T| [open_file]: sceIoOpen: Opening file ux0:/data/mhxx/data/native/probe-avc-v1/clips/732272083262414af94f17118dce7f7946d4e5d753e503c53a71cec834f4afaf/clip.idx (ux0:/data/mhxx/data/native/probe-avc-v1/clips/732272083262414af94f17118dce7f7946d4e5d753e503c53a71cec834f4afaf/clip.idx), fd: 0x8
+[20:25:20.685] |I| [export_sceIoOpen]: Opening file: ux0:/data/mhxx/data/native/probe-avc-v1/clips/732272083262414af94f17118dce7f7946d4e5d753e503c53a71cec834f4afaf/video.h264
+[20:25:20.685] |T| [open_file]: sceIoOpen: Opening file ux0:/data/mhxx/data/native/probe-avc-v1/clips/732272083262414af94f17118dce7f7946d4e5d753e503c53a71cec834f4afaf/video.h264 (ux0:/data/mhxx/data/native/probe-avc-v1/clips/732272083262414af94f17118dce7f7946d4e5d753e503c53a71cec834f4afaf/video.h264), fd: 0x9
+[20:25:20.686] |I| [export_sceIoOpen]: Opening file: ux0:/data/mhxx/data/native/probe-avc-v1/clips/732272083262414af94f17118dce7f7946d4e5d753e503c53a71cec834f4afaf/audio.aac
+[20:25:20.686] |T| [open_file]: sceIoOpen: Opening file ux0:/data/mhxx/data/native/probe-avc-v1/clips/732272083262414af94f17118dce7f7946d4e5d753e503c53a71cec834f4afaf/audio.aac (ux0:/data/mhxx/data/native/probe-avc-v1/clips/732272083262414af94f17118dce7f7946d4e5d753e503c53a71cec834f4afaf/audio.aac), fd: 0xA
+[20:25:20.777] |W| [export_sceGxmMapFragmentUsseMemory::<lambda_1>::operator ()]: Stubbed sceGxmMapFragmentUsseMemory import called. (always return success)
+[20:25:20.803] |W| [export_sceGxmMapVertexUsseMemory::<lambda_1>::operator ()]: Stubbed sceGxmMapVertexUsseMemory import called. (always return success)
+[20:25:20.817] |E| [export_sceAvcdecDecode]: Avcdec rgba output is not implemented
+[20:25:26.290] |I| [MainWindow::on_game_closed]: Game closed: MHGU Vita AVC Probe0007
+[20:25:26.290] |D| [app::AppSessionController::set_phase]: App session phase: Running -> Stopping
+[20:25:26.294] |I| [renderer::vulkan::PipelineCache::save_pipeline_cache]: Saving pipeline cache...
+[20:25:26.294] |I| [renderer::vulkan::PipelineCache::save_pipeline_cache]: Pipeline cache saved
+[20:25:26.304] |I| [renderer::vulkan::PipelineCache::set_async_compilation]: Asynchronous pipeline compilation is now disabled
+[20:25:26.339] |I| [export_library_init_taihen]: taiHEN: HLE module initialized
+[20:25:26.340] |D| [app::AppSessionController::set_phase]: App session phase: Stopping -> Idle

@@ -1,0 +1,37 @@
+{
+  "program": {
+    "path": "build/vita-vpk/avc-loop-probe-v8/MHGU-AVC-LoopProbe08.vpk",
+    "bytes": 96073,
+    "sha256": "05bd38fd642212c3df2ca190fa38cd16023a902f0cd6f94e2bda4c227a9e54c3"
+  },
+  "resources": {
+    "path": "build/vita-first-native-release-v1/avc-abi-probe-assets-v1/MHGU-AVC-ABI-Probe01-Resources.zip",
+    "bytes": 24501758,
+    "sha256": "d77b0cd799edd1fa62015f36a07d848321336846616a0eadf748e828ca526bd3"
+  },
+  "resourcesUnchanged": true,
+  "root": "ux0:/data/mhxx/data/native/probe-avc-v1",
+  "log": "ux0:/data/mhxx/avc-abi-probe-v8.log",
+  "titleID": "MHGU00071",
+  "otherSfoBytesUnchanged": true,
+  "sdkObjects": 6,
+  "elf": {
+    "bytes": 286840,
+    "path": "/root/MHGU-Vita/build/vita-avc-abi-probe-v8/sdk-v2/mhgu-avc-abi-probe-v8.elf",
+    "sha256": "c81224dd54d5ad6199d7482a169d12e7cc8b97cb6330d93301a8f966ba19a0bb"
+  },
+  "PSVExecuted": false,
+  "gameReady": false,
+  "v8Tests": {
+    "programStorage": "GXP copies now live in a 4096B USER_RW_UNCACHE block mapped for GPU READ (VS@0, FS@512); cached .bss arrays removed",
+    "depthSurface": "optional real S8D24 tiled depth surface, allocated/mapped/initialised with real rc; failure only skips W2",
+    "control": "W3 reserves both default uniform buffers but skips both SetUniformDataF, diagnostic only never published"
+  },
+  "readRules": {
+    "W1success": "program storage location implicated",
+    "W1failW2success": "depth surface implicated",
+    "bothFail": "neither, no new theory without evidence"
+  },
+  "staleArtifacts": "sdk-v1 build plus its inspect attempt predate the second authorised edit; retained, sdk-v2/self-v1 delivered",
+  "notClaimed": "picture, variant success, drain, color order, orientation, game readiness"
+}

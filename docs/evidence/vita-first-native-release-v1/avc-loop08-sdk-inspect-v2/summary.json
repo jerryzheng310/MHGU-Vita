@@ -1,0 +1,71 @@
+{
+  "objects": 6,
+  "compileAndLinkRc": 0,
+  "compilerWarnings": 0,
+  "linkWarnings": 0,
+  "elf": {
+    "bytes": 286840,
+    "path": "/root/MHGU-Vita/build/vita-avc-abi-probe-v8/sdk-v2/mhgu-avc-abi-probe-v8.elf",
+    "sha256": "c81224dd54d5ad6199d7482a169d12e7cc8b97cb6330d93301a8f966ba19a0bb"
+  },
+  "sources": [
+    {
+      "bytes": 84433,
+      "path": "src/platform/vita/avc_probe_main.c",
+      "role": "source",
+      "sha256": "25ffc89dfeb2c18263dcf9dbd7793465ba72a666c5372de2e1326e67290a1af7"
+    },
+    {
+      "bytes": 57885,
+      "path": "src/platform/vita/avc_probe_video.c",
+      "role": "source",
+      "sha256": "316c84828ab2d490cd6f5b5c1f526dab3fcb3f2650f36ad1c09a0d7326a74328"
+    },
+    {
+      "bytes": 25314,
+      "path": "src/platform/vita/movie_store.c",
+      "role": "source",
+      "sha256": "3322e815456aa85cead381784bb219b71be5ea5ff66a2bce7d0142ebe50a65de"
+    },
+    {
+      "bytes": 16429,
+      "path": "src/platform/vita/movie_catalog.c",
+      "role": "source",
+      "sha256": "3641c2178c5445794aed3cccd9724e58e971c49f31ff451830afc2f9e8c2bcf7"
+    },
+    {
+      "bytes": 19813,
+      "path": "src/platform/vita/native_gxm.c",
+      "role": "source",
+      "sha256": "99521d04add37fdfcceb2c25e33a8e095ef466d451c58a3678353012ed84fef9"
+    },
+    {
+      "bytes": 7159,
+      "path": "src/platform/vita/native_mutex.c",
+      "role": "source",
+      "sha256": "cf78c5f3c03a27f6f3d1110ff725388eade21f9e04604f7c59d9aa9d85335591"
+    }
+  ],
+  "staleBuildAttempt": "sdk-v1 and its inspect failed because a later authorised second edit changed the same file after that build; sdk-v2 is the delivered state, failed attempts retained",
+  "nmConfirms": {
+    "removedBssProgramArrays": true,
+    "bssSymbolsStillPresent": []
+  },
+  "edits": [
+    "depth ladder W1/W2/W3 with optional real S8D24 depth",
+    "program copies moved to 4096-byte USER_RW_UNCACHE block mapped GPU READ, VS@0 FS@512, BSS arrays removed",
+    "version strings v8"
+  ],
+  "premiseCorrections": [
+    "cached-vs-uncached was not a difference (sysmem.h:47-48)",
+    "worker checked allocation types instead of applying the stated premise"
+  ],
+  "acceptedRouteEvidence": "accepted v64 device log: same shader pair in_pos=0 in_uv=4, mvp=4 tint=4, drawRc=0x0 with a real S8D24 depth surface; accepted scene never uses a disabled depth surface",
+  "readRules": {
+    "W1success": "program storage location implicated",
+    "W1failW2success": "depth surface implicated",
+    "bothFail": "neither, no new theory without evidence"
+  },
+  "primaryLSP": "both changed C files clean",
+  "PSVExecuted": false
+}

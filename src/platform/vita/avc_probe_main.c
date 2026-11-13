@@ -88,7 +88,7 @@ extern int sceAvcdecDecodeAvailableSize(SceAvcdecCtrl *decoder);
  * re-entered with ngx_query here. */
 void rt_fatal_trace(void) __attribute__((noreturn));
 
-#define PROBE_LOG_PATH "ux0:/data/mhxx/avc-abi-probe-v7.log"
+#define PROBE_LOG_PATH "ux0:/data/mhxx/avc-abi-probe-v8.log"
 #define PROBE_ROOT "ux0:/data/mhxx/data/native/probe-avc-v1"
 #define PROBE_KEY "nativeNX/movie/movie05.mp4"
 
@@ -2097,7 +2097,7 @@ int main(void)
     if (log_open_exclusive() != 0) {
         return 1;
     }
-    log_printf("PROBE mhgu-avc-abi-probe-v7 started\n");
+    log_printf("PROBE mhgu-avc-abi-probe-v8 started\n");
     log_printf("BOUNDARY matrix_display_enabled=1 visual_confirm=none "
                "gxm_coexist_from_case_a=1 "
                "abc_probe_params_kept=1 gxm_owners_until_process_exit=1 "

@@ -19,8 +19,13 @@
 #define AVC_PREVIEW_UBUF_BYTES 0x4000u
 #define AVC_PREVIEW_USSE_BYTES 0x10000u
 #define AVC_PREVIEW_HOST_BYTES 0x10000u
+#define AVC_PREVIEW_DEPTH_BYTES \
+    (AVC_PROBE_VIDEO_WIDTH * AVC_PROBE_VIDEO_HEIGHT * 4u)
 #define AVC_PREVIEW_VERT_BYTES 0x1000u
 #define AVC_PREVIEW_INDEX_BYTES 0x1000u
+#define AVC_PREVIEW_PROG_BYTES 4096u
+#define AVC_PREVIEW_PROG_VS_OFFSET 0u
+#define AVC_PREVIEW_PROG_FS_OFFSET 512u
 #define AVC_PREVIEW_WAIT_SLICE_US 2000u
 
 /* Fixed probe geometry: 960*4 == 3840 byte rows, 960*544*4 == 2088960
@@ -71,6 +76,22 @@ typedef enum AvcPreviewTexMode {
     AVC_PREVIEW_TEX_V4_STRIDED_OTHERMEM = 4
 } AvcPreviewTexMode;
 
+/* Depth surface bound by an adopted draw.  W1/W3 use the SDK's disabled
+ * object; W2 and every later frame after a W2 adoption use the real S8D24
+ * tiled block, matching the accepted gxm_scene route. */
+typedef enum AvcPreviewDepthMode {
+    AVC_PREVIEW_DEPTH_DISABLED_OBJ = 0,
+    AVC_PREVIEW_DEPTH_REAL_S8D24 = 1
+} AvcPreviewDepthMode;
+
+typedef struct AvcPreviewVariant {
+    const char *name;
+    int tex_mode;
+    int depth_mode;
+    int adoptable;
+    int skip_uniform_write;
+} AvcPreviewVariant;
+
 typedef struct AvcPreviewState {
     int started;
     int failed;
@@ -88,6 +109,7 @@ typedef struct AvcPreviewState {
     SceGxmTexture tex;
     SceGxmColorSurface color[AVC_PREVIEW_SCANOUT_COUNT];
     SceGxmDepthStencilSurface depth_disabled;
+    SceGxmDepthStencilSurface depth;
     const SceGxmProgramParameter *mvp_param;
     const SceGxmProgramParameter *tint_param;
     unsigned int tex_unit;
@@ -98,6 +120,8 @@ typedef struct AvcPreviewState {
     AvcPreviewBlock ubuf;
     AvcPreviewBlock vusse;
     AvcPreviewBlock fusse;
+    AvcPreviewBlock depth_mem;
+    AvcPreviewBlock prog_mem;
     AvcPreviewBlock host;
     AvcPreviewHostAlloc host_alloc;
     unsigned int front;
@@ -106,6 +130,8 @@ typedef struct AvcPreviewState {
     int ladder_done;
     int tex_variant;
     int tex_ready;
+    int depth_real;
+    int depth_mode;
 } AvcPreviewState;
 
 static AvcPreviewState g_video;
@@ -113,13 +139,35 @@ static AvcPreviewState g_video;
 /* The generated GXP headers are plain byte arrays with no alignment
  * guarantee.  In the v4 standalone ELF the real VS landed at 0x810112f6 and
  * FS at 0x8101142a (mod 16 = 6 and 10), and hardware rejected the first VS
- * check with 0x805B0005 before any draw.  Keep one process-lifetime BSS copy
- * of the complete original bytes at chosen alignment 16 (a stable storage
+ * check with 0x805B0005 before any draw.  Keep one process-lifetime copy of
+ * the complete original bytes at chosen alignment 16 (a stable storage
  * alignment covering the basic 4/8/16 constraints, not an SDK-published
  * program alignment constant).  The real ProgramCheck rc below stays
- * authoritative. */
-static _Alignas(16) unsigned char g_prog_vs[sizeof(debug_ui_vs_gxp)];
-static _Alignas(16) unsigned char g_prog_fs[sizeof(debug_ui_fs_gxp)];
+ * authoritative.
+ *
+ * v8 W1 baseline: that copy now lives in the uncached, GPU-mapped memblock
+ * mhgu_avc_prog (USER_RW_UNCACHE, sceGxmMapMemory READ) instead of cached
+ * .bss.  ProgramCheck, ShaderPatcherRegisterProgram and CreateProgram are all
+ * CPU-side reads of the program bytes; sceGxmDraw is the first GPU-side read
+ * of them.  A memcpy into cached .bss without a cache clean can leave the GPU
+ * reading something other than the real copy, while the accepted scene
+ * registers .rodata program bytes written at load time (no dirty run-time
+ * cache lines).  v7 already excluded texture, texture layout and the CDRAM
+ * texture source, and psp2common/kernel/sysmem.h:47,48 shows every other
+ * GPU-visible block here is already uncached, so this cached program copy was
+ * the remaining structural difference.  VS at offset 0, FS at offset 512 of
+ * the same 4096-byte block: both 16-aligned, non-overlapping, and both
+ * programs (308 and 320 bytes) fit. */
+static_assert(AVC_PREVIEW_PROG_VS_OFFSET % 16u == 0u,
+              "program VS offset must stay 16-aligned");
+static_assert(AVC_PREVIEW_PROG_FS_OFFSET % 16u == 0u,
+              "program FS offset must stay 16-aligned");
+static_assert(sizeof(debug_ui_vs_gxp) <=
+                  AVC_PREVIEW_PROG_FS_OFFSET - AVC_PREVIEW_PROG_VS_OFFSET,
+              "VS bytes must not reach the FS offset");
+static_assert(AVC_PREVIEW_PROG_FS_OFFSET + sizeof(debug_ui_fs_gxp) <=
+                  AVC_PREVIEW_PROG_BYTES,
+              "FS bytes must fit the program block");
 static int g_prog_backing_ready;
 
 static void avc_display_queue_cb(const void *data)
@@ -294,7 +342,8 @@ static void avc_host_free(void *user, void *mem)
  * during the ladder and then reused; the caller decides whether the result is
  * publishable.  A real failure keeps the original scene-abort log and never
  * becomes a synthetic success. */
-static int avc_scene_draw(unsigned int draw, int tex_mode, int trace,
+static int avc_scene_draw(unsigned int draw, int tex_mode, int depth_mode,
+                          int skip_uniform_write, int trace,
                           const char **out_stage, int *out_end_rc)
 {
     static const float mvp[16] = {
@@ -389,8 +438,11 @@ static int avc_scene_draw(unsigned int draw, int tex_mode, int trace,
     if (out_stage != NULL) {
         *out_stage = stage;
     }
-    rc = sceGxmBeginScene(g_video.ctx, 0u, g_video.rt, NULL, NULL, NULL,
-                          &g_video.color[draw], &g_video.depth_disabled);
+    rc = sceGxmBeginScene(
+        g_video.ctx, 0u, g_video.rt, NULL, NULL, NULL, &g_video.color[draw],
+        (depth_mode == AVC_PREVIEW_DEPTH_REAL_S8D24 && g_video.depth_real)
+            ? &g_video.depth
+            : &g_video.depth_disabled);
     if (trace) {
         avc_vlog("PLAY ladder begin-scene scanout=%u rc=0x%08X", draw,
                  (unsigned int)rc);
@@ -400,6 +452,21 @@ static int avc_scene_draw(unsigned int draw, int tex_mode, int trace,
     }
     if (rc != 0) {
         return rc;
+    }
+    if (depth_mode == AVC_PREVIEW_DEPTH_REAL_S8D24 && g_video.depth_real) {
+        /* Same calibration-triangle depth state as accepted gxm_scene
+         * (gxm_scene.c:2825-2840): depth test always passes and writes off. */
+        sceGxmSetFrontDepthFunc(g_video.ctx, SCE_GXM_DEPTH_FUNC_ALWAYS);
+        sceGxmSetBackDepthFunc(g_video.ctx, SCE_GXM_DEPTH_FUNC_ALWAYS);
+        sceGxmSetFrontDepthWriteEnable(g_video.ctx,
+                                       SCE_GXM_DEPTH_WRITE_DISABLED);
+        sceGxmSetBackDepthWriteEnable(g_video.ctx,
+                                      SCE_GXM_DEPTH_WRITE_DISABLED);
+        if (trace) {
+            avc_vlog("PLAY ladder depth-state mode=REAL_S8D24 "
+                     "front_back_func=ALWAYS front_back_write=DISABLED "
+                     "source=gxm_scene.c:2825-2840 calibration_tri");
+        }
     }
 
     sceGxmSetVertexProgram(g_video.ctx, g_video.vp);
@@ -432,12 +499,20 @@ static int avc_scene_draw(unsigned int draw, int tex_mode, int trace,
     if (out_stage != NULL) {
         *out_stage = stage;
     }
-    rc = sceGxmSetUniformDataF(vbuf, g_video.mvp_param, 0u, 16u, mvp);
-    if (trace) {
-        avc_vlog("PLAY ladder stage=%s rc=0x%08X", stage, (unsigned int)rc);
-    }
-    if (rc != 0) {
-        goto scene_failed;
+    if (skip_uniform_write) {
+        if (trace) {
+            avc_vlog("PLAY ladder stage=%s skipped=1 "
+                     "reason=W3_no_uniform_write", stage);
+        }
+    } else {
+        rc = sceGxmSetUniformDataF(vbuf, g_video.mvp_param, 0u, 16u, mvp);
+        if (trace) {
+            avc_vlog("PLAY ladder stage=%s rc=0x%08X", stage,
+                     (unsigned int)rc);
+        }
+        if (rc != 0) {
+            goto scene_failed;
+        }
     }
 
     stage = "reserve-fragment";
@@ -464,12 +539,20 @@ static int avc_scene_draw(unsigned int draw, int tex_mode, int trace,
     if (out_stage != NULL) {
         *out_stage = stage;
     }
-    rc = sceGxmSetUniformDataF(fbuf, g_video.tint_param, 0u, 4u, tint);
-    if (trace) {
-        avc_vlog("PLAY ladder stage=%s rc=0x%08X", stage, (unsigned int)rc);
-    }
-    if (rc != 0) {
-        goto scene_failed;
+    if (skip_uniform_write) {
+        if (trace) {
+            avc_vlog("PLAY ladder stage=%s skipped=1 "
+                     "reason=W3_no_uniform_write", stage);
+        }
+    } else {
+        rc = sceGxmSetUniformDataF(fbuf, g_video.tint_param, 0u, 4u, tint);
+        if (trace) {
+            avc_vlog("PLAY ladder stage=%s rc=0x%08X", stage,
+                     (unsigned int)rc);
+        }
+        if (rc != 0) {
+            goto scene_failed;
+        }
     }
 
     stage = "set-vertex-stream";
@@ -808,6 +891,66 @@ int avc_probe_video_start(AvcProbeVideoLogFn log_fn)
     g_video.host_alloc.size = (size_t)g_video.host.bytes;
     g_video.host_alloc.used = 0u;
 
+    /* Required, unlike the optional depth block below: the GXP programs are the
+     * only program storage now and there is no fallback.  A failed alloc/map
+     * records the real rc and keeps the owner retained here; the block is then
+     * never unmapped or freed ahead of process exit. */
+    rc = avc_block_alloc(&g_video.prog_mem, "mhgu_avc_prog",
+                         SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+                         AVC_PREVIEW_PROG_BYTES, "prog");
+    if (rc != 0) {
+        return avc_fail("prog-alloc", rc);
+    }
+    rc = avc_block_map(&g_video.prog_mem, SCE_GXM_MEMORY_ATTRIB_READ, "prog");
+    if (rc != 0) {
+        return avc_fail("prog-map", rc);
+    }
+
+    /* Optional real depth: every failure here is logged with its real SDK rc,
+     * leaves depth_real=0, keeps the owner retained, and does not abort the
+     * presenter.  Only W2 then skips. */
+    rc = avc_block_alloc(&g_video.depth_mem, "mhgu_avc_depth",
+                         SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+                         AVC_PREVIEW_DEPTH_BYTES, "depth");
+    if (rc != 0) {
+        avc_vlog("PLAY depth-real alloc-fail rc=0x%08X depth_real=0 "
+                 "owner_retained=1 presenter_continue=1",
+                 (unsigned int)rc);
+    } else {
+        rc = avc_block_map(&g_video.depth_mem,
+                           (SceGxmMemoryAttribFlags)(
+                               SCE_GXM_MEMORY_ATTRIB_READ |
+                               SCE_GXM_MEMORY_ATTRIB_WRITE),
+                           "depth");
+        if (rc != 0) {
+            avc_vlog("PLAY depth-real map-fail rc=0x%08X depth_real=0 "
+                     "owner_retained=1 presenter_continue=1",
+                     (unsigned int)rc);
+        } else {
+            rc = sceGxmDepthStencilSurfaceInit(
+                &g_video.depth, SCE_GXM_DEPTH_STENCIL_FORMAT_S8D24,
+                SCE_GXM_DEPTH_STENCIL_SURFACE_TILED, AVC_PROBE_VIDEO_WIDTH,
+                g_video.depth_mem.base, NULL);
+            avc_vlog("PLAY depth-real surface format=S8D24 tiled stride=%u "
+                     "bytes=%u base=0x%08X rc=0x%08X",
+                     (unsigned int)AVC_PROBE_VIDEO_WIDTH,
+                     (unsigned int)AVC_PREVIEW_DEPTH_BYTES,
+                     (unsigned int)(uintptr_t)g_video.depth_mem.base,
+                     (unsigned int)rc);
+            if (rc != 0) {
+                avc_vlog("PLAY depth-real init-fail rc=0x%08X depth_real=0 "
+                         "owner_retained=1 presenter_continue=1",
+                         (unsigned int)rc);
+            } else {
+                sceGxmDepthStencilSurfaceSetBackgroundDepth(&g_video.depth,
+                                                            1.0f);
+                g_video.depth_real = 1;
+                avc_vlog("PLAY depth-real ready=1 background=1.0 "
+                         "depth_real=1 owner_until_exit=1");
+            }
+        }
+    }
+
     for (i = 0u; i < AVC_PREVIEW_SCANOUT_COUNT; i++) {
         rc = sceGxmColorSurfaceInit(
             &g_video.color[i], SCE_GXM_COLOR_FORMAT_A8B8G8R8,
@@ -864,15 +1007,27 @@ int avc_probe_video_start(AvcProbeVideoLogFn log_fn)
         return avc_fail("patcher-create", rc);
     }
 
+    /* One-time copy into the two 16-aligned slots of the mapped block; start is
+     * one-shot (a failed start sets g_video.failed and never re-enters here),
+     * so the copy happens once per process, not once per draw. */
     if (!g_prog_backing_ready) {
-        memcpy(g_prog_vs, debug_ui_vs_gxp, sizeof(debug_ui_vs_gxp));
-        memcpy(g_prog_fs, debug_ui_fs_gxp, sizeof(debug_ui_fs_gxp));
+        memcpy((unsigned char *)g_video.prog_mem.base +
+                   (size_t)AVC_PREVIEW_PROG_VS_OFFSET,
+               debug_ui_vs_gxp, sizeof(debug_ui_vs_gxp));
+        memcpy((unsigned char *)g_video.prog_mem.base +
+                   (size_t)AVC_PREVIEW_PROG_FS_OFFSET,
+               debug_ui_fs_gxp, sizeof(debug_ui_fs_gxp));
         g_prog_backing_ready = 1;
     }
-    vs_prog = (const SceGxmProgram *)(const void *)g_prog_vs;
-    fs_prog = (const SceGxmProgram *)(const void *)g_prog_fs;
+    vs_prog = (const SceGxmProgram *)(const void *)
+        ((const unsigned char *)g_video.prog_mem.base +
+         (size_t)AVC_PREVIEW_PROG_VS_OFFSET);
+    fs_prog = (const SceGxmProgram *)(const void *)
+        ((const unsigned char *)g_video.prog_mem.base +
+         (size_t)AVC_PREVIEW_PROG_FS_OFFSET);
     avc_vlog("PLAY program-backing chosen_alignment=16 "
-             "storage=bss_process_lifetime sdk_public_alignment_constant=none "
+             "storage=uncached_mapped_memblock gpu_map=READ "
+             "changed_from_v3_to_v8=1 sdk_public_alignment_constant=none "
              "vs_src=0x%08X vs_base=0x%08X vs_bytes=%u vs_mod16=%u "
              "vs_byte_equal=%d",
              (unsigned int)(uintptr_t)(const void *)debug_ui_vs_gxp,
@@ -881,7 +1036,8 @@ int avc_probe_video_start(AvcProbeVideoLogFn log_fn)
              (unsigned int)((uintptr_t)(const void *)vs_prog & 15u),
              (memcmp(vs_prog, debug_ui_vs_gxp, sizeof(debug_ui_vs_gxp)) == 0));
     avc_vlog("PLAY program-backing chosen_alignment=16 "
-             "storage=bss_process_lifetime sdk_public_alignment_constant=none "
+             "storage=uncached_mapped_memblock gpu_map=READ "
+             "changed_from_v3_to_v8=1 sdk_public_alignment_constant=none "
              "fs_src=0x%08X fs_base=0x%08X fs_bytes=%u fs_mod16=%u "
              "fs_byte_equal=%d",
              (unsigned int)(uintptr_t)(const void *)debug_ui_fs_gxp,
@@ -1094,6 +1250,12 @@ int avc_probe_video_start(AvcProbeVideoLogFn log_fn)
     avc_vlog("PLAY staging=USER_RW_UNCACHE gxm_map=READ bytes=%u "
              "decoder_gpu_map=0 cpu_decode=0 cpu_csc=0 cpu_scale=0",
              (unsigned int)AVC_PROBE_VIDEO_FRAME_BYTES);
+    avc_vlog("PLAY cache-contract gpu_visible=0x0C208060(="
+             "SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,unchanged_from_v7) "
+             "host=0x0C20D060(=USER_RW) scanout=CDRAM(0x09408060) "
+             "source=psp2common/kernel/sysmem.h:47,48 v7_log_types");
+    avc_vlog("PLAY cache-contract-note block_types_unchanged_since_v7=1 "
+             "not_a_new_attempt=1");
     avc_vlog("PLAY viewport offset=(480,272) scale=(480,272) z=(0.5,0.5) "
              "top_ndc_y=-540/544 bottom_ndc_y=+540/544 uv_top=0 "
              "uv_bottom=540/544 visible_rows=540 bars=2px");
@@ -1104,55 +1266,74 @@ int avc_probe_video_start(AvcProbeVideoLogFn log_fn)
     return AVC_PROBE_VIDEO_OK;
 }
 
+/* One-shot ladder: same three variants, names and order as v7.  W1 is named
+ * "baseline" rather than after a cache type because the program block above is
+ * uncached for every variant now, so a cache-type name would misdescribe it;
+ * the only thing W1 turns off is the depth surface.  How to read the result:
+ *   W1 succeeds           -> the program storage location was the cause (the
+ *                            remaining structural delta vs accepted scene);
+ *   W1 fails, W2 succeeds -> the depth surface was the cause;
+ *   both fail             -> neither program storage nor depth is the cause;
+ *                            do not promote another theory without evidence. */
 static int avc_ladder_run(unsigned int draw)
 {
-    static const char *const names[4] = {
-        "V1_strided_tex",
-        "V2_no_tex",
-        "V3_linear_tex",
-        "V4_strided_othermem"
-    };
-    static const int modes[4] = {
-        AVC_PREVIEW_TEX_V1_STRIDED,
-        AVC_PREVIEW_TEX_V2_NONE,
-        AVC_PREVIEW_TEX_V3_LINEAR,
-        AVC_PREVIEW_TEX_V4_STRIDED_OTHERMEM
+    static const AvcPreviewVariant variants[3] = {
+        {"W1_baseline_disabled_depth", AVC_PREVIEW_TEX_V1_STRIDED,
+         AVC_PREVIEW_DEPTH_DISABLED_OBJ, 1, 0},
+        {"W2_real_depth", AVC_PREVIEW_TEX_V1_STRIDED,
+         AVC_PREVIEW_DEPTH_REAL_S8D24, 1, 0},
+        {"W3_no_uniform_write", AVC_PREVIEW_TEX_V1_STRIDED,
+         AVC_PREVIEW_DEPTH_DISABLED_OBJ, 0, 1}
     };
     unsigned int i;
     int last_rc = 0;
 
-    avc_vlog("PLAY ladder policy=once video_variants_only=1 "
-             "undocumented_rc=0x805B001F");
-    for (i = 0u; i < 4u; i++) {
+    avc_vlog("PLAY ladder policy=once video_variants=3 "
+             "undocumented_rc=0x805B001F cache_types=unchanged_from_v7");
+    for (i = 0u; i < 3u; i++) {
+        const AvcPreviewVariant *variant = &variants[i];
         const char *stage = NULL;
         int end_rc = 0;
-        int rc = avc_scene_draw(draw, modes[i], 1, &stage, &end_rc);
+        int rc;
+
+        if (variant->depth_mode == AVC_PREVIEW_DEPTH_REAL_S8D24 &&
+            !g_video.depth_real) {
+            avc_vlog("PLAY ladder variant=%s skipped=1 "
+                     "reason=depth_unavailable", variant->name);
+            continue;
+        }
+        rc = avc_scene_draw(draw, variant->tex_mode, variant->depth_mode,
+                            variant->skip_uniform_write, 1, &stage, &end_rc);
 
         avc_vlog("PLAY ladder variant=%s draw_rc=0x%08X end_rc=0x%08X",
-                 names[i], (unsigned int)rc, (unsigned int)end_rc);
+                 variant->name, (unsigned int)rc, (unsigned int)end_rc);
         if (rc != 0) {
             last_rc = rc;
             if (stage != NULL) {
                 avc_vlog("PLAY ladder variant=%s stage=%s first_rc=0x%08X",
-                         names[i], stage, (unsigned int)rc);
+                         variant->name, stage, (unsigned int)rc);
             }
             continue;
         }
-        if (i == 0u || i == 2u) {
-            g_video.tex_variant = modes[i];
+        if (variant->adoptable) {
+            g_video.tex_variant = variant->tex_mode;
+            g_video.depth_mode = variant->depth_mode;
             g_video.tex_ready = 1;
             g_video.ladder_done = 1;
-            avc_vlog("PLAY ladder-adopted variant=%s video_texture=1",
-                     names[i]);
+            avc_vlog("PLAY ladder-adopted variant=%s video_texture=1 "
+                     "depth_mode=%s", variant->name,
+                     variant->depth_mode == AVC_PREVIEW_DEPTH_REAL_S8D24
+                         ? "REAL_S8D24"
+                         : "DISABLED_OBJ");
             return AVC_PROBE_VIDEO_OK;
         }
         avc_vlog("PLAY ladder-diagnostic variant=%s diagnostic_only=1 "
-                 "publish=0 picture=not_video", names[i]);
+                 "publish=0 picture=not_video", variant->name);
     }
     g_video.ladder_done = 1;
-    avc_vlog("PLAY ladder-result adopted=none video_texture=0 variants=%u "
+    avc_vlog("PLAY ladder-result adopted=none video_texture=0 variants=3 "
              "display_disabled=1 no_retry=1 owner_retained=1 "
-             "last_rc=0x%08X", i, (unsigned int)last_rc);
+             "last_rc=0x%08X", (unsigned int)last_rc);
     return avc_fail("ladder", last_rc);
 }
 
@@ -1198,7 +1379,8 @@ int avc_probe_video_present(const void *rgba, uint32_t bytes)
             g_video.local_failure = 1;
             return avc_fail("adopted-variant", 0);
         }
-        rc = avc_scene_draw(draw, g_video.tex_variant, 0, &stage, &end_rc);
+        rc = avc_scene_draw(draw, g_video.tex_variant, g_video.depth_mode, 0,
+                            0, &stage, &end_rc);
         if (rc != 0) {
             return avc_fail(stage, rc);
         }
@@ -1299,7 +1481,9 @@ void avc_probe_video_shutdown(const char *reason)
     avc_vlog("PLAY retained_to_process_exit scanout0_uid=%d scanout1_uid=%d "
              "scanout_mapped=%d/%d context_borrowed=%d ctx=0x%08X "
              "staging_uid=%d staging_mapped=%d verts_uid=%d ubuf_uid=%d "
-             "vusse_uid=%d fusse_uid=%d patcher=0x%08X rt=0x%08X "
+             "vusse_uid=%d fusse_uid=%d depth_uid=%d depth_mapped=%d "
+             "prog_uid=%d prog_mapped=%d "
+             "depth_real=%d patcher=0x%08X rt=0x%08X "
              "not_freed=1 no_lcd_withdraw_claim=1",
              (int)g_video.scanout[0].uid, (int)g_video.scanout[1].uid,
              g_video.scanout[0].mapped, g_video.scanout[1].mapped,
@@ -1307,15 +1491,19 @@ void avc_probe_video_shutdown(const char *reason)
              (unsigned int)(uintptr_t)g_video.ctx, (int)g_video.staging.uid,
              g_video.staging.mapped, (int)g_video.verts.uid,
              (int)g_video.ubuf.uid, (int)g_video.vusse.uid,
-             (int)g_video.fusse.uid,
+             (int)g_video.fusse.uid, (int)g_video.depth_mem.uid,
+             g_video.depth_mem.mapped, (int)g_video.prog_mem.uid,
+             g_video.prog_mem.mapped, g_video.depth_real,
              (unsigned int)(uintptr_t)g_video.patcher,
              (unsigned int)(uintptr_t)g_video.rt);
     avc_vlog("PLAY retained-owned scanout0=%d scanout1=%d staging=%d "
-             "verts=%d indices=%d ubuf=%d vusse=%d fusse=%d host=%d",
+             "verts=%d indices=%d ubuf=%d vusse=%d fusse=%d host=%d "
+             "depth=%d prog=%d",
              g_video.scanout[0].owned, g_video.scanout[1].owned,
              g_video.staging.owned, g_video.verts.owned,
              g_video.indices.owned, g_video.ubuf.owned,
-             g_video.vusse.owned, g_video.fusse.owned, g_video.host.owned);
+             g_video.vusse.owned, g_video.fusse.owned, g_video.host.owned,
+             g_video.depth_mem.owned, g_video.prog_mem.owned);
     g_video.started = 0;
 }
 
