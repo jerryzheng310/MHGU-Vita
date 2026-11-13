@@ -98,6 +98,18 @@ typedef struct AvcPreviewState {
 
 static AvcPreviewState g_video;
 
+/* The generated GXP headers are plain byte arrays with no alignment
+ * guarantee.  In the v4 standalone ELF the real VS landed at 0x810112f6 and
+ * FS at 0x8101142a (mod 16 = 6 and 10), and hardware rejected the first VS
+ * check with 0x805B0005 before any draw.  Keep one process-lifetime BSS copy
+ * of the complete original bytes at chosen alignment 16 (a stable storage
+ * alignment covering the basic 4/8/16 constraints, not an SDK-published
+ * program alignment constant).  The real ProgramCheck rc below stays
+ * authoritative. */
+static _Alignas(16) unsigned char g_prog_vs[sizeof(debug_ui_vs_gxp)];
+static _Alignas(16) unsigned char g_prog_fs[sizeof(debug_ui_fs_gxp)];
+static int g_prog_backing_ready;
+
 static void avc_display_queue_cb(const void *data)
 {
     (void)data;
@@ -592,8 +604,38 @@ int avc_probe_video_start(AvcProbeVideoLogFn log_fn)
         return avc_fail("patcher-create", rc);
     }
 
-    vs_prog = (const SceGxmProgram *)(const void *)debug_ui_vs_gxp;
-    fs_prog = (const SceGxmProgram *)(const void *)debug_ui_fs_gxp;
+    if (!g_prog_backing_ready) {
+        memcpy(g_prog_vs, debug_ui_vs_gxp, sizeof(debug_ui_vs_gxp));
+        memcpy(g_prog_fs, debug_ui_fs_gxp, sizeof(debug_ui_fs_gxp));
+        g_prog_backing_ready = 1;
+    }
+    vs_prog = (const SceGxmProgram *)(const void *)g_prog_vs;
+    fs_prog = (const SceGxmProgram *)(const void *)g_prog_fs;
+    avc_vlog("PLAY program-backing chosen_alignment=16 "
+             "storage=bss_process_lifetime sdk_public_alignment_constant=none "
+             "vs_src=0x%08X vs_base=0x%08X vs_bytes=%u vs_mod16=%u "
+             "vs_byte_equal=%d",
+             (unsigned int)(uintptr_t)(const void *)debug_ui_vs_gxp,
+             (unsigned int)(uintptr_t)(const void *)vs_prog,
+             (unsigned int)sizeof(debug_ui_vs_gxp),
+             (unsigned int)((uintptr_t)(const void *)vs_prog & 15u),
+             (memcmp(vs_prog, debug_ui_vs_gxp, sizeof(debug_ui_vs_gxp)) == 0));
+    avc_vlog("PLAY program-backing chosen_alignment=16 "
+             "storage=bss_process_lifetime sdk_public_alignment_constant=none "
+             "fs_src=0x%08X fs_base=0x%08X fs_bytes=%u fs_mod16=%u "
+             "fs_byte_equal=%d",
+             (unsigned int)(uintptr_t)(const void *)debug_ui_fs_gxp,
+             (unsigned int)(uintptr_t)(const void *)fs_prog,
+             (unsigned int)sizeof(debug_ui_fs_gxp),
+             (unsigned int)((uintptr_t)(const void *)fs_prog & 15u),
+             (memcmp(fs_prog, debug_ui_fs_gxp, sizeof(debug_ui_fs_gxp)) == 0));
+    if ((((uintptr_t)(const void *)vs_prog & 15u) != 0u) ||
+        (((uintptr_t)(const void *)fs_prog & 15u) != 0u) ||
+        memcmp(vs_prog, debug_ui_vs_gxp, sizeof(debug_ui_vs_gxp)) != 0 ||
+        memcmp(fs_prog, debug_ui_fs_gxp, sizeof(debug_ui_fs_gxp)) != 0) {
+        g_video.local_failure = 1;
+        return avc_fail("program-backing", 0);
+    }
     rc = sceGxmProgramCheck(vs_prog);
     avc_vlog("PLAY program-check vs=debug_ui_vs_gxp rc=0x%08X",
              (unsigned int)rc);

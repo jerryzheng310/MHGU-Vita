@@ -1,0 +1,98 @@
+{
+  "objects": 6,
+  "compileAndLinkRc": 0,
+  "compilerWarnings": 0,
+  "linkWarnings": 0,
+  "elf": {
+    "bytes": 283592,
+    "path": "/root/MHGU-Vita/build/vita-avc-abi-probe-v5/sdk-v1/mhgu-avc-abi-probe-v5.elf",
+    "sha256": "7c10b2702d75853c3aecbe57a858a5bf1a95c6a2d2894cec299b590d56576c71"
+  },
+  "sources": [
+    {
+      "bytes": 84433,
+      "path": "src/platform/vita/avc_probe_main.c",
+      "role": "source",
+      "sha256": "03dfea965c9143ef5ed2555e54d703d8606d86916f8515b09707277805b5c92b"
+    },
+    {
+      "bytes": 38213,
+      "path": "src/platform/vita/avc_probe_video.c",
+      "role": "source",
+      "sha256": "93ba43aa5c182b7e4d1d4be70d4f6e9627d44ea28dadba4fb62c55e6bd1bf520"
+    },
+    {
+      "bytes": 25314,
+      "path": "src/platform/vita/movie_store.c",
+      "role": "source",
+      "sha256": "3322e815456aa85cead381784bb219b71be5ea5ff66a2bce7d0142ebe50a65de"
+    },
+    {
+      "bytes": 16429,
+      "path": "src/platform/vita/movie_catalog.c",
+      "role": "source",
+      "sha256": "3641c2178c5445794aed3cccd9724e58e971c49f31ff451830afc2f9e8c2bcf7"
+    },
+    {
+      "bytes": 19813,
+      "path": "src/platform/vita/native_gxm.c",
+      "role": "source",
+      "sha256": "99521d04add37fdfcceb2c25e33a8e095ef466d451c58a3678353012ed84fef9"
+    },
+    {
+      "bytes": 7159,
+      "path": "src/platform/vita/native_mutex.c",
+      "role": "source",
+      "sha256": "cf78c5f3c03a27f6f3d1110ff725388eade21f9e04604f7c59d9aa9d85335591"
+    }
+  ],
+  "symbols": {
+    "debug_ui_fs_gxp": {
+      "address": 2164332256,
+      "addressHex": "810116e0",
+      "bytes": 320,
+      "type": "r",
+      "line": "810116e0 00000140 r debug_ui_fs_gxp"
+    },
+    "debug_ui_vs_gxp": {
+      "address": 2164331944,
+      "addressHex": "810115a8",
+      "bytes": 308,
+      "type": "r",
+      "line": "810115a8 00000134 r debug_ui_vs_gxp"
+    },
+    "g_prog_fs": {
+      "address": 2167032288,
+      "addressHex": "812a49e0",
+      "bytes": 320,
+      "type": "b",
+      "line": "812a49e0 00000140 b g_prog_fs"
+    },
+    "g_prog_vs": {
+      "address": 2167031968,
+      "addressHex": "812a48a0",
+      "bytes": 308,
+      "type": "b",
+      "line": "812a48a0 00000134 b g_prog_vs"
+    }
+  },
+  "gxp": [
+    {
+      "name": "debug_ui_vs_gxp",
+      "bytes": 308,
+      "sha256": "c54bb84083723eb9c67950bf59804a88797a6fc2f93b45a5979e6822be9e0702",
+      "originalByteExact": true
+    },
+    {
+      "name": "debug_ui_fs_gxp",
+      "bytes": 320,
+      "sha256": "68adc6812e55380da1b3ff314a2196bddd93397b39f13e4764b6cd632c85d2d3",
+      "originalByteExact": true
+    }
+  ],
+  "PSVExecuted": false,
+  "originalGraphicsFrozen": true,
+  "primaryLSP": "both changedC clean",
+  "review": "parent inspected actual backing code: persistent16alignedBSS, whole308/320copy once, bytecompare&addressguard fail-local, original real Check/Register/FindParameter same typed pointers, no shaderbyte/callgeometry/owner changes",
+  "limits": "SDK exposes alignmenterror but no publicprogram-minimum16constant; chosen16 is remedy, nativeCheck & visuals pending hardware; no loop/game acceptance"
+}

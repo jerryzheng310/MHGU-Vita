@@ -1,0 +1,66 @@
+{
+  "source": "debug/avc-abi-probe-v4.log",
+  "bytes": 283733,
+  "mtime_ns": 1794562230004112710,
+  "sha256": "29254b6b12a2a4fdecb08312ee13527a4a0f4fad0f0b990600ab64550d879b12",
+  "gpuFailure": [
+    "PLAY program-check vs=debug_ui_vs_gxp rc=0x805B0005",
+    "PLAY error stage=program-check-vs rc=0x805B0005 owner_retained=1 no_fake_success=1",
+    "MATRIX display-error why=case-out-ready rc=4 last_sdk_rc=0x805B0005 started=0 failed=1 disabled=1 no_fake_draw=1 abc_measure_continue=1 owner=process_exit"
+  ],
+  "SDKError": "SCE_GXM_ERROR_INVALID_ALIGNMENT=0x805B0005 gxm.h:24",
+  "elf": {
+    "path": "build/vita-avc-abi-probe-v4/sdk-v2/mhgu-avc-abi-probe-v4.elf",
+    "sha256": "6294bd18ac107b62a229f7e5c1207d13f7e9820a24ba05bb32bbe57c093771ef",
+    "nmArgv": [
+      "/usr/local/vitasdk/bin/arm-vita-eabi-nm",
+      "-S",
+      "--defined-only",
+      "build/vita-avc-abi-probe-v4/sdk-v2/mhgu-avc-abi-probe-v4.elf"
+    ],
+    "nmRc": 0,
+    "symbols": [
+      {
+        "name": "debug_ui_fs_gxp",
+        "addressHex": "8101142a",
+        "bytes": 320,
+        "alignmentResidue16": 10,
+        "line": "8101142a 00000140 r debug_ui_fs_gxp"
+      },
+      {
+        "name": "debug_ui_vs_gxp",
+        "addressHex": "810112f6",
+        "bytes": 308,
+        "alignmentResidue16": 6,
+        "line": "810112f6 00000134 r debug_ui_vs_gxp"
+      }
+    ]
+  },
+  "decodeCalls": 595,
+  "decodeErrors": [],
+  "pixelWriteProofs": 593,
+  "heartbeats": [
+    "HEARTBEAT case=A au=0 out=0 normal=0 zero=0 stop=0 stream_complete=1 elapsed_us=32544",
+    "HEARTBEAT case=A au=32 out=31 normal=31 zero=0 stop=0 stream_complete=1 elapsed_us=2060066",
+    "HEARTBEAT case=A au=64 out=63 normal=63 zero=0 stop=0 stream_complete=1 elapsed_us=4133421",
+    "HEARTBEAT case=A au=96 out=95 normal=95 zero=0 stop=0 stream_complete=1 elapsed_us=6168535",
+    "HEARTBEAT case=A au=128 out=127 normal=127 zero=0 stop=0 stream_complete=1 elapsed_us=8242495",
+    "HEARTBEAT case=A au=160 out=159 normal=159 zero=0 stop=0 stream_complete=1 elapsed_us=10290619",
+    "HEARTBEAT case=A au=192 out=191 normal=191 zero=0 stop=0 stream_complete=1 elapsed_us=12370711",
+    "HEARTBEAT case=A au=224 out=223 normal=223 zero=0 stop=0 stream_complete=1 elapsed_us=14430841",
+    "HEARTBEAT case=A au=256 out=255 normal=255 zero=0 stop=0 stream_complete=1 elapsed_us=16507427",
+    "HEARTBEAT case=A au=288 out=287 normal=287 zero=0 stop=0 stream_complete=1 elapsed_us=18560930",
+    "HEARTBEAT case=A au=320 out=319 normal=319 zero=0 stop=0 stream_complete=1 elapsed_us=20628291",
+    "HEARTBEAT case=A au=352 out=351 normal=351 zero=0 stop=0 stream_complete=1 elapsed_us=22695396",
+    "HEARTBEAT case=A au=384 out=383 normal=383 zero=0 stop=0 stream_complete=1 elapsed_us=24768072",
+    "HEARTBEAT case=A au=416 out=415 normal=415 zero=0 stop=0 stream_complete=1 elapsed_us=26858663",
+    "HEARTBEAT case=A au=448 out=447 normal=447 zero=0 stop=0 stream_complete=1 elapsed_us=28917918",
+    "HEARTBEAT case=A au=480 out=479 normal=479 zero=0 stop=0 stream_complete=1 elapsed_us=30986207",
+    "HEARTBEAT case=A au=512 out=511 normal=511 zero=0 stop=0 stream_complete=1 elapsed_us=33021385",
+    "HEARTBEAT case=A au=544 out=543 normal=543 zero=0 stop=0 stream_complete=1 elapsed_us=35317832",
+    "HEARTBEAT case=A au=576 out=575 normal=575 zero=0 stop=0 stream_complete=1 elapsed_us=37589348"
+  ],
+  "hasProbeDone": false,
+  "observed": "GPU startup reached VS ProgramCheck but failed alignment before anyDraw; independent AVC measurements continue. Not decoder failure, not actual visual success.",
+  "scope": "only standalone renderer backing alignment, no GXP byte edits/no accepted renderer changes; no readiness claim"
+}
