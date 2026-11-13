@@ -82,11 +82,22 @@
 #define MOVIE_SLOTS 32u
 
 #define MOVIE_STATUS_OK 0u
-#define MOVIE_STATUS_STATE 1000u
-#define MOVIE_STATUS_SEEK_EOS 1002u
-#define MOVIE_STATUS_FORMAT 1006u
-#define MOVIE_STATUS_NO_SAMPLE 2000u
-#define MOVIE_STATUS_READ_ERROR 5007u
+#define MOVIE_STATUS_STATE 0x1000u
+#define MOVIE_STATUS_SEEK_EOS 0x1002u
+#define MOVIE_STATUS_FORMAT 0x1006u
+#define MOVIE_STATUS_NO_SAMPLE 0x2000u
+#define MOVIE_STATUS_READ_ERROR 0x5007u
+
+// Wire-protocol value invariants: these are the exact status codes produced by
+// the original library (see docs/evidence/vita-first-native-release-v1/
+// movie-extractor-plt-v1/fn-336e00.asm).  Keep them hexadecimal so a dropped
+// 0x prefix cannot silently turn 0x1000 into decimal 1000 again.
+_Static_assert(MOVIE_STATUS_OK == 0x0u, "movie wire status OK must be 0x0");
+_Static_assert(MOVIE_STATUS_STATE == 0x1000u, "movie wire status STATE must be 0x1000");
+_Static_assert(MOVIE_STATUS_SEEK_EOS == 0x1002u, "movie wire status SEEK_EOS must be 0x1002");
+_Static_assert(MOVIE_STATUS_FORMAT == 0x1006u, "movie wire status FORMAT must be 0x1006");
+_Static_assert(MOVIE_STATUS_NO_SAMPLE == 0x2000u, "movie wire status NO_SAMPLE must be 0x2000");
+_Static_assert(MOVIE_STATUS_READ_ERROR == 0x5007u, "movie wire status READ_ERROR must be 0x5007");
 
 // The parent-approved real device media root.  The C API requires an explicit
 // root; this is the only root this caller ever hands to movie_catalog_open.

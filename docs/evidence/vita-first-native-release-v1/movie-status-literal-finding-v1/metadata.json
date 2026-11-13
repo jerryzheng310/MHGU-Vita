@@ -1,0 +1,58 @@
+{
+  "path": "src/aot/hle/movie.c",
+  "sha256": "138ff2940f811e53e23dc8f4af11dfb5d5b8815b03e5c64e70d2c09801f3d744",
+  "constants": [
+    {
+      "name": "MOVIE_STATUS_OK",
+      "sourceLiteral": "0",
+      "actualValue": 0,
+      "actualHex": "0x0",
+      "originalRequiredHex": "0x0",
+      "matches": true
+    },
+    {
+      "name": "MOVIE_STATUS_STATE",
+      "sourceLiteral": "1000",
+      "actualValue": 1000,
+      "actualHex": "0x3e8",
+      "originalRequiredHex": "0x1000",
+      "matches": false
+    },
+    {
+      "name": "MOVIE_STATUS_SEEK_EOS",
+      "sourceLiteral": "1002",
+      "actualValue": 1002,
+      "actualHex": "0x3ea",
+      "originalRequiredHex": "0x1002",
+      "matches": false
+    },
+    {
+      "name": "MOVIE_STATUS_FORMAT",
+      "sourceLiteral": "1006",
+      "actualValue": 1006,
+      "actualHex": "0x3ee",
+      "originalRequiredHex": "0x1006",
+      "matches": false
+    },
+    {
+      "name": "MOVIE_STATUS_NO_SAMPLE",
+      "sourceLiteral": "2000",
+      "actualValue": 2000,
+      "actualHex": "0x7d0",
+      "originalRequiredHex": "0x2000",
+      "matches": false
+    },
+    {
+      "name": "MOVIE_STATUS_READ_ERROR",
+      "sourceLiteral": "5007",
+      "actualValue": 5007,
+      "actualHex": "0x138f",
+      "originalRequiredHex": "0x5007",
+      "matches": false
+    }
+  ],
+  "mismatchCount": 5,
+  "decision": "newly found API correctness BLOCK: compiled v140 and commit1018805 are preserved, but five wire Status literals must become explicit hex in a new authorized revision. SDK/LSP pass did not verify these values.",
+  "reviewerAbiCorrection": "Decoder slot11 this r0 + three int r1-r3 means int64 is [sp]/[sp+4], final uint at [sp+8]; slot12 fourth explicit pointer at [sp]. r4-r6 are not standard AAPCS argument registers. Prior no-stack conclusion rejected; original implementation body will confirm.",
+  "concurrency": "No source edited while sole native AAC writer active; queued separate correction after writer terminal."
+}
