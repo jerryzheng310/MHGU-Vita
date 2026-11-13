@@ -10,15 +10,15 @@ v64 实机证据见[验收记录](evidence/vita-native-scene-accepted-v64-v1/REA
 | 基准与输入 | 只读 `references/MHGURecomp` `c25f1c88…`；输入 `references/repacks/switch_pack/updated/exefs/{main,sdk,main.npdm}`，资源 `updated/romfs/nativeNX/`。**原版 romfs 只作开发机离线输入，PSV 不读取／挂载／构造镜像** |
 | 生成器 | 维护副本 `tools/aot/`（MIT 保留）；`--original-instructions` 默认关、generate 显式传；neon／nso 与基准逐字节一致；`references/` 未改 |
 | 生成 C | `build/mhgu-gen/switch-1.4-v10/`，gamelib id `7a0d2ff5f685605a`，383 个生成 C；生成物不提交 |
-| ARM 归档 | `switch-1.4-v136`：416 对象，编译 rc0、零编译警告；加入原生电影文件读取与直接文件挂载适配。v64 图形基线不改 |
-| 生产 ELF | `production-native-v136/mhgugame-native.elf`，159,948,076 B，SHA-256 `e1637d2f…`；完整 AOT／生产 boot 监管真实 SDK 链接 rc0，**未实机验收，未据此新做 SELF／VPK** |
-| 轻量诊断 ELF | `diagnostic-scene-v136/mhgugame-native.elf`，19,562,188 B，SHA-256 `25cfc542…`；与 v131 的已核 ELF 逐字节相同，诊断闭包与 v64 内容未变，不是完整游戏链接 |
+| ARM 归档 | `switch-1.4-v137`：417 对象，编译 rc0、零编译警告；加入原生电影文件读取与直接文件挂载适配。v64 图形基线不改 |
+| 生产 ELF | `production-native-v137/mhgugame-native.elf`，159,948,824 B，SHA-256 `0dd0edfb…`；完整 AOT／生产 boot 监管真实 SDK 链接 rc0，**未实机验收，未据此新做 SELF／VPK** |
+| 轻量诊断 ELF | `diagnostic-scene-v137/mhgugame-native.elf`，19,562,188 B，SHA-256 `25cfc542…`；与 v131 的已核 ELF 逐字节相同，诊断闭包与 v64 内容未变，不是完整游戏链接 |
 | v64 VPK | `build/vita-vpk/experimental-v105/MHGU-Scene64.vpk`，12,559,794 B，SHA-256 `3a712c46…`，TITLE_ID `MHGU00071`；实机已显示原资源场景 |
 | v64 实机日志 | `debug/aot.log` 为 v64：`totalCalls=56 successCalls=56`，原 Draw `completedPairs=55`；捕获在 `docs/evidence/vita-native-scene-accepted-v64-v1/capture-v1/` |
 | 场景内容 | 44 mesh（43 个地图材质 mesh＋1 个 actor mesh）、46 texture、pack 18,993,152 B、零截断；actor 5 材质批共享一条 10512 顶点 skin；地图固定 m24d/a01 五 MOD |
 | 当前入口 | 默认生产 `rt_boot_start`＋main 结束／BUSY／RELEASED／owner／NPDM 监管已交叉编译／链接；`MHGU_DIAGNOSTIC_SCENE_LINK=1` 保留 v64。`rt_boot_start` OK 只表示线程已 launch，不表示 CG／UI 就绪 |
 | 直接文件接口 | `MountRom`／`QueryMountRomCacheSize` ABI 适配转调原 SDK `MountHost`，原 SDK 构造 mount/accessor／FileHandle；fsp cmd17 返回真实只读 HostFs，根为 `ux0:/data/mhxx/data/native/cpu`。根必须实际存在，不造空树假 ready；**未完成原 ARC／TEX native seam** |
-| 原版影片离线准备 | 全部 10 段，32,915 视频 AU／51,490 音频包；新 `movies-stores-v1` 全部 record 字段与 payload SHA 独立核对通过。端上 `movie_store` 已编译，**未接 Extractor／解码／音频／GXM**，见[媒体边界](native-media.md) |
+| 原版影片离线准备 | 全部 10 段，32,915 视频 AU／51,490 音频包；新 `movies-stores-v1` 全部 record 字段与 payload SHA 独立核对通过。真实 catalog＋原生目录查询已加入 v137；10 段 media tree 为 30 native 文件／1,116,441,533 B，catalog 1,616 B，全部 SHA 核对。**未接 Extractor／解码／音频／GXM**，见[媒体边界](native-media.md) |
 | 离线转换 | `tools/mhxx/vita_assets.py`，515 行，SHA-256 `33f2cfe9…`。m24d v2：68 identity／43 converted／25 out_of_scope／0 failed；native 16,103,936 B；ZIP 16,148,981 B／45 entries。inspect v1 全 SHA／CRC 通过；41 张 v64 地图 payload 逐字相同，2 张新增未用于旧场景。**仅纹理首阶段** |
 | 旧解码线 | 根 `Makefile` 的 `vita-runtime` → `src/runtime/Makefile` → `src/app/vita_main.c`＋`src/compat/3ds/`，保留但不是本路线 |
 | 生产集成 VPK（非交付） | 保留 v133 的 `MHGU-AOT-Build0001-NOT-READY.vpk`，SHA-256 `04ec0b3e…`；不是可用首版，不建议安装，也没有配套完整资源 ZIP |

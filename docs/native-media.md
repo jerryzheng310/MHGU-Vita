@@ -14,7 +14,8 @@ Extractor／Decoder、硬件解码、PCM 音频输出、GXM 呈现、同步与�
 - `docs/evidence/vita-first-native-release-v1/movie-stores-inspect-v2/summary.json`：独立检查全部 84,405 records 的每一字段、完整 payload SHA、索引 SHA／边界与原片 clipEnd。
 
 这些不是完整游戏资源 ZIP，也未宣称硬件解码／CG／菜单通过。
-当前宿主输出目录不是最终 PSV 发布目录，尚未建立供原游戏调用的媒体 catalog／HLE 路径绑定。
+已另生成 `build/vita-first-native-release-v1/native-media-tree-v1/`：`catalog.bin` 与 10 个完整原生片目录，
+30 个 native 文件共 1,116,441,533 B；不是完整游戏资源包。C 目录查询已实现，原游戏 Extractor 尚未调用。
 
 ## 三步离线管线
 
@@ -40,6 +41,23 @@ python3 -B tools/mhxx/vita_movie_store.py --clip NEW_BAKE \
 - 原片 container／audio 决定 clipEnd；prepared MP4 只是宿主中间文件，其舍入时长单独记录，不覆盖原片 end。末帧保持／结束裁剪尚需 runtime 实现。
 - bake JSONL 保留源整数 ticks 与时基；`clip.idx` 使用既定整数微秒 PTS／DTS／duration，不将原时间改写为固定帧率。
 
+## 原生媒体目录绑定
+
+```sh
+python3 -B tools/mhxx/vita_media_catalog.py --stores SUCCESS_STORE_SET --out NEW_MEDIA_TREE
+```
+
+只复制每片三个 native 文件，流式写入／回读 SHA，不复制 MP4／原版 romfs／开发机中间物。
+`catalog.bin` 为 MVMC v1：16 B header＋160 B record，record 为 `key[64]`／`dir[96]`，NUL 后全零。
+key 严格升序、唯一；dir=`clips/`＋完整 resource-key SHA-256，无绝对路径或截断 hash；支持 1–4096 条。
+本轮 catalog 1,616 B，SHA-256 `2eea8d31aa870b10ffed0329fca7b5619abfbdb2f0504b7099c11c2e2fd28f9a`；
+`media-catalog-inspect-v1` 独立核对所有目录／30 文件长度与 SHA，不只核 metadata。
+
+`movie_catalog.[ch]` 真实 SceIo 读取并校验全部表，`open/lookup/close`；lookup 接受 canonical key、`app:/` 或单前导 `/`，
+不猜别的 namespace，不允许跨目录；未命中与非法格式区分。UID0／短读／close 失败 owner 均明确处理。
+调用方提供 media root；未来发布子树定位 `ux0:/data/mhxx/data/native/media`，不同于文件挂载根 `native/cpu`。
+目录查询成功不表示 payload 已打开，更不表示可播放；未将 root 或硬编码十片映射写进 catalog。
+
 ## 直接文件二进制契约
 
 `clip.idx` 为小端 version 1：96 B header，64 B record。
@@ -55,7 +73,9 @@ header 保存尺寸、48 kHz／双声道、两轨数量、原片 clipDuration、
 UID 0 有效；短读返回实际部分长度且不报完整成功；失败 close 保留对象和失败 FD，不能丢失所有权。
 调用者须串行，不可并发 close/read。
 
-组件已编入 v136 的 416 对象严格归档并完成双模式链接；**未在 PSV 执行该读取组件或解码**。
+组件已编入 v137 的 417 对象严格归档并完成双模式链接；`media-component-link-scope-v1` 已核最终生产 ELF
+确实保留 `movie_catalog_open/lookup`、`movie_store_open/read_packet` 定义，不仅是未使用归档对象。
+**未在 PSV 执行该读取组件或解码**。
 公开 SDK 缺少部分解码时间戳／缓冲／结束语义的证据，不能借组件编译通过虚称播放已接。
 
 ## 保留的失败与纠正
