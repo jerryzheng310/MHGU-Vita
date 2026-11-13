@@ -1,0 +1,28 @@
+{
+  "source": {
+    "path": "src/platform/vita/movie_store.c",
+    "bytes": 25314,
+    "sha256": "3322e815456aa85cead381784bb219b71be5ea5ff66a2bce7d0142ebe50a65de"
+  },
+  "baselineSha256": "699a8bfd2f010d62e18abb03fb6d784cb36103f1dd8cbe88f294be8c936a5d5b",
+  "actualDiff": "--- actual-native-store-before\n+++ ASC-AOT-corrected\n@@ -551,7 +551,8 @@\n         uint32_t frequency_index = ((uint32_t)first_adts[2] >> 2) & 0x0Fu;\n         uint32_t channels = (((uint32_t)first_adts[2] & 0x01u) << 2) |\n                             ((uint32_t)first_adts[3] >> 6);\n-        uint32_t asc_bits = (profile << 11) |\n+        /* ADTS profile encodes AudioObjectType minus one; LC raw profile1 -> AOT2 */\n+        uint32_t asc_bits = ((profile + 1u) << 11) |\n                             (frequency_index << 7) |\n                             (channels << 3);\n         uint32_t asc_le = (asc_bits >> 8) |\n",
+  "objects": 418,
+  "compilerWarnings": 0,
+  "artifacts": [
+    {
+      "mode": "production-native-v145",
+      "bytes": 159963344,
+      "sha256": "9a5d5997e178e3e19145426d4dcea08511e3a66ac68a08e0cf91d48d9db1ffa9",
+      "linkRc": 0
+    },
+    {
+      "mode": "diagnostic-scene-v145",
+      "bytes": 19562188,
+      "sha256": "25cfc5422c02553817cd94ead0b0cdd0c74c235ddc628aa1e7617fd1cf774677",
+      "linkRc": 0
+    }
+  ],
+  "scope": "Correct native AudioObjectType derivation profile+1, raw ADTS profile LC check unchanged; producer/resources not modified. Old PSV log had LOCAL_FORMAT before any AVC; no hardware or movie success inferred. New user-requested GXM loop preview is separate pending work.",
+  "probe02LogOnlySDK": "3objects+standalone link rc0, not packaged as user now requested visual loop",
+  "PSVRetest": false
+}

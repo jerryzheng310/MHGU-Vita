@@ -551,7 +551,8 @@ MovieStoreResult movie_store_open(const char *directory, MovieStore **out_store,
         uint32_t frequency_index = ((uint32_t)first_adts[2] >> 2) & 0x0Fu;
         uint32_t channels = (((uint32_t)first_adts[2] & 0x01u) << 2) |
                             ((uint32_t)first_adts[3] >> 6);
-        uint32_t asc_bits = (profile << 11) |
+        /* ADTS profile encodes AudioObjectType minus one; LC raw profile1 -> AOT2 */
+        uint32_t asc_bits = ((profile + 1u) << 11) |
                             (frequency_index << 7) |
                             (channels << 3);
         uint32_t asc_le = (asc_bits >> 8) |
