@@ -54,7 +54,7 @@ import subprocess
 import sys
 from typing import Any
 
-PROBE_NAME = "mhgu-avc-abi-probe-v5"
+PROBE_NAME = "mhgu-avc-abi-probe-v6"
 REPO_ROOT = os.path.realpath(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 )

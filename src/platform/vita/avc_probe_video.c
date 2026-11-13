@@ -678,12 +678,8 @@ int avc_probe_video_start(AvcProbeVideoLogFn log_fn)
              sceGxmProgramParameterGetComponentCount(p_mvp),
              sceGxmProgramParameterGetComponentCount(p_tint),
              sceGxmProgramParameterGetResourceIndex(p_tex));
-    if (sceGxmProgramParameterGetComponentCount(p_pos) != 4u ||
-        sceGxmProgramParameterGetComponentCount(p_uv) != 2u ||
-        sceGxmProgramParameterGetComponentCount(p_mvp) != 4u ||
-        sceGxmProgramParameterGetComponentCount(p_tint) != 4u) {
-        return avc_fail("program-component-mismatch", 0);
-    }
+    avc_vlog("PLAY uniform-size-policy gate=none observed_only=1 "
+             "accepted_route=force_16_4");
     g_video.mvp_param = p_mvp;
     g_video.tint_param = p_tint;
     g_video.tex_unit = sceGxmProgramParameterGetResourceIndex(p_tex);
@@ -733,6 +729,41 @@ int avc_probe_video_start(AvcProbeVideoLogFn log_fn)
         return avc_fail("fragment-program", rc);
     }
 
+    {
+        const SceGxmProgram *vp_prog_rt =
+            sceGxmVertexProgramGetProgram(g_video.vp);
+        const SceGxmProgram *fp_prog_rt =
+            sceGxmFragmentProgramGetProgram(g_video.fp);
+        const SceGxmProgramParameter *p_mvp_rt =
+            vp_prog_rt != NULL
+                ? sceGxmProgramFindParameterByName(vp_prog_rt, "mvp")
+                : NULL;
+        const SceGxmProgramParameter *p_tint_rt =
+            fp_prog_rt != NULL
+                ? sceGxmProgramFindParameterByName(fp_prog_rt, "tint")
+                : NULL;
+
+        avc_vlog("PLAY uniform-rebind route=getprogram "
+                 "vp_prog=0x%08X vp_prog_nonnull=%d "
+                 "fp_prog=0x%08X fp_prog_nonnull=%d "
+                 "mvp_found=%d tint_found=%d "
+                 "mvp_ptr_same_registered=%d tint_ptr_same_registered=%d",
+                 (unsigned int)(uintptr_t)(const void *)vp_prog_rt,
+                 vp_prog_rt != NULL,
+                 (unsigned int)(uintptr_t)(const void *)fp_prog_rt,
+                 fp_prog_rt != NULL, p_mvp_rt != NULL, p_tint_rt != NULL,
+                 p_mvp_rt == p_mvp, p_tint_rt == p_tint);
+        if (p_mvp_rt == NULL && p_tint_rt == NULL) {
+            return avc_fail("program-param-missing", 0);
+        }
+        if (p_mvp_rt != NULL) {
+            g_video.mvp_param = p_mvp_rt;
+        }
+        if (p_tint_rt != NULL) {
+            g_video.tint_param = p_tint_rt;
+        }
+    }
+
     memset(&g_video.tex, 0, sizeof g_video.tex);
     rc = sceGxmTextureInitLinearStrided(
         &g_video.tex, g_video.staging.base,
@@ -743,21 +774,26 @@ int avc_probe_video_start(AvcProbeVideoLogFn log_fn)
     if (rc != 0) {
         return avc_fail("texture-init", rc);
     }
-    rc = sceGxmTextureSetMinFilter(&g_video.tex, SCE_GXM_TEXTURE_FILTER_POINT);
-    if (rc == 0) {
-        rc = sceGxmTextureSetMagFilter(&g_video.tex,
-                                       SCE_GXM_TEXTURE_FILTER_POINT);
-    }
-    if (rc == 0) {
-        rc = sceGxmTextureSetUAddrMode(&g_video.tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
-    }
-    if (rc == 0) {
-        rc = sceGxmTextureSetVAddrMode(&g_video.tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
-    }
-    avc_vlog("PLAY texture filters=point addr=clamp rc=0x%08X",
-             (unsigned int)rc);
+    avc_vlog("PLAY texture min-filter call=none "
+             "reason=linear_strided_minfield_is_stride_low "
+             "header=gxm.h:1135,1150");
+    rc = sceGxmTextureSetMagFilter(&g_video.tex, SCE_GXM_TEXTURE_FILTER_POINT);
+    avc_vlog("PLAY texture mag rc=0x%08X", (unsigned int)rc);
     if (rc != 0) {
-        return avc_fail("texture-filter", rc);
+        avc_vlog("PLAY texture mag rc=0x%08X fatal=0 continue=1 "
+                 "sampler_state=partial", (unsigned int)rc);
+    }
+    rc = sceGxmTextureSetUAddrMode(&g_video.tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    avc_vlog("PLAY texture uaddr rc=0x%08X", (unsigned int)rc);
+    if (rc != 0) {
+        avc_vlog("PLAY texture uaddr rc=0x%08X fatal=0 continue=1 "
+                 "sampler_state=partial", (unsigned int)rc);
+    }
+    rc = sceGxmTextureSetVAddrMode(&g_video.tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    avc_vlog("PLAY texture vaddr rc=0x%08X", (unsigned int)rc);
+    if (rc != 0) {
+        avc_vlog("PLAY texture vaddr rc=0x%08X fatal=0 continue=1 "
+                 "sampler_state=partial", (unsigned int)rc);
     }
 
     verts = (AvcPreviewVertex *)g_video.verts.base;
