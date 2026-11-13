@@ -2,8 +2,9 @@
  *
  * This is the presentation leaf for the standalone AVC log probe.  It is not a
  * game renderer, a menu, a CG player or a production path.  The probe entry
- * keeps its original three measurement cases; only a safe completed run may
- * call this module to loop the real decoded movie05 RGBA frames.
+ * keeps its original three measurement cases.  Matrix display may start after
+ * case A's native decoder/output allocation; the paced preview loop still
+ * follows the safely completed measurement phase.
  *
  * The decoder's own output buffers stay CPU-owned.  avc_probe_video_present()
  * copies one decoded RGBA frame into one private GXM-mapped USER_RW_UNCACHE

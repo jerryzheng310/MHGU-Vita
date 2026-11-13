@@ -1,0 +1,2156 @@
+LOG opened path=ux0:/data/mhxx/avc-abi-probe-v3.log fd=1073873081 exclusive=1 truncate=0
+PROBE mhgu-avc-abi-probe-v3 started
+BOUNDARY gxm_preview_only=1 no_audio no_romfs no_mp4 no_aot no_gid no_interpreter no_guest_call no_production_ready no_game_menu no_cg_claim
+LOG exclusive_create=1 truncate=0 path=ux0:/data/mhxx/avc-abi-probe-v3.log
+ROOT stat path=ux0:/data/mhxx/data/native/probe-avc-v1 rc=0x00000000 mode=0x00001186 size=32768
+ROOT exists=1 directory=1
+CATALOG open root=ux0:/data/mhxx/data/native/probe-avc-v1 result=0 native=0x00000000 bytes=0
+CATALOG lookup key=nativeNX/movie/movie05.mp4 result=0 native=0x00000000 bytes=0 directory=ux0:/data/mhxx/data/native/probe-avc-v1/clips/732272083262414af94f17118dce7f7946d4e5d753e503c53a71cec834f4afaf
+STORE open dir=ux0:/data/mhxx/data/native/probe-avc-v1/clips/732272083262414af94f17118dce7f7946d4e5d753e503c53a71cec834f4afaf result=0 native=0x00000000
+STORE info result=0 native=0x00000000 flags=0x3 video=1535 audio=2403 wh=960x540
+EXPECT count=1535 duplicate_source_tags=0 mapping=floor(pts_us*9/100) probe_specific=1
+PREVIEW timing source_pts=1535 clip_duration_us=51251251 order=sorted_source_pts native90k_claim=probe_only audio_sync=none
+SYS bootstrap=linked_import library=SceVideodecUser sysmodule_query=none sysmodule_load=none init_result_authoritative=1 no_ready_claim=1
+CASE begin case=A cap=1 zero_au=0
+CASE init case=A rc=0x00000000 size=20 h=960 v=544 refs=4 streams=1
+CASE query case=A rc=0x00000000 frameMemSize=8388608
+MEM alloc tag=dpb name=mhgu_avc_dpb type=0x0D808060 size=8388608 uid=1073807623 rc=0x40010107
+MEM base tag=dpb uid=1073807623 rc=0x00000000 base=0x70000000
+CASE create case=A rc=0x00000000 handle=1 frameBuf=0x70000000/8388608
+MEM alloc tag=out0 name=mhgu_avc_out0 type=0x0D808060 size=2097152 uid=1073807625 rc=0x40010109
+MEM base tag=out0 uid=1073807625 rc=0x00000000 base=0x70800000
+FEED case=A au=0 size=953 in_pts=00000000:00000000 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=0 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=0 rc=0x00000000 numOut=0 numElm=1
+AVAIL case=A au=0 when=after rc=0x000A8C00
+HEARTBEAT case=A au=0 out=0 normal=0 zero=0 stop=0 stream_complete=1
+FEED case=A au=1 size=1329 in_pts=00000000:00000BBB dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=1 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=1 rc=0x00000000 numOut=0 numElm=1
+AVAIL case=A au=1 when=after rc=0x000A8C00
+FEED case=A au=2 size=2386 in_pts=00000000:00001775 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=2 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=2 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=2 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00000000 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=2 slot=0 changed=522240 first=0 digest=0xE98D6995
+AVAIL case=A au=2 when=after rc=0x000A8C00
+FEED case=A au=3 size=5591 in_pts=00000000:00002331 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=3 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=3 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=3 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00000BBB tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=3 slot=0 changed=522240 first=0 digest=0x6B8A65DF
+AVAIL case=A au=3 when=after rc=0x000A8C00
+FEED case=A au=4 size=5197 in_pts=00000000:00002EEC dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=4 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=4 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=4 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00001775 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=4 slot=0 changed=522240 first=0 digest=0x8D9BC220
+AVAIL case=A au=4 when=after rc=0x000A8C00
+FEED case=A au=5 size=8215 in_pts=00000000:00003AA7 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=5 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=5 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=5 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00002331 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=5 slot=0 changed=522240 first=0 digest=0x454F4A43
+AVAIL case=A au=5 when=after rc=0x000A8C00
+FEED case=A au=6 size=9530 in_pts=00000000:00005DD8 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=6 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=6 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=6 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00002EEC tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=6 slot=0 changed=522240 first=0 digest=0x23464E19
+AVAIL case=A au=6 when=after rc=0x000A8C00
+FEED case=A au=7 size=7045 in_pts=00000000:00004662 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=7 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=7 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=7 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00003AA7 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=7 slot=0 changed=522240 first=0 digest=0xDF4A433C
+AVAIL case=A au=7 when=after rc=0x000A8C00
+FEED case=A au=8 size=6067 in_pts=00000000:0000521D dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=8 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=8 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=8 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00005DD8 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=8 slot=0 changed=522240 first=0 digest=0x9194E099
+AVAIL case=A au=8 when=after rc=0x000A8C00
+FEED case=A au=9 size=11993 in_pts=00000000:00008CC4 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=9 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=9 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=9 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00004662 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=9 slot=0 changed=522240 first=0 digest=0x5F452C0A
+AVAIL case=A au=9 when=after rc=0x000A8C00
+FEED case=A au=10 size=10221 in_pts=00000000:0000754E dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=10 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=10 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=10 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0000521D tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=10 slot=0 changed=522240 first=0 digest=0xB34412F8
+AVAIL case=A au=10 when=after rc=0x000A8C00
+FEED case=A au=11 size=7066 in_pts=00000000:00006993 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=11 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=11 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=11 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00008CC4 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=11 slot=0 changed=522240 first=0 digest=0xF186AC3E
+AVAIL case=A au=11 when=after rc=0x000A8C00
+FEED case=A au=12 size=8126 in_pts=00000000:00008109 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=12 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=12 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=12 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0000754E tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=12 slot=0 changed=522240 first=0 digest=0x0B4ABFBB
+AVAIL case=A au=12 when=after rc=0x000A8C00
+FEED case=A au=13 size=13155 in_pts=00000000:0000BBB0 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=13 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=13 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=13 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00006993 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=13 slot=0 changed=522240 first=0 digest=0x659276E4
+AVAIL case=A au=13 when=after rc=0x000A8C00
+FEED case=A au=14 size=11915 in_pts=00000000:0000A43A dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=14 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=14 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=14 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00008109 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=14 slot=0 changed=522240 first=0 digest=0xB5D3FFD9
+AVAIL case=A au=14 when=after rc=0x000A8C00
+FEED case=A au=15 size=9174 in_pts=00000000:0000987F dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=15 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=15 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=15 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0000BBB0 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=15 slot=0 changed=522240 first=0 digest=0x624699C4
+AVAIL case=A au=15 when=after rc=0x000A8C00
+FEED case=A au=16 size=9810 in_pts=00000000:0000AFF5 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=16 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=16 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=16 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0000A43A tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=16 slot=0 changed=522240 first=0 digest=0x9BAA88A1
+AVAIL case=A au=16 when=after rc=0x000A8C00
+FEED case=A au=17 size=16023 in_pts=00000000:0000EA9C dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=17 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=17 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=17 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0000987F tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=17 slot=0 changed=522240 first=0 digest=0x7906C5C3
+AVAIL case=A au=17 when=after rc=0x000A8C00
+FEED case=A au=18 size=13769 in_pts=00000000:0000D326 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=18 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=18 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=18 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0000AFF5 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=18 slot=0 changed=522240 first=0 digest=0x9D532DD9
+AVAIL case=A au=18 when=after rc=0x000A8C00
+FEED case=A au=19 size=9570 in_pts=00000000:0000C76B dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=19 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=19 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=19 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0000EA9C tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=19 slot=0 changed=522240 first=0 digest=0x52187800
+AVAIL case=A au=19 when=after rc=0x000A8C00
+FEED case=A au=20 size=10466 in_pts=00000000:0000DEE1 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=20 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=20 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=20 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0000D326 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=20 slot=0 changed=522240 first=0 digest=0x471C6139
+AVAIL case=A au=20 when=after rc=0x000A8C00
+FEED case=A au=21 size=15259 in_pts=00000000:00011988 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=21 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=21 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=21 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0000C76B tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=21 slot=0 changed=522240 first=0 digest=0x0BEAA4E4
+AVAIL case=A au=21 when=after rc=0x000A8C00
+FEED case=A au=22 size=12488 in_pts=00000000:00010212 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=22 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=22 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=22 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0000DEE1 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=22 slot=0 changed=522240 first=0 digest=0x6882075D
+AVAIL case=A au=22 when=after rc=0x000A8C00
+FEED case=A au=23 size=9079 in_pts=00000000:0000F657 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=23 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=23 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=23 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00011988 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=23 slot=0 changed=522240 first=0 digest=0xD63AD9BF
+AVAIL case=A au=23 when=after rc=0x000A8C00
+FEED case=A au=24 size=8803 in_pts=00000000:00010DCD dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=24 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=24 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=24 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00010212 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=24 slot=0 changed=522240 first=0 digest=0x398ECD3C
+AVAIL case=A au=24 when=after rc=0x000A8C00
+FEED case=A au=25 size=17281 in_pts=00000000:00014874 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=25 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=25 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=25 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0000F657 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=25 slot=0 changed=522240 first=0 digest=0x4201F51F
+AVAIL case=A au=25 when=after rc=0x000A8C00
+FEED case=A au=26 size=13561 in_pts=00000000:000130FE dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=26 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=26 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=26 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00010DCD tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=26 slot=0 changed=522240 first=0 digest=0x639E9778
+AVAIL case=A au=26 when=after rc=0x000A8C00
+FEED case=A au=27 size=9339 in_pts=00000000:00012543 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=27 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=27 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=27 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00014874 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=27 slot=0 changed=522240 first=0 digest=0xD5E13BCC
+AVAIL case=A au=27 when=after rc=0x000A8C00
+FEED case=A au=28 size=10397 in_pts=00000000:00013CB9 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=28 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=28 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=28 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000130FE tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=28 slot=0 changed=522240 first=0 digest=0xAE4141C7
+AVAIL case=A au=28 when=after rc=0x000A8C00
+FEED case=A au=29 size=22014 in_pts=00000000:00017760 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=29 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=29 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=29 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00012543 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=29 slot=0 changed=522240 first=0 digest=0xD470D9A5
+AVAIL case=A au=29 when=after rc=0x000A8C00
+FEED case=A au=30 size=13853 in_pts=00000000:00015FEA dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=30 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=30 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=30 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00013CB9 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=30 slot=0 changed=522240 first=0 digest=0xE2A64186
+AVAIL case=A au=30 when=after rc=0x000A8C00
+FEED case=A au=31 size=10993 in_pts=00000000:0001542F dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=31 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=31 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=31 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00017760 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=31 slot=0 changed=522240 first=0 digest=0x84F37DA7
+AVAIL case=A au=31 when=after rc=0x000A8C00
+FEED case=A au=32 size=9302 in_pts=00000000:00016BA5 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=32 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=32 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=32 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00015FEA tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=32 slot=0 changed=522240 first=0 digest=0x43D7BB19
+AVAIL case=A au=32 when=after rc=0x000A8C00
+HEARTBEAT case=A au=32 out=31 normal=31 zero=0 stop=0 stream_complete=1
+FEED case=A au=33 size=20711 in_pts=00000000:0001A64C dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=33 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=33 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=33 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0001542F tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=33 slot=0 changed=522240 first=0 digest=0x95B23ED4
+AVAIL case=A au=33 when=after rc=0x000A8C00
+FEED case=A au=34 size=14457 in_pts=00000000:00018ED6 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=34 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=34 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=34 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00016BA5 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=34 slot=0 changed=522240 first=0 digest=0x6CC4D9B0
+AVAIL case=A au=34 when=after rc=0x000A8C00
+FEED case=A au=35 size=9722 in_pts=00000000:0001831B dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=35 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=35 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=35 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0001A64C tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=35 slot=0 changed=522240 first=0 digest=0xE999E9EC
+AVAIL case=A au=35 when=after rc=0x000A8C00
+FEED case=A au=36 size=10329 in_pts=00000000:00019A91 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=36 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=36 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=36 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00018ED6 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=36 slot=0 changed=522240 first=0 digest=0xDED36D56
+AVAIL case=A au=36 when=after rc=0x000A8C00
+FEED case=A au=37 size=22437 in_pts=00000000:0001D538 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=37 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=37 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=37 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0001831B tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=37 slot=0 changed=522240 first=0 digest=0x88600EDA
+AVAIL case=A au=37 when=after rc=0x000A8C00
+FEED case=A au=38 size=16539 in_pts=00000000:0001BDC2 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=38 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=38 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=38 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00019A91 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=38 slot=0 changed=522240 first=0 digest=0x9E598A3F
+AVAIL case=A au=38 when=after rc=0x000A8C00
+FEED case=A au=39 size=12022 in_pts=00000000:0001B207 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=39 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=39 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=39 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0001D538 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=39 slot=0 changed=522240 first=0 digest=0x427C3C95
+AVAIL case=A au=39 when=after rc=0x000A8C00
+FEED case=A au=40 size=11840 in_pts=00000000:0001C97D dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=40 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=40 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=40 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0001BDC2 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=40 slot=0 changed=522240 first=0 digest=0xB03DF17D
+AVAIL case=A au=40 when=after rc=0x000A8C00
+FEED case=A au=41 size=21461 in_pts=00000000:00020424 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=41 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=41 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=41 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0001B207 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=41 slot=0 changed=522240 first=0 digest=0x80404F1A
+AVAIL case=A au=41 when=after rc=0x000A8C00
+FEED case=A au=42 size=17009 in_pts=00000000:0001ECAE dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=42 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=42 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=42 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0001C97D tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=42 slot=0 changed=522240 first=0 digest=0x84CF077B
+AVAIL case=A au=42 when=after rc=0x000A8C00
+FEED case=A au=43 size=11834 in_pts=00000000:0001E0F3 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=43 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=43 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=43 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00020424 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=43 slot=0 changed=522240 first=0 digest=0x155DA5BA
+AVAIL case=A au=43 when=after rc=0x000A8C00
+FEED case=A au=44 size=12017 in_pts=00000000:0001F869 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=44 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=44 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=44 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0001ECAE tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=44 slot=0 changed=522240 first=0 digest=0x4FC62F07
+AVAIL case=A au=44 when=after rc=0x000A8C00
+FEED case=A au=45 size=22577 in_pts=00000000:00023310 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=45 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=45 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=45 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0001E0F3 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=45 slot=0 changed=522240 first=0 digest=0x65A40534
+AVAIL case=A au=45 when=after rc=0x000A8C00
+FEED case=A au=46 size=16490 in_pts=00000000:00021B9A dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=46 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=46 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=46 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0001F869 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=46 slot=0 changed=522240 first=0 digest=0x0152B512
+AVAIL case=A au=46 when=after rc=0x000A8C00
+FEED case=A au=47 size=11954 in_pts=00000000:00020FDF dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=47 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=47 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=47 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00023310 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=47 slot=0 changed=522240 first=0 digest=0x60861BF9
+AVAIL case=A au=47 when=after rc=0x000A8C00
+FEED case=A au=48 size=14105 in_pts=00000000:00022755 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=48 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=48 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=48 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00021B9A tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=48 slot=0 changed=522240 first=0 digest=0x27E6B603
+AVAIL case=A au=48 when=after rc=0x000A8C00
+FEED case=A au=49 size=23165 in_pts=00000000:000261FC dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=49 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=49 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=49 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00020FDF tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=49 slot=0 changed=522240 first=0 digest=0xD83B02C8
+AVAIL case=A au=49 when=after rc=0x000A8C00
+FEED case=A au=50 size=14724 in_pts=00000000:00024A86 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=50 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=50 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=50 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00022755 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=50 slot=0 changed=522240 first=0 digest=0xC46ABD8A
+AVAIL case=A au=50 when=after rc=0x000A8C00
+FEED case=A au=51 size=11829 in_pts=00000000:00023ECB dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=51 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=51 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=51 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000261FC tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=51 slot=0 changed=522240 first=0 digest=0x4F0C8BC9
+AVAIL case=A au=51 when=after rc=0x000A8C00
+FEED case=A au=52 size=10163 in_pts=00000000:00025641 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=52 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=52 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=52 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00024A86 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=52 slot=0 changed=522240 first=0 digest=0x3B0F251C
+AVAIL case=A au=52 when=after rc=0x000A8C00
+FEED case=A au=53 size=22399 in_pts=00000000:000290E8 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=53 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=53 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=53 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00023ECB tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=53 slot=0 changed=522240 first=0 digest=0x5C6CAD43
+AVAIL case=A au=53 when=after rc=0x000A8C00
+FEED case=A au=54 size=14335 in_pts=00000000:00027972 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=54 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=54 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=54 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00025641 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=54 slot=0 changed=522240 first=0 digest=0x1A5B430C
+AVAIL case=A au=54 when=after rc=0x000A8C00
+FEED case=A au=55 size=9732 in_pts=00000000:00026DB7 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=55 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=55 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=55 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000290E8 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=55 slot=0 changed=522240 first=0 digest=0xE91A82E4
+AVAIL case=A au=55 when=after rc=0x000A8C00
+FEED case=A au=56 size=10156 in_pts=00000000:0002852D dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=56 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=56 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=56 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00027972 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=56 slot=0 changed=522240 first=0 digest=0x0010A15E
+AVAIL case=A au=56 when=after rc=0x000A8C00
+FEED case=A au=57 size=19501 in_pts=00000000:0002BFD4 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=57 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=57 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=57 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00026DB7 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=57 slot=0 changed=522240 first=0 digest=0x236AC56A
+AVAIL case=A au=57 when=after rc=0x000A8C00
+FEED case=A au=58 size=14365 in_pts=00000000:0002A85E dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=58 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=58 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=58 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0002852D tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=58 slot=0 changed=522240 first=0 digest=0x9B267A7C
+AVAIL case=A au=58 when=after rc=0x000A8C00
+FEED case=A au=59 size=9713 in_pts=00000000:00029CA3 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=59 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=59 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=59 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0002BFD4 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=59 slot=0 changed=522240 first=0 digest=0x200D938D
+AVAIL case=A au=59 when=after rc=0x000A8C00
+FEED case=A au=60 size=9745 in_pts=00000000:0002B419 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=60 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=60 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=60 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0002A85E tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=60 slot=0 changed=522240 first=0 digest=0x069F2A4D
+AVAIL case=A au=60 when=after rc=0x000A8C00
+FEED case=A au=61 size=21046 in_pts=00000000:0002EEC0 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=61 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=61 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=61 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00029CA3 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=61 slot=0 changed=522240 first=0 digest=0xE4A0FDB8
+AVAIL case=A au=61 when=after rc=0x000A8C00
+FEED case=A au=62 size=12712 in_pts=00000000:0002D74A dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=62 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=62 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=62 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0002B419 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=62 slot=0 changed=522240 first=0 digest=0xA322777B
+AVAIL case=A au=62 when=after rc=0x000A8C00
+FEED case=A au=63 size=10146 in_pts=00000000:0002CB8F dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=63 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=63 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=63 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0002EEC0 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=63 slot=0 changed=522240 first=0 digest=0x74879742
+AVAIL case=A au=63 when=after rc=0x000A8C00
+FEED case=A au=64 size=9787 in_pts=00000000:0002E305 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=64 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=64 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=64 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0002D74A tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=64 slot=0 changed=522240 first=0 digest=0x91A68EFD
+AVAIL case=A au=64 when=after rc=0x000A8C00
+HEARTBEAT case=A au=64 out=63 normal=63 zero=0 stop=0 stream_complete=1
+FEED case=A au=65 size=21106 in_pts=00000000:00031DAC dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=65 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=65 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=65 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0002CB8F tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=65 slot=0 changed=522240 first=0 digest=0xACC3A2ED
+AVAIL case=A au=65 when=after rc=0x000A8C00
+FEED case=A au=66 size=12542 in_pts=00000000:00030636 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=66 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=66 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=66 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0002E305 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=66 slot=0 changed=522240 first=0 digest=0xB19F6148
+AVAIL case=A au=66 when=after rc=0x000A8C00
+FEED case=A au=67 size=9306 in_pts=00000000:0002FA7B dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=67 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=67 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=67 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00031DAC tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=67 slot=0 changed=522240 first=0 digest=0x48FF8C2C
+AVAIL case=A au=67 when=after rc=0x000A8C00
+FEED case=A au=68 size=9729 in_pts=00000000:000311F1 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=68 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=68 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=68 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00030636 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=68 slot=0 changed=522240 first=0 digest=0xD15AAA4B
+AVAIL case=A au=68 when=after rc=0x000A8C00
+FEED case=A au=69 size=20116 in_pts=00000000:00034C98 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=69 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=69 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=69 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0002FA7B tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=69 slot=0 changed=522240 first=0 digest=0xEE0B79C6
+AVAIL case=A au=69 when=after rc=0x000A8C00
+FEED case=A au=70 size=13362 in_pts=00000000:00033522 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=70 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=70 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=70 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000311F1 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=70 slot=0 changed=522240 first=0 digest=0xB6FBB734
+AVAIL case=A au=70 when=after rc=0x000A8C00
+FEED case=A au=71 size=9886 in_pts=00000000:00032967 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=71 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=71 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=71 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00034C98 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=71 slot=0 changed=522240 first=0 digest=0x9324E110
+AVAIL case=A au=71 when=after rc=0x000A8C00
+FEED case=A au=72 size=10186 in_pts=00000000:000340DD dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=72 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=72 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=72 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00033522 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=72 slot=0 changed=522240 first=0 digest=0x9FEA8144
+AVAIL case=A au=72 when=after rc=0x000A8C00
+FEED case=A au=73 size=20146 in_pts=00000000:00037B84 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=73 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=73 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=73 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00032967 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=73 slot=0 changed=522240 first=0 digest=0xE5912761
+AVAIL case=A au=73 when=after rc=0x000A8C00
+FEED case=A au=74 size=14462 in_pts=00000000:0003640E dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=74 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=74 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=74 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000340DD tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=74 slot=0 changed=522240 first=0 digest=0xA30C8597
+AVAIL case=A au=74 when=after rc=0x000A8C00
+FEED case=A au=75 size=10443 in_pts=00000000:00035853 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=75 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=75 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=75 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00037B84 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=75 slot=0 changed=522240 first=0 digest=0xDE34962E
+AVAIL case=A au=75 when=after rc=0x000A8C00
+FEED case=A au=76 size=11217 in_pts=00000000:00036FC9 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=76 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=76 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=76 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0003640E tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=76 slot=0 changed=522240 first=0 digest=0x6287CF96
+AVAIL case=A au=76 when=after rc=0x000A8C00
+FEED case=A au=77 size=20925 in_pts=00000000:0003AA70 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=77 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=77 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=77 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00035853 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=77 slot=0 changed=522240 first=0 digest=0xB22040BB
+AVAIL case=A au=77 when=after rc=0x000A8C00
+FEED case=A au=78 size=15139 in_pts=00000000:000392FA dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=78 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=78 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=78 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00036FC9 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=78 slot=0 changed=522240 first=0 digest=0x56E6CF9F
+AVAIL case=A au=78 when=after rc=0x000A8C00
+FEED case=A au=79 size=13199 in_pts=00000000:0003873F dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=79 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=79 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=79 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0003AA70 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=79 slot=0 changed=522240 first=0 digest=0x3E521E68
+AVAIL case=A au=79 when=after rc=0x000A8C00
+FEED case=A au=80 size=11473 in_pts=00000000:00039EB5 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=80 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=80 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=80 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000392FA tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=80 slot=0 changed=522240 first=0 digest=0x3E8BF488
+AVAIL case=A au=80 when=after rc=0x000A8C00
+FEED case=A au=81 size=19222 in_pts=00000000:0003D95C dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=81 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=81 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=81 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0003873F tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=81 slot=0 changed=522240 first=0 digest=0x36226741
+AVAIL case=A au=81 when=after rc=0x000A8C00
+FEED case=A au=82 size=15411 in_pts=00000000:0003C1E6 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=82 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=82 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=82 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00039EB5 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=82 slot=0 changed=522240 first=0 digest=0x8DE5ACE0
+AVAIL case=A au=82 when=after rc=0x000A8C00
+FEED case=A au=83 size=11567 in_pts=00000000:0003B62B dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=83 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=83 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=83 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0003D95C tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=83 slot=0 changed=522240 first=0 digest=0x86FCB5AC
+AVAIL case=A au=83 when=after rc=0x000A8C00
+FEED case=A au=84 size=11752 in_pts=00000000:0003CDA1 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=84 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=84 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=84 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0003C1E6 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=84 slot=0 changed=522240 first=0 digest=0x6CC3400D
+AVAIL case=A au=84 when=after rc=0x000A8C00
+FEED case=A au=85 size=17188 in_pts=00000000:00040848 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=85 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=85 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=85 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0003B62B tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=85 slot=0 changed=522240 first=0 digest=0xCCE7D379
+AVAIL case=A au=85 when=after rc=0x000A8C00
+FEED case=A au=86 size=14594 in_pts=00000000:0003F0D2 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=86 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=86 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=86 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0003CDA1 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=86 slot=0 changed=522240 first=0 digest=0x14049999
+AVAIL case=A au=86 when=after rc=0x000A8C00
+FEED case=A au=87 size=9916 in_pts=00000000:0003E517 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=87 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=87 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=87 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00040848 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=87 slot=0 changed=522240 first=0 digest=0x8F2EDC1B
+AVAIL case=A au=87 when=after rc=0x000A8C00
+FEED case=A au=88 size=10107 in_pts=00000000:0003FC8D dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=88 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=88 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=88 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0003F0D2 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=88 slot=0 changed=522240 first=0 digest=0x62477774
+AVAIL case=A au=88 when=after rc=0x000A8C00
+FEED case=A au=89 size=19836 in_pts=00000000:00043734 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=89 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=89 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=89 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0003E517 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=89 slot=0 changed=522240 first=0 digest=0x20CB86EC
+AVAIL case=A au=89 when=after rc=0x000A8C00
+FEED case=A au=90 size=13701 in_pts=00000000:00041FBE dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=90 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=90 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=90 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0003FC8D tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=90 slot=0 changed=522240 first=0 digest=0xDBFEACCA
+AVAIL case=A au=90 when=after rc=0x000A8C00
+FEED case=A au=91 size=9869 in_pts=00000000:00041403 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=91 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=91 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=91 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00043734 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=91 slot=0 changed=522240 first=0 digest=0xBF565E84
+AVAIL case=A au=91 when=after rc=0x000A8C00
+FEED case=A au=92 size=13525 in_pts=00000000:00042B79 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=92 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=92 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=92 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00041FBE tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=92 slot=0 changed=522240 first=0 digest=0x0EB6B0B6
+AVAIL case=A au=92 when=after rc=0x000A8C00
+FEED case=A au=93 size=21189 in_pts=00000000:00046620 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=93 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=93 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=93 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00041403 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=93 slot=0 changed=522240 first=0 digest=0xA98D06EE
+AVAIL case=A au=93 when=after rc=0x000A8C00
+FEED case=A au=94 size=15761 in_pts=00000000:00044EAA dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=94 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=94 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=94 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00042B79 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=94 slot=0 changed=522240 first=0 digest=0x46768B71
+AVAIL case=A au=94 when=after rc=0x000A8C00
+FEED case=A au=95 size=11427 in_pts=00000000:000442EF dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=95 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=95 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=95 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00046620 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=95 slot=0 changed=522240 first=0 digest=0xDFDB6057
+AVAIL case=A au=95 when=after rc=0x000A8C00
+FEED case=A au=96 size=11060 in_pts=00000000:00045A65 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=96 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=96 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=96 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00044EAA tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=96 slot=0 changed=522240 first=0 digest=0x18BADE75
+AVAIL case=A au=96 when=after rc=0x000A8C00
+HEARTBEAT case=A au=96 out=95 normal=95 zero=0 stop=0 stream_complete=1
+FEED case=A au=97 size=18540 in_pts=00000000:0004950C dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=97 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=97 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=97 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000442EF tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=97 slot=0 changed=522240 first=0 digest=0x2C23ACD1
+AVAIL case=A au=97 when=after rc=0x000A8C00
+FEED case=A au=98 size=13870 in_pts=00000000:00047D96 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=98 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=98 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=98 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00045A65 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=98 slot=0 changed=522240 first=0 digest=0x513253F9
+AVAIL case=A au=98 when=after rc=0x000A8C00
+FEED case=A au=99 size=11297 in_pts=00000000:000471DB dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=99 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=99 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=99 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0004950C tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=99 slot=0 changed=522240 first=0 digest=0x80B3F2A8
+AVAIL case=A au=99 when=after rc=0x000A8C00
+FEED case=A au=100 size=11421 in_pts=00000000:00048951 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=100 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=100 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=100 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00047D96 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=100 slot=0 changed=522240 first=0 digest=0xA5000753
+AVAIL case=A au=100 when=after rc=0x000A8C00
+FEED case=A au=101 size=20242 in_pts=00000000:0004C3F8 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=101 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=101 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=101 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000471DB tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=101 slot=0 changed=522240 first=0 digest=0xD1F48460
+AVAIL case=A au=101 when=after rc=0x000A8C00
+FEED case=A au=102 size=15068 in_pts=00000000:0004AC82 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=102 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=102 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=102 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00048951 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=102 slot=0 changed=522240 first=0 digest=0x179AAF42
+AVAIL case=A au=102 when=after rc=0x000A8C00
+FEED case=A au=103 size=10491 in_pts=00000000:0004A0C7 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=103 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=103 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=103 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0004C3F8 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=103 slot=0 changed=522240 first=0 digest=0xC4BBEDE1
+AVAIL case=A au=103 when=after rc=0x000A8C00
+FEED case=A au=104 size=10765 in_pts=00000000:0004B83D dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=104 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=104 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=104 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0004AC82 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=104 slot=0 changed=522240 first=0 digest=0x0369C069
+AVAIL case=A au=104 when=after rc=0x000A8C00
+FEED case=A au=105 size=21323 in_pts=00000000:0004F2E4 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=105 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=105 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=105 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0004A0C7 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=105 slot=0 changed=522240 first=0 digest=0xE28531E9
+AVAIL case=A au=105 when=after rc=0x000A8C00
+FEED case=A au=106 size=14480 in_pts=00000000:0004DB6E dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=106 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=106 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=106 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0004B83D tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=106 slot=0 changed=522240 first=0 digest=0xC141EC83
+AVAIL case=A au=106 when=after rc=0x000A8C00
+FEED case=A au=107 size=11783 in_pts=00000000:0004CFB3 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=107 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=107 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=107 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0004F2E4 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=107 slot=0 changed=522240 first=0 digest=0x44CD9A70
+AVAIL case=A au=107 when=after rc=0x000A8C00
+FEED case=A au=108 size=11541 in_pts=00000000:0004E729 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=108 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=108 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=108 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0004DB6E tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=108 slot=0 changed=522240 first=0 digest=0x525A8B09
+AVAIL case=A au=108 when=after rc=0x000A8C00
+FEED case=A au=109 size=20578 in_pts=00000000:000521D0 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=109 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=109 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=109 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0004CFB3 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=109 slot=0 changed=522240 first=0 digest=0xA7796B3D
+AVAIL case=A au=109 when=after rc=0x000A8C00
+FEED case=A au=110 size=15580 in_pts=00000000:00050A5A dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=110 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=110 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=110 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0004E729 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=110 slot=0 changed=522240 first=0 digest=0x6F24D3E8
+AVAIL case=A au=110 when=after rc=0x000A8C00
+FEED case=A au=111 size=12273 in_pts=00000000:0004FE9F dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=111 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=111 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=111 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000521D0 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=111 slot=0 changed=522240 first=0 digest=0x1306AB51
+AVAIL case=A au=111 when=after rc=0x000A8C00
+FEED case=A au=112 size=12899 in_pts=00000000:00051615 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=112 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=112 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=112 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00050A5A tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=112 slot=0 changed=522240 first=0 digest=0x4932FA3C
+AVAIL case=A au=112 when=after rc=0x000A8C00
+FEED case=A au=113 size=18387 in_pts=00000000:000550BC dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=113 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=113 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=113 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0004FE9F tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=113 slot=0 changed=522240 first=0 digest=0x7E1508F7
+AVAIL case=A au=113 when=after rc=0x000A8C00
+FEED case=A au=114 size=19274 in_pts=00000000:00053946 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=114 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=114 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=114 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00051615 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=114 slot=0 changed=522240 first=0 digest=0x067F74A9
+AVAIL case=A au=114 when=after rc=0x000A8C00
+FEED case=A au=115 size=13255 in_pts=00000000:00052D8B dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=115 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=115 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=115 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000550BC tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=115 slot=0 changed=522240 first=0 digest=0x9F5C8576
+AVAIL case=A au=115 when=after rc=0x000A8C00
+FEED case=A au=116 size=13074 in_pts=00000000:00054501 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=116 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=116 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=116 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00053946 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=116 slot=0 changed=522240 first=0 digest=0x1585930C
+AVAIL case=A au=116 when=after rc=0x000A8C00
+FEED case=A au=117 size=14897 in_pts=00000000:00056832 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=117 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=117 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=117 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00052D8B tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=117 slot=0 changed=522240 first=0 digest=0x6A276062
+AVAIL case=A au=117 when=after rc=0x000A8C00
+FEED case=A au=118 size=11018 in_pts=00000000:00055C77 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=118 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=118 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=118 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00054501 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=118 slot=0 changed=522240 first=0 digest=0x5D8E9FE2
+AVAIL case=A au=118 when=after rc=0x000A8C00
+FEED case=A au=119 size=14593 in_pts=00000000:000573ED dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=119 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=119 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=119 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00056832 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=119 slot=0 changed=522240 first=0 digest=0xCD6AA8BB
+AVAIL case=A au=119 when=after rc=0x000A8C00
+FEED case=A au=120 size=11969 in_pts=00000000:00057FA8 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=120 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=120 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=120 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00055C77 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=120 slot=0 changed=522240 first=0 digest=0x52F0E9B9
+AVAIL case=A au=120 when=after rc=0x000A8C00
+FEED case=A au=121 size=14116 in_pts=00000000:00058B63 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=121 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=121 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=121 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000573ED tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=121 slot=0 changed=522240 first=0 digest=0x7F012C33
+AVAIL case=A au=121 when=after rc=0x000A8C00
+FEED case=A au=122 size=23835 in_pts=00000000:0005971E dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=122 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=122 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=122 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00057FA8 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=122 slot=0 changed=522240 first=0 digest=0x2E08801A
+AVAIL case=A au=122 when=after rc=0x000A8C00
+FEED case=A au=123 size=15212 in_pts=00000000:0005C60A dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=123 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=123 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=123 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00058B63 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=123 slot=0 changed=522240 first=0 digest=0xD5CEBF01
+AVAIL case=A au=123 when=after rc=0x000A8C00
+FEED case=A au=124 size=13803 in_pts=00000000:0005AE94 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=124 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=124 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=124 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0005971E tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=124 slot=0 changed=522240 first=0 digest=0xCF0A6D5E
+AVAIL case=A au=124 when=after rc=0x000A8C00
+FEED case=A au=125 size=11234 in_pts=00000000:0005A2D9 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=125 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=125 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=125 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0005C60A tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=125 slot=0 changed=522240 first=0 digest=0xA318E811
+AVAIL case=A au=125 when=after rc=0x000A8C00
+FEED case=A au=126 size=11840 in_pts=00000000:0005BA4F dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=126 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=126 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=126 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0005AE94 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=126 slot=0 changed=522240 first=0 digest=0xF9A52BFC
+AVAIL case=A au=126 when=after rc=0x000A8C00
+FEED case=A au=127 size=13474 in_pts=00000000:0005D1C5 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=127 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=127 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=127 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0005A2D9 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=127 slot=0 changed=522240 first=0 digest=0xEEF16B7E
+AVAIL case=A au=127 when=after rc=0x000A8C00
+FEED case=A au=128 size=27180 in_pts=00000000:0005DD80 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=128 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=128 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=128 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0005BA4F tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=128 slot=0 changed=522240 first=0 digest=0x4C6DF9EF
+AVAIL case=A au=128 when=after rc=0x000A8C00
+HEARTBEAT case=A au=128 out=127 normal=127 zero=0 stop=0 stream_complete=1
+FEED case=A au=129 size=16795 in_pts=00000000:000600B1 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=129 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=129 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=129 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0005D1C5 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=129 slot=0 changed=522240 first=0 digest=0xDCD75942
+AVAIL case=A au=129 when=after rc=0x000A8C00
+FEED case=A au=130 size=15576 in_pts=00000000:0005E93B dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=130 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=130 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=130 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0005DD80 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=130 slot=0 changed=522240 first=0 digest=0xD9DE95BA
+AVAIL case=A au=130 when=after rc=0x000A8C00
+FEED case=A au=131 size=13818 in_pts=00000000:0005F4F6 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=131 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=131 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=131 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000600B1 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=131 slot=0 changed=522240 first=0 digest=0x451EB887
+AVAIL case=A au=131 when=after rc=0x000A8C00
+FEED case=A au=132 size=17137 in_pts=00000000:00062F9D dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=132 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=132 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=132 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0005E93B tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=132 slot=0 changed=522240 first=0 digest=0x3B8F72A5
+AVAIL case=A au=132 when=after rc=0x000A8C00
+FEED case=A au=133 size=14789 in_pts=00000000:00061827 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=133 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=133 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=133 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0005F4F6 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=133 slot=0 changed=522240 first=0 digest=0x56CD0B60
+AVAIL case=A au=133 when=after rc=0x000A8C00
+FEED case=A au=134 size=13646 in_pts=00000000:00060C6C dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=134 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=134 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=134 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00062F9D tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=134 slot=0 changed=522240 first=0 digest=0x832C60F1
+AVAIL case=A au=134 when=after rc=0x000A8C00
+FEED case=A au=135 size=13952 in_pts=00000000:000623E2 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=135 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=135 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=135 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00061827 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=135 slot=0 changed=522240 first=0 digest=0x66FD7838
+AVAIL case=A au=135 when=after rc=0x000A8C00
+FEED case=A au=136 size=13948 in_pts=00000000:00064713 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=136 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=136 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=136 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00060C6C tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=136 slot=0 changed=522240 first=0 digest=0x2FE199C2
+AVAIL case=A au=136 when=after rc=0x000A8C00
+FEED case=A au=137 size=14477 in_pts=00000000:00063B58 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=137 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=137 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=137 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000623E2 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=137 slot=0 changed=522240 first=0 digest=0xD62C5051
+AVAIL case=A au=137 when=after rc=0x000A8C00
+FEED case=A au=138 size=23156 in_pts=00000000:00065E89 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=138 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=138 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=138 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00064713 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=138 slot=0 changed=522240 first=0 digest=0xC03940CB
+AVAIL case=A au=138 when=after rc=0x000A8C00
+FEED case=A au=139 size=15639 in_pts=00000000:000652CE dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=139 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=139 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=139 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00063B58 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=139 slot=0 changed=522240 first=0 digest=0x6616D99A
+AVAIL case=A au=139 when=after rc=0x000A8C00
+FEED case=A au=140 size=27859 in_pts=00000000:00066A44 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=140 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=140 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=140 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00065E89 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=140 slot=0 changed=522240 first=0 digest=0x665F0F2A
+AVAIL case=A au=140 when=after rc=0x000A8C00
+FEED case=A au=141 size=15571 in_pts=00000000:00068D75 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=141 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=141 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=141 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000652CE tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=141 slot=0 changed=522240 first=0 digest=0x698B2892
+AVAIL case=A au=141 when=after rc=0x000A8C00
+FEED case=A au=142 size=14667 in_pts=00000000:000675FF dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=142 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=142 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=142 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00066A44 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=142 slot=0 changed=522240 first=0 digest=0x997AABCD
+AVAIL case=A au=142 when=after rc=0x000A8C00
+FEED case=A au=143 size=13885 in_pts=00000000:000681BA dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=143 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=143 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=143 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00068D75 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=143 slot=0 changed=522240 first=0 digest=0x70D454B6
+AVAIL case=A au=143 when=after rc=0x000A8C00
+FEED case=A au=144 size=21359 in_pts=00000000:00069930 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=144 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=144 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=144 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000675FF tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=144 slot=0 changed=522240 first=0 digest=0xC825A44F
+AVAIL case=A au=144 when=after rc=0x000A8C00
+FEED case=A au=145 size=27642 in_pts=00000000:0006C81C dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=145 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=145 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=145 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000681BA tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=145 slot=0 changed=522240 first=0 digest=0xA2DBC7F9
+AVAIL case=A au=145 when=after rc=0x000A8C00
+FEED case=A au=146 size=23023 in_pts=00000000:0006B0A6 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=146 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=146 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=146 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00069930 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=146 slot=0 changed=522240 first=0 digest=0xDB2698FB
+AVAIL case=A au=146 when=after rc=0x000A8C00
+FEED case=A au=147 size=16806 in_pts=00000000:0006A4EB dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=147 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=147 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=147 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0006C81C tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=147 slot=0 changed=522240 first=0 digest=0x16B93548
+AVAIL case=A au=147 when=after rc=0x000A8C00
+FEED case=A au=148 size=19277 in_pts=00000000:0006BC61 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=148 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=148 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=148 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0006B0A6 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=148 slot=0 changed=522240 first=0 digest=0xDC2FB403
+AVAIL case=A au=148 when=after rc=0x000A8C00
+FEED case=A au=149 size=22303 in_pts=00000000:0006F708 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=149 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=149 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=149 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0006A4EB tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=149 slot=0 changed=522240 first=0 digest=0x0276EC72
+AVAIL case=A au=149 when=after rc=0x000A8C00
+FEED case=A au=150 size=20985 in_pts=00000000:0006DF92 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=150 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=150 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=150 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0006BC61 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=150 slot=0 changed=522240 first=0 digest=0x69270A4C
+AVAIL case=A au=150 when=after rc=0x000A8C00
+FEED case=A au=151 size=17275 in_pts=00000000:0006D3D7 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=151 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=151 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=151 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0006F708 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=151 slot=0 changed=522240 first=0 digest=0xADBA2C8E
+AVAIL case=A au=151 when=after rc=0x000A8C00
+FEED case=A au=152 size=19281 in_pts=00000000:0006EB4D dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=152 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=152 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=152 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0006DF92 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=152 slot=0 changed=522240 first=0 digest=0x5D482D83
+AVAIL case=A au=152 when=after rc=0x000A8C00
+FEED case=A au=153 size=23565 in_pts=00000000:000725F4 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=153 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=153 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=153 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0006D3D7 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=153 slot=0 changed=522240 first=0 digest=0x941E3EB4
+AVAIL case=A au=153 when=after rc=0x000A8C00
+FEED case=A au=154 size=19508 in_pts=00000000:00070E7E dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=154 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=154 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=154 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0006EB4D tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=154 slot=0 changed=522240 first=0 digest=0x07F3C2AD
+AVAIL case=A au=154 when=after rc=0x000A8C00
+FEED case=A au=155 size=16450 in_pts=00000000:000702C3 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=155 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=155 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=155 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000725F4 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=155 slot=0 changed=522240 first=0 digest=0xDE0D6791
+AVAIL case=A au=155 when=after rc=0x000A8C00
+FEED case=A au=156 size=15385 in_pts=00000000:00071A39 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=156 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=156 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=156 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00070E7E tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=156 slot=0 changed=522240 first=0 digest=0xE09881EC
+AVAIL case=A au=156 when=after rc=0x000A8C00
+FEED case=A au=157 size=21798 in_pts=00000000:000754E0 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=157 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=157 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=157 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000702C3 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=157 slot=0 changed=522240 first=0 digest=0x2828611E
+AVAIL case=A au=157 when=after rc=0x000A8C00
+FEED case=A au=158 size=18226 in_pts=00000000:00073D6A dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=158 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=158 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=158 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00071A39 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=158 slot=0 changed=522240 first=0 digest=0xEB522A4A
+AVAIL case=A au=158 when=after rc=0x000A8C00
+FEED case=A au=159 size=14720 in_pts=00000000:000731AF dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=159 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=159 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=159 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000754E0 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=159 slot=0 changed=522240 first=0 digest=0x895673F2
+AVAIL case=A au=159 when=after rc=0x000A8C00
+FEED case=A au=160 size=15571 in_pts=00000000:00074925 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=160 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=160 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=160 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00073D6A tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=160 slot=0 changed=522240 first=0 digest=0x4ECB3A88
+AVAIL case=A au=160 when=after rc=0x000A8C00
+HEARTBEAT case=A au=160 out=159 normal=159 zero=0 stop=0 stream_complete=1
+FEED case=A au=161 size=21425 in_pts=00000000:000783CC dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=161 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=161 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=161 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000731AF tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=161 slot=0 changed=522240 first=0 digest=0xDA4F8535
+AVAIL case=A au=161 when=after rc=0x000A8C00
+FEED case=A au=162 size=19889 in_pts=00000000:00076C56 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=162 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=162 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=162 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00074925 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=162 slot=0 changed=522240 first=0 digest=0x5EB3F1DB
+AVAIL case=A au=162 when=after rc=0x000A8C00
+FEED case=A au=163 size=16196 in_pts=00000000:0007609B dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=163 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=163 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=163 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000783CC tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=163 slot=0 changed=522240 first=0 digest=0xCE254F0A
+AVAIL case=A au=163 when=after rc=0x000A8C00
+FEED case=A au=164 size=14793 in_pts=00000000:00077811 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=164 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=164 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=164 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00076C56 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=164 slot=0 changed=522240 first=0 digest=0x3639CA4A
+AVAIL case=A au=164 when=after rc=0x000A8C00
+FEED case=A au=165 size=21781 in_pts=00000000:0007B2B8 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=165 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=165 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=165 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0007609B tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=165 slot=0 changed=522240 first=0 digest=0xFB4B3BEE
+AVAIL case=A au=165 when=after rc=0x000A8C00
+FEED case=A au=166 size=14980 in_pts=00000000:00079B42 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=166 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=166 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=166 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00077811 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=166 slot=0 changed=522240 first=0 digest=0xF7BBEFF8
+AVAIL case=A au=166 when=after rc=0x000A8C00
+FEED case=A au=167 size=12269 in_pts=00000000:00078F87 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=167 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=167 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=167 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0007B2B8 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=167 slot=0 changed=522240 first=0 digest=0x512F0051
+AVAIL case=A au=167 when=after rc=0x000A8C00
+FEED case=A au=168 size=12309 in_pts=00000000:0007A6FD dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=168 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=168 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=168 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00079B42 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=168 slot=0 changed=522240 first=0 digest=0x1341848C
+AVAIL case=A au=168 when=after rc=0x000A8C00
+FEED case=A au=169 size=23462 in_pts=00000000:0007E1A4 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=169 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=169 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=169 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00078F87 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=169 slot=0 changed=522240 first=0 digest=0x3BBB09CA
+AVAIL case=A au=169 when=after rc=0x000A8C00
+FEED case=A au=170 size=17786 in_pts=00000000:0007CA2E dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=170 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=170 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=170 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0007A6FD tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=170 slot=0 changed=522240 first=0 digest=0xB9406E6A
+AVAIL case=A au=170 when=after rc=0x000A8C00
+FEED case=A au=171 size=13465 in_pts=00000000:0007BE73 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=171 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=171 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=171 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0007E1A4 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=171 slot=0 changed=522240 first=0 digest=0x5363B65B
+AVAIL case=A au=171 when=after rc=0x000A8C00
+FEED case=A au=172 size=15746 in_pts=00000000:0007D5E9 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=172 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=172 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=172 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0007CA2E tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=172 slot=0 changed=522240 first=0 digest=0xFD889055
+AVAIL case=A au=172 when=after rc=0x000A8C00
+FEED case=A au=173 size=19420 in_pts=00000000:0007F91A dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=173 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=173 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=173 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0007BE73 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=173 slot=0 changed=522240 first=0 digest=0xD13064DF
+AVAIL case=A au=173 when=after rc=0x000A8C00
+FEED case=A au=174 size=17060 in_pts=00000000:0007ED5F dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=174 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=174 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=174 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0007D5E9 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=174 slot=0 changed=522240 first=0 digest=0x4F0B6139
+AVAIL case=A au=174 when=after rc=0x000A8C00
+FEED case=A au=175 size=15738 in_pts=00000000:000804D5 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=175 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=175 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=175 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0007F91A tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=175 slot=0 changed=522240 first=0 digest=0xA15B843F
+AVAIL case=A au=175 when=after rc=0x000A8C00
+FEED case=A au=176 size=25175 in_pts=00000000:00081090 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=176 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=176 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=176 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0007ED5F tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=176 slot=0 changed=522240 first=0 digest=0xF93C53B8
+AVAIL case=A au=176 when=after rc=0x000A8C00
+FEED case=A au=177 size=22492 in_pts=00000000:00083F7C dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=177 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=177 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=177 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000804D5 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=177 slot=0 changed=522240 first=0 digest=0xC3BD4D61
+AVAIL case=A au=177 when=after rc=0x000A8C00
+FEED case=A au=178 size=14573 in_pts=00000000:00082806 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=178 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=178 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=178 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00081090 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=178 slot=0 changed=522240 first=0 digest=0x696E476D
+AVAIL case=A au=178 when=after rc=0x000A8C00
+FEED case=A au=179 size=13889 in_pts=00000000:00081C4B dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=179 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=179 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=179 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00083F7C tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=179 slot=0 changed=522240 first=0 digest=0xC9B287BB
+AVAIL case=A au=179 when=after rc=0x000A8C00
+FEED case=A au=180 size=12296 in_pts=00000000:000833C1 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=180 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=180 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=180 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00082806 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=180 slot=0 changed=522240 first=0 digest=0xC07D8101
+AVAIL case=A au=180 when=after rc=0x000A8C00
+FEED case=A au=181 size=18305 in_pts=00000000:00086E68 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=181 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=181 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=181 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00081C4B tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=181 slot=0 changed=522240 first=0 digest=0xB34029DF
+AVAIL case=A au=181 when=after rc=0x000A8C00
+FEED case=A au=182 size=18088 in_pts=00000000:000856F2 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=182 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=182 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=182 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000833C1 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=182 slot=0 changed=522240 first=0 digest=0x2FB565EA
+AVAIL case=A au=182 when=after rc=0x000A8C00
+FEED case=A au=183 size=13321 in_pts=00000000:00084B37 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=183 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=183 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=183 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00086E68 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=183 slot=0 changed=522240 first=0 digest=0x111322C1
+AVAIL case=A au=183 when=after rc=0x000A8C00
+FEED case=A au=184 size=13443 in_pts=00000000:000862AD dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=184 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=184 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=184 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000856F2 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=184 slot=0 changed=522240 first=0 digest=0x5AD6A821
+AVAIL case=A au=184 when=after rc=0x000A8C00
+FEED case=A au=185 size=18660 in_pts=00000000:00089D54 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=185 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=185 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=185 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00084B37 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=185 slot=0 changed=522240 first=0 digest=0x4CC1E461
+AVAIL case=A au=185 when=after rc=0x000A8C00
+FEED case=A au=186 size=17075 in_pts=00000000:000885DE dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=186 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=186 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=186 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000862AD tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=186 slot=0 changed=522240 first=0 digest=0x8F9E144A
+AVAIL case=A au=186 when=after rc=0x000A8C00
+FEED case=A au=187 size=12382 in_pts=00000000:00087A23 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=187 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=187 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=187 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00089D54 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=187 slot=0 changed=522240 first=0 digest=0xD50E4F78
+AVAIL case=A au=187 when=after rc=0x000A8C00
+FEED case=A au=188 size=14326 in_pts=00000000:00089199 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=188 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=188 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=188 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000885DE tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=188 slot=0 changed=522240 first=0 digest=0x0D6E66A3
+AVAIL case=A au=188 when=after rc=0x000A8C00
+FEED case=A au=189 size=21143 in_pts=00000000:0008CC40 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=189 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=189 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=189 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00087A23 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=189 slot=0 changed=522240 first=0 digest=0x80AD05AD
+AVAIL case=A au=189 when=after rc=0x000A8C00
+FEED case=A au=190 size=20899 in_pts=00000000:0008B4CA dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=190 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=190 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=190 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00089199 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=190 slot=0 changed=522240 first=0 digest=0xB8E0CFC1
+AVAIL case=A au=190 when=after rc=0x000A8C00
+FEED case=A au=191 size=15533 in_pts=00000000:0008A90F dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=191 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=191 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=191 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0008CC40 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=191 slot=0 changed=522240 first=0 digest=0x3315BE4A
+AVAIL case=A au=191 when=after rc=0x000A8C00
+FEED case=A au=192 size=17815 in_pts=00000000:0008C085 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=192 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=192 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=192 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0008B4CA tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=192 slot=0 changed=522240 first=0 digest=0x803A783A
+AVAIL case=A au=192 when=after rc=0x000A8C00
+HEARTBEAT case=A au=192 out=191 normal=191 zero=0 stop=0 stream_complete=1
+FEED case=A au=193 size=16389 in_pts=00000000:0008D7FB dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=193 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=193 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=193 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0008A90F tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=193 slot=0 changed=522240 first=0 digest=0xFB960A49
+AVAIL case=A au=193 when=after rc=0x000A8C00
+FEED case=A au=194 size=22743 in_pts=00000000:0008E3B6 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=194 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=194 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=194 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0008C085 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=194 slot=0 changed=522240 first=0 digest=0x840867DE
+AVAIL case=A au=194 when=after rc=0x000A8C00
+FEED case=A au=195 size=23008 in_pts=00000000:0008EF71 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=195 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=195 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=195 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0008D7FB tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=195 slot=0 changed=522240 first=0 digest=0x13BBA767
+AVAIL case=A au=195 when=after rc=0x000A8C00
+FEED case=A au=196 size=17983 in_pts=00000000:000912A2 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=196 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=196 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=196 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0008E3B6 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=196 slot=0 changed=522240 first=0 digest=0x8030ACA5
+AVAIL case=A au=196 when=after rc=0x000A8C00
+FEED case=A au=197 size=16590 in_pts=00000000:0008FB2C dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=197 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=197 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=197 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0008EF71 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=197 slot=0 changed=522240 first=0 digest=0x43D1B0B5
+AVAIL case=A au=197 when=after rc=0x000A8C00
+FEED case=A au=198 size=18143 in_pts=00000000:000906E7 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=198 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=198 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=198 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000912A2 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=198 slot=0 changed=522240 first=0 digest=0x1EE8E760
+AVAIL case=A au=198 when=after rc=0x000A8C00
+FEED case=A au=199 size=18961 in_pts=00000000:00091E5D dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=199 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=199 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=199 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0008FB2C tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=199 slot=0 changed=522240 first=0 digest=0x0B195EFE
+AVAIL case=A au=199 when=after rc=0x000A8C00
+FEED case=A au=200 size=12306 in_pts=00000000:00092A18 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=200 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=200 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=200 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000906E7 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=200 slot=0 changed=522240 first=0 digest=0x04D13F20
+AVAIL case=A au=200 when=after rc=0x000A8C00
+FEED case=A au=201 size=24967 in_pts=00000000:000935D3 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=201 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=201 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=201 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00091E5D tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=201 slot=0 changed=522240 first=0 digest=0x7994E397
+AVAIL case=A au=201 when=after rc=0x000A8C00
+FEED case=A au=202 size=24083 in_pts=00000000:000964BF dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=202 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=202 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=202 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00092A18 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=202 slot=0 changed=522240 first=0 digest=0x5E163547
+AVAIL case=A au=202 when=after rc=0x000A8C00
+FEED case=A au=203 size=18269 in_pts=00000000:00094D49 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=203 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=203 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=203 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000935D3 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=203 slot=0 changed=522240 first=0 digest=0xF618169B
+AVAIL case=A au=203 when=after rc=0x000A8C00
+FEED case=A au=204 size=12493 in_pts=00000000:0009418E dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=204 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=204 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=204 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000964BF tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=204 slot=0 changed=522240 first=0 digest=0x2BC71FD4
+AVAIL case=A au=204 when=after rc=0x000A8C00
+FEED case=A au=205 size=16198 in_pts=00000000:00095904 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=205 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=205 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=205 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00094D49 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=205 slot=0 changed=522240 first=0 digest=0x837A4C06
+AVAIL case=A au=205 when=after rc=0x000A8C00
+FEED case=A au=206 size=26885 in_pts=00000000:000993AB dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=206 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=206 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=206 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0009418E tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=206 slot=0 changed=522240 first=0 digest=0xC55746E1
+AVAIL case=A au=206 when=after rc=0x000A8C00
+FEED case=A au=207 size=21877 in_pts=00000000:00097C35 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=207 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=207 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=207 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00095904 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=207 slot=0 changed=522240 first=0 digest=0xBFDDD536
+AVAIL case=A au=207 when=after rc=0x000A8C00
+FEED case=A au=208 size=17291 in_pts=00000000:0009707A dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=208 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=208 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=208 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000993AB tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=208 slot=0 changed=522240 first=0 digest=0xB201D978
+AVAIL case=A au=208 when=after rc=0x000A8C00
+FEED case=A au=209 size=17180 in_pts=00000000:000987F0 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=209 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=209 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=209 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00097C35 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=209 slot=0 changed=522240 first=0 digest=0xA7B21BE1
+AVAIL case=A au=209 when=after rc=0x000A8C00
+FEED case=A au=210 size=24491 in_pts=00000000:0009B6DC dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=210 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=210 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=210 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0009707A tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=210 slot=0 changed=522240 first=0 digest=0x4410E0DB
+AVAIL case=A au=210 when=after rc=0x000A8C00
+FEED case=A au=211 size=17140 in_pts=00000000:00099F66 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=211 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=211 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=211 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000987F0 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=211 slot=0 changed=522240 first=0 digest=0x9F435B4D
+AVAIL case=A au=211 when=after rc=0x000A8C00
+FEED case=A au=212 size=15324 in_pts=00000000:0009AB21 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=212 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=212 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=212 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0009B6DC tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=212 slot=0 changed=522240 first=0 digest=0x319C7822
+AVAIL case=A au=212 when=after rc=0x000A8C00
+FEED case=A au=213 size=25756 in_pts=00000000:0009DA0D dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=213 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=213 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=213 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00099F66 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=213 slot=0 changed=522240 first=0 digest=0x7C76635E
+AVAIL case=A au=213 when=after rc=0x000A8C00
+FEED case=A au=214 size=19655 in_pts=00000000:0009C297 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=214 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=214 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=214 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0009AB21 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=214 slot=0 changed=522240 first=0 digest=0xFDC72E67
+AVAIL case=A au=214 when=after rc=0x000A8C00
+FEED case=A au=215 size=19750 in_pts=00000000:0009CE52 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=215 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=215 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=215 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0009DA0D tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=215 slot=0 changed=522240 first=0 digest=0x52DE98FB
+AVAIL case=A au=215 when=after rc=0x000A8C00
+FEED case=A au=216 size=27413 in_pts=00000000:0009F183 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=216 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=216 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=216 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0009C297 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=216 slot=0 changed=522240 first=0 digest=0xAEC9E260
+AVAIL case=A au=216 when=after rc=0x000A8C00
+FEED case=A au=217 size=17704 in_pts=00000000:0009E5C8 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=217 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=217 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=217 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0009CE52 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=217 slot=0 changed=522240 first=0 digest=0xB8B07E71
+AVAIL case=A au=217 when=after rc=0x000A8C00
+FEED case=A au=218 size=22590 in_pts=00000000:000A08F9 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=218 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=218 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=218 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0009F183 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=218 slot=0 changed=522240 first=0 digest=0x30009C07
+AVAIL case=A au=218 when=after rc=0x000A8C00
+FEED case=A au=219 size=16064 in_pts=00000000:0009FD3E dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=219 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=219 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=219 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0009E5C8 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=219 slot=0 changed=522240 first=0 digest=0x04861EC6
+AVAIL case=A au=219 when=after rc=0x000A8C00
+FEED case=A au=220 size=23577 in_pts=00000000:000A37E5 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=220 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=220 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=220 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000A08F9 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=220 slot=0 changed=522240 first=0 digest=0x5B9E6D28
+AVAIL case=A au=220 when=after rc=0x000A8C00
+FEED case=A au=221 size=21610 in_pts=00000000:000A206F dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=221 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=221 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=221 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0009FD3E tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=221 slot=0 changed=522240 first=0 digest=0xE2DCA735
+AVAIL case=A au=221 when=after rc=0x000A8C00
+FEED case=A au=222 size=19554 in_pts=00000000:000A14B4 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=222 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=222 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=222 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000A37E5 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=222 slot=0 changed=522240 first=0 digest=0xEBA4E8B2
+AVAIL case=A au=222 when=after rc=0x000A8C00
+FEED case=A au=223 size=15541 in_pts=00000000:000A2C2A dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=223 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=223 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=223 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000A206F tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=223 slot=0 changed=522240 first=0 digest=0x99E395B8
+AVAIL case=A au=223 when=after rc=0x000A8C00
+FEED case=A au=224 size=22326 in_pts=00000000:000A66D1 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=224 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=224 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=224 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000A14B4 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=224 slot=0 changed=522240 first=0 digest=0x348A0B89
+AVAIL case=A au=224 when=after rc=0x000A8C00
+HEARTBEAT case=A au=224 out=223 normal=223 zero=0 stop=0 stream_complete=1
+FEED case=A au=225 size=20760 in_pts=00000000:000A4F5B dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=225 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=225 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=225 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000A2C2A tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=225 slot=0 changed=522240 first=0 digest=0xBE176858
+AVAIL case=A au=225 when=after rc=0x000A8C00
+FEED case=A au=226 size=15158 in_pts=00000000:000A43A0 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=226 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=226 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=226 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000A66D1 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=226 slot=0 changed=522240 first=0 digest=0x63FAFEBD
+AVAIL case=A au=226 when=after rc=0x000A8C00
+FEED case=A au=227 size=17756 in_pts=00000000:000A5B16 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=227 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=227 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=227 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000A4F5B tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=227 slot=0 changed=522240 first=0 digest=0x233B926F
+AVAIL case=A au=227 when=after rc=0x000A8C00
+FEED case=A au=228 size=19016 in_pts=00000000:000A8A02 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=228 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=228 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=228 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000A43A0 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=228 slot=0 changed=522240 first=0 digest=0x0B2321D6
+AVAIL case=A au=228 when=after rc=0x000A8C00
+FEED case=A au=229 size=17286 in_pts=00000000:000A728C dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=229 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=229 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=229 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000A5B16 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=229 slot=0 changed=522240 first=0 digest=0x59933DCF
+AVAIL case=A au=229 when=after rc=0x000A8C00
+FEED case=A au=230 size=14576 in_pts=00000000:000A7E47 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=230 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=230 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=230 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000A8A02 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=230 slot=0 changed=522240 first=0 digest=0x7883F73C
+AVAIL case=A au=230 when=after rc=0x000A8C00
+FEED case=A au=231 size=42286 in_pts=00000000:000A95BD dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=231 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=231 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=231 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000A728C tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=231 slot=0 changed=522240 first=0 digest=0xF16DB7DA
+AVAIL case=A au=231 when=after rc=0x000A8C00
+FEED case=A au=232 size=25998 in_pts=00000000:000AC4A9 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=232 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=232 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=232 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000A7E47 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=232 slot=0 changed=522240 first=0 digest=0x6FBA860A
+AVAIL case=A au=232 when=after rc=0x000A8C00
+FEED case=A au=233 size=21796 in_pts=00000000:000AAD33 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=233 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=233 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=233 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000A95BD tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=233 slot=0 changed=522240 first=0 digest=0x653122FD
+AVAIL case=A au=233 when=after rc=0x000A8C00
+FEED case=A au=234 size=12606 in_pts=00000000:000AA178 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=234 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=234 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=234 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000AC4A9 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=234 slot=0 changed=522240 first=0 digest=0xA2027A9D
+AVAIL case=A au=234 when=after rc=0x000A8C00
+FEED case=A au=235 size=12355 in_pts=00000000:000AB8EE dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=235 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=235 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=235 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000AAD33 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=235 slot=0 changed=522240 first=0 digest=0xC5075286
+AVAIL case=A au=235 when=after rc=0x000A8C00
+FEED case=A au=236 size=22811 in_pts=00000000:000AF395 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=236 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=236 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=236 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000AA178 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=236 slot=0 changed=522240 first=0 digest=0x13DD396C
+AVAIL case=A au=236 when=after rc=0x000A8C00
+FEED case=A au=237 size=20563 in_pts=00000000:000ADC1F dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=237 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=237 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=237 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000AB8EE tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=237 slot=0 changed=522240 first=0 digest=0x317F4335
+AVAIL case=A au=237 when=after rc=0x000A8C00
+FEED case=A au=238 size=11631 in_pts=00000000:000AD064 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=238 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=238 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=238 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000AF395 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=238 slot=0 changed=522240 first=0 digest=0xFB97AB9C
+AVAIL case=A au=238 when=after rc=0x000A8C00
+FEED case=A au=239 size=11087 in_pts=00000000:000AE7DA dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=239 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=239 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=239 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000ADC1F tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=239 slot=0 changed=522240 first=0 digest=0x3396C904
+AVAIL case=A au=239 when=after rc=0x000A8C00
+FEED case=A au=240 size=21445 in_pts=00000000:000B2281 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=240 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=240 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=240 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000AD064 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=240 slot=0 changed=522240 first=0 digest=0xF1514C97
+AVAIL case=A au=240 when=after rc=0x000A8C00
+FEED case=A au=241 size=19858 in_pts=00000000:000B0B0B dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=241 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=241 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=241 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000AE7DA tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=241 slot=0 changed=522240 first=0 digest=0x5C3CCF45
+AVAIL case=A au=241 when=after rc=0x000A8C00
+FEED case=A au=242 size=12700 in_pts=00000000:000AFF50 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=242 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=242 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=242 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000B2281 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=242 slot=0 changed=522240 first=0 digest=0x5DFF52E7
+AVAIL case=A au=242 when=after rc=0x000A8C00
+FEED case=A au=243 size=12224 in_pts=00000000:000B16C6 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=243 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=243 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=243 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000B0B0B tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=243 slot=0 changed=522240 first=0 digest=0x8D2E86F3
+AVAIL case=A au=243 when=after rc=0x000A8C00
+FEED case=A au=244 size=24506 in_pts=00000000:000B516D dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=244 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=244 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=244 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000AFF50 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=244 slot=0 changed=522240 first=0 digest=0xE4A6E7F1
+AVAIL case=A au=244 when=after rc=0x000A8C00
+FEED case=A au=245 size=16604 in_pts=00000000:000B39F7 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=245 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=245 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=245 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000B16C6 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=245 slot=0 changed=522240 first=0 digest=0xC7FD1A7F
+AVAIL case=A au=245 when=after rc=0x000A8C00
+FEED case=A au=246 size=12902 in_pts=00000000:000B2E3C dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=246 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=246 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=246 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000B516D tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=246 slot=0 changed=522240 first=0 digest=0x980AF070
+AVAIL case=A au=246 when=after rc=0x000A8C00
+FEED case=A au=247 size=9941 in_pts=00000000:000B45B2 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=247 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=247 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=247 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000B39F7 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=247 slot=0 changed=522240 first=0 digest=0xA84E3836
+AVAIL case=A au=247 when=after rc=0x000A8C00
+FEED case=A au=248 size=19728 in_pts=00000000:000B8059 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=248 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=248 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=248 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000B2E3C tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=248 slot=0 changed=522240 first=0 digest=0x6C0D7588
+AVAIL case=A au=248 when=after rc=0x000A8C00
+FEED case=A au=249 size=14855 in_pts=00000000:000B68E3 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=249 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=249 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=249 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000B45B2 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=249 slot=0 changed=522240 first=0 digest=0xB0BDB679
+AVAIL case=A au=249 when=after rc=0x000A8C00
+FEED case=A au=250 size=10007 in_pts=00000000:000B5D28 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=250 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=250 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=250 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000B8059 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=250 slot=0 changed=522240 first=0 digest=0xE9E66190
+AVAIL case=A au=250 when=after rc=0x000A8C00
+FEED case=A au=251 size=9181 in_pts=00000000:000B749E dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=251 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=251 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=251 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000B68E3 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=251 slot=0 changed=522240 first=0 digest=0x45254AD7
+AVAIL case=A au=251 when=after rc=0x000A8C00
+FEED case=A au=252 size=20398 in_pts=00000000:000BAF45 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=252 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=252 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=252 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000B5D28 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=252 slot=0 changed=522240 first=0 digest=0xDD324FD5
+AVAIL case=A au=252 when=after rc=0x000A8C00
+FEED case=A au=253 size=14983 in_pts=00000000:000B97CF dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=253 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=253 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=253 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000B749E tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=253 slot=0 changed=522240 first=0 digest=0xBD539C7E
+AVAIL case=A au=253 when=after rc=0x000A8C00
+FEED case=A au=254 size=9891 in_pts=00000000:000B8C14 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=254 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=254 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=254 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000BAF45 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=254 slot=0 changed=522240 first=0 digest=0xB9EF7612
+AVAIL case=A au=254 when=after rc=0x000A8C00
+FEED case=A au=255 size=9008 in_pts=00000000:000BA38A dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=255 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=255 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=255 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000B97CF tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=255 slot=0 changed=522240 first=0 digest=0x12D781FB
+AVAIL case=A au=255 when=after rc=0x000A8C00
+FEED case=A au=256 size=20206 in_pts=00000000:000BDE31 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=256 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=256 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=256 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000B8C14 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=256 slot=0 changed=522240 first=0 digest=0x3BC35D90
+AVAIL case=A au=256 when=after rc=0x000A8C00
+HEARTBEAT case=A au=256 out=255 normal=255 zero=0 stop=0 stream_complete=1
+FEED case=A au=257 size=12542 in_pts=00000000:000BC6BB dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=257 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=257 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=257 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000BA38A tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=257 slot=0 changed=522240 first=0 digest=0x0FD72096
+AVAIL case=A au=257 when=after rc=0x000A8C00
+FEED case=A au=258 size=9182 in_pts=00000000:000BBB00 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=258 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=258 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=258 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000BDE31 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=258 slot=0 changed=522240 first=0 digest=0xC743439D
+AVAIL case=A au=258 when=after rc=0x000A8C00
+FEED case=A au=259 size=9341 in_pts=00000000:000BD276 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=259 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=259 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=259 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000BC6BB tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=259 slot=0 changed=522240 first=0 digest=0x5970C567
+AVAIL case=A au=259 when=after rc=0x000A8C00
+FEED case=A au=260 size=21354 in_pts=00000000:000C0D1D dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=260 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=260 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=260 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000BBB00 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=260 slot=0 changed=522240 first=0 digest=0x8FD71534
+AVAIL case=A au=260 when=after rc=0x000A8C00
+FEED case=A au=261 size=15489 in_pts=00000000:000BF5A7 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=261 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=261 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=261 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000BD276 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=261 slot=0 changed=522240 first=0 digest=0x13DB3363
+AVAIL case=A au=261 when=after rc=0x000A8C00
+FEED case=A au=262 size=10339 in_pts=00000000:000BE9EC dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=262 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=262 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=262 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000C0D1D tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=262 slot=0 changed=522240 first=0 digest=0xD86D2E3F
+AVAIL case=A au=262 when=after rc=0x000A8C00
+FEED case=A au=263 size=10522 in_pts=00000000:000C0162 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=263 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=263 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=263 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000BF5A7 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=263 slot=0 changed=522240 first=0 digest=0x89368794
+AVAIL case=A au=263 when=after rc=0x000A8C00
+FEED case=A au=264 size=18188 in_pts=00000000:000C3C09 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=264 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=264 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=264 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000BE9EC tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=264 slot=0 changed=522240 first=0 digest=0x8F364F4C
+AVAIL case=A au=264 when=after rc=0x000A8C00
+FEED case=A au=265 size=15189 in_pts=00000000:000C2493 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=265 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=265 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=265 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000C0162 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=265 slot=0 changed=522240 first=0 digest=0x3DB64300
+AVAIL case=A au=265 when=after rc=0x000A8C00
+FEED case=A au=266 size=9385 in_pts=00000000:000C18D8 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=266 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=266 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=266 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000C3C09 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=266 slot=0 changed=522240 first=0 digest=0x83A6D40D
+AVAIL case=A au=266 when=after rc=0x000A8C00
+FEED case=A au=267 size=10215 in_pts=00000000:000C304E dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=267 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=267 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=267 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000C2493 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=267 slot=0 changed=522240 first=0 digest=0xC4D55334
+AVAIL case=A au=267 when=after rc=0x000A8C00
+FEED case=A au=268 size=27410 in_pts=00000000:000C6AF5 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=268 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=268 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=268 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000C18D8 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=268 slot=0 changed=522240 first=0 digest=0xF7125E78
+AVAIL case=A au=268 when=after rc=0x000A8C00
+FEED case=A au=269 size=18266 in_pts=00000000:000C537F dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=269 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=269 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=269 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000C304E tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=269 slot=0 changed=522240 first=0 digest=0x018455A7
+AVAIL case=A au=269 when=after rc=0x000A8C00
+FEED case=A au=270 size=11597 in_pts=00000000:000C47C4 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=270 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=270 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=270 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000C6AF5 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=270 slot=0 changed=522240 first=0 digest=0x22A566EE
+AVAIL case=A au=270 when=after rc=0x000A8C00
+FEED case=A au=271 size=11886 in_pts=00000000:000C5F3A dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=271 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=271 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=271 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000C537F tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=271 slot=0 changed=522240 first=0 digest=0x4AF4AA9A
+AVAIL case=A au=271 when=after rc=0x000A8C00
+FEED case=A au=272 size=23828 in_pts=00000000:000C99E1 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=272 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=272 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=272 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000C47C4 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=272 slot=0 changed=522240 first=0 digest=0xFB8DBD45
+AVAIL case=A au=272 when=after rc=0x000A8C00
+FEED case=A au=273 size=15479 in_pts=00000000:000C826B dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=273 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=273 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=273 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000C5F3A tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=273 slot=0 changed=522240 first=0 digest=0x926C8A15
+AVAIL case=A au=273 when=after rc=0x000A8C00
+FEED case=A au=274 size=10540 in_pts=00000000:000C76B0 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=274 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=274 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=274 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000C99E1 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=274 slot=0 changed=522240 first=0 digest=0x6296B3DB
+AVAIL case=A au=274 when=after rc=0x000A8C00
+FEED case=A au=275 size=12555 in_pts=00000000:000C8E26 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=275 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=275 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=275 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000C826B tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=275 slot=0 changed=522240 first=0 digest=0x9B11385D
+AVAIL case=A au=275 when=after rc=0x000A8C00
+FEED case=A au=276 size=20586 in_pts=00000000:000CC8CD dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=276 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=276 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=276 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000C76B0 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=276 slot=0 changed=522240 first=0 digest=0xB39D4698
+AVAIL case=A au=276 when=after rc=0x000A8C00
+FEED case=A au=277 size=16843 in_pts=00000000:000CB157 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=277 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=277 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=277 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000C8E26 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=277 slot=0 changed=522240 first=0 digest=0x9BF974A4
+AVAIL case=A au=277 when=after rc=0x000A8C00
+FEED case=A au=278 size=11165 in_pts=00000000:000CA59C dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=278 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=278 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=278 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000CC8CD tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=278 slot=0 changed=522240 first=0 digest=0x928BB579
+AVAIL case=A au=278 when=after rc=0x000A8C00
+FEED case=A au=279 size=12305 in_pts=00000000:000CBD12 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=279 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=279 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=279 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000CB157 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=279 slot=0 changed=522240 first=0 digest=0x7DFDEA31
+AVAIL case=A au=279 when=after rc=0x000A8C00
+FEED case=A au=280 size=25028 in_pts=00000000:000CF7B9 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=280 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=280 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=280 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000CA59C tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=280 slot=0 changed=522240 first=0 digest=0xAC94560B
+AVAIL case=A au=280 when=after rc=0x000A8C00
+FEED case=A au=281 size=17636 in_pts=00000000:000CE043 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=281 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=281 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=281 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000CBD12 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=281 slot=0 changed=522240 first=0 digest=0x95F692D3
+AVAIL case=A au=281 when=after rc=0x000A8C00
+FEED case=A au=282 size=11380 in_pts=00000000:000CD488 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=282 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=282 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=282 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000CF7B9 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=282 slot=0 changed=522240 first=0 digest=0x6A9CFEF6
+AVAIL case=A au=282 when=after rc=0x000A8C00
+FEED case=A au=283 size=10917 in_pts=00000000:000CEBFE dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=283 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=283 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=283 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000CE043 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=283 slot=0 changed=522240 first=0 digest=0x0569774A
+AVAIL case=A au=283 when=after rc=0x000A8C00
+FEED case=A au=284 size=24678 in_pts=00000000:000D26A5 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=284 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=284 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=284 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000CD488 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=284 slot=0 changed=522240 first=0 digest=0xF115A0AC
+AVAIL case=A au=284 when=after rc=0x000A8C00
+FEED case=A au=285 size=18998 in_pts=00000000:000D0F2F dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=285 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=285 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=285 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000CEBFE tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=285 slot=0 changed=522240 first=0 digest=0xFDA4470A
+AVAIL case=A au=285 when=after rc=0x000A8C00
+FEED case=A au=286 size=11302 in_pts=00000000:000D0374 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=286 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=286 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=286 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000D26A5 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=286 slot=0 changed=522240 first=0 digest=0x82EE0FF7
+AVAIL case=A au=286 when=after rc=0x000A8C00
+FEED case=A au=287 size=11311 in_pts=00000000:000D1AEA dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=287 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=287 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=287 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000D0F2F tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=287 slot=0 changed=522240 first=0 digest=0x62BC03AE
+AVAIL case=A au=287 when=after rc=0x000A8C00
+FEED case=A au=288 size=21412 in_pts=00000000:000D5591 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=288 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=288 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=288 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000D0374 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=288 slot=0 changed=522240 first=0 digest=0xE24162CC
+AVAIL case=A au=288 when=after rc=0x000A8C00
+HEARTBEAT case=A au=288 out=287 normal=287 zero=0 stop=0 stream_complete=1
+FEED case=A au=289 size=16394 in_pts=00000000:000D3E1B dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=289 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=289 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=289 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000D1AEA tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=289 slot=0 changed=522240 first=0 digest=0x4A4DF0F0
+AVAIL case=A au=289 when=after rc=0x000A8C00
+FEED case=A au=290 size=10793 in_pts=00000000:000D3260 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=290 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=290 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=290 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000D5591 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=290 slot=0 changed=522240 first=0 digest=0x15A772A9
+AVAIL case=A au=290 when=after rc=0x000A8C00
+FEED case=A au=291 size=10803 in_pts=00000000:000D49D6 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=291 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=291 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=291 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000D3E1B tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=291 slot=0 changed=522240 first=0 digest=0x9D39CBFA
+AVAIL case=A au=291 when=after rc=0x000A8C00
+FEED case=A au=292 size=20473 in_pts=00000000:000D847D dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=292 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=292 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=292 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000D3260 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=292 slot=0 changed=522240 first=0 digest=0xAAA1F019
+AVAIL case=A au=292 when=after rc=0x000A8C00
+FEED case=A au=293 size=16236 in_pts=00000000:000D6D07 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=293 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=293 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=293 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000D49D6 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=293 slot=0 changed=522240 first=0 digest=0xE81AABD1
+AVAIL case=A au=293 when=after rc=0x000A8C00
+FEED case=A au=294 size=10513 in_pts=00000000:000D614C dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=294 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=294 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=294 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000D847D tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=294 slot=0 changed=522240 first=0 digest=0x53C69F12
+AVAIL case=A au=294 when=after rc=0x000A8C00
+FEED case=A au=295 size=10170 in_pts=00000000:000D78C2 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=295 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=295 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=295 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000D6D07 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=295 slot=0 changed=522240 first=0 digest=0x538BFDD4
+AVAIL case=A au=295 when=after rc=0x000A8C00
+FEED case=A au=296 size=21252 in_pts=00000000:000DB369 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=296 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=296 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=296 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000D614C tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=296 slot=0 changed=522240 first=0 digest=0xB6F3D4A1
+AVAIL case=A au=296 when=after rc=0x000A8C00
+FEED case=A au=297 size=15934 in_pts=00000000:000D9BF3 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=297 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=297 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=297 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000D78C2 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=297 slot=0 changed=522240 first=0 digest=0x7D35D81F
+AVAIL case=A au=297 when=after rc=0x000A8C00
+FEED case=A au=298 size=10943 in_pts=00000000:000D9038 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=298 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=298 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=298 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000DB369 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=298 slot=0 changed=522240 first=0 digest=0xC58E37AA
+AVAIL case=A au=298 when=after rc=0x000A8C00
+FEED case=A au=299 size=9963 in_pts=00000000:000DA7AE dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=299 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=299 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=299 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000D9BF3 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=299 slot=0 changed=522240 first=0 digest=0xFF91F72F
+AVAIL case=A au=299 when=after rc=0x000A8C00
+FEED case=A au=300 size=23210 in_pts=00000000:000DE255 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=300 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=300 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=300 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000D9038 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=300 slot=0 changed=522240 first=0 digest=0x1026114A
+AVAIL case=A au=300 when=after rc=0x000A8C00
+FEED case=A au=301 size=16375 in_pts=00000000:000DCADF dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=301 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=301 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=301 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000DA7AE tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=301 slot=0 changed=522240 first=0 digest=0xDCF0C019
+AVAIL case=A au=301 when=after rc=0x000A8C00
+FEED case=A au=302 size=12323 in_pts=00000000:000DBF24 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=302 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=302 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=302 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000DE255 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=302 slot=0 changed=522240 first=0 digest=0x07464C9C
+AVAIL case=A au=302 when=after rc=0x000A8C00
+FEED case=A au=303 size=12037 in_pts=00000000:000DD69A dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=303 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=303 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=303 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000DCADF tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=303 slot=0 changed=522240 first=0 digest=0x57282E6E
+AVAIL case=A au=303 when=after rc=0x000A8C00
+FEED case=A au=304 size=23114 in_pts=00000000:000E1141 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=304 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=304 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=304 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000DBF24 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=304 slot=0 changed=522240 first=0 digest=0xB4A2845B
+AVAIL case=A au=304 when=after rc=0x000A8C00
+FEED case=A au=305 size=18113 in_pts=00000000:000DF9CB dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=305 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=305 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=305 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000DD69A tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=305 slot=0 changed=522240 first=0 digest=0x30EBA67C
+AVAIL case=A au=305 when=after rc=0x000A8C00
+FEED case=A au=306 size=11529 in_pts=00000000:000DEE10 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=306 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=306 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=306 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000E1141 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=306 slot=0 changed=522240 first=0 digest=0x80ADDA01
+AVAIL case=A au=306 when=after rc=0x000A8C00
+FEED case=A au=307 size=10879 in_pts=00000000:000E0586 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=307 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=307 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=307 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000DF9CB tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=307 slot=0 changed=522240 first=0 digest=0xF31252EB
+AVAIL case=A au=307 when=after rc=0x000A8C00
+FEED case=A au=308 size=23114 in_pts=00000000:000E402D dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=308 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=308 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=308 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000DEE10 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=308 slot=0 changed=522240 first=0 digest=0x533C0157
+AVAIL case=A au=308 when=after rc=0x000A8C00
+FEED case=A au=309 size=17820 in_pts=00000000:000E28B7 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=309 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=309 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=309 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000E0586 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=309 slot=0 changed=522240 first=0 digest=0x2F6D13A2
+AVAIL case=A au=309 when=after rc=0x000A8C00
+FEED case=A au=310 size=12722 in_pts=00000000:000E1CFC dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=310 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=310 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=310 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000E402D tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=310 slot=0 changed=522240 first=0 digest=0xA2F6A974
+AVAIL case=A au=310 when=after rc=0x000A8C00
+FEED case=A au=311 size=15582 in_pts=00000000:000E3472 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=311 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=311 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=311 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000E28B7 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=311 slot=0 changed=522240 first=0 digest=0x099C9892
+AVAIL case=A au=311 when=after rc=0x000A8C00
+FEED case=A au=312 size=22180 in_pts=00000000:000E6F19 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=312 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=312 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=312 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000E1CFC tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=312 slot=0 changed=522240 first=0 digest=0x206AE653
+AVAIL case=A au=312 when=after rc=0x000A8C00
+FEED case=A au=313 size=20038 in_pts=00000000:000E57A3 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=313 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=313 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=313 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000E3472 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=313 slot=0 changed=522240 first=0 digest=0x0B8E99A1
+AVAIL case=A au=313 when=after rc=0x000A8C00
+FEED case=A au=314 size=12846 in_pts=00000000:000E4BE8 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=314 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=314 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=314 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000E6F19 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=314 slot=0 changed=522240 first=0 digest=0x0543BE83
+AVAIL case=A au=314 when=after rc=0x000A8C00
+FEED case=A au=315 size=14698 in_pts=00000000:000E635E dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=315 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=315 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=315 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000E57A3 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=315 slot=0 changed=522240 first=0 digest=0xC50AEDF0
+AVAIL case=A au=315 when=after rc=0x000A8C00
+FEED case=A au=316 size=25538 in_pts=00000000:000E9E05 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=316 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=316 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=316 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000E4BE8 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=316 slot=0 changed=522240 first=0 digest=0x6E8E806C
+AVAIL case=A au=316 when=after rc=0x000A8C00
+FEED case=A au=317 size=19968 in_pts=00000000:000E868F dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=317 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=317 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=317 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000E635E tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=317 slot=0 changed=522240 first=0 digest=0x325CEA0F
+AVAIL case=A au=317 when=after rc=0x000A8C00
+FEED case=A au=318 size=13369 in_pts=00000000:000E7AD4 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=318 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=318 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=318 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000E9E05 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=318 slot=0 changed=522240 first=0 digest=0xE4456040
+AVAIL case=A au=318 when=after rc=0x000A8C00
+FEED case=A au=319 size=12819 in_pts=00000000:000E924A dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=319 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=319 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=319 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000E868F tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=319 slot=0 changed=522240 first=0 digest=0x6053E528
+AVAIL case=A au=319 when=after rc=0x000A8C00
+FEED case=A au=320 size=22436 in_pts=00000000:000ECCF1 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=320 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=320 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=320 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000E7AD4 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=320 slot=0 changed=522240 first=0 digest=0xD812D654
+AVAIL case=A au=320 when=after rc=0x000A8C00
+HEARTBEAT case=A au=320 out=319 normal=319 zero=0 stop=0 stream_complete=1
+FEED case=A au=321 size=16875 in_pts=00000000:000EB57B dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=321 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=321 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=321 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000E924A tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=321 slot=0 changed=522240 first=0 digest=0xE84DEA55
+AVAIL case=A au=321 when=after rc=0x000A8C00
+FEED case=A au=322 size=12838 in_pts=00000000:000EA9C0 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=322 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=322 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=322 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000ECCF1 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=322 slot=0 changed=522240 first=0 digest=0xC7A2DAF8
+AVAIL case=A au=322 when=after rc=0x000A8C00
+FEED case=A au=323 size=12219 in_pts=00000000:000EC136 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=323 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=323 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=323 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000EB57B tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=323 slot=0 changed=522240 first=0 digest=0xF5E154FC
+AVAIL case=A au=323 when=after rc=0x000A8C00
+FEED case=A au=324 size=20039 in_pts=00000000:000EFBDD dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=324 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=324 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=324 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000EA9C0 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=324 slot=0 changed=522240 first=0 digest=0x234FA485
+AVAIL case=A au=324 when=after rc=0x000A8C00
+FEED case=A au=325 size=14700 in_pts=00000000:000EE468 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=325 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=325 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=325 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000EC136 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=325 slot=0 changed=522240 first=0 digest=0xEB7F37DB
+AVAIL case=A au=325 when=after rc=0x000A8C00
+FEED case=A au=326 size=11121 in_pts=00000000:000ED8AC dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=326 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=326 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=326 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000EFBDD tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=326 slot=0 changed=522240 first=0 digest=0x5DB193D7
+AVAIL case=A au=326 when=after rc=0x000A8C00
+FEED case=A au=327 size=11176 in_pts=00000000:000EF022 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=327 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=327 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=327 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000EE468 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=327 slot=0 changed=522240 first=0 digest=0x8D740906
+AVAIL case=A au=327 when=after rc=0x000A8C00
+FEED case=A au=328 size=19849 in_pts=00000000:000F2ACA dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=328 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=328 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=328 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000ED8AC tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=328 slot=0 changed=522240 first=0 digest=0x13DF3715
+AVAIL case=A au=328 when=after rc=0x000A8C00
+FEED case=A au=329 size=16990 in_pts=00000000:000F1353 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=329 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=329 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=329 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000EF022 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=329 slot=0 changed=522240 first=0 digest=0x02C42879
+AVAIL case=A au=329 when=after rc=0x000A8C00
+FEED case=A au=330 size=12535 in_pts=00000000:000F0799 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=330 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=330 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=330 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000F2ACA tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=330 slot=0 changed=522240 first=0 digest=0xE9212C6C
+AVAIL case=A au=330 when=after rc=0x000A8C00
+FEED case=A au=331 size=10944 in_pts=00000000:000F1F0E dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=331 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=331 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=331 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000F1353 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=331 slot=0 changed=522240 first=0 digest=0x9349994C
+AVAIL case=A au=331 when=after rc=0x000A8C00
+FEED case=A au=332 size=22807 in_pts=00000000:000F59B6 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=332 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=332 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=332 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000F0799 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=332 slot=0 changed=522240 first=0 digest=0x15937667
+AVAIL case=A au=332 when=after rc=0x000A8C00
+FEED case=A au=333 size=17320 in_pts=00000000:000F423F dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=333 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=333 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=333 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000F1F0E tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=333 slot=0 changed=522240 first=0 digest=0x01351689
+AVAIL case=A au=333 when=after rc=0x000A8C00
+FEED case=A au=334 size=12321 in_pts=00000000:000F3684 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=334 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=334 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=334 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000F59B6 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=334 slot=0 changed=522240 first=0 digest=0xBFAE8993
+AVAIL case=A au=334 when=after rc=0x000A8C00
+FEED case=A au=335 size=12538 in_pts=00000000:000F4DFB dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=335 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=335 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=335 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000F423F tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=335 slot=0 changed=522240 first=0 digest=0xA55144F0
+AVAIL case=A au=335 when=after rc=0x000A8C00
+FEED case=A au=336 size=19184 in_pts=00000000:000F6570 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=336 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=336 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=336 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000F3684 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=336 slot=0 changed=522240 first=0 digest=0x4EE0952A
+AVAIL case=A au=336 when=after rc=0x000A8C00
+FEED case=A au=337 size=32680 in_pts=00000000:000F712C dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=337 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=337 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=337 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000F4DFB tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=337 slot=0 changed=522240 first=0 digest=0x7EEFB29D
+AVAIL case=A au=337 when=after rc=0x000A8C00
+FEED case=A au=338 size=27966 in_pts=00000000:000FA018 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=338 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=338 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=338 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000F6570 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=338 slot=0 changed=522240 first=0 digest=0x95E0597E
+AVAIL case=A au=338 when=after rc=0x000A8C00
+FEED case=A au=339 size=21024 in_pts=00000000:000F88A1 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=339 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=339 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=339 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000F712C tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=339 slot=0 changed=522240 first=0 digest=0x08255115
+AVAIL case=A au=339 when=after rc=0x000A8C00
+FEED case=A au=340 size=14972 in_pts=00000000:000F7CE7 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=340 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=340 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=340 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000FA018 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=340 slot=0 changed=522240 first=0 digest=0x73406278
+AVAIL case=A au=340 when=after rc=0x000A8C00
+FEED case=A au=341 size=11547 in_pts=00000000:000F945D dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=341 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=341 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=341 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000F88A1 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=341 slot=0 changed=522240 first=0 digest=0x53A16C0C
+AVAIL case=A au=341 when=after rc=0x000A8C00
+FEED case=A au=342 size=25784 in_pts=00000000:000FCF04 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=342 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=342 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=342 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000F7CE7 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=342 slot=0 changed=522240 first=0 digest=0x9A234D00
+AVAIL case=A au=342 when=after rc=0x000A8C00
+FEED case=A au=343 size=19046 in_pts=00000000:000FB78E dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=343 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=343 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=343 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000F945D tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=343 slot=0 changed=522240 first=0 digest=0x9640C5CF
+AVAIL case=A au=343 when=after rc=0x000A8C00
+FEED case=A au=344 size=11956 in_pts=00000000:000FABD2 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=344 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=344 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=344 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000FCF04 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=344 slot=0 changed=522240 first=0 digest=0xEA69D243
+AVAIL case=A au=344 when=after rc=0x000A8C00
+FEED case=A au=345 size=14265 in_pts=00000000:000FC349 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=345 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=345 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=345 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000FB78E tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=345 slot=0 changed=522240 first=0 digest=0x0AF14BA5
+AVAIL case=A au=345 when=after rc=0x000A8C00
+FEED case=A au=346 size=26383 in_pts=00000000:000FFDF0 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=346 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=346 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=346 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000FABD2 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=346 slot=0 changed=522240 first=0 digest=0x4D02FC46
+AVAIL case=A au=346 when=after rc=0x000A8C00
+FEED case=A au=347 size=21652 in_pts=00000000:000FE67A dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=347 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=347 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=347 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000FC349 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=347 slot=0 changed=522240 first=0 digest=0xF1418156
+AVAIL case=A au=347 when=after rc=0x000A8C00
+FEED case=A au=348 size=14193 in_pts=00000000:000FDABF dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=348 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=348 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=348 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000FFDF0 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=348 slot=0 changed=522240 first=0 digest=0x47B9648A
+AVAIL case=A au=348 when=after rc=0x000A8C00
+FEED case=A au=349 size=14586 in_pts=00000000:000FF235 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=349 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=349 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=349 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000FE67A tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=349 slot=0 changed=522240 first=0 digest=0x3FC764F1
+AVAIL case=A au=349 when=after rc=0x000A8C00
+FEED case=A au=350 size=28439 in_pts=00000000:00102CDC dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=350 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=350 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=350 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000FDABF tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=350 slot=0 changed=522240 first=0 digest=0x42F5DFF5
+AVAIL case=A au=350 when=after rc=0x000A8C00
+FEED case=A au=351 size=21407 in_pts=00000000:00101566 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=351 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=351 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=351 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000FF235 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=351 slot=0 changed=522240 first=0 digest=0x4E4920AF
+AVAIL case=A au=351 when=after rc=0x000A8C00
+FEED case=A au=352 size=14704 in_pts=00000000:001009AB dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=352 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=352 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=352 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00102CDC tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=352 slot=0 changed=522240 first=0 digest=0x7FB91C6B
+AVAIL case=A au=352 when=after rc=0x000A8C00
+HEARTBEAT case=A au=352 out=351 normal=351 zero=0 stop=0 stream_complete=1
+FEED case=A au=353 size=16147 in_pts=00000000:00102121 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=353 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=353 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=353 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00101566 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=353 slot=0 changed=522240 first=0 digest=0x3ACA0386
+AVAIL case=A au=353 when=after rc=0x000A8C00
+FEED case=A au=354 size=30012 in_pts=00000000:00105BC8 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=354 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=354 rc=0x00000000 numOut=1 numElm=1

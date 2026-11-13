@@ -1,0 +1,34 @@
+{
+  "program": {
+    "path": "build/vita-vpk/avc-loop-probe-v4/MHGU-AVC-LoopProbe04.vpk",
+    "bytes": 91515,
+    "sha256": "34a3402b151adb3aaf57193de8766ea1536a9c679308b22835791ecf6a312cf3"
+  },
+  "resources": {
+    "path": "build/vita-first-native-release-v1/avc-abi-probe-assets-v1/MHGU-AVC-ABI-Probe01-Resources.zip",
+    "bytes": 24501758,
+    "sha256": "d77b0cd799edd1fa62015f36a07d848321336846616a0eadf748e828ca526bd3"
+  },
+  "resourcesUnchanged": true,
+  "runtimeRoot": "ux0:/data/mhxx/data/native/probe-avc-v1",
+  "log": "ux0:/data/mhxx/avc-abi-probe-v4.log",
+  "titleID": "MHGU00071",
+  "otherSfoBytesUnchanged": true,
+  "sdkObjects": 6,
+  "elf": {
+    "bytes": 283104,
+    "path": "/root/MHGU-Vita/build/vita-avc-abi-probe-v4/sdk-v2/mhgu-avc-abi-probe-v4.elf",
+    "sha256": "6294bd18ac107b62a229f7e5c1207d13f7e9820a24ba05bb32bbe57c093771ef"
+  },
+  "PSVExecuted": false,
+  "gameReady": false,
+  "changes": [
+    "A first valid output draws immediately; B/C also draw real frames with independent MATRIX counters",
+    "same full522240word audit after byte-identical cached scratch copy; all guard/sentinel/PTS/count/Stop checks retained",
+    "all formatted lines batched only within oneAU, flush everyreturn; manualexit may lose in-progress AU RAM tail",
+    "after tests paced originalclip loop/START remains; no audio, no claimed frame visibility or benchmark result"
+  ],
+  "review": "cache/log OK with notes; display execution noP0/P1, wording-only BLOCK resolved by fresh snapshot GO+parent review; actual SDK6TU+link0",
+  "deviations": "unauthorized second edit removing2new assert lines preserved, not compliant/reconstructed; wording worker readonlyls also retained",
+  "v3UserClarification": "waited about1minute then manualexit; source A354 captured prefix, decoder real writes proved, no completecase/drain/GPU result"
+}

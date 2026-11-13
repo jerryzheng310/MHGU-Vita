@@ -1,0 +1,28 @@
+{
+  "source": "debug/avc-abi-probe-v3.log",
+  "bytes": 167115,
+  "lines": 2156,
+  "mtime_ns": 1794558116638238976,
+  "sha256": "e550d5c95c8c020b53f571a72e216a0fe90ac3c0dfae8fd8e5d8ed631eb41766",
+  "userObservation": "黑屏",
+  "actualPSVLog": true,
+  "decodeCalls": 355,
+  "reportedOutputs": 353,
+  "pixelProofRecords": 352,
+  "positivePixelWriteRecords": 352,
+  "lastDecode": [
+    "A",
+    "normal",
+    "354",
+    "00000000",
+    "1"
+  ],
+  "firstOutputMeta": "OUT meta case=A kind=normal au=2 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00000000 tick=100/5994 ffr=0",
+  "lastOutputMeta": "OUT meta case=A kind=normal au=353 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00101566 tick=100/5994 ffr=0",
+  "nativeDecodeErrors": [],
+  "hasProbeDone": false,
+  "hasSummary": false,
+  "hasGPUPreviewStart": false,
+  "observed": "resource accepted; actual Init/Query/Create/Decode work and hardware writes RGBA. Captured prefix stops mid caseA after decodeAU354; no drain/other cases/GPU yet, no terminal outcome.",
+  "limits": "unknown whether capture while running/manual exit/hang; no elapsed timing present. Hardware decoder running is proved, full video/drain/PTS/GXM visual acceptance not proved."
+}

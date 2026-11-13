@@ -11,9 +11,15 @@
  * catalog/store modules (no romfs, MP4, AOT, GID, interpreter, guest call or
  * synthetic sample), submits the original Annex B access units unchanged, and
  * logs what the hardware decoder returns into caller-owned memory.  The three
- * original measurement cases run first and are unchanged.  Only if they leave
- * no g_stop_all and no retained decoder/DPB/output owner does a separate
- * probe-only GXM preview replay the same store in a loop: each decoded RGBA
+ * original measurement cases keep their names, caps, zero-AU input, expected
+ * tags, stop budget and pass gates.  Once the first case's real
+ * Init/Query/Create/out0 allocation has succeeded, the probe-only GXM
+ * presenter is started once and every real changed frame that passed the
+ * metadata/pixel proof is shown from an ordinary cached copy of the payload;
+ * a real presenter failure is recorded but never faked or retried, so the ABC
+ * measurement can continue.  Only if the three cases leave no g_stop_all and
+ * no retained decoder/DPB/output owner does a separate probe-only GXM preview
+ * replay the same store in a loop: each decoded RGBA
  * frame is copied into a private GXM-mapped USER_RW_UNCACHE staging texture
  * (decoder buffers are never GPU-mapped), presented with the project's own
  * debug_ui_gxp.h program pair, and paced by the real source PTS.  That preview
@@ -37,7 +43,12 @@
  * copied.
  *
  * Log rules: one versioned new file opened O_CREAT|O_EXCL|O_WRONLY.  O_TRUNC is
- * never used.  A partial sceIoWrite is completed in a loop; any failure keeps
+ * never used.  One fed AU's already-formatted lines are batched in a 64 KiB RAM
+ * buffer and flushed once per AU through the same real sceIoWrite loop (early
+ * flush when full, never overflow); all other lines stay direct, and log_close
+ * forces a final flush.  A manual PS exit can still lose the RAM tail of the
+ * current AU, and that loss is never reported as persisted.  A partial
+ * sceIoWrite is completed in a loop; any failure keeps
  * the already-written prefix, stops further writes and never reopens or
  * overwrites another path.  fd 0 is a valid descriptor, so open flags carry the
  * ownership truth.  The resource root is only stat'ed, never created, so an
@@ -77,7 +88,7 @@ extern int sceAvcdecDecodeAvailableSize(SceAvcdecCtrl *decoder);
  * re-entered with ngx_query here. */
 void rt_fatal_trace(void) __attribute__((noreturn));
 
-#define PROBE_LOG_PATH "ux0:/data/mhxx/avc-abi-probe-v3.log"
+#define PROBE_LOG_PATH "ux0:/data/mhxx/avc-abi-probe-v4.log"
 #define PROBE_ROOT "ux0:/data/mhxx/data/native/probe-avc-v1"
 #define PROBE_KEY "nativeNX/movie/movie05.mp4"
 
@@ -97,6 +108,7 @@ void rt_fatal_trace(void) __attribute__((noreturn));
 #define PROBE_OUT_SLOTS 2u
 #define PROBE_DPB_ROUND (1024u * 1024u)
 #define PROBE_STOP_BUDGET 8u
+#define PROBE_LOG_BATCH_BYTES 65536u
 
 #define PROBE_SENTINEL 0xA5u
 #define PROBE_SENTINEL_WORD 0xA5A5A5A5u
@@ -207,6 +219,11 @@ static const CasePlan g_preview_plan = {"PREVIEW", 2u, 0, 1};
 static SceUID g_log_fd = -1;
 static int g_log_open;
 static int g_log_failed;
+/* One AU's lines wait in this RAM batch; the original sceIoWrite loop below is
+ * still the only disk writer, flushes early when full and never overflows. */
+static char g_log_batch[PROBE_LOG_BATCH_BYTES];
+static uint32_t g_log_batch_len;
+static int g_log_batch_active;
 static int g_sysmodule_owned;
 static int g_stop_all;
 static uint64_t g_expected_tags[PROBE_AU_MAX];
@@ -241,10 +258,22 @@ static int g_preview_measure_fail;
 static int g_preview_gpu_rc;
 static int g_preview_started;
 static int g_preview_attempted;
+/* Matrix display is a separate, display-only owner: started once before the
+ * first fed AU, never retried after a real failure, and its frame counter never
+ * feeds g_preview_frames/cases_pass or any fps/sync claim. */
+static int g_matrix_display_attempted;
+static int g_matrix_display_started;
+static int g_matrix_display_failed;
+static uint32_t g_matrix_display_frames;
+static uint32_t g_matrix_display_rawrc;
 
 /* Real host buffer: aligned, not a guest or romfs view.  The decoder sees only
  * the bytes read by movie_store_read_packet plus the explicit 64-byte tail. */
 static uint8_t g_es_buf[PROBE_ES_CAP] __attribute__((aligned(64)));
+/* Ordinary process-BSS cached copy of one complete real decoder payload.  Its
+ * cache attributes are only the normal code/data mapping; no kernel UID and no
+ * hardware memtype measurement are claimed. */
+static uint8_t g_frame_scratch[PROBE_FRAME_BYTES] __attribute__((aligned(64)));
 
 static void log_fail_stop(const char *stage, int rc)
 {
@@ -258,7 +287,7 @@ static void log_fail_stop(const char *stage, int rc)
                   stage, rc);
 }
 
-static int log_write(const char *data, unsigned int len)
+static int log_write_direct(const char *data, unsigned int len)
 {
     unsigned int off = 0u;
 
@@ -277,6 +306,42 @@ static int log_write(const char *data, unsigned int len)
         }
         off += (unsigned int)rc;
     }
+    return 1;
+}
+
+static int log_flush_batch(void)
+{
+    uint32_t len = g_log_batch_len;
+
+    g_log_batch_len = 0u;
+    if (len == 0u) {
+        return 1;
+    }
+    return log_write_direct(g_log_batch, len);
+}
+
+static int log_write(const char *data, unsigned int len)
+{
+    if (!g_log_open || g_log_failed) {
+        return 0;
+    }
+    if (!g_log_batch_active) {
+        return log_write_direct(data, len);
+    }
+    if (len > PROBE_LOG_BATCH_BYTES) {
+        /* No probe line is this large; keep the real write rule if one is. */
+        if (!log_flush_batch()) {
+            return 0;
+        }
+        return log_write_direct(data, len);
+    }
+    if (g_log_batch_len + len > PROBE_LOG_BATCH_BYTES) {
+        if (!log_flush_batch()) {
+            return 0;
+        }
+    }
+    memcpy(g_log_batch + g_log_batch_len, data, len);
+    g_log_batch_len += len;
     return 1;
 }
 
@@ -321,6 +386,51 @@ static void preview_video_log(const char *line)
     if (line != NULL) {
         log_printf("%s", line);
     }
+}
+
+/* Start the probe-only presenter once, after the first case's real
+ * Init/Query/Create/out0 allocation succeeded and before its first AU.  A real
+ * failure is logged with its SDK rc, its owners stay retained, it is never
+ * retried, and no fake frame is drawn; the ABC measurement still runs with its
+ * original parameters/counts. */
+static int matrix_display_ensure(const char *why)
+{
+    int rc;
+
+    if (g_stop_all) {
+        return AVC_PROBE_VIDEO_ERR_LOCAL;
+    }
+    if (g_matrix_display_started) {
+        return AVC_PROBE_VIDEO_OK;
+    }
+    if (g_matrix_display_attempted) {
+        return AVC_PROBE_VIDEO_ERR_LOCAL;
+    }
+    g_matrix_display_attempted = 1;
+    log_printf("MATRIX display-attempt why=%s gxm_coexist=1 "
+               "abc_params_unchanged=1\n", why);
+    if (g_stop_all) {
+        g_matrix_display_failed = 1;
+        return AVC_PROBE_VIDEO_ERR_LOCAL;
+    }
+    rc = avc_probe_video_start(preview_video_log);
+    if (rc != AVC_PROBE_VIDEO_OK) {
+        g_matrix_display_failed = 1;
+        g_matrix_display_rawrc = avc_probe_video_last_rc();
+        log_printf("MATRIX display-error why=%s rc=%d last_sdk_rc=0x%08X "
+                   "started=0 failed=1 disabled=1 no_fake_draw=1 "
+                   "abc_measure_continue=1 owner=process_exit\n",
+                   why, rc, (unsigned int)g_matrix_display_rawrc);
+        return rc;
+    }
+    g_matrix_display_started = 1;
+    log_printf("MATRIX display-started why=%s gxm_owner=process_exit "
+               "present_source=decoder_rgba_copy sync_claim=none "
+               "fps_claim=none\n", why);
+    if (g_stop_all) {
+        return AVC_PROBE_VIDEO_ERR_LOCAL;
+    }
+    return AVC_PROBE_VIDEO_OK;
 }
 
 static int preview_poll_start(void *ctx)
@@ -447,6 +557,11 @@ static int log_close(void)
     if (!g_log_open) {
         return 0;
     }
+    /* Force any batched line out before the fd is closed.  A flush failure
+     * keeps g_log_failed/g_stop_all and its already-written prefix; a manual
+     * PS exit can still lose the RAM tail of the current AU. */
+    g_log_batch_active = 0;
+    (void)log_flush_batch();
     rc = sceIoClose(g_log_fd);
     if (rc != 0) {
         sceClibPrintf("avc probe: log close failed fd=%d rc=0x%08X; "
@@ -836,14 +951,20 @@ static int slot_guard_ok(const OutSlot *slot, uint32_t *region,
 
 static void slot_scan(const OutSlot *slot, PixelProof *proof)
 {
-    const volatile uint32_t *words;
+    const uint32_t *words;
     uint32_t count = PROBE_FRAME_BYTES / 4u;
     uint32_t changed = 0u;
     uint32_t first = 0xFFFFFFFFu;
     uint32_t digest = 2166136261u;
     uint32_t i;
 
-    words = (const volatile uint32_t *)(const void *)slot->payload;
+    /* One complete byte copy out of the real UNCACHED decoder payload, then the
+     * same full 522240-word walk on this ordinary process-BSS copy: no
+     * sampling, no guard/expected/zero-write change and no byte conversion or
+     * rewrite.  The copy is also the exact RGBA source for presentation, so
+     * drawing never re-reads the payload word by word from UNCACHED memory. */
+    memcpy(g_frame_scratch, slot->payload, PROBE_FRAME_BYTES);
+    words = (const uint32_t *)(const void *)g_frame_scratch;
     for (i = 0u; i < count; i++) {
         uint32_t value = words[i];
         if (value != PROBE_SENTINEL_WORD) {
@@ -957,6 +1078,38 @@ static int process_picture(CaseRuntime *rt, uint32_t slot_index, PicKind kind,
 
     meas_add(&rt->meas, kind, pts_upper, pts_lower);
 
+    /* The ABC cases now show the same real frame the proof just measured.  The
+     * bytes are the cached copy made by slot_scan; the provider copies them
+     * again into private staging and calls sceGxmFinish before returning, so
+     * the decoder slot reset/free in case_cleanup stays safe.  This is a
+     * display-only path: it never changes case counts, expected tags, pacing or
+     * any fps/sync claim. */
+    if (!rt->plan->preview && g_matrix_display_started &&
+        !g_matrix_display_failed && !g_stop_all &&
+        proof.changed_words > 0u && !meta_mismatch) {
+        int vrc = avc_probe_video_present(g_frame_scratch, PROBE_FRAME_BYTES);
+        if (vrc == AVC_PROBE_VIDEO_OK) {
+            g_matrix_display_frames++;
+            log_printf("MATRIX show case=%s kind=%s au=%u slot=%u "
+                       "changed=%u frame=%u source=normal_process_scratch "
+                       "display_only=1 fps_claim=none sync_claim=none\n",
+                       rt->plan->name, pic_kind_name(kind),
+                       (unsigned int)au_index, (unsigned int)slot_index,
+                       (unsigned int)proof.changed_words,
+                       (unsigned int)g_matrix_display_frames);
+        } else {
+            g_matrix_display_rawrc = avc_probe_video_last_rc();
+            log_printf("MATRIX present-error case=%s kind=%s au=%u slot=%u "
+                       "rc=%d last_sdk_rc=0x%08X no_fake_draw=1 no_retry=1 "
+                       "abc_measure_continue=1 disabled=1 "
+                       "owner=process_exit\n",
+                       rt->plan->name, pic_kind_name(kind),
+                       (unsigned int)au_index, (unsigned int)slot_index,
+                       vrc, (unsigned int)g_matrix_display_rawrc);
+            g_matrix_display_failed = 1;
+        }
+    }
+
     if (rt->plan->preview) {
         uint64_t frame_pts = 0u;
         uint64_t source_interval_us;
@@ -998,7 +1151,7 @@ static int process_picture(CaseRuntime *rt, uint32_t slot_index, PicKind kind,
             return -1;
         }
         g_preview_deadline_us += source_interval_us;
-        vrc = avc_probe_video_present(slot->payload, PROBE_FRAME_BYTES);
+        vrc = avc_probe_video_present(g_frame_scratch, PROBE_FRAME_BYTES);
         if (vrc != AVC_PROBE_VIDEO_OK) {
             rt->preview_error = 1;
             rt->preview_error_rc = vrc;
@@ -1188,8 +1341,8 @@ static int decode_available(CaseRuntime *rt, const char *when,
     return rc;
 }
 
-static FeedResult feed_one(CaseRuntime *rt, MovieStore *store,
-                           uint8_t *es_buf, uint32_t index)
+static FeedResult feed_one_body(CaseRuntime *rt, MovieStore *store,
+                                uint8_t *es_buf, uint32_t index)
 {
     MovieStorePacket packet;
     MovieStoreStatus status;
@@ -1321,6 +1474,25 @@ static FeedResult feed_one(CaseRuntime *rt, MovieStore *store,
     return FEED_OK;
 }
 
+static FeedResult feed_one(CaseRuntime *rt, MovieStore *store,
+                           uint8_t *es_buf, uint32_t index)
+{
+    FeedResult fr;
+
+    /* Batch exactly one AU's already-formatted lines, then flush them through
+     * the original sceIoWrite loop.  Every return path restores direct mode; a
+     * real flush failure returns FEED_ABORT so the caller cleans up only after
+     * the error lines were offered to the log. */
+    g_log_batch_len = 0u;
+    g_log_batch_active = 1;
+    fr = feed_one_body(rt, store, es_buf, index);
+    g_log_batch_active = 0;
+    if (!log_flush_batch()) {
+        return FEED_ABORT;
+    }
+    return fr;
+}
+
 static int stop_drain(CaseRuntime *rt)
 {
     uint32_t calls = 0u;
@@ -1444,6 +1616,7 @@ static CaseResult case_run(const CasePlan *plan, MovieStore *store)
     SceAvcdecQueryDecoderInfo query;
     SceAvcdecDecoderInfo decoder_info;
     uint64_t rounded;
+    uint64_t feed_t0;
     uint32_t i;
     int rc;
     int stream_complete = 1;
@@ -1618,6 +1791,13 @@ static CaseResult case_run(const CasePlan *plan, MovieStore *store)
     rt.array.pPicture = rt.pics;
     memset(&rt.meas, 0, sizeof rt.meas);
 
+    /* Original Init/Query/Create/out0 allocation order is untouched; only the
+     * probe-only presenter comes up here, before the first AU is fed. */
+    if (!plan->preview) {
+        (void)matrix_display_ensure("case-out-ready");
+    }
+    feed_t0 = (uint64_t)sceKernelGetSystemTimeWide();
+
     for (i = 0u; i < g_expected_count; i++) {
         FeedResult fr;
 
@@ -1655,13 +1835,15 @@ static CaseResult case_run(const CasePlan *plan, MovieStore *store)
         if (i == 0u || i + 1u == g_expected_count ||
             (i % 32u) == 0u) {
             log_printf("HEARTBEAT case=%s au=%u out=%u normal=%u zero=%u "
-                       "stop=%u stream_complete=%d\n",
+                       "stop=%u stream_complete=%d elapsed_us=%llu\n",
                        plan->name, (unsigned int)i,
                        (unsigned int)rt.meas.out_count,
                        (unsigned int)rt.meas.normal_outputs,
                        (unsigned int)rt.meas.zero_outputs,
                        (unsigned int)rt.meas.stop_outputs,
-                       stream_complete);
+                       stream_complete,
+                       (unsigned long long)((uint64_t)sceKernelGetSystemTimeWide() -
+                                            feed_t0));
         }
     }
 
@@ -1768,11 +1950,18 @@ static int preview_run(MovieStore *store)
                (unsigned int)g_cases_fail, (unsigned int)g_cases_abort,
                g_stop_all, any_retained(),
                g_cases_fail != 0u ? 1 : 0);
-    g_preview_attempted = 1;
     if (g_stop_all) {
         return 2;
     }
-    rc = avc_probe_video_start(preview_video_log);
+    if (g_matrix_display_failed) {
+        /* The one presenter attempt already failed; never retry it. */
+        log_printf("PREVIEW unavailable reason=matrix-presenter-failed "
+                   "no_retry=1 last_sdk_rc=0x%08X owner=process_exit\n",
+                   (unsigned int)g_matrix_display_rawrc);
+        return 2;
+    }
+    g_preview_attempted = 1;
+    rc = matrix_display_ensure("preview-loop");
     if (rc != AVC_PROBE_VIDEO_OK) {
         g_preview_gpu_rc = avc_probe_video_last_rc();
         log_printf("PREVIEW start-failed rc=%d last_sdk_rc=0x%08X "
@@ -1908,12 +2097,19 @@ int main(void)
     if (log_open_exclusive() != 0) {
         return 1;
     }
-    log_printf("PROBE mhgu-avc-abi-probe-v3 started\n");
-    log_printf("BOUNDARY gxm_preview_only=1 no_audio no_romfs no_mp4 "
+    log_printf("PROBE mhgu-avc-abi-probe-v4 started\n");
+    log_printf("BOUNDARY matrix_display_enabled=1 visual_confirm=none "
+               "gxm_coexist_from_case_a=1 "
+               "abc_probe_params_kept=1 gxm_owners_until_process_exit=1 "
+               "no_audio no_romfs no_mp4 "
                "no_aot no_gid no_interpreter no_guest_call "
                "no_production_ready no_game_menu no_cg_claim\n");
     log_printf("LOG exclusive_create=1 truncate=0 path=%s\n",
                PROBE_LOG_PATH);
+    log_printf("LOG batch=1 buffer_bytes=%u flush=after_each_fed_au "
+               "direct_fallback=1 full_buffer_early_flush=1 "
+               "manual_exit_ram_tail_may_be_lost=1\n",
+               (unsigned int)PROBE_LOG_BATCH_BYTES);
     if (g_stop_all) {
         overall = 2;
         goto out;
@@ -2003,6 +2199,11 @@ int main(void)
     log_printf("SYS bootstrap=linked_import library=SceVideodecUser "
                "sysmodule_query=none sysmodule_load=none "
                "init_result_authoritative=1 no_ready_claim=1\n");
+    log_printf("SCAN proof_scratch=normal_process_scratch bytes=%u aligned=64 "
+               "words=%u copy=memcpy_from_uncached_payload sampling=0 "
+               "memtype_hw_measured=0 render=0 csc=0\n",
+               (unsigned int)PROBE_FRAME_BYTES,
+               (unsigned int)(PROBE_FRAME_BYTES / 4u));
     if (g_stop_all) {
         overall = 2;
         goto out;
@@ -2056,6 +2257,27 @@ int main(void)
 out:
     if (g_stop_all || g_log_failed) {
         overall = 2;
+    }
+    /* A started (or partially started) presenter is finished/shut down exactly
+     * once here when the preview loop did not already own that close; its
+     * owners stay latched until process exit and are never freed. */
+    if (g_matrix_display_attempted && !g_preview_attempted) {
+        int frc = AVC_PROBE_VIDEO_OK;
+
+        if (g_matrix_display_started) {
+            frc = avc_probe_video_finish();
+        }
+        if (frc != AVC_PROBE_VIDEO_OK) {
+            g_matrix_display_rawrc = avc_probe_video_last_rc();
+        }
+        log_printf("MATRIX shutdown why=owner_to_process_exit started=%d "
+                   "failed=%d frames=%u finish_rc=%d last_sdk_rc=0x%08X "
+                   "finish_skipped_not_started=%d no_unmap_no_free=1\n",
+                   g_matrix_display_started, g_matrix_display_failed,
+                   (unsigned int)g_matrix_display_frames, frc,
+                   (unsigned int)g_matrix_display_rawrc,
+                   g_matrix_display_started ? 0 : 1);
+        avc_probe_video_shutdown("matrix-owner-process-exit");
     }
 
     if (store != NULL) {
@@ -2120,6 +2342,13 @@ out:
                (unsigned int)g_preview_fallback, g_preview_cancel,
                g_preview_measure_fail, (unsigned int)g_preview_ctrl_rc,
                (unsigned int)g_preview_gpu_rc);
+    log_printf("MATRIX summary attempted=%d started=%d failed=%d frames=%u "
+               "raw_sdk_rc=0x%08X visible_claim=none visual_confirm=none "
+               "display_only=1 no_fps_claim=1 no_sync_claim=1\n",
+               g_matrix_display_attempted, g_matrix_display_started,
+               g_matrix_display_failed,
+               (unsigned int)g_matrix_display_frames,
+               (unsigned int)g_matrix_display_rawrc);
     log_printf("PREVIEW retained attempted=%d owner_detail=PLAY_lines "
                "to_process_exit=%d no_lcd_withdraw_claim=1\n",
                g_preview_attempted, g_preview_attempted);
