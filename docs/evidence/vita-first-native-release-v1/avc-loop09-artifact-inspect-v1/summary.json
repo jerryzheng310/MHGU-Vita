@@ -1,0 +1,36 @@
+{
+  "program": {
+    "path": "build/vita-vpk/avc-loop-probe-v9/MHGU-AVC-LoopProbe09.vpk",
+    "bytes": 110917,
+    "sha256": "b50b2ae58fb5e521a7b8d69f0a3cf2e8fb855ceb8610fe586fc3b20458a16b37"
+  },
+  "elf": {
+    "bytes": 299504,
+    "path": "/root/MHGU-Vita/build/vita-avc-abi-probe-v9/sdk-v1/mhgu-avc-abi-probe-v9.elf",
+    "sha256": "30dd278218bf2ef3cb797b86d2e6a3c5c60c9ca24d91f6e56250a96db1176e62"
+  },
+  "resources": {
+    "path": "build/vita-first-native-release-v1/avc-abi-probe-assets-v1/MHGU-AVC-ABI-Probe01-Resources.zip",
+    "bytes": 24501758,
+    "sha256": "d77b0cd799edd1fa62015f36a07d848321336846616a0eadf748e828ca526bd3"
+  },
+  "resourcesUnchanged": true,
+  "root": "ux0:/data/mhxx/data/native/probe-avc-v1",
+  "log": "ux0:/data/mhxx/avc-abi-probe-v9.log",
+  "titleID": "MHGU00071",
+  "title": "MHGU Vita AVC Probe0009",
+  "otherSfoBytesUnchanged": true,
+  "sdkObjects": 8,
+  "newInV9": {
+    "audio": "real SceAudioOut MAIN port 1024 samples/48000/stereo driven by the blocking sceAudioOutOutput, fed by complete ADTS frames from the store through the existing native AAC decoder; Output(port,NULL) drains at clip end",
+    "sync": "video frames wait until written audio time reaches the frame PTS minus one 21.333ms block; written_samples/48000 is the only clock and GetRestSample is not used",
+    "matrix": "a real SDK rejection inside a case is now a measured result and the matrix continues; the preview gate is clean teardown of every attempted case plus case A PASS",
+    "loopCost": "the sync loop skips the full-frame sentinel reset and word scan and presents the decoder payload directly"
+  },
+  "expectedNewFindings": [
+    "whether cap=2 also fails after the audio clock change is not assumed; it is re-measured",
+    "first real measurement of audio written clock versus source PTS"
+  ],
+  "notClaimed": "smooth playback, audible sync correctness, color order, orientation, drain acceptance, game readiness",
+  "PSVExecuted": false
+}

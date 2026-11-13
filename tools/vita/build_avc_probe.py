@@ -3,16 +3,20 @@
 
 This helper is deliberately narrow:
 
-  * it compiles exactly six objects -- the probe entry, the new probe-only GXM
-    RGBA preview presenter, the two existing real readers
-    src/platform/vita/movie_store.c and src/platform/vita/movie_catalog.c, the
-    real native GXM context provider src/platform/vita/native_gxm.c and the
-    native mutex backend src/platform/vita/native_mutex.c;
+  * it compiles exactly eight objects -- the probe entry, the probe-only AAC
+    audio clock/pump, the probe-only GXM RGBA preview presenter, the two
+    existing real readers src/platform/vita/movie_store.c and
+    src/platform/vita/movie_catalog.c, the real native GXM context provider
+    src/platform/vita/native_gxm.c, the native mutex backend
+    src/platform/vita/native_mutex.c and the existing real native AAC decoder
+    src/platform/vita/native_aac.c;
   * it links those objects with the installed VitaSDK gcc, libpthread.a and the
     explicit local stubs libSceVideodec_stub.a, libSceSysmodule_stub.a,
     libSceSysmem_stub.a, libSceLibKernel_stub.a, libSceIofilemgr_stub.a,
-    libSceGxm_stub.a, libSceDisplay_stub.a, libSceCtrl_stub.a and
-    libSceKernelThreadMgr_stub.a;
+    libSceGxm_stub.a, libSceDisplay_stub.a, libSceCtrl_stub.a,
+    libSceKernelThreadMgr_stub.a, libSceAudiodec_stub.a and
+    libSceAudio_stub.a (the installed audioout.h maps sceAudioOut* to
+    SceAudio_stub; this SDK has no libSceAudioOut_stub.a);
   * the preview presenter uses only the project's own debug_ui_gxp.h program
     pair; no biko3/GPL shader, no copied GXP and no game/menu logic is linked;
   * it never links the AOT archive, never uses --whole-archive, never invents
@@ -40,8 +44,8 @@ default specs exactly as the accepted production link does, with the real
 start/end files and explicit stub archives.  The resulting ELF is the only
 output for the parent's vita-elf-create/vita-make-fself/VPK stages.
 
-This is probe-only tooling.  It makes no production, CG, audio, GPU-cache,
-menu, UI or playable-build claim.
+This is probe-only tooling.  It makes no production, CG, audio-quality,
+GPU-cache, menu, UI, playable-build or A/V-sync-accuracy claim.
 """
 
 from __future__ import annotations
@@ -54,28 +58,38 @@ import subprocess
 import sys
 from typing import Any
 
-PROBE_NAME = "mhgu-avc-abi-probe-v8"
+# This SDK install's local type-check environment does not expose the sys
+# stream/argv attributes; vars() keeps the real Python behaviour explicit.
+_SYS_STDERR = vars(sys)["stderr"]
+_SYS_ARGV = vars(sys)["argv"]
+
+PROBE_NAME = "mhgu-avc-abi-probe-v9"
+PROBE_VPK_NAME = "MHGU-AVC-LoopProbe09.vpk"
 REPO_ROOT = os.path.realpath(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 )
 
 ENTRY_SRC = "src/platform/vita/avc_probe_main.c"
+AUDIO_SRC = "src/platform/vita/avc_probe_audio.c"
 VIDEO_SRC = "src/platform/vita/avc_probe_video.c"
 STORE_SRC = "src/platform/vita/movie_store.c"
 CATALOG_SRC = "src/platform/vita/movie_catalog.c"
 NATIVE_GXM_SRC = "src/platform/vita/native_gxm.c"
 NATIVE_MUTEX_SRC = "src/platform/vita/native_mutex.c"
-SOURCES = (ENTRY_SRC, VIDEO_SRC, STORE_SRC, CATALOG_SRC, NATIVE_GXM_SRC,
-           NATIVE_MUTEX_SRC)
+NATIVE_AAC_SRC = "src/platform/vita/native_aac.c"
+SOURCES = (ENTRY_SRC, AUDIO_SRC, VIDEO_SRC, STORE_SRC, CATALOG_SRC,
+           NATIVE_GXM_SRC, NATIVE_MUTEX_SRC, NATIVE_AAC_SRC)
 
-# The six objects are exhaustive by construction.
+# The eight objects are exhaustive by construction.
 OBJECTS = (
     (ENTRY_SRC, "avc_probe_main.o", "compile-avc-probe-main"),
+    (AUDIO_SRC, "avc_probe_audio.o", "compile-avc-probe-audio"),
     (VIDEO_SRC, "avc_probe_video.o", "compile-avc-probe-video"),
     (STORE_SRC, "movie_store.o", "compile-movie-store"),
     (CATALOG_SRC, "movie_catalog.o", "compile-movie-catalog"),
     (NATIVE_GXM_SRC, "native_gxm.o", "compile-native-gxm"),
     (NATIVE_MUTEX_SRC, "native_mutex.o", "compile-native-mutex"),
+    (NATIVE_AAC_SRC, "native_aac.o", "compile-native-aac"),
 )
 
 PTHREAD_LIB = "libpthread.a"
@@ -90,6 +104,11 @@ STUBS = (
     "libSceDisplay_stub.a",
     "libSceCtrl_stub.a",
     "libSceKernelThreadMgr_stub.a",
+    "libSceAudiodec_stub.a",
+    # audioout.h:3 declares its usage as SceAudio_stub; there is no
+    # libSceAudioOut_stub.a in the installed SDK, so the real SceAudio stub is
+    # used for sceAudioOutOpenPort/SetConfig/Output/ReleasePort.
+    "libSceAudio_stub.a",
 )
 
 COMPILE_FLAGS = (
@@ -179,7 +198,7 @@ def fail_with_report(report: dict[str, Any], outdir: str,
     report["state"] = "failed"
     report["failure"] = message
     write_report(outdir, report)
-    print("error: " + message, file=sys.stderr)
+    print("error: " + message, file=_SYS_STDERR)
     raise SystemExit(1)
 
 
@@ -294,7 +313,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--cc",
         required=True,
-        help="clang executable used for the six objects",
+        help="clang executable used for the eight objects",
     )
     parser.add_argument(
         "--sdk",
@@ -354,11 +373,11 @@ def main(argv: list[str] | None = None) -> int:
         os.mkdir(outdir)
     except FileExistsError:
         print("error: output directory already exists: " + outdir,
-              file=sys.stderr)
+              file=_SYS_STDERR)
         return 2
     except OSError as exc:
         print("error: cannot create exclusive output directory {}: {}".format(
-            outdir, exc), file=sys.stderr)
+            outdir, exc), file=_SYS_STDERR)
         return 2
 
     logs = os.path.join(outdir, "logs")
@@ -368,7 +387,7 @@ def main(argv: list[str] | None = None) -> int:
         os.mkdir(objdir)
     except OSError as exc:
         print("error: cannot create output subdirectories: {}".format(exc),
-              file=sys.stderr)
+              file=_SYS_STDERR)
         return 2
 
     elf_path = os.path.join(outdir, PROBE_NAME + ".elf")
@@ -377,13 +396,15 @@ def main(argv: list[str] | None = None) -> int:
     commands: list[dict[str, Any]] = []
     report: dict[str, Any] = {
         "probe": PROBE_NAME,
+        "vpk_name": PROBE_VPK_NAME,
         "state": "started",
         "scope": (
-            "standalone AVC ABI log probe plus probe-only GXM RGBA loop preview "
-            "ELF only; no velf/fself/SFO/VPK, no packaging, no hardware run, "
-            "no production/CG/menu/audio-sync claim"
+            "standalone AVC ABI log probe plus probe-only AAC/SceAudioOut clock "
+            "and GXM RGBA loop preview ELF only; no velf/fself/SFO/VPK, no "
+            "packaging, no hardware run, no production/CG/menu claim and no "
+            "hardware latency or sync-accuracy claim"
         ),
-        "argv": sys.argv,
+        "argv": _SYS_ARGV,
         "repo": REPO_ROOT,
         "outdir": outdir,
         "exclusive_outdir": True,
@@ -402,12 +423,17 @@ def main(argv: list[str] | None = None) -> int:
         "commands": commands,
         "checks": {},
         "boundaries": [
-            "Six objects only: the probe entry, the probe-only GXM RGBA "
-            "preview presenter, existing movie_store.c/movie_catalog.c readers, "
-            "the real native GXM provider and the native mutex backend.",
+            "Eight objects only: the probe entry, the probe-only AAC/SceAudioOut "
+            "clock, the probe-only GXM RGBA preview presenter, existing "
+            "movie_store.c/movie_catalog.c readers, the real native GXM "
+            "provider, the native mutex backend and the existing native AAC "
+            "decoder.",
             "The GXM preview uses the project's own debug_ui_gxp.h program pair "
             "and copies decoder RGBA bytes through a private staging texture; "
             "no decoder buffer is GPU-mapped and no game/menu logic is linked.",
+            "The audio path uses only public SceAudioOut plus the existing "
+            "native_aac ADTS decoder; no software renderer, synthetic PCM or "
+            "silence is linked.",
             "No AOT archive, --whole-archive, HLE/services/GID gate, "
             "private SDK or copied third-party implementation is linked.",
             "No velf, fself, SFO, VPK or TITLE_ID work is done here; the "
@@ -420,7 +446,8 @@ def main(argv: list[str] | None = None) -> int:
         ],
         "packaging": (
             "not performed; parent runs vita-elf-create/vita-make-fself/VPK "
-            "and derives MHGU00071 SFO TITLE/STITLE from the old Scene64 SFO"
+            "and derives MHGU00071 SFO TITLE/STITLE from the old Scene64 SFO; "
+            "intended program name " + PROBE_VPK_NAME
         ),
         "hardware_run": False,
         "velf_fself_vpk": False,
@@ -471,7 +498,7 @@ def main(argv: list[str] | None = None) -> int:
     # These are construction invariants, checked before the child sees them.
     if len(object_paths) != len(OBJECTS):
         fail_with_report(report, outdir,
-                         "internal object count is not the configured six")
+                         "internal object count is not the configured eight")
     if any("--whole-archive" in argument for argument in link_argv):
         fail_with_report(report, outdir, "whole-archive is forbidden")
     if any("mhgugame" in argument or "AOT" in argument for argument in link_argv):
@@ -545,7 +572,8 @@ def main(argv: list[str] | None = None) -> int:
                                 for path in object_paths))
     print("explicit_stubs " + " ".join(os.path.basename(path)
                                        for path in stub_paths))
-    print("packaging not_performed_parent_owns_velf_fself_vpk")
+    print("vpk_name " + PROBE_VPK_NAME +
+          " packaging not_performed_parent_owns_velf_fself_vpk")
     return 0
 
 
