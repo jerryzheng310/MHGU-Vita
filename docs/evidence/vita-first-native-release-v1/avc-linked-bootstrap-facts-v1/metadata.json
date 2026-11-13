@@ -1,0 +1,39 @@
+{
+  "sources": [
+    {
+      "url": "https://raw.githubusercontent.com/xyzz/vita-moonlight/701a8e7f/src/main.c",
+      "bytes": 4360,
+      "sha256": "f916049ccc183d204ecf651b719a4c5641e73f73e7382f6ea9b948d0b92604c7",
+      "hits": [
+        {
+          "line": 105,
+          "text": "  ret = sceSysmoduleLoadModule(SCE_SYSMODULE_NET);"
+        }
+      ]
+    },
+    {
+      "url": "https://raw.githubusercontent.com/xyzz/vita-moonlight/701a8e7f/CMakeLists.txt",
+      "bytes": 6040,
+      "sha256": "67302fdde3060e9bf3683845317990bb0725eaeb4074dfd19042a91bf52d3ff4",
+      "hits": [
+        {
+          "line": 172,
+          "text": "\t-lSceVideodec_stub"
+        }
+      ]
+    }
+  ],
+  "videoClient": {
+    "path": "docs/evidence/vita-first-native-release-v1/avc-public-client-v1/moonlight-vita-701a8e7f.c",
+    "directInit": [
+      {
+        "line": 347,
+        "text": "    ret = sceVideodecInitLibrary(SCE_VIDEODEC_TYPE_HW_AVCDEC, init);"
+      }
+    ],
+    "sysmoduleCalls": 0
+  },
+  "decision": "Use already linked SceVideodecUser import and call actual InitLibrary; remove invented mandatory0x54 IsLoaded gate. No guessed alternative/internal ID, no fake loaded status or successful decoder stub. Actual Init/Query/Create rc remains mandatory.",
+  "device": "805A1000 is actual public54 query INVALID_VALUE; it does not establish decoder absence or missing video module, and no AVC API ran",
+  "licenseBoundary": "public source/API-usage evidence only, no third-party implementation copied into product"
+}

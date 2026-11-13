@@ -1,0 +1,29 @@
+{
+  "program": {
+    "path": "build/vita-vpk/avc-loop-probe-v3/MHGU-AVC-LoopProbe03.vpk",
+    "bytes": 88879,
+    "sha256": "7bccbd6c616827826293935c599d351f7ea565eeae1ddf869d26b57ac3143f0c"
+  },
+  "resourcesUnchanged": true,
+  "resources": {
+    "path": "build/vita-first-native-release-v1/avc-abi-probe-assets-v1/MHGU-AVC-ABI-Probe01-Resources.zip",
+    "bytes": 24501758,
+    "sha256": "d77b0cd799edd1fa62015f36a07d848321336846616a0eadf748e828ca526bd3"
+  },
+  "root": "ux0:/data/mhxx/data/native/probe-avc-v1",
+  "log": "ux0:/data/mhxx/avc-abi-probe-v3.log",
+  "titleID": "MHGU00071",
+  "title": "MHGU Vita AVC Probe0003",
+  "otherSfoBytesUnchanged": true,
+  "sdkObjects": 6,
+  "elf": {
+    "bytes": 281348,
+    "path": "/root/MHGU-Vita/build/vita-avc-abi-probe-v3/sdk-v1/mhgu-avc-abi-probe-v3.elf",
+    "sha256": "71d6565033a2a80b96ed7879f6f323fcdb58519e06ce0301fa107c5035170b5c"
+  },
+  "frozenGraphicsUnchanged": true,
+  "PSVRetest": false,
+  "gameReady": false,
+  "change": "remove false public54 Sysmodule query precondition; actual linked SceVideodecUser InitLibrary rc decides library ownership/readiness; no guessed alternateID/load, no fake ready. OriginalABC+GXM loop/audio-unconnected preserved",
+  "v2Observation": "real clean overall2 exit after invalid sysmodule query, no AVC/GXM ran; source/payload store already accepted"
+}

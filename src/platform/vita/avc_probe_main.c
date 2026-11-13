@@ -60,7 +60,6 @@
 #include <psp2/kernel/clib.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/sysmem.h>
-#include <psp2/sysmodule.h>
 #include <psp2/videodec.h>
 
 #include "avc_probe_video.h"
@@ -78,7 +77,7 @@ extern int sceAvcdecDecodeAvailableSize(SceAvcdecCtrl *decoder);
  * re-entered with ngx_query here. */
 void rt_fatal_trace(void) __attribute__((noreturn));
 
-#define PROBE_LOG_PATH "ux0:/data/mhxx/avc-abi-probe-v2.log"
+#define PROBE_LOG_PATH "ux0:/data/mhxx/avc-abi-probe-v3.log"
 #define PROBE_ROOT "ux0:/data/mhxx/data/native/probe-avc-v1"
 #define PROBE_KEY "nativeNX/movie/movie05.mp4"
 
@@ -1889,49 +1888,6 @@ static int check_root(void)
     return 1;
 }
 
-static int ensure_avcdec_module(void)
-{
-    int rc;
-
-    if (g_stop_all) {
-        return 0;
-    }
-    rc = sceSysmoduleIsLoaded(SCE_SYSMODULE_AVCDEC);
-    log_printf("SYS isloaded id=0x%04X rc=0x%08X\n",
-               (unsigned int)SCE_SYSMODULE_AVCDEC, (unsigned int)rc);
-    if (rc == (int)SCE_SYSMODULE_LOADED) {
-        log_printf("SYS borrowed_already_loaded=1 owned=0\n");
-        if (g_stop_all) {
-            return 0;
-        }
-        return 1;
-    }
-    if ((uint32_t)rc != (uint32_t)SCE_SYSMODULE_ERROR_UNLOADED) {
-        log_printf("SYS unexpected_isloaded rc=0x%08X no_load=1\n",
-                   (unsigned int)rc);
-        return 0;
-    }
-    if (g_stop_all) {
-        return 0;
-    }
-
-    rc = sceSysmoduleLoadModule(SCE_SYSMODULE_AVCDEC);
-    log_printf("SYS load id=0x%04X rc=0x%08X\n",
-               (unsigned int)SCE_SYSMODULE_AVCDEC, (unsigned int)rc);
-    if (rc == 0) {
-        g_sysmodule_owned = 1;
-    }
-    if (rc != 0) {
-        log_printf("SYS load-failed no_owner=1\n");
-        return 0;
-    }
-    log_printf("SYS loaded_owned=1 hold_until_process_exit=1 no_unload=1\n");
-    if (g_stop_all) {
-        return 0;
-    }
-    return 1;
-}
-
 int main(void)
 {
     MovieCatalog *catalog = NULL;
@@ -1952,7 +1908,7 @@ int main(void)
     if (log_open_exclusive() != 0) {
         return 1;
     }
-    log_printf("PROBE mhgu-avc-abi-probe-v2 started\n");
+    log_printf("PROBE mhgu-avc-abi-probe-v3 started\n");
     log_printf("BOUNDARY gxm_preview_only=1 no_audio no_romfs no_mp4 "
                "no_aot no_gid no_interpreter no_guest_call "
                "no_production_ready no_game_menu no_cg_claim\n");
@@ -2044,7 +2000,10 @@ int main(void)
         goto out;
     }
 
-    if (!ensure_avcdec_module()) {
+    log_printf("SYS bootstrap=linked_import library=SceVideodecUser "
+               "sysmodule_query=none sysmodule_load=none "
+               "init_result_authoritative=1 no_ready_claim=1\n");
+    if (g_stop_all) {
         overall = 2;
         goto out;
     }
@@ -2167,7 +2126,8 @@ out:
     log_printf("RETAINED decoder=%d library=%d dpb=%d out0=%d out1=%d\n",
                g_retained_decoder, g_retained_library, g_retained_dpb,
                g_retained_out0, g_retained_out1);
-    log_printf("OWNERS_AT_EXIT sysmodule_owned=%d held_to_process_exit=1\n",
+    log_printf("OWNERS_AT_EXIT sysmodule_owned=%d none_acquired=1 "
+               "module_ref_held=0 no_load_no_unload=1\n",
                g_sysmodule_owned);
     if (g_log_failed) {
         overall = 2;
