@@ -11,11 +11,11 @@
 | 全输入清点 | `full-inventory-v1`：14,511 ARC／258,272 members／21,020 loose／35,531 files，266 type hashes／238 未识别；有界前缀清点，不是完整解压 CRC 或转换完成 |
 | 原版影片 | `movies-remaining-bake-v4`：全 10 段 native bake，保留原片 provenance。需要兼容编码的影片真正编码 High3.2，视频有损；音频逐包原 bytes／SHA 与时序核对 |
 | 影片直接文件 store | `movies-stores-pack-v1`：新 `build/vita-first-native-release-v1/movies-stores-v1/`；`movie-stores-inspect-v2/summary.json` 独立核对全部 32,915 视频 AU＋51,490 音频包的所有 record 字段、payload／index SHA 与原片 end |
-| 原生读取组件 | `src/platform/vita/movie_store.[ch]`，真实 SceIo 文件／边界／ADTS 校验，raw AAC range 不含 header；短读不成功，失败 close 保留 owner。尚未接 HLE／解码／音频／GXM |
+| 原生读取／Extractor | `movie_store.[ch]`＋`movie.c` 真实文件／16 槽接口／样本／元数据已接；raw AAC range 不含 header，Read 不推进、短读不成功，失败 close 保 owner。Decoder／音频／GXM 未接；无实机执行 |
 | 电影 ABI 修正 | `movie-hle-abi-diff-v1`：FindInt64 `Px` 写 8 B；FindRect 后两个输出来自栈，不把 r4/r5 内容当输出地址；v134 SDK 归档／双链接通过 |
 | 直接文件挂载 | `fs_mount.c` 保留原 MountRom／Query ABI，真实 SDK MountHost 构建 mount/accessors；fsp cmd17 → 只读 HostFs，实际目录 `ux0:/data/mhxx/data/native/cpu`。不是 RomFS image；IStorage 200／202／203 仍拒绝 |
 | 原生媒体目录树 | `media-catalog-build-v1`／`media-catalog-inspect-v1`：10 片、30 文件／1,116,441,533 B，catalog 1,616 B；全部目录键／原生文件 SHA 独立核对；不是完整游戏资源 ZIP |
-| SDK 当前验证 | `media-catalog-archive-v1`、`media-catalog-production-link-v1`、`media-catalog-diagnostic-link-v1`：v137，417 对象、零编译／入口警告、两链接 rc0；receipt `media-catalog-review-v1`。最终生产 ELF 的 store/catalog 定义由 `media-component-link-scope-v1` 核实；未接原游戏调用 |
+| SDK 当前验证 | `native-extractor-archive-v3`、`native-extractor-production-link-v1`、`native-extractor-diagnostic-link-v1`：v140，417 对象、零编译／入口警告、双链接 rc0；receipt `native-extractor-final-review-v1`。未进行 PSV 功能验收 |
 
 v136 production ELF：159,948,076 B，SHA-256
 `e1637d2fac79570b677392690a462ba4691a073751f57497b266b7c2e752b8ca`。
@@ -25,7 +25,9 @@ v136 diagnostic ELF：19,562,188 B，SHA-256
 与 v131 已核诊断 ELF 字节相同；未修改 v64 场景／shader／纹理／uniform 契约。
 v137 production ELF：159,948,824 B，SHA-256
 `0dd0edfb9267aae37c81c848a20a7715bc3ffb5073d532fa17bd5540760e4cf6`。
-v137 diagnostic 与上述 v131／v136 字节相同；没有新 SELF／VPK。已有 v133 `MHGU-AOT-Build0001-NOT-READY.vpk` 仅保留集成产物，不建议安装。
+v140 production ELF：159,954,076 B，SHA-256
+`11d9d4e1e213f58a2f48d70bc609bd12a58e7bbe6794fcb529a9e2f54a385d1c`。
+v140 diagnostic 与上述 v131／v136／v137 字节相同；没有新 SELF／VPK。已有 v133 `MHGU-AOT-Build0001-NOT-READY.vpk` 仅保留集成产物，不建议安装。
 ELF LOAD 大小不是 PSV RAM／装载成功证据。
 
 ## 文件适配的协议依据与纠正
@@ -54,7 +56,10 @@ ELF LOAD 大小不是 PSV RAM／装载成功证据。
 
 ## 下一步与验收边界
 
-接真实 Extractor／Decoder、硬件 codec 与音频／GXM／同步／原片 EOS；补 ARC direct-entry／native TEX factory 与其余 converter。
+Extractor 已接真实 native 源，继续接 Decoder、硬件 codec 与音频／GXM／同步／原片 EOS；补 ARC direct-entry／native TEX factory 与其余 converter。
+初版 v138 编译 rc0 但独立 review BLOCK（Seek 无法从耗尽／错误恢复），原报告已逐字捕获在 `native-extractor-review-capture-v1`。
+修复使用真实 last PTS／明确恢复策略，补 Buffer 逻辑边界与原 D0 `_ZdlPv`；独立复核解除原 BLOCK，父另核最终 invalidCtor owner。
+v139 编译与最终 v140 编译／链接分别保留，不覆盖 v138。最后微调子代理越界执行一次只读 git status 的事实亦保留在 final receipt，不改判为合规。
 现已查的 ARC entry read 均无条件 zlib，不能改 entry flags 冒充 raw；238 类未识别资源不计转换。
 任何缺口都不能由假对象／假成功／白纹理／自制菜单代替。功能只由用户在实体 PSV 正常节点验收。
 

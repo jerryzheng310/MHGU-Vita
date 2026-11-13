@@ -1,0 +1,6 @@
+## Review
+- Correct：17 个 `HLE_FUNC` 名称逐字保留；page `0x04000000/0x1000/type4` 先 RW 写后 protect R，无换址/重试（`src/aot/hle/movie.c:275-305`）；16 vtable tag、MIME、32 描述符偏移不重叠（`movie.c:282-304`）；Extractor +0/+4、MediaData +0（`movie.c:1229-1249`、`1043`）；kind+this+desc 校验（`454-479`）；双轨 auto-select、最小 PTS、Read 不 consume、Advance 才 cursor++（`563-604`、`854-900`、`1486-1535`）；close 失败 PENDING 保 owner（`394-445`）。GetSampleMeta no-op、Decoder 未接未误报。
+- Finding P1：Seek 在 `current_sample_locked` 失败时提前返回（`movie.c:1412-1415`）。原 `0x327100` 先 getSampleTime 并**忽略其返回**（`226c2488-..._reviewer_output.md:7`；`movie-extractor-original-bodies-v1/fn-327100.asm`），EOF（两轨 exhausted→2000）或 5007 后仍应清 EOS/error 并扫 KEY/PTS；现实现永不扫，片尾 `SeekTo(0)` 返回 2000，原可回 0/1002。最小修：status 仅用于取 current PTS（失败用 0）；`source_set && store` 时 `target<0` 回 0，`target>=0` 清 error/exhausted/head 后按 selected 轨 scan；store NULL 仍回 1000。
+- Finding P2：Read 只查 `capacity<size`（`movie.c:1489-1492`）；原 `fn-2ce5b8` `0x2ce620-0x2ce638` 在 `TrackInfo+0x18 bit0` 时要求 `size+4`，并在 `0x2ce6d0-0x2ce700` 写尾部 4 字节。该 flag 对本 store 两轨是否置位未证，未证前不能宣称 Read 边界等价；若不复现，应在注释/日志明确不生成该 4 字节。
+- Unverified：D0 从不释放 guestThis（`movie.c:1258-1278` 仅记账/日志）；原 D0 是否 free 仍未证，日志不能当原语义证明；真机功能、SDK 构建、Read +4、slot15 原 0x4000 vs 本实现 1006 均未验证，不可宣称 native 功能通过。
+- Merge verdict: **BLOCK（P1）**；P2 报告级。

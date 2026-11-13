@@ -1,0 +1,28 @@
+{
+  "reports": [
+    {
+      "source": "/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts/a7b42dd8-ac4c-4290-b82e-2810ef55a171_heavy_output.md",
+      "copy": "initial-writer.md",
+      "bytes": 1891,
+      "sha256": "d03c32c401f89e3eb4133b77c58c8f59ef733cef32889bc18f80e5fcea4178dc",
+      "source_mtime_ns": 1794530266245093881
+    },
+    {
+      "source": "/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts/1ec9f989-3bcf-4b52-82ab-e8256ef0658a_reviewer_output.md",
+      "copy": "initial-independent-review-BLOCK.md",
+      "bytes": 1852,
+      "sha256": "33649e57fee8911d5897e3ea91d82910b1e86ef8d6c688a000fba8a7a216d780",
+      "source_mtime_ns": 1794530765583078553
+    },
+    {
+      "source": "/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts/226c2488-cd88-4144-bbe2-446d0bdc9b06_reviewer_output.md",
+      "copy": "original-source-contract.md",
+      "bytes": 3593,
+      "sha256": "65dbe50f29508dbfd4ed2b252f20fed648cefaf92ecb63f8c77247f24576e03a",
+      "source_mtime_ns": 1794529166488127639
+    }
+  ],
+  "sourceCheckpoint": "72cc413673fe5e45e1cab377762fa08d5bf0a15bba18261d925c4d1af57a92cb",
+  "archiveV138": "SDK compile rc0; independent review BLOCK, not accepted feature",
+  "authorizedNext": "fresh checkpoint native-extractor-review-before-v2; fix positive Seek after exhaustion/error, Buffer offset+size bound, original D0 _ZdlPv route; separate code edit/new build, no rewrite of v138 result"
+}

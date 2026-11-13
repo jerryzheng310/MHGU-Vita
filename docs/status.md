@@ -10,15 +10,15 @@ v64 实机证据见[验收记录](evidence/vita-native-scene-accepted-v64-v1/REA
 | 基准与输入 | 只读 `references/MHGURecomp` `c25f1c88…`；输入 `references/repacks/switch_pack/updated/exefs/{main,sdk,main.npdm}`，资源 `updated/romfs/nativeNX/`。**原版 romfs 只作开发机离线输入，PSV 不读取／挂载／构造镜像** |
 | 生成器 | 维护副本 `tools/aot/`（MIT 保留）；`--original-instructions` 默认关、generate 显式传；neon／nso 与基准逐字节一致；`references/` 未改 |
 | 生成 C | `build/mhgu-gen/switch-1.4-v10/`，gamelib id `7a0d2ff5f685605a`，383 个生成 C；生成物不提交 |
-| ARM 归档 | `switch-1.4-v137`：417 对象，编译 rc0、零编译警告；加入原生电影文件读取与直接文件挂载适配。v64 图形基线不改 |
-| 生产 ELF | `production-native-v137/mhgugame-native.elf`，159,948,824 B，SHA-256 `0dd0edfb…`；完整 AOT／生产 boot 监管真实 SDK 链接 rc0，**未实机验收，未据此新做 SELF／VPK** |
-| 轻量诊断 ELF | `diagnostic-scene-v137/mhgugame-native.elf`，19,562,188 B，SHA-256 `25cfc542…`；与 v131 的已核 ELF 逐字节相同，诊断闭包与 v64 内容未变，不是完整游戏链接 |
+| ARM 归档 | `switch-1.4-v140`：417 对象，编译 rc0、零编译警告；加入原生电影文件读取与直接文件挂载适配。v64 图形基线不改 |
+| 生产 ELF | `production-native-v140/mhgugame-native.elf`，159,954,076 B，SHA-256 `11d9d4e1…`；完整 AOT／生产 boot 监管真实 SDK 链接 rc0，**未实机验收，未据此新做 SELF／VPK** |
+| 轻量诊断 ELF | `diagnostic-scene-v140/mhgugame-native.elf`，19,562,188 B，SHA-256 `25cfc542…`；与 v131 的已核 ELF 逐字节相同，诊断闭包与 v64 内容未变，不是完整游戏链接 |
 | v64 VPK | `build/vita-vpk/experimental-v105/MHGU-Scene64.vpk`，12,559,794 B，SHA-256 `3a712c46…`，TITLE_ID `MHGU00071`；实机已显示原资源场景 |
 | v64 实机日志 | `debug/aot.log` 为 v64：`totalCalls=56 successCalls=56`，原 Draw `completedPairs=55`；捕获在 `docs/evidence/vita-native-scene-accepted-v64-v1/capture-v1/` |
 | 场景内容 | 44 mesh（43 个地图材质 mesh＋1 个 actor mesh）、46 texture、pack 18,993,152 B、零截断；actor 5 材质批共享一条 10512 顶点 skin；地图固定 m24d/a01 五 MOD |
 | 当前入口 | 默认生产 `rt_boot_start`＋main 结束／BUSY／RELEASED／owner／NPDM 监管已交叉编译／链接；`MHGU_DIAGNOSTIC_SCENE_LINK=1` 保留 v64。`rt_boot_start` OK 只表示线程已 launch，不表示 CG／UI 就绪 |
 | 直接文件接口 | `MountRom`／`QueryMountRomCacheSize` ABI 适配转调原 SDK `MountHost`，原 SDK 构造 mount/accessor／FileHandle；fsp cmd17 返回真实只读 HostFs，根为 `ux0:/data/mhxx/data/native/cpu`。根必须实际存在，不造空树假 ready；**未完成原 ARC／TEX native seam** |
-| 原版影片离线准备 | 全部 10 段，32,915 视频 AU／51,490 音频包；新 `movies-stores-v1` 全部 record 字段与 payload SHA 独立核对通过。真实 catalog＋原生目录查询已加入 v137；10 段 media tree 为 30 native 文件／1,116,441,533 B，catalog 1,616 B，全部 SHA 核对。**未接 Extractor／解码／音频／GXM**，见[媒体边界](native-media.md) |
+| 原版影片离线准备 | 全部 10 段，32,915 视频 AU／51,490 音频包；新 `movies-stores-v1` 全部 record 字段与 payload SHA 独立核对通过。真实 catalog＋原生目录查询已加入 v137；10 段 media tree 为 30 native 文件／1,116,441,533 B，catalog 1,616 B，全部 SHA 核对。Extractor 已接原生文件／样本／元数据，v140 已编译／链接；**Decoder／音频／GXM 未接，未实机执行**，见[媒体边界](native-media.md) |
 | 离线转换 | `tools/mhxx/vita_assets.py`，515 行，SHA-256 `33f2cfe9…`。m24d v2：68 identity／43 converted／25 out_of_scope／0 failed；native 16,103,936 B；ZIP 16,148,981 B／45 entries。inspect v1 全 SHA／CRC 通过；41 张 v64 地图 payload 逐字相同，2 张新增未用于旧场景。**仅纹理首阶段** |
 | 旧解码线 | 根 `Makefile` 的 `vita-runtime` → `src/runtime/Makefile` → `src/app/vita_main.c`＋`src/compat/3ds/`，保留但不是本路线 |
 | 生产集成 VPK（非交付） | 保留 v133 的 `MHGU-AOT-Build0001-NOT-READY.vpk`，SHA-256 `04ec0b3e…`；不是可用首版，不建议安装，也没有配套完整资源 ZIP |
@@ -31,7 +31,7 @@ v64 实机证据见[验收记录](evidence/vita-native-scene-accepted-v64-v1/REA
 | 访存／装载 | `aot_memory.c` 真实 `sceKernelAllocMemBlock(USER_RW)`、alias／borrow pin、宽度感知 LD／ST；`loader.c` 真实 NSO／MOD0 三视图；`gamelib_static.c` 直接绑定表，不 dlopen |
 | Kernel／Dispatch | `kernel.c` QueryMemory／heap／protect／TLS／原生线程／共享映射；`dispatch.c` 真实表、`rt_dispatch`／`rt_svc`／`rt_ticks`，未知入口 fail closed |
 | IPC／服务 | `ipc.c` CMIF＋`sm:`／`fsp-srv`／`time:*`；`fs.c` 真实 `sceIo*`（save／SD／只读 prepared files）；IStorage 200／202／203 仍 error，**不恢复 RomFS storage**；`time.c` RTC／steady；`input.c` 30 个 `nn::hid` 名接 `sceCtrl`（仅 Npad0 FullKey） |
-| HLE | `libc`／`abort`／`fs_mount`（原 SDK MountHost 转接）／`movie`（侧表、不解码；FindInt64 8B 与 FindRect 栈参数 ABI 已修）／`nvn`（75 入口，未实现计数返回 0）／`set`／`am`／`misc`／`lm`／`os_mem`（现存短授予，未等价／安全验收） |
+| HLE | `libc`／`abort`／`fs_mount`（原 SDK MountHost 转接）／`movie`（真实 Extractor／metadata／Buffer，16 槽有已映射数据页；Decoder 不解码；FindInt64 8B、FindRect 栈参数已修）／`nvn`（75 入口，未实现计数返回 0）／`set`／`am`／`misc`／`lm`／`os_mem`（现存短授予，未等价／安全验收） |
 | 启动库 | `boot.c` 串 `sceAppUtilInit`→memory／budget→静态表→Loader→Kernel→Dispatch→fsRoots→time／input→NPDM→原 `nn::init::Start`；生产监管已 SDK 编译／链接，不等于原版流程成功 |
 | 图形 | `native_gxm` context 所有权；`gxm_scene` 诊断场景（44 mesh／46 texture、逐 Draw uniform）；`res_screen` 无 GXM 失败屏 |
 
@@ -41,7 +41,7 @@ v64 实机证据见[验收记录](evidence/vita-native-scene-accepted-v64-v1/REA
 - **内存**：`GuestCreateSharedMemory`／`TransferMemory`／Physical 等返回非 0（无 fake 句柄）。现存 `os_mem`／kernel 短授予未做等价或安全验收；非 NULL 不代表请求范围全部真实映射，guest 可见容量必须与真实内存相符；本轮不改 WIP allocator、不宣称已修。
 - **直接文件与资源入口**：文件接口适配已实现并 SDK 链接，但原 ARC member／资源 factory／native TEX GPU 消费接缝仍未完成。已查的两个 entry-stream read 均无条件解压，不能改 flags=0 冒充直读；不恢复 RomFS storage，不给 guest 返回 native BC 冒充 TEX／ARC，不猜对象布局。
 - **启动监管**：生产入口已 SDK 编译／链接，未实机启动验收。生产 fatal 路径的持久日志仍有缺口；线程 launch、ELF LOAD 大小或非 NULL 分配都不证明 UI 就绪／Vita RAM 可加载。
-- **离线转换／媒体**：TEX 仍只有 BC1／BC3 level 0 子集；电影已完成 10 段离线准备，但 Extractor／Decoder／真实音频输出／GXM 呈现／EOS 调度未接。BGM／GUI／LMT、完整 game loader 与 native 资源 loader pending；全输入 census 的 238 类未识别类型不算已转换，`gameComplete` 恒 false。
+- **离线转换／媒体**：TEX 仍只有 BC1／BC3 level 0 子集；电影已完成 10 段离线准备，Extractor 已读真实样本；Decoder／真实音频输出／GXM 呈现／EOS 调度未接。BGM／GUI／LMT、完整 game loader 与 native 资源 loader pending；全输入 census 的 238 类未识别类型不算已转换，`gameComplete` 恒 false。
 - **图形**：NVN 场景提取、完整材质库、雾／光照／lightmap、草 PGRS、mip 过滤与 LMT 未完成；当前是资产直读的 GXM 诊断场景。
 - **骨骼**：v53 用户模拟器接受 ASSET target-f32／direct node rows、own-vertices pivot、measured-only 55 边；69 prim／10512 顶点，2378 个活动 slot 误映射已修。own-vertices 是主导权顶点质心诊断 pivot，不是原解剖 joint／inverse-bind 已证；v64 龙显示通过不扩为 LMT／原 joints／骨线全部 PSV 验收。
 - **主线**：当前不是 game boot；下一队列是离线各类型 converter → 真实资源入口与直接文件 HLE → 原版 boot／CG／声音／菜单；下一正常节点仍是完整原版 CG → 可操作原版菜单（含音效），不按单个 bug 发 probe 包。

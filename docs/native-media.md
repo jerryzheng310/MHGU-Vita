@@ -1,7 +1,7 @@
 # 原版影片：离线准备与端上读取
 
-当前完成的是**原生压缩流＋时间索引＋真实 SceIo 文件读取组件**，不是 CG 播放。
-Extractor／Decoder、硬件解码、PCM 音频输出、GXM 呈现、同步与末帧／EOS 调度尚未连接。
+当前完成的是**原生压缩流＋时间索引＋真实 SceIo 文件读取＋Extractor 接口**，不是 CG 播放。
+Decoder、硬件解码、PCM 音频输出、GXM 呈现、同步与末帧／EOS 调度尚未连接。
 不以 AvPlayer 空壳、假 sample 或返回成功的 stub 代替这些接口。
 
 ## 已核实产物
@@ -15,7 +15,7 @@ Extractor／Decoder、硬件解码、PCM 音频输出、GXM 呈现、同步与�
 
 这些不是完整游戏资源 ZIP，也未宣称硬件解码／CG／菜单通过。
 已另生成 `build/vita-first-native-release-v1/native-media-tree-v1/`：`catalog.bin` 与 10 个完整原生片目录，
-30 个 native 文件共 1,116,441,533 B；不是完整游戏资源包。C 目录查询已实现，原游戏 Extractor 尚未调用。
+30 个 native 文件共 1,116,441,533 B；不是完整游戏资源包。C 目录查询与真实 Extractor 路径适配已实现，尚未在 PSV 执行。
 
 ## 三步离线管线
 
@@ -73,10 +73,29 @@ header 保存尺寸、48 kHz／双声道、两轨数量、原片 clipDuration、
 UID 0 有效；短读返回实际部分长度且不报完整成功；失败 close 保留对象和失败 FD，不能丢失所有权。
 调用者须串行，不可并发 close/read。
 
-组件已编入 v137 的 417 对象严格归档并完成双模式链接；`media-component-link-scope-v1` 已核最终生产 ELF
+组件与真实 Extractor 已编入 v140 的 417 对象严格归档并完成双模式链接；`media-component-link-scope-v1` 已核最终生产 ELF
 确实保留 `movie_catalog_open/lookup`、`movie_store_open/read_packet` 定义，不仅是未使用归档对象。
 **未在 PSV 执行该读取组件或解码**。
 公开 SDK 缺少部分解码时间戳／缓冲／结束语义的证据，不能借组件编译通过虚称播放已接。
+
+## Extractor 与元数据接口
+
+`src/aot/hle/movie.c` 保留 17 个原导入名，并安装原始库确认的 16 槽 Extractor 虚接口。
+真实映射 `0x04000000/0x1000/type4` 数据页先写后设 R，保存 HLE tag、MIME 与 32 个实际 context-slot descriptor；
+不把 host 指针当 guest 地址，也不写可执行 ARM 代码。保护属于软件 guest view，不是硬件不可改。
+
+- 仅真实 catalog／store 打开与双轨 header 通过才设源成功；reader 槽是转换资源的逻辑 key 适配，不实现任意自定义 reader 回调。
+- 每轨保持 decode 顺序并预读真实 head；按 head 最小 PTS 选择，Read 不推进，Advance 才推进。
+- Buffer 使用已核的真实字段；容量／offset／guest span 全检查，短读或不足不截断成功。
+- Peek 空返回 0x2000，内部区分耗尽／未选轨／错误；真实读错 0x5007 一次并锁坏轨，不把它冒充成功 sample。
+- Seek 目标来自 r2:r3，r1 不是 mode；EOF／错误后可恢复。没有当前时间时用最后真实 PTS；从无时间时采用明确的 PREVIOUS 恢复策略，不声称原栈未初始化行为的逐位等价。
+- MediaData 返回实际 MIME、宽高、音频参数与轨时长；Find 为 bool、Int64 写 8B。未证 crop／frame-rate 不填默认值。
+- D1 清 native owner，D0 清理成功并解锁后调用原重编译 `_ZdlPv`；close 失败保 owner，不能假释放。无效 ContainerType 也登记构造 ownership，但 impl 仍为零、方法不假 ready。
+- 内存源、单轨媒体等未支持 case 明确非零；GetBufferedRange 不虚构缓存窗口；仅 H264／AAC scope，不生成其它 codec 的额外 4B tail。
+
+独立复核拦下了初版 EOF 后 Seek 不可恢复；v138 虽编译通过仍被拒收，修复、原始 D0 证明及最终 v140 结果分别保留。
+`native-extractor-final-review-v1` 核实零编译／入口警告与双链接，功能与实机结果仍未验。
+源文件约 67KB，职责为单一电影 SDK 适配／Extractor／Buffer／MediaData，不为尺寸机械拆分。
 
 ## 保留的失败与纠正
 

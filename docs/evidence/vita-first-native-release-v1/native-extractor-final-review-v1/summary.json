@@ -1,0 +1,35 @@
+{
+  "sourceSha256": "138ff2940f811e53e23dc8f4af11dfb5d5b8815b03e5c64e70d2c09801f3d744",
+  "sourceBytes": 66949,
+  "sourceResponsibility": "single movie SDK HLE/Extractor/Buffer/MediaData adapter, decoder remains unimplemented; coherent responsibility, no mechanical split",
+  "objects": 417,
+  "compilerWarnings": 0,
+  "artifacts": [
+    {
+      "mode": "production-native-v140",
+      "bytes": 159954076,
+      "sha256": "11d9d4e1e213f58a2f48d70bc609bd12a58e7bbe6794fcb529a9e2f54a385d1c",
+      "entryWarnings": 0,
+      "link": "rc0"
+    },
+    {
+      "mode": "diagnostic-scene-v140",
+      "bytes": 19562188,
+      "sha256": "25cfc5422c02553817cd94ead0b0cdd0c74c235ddc628aa1e7617fd1cf774677",
+      "entryWarnings": 0,
+      "link": "rc0"
+    }
+  ],
+  "functionalAcceptance": false,
+  "review": {
+    "source": "/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts/acb35b4e-4817-4385-9ac6-1ce7c933ca42_reviewer_output.md",
+    "bytes": 1964,
+    "sha256": "26e2ee4f8d866729f74c4b531ed734b42419bb668e62d1fa10cab92a880fe7c4",
+    "verdict": "OK with notes for Seek/Buffer/D0; parent separately read final invalidCtor-owner hunk"
+  },
+  "retainedFailures": [
+    "v138 compiled but independent BLOCK",
+    "earlier bytes and evidence not overwritten"
+  ],
+  "processDeviation": "final tiny-patch child reported one read-only git status despite no-Git instruction; no commit/staging authorized or performed by child; not reclassified as compliant"
+}
