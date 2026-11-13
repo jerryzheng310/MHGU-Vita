@@ -1,0 +1,9 @@
+{
+  "path": "src/aot/hle/movie.c",
+  "bytes": 116118,
+  "mtime_ns": 1794539731071803345,
+  "sha256": "0666cf9f8031c5af980315910e7072aa8e8ce647137584156a7f85a21b97f649",
+  "baseline_sha256": "027f943e57bf77e1a36abd4eb84d903a8b3e695a7a26eb54e1b4b09b6d9431bb",
+  "patch_hunks": 15,
+  "scope": "output format no-record STATE; PCM no ASC; public null-impl precedence; null-media configure precedence; preserved owner fixes and explicit unsupported video/EOS/events/empty-buffer edge cases"
+}

@@ -1,0 +1,657 @@
+{
+  "clips": [
+    {
+      "key": "nativeNX/movie/movie00.mp4",
+      "directory": "clips/9eac965f11acf84447b77402699c762181e671baa7b9db15606d833ff66b7fb8",
+      "video_au": 6780,
+      "max_au_bytes": 270430,
+      "video_sha256": "768309c9a98fffcfa64f200badeef0f3696d2f2132148028e585947c7b15142f",
+      "sps": {
+        "4253f27759e25e5e832af33961e434d02e011be88629de03a4e08461c512274f": {
+          "bytes": 25,
+          "first_au": 0,
+          "occurrences": 97
+        }
+      },
+      "pps": {
+        "1df3e2046b09f71e98d1df40ce83bf52980d0360f8526af69abe1c337c1b64b0": {
+          "bytes": 5,
+          "first_au": 0,
+          "occurrences": 97
+        }
+      },
+      "sps_trace": {
+        "profile_idc": 100,
+        "level_idc": 32,
+        "chroma_format_idc": 1,
+        "bit_depth_luma_minus8": 0,
+        "bit_depth_chroma_minus8": 0,
+        "max_num_ref_frames": 4,
+        "pic_width_in_mbs_minus1": 59,
+        "pic_height_in_map_units_minus1": 33,
+        "frame_mbs_only_flag": 1,
+        "frame_cropping_flag": 1,
+        "frame_crop_left_offset": 0,
+        "frame_crop_right_offset": 0,
+        "frame_crop_top_offset": 0,
+        "frame_crop_bottom_offset": 2,
+        "max_num_reorder_frames": 2,
+        "max_dec_frame_buffering": 4
+      },
+      "coded_width": 960,
+      "coded_height": 544,
+      "visible_width": 960,
+      "visible_height": 540,
+      "command": [
+        "ffmpeg",
+        "-v",
+        "verbose",
+        "-nostdin",
+        "-f",
+        "h264",
+        "-i",
+        "docs/evidence/vita-first-native-release-v1/movie-avc-sps-v1/movie00-first-au.h264",
+        "-map",
+        "0:v:0",
+        "-frames:v",
+        "1",
+        "-c:v",
+        "copy",
+        "-bsf:v",
+        "trace_headers",
+        "-f",
+        "null",
+        "-"
+      ],
+      "rc": 0
+    },
+    {
+      "key": "nativeNX/movie/movie01.mp4",
+      "directory": "clips/2f8cb9e4fe1e96f1e1264821e98f6b8b49de3c5aeaa61dff035ab4e611034262",
+      "video_au": 3152,
+      "max_au_bytes": 212579,
+      "video_sha256": "3d65a2c3dc36f51884077128ef43b5692da1f0bdd806e4e8e61665abe8798df1",
+      "sps": {
+        "54298b6100dcbaa8e6eebfe8e2ed1b941ab086cd203766a1f5b27d8cb2a0698b": {
+          "bytes": 29,
+          "first_au": 0,
+          "occurrences": 26
+        }
+      },
+      "pps": {
+        "7d7bd099e28cc0d2b4f1256719d0a207f2e2d314188dcd8013f45ac893396cd2": {
+          "bytes": 6,
+          "first_au": 0,
+          "occurrences": 26
+        }
+      },
+      "sps_trace": {
+        "profile_idc": 100,
+        "level_idc": 32,
+        "chroma_format_idc": 1,
+        "bit_depth_luma_minus8": 0,
+        "bit_depth_chroma_minus8": 0,
+        "max_num_ref_frames": 4,
+        "pic_width_in_mbs_minus1": 59,
+        "pic_height_in_map_units_minus1": 33,
+        "frame_mbs_only_flag": 1,
+        "frame_cropping_flag": 1,
+        "frame_crop_left_offset": 0,
+        "frame_crop_right_offset": 0,
+        "frame_crop_top_offset": 0,
+        "frame_crop_bottom_offset": 2,
+        "max_num_reorder_frames": 2,
+        "max_dec_frame_buffering": 4
+      },
+      "coded_width": 960,
+      "coded_height": 544,
+      "visible_width": 960,
+      "visible_height": 540,
+      "command": [
+        "ffmpeg",
+        "-v",
+        "verbose",
+        "-nostdin",
+        "-f",
+        "h264",
+        "-i",
+        "docs/evidence/vita-first-native-release-v1/movie-avc-sps-v1/movie01-first-au.h264",
+        "-map",
+        "0:v:0",
+        "-frames:v",
+        "1",
+        "-c:v",
+        "copy",
+        "-bsf:v",
+        "trace_headers",
+        "-f",
+        "null",
+        "-"
+      ],
+      "rc": 0
+    },
+    {
+      "key": "nativeNX/movie/movie02.mp4",
+      "directory": "clips/06c9d4a668dc0bf3be4bf88401bc3febcd57c6ca88b8ecdbdabfbd17f35ae95b",
+      "video_au": 1802,
+      "max_au_bytes": 168170,
+      "video_sha256": "4d7d976557f2c97c5a1f6bdf0e64158ac89fb59f9755e6f1316929dc2b6e7617",
+      "sps": {
+        "54298b6100dcbaa8e6eebfe8e2ed1b941ab086cd203766a1f5b27d8cb2a0698b": {
+          "bytes": 29,
+          "first_au": 0,
+          "occurrences": 26
+        }
+      },
+      "pps": {
+        "7d7bd099e28cc0d2b4f1256719d0a207f2e2d314188dcd8013f45ac893396cd2": {
+          "bytes": 6,
+          "first_au": 0,
+          "occurrences": 26
+        }
+      },
+      "sps_trace": {
+        "profile_idc": 100,
+        "level_idc": 32,
+        "chroma_format_idc": 1,
+        "bit_depth_luma_minus8": 0,
+        "bit_depth_chroma_minus8": 0,
+        "max_num_ref_frames": 4,
+        "pic_width_in_mbs_minus1": 59,
+        "pic_height_in_map_units_minus1": 33,
+        "frame_mbs_only_flag": 1,
+        "frame_cropping_flag": 1,
+        "frame_crop_left_offset": 0,
+        "frame_crop_right_offset": 0,
+        "frame_crop_top_offset": 0,
+        "frame_crop_bottom_offset": 2,
+        "max_num_reorder_frames": 2,
+        "max_dec_frame_buffering": 4
+      },
+      "coded_width": 960,
+      "coded_height": 544,
+      "visible_width": 960,
+      "visible_height": 540,
+      "command": [
+        "ffmpeg",
+        "-v",
+        "verbose",
+        "-nostdin",
+        "-f",
+        "h264",
+        "-i",
+        "docs/evidence/vita-first-native-release-v1/movie-avc-sps-v1/movie02-first-au.h264",
+        "-map",
+        "0:v:0",
+        "-frames:v",
+        "1",
+        "-c:v",
+        "copy",
+        "-bsf:v",
+        "trace_headers",
+        "-f",
+        "null",
+        "-"
+      ],
+      "rc": 0
+    },
+    {
+      "key": "nativeNX/movie/movie03.mp4",
+      "directory": "clips/0f7c005378779c35a83e118ac5ea2e953528e9a6e89d3b7506cf89e6deced0fa",
+      "video_au": 1347,
+      "max_au_bytes": 168554,
+      "video_sha256": "49c96f0522c111e9c74d50e04143cb0599545cb047d6ece10c6c290bc0da445a",
+      "sps": {
+        "54298b6100dcbaa8e6eebfe8e2ed1b941ab086cd203766a1f5b27d8cb2a0698b": {
+          "bytes": 29,
+          "first_au": 0,
+          "occurrences": 12
+        }
+      },
+      "pps": {
+        "7d7bd099e28cc0d2b4f1256719d0a207f2e2d314188dcd8013f45ac893396cd2": {
+          "bytes": 6,
+          "first_au": 0,
+          "occurrences": 12
+        }
+      },
+      "sps_trace": {
+        "profile_idc": 100,
+        "level_idc": 32,
+        "chroma_format_idc": 1,
+        "bit_depth_luma_minus8": 0,
+        "bit_depth_chroma_minus8": 0,
+        "max_num_ref_frames": 4,
+        "pic_width_in_mbs_minus1": 59,
+        "pic_height_in_map_units_minus1": 33,
+        "frame_mbs_only_flag": 1,
+        "frame_cropping_flag": 1,
+        "frame_crop_left_offset": 0,
+        "frame_crop_right_offset": 0,
+        "frame_crop_top_offset": 0,
+        "frame_crop_bottom_offset": 2,
+        "max_num_reorder_frames": 2,
+        "max_dec_frame_buffering": 4
+      },
+      "coded_width": 960,
+      "coded_height": 544,
+      "visible_width": 960,
+      "visible_height": 540,
+      "command": [
+        "ffmpeg",
+        "-v",
+        "verbose",
+        "-nostdin",
+        "-f",
+        "h264",
+        "-i",
+        "docs/evidence/vita-first-native-release-v1/movie-avc-sps-v1/movie03-first-au.h264",
+        "-map",
+        "0:v:0",
+        "-frames:v",
+        "1",
+        "-c:v",
+        "copy",
+        "-bsf:v",
+        "trace_headers",
+        "-f",
+        "null",
+        "-"
+      ],
+      "rc": 0
+    },
+    {
+      "key": "nativeNX/movie/movie04.mp4",
+      "directory": "clips/3dfc8596362018d5334d6d9f3361ca4444ebdab3f93b28974ad2cf725ce06433",
+      "video_au": 1372,
+      "max_au_bytes": 130876,
+      "video_sha256": "5bd40a19e666b69cf261027bb33f336ff618be591c791b15c2513824063b3a41",
+      "sps": {
+        "54298b6100dcbaa8e6eebfe8e2ed1b941ab086cd203766a1f5b27d8cb2a0698b": {
+          "bytes": 29,
+          "first_au": 0,
+          "occurrences": 11
+        }
+      },
+      "pps": {
+        "7d7bd099e28cc0d2b4f1256719d0a207f2e2d314188dcd8013f45ac893396cd2": {
+          "bytes": 6,
+          "first_au": 0,
+          "occurrences": 11
+        }
+      },
+      "sps_trace": {
+        "profile_idc": 100,
+        "level_idc": 32,
+        "chroma_format_idc": 1,
+        "bit_depth_luma_minus8": 0,
+        "bit_depth_chroma_minus8": 0,
+        "max_num_ref_frames": 4,
+        "pic_width_in_mbs_minus1": 59,
+        "pic_height_in_map_units_minus1": 33,
+        "frame_mbs_only_flag": 1,
+        "frame_cropping_flag": 1,
+        "frame_crop_left_offset": 0,
+        "frame_crop_right_offset": 0,
+        "frame_crop_top_offset": 0,
+        "frame_crop_bottom_offset": 2,
+        "max_num_reorder_frames": 2,
+        "max_dec_frame_buffering": 4
+      },
+      "coded_width": 960,
+      "coded_height": 544,
+      "visible_width": 960,
+      "visible_height": 540,
+      "command": [
+        "ffmpeg",
+        "-v",
+        "verbose",
+        "-nostdin",
+        "-f",
+        "h264",
+        "-i",
+        "docs/evidence/vita-first-native-release-v1/movie-avc-sps-v1/movie04-first-au.h264",
+        "-map",
+        "0:v:0",
+        "-frames:v",
+        "1",
+        "-c:v",
+        "copy",
+        "-bsf:v",
+        "trace_headers",
+        "-f",
+        "null",
+        "-"
+      ],
+      "rc": 0
+    },
+    {
+      "key": "nativeNX/movie/movie05.mp4",
+      "directory": "clips/732272083262414af94f17118dce7f7946d4e5d753e503c53a71cec834f4afaf",
+      "video_au": 1535,
+      "max_au_bytes": 42286,
+      "video_sha256": "7c1616875d299efbd86c3d2ddc5024ae6a09c34f3876131f4405ea9cdd77a257",
+      "sps": {
+        "54298b6100dcbaa8e6eebfe8e2ed1b941ab086cd203766a1f5b27d8cb2a0698b": {
+          "bytes": 29,
+          "first_au": 0,
+          "occurrences": 21
+        }
+      },
+      "pps": {
+        "7d7bd099e28cc0d2b4f1256719d0a207f2e2d314188dcd8013f45ac893396cd2": {
+          "bytes": 6,
+          "first_au": 0,
+          "occurrences": 21
+        }
+      },
+      "sps_trace": {
+        "profile_idc": 100,
+        "level_idc": 32,
+        "chroma_format_idc": 1,
+        "bit_depth_luma_minus8": 0,
+        "bit_depth_chroma_minus8": 0,
+        "max_num_ref_frames": 4,
+        "pic_width_in_mbs_minus1": 59,
+        "pic_height_in_map_units_minus1": 33,
+        "frame_mbs_only_flag": 1,
+        "frame_cropping_flag": 1,
+        "frame_crop_left_offset": 0,
+        "frame_crop_right_offset": 0,
+        "frame_crop_top_offset": 0,
+        "frame_crop_bottom_offset": 2,
+        "max_num_reorder_frames": 2,
+        "max_dec_frame_buffering": 4
+      },
+      "coded_width": 960,
+      "coded_height": 544,
+      "visible_width": 960,
+      "visible_height": 540,
+      "command": [
+        "ffmpeg",
+        "-v",
+        "verbose",
+        "-nostdin",
+        "-f",
+        "h264",
+        "-i",
+        "docs/evidence/vita-first-native-release-v1/movie-avc-sps-v1/movie05-first-au.h264",
+        "-map",
+        "0:v:0",
+        "-frames:v",
+        "1",
+        "-c:v",
+        "copy",
+        "-bsf:v",
+        "trace_headers",
+        "-f",
+        "null",
+        "-"
+      ],
+      "rc": 0
+    },
+    {
+      "key": "nativeNX/movie/movie06.mp4",
+      "directory": "clips/90f0a9603e02497b708f3828b372e35039f3d397d62f1ae6958f7c260162a2de",
+      "video_au": 5280,
+      "max_au_bytes": 259661,
+      "video_sha256": "0faee34db8cb2506ed6990da6f0e172f0f4a3891f4607066b8662141546d7c10",
+      "sps": {
+        "4253f27759e25e5e832af33961e434d02e011be88629de03a4e08461c512274f": {
+          "bytes": 25,
+          "first_au": 0,
+          "occurrences": 78
+        }
+      },
+      "pps": {
+        "1df3e2046b09f71e98d1df40ce83bf52980d0360f8526af69abe1c337c1b64b0": {
+          "bytes": 5,
+          "first_au": 0,
+          "occurrences": 78
+        }
+      },
+      "sps_trace": {
+        "profile_idc": 100,
+        "level_idc": 32,
+        "chroma_format_idc": 1,
+        "bit_depth_luma_minus8": 0,
+        "bit_depth_chroma_minus8": 0,
+        "max_num_ref_frames": 4,
+        "pic_width_in_mbs_minus1": 59,
+        "pic_height_in_map_units_minus1": 33,
+        "frame_mbs_only_flag": 1,
+        "frame_cropping_flag": 1,
+        "frame_crop_left_offset": 0,
+        "frame_crop_right_offset": 0,
+        "frame_crop_top_offset": 0,
+        "frame_crop_bottom_offset": 2,
+        "max_num_reorder_frames": 2,
+        "max_dec_frame_buffering": 4
+      },
+      "coded_width": 960,
+      "coded_height": 544,
+      "visible_width": 960,
+      "visible_height": 540,
+      "command": [
+        "ffmpeg",
+        "-v",
+        "verbose",
+        "-nostdin",
+        "-f",
+        "h264",
+        "-i",
+        "docs/evidence/vita-first-native-release-v1/movie-avc-sps-v1/movie06-first-au.h264",
+        "-map",
+        "0:v:0",
+        "-frames:v",
+        "1",
+        "-c:v",
+        "copy",
+        "-bsf:v",
+        "trace_headers",
+        "-f",
+        "null",
+        "-"
+      ],
+      "rc": 0
+    },
+    {
+      "key": "nativeNX/movie/movie07.mp4",
+      "directory": "clips/bb1152f924999dab69982771a01d67cba0edbc627cad4430b62abad7b9e649f7",
+      "video_au": 1402,
+      "max_au_bytes": 124030,
+      "video_sha256": "ce6e846b62428d92c5dac4bb948a59235aca8cd60dcedf3a854af1756f957bb7",
+      "sps": {
+        "c3f9710ae44c18f60793fa4d5b048c4cef0ba33adb9b1da18760bf0ba010a711": {
+          "bytes": 25,
+          "first_au": 0,
+          "occurrences": 20
+        }
+      },
+      "pps": {
+        "7d7bd099e28cc0d2b4f1256719d0a207f2e2d314188dcd8013f45ac893396cd2": {
+          "bytes": 6,
+          "first_au": 0,
+          "occurrences": 20
+        }
+      },
+      "sps_trace": {
+        "profile_idc": 100,
+        "level_idc": 32,
+        "chroma_format_idc": 1,
+        "bit_depth_luma_minus8": 0,
+        "bit_depth_chroma_minus8": 0,
+        "max_num_ref_frames": 4,
+        "pic_width_in_mbs_minus1": 59,
+        "pic_height_in_map_units_minus1": 33,
+        "frame_mbs_only_flag": 1,
+        "frame_cropping_flag": 1,
+        "frame_crop_left_offset": 0,
+        "frame_crop_right_offset": 0,
+        "frame_crop_top_offset": 0,
+        "frame_crop_bottom_offset": 2,
+        "max_num_reorder_frames": 2,
+        "max_dec_frame_buffering": 4
+      },
+      "coded_width": 960,
+      "coded_height": 544,
+      "visible_width": 960,
+      "visible_height": 540,
+      "command": [
+        "ffmpeg",
+        "-v",
+        "verbose",
+        "-nostdin",
+        "-f",
+        "h264",
+        "-i",
+        "docs/evidence/vita-first-native-release-v1/movie-avc-sps-v1/movie07-first-au.h264",
+        "-map",
+        "0:v:0",
+        "-frames:v",
+        "1",
+        "-c:v",
+        "copy",
+        "-bsf:v",
+        "trace_headers",
+        "-f",
+        "null",
+        "-"
+      ],
+      "rc": 0
+    },
+    {
+      "key": "nativeNX/movie/movie08.mp4",
+      "directory": "clips/580cba1f150e686b769e870c357ad0a192f97c5983544fab24015a1ff43a1152",
+      "video_au": 3894,
+      "max_au_bytes": 214161,
+      "video_sha256": "598811758fb500fb9417e3f9f89e0cee60f6d5b04e862accd1699978c772e5cd",
+      "sps": {
+        "c3f9710ae44c18f60793fa4d5b048c4cef0ba33adb9b1da18760bf0ba010a711": {
+          "bytes": 25,
+          "first_au": 0,
+          "occurrences": 35
+        }
+      },
+      "pps": {
+        "7d7bd099e28cc0d2b4f1256719d0a207f2e2d314188dcd8013f45ac893396cd2": {
+          "bytes": 6,
+          "first_au": 0,
+          "occurrences": 35
+        }
+      },
+      "sps_trace": {
+        "profile_idc": 100,
+        "level_idc": 32,
+        "chroma_format_idc": 1,
+        "bit_depth_luma_minus8": 0,
+        "bit_depth_chroma_minus8": 0,
+        "max_num_ref_frames": 4,
+        "pic_width_in_mbs_minus1": 59,
+        "pic_height_in_map_units_minus1": 33,
+        "frame_mbs_only_flag": 1,
+        "frame_cropping_flag": 1,
+        "frame_crop_left_offset": 0,
+        "frame_crop_right_offset": 0,
+        "frame_crop_top_offset": 0,
+        "frame_crop_bottom_offset": 2,
+        "max_num_reorder_frames": 2,
+        "max_dec_frame_buffering": 4
+      },
+      "coded_width": 960,
+      "coded_height": 544,
+      "visible_width": 960,
+      "visible_height": 540,
+      "command": [
+        "ffmpeg",
+        "-v",
+        "verbose",
+        "-nostdin",
+        "-f",
+        "h264",
+        "-i",
+        "docs/evidence/vita-first-native-release-v1/movie-avc-sps-v1/movie08-first-au.h264",
+        "-map",
+        "0:v:0",
+        "-frames:v",
+        "1",
+        "-c:v",
+        "copy",
+        "-bsf:v",
+        "trace_headers",
+        "-f",
+        "null",
+        "-"
+      ],
+      "rc": 0
+    },
+    {
+      "key": "nativeNX/movie/movie09.mp4",
+      "directory": "clips/8fe4348b9c8623ced87b5a11c432247310cbfd827ff6ea300a06e170421274b0",
+      "video_au": 6351,
+      "max_au_bytes": 379810,
+      "video_sha256": "b4bcf0467cfa7932a7c04f4794167ab6797b2f859c1fc3c46f52c116b65abc98",
+      "sps": {
+        "4253f27759e25e5e832af33961e434d02e011be88629de03a4e08461c512274f": {
+          "bytes": 25,
+          "first_au": 0,
+          "occurrences": 67
+        }
+      },
+      "pps": {
+        "1df3e2046b09f71e98d1df40ce83bf52980d0360f8526af69abe1c337c1b64b0": {
+          "bytes": 5,
+          "first_au": 0,
+          "occurrences": 67
+        }
+      },
+      "sps_trace": {
+        "profile_idc": 100,
+        "level_idc": 32,
+        "chroma_format_idc": 1,
+        "bit_depth_luma_minus8": 0,
+        "bit_depth_chroma_minus8": 0,
+        "max_num_ref_frames": 4,
+        "pic_width_in_mbs_minus1": 59,
+        "pic_height_in_map_units_minus1": 33,
+        "frame_mbs_only_flag": 1,
+        "frame_cropping_flag": 1,
+        "frame_crop_left_offset": 0,
+        "frame_crop_right_offset": 0,
+        "frame_crop_top_offset": 0,
+        "frame_crop_bottom_offset": 2,
+        "max_num_reorder_frames": 2,
+        "max_dec_frame_buffering": 4
+      },
+      "coded_width": 960,
+      "coded_height": 544,
+      "visible_width": 960,
+      "visible_height": 540,
+      "command": [
+        "ffmpeg",
+        "-v",
+        "verbose",
+        "-nostdin",
+        "-f",
+        "h264",
+        "-i",
+        "docs/evidence/vita-first-native-release-v1/movie-avc-sps-v1/movie09-first-au.h264",
+        "-map",
+        "0:v:0",
+        "-frames:v",
+        "1",
+        "-c:v",
+        "copy",
+        "-bsf:v",
+        "trace_headers",
+        "-f",
+        "null",
+        "-"
+      ],
+      "rc": 0
+    }
+  ],
+  "clipCount": 10,
+  "scope": "All actual AnnexB AUs scanned for SPS/PPS uniqueness and maximum input size; first AU real FFmpeg trace_headers parses sole SPS. Offline asset facts only; no host recomp/game run/ARM runtime decode/hardware decode/SDK drain or picture-layout claim.",
+  "no_input_modified": true
+}

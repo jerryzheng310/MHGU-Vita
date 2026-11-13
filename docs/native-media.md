@@ -1,7 +1,7 @@
 # 原版影片：离线准备与端上读取
 
-当前完成的是**原生压缩流＋时间索引＋真实 SceIo 文件读取＋Extractor 接口**，不是 CG 播放。
-独立 AAC-LC SceAudiodec 组件已实现并 SDK 编译，尚未接 Decoder HLE，也未硬件执行。
+当前完成的是**原生压缩流＋时间索引＋真实 SceIo 文件读取＋Extractor／AAC polling Decoder 接口**，不是 CG 播放。
+AAC-LC SceAudiodec 已接入 Decoder HLE 的受限 polling 路径并 SDK 编译，尚未在硬件执行。
 视频解码、PCM 音频输出、GXM 呈现、同步与末帧／EOS 调度尚未连接。
 不以 AvPlayer 空壳、假 sample 或返回成功的 stub 代替这些接口。
 
@@ -74,7 +74,7 @@ header 保存尺寸、48 kHz／双声道、两轨数量、原片 clipDuration、
 UID 0 有效；短读返回实际部分长度且不报完整成功；失败 close 保留对象和失败 FD，不能丢失所有权。
 调用者须串行，不可并发 close/read。
 
-组件、真实 Extractor 与 AAC 单帧 SDK 组件已编入 v142 的 418 对象严格归档并完成双模式链接；`media-component-link-scope-v1` 已核最终生产 ELF
+组件、真实 Extractor 与 AAC polling Decoder 已编入 v144 的 418 对象严格归档并完成双模式链接；`media-component-link-scope-v1` 已核最终生产 ELF
 确实保留 `movie_catalog_open/lookup`、`movie_store_open/read_packet` 定义，不仅是未使用归档对象。
 **未在 PSV 执行该读取组件或解码**。
 公开 SDK 缺少部分解码时间戳／缓冲／结束语义的证据，不能借组件编译通过虚称播放已接。
@@ -91,7 +91,32 @@ ES 1536B、PCM 8192B 均按 SDK 的 256B 对齐；返回实际 outputPcmSize，0
 原 `read_packet` 仍返回 raw AAC。容量不足不写 dst，bytes_read 在入口置0，短读返回实际部分且不成功。
 全 51,490 帧实测最大 ADTS 989B，小于 SDK 1536B 上限，无需因此改写原音频。
 `native-aac-final-review-v1` 核实 418 对象、零编译／入口警告、双链接及最终 ELF 中实际 decoder 定义。
-这些调用**尚无 Decoder HLE 调用者，未执行 SDK 解码、未接 SceAudioOut、没有声音／CG 验收**。
+v144 已加入下述 Decoder HLE 调用路径；**未执行 SDK 解码、未接 SceAudioOut、没有声音／CG 验收**。
+
+## Decoder AAC polling 子集（不是完整 SDK／播放）
+
+`movie.c` 在同一实际 RO 数据页安装独立的 19 槽 Decoder 表与 `audio/raw` MIME，保存真实 native context descriptor，
+不复制 Android 私有 0xb4 对象，不把 host 指针暴露给 guest。17 个导入名保持不变。
+仅接受真实音频 snapshot 的 AAC-LC／48 kHz／双声道／实际 ASC；Configure 的 NativeAac open 真成功才配置，Start 后才可提交。
+
+- input 1536B、PCM 8192B 均由原重编译 `_Znwj` 真分配 guest 内存，匹配 `_ZdlPv` 释放；guest_call 完整保存 Cpu 且不持 movie 锁。
+- 一个真实 input slot／一个 output slot，Acquire 的最后 count 是剩余数量，不是字节数；output 已借出就不覆盖，到 Release 才可复用。
+- Send 使用 r1/r2/r3 的 index/offset/size，STK0/1 的完整 int64 PTS 与 STK2 flags；当前只支持 flags=0。
+- Extractor **仍返回原 raw AAC**。HLE 根据验证过的源 ASC 与 raw 长度生成标准 7B、无 CRC 的 MPEG4 ADTS **传输封装**，逐字复制 raw payload 再调用 NativeAac；这不是原文件 header 的字节复制，也不伪称保留了原 CRC。没有新编码或假 sample。
+- 只发布实际 SDK PCM 字节；0 PCM 不造静音／EOF。PCM 的 MediaData 为 `audio/raw`／真实 rate、channels，不携带压缩 AAC ASC。
+- Delete／Term／guest free 任一步失败都保留剩余 owner 为 PENDING；销毁先检查进行中的 Configure／Stop，fail closed，不清 slot 后双删。
+
+**尚不支持**：视频、flags2/4、codec-config／EOS／drain、async 通知、SceAudioOut、GXM 呈现及音画／skip／discard／clipEnd 调度。
+GetOutputBufferSize 未证语义返回 unsupported；GetBuffer 未就绪仍 fail closed／不改 caller，而非完整复现原 0x80000000＋清空行为；
+未实现原 mode2 无 lease 的格式委派。GetLastError 只保留实际 native error，不把 local 状态编成 SceError。
+因此该子集不代表 SDK 完全等价，也不能据此发可玩包。
+
+首轮锁重入／owner 丢失、v143 虽编译通过仍被 ABI review BLOCK、最终 v144 修复均保留；
+`native-decoder-aac-final-review-v1` 核实最终 SHA、19 个实际槽定义、418 对象／零警告／双链接及独立复核 OK。
+辅助命名规则对 19 个 C11 `_Static_assert` 的发现原样保留，不以实际 C11 编译通过改写为 lint 全净。
+
+视频准备事实另见 `movie-avc-sps-v1/summary.json`：扫描全部 32,915 AU，每片唯一 SPS，
+均 coded 960×544／visible 960×540、max ref=4、max reorder=2，最大 AU 379,810B；仅离线 metadata，未证明端上视频 API／drain。
 
 ## Extractor 与元数据接口
 
@@ -110,7 +135,7 @@ ES 1536B、PCM 8192B 均按 SDK 的 256B 对齐；返回实际 outputPcmSize，0
 
 独立复核拦下了初版 EOF 后 Seek 不可恢复；v138 虽编译通过仍被拒收，修复、原始 D0 证明及最终 v140 结果分别保留。
 `native-extractor-final-review-v1` 核实零编译／入口警告与双链接，功能与实机结果仍未验。
-源文件约 68KB，职责为单一电影 SDK 适配／Extractor／Buffer／MediaData，不为尺寸机械拆分。
+当前源文件约 116KB，职责仍为电影 SDK facade／Extractor／Decoder／Buffer／MediaData；底层 SceAudiodec 已独立成组件，不为尺寸机械拆分。
 随后还发现五个状态宏漏 `0x` 的数值错误；现已纠正并以 C11 断言约束，旧 v140／commit 不改判，见[原始修正记录](evidence/vita-first-native-release-v1/movie-wire-status-correction.md)。
 
 ## 保留的失败与纠正

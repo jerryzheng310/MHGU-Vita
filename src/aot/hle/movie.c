@@ -23,11 +23,15 @@
 //     malloc of the actual byte size), its cursor, and the actual PTS/DTS/flags/
 //     skip/discard fields from movie_store_get_packet/read_packet.  Read never
 //     advances; the caller's real Buffer fields are used and written, and only
-//     Advance frees the current head and increments its cursor.  No MP4, RomFS,
-//     decoder, GXM or AvPlayer path is involved.  There are no guest allocator
-//     callbacks, no runtime instruction fetch/decode and no JIT; the deleting
-//     destructor's only guest_call is the original recompiled _ZdlPv, made
-//     after the movie lock is released.
+//     Advance frees the current head and increments its cursor.
+//   * Decoder is the real polling AAC path: a second 19-slot vtable in the same
+//     fixed page, 19 real hle_register tags, an audio/mp4a-latm MediaData check
+//     (48000 Hz, 2 ch, verified ASC), the real NativeAac AAC-LC ADTS decoder,
+//     and real guest input/PCM buffers obtained through the game's own _Znwj
+//     and released only through its matched _ZdlPv.  Those two guest calls run
+//     with the full Cpu saved/restored and outside g_movie_lock; no host
+//     pointer is ever turned into a guest pointer.  No MP4, RomFS, video
+//     decoder, GXM, VPU or AvPlayer path is involved.
 //
 // STATUS CONTRACT (original evidence, not invented)
 //   0     success
@@ -42,6 +46,17 @@
 //         SceIO error or short read; the actual native_error/bytes_read/track
 //         stay in the host record and are logged.  No Sce code is forged and a
 //         short read is never success.
+//
+// DECODER STATUS (the original public wrappers' proven fallbacks, plus real
+// NativeAac results; all hexadecimal)
+//   0x100b invalid decoder index/Buffer argument, or a caller-owned Buffer that
+//         this borrowed getter refuses to overwrite
+//   0x100c Configure on an object with no live decoder context
+//   0x100e no output buffer is ready yet
+//   0x1011 the one input slot has already been acquired
+//   0x2002 Start has no configured/opened decoder
+//   0x2003 Stop has no usable decoder context
+//   0x4000 DecoderType outside the original constructor-supported range 1..5
 //
 // OBJECT/STATE CONTRACT
 //   Extractor (guest object):
@@ -59,17 +74,26 @@
 //   still match the immutable page.  Guest private fields are never trusted as
 //   native state.
 //
-// DECODER BOUNDARY
-//   Decoder remains the honest unimplemented boundary of this task.  Its
-//   constructor records the three register values in the side table and no
-//   decoded frame, timestamp, software-rendered image, AvPlayer result or
-//   decoder vtable is fabricated here.  The Decoder vtable/API work is a later
-//   task; no 19-slot return ABI is claimed.
+// DECODER BOUNDARY (polling AAC only)
+//   The constructor writes the real Decoder vtable address point and its own
+//   descriptor, and records the three register values.  It does not allocate a
+//   source, does not open NativeAac and is not ready.  Configure validates the
+//   real audio MediaData snapshot (audio/mp4a-latm, 48000 Hz, 2 ch, ASC LC /
+//   frequency index 3 / channel config 2) and only then opens NativeAac.
+//   Start enables the one input slot.  SendInputBufferForDecode copies the real
+//   raw AAC payload, adds a 7-byte MPEG-4 ADTS no-CRC transport header derived
+//   from the verified ASC (not the original file's header bytes), and calls
+//   native_aac_decode_adts.  AcquireOutputBufferIndex reports the actual SDK
+//   outputPcmSize and the actual submitted PTS; that guest PCM stays leased
+//   until ReleaseOutputBufferIndex(0).  There is no async event delivery, no
+//   video path, no codec-config/EOS fabrication and no video reordering claim.
 //
 // The exact 17 imports answered by HLE_FUNC below are unchanged in name:
 //   SetCoreMask, SetAllocator, Buffer {ctor,dtor,SetDataAndCapacity,SetRange,
 //   Size,Offset}, Decoder ctor, Extractor ctor, MediaData {ctor,dtor,Clear,
 //   FindInt32,FindInt64,FindString,FindRect}.
+// The 19 Decoder vtable slots are registered with hle_register only; they are
+// not HLE_FUNC imports and no external original code is added.
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
@@ -78,6 +102,7 @@
 #include "aot_memory.h"
 #include "../../platform/vita/movie_catalog.h"
 #include "../../platform/vita/movie_store.h"
+#include "../../platform/vita/native_aac.h"
 
 #define MOVIE_SLOTS 32u
 
@@ -87,6 +112,13 @@
 #define MOVIE_STATUS_FORMAT 0x1006u
 #define MOVIE_STATUS_NO_SAMPLE 0x2000u
 #define MOVIE_STATUS_READ_ERROR 0x5007u
+#define MOVIE_STATUS_INVALID 0x100bu
+#define MOVIE_STATUS_DECODER_NULL_IMPL 0x100cu
+#define MOVIE_STATUS_OUTPUT_NOT_READY 0x100eu
+#define MOVIE_STATUS_INPUT_EMPTY 0x1011u
+#define MOVIE_STATUS_START 0x2002u
+#define MOVIE_STATUS_STOP 0x2003u
+#define MOVIE_STATUS_DECODER_TYPE 0x4000u
 
 // Wire-protocol value invariants: these are the exact status codes produced by
 // the original library (see docs/evidence/vita-first-native-release-v1/
@@ -98,6 +130,13 @@ _Static_assert(MOVIE_STATUS_SEEK_EOS == 0x1002u, "movie wire status SEEK_EOS mus
 _Static_assert(MOVIE_STATUS_FORMAT == 0x1006u, "movie wire status FORMAT must be 0x1006");
 _Static_assert(MOVIE_STATUS_NO_SAMPLE == 0x2000u, "movie wire status NO_SAMPLE must be 0x2000");
 _Static_assert(MOVIE_STATUS_READ_ERROR == 0x5007u, "movie wire status READ_ERROR must be 0x5007");
+_Static_assert(MOVIE_STATUS_INVALID == 0x100bu, "decoder invalid must be 0x100b");
+_Static_assert(MOVIE_STATUS_DECODER_NULL_IMPL == 0x100cu, "decoder null impl must be 0x100c");
+_Static_assert(MOVIE_STATUS_OUTPUT_NOT_READY == 0x100eu, "decoder no output must be 0x100e");
+_Static_assert(MOVIE_STATUS_INPUT_EMPTY == 0x1011u, "decoder input empty must be 0x1011");
+_Static_assert(MOVIE_STATUS_START == 0x2002u, "decoder start fallback must be 0x2002");
+_Static_assert(MOVIE_STATUS_STOP == 0x2003u, "decoder stop fallback must be 0x2003");
+_Static_assert(MOVIE_STATUS_DECODER_TYPE == 0x4000u, "decoder type range must be 0x4000");
 
 // The parent-approved real device media root.  The C API requires an explicit
 // root; this is the only root this caller ever hands to movie_catalog_open.
@@ -109,13 +148,35 @@ _Static_assert(MOVIE_STATUS_READ_ERROR == 0x5007u, "movie wire status READ_ERROR
 #define MOVIE_PAGE_SIZE 0x1000u
 #define MOVIE_PAGE_TYPE 4u
 #define MOVIE_VTABLE_ADDR (MOVIE_PAGE_BASE + 8u)  // skip offset-to-top and RTTI
-#define MOVIE_MIME_OFFSET 0x0080u
-#define MOVIE_MIME_VIDEO_ADDR (MOVIE_PAGE_BASE + MOVIE_MIME_OFFSET)
-#define MOVIE_MIME_AUDIO_ADDR (MOVIE_MIME_VIDEO_ADDR + 16u)
-#define MOVIE_DESC_OFFSET 0x0100u
+#define MOVIE_DEC_VTABLE_HEADER 0x0050u
+#define MOVIE_DEC_VTABLE_ADDR (MOVIE_PAGE_BASE + 0x0058u)
+#define MOVIE_DEC_SLOTS 19u
+#define MOVIE_MIME_VIDEO_OFFSET 0x0100u
+#define MOVIE_MIME_AUDIO_OFFSET 0x0110u
+#define MOVIE_MIME_PCM_OFFSET 0x0120u
+#define MOVIE_MIME_VIDEO_ADDR (MOVIE_PAGE_BASE + MOVIE_MIME_VIDEO_OFFSET)
+#define MOVIE_MIME_AUDIO_ADDR (MOVIE_PAGE_BASE + MOVIE_MIME_AUDIO_OFFSET)
+#define MOVIE_MIME_PCM_ADDR (MOVIE_PAGE_BASE + MOVIE_MIME_PCM_OFFSET)
+#define MOVIE_DESC_OFFSET 0x0200u
 #define MOVIE_DESC_STRIDE 16u
 #define MOVIE_DESC_MAGIC 0x4D445356u  // "MDSV" in the byte order used here
 #define MOVIE_DESC_VERSION 1u
+
+// The Extractor table stays at 0x8..0x48.  The independent Decoder table has
+// its own offset-to-top/RTTI header at 0x50, an address point at 0x58, and 19
+// tags ending at 0xa4.  MIME strings and descriptors live after both tables.
+_Static_assert(MOVIE_VTABLE_ADDR + 16u * 4u <= MOVIE_PAGE_BASE + MOVIE_DEC_VTABLE_HEADER,
+               "Extractor vtable must end before the Decoder header");
+_Static_assert(MOVIE_DEC_VTABLE_ADDR + MOVIE_DEC_SLOTS * 4u <= MOVIE_MIME_VIDEO_ADDR,
+               "Decoder vtable must end before the MIME strings");
+_Static_assert(MOVIE_MIME_VIDEO_OFFSET + 16u <= MOVIE_MIME_AUDIO_OFFSET,
+               "video/audio MIME strings must not overlap");
+_Static_assert(MOVIE_MIME_AUDIO_OFFSET + 16u <= MOVIE_MIME_PCM_OFFSET,
+               "audio/PCM MIME strings must not overlap");
+_Static_assert(MOVIE_MIME_PCM_OFFSET + 16u <= MOVIE_DESC_OFFSET,
+               "PCM MIME must end before descriptors");
+_Static_assert(MOVIE_DESC_OFFSET + MOVIE_SLOTS * MOVIE_DESC_STRIDE <= MOVIE_PAGE_SIZE,
+               "descriptors must fit the fixed page");
 
 #define MOVIE_KEY_BUF 64u
 #define MOVIE_PATH_BUF 256u
@@ -125,7 +186,8 @@ typedef enum {
     MOVIE_SLOT_MEDIA,
     MOVIE_SLOT_DECODER,
     MOVIE_SLOT_EXTRACTOR,
-    MOVIE_SLOT_PENDING_EXTRACTOR  // close failed; the real MovieStore owner is kept
+    MOVIE_SLOT_PENDING_EXTRACTOR,  // close failed; the real MovieStore owner is kept
+    MOVIE_SLOT_PENDING_DECODER     // cleanup failed; NativeAac/guest buffers are kept
 } MovieSlotKind;
 
 typedef struct {
@@ -167,16 +229,44 @@ typedef struct {
     uint32_t height;
     uint32_t sample_rate;
     uint32_t channels;
+    uint32_t asc_value;   // actual MovieStoreInfo.aac_asc_value (little-endian bytes)
+    uint32_t asc_bytes;   // actual MovieStoreInfo.aac_asc_bytes
     int64_t duration_us;
     uint8_t snapshot_valid;
     uint8_t video;
     uint8_t duration_valid;
+    uint8_t asc_valid;
 } MovieMediaState;
 
+typedef enum {
+    MOVIE_DECODER_EMPTY = 0,  // constructed, no NativeAac and no guest buffers
+    MOVIE_DECODER_CONFIGURED, // NativeAac open succeeded; not started
+    MOVIE_DECODER_STARTED,    // queue/decode is legal
+    MOVIE_DECODER_PENDING     // a failed native cleanup owner is still visible
+} MovieDecoderLife;
+
 typedef struct {
+    uint32_t desc_addr;
     uint32_t type;
     uint32_t format;
     uint32_t mode;
+    uint32_t events_addr;   // opaque DecoderEvents pointer, stored and never read
+    uint32_t media_object;  // the real MediaData used for this configuration
+    uint32_t sample_rate;
+    uint32_t channels;
+    uint32_t asc_value;
+    uint32_t asc_bytes;
+    int32_t last_native_error;  // raw SDK rc only; never a movie/local status
+    NativeAac *aac;
+    uint32_t input_guest;   // real guest _Znwj(1536), owned by this context
+    uint32_t output_guest;  // real guest _Znwj(8192), owned by this context
+    uint32_t input_acquired;
+    uint32_t output_ready;
+    uint32_t output_announced;
+    uint32_t output_bytes;
+    int64_t output_pts;
+    uint32_t configuring;
+    MovieDecoderLife lifecycle;
 } MovieDecoderState;
 
 typedef struct {
@@ -217,6 +307,11 @@ static uint32_t g_io_hits;
 static uint32_t g_seek_hits;
 
 static bool spend(uint32_t *counter, uint32_t cap) { return (*counter)++ < cap; }
+
+static bool decoder_has_resources(const MovieDecoderState *decoder) {
+    return decoder->aac != NULL || decoder->input_guest != 0u || decoder->output_guest != 0u ||
+           decoder->configuring != 0u;
+}
 
 // The 16 real vtable implementations.  These names are registered exactly once
 // with hle_register; the returned addresses are the only values written into
@@ -263,6 +358,57 @@ static const HostFn g_ex_slot_fns[16] = {
     movie_ex_slot_12, movie_ex_slot_13, movie_ex_slot_14, movie_ex_slot_15,
 };
 
+// The independent 19-slot Decoder vtable.  Each tag is a real hle_register
+// address; none is ARM code and none is a NULL handler.
+static void movie_dec_slot_0(Cpu *c);
+static void movie_dec_slot_1(Cpu *c);
+static void movie_dec_slot_2(Cpu *c);
+static void movie_dec_slot_3(Cpu *c);
+static void movie_dec_slot_4(Cpu *c);
+static void movie_dec_slot_5(Cpu *c);
+static void movie_dec_slot_6(Cpu *c);
+static void movie_dec_slot_7(Cpu *c);
+static void movie_dec_slot_8(Cpu *c);
+static void movie_dec_slot_9(Cpu *c);
+static void movie_dec_slot_10(Cpu *c);
+static void movie_dec_slot_11(Cpu *c);
+static void movie_dec_slot_12(Cpu *c);
+static void movie_dec_slot_13(Cpu *c);
+static void movie_dec_slot_14(Cpu *c);
+static void movie_dec_slot_15(Cpu *c);
+static void movie_dec_slot_16(Cpu *c);
+static void movie_dec_slot_17(Cpu *c);
+static void movie_dec_slot_18(Cpu *c);
+
+static const char *const g_dec_slot_names[19] = {
+    "_ZN5movie7DecoderD1Ev",
+    "_ZN5movie7DecoderD0Ev",
+    "_ZN5movie7Decoder9ConfigureEPNS_9MediaDataE",
+    "_ZN5movie7Decoder20RegisterClientEventsEPNS_13DecoderEventsE",
+    "_ZN5movie7Decoder15GetOutputFormatEPNS_9MediaDataE",
+    "_ZN5movie7Decoder5StartEv",
+    "_ZN5movie7Decoder4StopEv",
+    "_ZN5movie7Decoder5ResetEv",
+    "_ZN5movie7Decoder5FlushEv",
+    "_ZN5movie7Decoder23AcquireInputBufferIndexEPiS1_",
+    "_ZN5movie7Decoder14GetInputBufferEiPNS_6BufferE",
+    "_ZN5movie7Decoder24SendInputBufferForDecodeEiiixj",
+    "_ZN5movie7Decoder24AcquireOutputBufferIndexEPiPxPjS1_",
+    "_ZN5movie7Decoder15GetOutputBufferEiPNS_6BufferE",
+    "_ZN5movie7Decoder19GetOutputBufferSizeEPiS1_",
+    "_ZN5movie7Decoder24ReleaseOutputBufferIndexEi",
+    "_ZN5movie7Decoder12GetLastErrorEv",
+    "_ZN5movie7Decoder15GetOutputBufferEiPNS_6BufferEPNS_9MediaDataE",
+    "_ZN5movie7Decoder21GetOutputBufferFormatEiPNS_9MediaDataE",
+};
+static const HostFn g_dec_slot_fns[19] = {
+    movie_dec_slot_0,  movie_dec_slot_1,  movie_dec_slot_2,  movie_dec_slot_3,
+    movie_dec_slot_4,  movie_dec_slot_5,  movie_dec_slot_6,  movie_dec_slot_7,
+    movie_dec_slot_8,  movie_dec_slot_9,  movie_dec_slot_10, movie_dec_slot_11,
+    movie_dec_slot_12, movie_dec_slot_13, movie_dec_slot_14, movie_dec_slot_15,
+    movie_dec_slot_16, movie_dec_slot_17, movie_dec_slot_18,
+};
+
 static uint32_t page_desc_addr(uint32_t slot) {
     return MOVIE_PAGE_BASE + MOVIE_DESC_OFFSET + slot * MOVIE_DESC_STRIDE;
 }
@@ -298,7 +444,7 @@ static bool page_init_locked(void) {
         return false;
     }
 
-    // Vtable image: offset-to-top = 0, RTTI = 0, then the 16 real tags.
+    // Extractor vtable image: offset-to-top = 0, RTTI = 0, then the 16 tags.
     ST32(MOVIE_PAGE_BASE, 0u);
     ST32(MOVIE_PAGE_BASE + 4u, 0u);
     for (i = 0; i < 16u; i++) {
@@ -306,8 +452,17 @@ static bool page_init_locked(void) {
         ST32(MOVIE_VTABLE_ADDR + i * 4u, tag);
     }
 
+    // Independent Decoder vtable: header at 0x50, address point at 0x58.
+    ST32(MOVIE_PAGE_BASE + MOVIE_DEC_VTABLE_HEADER, 0u);
+    ST32(MOVIE_PAGE_BASE + MOVIE_DEC_VTABLE_HEADER + 4u, 0u);
+    for (i = 0; i < MOVIE_DEC_SLOTS; i++) {
+        uint32_t tag = hle_register(g_dec_slot_names[i], g_dec_slot_fns[i]);
+        ST32(MOVIE_DEC_VTABLE_ADDR + i * 4u, tag);
+    }
+
     page_write_string(MOVIE_MIME_VIDEO_ADDR, "video/avc");
     page_write_string(MOVIE_MIME_AUDIO_ADDR, "audio/mp4a-latm");
+    page_write_string(MOVIE_MIME_PCM_ADDR, "audio/raw");
 
     // 32 immutable slot descriptors.  Only data, never a host pointer.
     for (i = 0; i < MOVIE_SLOTS; i++) {
@@ -328,9 +483,9 @@ static bool page_init_locked(void) {
     }
 
     g_page_state = 1;
-    LOG("[movie] mapped real data page %08x size %x type %u, 16 registered vtable tags, MIME strings "
-        "and 32 descriptors; guest R is software metadata\n", MOVIE_PAGE_BASE, MOVIE_PAGE_SIZE,
-        MOVIE_PAGE_TYPE);
+    LOG("[movie] mapped real data page %08x size %x type %u, 16 Extractor + 19 Decoder registered "
+        "vtable tags, MIME strings and 32 descriptors; guest R is software metadata\n", MOVIE_PAGE_BASE,
+        MOVIE_PAGE_SIZE, MOVIE_PAGE_TYPE);
     return true;
 }
 
@@ -441,9 +596,10 @@ static void close_pending_for_object_locked(uint32_t object) {
     }
 }
 
-// The game recycled a guest object address without a destructor.  MediaData and
-// Decoder have no native owner; an old Extractor is closed honestly.  A close
-// failure turns it into a pending owner and that record is not overwritten.
+// The game recycled a guest object address without a destructor.  MediaData has
+// no native owner; an old Extractor is closed honestly.  A Decoder that still
+// owns NativeAac or real guest buffers is moved to a visible PENDING record
+// instead of being overwritten, so a later destructor can retry the cleanup.
 static void object_reuse_locked(uint32_t object) {
     uint32_t i;
     for (i = 0; i < MOVIE_SLOTS; i++) {
@@ -451,13 +607,22 @@ static void object_reuse_locked(uint32_t object) {
         if (slot->kind == MOVIE_SLOT_FREE || slot->object != object) continue;
         switch (slot->kind) {
         case MOVIE_SLOT_MEDIA:
-        case MOVIE_SLOT_DECODER:
             memset(slot, 0, sizeof *slot);
+            break;
+        case MOVIE_SLOT_DECODER:
+            if (decoder_has_resources(&slot->u.decoder)) {
+                slot->kind = MOVIE_SLOT_PENDING_DECODER;
+                LOG("[movie] object %08x reused while its Decoder still owns native/guest resources; "
+                    "moved to PENDING_DECODER, not overwritten\n", object);
+            } else {
+                memset(slot, 0, sizeof *slot);
+            }
             break;
         case MOVIE_SLOT_EXTRACTOR:
             (void)release_extractor_locked(slot);
             break;
         case MOVIE_SLOT_PENDING_EXTRACTOR:
+        case MOVIE_SLOT_PENDING_DECODER:
             break;
         case MOVIE_SLOT_FREE:
             break;
@@ -494,6 +659,921 @@ static MovieMediaState *media_get_locked(uint32_t object) {
     if (desc != slot->u.media.desc_addr) return NULL;
     if (!desc_valid(desc, slot_index(slot))) return NULL;
     return &slot->u.media;
+}
+
+// ---- Decoder polling AAC path ------------------------------------------------------------------
+// The decoder's native state is a host typed side table.  The guest object has
+// only +0 vtable and +4 descriptor, exactly like Extractor.  Input/PCM buffers
+// are real guest allocations; the host never stores a native pointer in guest
+// state and never forms a guest pointer from a host allocation.
+
+static bool decoder_guest_span(uint32_t guest, uint32_t size, uint32_t need, const char *what) {
+    mhgu_aot_region_info info;
+    mhgu_aot_result result;
+
+    if (size == 0u) return true;
+    if (guest == 0u || (uint64_t)guest + (uint64_t)size > MHGU_AOT_GUEST_LIMIT) {
+        LOG("[movie] Decoder %s: guest span %08x+%u leaves the 32-bit guest space\n", what, guest,
+            size);
+        return false;
+    }
+    result = mhgu_aot_query(guest, &info);
+    if (result.status != MHGU_AOT_OK) {
+        LOG("[movie] Decoder %s: guest span %08x+%u is not mapped (status %d)\n", what, guest, size,
+            (int)result.status);
+        return false;
+    }
+    if ((info.perm & need) != need) {
+        LOG("[movie] Decoder %s: guest span %08x+%u permission %x lacks %x\n", what, guest, size,
+            info.perm, need);
+        return false;
+    }
+    if ((uint64_t)guest + size > (uint64_t)info.guest + info.size) {
+        LOG("[movie] Decoder %s: guest span %08x+%u crosses its mapped view %08x+%x\n", what, guest,
+            size, info.guest, info.size);
+        return false;
+    }
+    return true;
+}
+
+static uint32_t decoder_guest_alloc(Cpu *c, uint32_t bytes, const char *what) {
+    uint32_t function = loader_find_symbol("_Znwj");
+    Cpu saved;
+    uint32_t guest;
+
+    if (function == 0u) {
+        LOG("[movie] Decoder %s: the real guest _Znwj is not provided by any loaded module; no host "
+            "allocation is substituted\n", what);
+        return 0u;
+    }
+    saved = *c;
+    c->r[0] = bytes;
+    guest_call(c, function);
+    guest = c->r[0];
+    *c = saved;
+    if (guest == 0u) {
+        LOG("[movie] Decoder %s: the real guest _Znwj(%u) returned NULL\n", what, bytes);
+        return 0u;
+    }
+    if (!decoder_guest_span(guest, bytes, MHGU_AOT_PERM_R | MHGU_AOT_PERM_W, what)) {
+        LOG("[movie] Decoder %s: _Znwj returned %08x but the full %u-byte span is not guest RW; "
+            "the pointer is not used\n", what, guest, bytes);
+        return 0u;
+    }
+    LOG("[movie] Decoder %s: real guest _Znwj(%u) -> %08x (native context owns it)\n", what, bytes,
+        guest);
+    return guest;
+}
+
+static bool decoder_guest_free(Cpu *c, uint32_t *guest, const char *what) {
+    uint32_t function;
+    Cpu saved;
+
+    if (*guest == 0u) return true;
+    function = loader_find_symbol("_ZdlPv");
+    if (function == 0u) {
+        LOG("[movie] Decoder %s: the matched real guest _ZdlPv is unavailable; %08x is retained\n",
+            what, *guest);
+        return false;
+    }
+    saved = *c;
+    c->r[0] = *guest;
+    guest_call(c, function);
+    *c = saved;
+    LOG("[movie] Decoder %s: real guest _ZdlPv(%08x)\n", what, *guest);
+    *guest = 0u;
+    return true;
+}
+
+static void decoder_save_native_error(MovieDecoderState *decoder, const NativeAacStatus *status) {
+    int error = status->native_error;
+    if (error == 0) error = status->cleanup_error;
+    if (error != 0) decoder->last_native_error = error;
+}
+
+static bool decoder_cleanup(Cpu *c, MovieDecoderState *decoder) {
+    bool ok = true;
+
+    if (decoder->aac != NULL) {
+        NativeAac *aac = decoder->aac;
+        NativeAacStatus status;
+        NativeAacResult result;
+        memset(&status, 0, sizeof status);
+        result = native_aac_close(&aac, &status);
+        if (result == NATIVE_AAC_OK && aac == NULL) {
+            decoder->aac = NULL;
+        } else {
+            decoder->aac = aac;
+            decoder_save_native_error(decoder, &status);
+            ok = false;
+            LOG("[movie] Decoder native_aac_close failed: result %d native_error %d cleanup_error %d; "
+                "the owner is kept for a later retry\n", (int)result, status.native_error,
+                status.cleanup_error);
+        }
+    }
+    if (ok) {
+        if (!decoder_guest_free(c, &decoder->input_guest, "input")) ok = false;
+        if (!decoder_guest_free(c, &decoder->output_guest, "PCM output")) ok = false;
+    } else if (decoder->input_guest != 0u || decoder->output_guest != 0u) {
+        LOG("[movie] Decoder native cleanup failed; the real guest input/PCM buffers are retained\n");
+    }
+    return ok;
+}
+
+static void decoder_keep_pending(uint32_t object, const MovieDecoderState *decoder) {
+    MovieSlot *slot;
+
+    pthread_mutex_lock(&g_movie_lock);
+    slot = alloc_slot_locked(MOVIE_SLOT_PENDING_DECODER, object);
+    if (slot == NULL) {
+        pthread_mutex_unlock(&g_movie_lock);
+        FATAL("movie: Decoder %08x cleanup failed and no PENDING_DECODER slot is free; the native "
+              "owner cannot be dropped\n", object);
+    }
+    slot->u.decoder = *decoder;
+    pthread_mutex_unlock(&g_movie_lock);
+    LOG("[movie] Decoder %08x kept a visible PENDING_DECODER owner (aac %p guest %08x/%08x); a later "
+        "destructor retries it\n", object, (void *)decoder->aac, decoder->input_guest,
+        decoder->output_guest);
+}
+
+// The host side of a Decoder object.  The guest's +0 vtable and +4 descriptor
+// are both checked; a stale/forged value is not a decoder context.
+static MovieDecoderState *decoder_get_locked(uint32_t object, MovieSlot **out_slot) {
+    MovieSlot *slot;
+    uint32_t desc;
+
+    if (object == 0u) return NULL;
+    slot = find_slot_locked(MOVIE_SLOT_DECODER, object);
+    if (slot == NULL) return NULL;
+    if (LD32(object + 0u) != MOVIE_DEC_VTABLE_ADDR) return NULL;
+    desc = LD32(object + 4u);
+    if (desc != slot->u.decoder.desc_addr) return NULL;
+    if (!desc_valid(desc, slot_index(slot))) return NULL;
+    if (out_slot != NULL) *out_slot = slot;
+    return &slot->u.decoder;
+}
+
+static void media_fill_pcm_locked(MovieMediaState *media, const MovieDecoderState *decoder) {
+    media->mime_addr = MOVIE_MIME_PCM_ADDR;
+    media->width = 0u;
+    media->height = 0u;
+    media->sample_rate = decoder->sample_rate != 0u ? decoder->sample_rate
+                                                     : NATIVE_AAC_SAMPLING_RATE;
+    media->channels = decoder->channels != 0u ? decoder->channels : NATIVE_AAC_CHANNELS;
+    // PCM output MediaData carries no AAC ASC; the decoder ASC stays in the
+    // decoder record for Configure and ADTS packetization only.
+    media->duration_us = 0;
+    media->snapshot_valid = 1u;
+    media->video = 0u;
+    media->duration_valid = 0u;
+}
+
+static uint32_t decoder_configure(Cpu *c) {
+    uint32_t object = ARG(0);
+    uint32_t media_object = ARG(1);
+    MovieDecoderState *decoder;
+    MovieSlot *slot;
+    MovieMediaState *media;
+    NativeAac *aac = NULL;
+    NativeAacStatus status;
+    NativeAacResult result;
+    uint32_t input_guest = 0u;
+    uint32_t output_guest = 0u;
+    uint32_t sample_rate = 0u;
+    uint32_t channels = 0u;
+    uint32_t asc_value = 0u;
+    uint32_t asc_bytes = 0u;
+    int last_error = 0;
+    bool launch = false;
+    bool ready = false;
+    bool installed = false;
+    uint32_t code;
+
+    memset(&status, 0, sizeof status);
+    pthread_mutex_lock(&g_movie_lock);
+    decoder = decoder_get_locked(object, &slot);
+    if (decoder == NULL) {
+        code = MOVIE_STATUS_DECODER_NULL_IMPL;
+        goto unlock;
+    }
+    // fn-3420f4 checks the MediaData argument (0x342118) before the type range
+    // (0x34212c), so media_object == 0 is INVALID, not 0x4000.
+    if (media_object == 0u) {
+        code = MOVIE_STATUS_INVALID;
+        goto unlock;
+    }
+    if (decoder->configuring != 0u || decoder->lifecycle != MOVIE_DECODER_EMPTY ||
+        decoder->aac != NULL || decoder->input_guest != 0u || decoder->output_guest != 0u) {
+        code = MOVIE_STATUS_STATE;
+        goto unlock;
+    }
+    if (decoder->type < 1u || decoder->type > 5u) {
+        code = MOVIE_STATUS_DECODER_TYPE;
+        goto unlock;
+    }
+    media = media_get_locked(media_object);
+    if (media == NULL || media->snapshot_valid == 0u) {
+        code = MOVIE_STATUS_INVALID;
+        goto unlock;
+    }
+    if (media->video != 0u || media->mime_addr != MOVIE_MIME_AUDIO_ADDR ||
+        media->sample_rate != NATIVE_AAC_SAMPLING_RATE ||
+        media->channels != NATIVE_AAC_CHANNELS || media->asc_valid == 0u ||
+        media->asc_bytes != 2u) {
+        code = MOVIE_STATUS_FORMAT;
+        goto unlock;
+    }
+    {
+        uint32_t bits = ((media->asc_value & 0xffu) << 8) | ((media->asc_value >> 8) & 0xffu);
+        uint32_t object_type = (bits >> 11) & 0x1fu;
+        uint32_t frequency_index = (bits >> 7) & 0x0fu;
+        uint32_t channel_config = (bits >> 3) & 0x0fu;
+        if (object_type != 2u || frequency_index != 3u || channel_config != 2u) {
+            code = MOVIE_STATUS_FORMAT;
+            goto unlock;
+        }
+    }
+    sample_rate = media->sample_rate;
+    channels = media->channels;
+    asc_value = media->asc_value;
+    asc_bytes = media->asc_bytes;
+    decoder->configuring = 1u;
+    decoder->media_object = media_object;
+    launch = true;
+    code = MOVIE_STATUS_OK;
+unlock:
+    pthread_mutex_unlock(&g_movie_lock);
+    if (!launch) return code;
+
+    result = native_aac_open(&aac, &status);
+    if (result == NATIVE_AAC_OK && aac != NULL) {
+        input_guest = decoder_guest_alloc(c, NATIVE_AAC_MAX_ES_BYTES, "input");
+        if (input_guest != 0u)
+            output_guest = decoder_guest_alloc(c, NATIVE_AAC_MAX_PCM_BYTES, "PCM output");
+        if (input_guest == 0u || output_guest == 0u) {
+            MovieDecoderState leftover;
+            memset(&leftover, 0, sizeof leftover);
+            leftover.aac = aac;
+            leftover.input_guest = input_guest;
+            leftover.output_guest = output_guest;
+            leftover.last_native_error = last_error;
+            if (!decoder_cleanup(c, &leftover)) {
+                LOG("[movie] Decoder %08x configure buffer allocation failed and native cleanup "
+                    "failed; the remaining owner is retained PENDING\n", object);
+            }
+            aac = leftover.aac;
+            input_guest = leftover.input_guest;
+            output_guest = leftover.output_guest;
+            last_error = leftover.last_native_error;
+            code = MOVIE_STATUS_STATE;
+        } else {
+            ready = true;
+            code = MOVIE_STATUS_OK;
+        }
+    } else {
+        code = (result == NATIVE_AAC_FORMAT || result == NATIVE_AAC_UNSUPPORTED)
+                   ? MOVIE_STATUS_FORMAT
+                   : MOVIE_STATUS_STATE;
+        last_error = status.native_error != 0 ? status.native_error : status.cleanup_error;
+    }
+
+    pthread_mutex_lock(&g_movie_lock);
+    decoder = decoder_get_locked(object, &slot);
+    if (decoder != NULL && decoder->configuring != 0u) {
+        decoder->configuring = 0u;
+        decoder->aac = aac;
+        decoder->input_guest = input_guest;
+        decoder->output_guest = output_guest;
+        decoder->sample_rate = sample_rate;
+        decoder->channels = channels;
+        decoder->asc_value = asc_value;
+        decoder->asc_bytes = asc_bytes;
+        decoder->last_native_error = last_error;
+        decoder->lifecycle =
+            ready ? MOVIE_DECODER_CONFIGURED
+                  : ((aac != NULL || input_guest != 0u || output_guest != 0u)
+                         ? MOVIE_DECODER_PENDING
+                         : MOVIE_DECODER_EMPTY);
+        installed = true;
+    }
+    pthread_mutex_unlock(&g_movie_lock);
+    if (!installed) {
+        MovieDecoderState leftover;
+        memset(&leftover, 0, sizeof leftover);
+        leftover.aac = aac;
+        leftover.input_guest = input_guest;
+        leftover.output_guest = output_guest;
+        leftover.last_native_error = last_error;
+        if (!decoder_cleanup(c, &leftover)) decoder_keep_pending(object, &leftover);
+        return MOVIE_STATUS_STATE;
+    }
+    if (ready) {
+        LOG("[movie] Decoder %08x configured: real audio/mp4a-latm 48000 Hz 2 ch, ASC %04x/%u "
+            "bytes (LC,index3,ch2); NativeAac ready, guest input %08x PCM %08x\n", object, asc_value,
+            asc_bytes, input_guest, output_guest);
+    } else if (aac != NULL || input_guest != 0u || output_guest != 0u) {
+        LOG("[movie] Decoder %08x configure did not become ready (result %d native %d); the "
+            "remaining owner is retained PENDING (aac %p guest input %08x PCM %08x), no input/PCM "
+            "is ready\n", object, (int)result, last_error, (void *)aac, input_guest, output_guest);
+    } else {
+        LOG("[movie] Decoder %08x NativeAac open failed (result %d native %d); no decoder owner\n",
+            object, (int)result, last_error);
+    }
+    return code;
+}
+
+// Stop and Reset both follow NativeAac's real close ownership.  They detach the
+// state, close outside g_movie_lock, and only clear the live record after a
+// fully successful close+free.  On failure the retained owner stays visible as
+// PENDING; a failed cleanup is never reported as success.
+static uint32_t decoder_stop_or_reset(Cpu *c, bool reset) {
+    uint32_t object = ARG(0);
+    uint32_t unavailable = reset ? MOVIE_STATUS_STATE : MOVIE_STATUS_STOP;
+    MovieDecoderState *decoder;
+    MovieDecoderState saved;
+    bool work = false;
+    bool failed = false;
+    bool keep_pending = false;
+    uint32_t code;
+
+    memset(&saved, 0, sizeof saved);
+    pthread_mutex_lock(&g_movie_lock);
+    decoder = decoder_get_locked(object, NULL);
+    if (decoder == NULL) {
+        code = unavailable;
+        goto unlock;
+    }
+    if (decoder->lifecycle == MOVIE_DECODER_PENDING || decoder->configuring != 0u) {
+        code = unavailable;
+        goto unlock;
+    }
+    if (decoder->aac == NULL && decoder->input_guest == 0u && decoder->output_guest == 0u) {
+        decoder->lifecycle = MOVIE_DECODER_EMPTY;
+        decoder->input_acquired = 0u;
+        decoder->output_ready = 0u;
+        decoder->output_announced = 0u;
+        decoder->output_bytes = 0u;
+        decoder->output_pts = 0;
+        code = MOVIE_STATUS_OK;
+        goto unlock;
+    }
+    saved = *decoder;
+    decoder->configuring = 1u;
+    work = true;
+    code = MOVIE_STATUS_OK;
+unlock:
+    pthread_mutex_unlock(&g_movie_lock);
+    if (!work) return code;
+
+    if (!decoder_cleanup(c, &saved)) failed = true;
+
+    pthread_mutex_lock(&g_movie_lock);
+    decoder = decoder_get_locked(object, NULL);
+    if (decoder != NULL && decoder->configuring != 0u) {
+        decoder->configuring = 0u;
+        if (failed) {
+            decoder->aac = saved.aac;
+            decoder->input_guest = saved.input_guest;
+            decoder->output_guest = saved.output_guest;
+            decoder->last_native_error = saved.last_native_error;
+            decoder->lifecycle = MOVIE_DECODER_PENDING;
+        } else {
+            decoder->aac = NULL;
+            decoder->input_guest = 0u;
+            decoder->output_guest = 0u;
+            decoder->lifecycle = MOVIE_DECODER_EMPTY;
+        }
+        decoder->input_acquired = 0u;
+        decoder->output_ready = 0u;
+        decoder->output_announced = 0u;
+        decoder->output_bytes = 0u;
+        decoder->output_pts = 0;
+    } else if (failed) {
+        keep_pending = true;
+    }
+    pthread_mutex_unlock(&g_movie_lock);
+    if (keep_pending) decoder_keep_pending(object, &saved);
+    return failed ? unavailable : MOVIE_STATUS_OK;
+}
+
+// Flush calls the real sceAudiodecClearContext.  The input slot is returned to
+// the pool and the (already copied) output lease is left untouched until an
+// explicit ReleaseOutputBufferIndex(0).
+static uint32_t decoder_flush(Cpu *c) {
+    uint32_t object = ARG(0);
+    MovieDecoderState *decoder;
+    NativeAacStatus status;
+    NativeAacResult result;
+    uint32_t code;
+
+    (void)c;
+    memset(&status, 0, sizeof status);
+    pthread_mutex_lock(&g_movie_lock);
+    decoder = decoder_get_locked(object, NULL);
+    if (decoder == NULL || decoder->aac == NULL || decoder->configuring != 0u ||
+        decoder->lifecycle != MOVIE_DECODER_STARTED) {
+        code = MOVIE_STATUS_STATE;
+        goto unlock;
+    }
+    result = native_aac_reset(decoder->aac, &status);
+    if (result != NATIVE_AAC_OK) {
+        decoder_save_native_error(decoder, &status);
+        LOG("[movie] Decoder Flush native_aac_reset failed: result %d native_error %d; queues are "
+            "not cleared\n", (int)result, status.native_error);
+        code = MOVIE_STATUS_STATE;
+    } else {
+        decoder->input_acquired = 0u;
+        if (decoder->output_ready == 0u) {
+            decoder->output_announced = 0u;
+            decoder->output_bytes = 0u;
+            decoder->output_pts = 0;
+        }
+        code = MOVIE_STATUS_OK;
+    }
+unlock:
+    pthread_mutex_unlock(&g_movie_lock);
+    return code;
+}
+
+// Build exactly the 7-byte MPEG-4 ADTS no-CRC transport header for the real raw
+// payload.  The ASC was validated as LC / frequency index 3 / channel config 2.
+// This is codec packetization, not a claim that the original file stored these
+// header bytes or that an original packet is reconstructed.
+static uint32_t decoder_adts_header(uint8_t *header, uint32_t payload_bytes, uint32_t asc_value) {
+    uint32_t bits = ((asc_value & 0xffu) << 8) | ((asc_value >> 8) & 0xffu);
+    uint32_t object_type = (bits >> 11) & 0x1fu;
+    uint32_t frequency_index = (bits >> 7) & 0x0fu;
+    uint32_t channel_config = (bits >> 3) & 0x0fu;
+    uint32_t frame_length;
+
+    if (object_type != 2u || frequency_index != 3u || channel_config != 2u) return 0u;
+    if (payload_bytes > 0x1fffu - 7u) return 0u;
+    frame_length = payload_bytes + 7u;
+    header[0] = 0xffu;
+    header[1] = 0xf1u;  // MPEG-4, layer 0, no CRC
+    header[2] = (uint8_t)(((object_type - 1u) << 6) | (frequency_index << 2) |
+                          ((channel_config >> 2) & 1u));
+    header[3] = (uint8_t)(((channel_config & 3u) << 6) | ((frame_length >> 11) & 3u));
+    header[4] = (uint8_t)((frame_length >> 3) & 0xffu);
+    header[5] = (uint8_t)(((frame_length & 7u) << 5) | 0x1fu);
+    header[6] = 0xfcu;
+    return frame_length;
+}
+
+static uint32_t decoder_send_input(Cpu *c) {
+    uint32_t object = ARG(0);
+    uint32_t index = ARG(1);
+    uint32_t offset = ARG(2);
+    uint32_t size = ARG(3);
+    uint64_t pts_word;
+    uint32_t flags;
+    int64_t pts;
+    uint8_t frame[7u + NATIVE_AAC_MAX_ES_BYTES];
+    MovieDecoderState *decoder;
+    NativeAacStatus status;
+    NativeAacPcm pcm;
+    NativeAacResult result;
+    mhgu_aot_result copy;
+    uint32_t frame_bytes;
+    uint32_t code;
+
+    (void)c;
+    memset(&status, 0, sizeof status);
+    memset(&pcm, 0, sizeof pcm);
+    pthread_mutex_lock(&g_movie_lock);
+    decoder = decoder_get_locked(object, NULL);
+    if (decoder == NULL) {
+        code = MOVIE_STATUS_STATE;
+    } else if (index != 0u || size == 0u || offset > NATIVE_AAC_MAX_ES_BYTES ||
+               size > NATIVE_AAC_MAX_ES_BYTES - offset ||
+               size > NATIVE_AAC_MAX_ES_BYTES - 7u) {
+        code = MOVIE_STATUS_INVALID;
+    } else if ((flags = STK(2)) != 0u) {
+        if (spend(&g_io_hits, 8u))
+            LOG("[movie] Decoder SendInput flags %08x are unsupported (only 0 is accepted); no "
+                "codec-config/EOS success is fabricated\n", flags);
+        code = MOVIE_STATUS_FORMAT;
+    } else if (decoder->input_acquired == 0u || decoder->input_guest == 0u) {
+        code = MOVIE_STATUS_INVALID;
+    } else if (decoder->configuring != 0u || decoder->lifecycle != MOVIE_DECODER_STARTED ||
+               decoder->aac == NULL) {
+        code = MOVIE_STATUS_STATE;
+    } else if (decoder->output_ready != 0u) {
+        if (spend(&g_io_hits, 8u))
+            LOG("[movie] Decoder SendInput while output slot 0 is still leased; the real finite pool "
+                "cannot accept another frame\n");
+        code = MOVIE_STATUS_STATE;
+    } else if ((uint64_t)decoder->input_guest + offset + size > MHGU_AOT_GUEST_LIMIT) {
+        code = MOVIE_STATUS_INVALID;
+    } else {
+        copy = mhgu_aot_read(decoder->input_guest + offset, size, frame + 7u);
+        if (copy.status != MHGU_AOT_OK || copy.bytes_completed != size) {
+            if (spend(&g_io_hits, 8u))
+                LOG("[movie] Decoder input guest read %08x+%u failed: status %d copied %u; the input "
+                    "slot stays acquired\n", decoder->input_guest + offset, size, (int)copy.status,
+                    copy.bytes_completed);
+            code = MOVIE_STATUS_STATE;
+        } else {
+            frame_bytes = decoder_adts_header(frame, size, decoder->asc_value);
+            if (frame_bytes == 0u) {
+                code = MOVIE_STATUS_FORMAT;
+            } else {
+                result = native_aac_decode_adts(decoder->aac, frame, frame_bytes, &pcm, &status);
+                if (result != NATIVE_AAC_OK) {
+                    decoder_save_native_error(decoder, &status);
+                    if (result == NATIVE_AAC_FORMAT || result == NATIVE_AAC_UNSUPPORTED) {
+                        code = MOVIE_STATUS_FORMAT;
+                    } else if (result == NATIVE_AAC_RANGE) {
+                        code = MOVIE_STATUS_INVALID;
+                    } else {
+                        code = MOVIE_STATUS_STATE;
+                    }
+                    if (spend(&g_io_hits, 8u))
+                        LOG("[movie] NativeAac decode failed: result %d native_error %d stage %d; input "
+                            "slot 0 stays acquired and no PCM is published\n", (int)result,
+                            status.native_error, (int)status.stage);
+                } else if (pcm.bytes == 0u) {
+                    decoder->input_acquired = 0u;
+                    code = MOVIE_STATUS_OK;
+                    if (spend(&g_io_hits, 8u))
+                        LOG("[movie] NativeAac accepted the ADTS frame but produced PCM 0; no output "
+                            "slot is created and this is not an EOF result\n");
+                } else if (pcm.data == NULL || pcm.bytes > NATIVE_AAC_MAX_PCM_BYTES ||
+                           (pcm.bytes & 3u) != 0u) {
+                    LOG("[movie] NativeAac returned an invalid PCM size %u/data %p; no output is "
+                        "published\n", pcm.bytes, pcm.data);
+                    code = MOVIE_STATUS_STATE;
+                } else {
+                    copy = mhgu_aot_write(decoder->output_guest, pcm.bytes, pcm.data);
+                    if (copy.status != MHGU_AOT_OK || copy.bytes_completed != pcm.bytes) {
+                        if (spend(&g_io_hits, 8u))
+                            LOG("[movie] Decoder PCM guest write %08x+%u failed: status %d copied %u; "
+                                "input slot 0 stays acquired\n", decoder->output_guest, pcm.bytes,
+                                (int)copy.status, copy.bytes_completed);
+                        code = MOVIE_STATUS_STATE;
+                    } else {
+                        pts_word = ((uint64_t)STK(1) << 32) | (uint64_t)STK(0);
+                        pts = (int64_t)pts_word;
+                        decoder->output_ready = 1u;
+                        decoder->output_announced = 0u;
+                        decoder->output_bytes = pcm.bytes;
+                        decoder->output_pts = pts;
+                        decoder->input_acquired = 0u;
+                        code = MOVIE_STATUS_OK;
+                        if (spend(&g_io_hits, 8u))
+                            LOG("[movie] Decoder input slot 0 returned after a real decode and %u-byte "
+                                "PCM copy; output slot 0 holds the submitted PTS %lld\n", pcm.bytes,
+                                (long long)pts);
+                    }
+                }
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_movie_lock);
+    return code;
+}
+
+static uint32_t decoder_acquire_input(Cpu *c) {
+    uint32_t object = ARG(0);
+    uint32_t index_out = ARG(1);
+    uint32_t count_out = ARG(2);
+    MovieDecoderState *decoder;
+    uint32_t code;
+
+    pthread_mutex_lock(&g_movie_lock);
+    decoder = decoder_get_locked(object, NULL);
+    if (decoder == NULL) {
+        code = MOVIE_STATUS_STATE;
+    } else if (index_out == 0u || count_out == 0u) {
+        code = MOVIE_STATUS_INVALID;
+    } else {
+        ST32(index_out, 0xffffffffu);
+        ST32(count_out, 0u);
+        if (decoder->configuring != 0u || decoder->lifecycle != MOVIE_DECODER_STARTED ||
+            decoder->aac == NULL || decoder->input_guest == 0u) {
+            code = MOVIE_STATUS_STATE;
+        } else if (decoder->input_acquired != 0u) {
+            code = MOVIE_STATUS_INPUT_EMPTY;
+        } else {
+            ST32(index_out, 0u);
+            ST32(count_out, 0u);
+            decoder->input_acquired = 1u;
+            code = MOVIE_STATUS_OK;
+        }
+    }
+    pthread_mutex_unlock(&g_movie_lock);
+    return code;
+}
+
+static uint32_t decoder_acquire_output(Cpu *c) {
+    uint32_t object = ARG(0);
+    uint32_t index_out = ARG(1);
+    uint32_t time_out = ARG(2);
+    uint32_t flags_out = ARG(3);
+    uint32_t remaining_out;
+    MovieDecoderState *decoder;
+    uint32_t code;
+
+    (void)c;
+    pthread_mutex_lock(&g_movie_lock);
+    decoder = decoder_get_locked(object, NULL);
+    if (decoder == NULL) {
+        code = MOVIE_STATUS_STATE;
+    } else if (index_out == 0u || time_out == 0u || flags_out == 0u) {
+        code = MOVIE_STATUS_INVALID;
+    } else if ((remaining_out = STK(0)) == 0u) {
+        code = MOVIE_STATUS_INVALID;
+    } else {
+        ST32(index_out, 0xffffffffu);
+        ST64(time_out, 0u);
+        ST32(flags_out, 0u);
+        ST32(remaining_out, 0u);
+        if (decoder->configuring == 0u && decoder->output_ready != 0u &&
+            decoder->output_announced == 0u) {
+            ST32(index_out, 0u);
+            ST64(time_out, (uint64_t)decoder->output_pts);
+            ST32(flags_out, 0u);
+            ST32(remaining_out, 0u);
+            decoder->output_announced = 1u;
+            code = MOVIE_STATUS_OK;
+        } else {
+            code = MOVIE_STATUS_OUTPUT_NOT_READY;
+        }
+    }
+    pthread_mutex_unlock(&g_movie_lock);
+    return code;
+}
+
+static uint32_t decoder_get_input_buffer(Cpu *c) {
+    uint32_t object = ARG(0);
+    uint32_t index = ARG(1);
+    uint32_t buffer = ARG(2);
+    MovieDecoderState *decoder;
+    uint32_t code;
+    uint32_t owns;
+    uint32_t data;
+
+    pthread_mutex_lock(&g_movie_lock);
+    decoder = decoder_get_locked(object, NULL);
+    if (decoder == NULL) {
+        code = MOVIE_STATUS_STATE;
+    } else if (buffer == 0u || index != 0u || decoder->configuring != 0u ||
+               decoder->input_acquired == 0u || decoder->input_guest == 0u) {
+        code = MOVIE_STATUS_INVALID;
+    } else {
+        owns = LD8(buffer + 0x10u);
+        data = LD32(buffer + 0x20u);
+        if (owns != 0u && data != 0u) {
+            if (spend(&g_spam_hits, 8u))
+                LOG("[movie] Decoder GetInputBuffer refuses to overwrite a caller-owned Buffer "
+                    "(owns=1 data=%08x); no field is changed\n", data);
+            code = MOVIE_STATUS_FORMAT;
+        } else {
+            ST32(buffer + 0u, 0u);
+            ST32(buffer + 4u, 0u);
+            ST32(buffer + 0x14u, NATIVE_AAC_MAX_ES_BYTES);
+            ST32(buffer + 0x20u, decoder->input_guest);
+            ST8(buffer + 0x10u, 0u);
+            code = MOVIE_STATUS_OK;
+        }
+    }
+    pthread_mutex_unlock(&g_movie_lock);
+    return code;
+}
+
+static uint32_t decoder_get_output_buffer(Cpu *c) {
+    uint32_t object = ARG(0);
+    uint32_t index = ARG(1);
+    uint32_t buffer = ARG(2);
+    MovieDecoderState *decoder;
+    uint32_t code;
+    uint32_t owns;
+    uint32_t data;
+
+    pthread_mutex_lock(&g_movie_lock);
+    decoder = decoder_get_locked(object, NULL);
+    if (decoder == NULL) {
+        code = MOVIE_STATUS_STATE;
+    } else if (buffer == 0u || index != 0u || decoder->configuring != 0u ||
+               decoder->output_ready == 0u || decoder->output_announced == 0u ||
+               decoder->output_guest == 0u) {
+        code = MOVIE_STATUS_INVALID;
+    } else {
+        owns = LD8(buffer + 0x10u);
+        data = LD32(buffer + 0x20u);
+        if (owns != 0u && data != 0u) {
+            if (spend(&g_spam_hits, 8u))
+                LOG("[movie] Decoder GetOutputBuffer refuses to overwrite a caller-owned Buffer "
+                    "(owns=1 data=%08x); no field is changed\n", data);
+            code = MOVIE_STATUS_FORMAT;
+        } else {
+            ST32(buffer + 0u, 0u);
+            ST32(buffer + 4u, decoder->output_bytes);
+            ST32(buffer + 0x14u, NATIVE_AAC_MAX_PCM_BYTES);
+            ST32(buffer + 0x20u, decoder->output_guest);
+            ST8(buffer + 0x10u, 0u);
+            code = MOVIE_STATUS_OK;
+        }
+    }
+    pthread_mutex_unlock(&g_movie_lock);
+    return code;
+}
+
+static uint32_t decoder_fill_output_format(uint32_t object, uint32_t index,
+                                           uint32_t media_object, bool buffer_format,
+                                           bool require_buffer, uint32_t buffer_object) {
+    MovieDecoderState *decoder;
+    MovieMediaState *media;
+    uint32_t code;
+
+    pthread_mutex_lock(&g_movie_lock);
+    decoder = decoder_get_locked(object, NULL);
+    if (decoder == NULL) {
+        code = MOVIE_STATUS_STATE;
+    } else if (media_object == 0u || (require_buffer && buffer_object == 0u)) {
+        code = MOVIE_STATUS_INVALID;
+    } else if (buffer_format && index != 0u) {
+        // fn-3445b0's output-record scan returns 0x1000 when the index misses.
+        code = MOVIE_STATUS_STATE;
+    } else if (decoder->configuring != 0u ||
+               (decoder->lifecycle != MOVIE_DECODER_CONFIGURED &&
+                decoder->lifecycle != MOVIE_DECODER_STARTED)) {
+        code = MOVIE_STATUS_STATE;
+    } else if (buffer_format &&
+               (decoder->output_ready == 0u || decoder->output_announced == 0u)) {
+        // A missing/not-announced output record is also a scan miss, not 0x100b.
+        code = MOVIE_STATUS_STATE;
+    } else {
+        media = media_get_locked(media_object);
+        if (media == NULL) {
+            code = MOVIE_STATUS_INVALID;
+        } else {
+            media_fill_pcm_locked(media, decoder);
+            code = MOVIE_STATUS_OK;
+        }
+    }
+    pthread_mutex_unlock(&g_movie_lock);
+    return code;
+}
+
+static uint32_t decoder_get_output_size(Cpu *c) {
+    uint32_t object = ARG(0);
+    uint32_t first_out = ARG(1);
+    uint32_t second_out = ARG(2);
+    MovieDecoderState *decoder;
+    uint32_t code;
+
+    (void)c;
+    pthread_mutex_lock(&g_movie_lock);
+    decoder = decoder_get_locked(object, NULL);
+    if (decoder == NULL) {
+        code = MOVIE_STATUS_STATE;
+    } else if (first_out == 0u || second_out == 0u) {
+        code = MOVIE_STATUS_INVALID;
+    } else {
+        code = MOVIE_STATUS_FORMAT;
+    }
+    pthread_mutex_unlock(&g_movie_lock);
+    return code;
+}
+
+static uint32_t decoder_release_output(Cpu *c) {
+    uint32_t object = ARG(0);
+    uint32_t index = ARG(1);
+    MovieDecoderState *decoder;
+    uint32_t code;
+
+    (void)c;
+    pthread_mutex_lock(&g_movie_lock);
+    decoder = decoder_get_locked(object, NULL);
+    if (decoder == NULL) {
+        code = MOVIE_STATUS_STATE;
+    } else if (index != 0u || decoder->configuring != 0u || decoder->output_ready == 0u ||
+               decoder->output_announced == 0u) {
+        code = MOVIE_STATUS_INVALID;
+    } else {
+        decoder->output_ready = 0u;
+        decoder->output_announced = 0u;
+        decoder->output_bytes = 0u;
+        decoder->output_pts = 0;
+        code = MOVIE_STATUS_OK;
+    }
+    pthread_mutex_unlock(&g_movie_lock);
+    return code;
+}
+
+static uint32_t decoder_register_events(Cpu *c) {
+    uint32_t object = ARG(0);
+    uint32_t events = ARG(1);
+    MovieDecoderState *decoder;
+    uint32_t code;
+
+    (void)c;
+    pthread_mutex_lock(&g_movie_lock);
+    decoder = decoder_get_locked(object, NULL);
+    if (decoder == NULL) {
+        code = MOVIE_STATUS_STATE;
+    } else {
+        decoder->events_addr = events;
+        code = MOVIE_STATUS_OK;
+    }
+    pthread_mutex_unlock(&g_movie_lock);
+    return code;
+}
+
+static uint32_t decoder_get_last_error(Cpu *c) {
+    uint32_t object = ARG(0);
+    MovieDecoderState *decoder;
+    uint32_t code;
+
+    (void)c;
+    pthread_mutex_lock(&g_movie_lock);
+    decoder = decoder_get_locked(object, NULL);
+    code = decoder != NULL ? (uint32_t)decoder->last_native_error : MOVIE_STATUS_STATE;
+    pthread_mutex_unlock(&g_movie_lock);
+    return code;
+}
+
+static void decoder_destroy(Cpu *c, bool deleting) {
+    uint32_t object = ARG(0);
+    MovieDecoderState snapshots[MOVIE_SLOTS];
+    uint32_t count = 0u;
+    uint32_t i;
+    bool failed = false;
+
+    if (object == 0u) {
+        if (spend(&g_life_hits, 8u))
+            LOG("[movie] Decoder destructor got this=0; no native owner and no guest free is "
+                "fabricated\n");
+        RET(0);
+        return;
+    }
+    pthread_mutex_lock(&g_movie_lock);
+    /* Fail closed before detaching anything: a configuring record belongs to an
+     * in-flight Configure/Stop guest call that also runs with g_movie_lock
+     * unlocked.  No slot or owner may be cleared before this check. */
+    for (i = 0u; i < MOVIE_SLOTS; i++) {
+        const MovieSlot *slot = &g_slots[i];
+        if (slot->object != object) continue;
+        if (slot->kind != MOVIE_SLOT_DECODER && slot->kind != MOVIE_SLOT_PENDING_DECODER) continue;
+        if (slot->u.decoder.configuring != 0u) {
+            pthread_mutex_unlock(&g_movie_lock);
+            FATAL("movie: Decoder %08x destructor re-entered while Configure/Stop owns the record; "
+                  "concurrent destruction is not supported; every slot and owner is retained\n",
+                  object);
+        }
+    }
+    for (i = 0u; i < MOVIE_SLOTS; i++) {
+        MovieSlot *slot = &g_slots[i];
+        if (slot->object != object) continue;
+        if (slot->kind != MOVIE_SLOT_DECODER && slot->kind != MOVIE_SLOT_PENDING_DECODER) continue;
+        if (count == MOVIE_SLOTS) {
+            pthread_mutex_unlock(&g_movie_lock);
+            FATAL("movie: Decoder %08x has more native records than slots\n", object);
+        }
+        snapshots[count++] = slot->u.decoder;
+        memset(slot, 0, sizeof *slot);
+    }
+    pthread_mutex_unlock(&g_movie_lock);
+    if (count == 0u) {
+        if (spend(&g_life_hits, 8u))
+            LOG("[movie] Decoder destructor on %08x: no registered native Decoder record; no global "
+                "delete is fabricated\n", object);
+        RET(0);
+        return;
+    }
+    for (i = 0u; i < count; i++) {
+        if (!decoder_cleanup(c, &snapshots[i])) {
+            failed = true;
+            decoder_keep_pending(object, &snapshots[i]);
+        }
+    }
+    if (!deleting) {
+        if (failed && spend(&g_life_hits, 8u))
+            LOG("[movie] Decoder %08x D1 kept a PENDING owner; guest buffers/slots are retained\n",
+                object);
+        RET(object);
+        return;
+    }
+    if (failed)
+        FATAL("movie: Decoder %08x deleting destructor: native cleanup failed; the PENDING owner and "
+              "the guest object stay unfreed\n", object);
+    {
+        uint32_t del = loader_find_symbol("_ZdlPv");
+        Cpu saved;
+        if (del == 0u)
+            FATAL("movie: Decoder %08x deleting destructor: _ZdlPv is not provided by any loaded "
+                  "module; no free is fabricated\n", object);
+        if (spend(&g_life_hits, 8u))
+            LOG("[movie] Decoder %08x deleting destructor: native cleanup complete; calling the real "
+                "global guest delete _ZdlPv at %08x\n", object, del);
+        saved = *c;
+        c->r[0] = object;
+        guest_call(c, del);
+        *c = saved;
+    }
+    RET(object);
 }
 
 static int64_t packet_end_us(const MovieStorePacket *packet) {
@@ -677,15 +1757,21 @@ static void media_fill_locked(MovieMediaState *media, const MovieExtractorState 
     media->height = 0u;
     media->sample_rate = 0u;
     media->channels = 0u;
+    media->asc_value = 0u;
+    media->asc_bytes = 0u;
     media->video = track == 0u ? 1u : 0u;
     media->duration_valid = x->track_duration_valid[track];
     media->duration_us = x->track_duration_us[track];
+    media->asc_valid = 0u;
     if (track == 0u) {
         media->width = x->info.width;
         media->height = x->info.height;
     } else {
         media->sample_rate = x->info.audio_rate;
         media->channels = x->info.audio_channels;
+        media->asc_value = x->info.aac_asc_value;
+        media->asc_bytes = x->info.aac_asc_bytes;
+        media->asc_valid = x->info.aac_asc_bytes == 2u ? 1u : 0u;
     }
     media->snapshot_valid = 1u;
 }
@@ -1092,6 +2178,9 @@ HLE_FUNC("_ZN5movie9MediaData5ClearEv", movie_media_clear) {
         media->height = 0u;
         media->sample_rate = 0u;
         media->channels = 0u;
+        media->asc_value = 0u;
+        media->asc_bytes = 0u;
+        media->asc_valid = 0u;
         media->duration_valid = 0u;
         media->duration_us = 0;
     } else if (spend(&g_spam_hits, 8u)) {
@@ -1210,20 +2299,31 @@ HLE_FUNC("_ZN5movie7DecoderC1ENS_11DecoderTypeENS_19DecoderOutputFormatENS_11Dec
         return;
     }
     pthread_mutex_lock(&g_movie_lock);
+    if (!page_init_locked()) {
+        pthread_mutex_unlock(&g_movie_lock);
+        FATAL("movie: Decoder::Decoder cannot form a legal object: the fixed data page failed\n");
+    }
     object_reuse_locked(object);
+    ST32(object + 0u, MOVIE_DEC_VTABLE_ADDR);
+    ST32(object + 4u, 0u);
     slot = alloc_slot_locked(MOVIE_SLOT_DECODER, object);
     if (slot == NULL) {
         pthread_mutex_unlock(&g_movie_lock);
         FATAL("movie: Decoder::Decoder has no free native-context slot (%u total)\n",
               (unsigned)MOVIE_SLOTS);
     }
+    memset(&slot->u.decoder, 0, sizeof slot->u.decoder);
+    slot->u.decoder.desc_addr = page_desc_addr(slot_index(slot));
     slot->u.decoder.type = type;
     slot->u.decoder.format = format;
     slot->u.decoder.mode = mode;
+    slot->u.decoder.lifecycle = MOVIE_DECODER_EMPTY;
+    ST32(object + 4u, slot->u.decoder.desc_addr);
     pthread_mutex_unlock(&g_movie_lock);
     if (spend(&g_life_hits, 8u))
-        LOG("[movie] Decoder %08x records constructor registers %u/%u/%u; decoding remains unimplemented "
-            "in this task (no frame, timestamp or vtable is fabricated)\n", object, type, format, mode);
+        LOG("[movie] Decoder %08x constructed with registers %u/%u/%u; real vtable/descriptor are "
+            "ready, but no MediaData is configured, NativeAac is not open and no input/PCM exists\n",
+            object, type, format, mode);
     RET(object);
 }
 
@@ -1716,4 +2816,72 @@ static void movie_ex_slot_15(Cpu *c) {
                        : source_open_locked(slot, path, reader, "reader-path");
     pthread_mutex_unlock(&g_movie_lock);
     RET(status);
+}
+
+// ---- Decoder vtable slots 0..18 -----------------------------------------------------------------
+// These are the real hle_register tags in the page.  Every public fallback is
+// hexadecimal and matches the original wrapper: Configure 0x100c, Start 0x2002,
+// Stop 0x2003, every other missing-context method 0x1000.
+static void movie_dec_slot_0(Cpu *c) { decoder_destroy(c, false); }
+static void movie_dec_slot_1(Cpu *c) { decoder_destroy(c, true); }
+static void movie_dec_slot_2(Cpu *c) { RET(decoder_configure(c)); }
+static void movie_dec_slot_3(Cpu *c) { RET(decoder_register_events(c)); }
+static void movie_dec_slot_4(Cpu *c) {
+    RET(decoder_fill_output_format(ARG(0), 0u, ARG(1), false, false, 0u));
+}
+static void movie_dec_slot_5(Cpu *c) {
+    uint32_t object = ARG(0);
+    MovieDecoderState *decoder;
+    uint32_t status;
+
+    pthread_mutex_lock(&g_movie_lock);
+    decoder = decoder_get_locked(object, NULL);
+    if (decoder == NULL) {
+        status = MOVIE_STATUS_START;
+    } else if (decoder->configuring != 0u) {
+        status = MOVIE_STATUS_START;
+    } else if (decoder->lifecycle == MOVIE_DECODER_STARTED) {
+        status = MOVIE_STATUS_OK;
+    } else if (decoder->lifecycle != MOVIE_DECODER_CONFIGURED || decoder->aac == NULL ||
+               decoder->input_guest == 0u || decoder->output_guest == 0u) {
+        status = MOVIE_STATUS_START;
+    } else {
+        decoder->lifecycle = MOVIE_DECODER_STARTED;
+        decoder->input_acquired = 0u;
+        decoder->output_ready = 0u;
+        decoder->output_announced = 0u;
+        decoder->output_bytes = 0u;
+        decoder->output_pts = 0;
+        status = MOVIE_STATUS_OK;
+    }
+    pthread_mutex_unlock(&g_movie_lock);
+    RET(status);
+}
+static void movie_dec_slot_6(Cpu *c) { RET(decoder_stop_or_reset(c, false)); }
+static void movie_dec_slot_7(Cpu *c) { RET(decoder_stop_or_reset(c, true)); }
+static void movie_dec_slot_8(Cpu *c) { RET(decoder_flush(c)); }
+static void movie_dec_slot_9(Cpu *c) { RET(decoder_acquire_input(c)); }
+static void movie_dec_slot_10(Cpu *c) { RET(decoder_get_input_buffer(c)); }
+static void movie_dec_slot_11(Cpu *c) { RET(decoder_send_input(c)); }
+static void movie_dec_slot_12(Cpu *c) { RET(decoder_acquire_output(c)); }
+static void movie_dec_slot_13(Cpu *c) { RET(decoder_get_output_buffer(c)); }
+static void movie_dec_slot_14(Cpu *c) { RET(decoder_get_output_size(c)); }
+static void movie_dec_slot_15(Cpu *c) { RET(decoder_release_output(c)); }
+static void movie_dec_slot_16(Cpu *c) { RET(decoder_get_last_error(c)); }
+static void movie_dec_slot_17(Cpu *c) {
+    uint32_t object = ARG(0);
+    uint32_t index = ARG(1);
+    uint32_t buffer = ARG(2);
+    uint32_t media = ARG(3);
+    uint32_t status;
+
+    status = decoder_fill_output_format(object, index, media, true, true, buffer);
+    if (status != MOVIE_STATUS_OK) {
+        RET(status);
+        return;
+    }
+    RET(decoder_get_output_buffer(c));
+}
+static void movie_dec_slot_18(Cpu *c) {
+    RET(decoder_fill_output_format(ARG(0), ARG(1), ARG(2), true, false, 0u));
 }

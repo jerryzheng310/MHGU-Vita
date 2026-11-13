@@ -1,0 +1,10 @@
+{
+  "path": "src/aot/hle/movie.c",
+  "bytes": 115498,
+  "sha256": "027f943e57bf77e1a36abd4eb84d903a8b3e695a7a26eb54e1b4b09b6d9431bb",
+  "baseline_sha256": "07c5b297bc63cbb05ef163dd633bf8dc023cd3f8de18b177db05e17a11ac5f2c",
+  "first_edit": "BLOCK retained: self-deadlock plus guest owner loss; no build ran against first edit",
+  "fix_scope": "three lifecycle bodies only, one edit, preserve keyword/style findings, final parent diff review pending",
+  "aux_static_assert_findings": "19 C11 keyword sites; no suppress or replacement",
+  "diff_hunks": 6
+}

@@ -1,0 +1,111 @@
+--- actual-first-edit-07c5b297
++++ owner-fix-027f943e
+@@ -907,24 +907,20 @@
+         if (input_guest != 0u)
+             output_guest = decoder_guest_alloc(c, NATIVE_AAC_MAX_PCM_BYTES, "PCM output");
+         if (input_guest == 0u || output_guest == 0u) {
+-            (void)decoder_guest_free(c, &input_guest, "input");
+-            (void)decoder_guest_free(c, &output_guest, "PCM output");
+-            input_guest = 0u;
+-            output_guest = 0u;
+-            {
+-                NativeAac *closer = aac;
+-                NativeAacStatus close_status;
+-                NativeAacResult close_result;
+-                memset(&close_status, 0, sizeof close_status);
+-                close_result = native_aac_close(&closer, &close_status);
+-                if (close_result == NATIVE_AAC_OK && closer == NULL) {
+-                    aac = NULL;
+-                } else {
+-                    aac = closer;
+-                    last_error = close_status.native_error != 0 ? close_status.native_error
+-                                                                 : close_status.cleanup_error;
+-                }
++            MovieDecoderState leftover;
++            memset(&leftover, 0, sizeof leftover);
++            leftover.aac = aac;
++            leftover.input_guest = input_guest;
++            leftover.output_guest = output_guest;
++            leftover.last_native_error = last_error;
++            if (!decoder_cleanup(c, &leftover)) {
++                LOG("[movie] Decoder %08x configure buffer allocation failed and native cleanup "
++                    "failed; the remaining owner is retained PENDING\n", object);
+             }
++            aac = leftover.aac;
++            input_guest = leftover.input_guest;
++            output_guest = leftover.output_guest;
++            last_error = leftover.last_native_error;
+             code = MOVIE_STATUS_STATE;
+         } else {
+             ready = true;
+@@ -949,8 +945,11 @@
+         decoder->asc_value = asc_value;
+         decoder->asc_bytes = asc_bytes;
+         decoder->last_native_error = last_error;
+-        decoder->lifecycle = ready ? MOVIE_DECODER_CONFIGURED
+-                                   : (aac != NULL ? MOVIE_DECODER_PENDING : MOVIE_DECODER_EMPTY);
++        decoder->lifecycle =
++            ready ? MOVIE_DECODER_CONFIGURED
++                  : ((aac != NULL || input_guest != 0u || output_guest != 0u)
++                         ? MOVIE_DECODER_PENDING
++                         : MOVIE_DECODER_EMPTY);
+         installed = true;
+     }
+     pthread_mutex_unlock(&g_movie_lock);
+@@ -968,9 +967,10 @@
+         LOG("[movie] Decoder %08x configured: real audio/mp4a-latm 48000 Hz 2 ch, ASC %04x/%u "
+             "bytes (LC,index3,ch2); NativeAac ready, guest input %08x PCM %08x\n", object, asc_value,
+             asc_bytes, input_guest, output_guest);
+-    } else if (aac != NULL) {
+-        LOG("[movie] Decoder %08x NativeAac open failed (result %d native %d); cleanup owner retained "
+-            "PENDING, no input/PCM is ready\n", object, (int)result, last_error);
++    } else if (aac != NULL || input_guest != 0u || output_guest != 0u) {
++        LOG("[movie] Decoder %08x configure did not become ready (result %d native %d); the "
++            "remaining owner is retained PENDING (aac %p guest input %08x PCM %08x), no input/PCM "
++            "is ready\n", object, (int)result, last_error, (void *)aac, input_guest, output_guest);
+     } else {
+         LOG("[movie] Decoder %08x NativeAac open failed (result %d native %d); no decoder owner\n",
+             object, (int)result, last_error);
+@@ -989,6 +989,7 @@
+     MovieDecoderState saved;
+     bool work = false;
+     bool failed = false;
++    bool keep_pending = false;
+     uint32_t code;
+ 
+     memset(&saved, 0, sizeof saved);
+@@ -1044,9 +1045,10 @@
+         decoder->output_bytes = 0u;
+         decoder->output_pts = 0;
+     } else if (failed) {
+-        decoder_keep_pending(object, &saved);
+-    }
+-    pthread_mutex_unlock(&g_movie_lock);
++        keep_pending = true;
++    }
++    pthread_mutex_unlock(&g_movie_lock);
++    if (keep_pending) decoder_keep_pending(object, &saved);
+     return failed ? unavailable : MOVIE_STATUS_OK;
+ }
+ 
+@@ -1493,6 +1495,20 @@
+         return;
+     }
+     pthread_mutex_lock(&g_movie_lock);
++    /* Fail closed before detaching anything: a configuring record belongs to an
++     * in-flight Configure/Stop guest call that also runs with g_movie_lock
++     * unlocked.  No slot or owner may be cleared before this check. */
++    for (i = 0u; i < MOVIE_SLOTS; i++) {
++        const MovieSlot *slot = &g_slots[i];
++        if (slot->object != object) continue;
++        if (slot->kind != MOVIE_SLOT_DECODER && slot->kind != MOVIE_SLOT_PENDING_DECODER) continue;
++        if (slot->u.decoder.configuring != 0u) {
++            pthread_mutex_unlock(&g_movie_lock);
++            FATAL("movie: Decoder %08x destructor re-entered while Configure/Stop owns the record; "
++                  "concurrent destruction is not supported; every slot and owner is retained\n",
++                  object);
++        }
++    }
+     for (i = 0u; i < MOVIE_SLOTS; i++) {
+         MovieSlot *slot = &g_slots[i];
+         if (slot->object != object) continue;

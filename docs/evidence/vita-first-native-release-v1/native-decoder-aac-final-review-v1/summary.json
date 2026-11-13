@@ -1,0 +1,68 @@
+{
+  "source": {
+    "path": "src/aot/hle/movie.c",
+    "bytes": 116118,
+    "sha256": "0666cf9f8031c5af980315910e7072aa8e8ce647137584156a7f85a21b97f649"
+  },
+  "objects": 418,
+  "compilerWarnings": 0,
+  "artifacts": [
+    {
+      "mode": "production-native-v144",
+      "bytes": 159963344,
+      "sha256": "0115fa3ea8cb8270b0c83a07d8f4902d2c8dfa78284cf7a98c65c35919824628",
+      "entryWarnings": 0,
+      "link": "rc0"
+    },
+    {
+      "mode": "diagnostic-scene-v144",
+      "bytes": 19562188,
+      "sha256": "25cfc5422c02553817cd94ead0b0cdd0c74c235ddc628aa1e7617fd1cf774677",
+      "entryWarnings": 0,
+      "link": "rc0"
+    }
+  ],
+  "deviceExecution": false,
+  "functionalAcceptance": false,
+  "SELF_or_VPK": false,
+  "reviewVerdict": "OK for declared AAC polling subset, not SDK complete equivalence or CG/audio playback",
+  "unsupported": [
+    "video decode",
+    "flags2 codec config",
+    "flags4 EOS",
+    "async notifications",
+    "SceAudioOut",
+    "GXM movie presentation",
+    "sync/clipEnd/skip/discard/drain",
+    "unready GetBuffer original80000000+clear semantics",
+    "mode2 no-lease format delegation"
+  ],
+  "history": [
+    "first07c5b edit BLOCK deadlock and owner loss, preserved actual bytes",
+    "027f943e owner fix SDK v143 compile rc0 but independent ABI BLOCK; no v143 links requested",
+    "0666cf9f ABI fix v144 compile and both links rc0, independent final review OK"
+  ],
+  "diagnostics": "current single-path primary LSP clean; 19 auxiliary reserved-identifier findings on C11 _Static_assert keywords retained without suppress, actual C11 SDK compile rc0",
+  "retainedDecoderSlots": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18
+  ],
+  "reviewSha256": "f9acb7cfb8f4ac8a78c66e6ed80486f298daf547dc3be67ba34d45e6f17d02de"
+}

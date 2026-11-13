@@ -1,0 +1,237 @@
+--- 027f943e-before-ABI-fix
++++ 0666cf9f-ABI-fix
+@@ -821,13 +821,12 @@
+     media->sample_rate = decoder->sample_rate != 0u ? decoder->sample_rate
+                                                      : NATIVE_AAC_SAMPLING_RATE;
+     media->channels = decoder->channels != 0u ? decoder->channels : NATIVE_AAC_CHANNELS;
+-    media->asc_value = decoder->asc_value;
+-    media->asc_bytes = decoder->asc_bytes;
++    // PCM output MediaData carries no AAC ASC; the decoder ASC stays in the
++    // decoder record for Configure and ADTS packetization only.
+     media->duration_us = 0;
+     media->snapshot_valid = 1u;
+     media->video = 0u;
+     media->duration_valid = 0u;
+-    media->asc_valid = decoder->asc_bytes == 2u ? 1u : 0u;
+ }
+ 
+ static uint32_t decoder_configure(Cpu *c) {
+@@ -856,6 +855,12 @@
+     decoder = decoder_get_locked(object, &slot);
+     if (decoder == NULL) {
+         code = MOVIE_STATUS_DECODER_NULL_IMPL;
++        goto unlock;
++    }
++    // fn-3420f4 checks the MediaData argument (0x342118) before the type range
++    // (0x34212c), so media_object == 0 is INVALID, not 0x4000.
++    if (media_object == 0u) {
++        code = MOVIE_STATUS_INVALID;
+         goto unlock;
+     }
+     if (decoder->configuring != 0u || decoder->lifecycle != MOVIE_DECODER_EMPTY ||
+@@ -1121,9 +1126,9 @@
+     uint32_t index = ARG(1);
+     uint32_t offset = ARG(2);
+     uint32_t size = ARG(3);
+-    uint64_t pts_word = ((uint64_t)STK(1) << 32) | (uint64_t)STK(0);
+-    uint32_t flags = STK(2);
+-    int64_t pts = (int64_t)pts_word;
++    uint64_t pts_word;
++    uint32_t flags;
++    int64_t pts;
+     uint8_t frame[7u + NATIVE_AAC_MAX_ES_BYTES];
+     MovieDecoderState *decoder;
+     NativeAacStatus status;
+@@ -1136,23 +1141,19 @@
+     (void)c;
+     memset(&status, 0, sizeof status);
+     memset(&pcm, 0, sizeof pcm);
+-    if (index != 0u) return MOVIE_STATUS_INVALID;
+-    if (size == 0u || offset > NATIVE_AAC_MAX_ES_BYTES ||
+-        size > NATIVE_AAC_MAX_ES_BYTES - offset) {
+-        return MOVIE_STATUS_INVALID;
+-    }
+-    if (size > NATIVE_AAC_MAX_ES_BYTES - 7u) return MOVIE_STATUS_INVALID;
+-    if (flags != 0u) {
++    pthread_mutex_lock(&g_movie_lock);
++    decoder = decoder_get_locked(object, NULL);
++    if (decoder == NULL) {
++        code = MOVIE_STATUS_STATE;
++    } else if (index != 0u || size == 0u || offset > NATIVE_AAC_MAX_ES_BYTES ||
++               size > NATIVE_AAC_MAX_ES_BYTES - offset ||
++               size > NATIVE_AAC_MAX_ES_BYTES - 7u) {
++        code = MOVIE_STATUS_INVALID;
++    } else if ((flags = STK(2)) != 0u) {
+         if (spend(&g_io_hits, 8u))
+             LOG("[movie] Decoder SendInput flags %08x are unsupported (only 0 is accepted); no "
+                 "codec-config/EOS success is fabricated\n", flags);
+-        return MOVIE_STATUS_FORMAT;
+-    }
+-
+-    pthread_mutex_lock(&g_movie_lock);
+-    decoder = decoder_get_locked(object, NULL);
+-    if (decoder == NULL) {
+-        code = MOVIE_STATUS_STATE;
++        code = MOVIE_STATUS_FORMAT;
+     } else if (decoder->input_acquired == 0u || decoder->input_guest == 0u) {
+         code = MOVIE_STATUS_INVALID;
+     } else if (decoder->configuring != 0u || decoder->lifecycle != MOVIE_DECODER_STARTED ||
+@@ -1212,6 +1213,8 @@
+                                 (int)copy.status, copy.bytes_completed);
+                         code = MOVIE_STATUS_STATE;
+                     } else {
++                        pts_word = ((uint64_t)STK(1) << 32) | (uint64_t)STK(0);
++                        pts = (int64_t)pts_word;
+                         decoder->output_ready = 1u;
+                         decoder->output_announced = 0u;
+                         decoder->output_bytes = pcm.bytes;
+@@ -1238,11 +1241,12 @@
+     MovieDecoderState *decoder;
+     uint32_t code;
+ 
+-    if (index_out == 0u || count_out == 0u) return MOVIE_STATUS_INVALID;
+     pthread_mutex_lock(&g_movie_lock);
+     decoder = decoder_get_locked(object, NULL);
+     if (decoder == NULL) {
+         code = MOVIE_STATUS_STATE;
++    } else if (index_out == 0u || count_out == 0u) {
++        code = MOVIE_STATUS_INVALID;
+     } else {
+         ST32(index_out, 0xffffffffu);
+         ST32(count_out, 0u);
+@@ -1267,17 +1271,19 @@
+     uint32_t index_out = ARG(1);
+     uint32_t time_out = ARG(2);
+     uint32_t flags_out = ARG(3);
+-    uint32_t remaining_out = STK(0);
++    uint32_t remaining_out;
+     MovieDecoderState *decoder;
+     uint32_t code;
+ 
+     (void)c;
+-    if (index_out == 0u || time_out == 0u || flags_out == 0u || remaining_out == 0u)
+-        return MOVIE_STATUS_INVALID;
+     pthread_mutex_lock(&g_movie_lock);
+     decoder = decoder_get_locked(object, NULL);
+     if (decoder == NULL) {
+         code = MOVIE_STATUS_STATE;
++    } else if (index_out == 0u || time_out == 0u || flags_out == 0u) {
++        code = MOVIE_STATUS_INVALID;
++    } else if ((remaining_out = STK(0)) == 0u) {
++        code = MOVIE_STATUS_INVALID;
+     } else {
+         ST32(index_out, 0xffffffffu);
+         ST64(time_out, 0u);
+@@ -1308,13 +1314,12 @@
+     uint32_t owns;
+     uint32_t data;
+ 
+-    if (buffer == 0u) return MOVIE_STATUS_INVALID;
+     pthread_mutex_lock(&g_movie_lock);
+     decoder = decoder_get_locked(object, NULL);
+     if (decoder == NULL) {
+         code = MOVIE_STATUS_STATE;
+-    } else if (index != 0u || decoder->configuring != 0u || decoder->input_acquired == 0u ||
+-               decoder->input_guest == 0u) {
++    } else if (buffer == 0u || index != 0u || decoder->configuring != 0u ||
++               decoder->input_acquired == 0u || decoder->input_guest == 0u) {
+         code = MOVIE_STATUS_INVALID;
+     } else {
+         owns = LD8(buffer + 0x10u);
+@@ -1346,13 +1351,13 @@
+     uint32_t owns;
+     uint32_t data;
+ 
+-    if (buffer == 0u) return MOVIE_STATUS_INVALID;
+     pthread_mutex_lock(&g_movie_lock);
+     decoder = decoder_get_locked(object, NULL);
+     if (decoder == NULL) {
+         code = MOVIE_STATUS_STATE;
+-    } else if (index != 0u || decoder->configuring != 0u || decoder->output_ready == 0u ||
+-               decoder->output_announced == 0u || decoder->output_guest == 0u) {
++    } else if (buffer == 0u || index != 0u || decoder->configuring != 0u ||
++               decoder->output_ready == 0u || decoder->output_announced == 0u ||
++               decoder->output_guest == 0u) {
+         code = MOVIE_STATUS_INVALID;
+     } else {
+         owns = LD8(buffer + 0x10u);
+@@ -1376,7 +1381,8 @@
+ }
+ 
+ static uint32_t decoder_fill_output_format(uint32_t object, uint32_t index,
+-                                           uint32_t media_object, bool buffer_format) {
++                                           uint32_t media_object, bool buffer_format,
++                                           bool require_buffer, uint32_t buffer_object) {
+     MovieDecoderState *decoder;
+     MovieMediaState *media;
+     uint32_t code;
+@@ -1385,15 +1391,19 @@
+     decoder = decoder_get_locked(object, NULL);
+     if (decoder == NULL) {
+         code = MOVIE_STATUS_STATE;
+-    } else if (media_object == 0u || (buffer_format && index != 0u)) {
++    } else if (media_object == 0u || (require_buffer && buffer_object == 0u)) {
+         code = MOVIE_STATUS_INVALID;
++    } else if (buffer_format && index != 0u) {
++        // fn-3445b0's output-record scan returns 0x1000 when the index misses.
++        code = MOVIE_STATUS_STATE;
+     } else if (decoder->configuring != 0u ||
+                (decoder->lifecycle != MOVIE_DECODER_CONFIGURED &&
+                 decoder->lifecycle != MOVIE_DECODER_STARTED)) {
+         code = MOVIE_STATUS_STATE;
+     } else if (buffer_format &&
+                (decoder->output_ready == 0u || decoder->output_announced == 0u)) {
+-        code = MOVIE_STATUS_INVALID;
++        // A missing/not-announced output record is also a scan miss, not 0x100b.
++        code = MOVIE_STATUS_STATE;
+     } else {
+         media = media_get_locked(media_object);
+         if (media == NULL) {
+@@ -1415,10 +1425,15 @@
+     uint32_t code;
+ 
+     (void)c;
+-    if (first_out == 0u || second_out == 0u) return MOVIE_STATUS_INVALID;
+     pthread_mutex_lock(&g_movie_lock);
+     decoder = decoder_get_locked(object, NULL);
+-    code = decoder != NULL ? MOVIE_STATUS_FORMAT : MOVIE_STATUS_STATE;
++    if (decoder == NULL) {
++        code = MOVIE_STATUS_STATE;
++    } else if (first_out == 0u || second_out == 0u) {
++        code = MOVIE_STATUS_INVALID;
++    } else {
++        code = MOVIE_STATUS_FORMAT;
++    }
+     pthread_mutex_unlock(&g_movie_lock);
+     return code;
+ }
+@@ -2812,7 +2827,7 @@
+ static void movie_dec_slot_2(Cpu *c) { RET(decoder_configure(c)); }
+ static void movie_dec_slot_3(Cpu *c) { RET(decoder_register_events(c)); }
+ static void movie_dec_slot_4(Cpu *c) {
+-    RET(decoder_fill_output_format(ARG(0), 0u, ARG(1), false));
++    RET(decoder_fill_output_format(ARG(0), 0u, ARG(1), false, false, 0u));
+ }
+ static void movie_dec_slot_5(Cpu *c) {
+     uint32_t object = ARG(0);
+@@ -2860,11 +2875,7 @@
+     uint32_t media = ARG(3);
+     uint32_t status;
+ 
+-    if (buffer == 0u || media == 0u) {
+-        RET(MOVIE_STATUS_INVALID);
+-        return;
+-    }
+-    status = decoder_fill_output_format(object, index, media, true);
++    status = decoder_fill_output_format(object, index, media, true, true, buffer);
+     if (status != MOVIE_STATUS_OK) {
+         RET(status);
+         return;
+@@ -2872,5 +2883,5 @@
+     RET(decoder_get_output_buffer(c));
+ }
+ static void movie_dec_slot_18(Cpu *c) {
+-    RET(decoder_fill_output_format(ARG(0), ARG(1), ARG(2), true));
+-}
++    RET(decoder_fill_output_format(ARG(0), ARG(1), ARG(2), true, false, 0u));
++}
