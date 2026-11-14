@@ -1,0 +1,1428 @@
+{
+  "prerequisiteCommit": "b9a31be0434a13e289b8eb6d5e75ff5b6cee7780",
+  "paths": [
+    {
+      "path": "build/vita-aot-game/diagnostic-scene-v146",
+      "files": 18,
+      "bytes": 40054488
+    },
+    {
+      "path": "build/vita-aot-game/diagnostic-scene-v147",
+      "files": 18,
+      "bytes": 40054488
+    },
+    {
+      "path": "build/vita-aot-game/production-native-v146",
+      "files": 16,
+      "bytes": 167685470
+    },
+    {
+      "path": "build/vita-aot-game/production-native-v147",
+      "files": 16,
+      "bytes": 167685451
+    },
+    {
+      "path": "build/vita-aot-game/switch-1.4-v146",
+      "files": 1258,
+      "bytes": 330017371
+    },
+    {
+      "path": "build/vita-aot-game/switch-1.4-v147",
+      "files": 1258,
+      "bytes": 330018899
+    },
+    {
+      "path": "build/vita-avc-abi-probe-v1",
+      "files": 33,
+      "bytes": 909406
+    },
+    {
+      "path": "build/vita-avc-abi-probe-v10",
+      "files": 54,
+      "bytes": 1688539
+    },
+    {
+      "path": "build/vita-avc-abi-probe-v11",
+      "files": 56,
+      "bytes": 1724349
+    },
+    {
+      "path": "build/vita-avc-abi-probe-v12",
+      "files": 108,
+      "bytes": 2671469
+    },
+    {
+      "path": "build/vita-avc-abi-probe-v12b",
+      "files": 2,
+      "bytes": 28821
+    },
+    {
+      "path": "build/vita-avc-abi-probe-v13",
+      "files": 133,
+      "bytes": 3652910
+    },
+    {
+      "path": "build/vita-avc-abi-probe-v14",
+      "files": 58,
+      "bytes": 1979768
+    },
+    {
+      "path": "build/vita-avc-abi-probe-v15",
+      "files": 54,
+      "bytes": 1845452
+    },
+    {
+      "path": "build/vita-avc-abi-probe-v16/before-retained-owner-fix",
+      "files": 2,
+      "bytes": 172268
+    },
+    {
+      "path": "build/vita-avc-abi-probe-v16/partial-before-content-order",
+      "files": 2,
+      "bytes": 171659
+    },
+    {
+      "path": "build/vita-avc-abi-probe-v16/sdk-v1",
+      "files": 49,
+      "bytes": 945499
+    },
+    {
+      "path": "build/vita-avc-abi-probe-v16/source-before",
+      "files": 3,
+      "bytes": 166024
+    },
+    {
+      "path": "build/vita-avc-abi-probe-v2",
+      "files": 108,
+      "bytes": 2638108
+    },
+    {
+      "path": "build/vita-avc-abi-probe-v3",
+      "files": 44,
+      "bytes": 1483318
+    },
+    {
+      "path": "build/vita-avc-abi-probe-v4",
+      "files": 91,
+      "bytes": 3095613
+    },
+    {
+      "path": "build/vita-avc-abi-probe-v5",
+      "files": 45,
+      "bytes": 1548859
+    },
+    {
+      "path": "build/vita-avc-abi-probe-v6",
+      "files": 45,
+      "bytes": 1554375
+    },
+    {
+      "path": "build/vita-avc-abi-probe-v7",
+      "files": 45,
+      "bytes": 1567294
+    },
+    {
+      "path": "build/vita-avc-abi-probe-v8",
+      "files": 85,
+      "bytes": 2360894
+    },
+    {
+      "path": "build/vita-avc-abi-probe-v8b",
+      "files": 2,
+      "bytes": 55742
+    },
+    {
+      "path": "build/vita-avc-abi-probe-v9",
+      "files": 54,
+      "bytes": 1666105
+    },
+    {
+      "path": "build/vita-avc-content-v15-analysis",
+      "files": 7,
+      "bytes": 23552415
+    },
+    {
+      "path": "build/vita-avc-loop-probe-v1",
+      "files": 7,
+      "bytes": 188825
+    },
+    {
+      "path": "build/vita-first-native-release-v1/avc-abi-probe-before",
+      "files": 1,
+      "bytes": 1465
+    },
+    {
+      "path": "build/vita-vpk/avc-abi-probe-v1",
+      "files": 0,
+      "bytes": 0
+    },
+    {
+      "path": "build/vita-vpk/avc-abi-probe-v2",
+      "files": 1,
+      "bytes": 35858
+    },
+    {
+      "path": "build/vita-vpk/avc-loop-probe-v10",
+      "files": 1,
+      "bytes": 111235
+    },
+    {
+      "path": "build/vita-vpk/avc-loop-probe-v11",
+      "files": 1,
+      "bytes": 111451
+    },
+    {
+      "path": "build/vita-vpk/avc-loop-probe-v12",
+      "files": 1,
+      "bytes": 115125
+    },
+    {
+      "path": "build/vita-vpk/avc-loop-probe-v13",
+      "files": 1,
+      "bytes": 127931
+    },
+    {
+      "path": "build/vita-vpk/avc-loop-probe-v14",
+      "files": 1,
+      "bytes": 133523
+    },
+    {
+      "path": "build/vita-vpk/avc-loop-probe-v15",
+      "files": 1,
+      "bytes": 135102
+    },
+    {
+      "path": "build/vita-vpk/avc-loop-probe-v2",
+      "files": 1,
+      "bytes": 89477
+    },
+    {
+      "path": "build/vita-vpk/avc-loop-probe-v3",
+      "files": 1,
+      "bytes": 88879
+    },
+    {
+      "path": "build/vita-vpk/avc-loop-probe-v4",
+      "files": 1,
+      "bytes": 91515
+    },
+    {
+      "path": "build/vita-vpk/avc-loop-probe-v5",
+      "files": 1,
+      "bytes": 92247
+    },
+    {
+      "path": "build/vita-vpk/avc-loop-probe-v6",
+      "files": 1,
+      "bytes": 92851
+    },
+    {
+      "path": "build/vita-vpk/avc-loop-probe-v7",
+      "files": 1,
+      "bytes": 94547
+    },
+    {
+      "path": "build/vita-vpk/avc-loop-probe-v8",
+      "files": 1,
+      "bytes": 96073
+    },
+    {
+      "path": "build/vita-vpk/avc-loop-probe-v9",
+      "files": 1,
+      "bytes": 110917
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-abi-probe-before-v1",
+      "files": 5,
+      "bytes": 5064
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-abi-probe-delivery.md",
+      "files": 1,
+      "bytes": 3786
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-abi-probe-plan.md",
+      "files": 1,
+      "bytes": 3425
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-depth-cache-before-v8",
+      "files": 5,
+      "bytes": 5512
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-display-queue-before-v16",
+      "files": 5,
+      "bytes": 5211
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-draw-ladder-before-v7",
+      "files": 5,
+      "bytes": 5538
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-emulator-vita3k-capture-v1",
+      "files": 8,
+      "bytes": 24290
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-linked-bootstrap-before-v3",
+      "files": 5,
+      "bytes": 4298
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-linked-bootstrap-facts-v1",
+      "files": 9,
+      "bytes": 23135
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop-artifact-inspect-v1",
+      "files": 8,
+      "bytes": 18739
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop-before-v1",
+      "files": 5,
+      "bytes": 7038
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop-commit-v1",
+      "files": 5,
+      "bytes": 9059
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop-final-source-v2",
+      "files": 9,
+      "bytes": 13808
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop-fself-v1",
+      "files": 5,
+      "bytes": 1905
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop-preview-delivery.md",
+      "files": 1,
+      "bytes": 2410
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop-preview-plan.md",
+      "files": 1,
+      "bytes": 2234
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop-psv-capture-v10",
+      "files": 7,
+      "bytes": 296997
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop-psv-capture-v11",
+      "files": 7,
+      "bytes": 799365
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop-psv-capture-v12",
+      "files": 7,
+      "bytes": 790008
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop-psv-capture-v13",
+      "files": 7,
+      "bytes": 129025
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop-psv-capture-v14",
+      "files": 7,
+      "bytes": 163140
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop-psv-capture-v15",
+      "files": 7,
+      "bytes": 253739
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop-psv-capture-v2",
+      "files": 7,
+      "bytes": 7288
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop-psv-capture-v3",
+      "files": 7,
+      "bytes": 174954
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop-psv-capture-v4",
+      "files": 7,
+      "bytes": 296892
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop-psv-capture-v5",
+      "files": 6,
+      "bytes": 561328
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop-psv-capture-v5b",
+      "files": 7,
+      "bytes": 568548
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop-psv-capture-v6",
+      "files": 7,
+      "bytes": 186513
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop-psv-capture-v7",
+      "files": 7,
+      "bytes": 206966
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop-psv-capture-v8",
+      "files": 7,
+      "bytes": 1603311
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop-psv-capture-v9",
+      "files": 7,
+      "bytes": 310468
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop-review-before-v2",
+      "files": 7,
+      "bytes": 11317
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop-sdk-build-v1",
+      "files": 5,
+      "bytes": 2539
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop-sdk-build-v2",
+      "files": 5,
+      "bytes": 2539
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop-sdk-inspect-v2",
+      "files": 9,
+      "bytes": 42064
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop-source-review-v1",
+      "files": 8,
+      "bytes": 41979
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop-velf-v1",
+      "files": 5,
+      "bytes": 1914
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop-vpk-pack-v1",
+      "files": 5,
+      "bytes": 4419
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop03-artifact-inspect-v1",
+      "files": 6,
+      "bytes": 10098
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop03-commit-v1",
+      "files": 5,
+      "bytes": 7335
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop03-delivery.md",
+      "files": 1,
+      "bytes": 1571
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop03-fself-v1",
+      "files": 5,
+      "bytes": 1887
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop03-sdk-build-v1",
+      "files": 5,
+      "bytes": 2526
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop03-sdk-inspect-v1",
+      "files": 6,
+      "bytes": 5470
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop03-source-review-v1",
+      "files": 8,
+      "bytes": 10200
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop03-velf-v1",
+      "files": 5,
+      "bytes": 1896
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop03-vpk-pack-v1",
+      "files": 5,
+      "bytes": 4394
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop04-artifact-inspect-v1",
+      "files": 6,
+      "bytes": 12253
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop04-commit-v1",
+      "files": 5,
+      "bytes": 8338
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop04-delivery.md",
+      "files": 1,
+      "bytes": 2788
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop04-final-inspect-v2",
+      "files": 12,
+      "bytes": 22267
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop04-fself-v1",
+      "files": 5,
+      "bytes": 1887
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop04-fself-v2",
+      "files": 5,
+      "bytes": 1887
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop04-sdk-build-v1",
+      "files": 5,
+      "bytes": 2526
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop04-sdk-build-v2",
+      "files": 5,
+      "bytes": 2526
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop04-sdk-inspect-v1",
+      "files": 7,
+      "bytes": 11960
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop04-velf-v1",
+      "files": 5,
+      "bytes": 1896
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop04-velf-v2",
+      "files": 5,
+      "bytes": 1896
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop04-vpk-pack-v1",
+      "files": 5,
+      "bytes": 4398
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop05-artifact-inspect-v1",
+      "files": 6,
+      "bytes": 12028
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop05-commit-v1",
+      "files": 5,
+      "bytes": 6585
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop05-delivery.md",
+      "files": 1,
+      "bytes": 2231
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop05-fself-v1",
+      "files": 5,
+      "bytes": 1887
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop05-sdk-build-v1",
+      "files": 5,
+      "bytes": 2526
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop05-sdk-inspect-v1",
+      "files": 10,
+      "bytes": 21514
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop05-velf-v1",
+      "files": 5,
+      "bytes": 1896
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop05-vpk-pack-v1",
+      "files": 5,
+      "bytes": 4441
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop06-artifact-inspect-v1",
+      "files": 6,
+      "bytes": 11162
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop06-commit-v1",
+      "files": 5,
+      "bytes": 7241
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop06-delivery.md",
+      "files": 1,
+      "bytes": 3980
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop06-fself-v1",
+      "files": 5,
+      "bytes": 1887
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop06-sdk-build-v1",
+      "files": 5,
+      "bytes": 2526
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop06-sdk-inspect-v1",
+      "files": 11,
+      "bytes": 25883
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop06-velf-v1",
+      "files": 5,
+      "bytes": 1896
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop06-vpk-pack-v1",
+      "files": 5,
+      "bytes": 4402
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop07-artifact-inspect-v1",
+      "files": 6,
+      "bytes": 9334
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop07-commit-v1",
+      "files": 5,
+      "bytes": 8139
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop07-commit-v2",
+      "files": 5,
+      "bytes": 7014
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop07-delivery.md",
+      "files": 1,
+      "bytes": 3331
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop07-fself-v1",
+      "files": 5,
+      "bytes": 1887
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop07-sdk-build-v1",
+      "files": 5,
+      "bytes": 2526
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop07-sdk-inspect-v1",
+      "files": 10,
+      "bytes": 29160
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop07-velf-v1",
+      "files": 5,
+      "bytes": 2135
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop07-velf-v2",
+      "files": 5,
+      "bytes": 1896
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop07-vpk-pack-v1",
+      "files": 5,
+      "bytes": 4406
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop08-artifact-inspect-v1",
+      "files": 6,
+      "bytes": 9839
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop08-commit-v1",
+      "files": 5,
+      "bytes": 8068
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop08-delivery.md",
+      "files": 1,
+      "bytes": 4556
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop08-fself-v1",
+      "files": 5,
+      "bytes": 1887
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop08-sdk-build-v1",
+      "files": 5,
+      "bytes": 2525
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop08-sdk-build-v2",
+      "files": 5,
+      "bytes": 2526
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop08-sdk-inspect-v1",
+      "files": 5,
+      "bytes": 8233
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop08-sdk-inspect-v2",
+      "files": 12,
+      "bytes": 48559
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop08-velf-v1",
+      "files": 5,
+      "bytes": 1895
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop08-vpk-pack-v1",
+      "files": 5,
+      "bytes": 4378
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop09-artifact-inspect-v1",
+      "files": 6,
+      "bytes": 10553
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop09-commit-v1",
+      "files": 5,
+      "bytes": 6263
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop09-delivery.md",
+      "files": 1,
+      "bytes": 3974
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop09-fself-v1",
+      "files": 5,
+      "bytes": 1887
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop09-sdk-build-v1",
+      "files": 5,
+      "bytes": 2626
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop09-sdk-inspect-v2",
+      "files": 10,
+      "bytes": 64180
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop09-sdk-inspect-v3",
+      "files": 5,
+      "bytes": 11177
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop09-sdk-inspect-v4",
+      "files": 11,
+      "bytes": 75694
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop09-velf-v1",
+      "files": 5,
+      "bytes": 1896
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop09-vpk-pack-v1",
+      "files": 5,
+      "bytes": 4359
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop10-artifact-inspect-v1",
+      "files": 6,
+      "bytes": 10195
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop10-commit-v1",
+      "files": 5,
+      "bytes": 6263
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop10-delivery.md",
+      "files": 1,
+      "bytes": 3255
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop10-fself-v1",
+      "files": 5,
+      "bytes": 1893
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop10-sdk-build-v1",
+      "files": 5,
+      "bytes": 2630
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop10-sdk-inspect-v1",
+      "files": 9,
+      "bytes": 44660
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop10-velf-v1",
+      "files": 5,
+      "bytes": 1904
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop10-vpk-pack-v1",
+      "files": 5,
+      "bytes": 4446
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop11-artifact-inspect-v1",
+      "files": 11,
+      "bytes": 30373
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop11-commit-v1",
+      "files": 5,
+      "bytes": 8357
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop11-commit-v2",
+      "files": 5,
+      "bytes": 7625
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop11-delivery.md",
+      "files": 1,
+      "bytes": 3734
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop11-fself-v1",
+      "files": 5,
+      "bytes": 1893
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop11-sdk-build-v1",
+      "files": 5,
+      "bytes": 2630
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop11-velf-v1",
+      "files": 5,
+      "bytes": 1904
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop11-vpk-pack-v1",
+      "files": 5,
+      "bytes": 4414
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop12-artifact-inspect-v1",
+      "files": 14,
+      "bytes": 83320
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop12-before-v1",
+      "files": 5,
+      "bytes": 9644
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop12-before-v2",
+      "files": 5,
+      "bytes": 4324
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop12-commit-v1",
+      "files": 5,
+      "bytes": 8625
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop12-delivery.md",
+      "files": 1,
+      "bytes": 4201
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop12-fself-v1",
+      "files": 5,
+      "bytes": 1893
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop12-sdk-build-v1",
+      "files": 5,
+      "bytes": 2630
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop12-sdk-build-v2",
+      "files": 5,
+      "bytes": 2630
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop12-velf-v1",
+      "files": 5,
+      "bytes": 1904
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop12-vpk-pack-v1",
+      "files": 5,
+      "bytes": 4378
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop12b-before-v1",
+      "files": 5,
+      "bytes": 4691
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop13-artifact-inspect-v1",
+      "files": 6,
+      "bytes": 16068
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop13-commit-v1",
+      "files": 5,
+      "bytes": 9387
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop13-delivery.md",
+      "files": 1,
+      "bytes": 3437
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop13-fself-v1",
+      "files": 5,
+      "bytes": 1893
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop13-sdk-build-v1",
+      "files": 5,
+      "bytes": 1991
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop13-sdk-build-v2",
+      "files": 5,
+      "bytes": 2630
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop13-sdk-build-v3",
+      "files": 5,
+      "bytes": 2629
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop13-sdk-inspect-v1",
+      "files": 22,
+      "bytes": 542366
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop13-sdk-inspect-v2",
+      "files": 26,
+      "bytes": 558348
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop13-velf-v1",
+      "files": 5,
+      "bytes": 1904
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop13-vpk-pack-v1",
+      "files": 5,
+      "bytes": 4195
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop14-artifact-inspect-v1",
+      "files": 6,
+      "bytes": 13480
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop14-commit-v1",
+      "files": 5,
+      "bytes": 6951
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop14-delivery.md",
+      "files": 1,
+      "bytes": 2513
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop14-fself-v1",
+      "files": 5,
+      "bytes": 1893
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop14-sdk-build-v1",
+      "files": 5,
+      "bytes": 2630
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop14-sdk-inspect-v1",
+      "files": 21,
+      "bytes": 423314
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop14-velf-v1",
+      "files": 5,
+      "bytes": 1904
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop14-vpk-pack-v1",
+      "files": 5,
+      "bytes": 4194
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop15-artifact-inspect-v1",
+      "files": 7,
+      "bytes": 13790
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop15-commit-v1",
+      "files": 5,
+      "bytes": 6998
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop15-delivery.md",
+      "files": 1,
+      "bytes": 2656
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop15-fself-v1",
+      "files": 5,
+      "bytes": 1893
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop15-sdk-build-v1",
+      "files": 5,
+      "bytes": 2630
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop15-sdk-inspect-v1",
+      "files": 11,
+      "bytes": 200165
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop15-velf-v1",
+      "files": 5,
+      "bytes": 1904
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop15-vpk-pack-v1",
+      "files": 5,
+      "bytes": 4198
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop16-artifact-inspect-v1",
+      "files": 6,
+      "bytes": 14354
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop16-commit-v1",
+      "files": 5,
+      "bytes": 8487
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop16-delivery.md",
+      "files": 1,
+      "bytes": 2975
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop16-fself-v1",
+      "files": 5,
+      "bytes": 1893
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop16-sdk-build-v1",
+      "files": 5,
+      "bytes": 2630
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop16-sdk-build-v2",
+      "files": 5,
+      "bytes": 2630
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop16-sdk-inspect-v1",
+      "files": 15,
+      "bytes": 363998
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop16-velf-v1",
+      "files": 5,
+      "bytes": 1904
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loop16-vpk-pack-v1",
+      "files": 5,
+      "bytes": 4244
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loopgate-before-v9",
+      "files": 5,
+      "bytes": 6942
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-looporder-before-v10",
+      "files": 5,
+      "bytes": 7359
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-loopp11-before",
+      "files": 5,
+      "bytes": 8407
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-picture-before-v15",
+      "files": 5,
+      "bytes": 4707
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-playback-before-v14",
+      "files": 5,
+      "bytes": 7016
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-playback-repair-audio-before-correction-v13",
+      "files": 5,
+      "bytes": 4099
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-playback-repair-before-v13",
+      "files": 5,
+      "bytes": 6430
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-playback-repair-before-wording-fix-v13",
+      "files": 5,
+      "bytes": 4668
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-playback-repair-main-before-batch-fix-v13",
+      "files": 5,
+      "bytes": 4260
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-playback-repair-main-before-correction-v13",
+      "files": 5,
+      "bytes": 3956
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-playback-repair-partial-header-v13",
+      "files": 5,
+      "bytes": 4032
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-playback-repair-research-v13",
+      "files": 10,
+      "bytes": 24590
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-playback-review-fix-before-v13",
+      "files": 8,
+      "bytes": 19766
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-presenter-gates-before-v6",
+      "files": 5,
+      "bytes": 4972
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-probe-artifact-inspect-v1",
+      "files": 6,
+      "bytes": 14303
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-probe-assets-v1",
+      "files": 6,
+      "bytes": 10686
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-probe-builder-before-v2",
+      "files": 6,
+      "bytes": 6753
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-probe-c-fix-review-v2",
+      "files": 7,
+      "bytes": 21225
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-probe-commit-v1",
+      "files": 5,
+      "bytes": 10115
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-probe-first-c-review-v1",
+      "files": 6,
+      "bytes": 6634
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-probe-fself-v1",
+      "files": 5,
+      "bytes": 1883
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-probe-pack-before-v1",
+      "files": 6,
+      "bytes": 5838
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-probe-psv-capture-v1",
+      "files": 7,
+      "bytes": 5543
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-probe-review-before-v2",
+      "files": 7,
+      "bytes": 13880
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-probe-sdk-build-v1",
+      "files": 5,
+      "bytes": 2394
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-probe-sdk-inspect-v1",
+      "files": 5,
+      "bytes": 9654
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-probe-sdk-inspect-v2",
+      "files": 11,
+      "bytes": 32879
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-probe-sfo-before-v1",
+      "files": 6,
+      "bytes": 9051
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-probe-velf-v1",
+      "files": 5,
+      "bytes": 1893
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-probe-vpk-pack-v1",
+      "files": 5,
+      "bytes": 2818
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-probe-vpk-pack-v2",
+      "files": 5,
+      "bytes": 4685
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-probe02-sdk-build-v1",
+      "files": 5,
+      "bytes": 2396
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-prog-block-before-v8b",
+      "files": 5,
+      "bytes": 6508
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-program-alignment-before-v5",
+      "files": 5,
+      "bytes": 5061
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-store-asc-before-v2",
+      "files": 6,
+      "bytes": 7000
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-store-asc-diagnosis-v1",
+      "files": 6,
+      "bytes": 13780
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-v13-abc-source-check",
+      "files": 6,
+      "bytes": 10624
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-v13-before-inner-log-gate",
+      "files": 5,
+      "bytes": 4002
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-v14-abc-source-check",
+      "files": 6,
+      "bytes": 8218
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-v15-abc-source-check",
+      "files": 6,
+      "bytes": 8413
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-v15-analysis-before-fix1",
+      "files": 5,
+      "bytes": 3841
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-v15-content-interpretation-v1",
+      "files": 7,
+      "bytes": 819067
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-v15-offline-content-v1",
+      "files": 5,
+      "bytes": 2407
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-v15-offline-content-v2",
+      "files": 5,
+      "bytes": 2156
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-v15-report-provenance",
+      "files": 7,
+      "bytes": 9888
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-v16-abc-source-check",
+      "files": 6,
+      "bytes": 8116
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-v16-before-retained-owner-fix",
+      "files": 5,
+      "bytes": 4231
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-v16-partial-before-content-order",
+      "files": 5,
+      "bytes": 3967
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-v8-premise-correction-v1",
+      "files": 5,
+      "bytes": 5293
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-visible-tests-before-v4",
+      "files": 5,
+      "bytes": 5015
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-visible-tests-disk-capture-v4",
+      "files": 9,
+      "bytes": 28924
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-visible-wording-before-v4",
+      "files": 7,
+      "bytes": 9581
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/native-aac-info-archive-v147",
+      "files": 5,
+      "bytes": 2127
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/native-aac-info-diagnostic-link-v147",
+      "files": 5,
+      "bytes": 2250
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/native-aac-info-production-link-v147",
+      "files": 5,
+      "bytes": 2140
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/native-aac-module-archive-v146",
+      "files": 5,
+      "bytes": 2126
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/native-aac-module-diagnostic-link-v146",
+      "files": 5,
+      "bytes": 2252
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/native-aac-module-production-link-v146",
+      "files": 5,
+      "bytes": 2142
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/runtime-log-reset-build-inspect-v2/implementation.md",
+      "files": 1,
+      "bytes": 2074
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/runtime-log-reset-build-inspect-v2/correction.md",
+      "files": 1,
+      "bytes": 1422
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/runtime-log-reset-build-inspect-v2/review.md",
+      "files": 1,
+      "bytes": 3312
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/runtime-log-reset-build-inspect-v2/aot_main.c.diff",
+      "files": 1,
+      "bytes": 6876
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/runtime-log-reset-build-inspect-v2/avc_probe_main.c.diff",
+      "files": 1,
+      "bytes": 2901
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/runtime-log-reset-build-inspect-v2/trace.c.diff",
+      "files": 1,
+      "bytes": 10298
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/runtime-log-reset-build-inspect-v2/trace.h.diff",
+      "files": 1,
+      "bytes": 3317
+    }
+  ],
+  "pathCount": 279,
+  "files": 4995,
+  "logicalBytes": 1143666482,
+  "fullLocalManifestSHA256": "b41cd4eac151d4b2fd42704545bde4c76b98cb2a4b23edc2f1541ba7228a6972",
+  "keep": [
+    "references",
+    "debug",
+    "build/vita-vpk/experimental-v105/MHGU-Scene64.vpk",
+    "build/vita-vpk/avc-loop-probe-v16",
+    "build/vita-avc-abi-probe-v16/sdk-v2",
+    "build/vita-avc-abi-probe-v16/self-v1",
+    "build/vita-first-native-release-v1/avc-abi-probe-assets-v1",
+    "build/vita-aot-game/switch-1.4-v148",
+    "build/vita-aot-game/production-native-v148",
+    "build/vita-aot-game/diagnostic-scene-v148",
+    "docs/evidence/vita-first-native-release-v1/avc-accepted-v16-capture-v1",
+    "docs/evidence/vita-first-native-release-v1/avc-accepted-v16-summary-v1",
+    "docs/evidence/vita-first-native-release-v1/avc-public-client-v1",
+    "docs/evidence/vita-first-native-release-v1/avc-public-drain-v1",
+    "build/vita-vpk/cg-playback-current",
+    "build/vita-cg-mainline-resume-v1",
+    "build/vita-aot-game/switch-1.4-v149",
+    "build/vita-aot-game/production-native-v149",
+    "build/vita-aot-game/diagnostic-scene-v149",
+    "docs/native-movie-playback.md",
+    "docs/mainline-resume.md"
+  ],
+  "noGitHistoryRewrite": true
+}
