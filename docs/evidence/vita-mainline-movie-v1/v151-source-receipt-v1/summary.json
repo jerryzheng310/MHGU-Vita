@@ -1,0 +1,107 @@
+{
+  "compiledSources": [
+    {
+      "path": "src/aot/hle/movie.c",
+      "bytes": 150409,
+      "sha256": "d410ad501540dc087c013053cc3b5713a6eb0144d1ef90d574605862a4ab9995",
+      "mtime_ns": 1794670679414783711
+    },
+    {
+      "path": "src/platform/vita/native_avc.c",
+      "bytes": 41354,
+      "sha256": "d733c7f37598d391431e9fab9fbad7b8a81904eefb5fe12b8a02ddb40d63ca2d",
+      "mtime_ns": 1794660050552109978
+    },
+    {
+      "path": "src/platform/vita/native_avc.h",
+      "bytes": 21278,
+      "sha256": "9f3cda6149b00afc0bddb734ee391a82bb540f3702e1047f5de1774df14aeaec",
+      "mtime_ns": 1794663139168015169
+    },
+    {
+      "path": "src/platform/vita/movie_video.c",
+      "bytes": 34419,
+      "sha256": "4c5378c6b38bdea8ffd6d86a905c134318553fd656b939a89aec233dd4320182",
+      "mtime_ns": 1794663054333017773
+    },
+    {
+      "path": "src/platform/vita/movie_video.h",
+      "bytes": 11819,
+      "sha256": "2d56bcdd83b3d536e8add7059a96df748f9d933cc0a7f91bac6ef06cfeb5a9f3",
+      "mtime_ns": 1794663014845018985
+    },
+    {
+      "path": "tools/vita/gen_game.py",
+      "bytes": 88686,
+      "sha256": "f426719013998039813f042d27cda1c7e003a51103a644678f5be4ecce98058b",
+      "mtime_ns": 1794663720545997323
+    }
+  ],
+  "HLEEditHistory": {
+    "before": {
+      "path": "src/aot/hle/movie.c",
+      "bytes": 116118,
+      "sha256": "0666cf9f8031c5af980315910e7072aa8e8ce647137584156a7f85a21b97f649",
+      "mtime_ns": 1794539731071803345,
+      "snapshot": "build/vita-mainline-movie-v1/movie-hle-video-before-v1/movie.c",
+      "GO": "one precise multi-hunk edit in movie.c only: real AVC(1,4,1) flags0 video path via MovieVideo, source-directory by-value identity, real guest input and caller-provided output copies, normalized NV12 metadata and held native leases until explicit Release/cleanup; repair PCM GetOutputBuffer destination semantics and GetOutputBufferSize exact channel-count formula using original evidence, no PCM decoding algorithm/data changes; no EOS/async/renderer/allocator/WIP edits or fake video flags."
+    },
+    "partial": {
+      "path": "src/aot/hle/movie.c",
+      "bytes": 149015,
+      "sha256": "ac36e570df5eb4b69fbbd8cd618aa1e5856c5e15c1012a6094ee2fa29afdde4f",
+      "mtime_ns": 1794665588100939996,
+      "snapshot": "build/vita-mainline-movie-v1/movie-hle-partial-before-init-v1/movie.c.actual",
+      "partialDiff": "build/vita-mainline-movie-v1/movie-hle-partial-before-init-v1/partial.diff",
+      "partialDiffSHA": "ea03ee9c84800d06d869c8c74a9c3adf4b04a4475e873d2e248c180f57e73e94",
+      "reportedState": "43/44 initial HLE edit hunks applied; one status/video_info/directory initialization hunk was ambiguous and rejected",
+      "policy": "retain actual partial disk state and original before snapshot; no rollback/replay/reclassification; no GO until parent reads unique configure context"
+    },
+    "appliedHunks": 43,
+    "requestedHunks": 44,
+    "correction": "unique configure context adds only3 initialization statements, verified actual delta",
+    "correctedSourceSHA": "42f22e00c45613364d7a9adf6b26851efaf58ddda9318df6b80ddd24d97722f7",
+    "reviewFixSnapshot": "build/vita-mainline-movie-v1/movie-hle-before-review-fixes-v1/manifest.json",
+    "rollbackOrReplay": false
+  },
+  "parentAuthorizationShellFailure": {
+    "rc": 2,
+    "state": "shell-syntax-error-before-evidence-launch",
+    "reason": "parent inline quoting of C char literal broke outer shell quote",
+    "v1DirectoryExists": false,
+    "sourceRecheckedUnchanged": true,
+    "notSDKOrCodeFailure": true
+  },
+  "reviewBoundaryDeviation": {
+    "run": "042e18b5-7c10-4277-a2d2-c9454bf3aca4",
+    "actualBashCalls": [
+      {
+        "command": "wc -l build/vita-mainline-movie-v1/movie-hle-review-before-v1/source.diff build/vita-mainline-movie-v1/movie-hle-review-before-v1/src/aot/hle/movie.c src/aot/hle/movie.c",
+        "timeout": 10
+      }
+    ],
+    "violation": "commands were explicitly forbidden; reviewer acknowledged wc-l was outside allowed tool boundary; not reclassified compliant",
+    "reportedRepositoryWrites": false,
+    "sourceSHARechecked": true
+  },
+  "reviewClosure": {
+    "resourceLifecycle": "bcd0f23d PASS",
+    "bufferOriginalReview": "042e18b5 blockers MIME/event/flush",
+    "corrections": "fresh GO, raw MIME distinct/nonnull events refused/held AAC Flush STATE/unused removed",
+    "followup": "f99307ac partial targeted confirmation plus parent direct read of registration/slot17/MIME assertions; no blanket independent review claim"
+  },
+  "validation": {
+    "archiveObjects": 420,
+    "zeroCompilerWarnings": true,
+    "productionAndDiagnosticLinkRc": 0,
+    "diagnosticSHAUnchanged": true
+  },
+  "limits": {
+    "deviceRun": false,
+    "noNewVPK": true,
+    "gameReady": false,
+    "guestEOSConnected": false,
+    "guestCallbacksImplemented": false,
+    "originalRendererConnected": false
+  }
+}

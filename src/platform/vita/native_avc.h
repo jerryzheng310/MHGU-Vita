@@ -3,12 +3,14 @@
  * SCOPE
  *   One real hardware AVC decoder for the accepted movie stream shape:
  *   Annex B access units whose SPS describes 960x544 coded (visible 960x540)
- *   H.264 with four reference frames and one stream.  RGBA8888 is the SDK
- *   output format requested here, not an SPS field.  The provider rejects any
- *   other caller capacity or SDK readback rather than silently reconfiguring
- *   it.  It does
- *   not claim NV12/YUV, scaling, cropping new streams, multi-stream,
- *   multi-slice policy, B-frame reordering, or general H.264 support.
+ *   H.264 with four reference frames and one stream.  Two explicit SDK output
+ *   profiles are offered: RGBA8888 through native_avc_open and NV12-style
+ *   YUV420_PACKED_RASTER through native_avc_open_nv12.  Neither is an SPS
+ *   field; the provider rejects any other caller capacity or SDK readback
+ *   rather than silently reconfiguring it.  It does not claim scaling,
+ *   cropping new streams, multi-stream, multi-slice policy, B-frame reordering,
+ *   or general H.264 support, and the NV12 profile is not claimed as
+ *   device-validated or guest-integrated here.
  *
  *   The provider owns the real SceVideodec/SceAvcdec calls:
  *   Init -> Query -> DPB allocation -> Create -> Decode/Stop -> Delete -> Term.
@@ -44,8 +46,12 @@
  *   evidence it owns.
  *
  * FOUR REAL OUTPUT SLOTS / LEASES
- *   Four 2 MiB PHYCONT_NC output blocks, each 4096-byte guard + 960x544 RGBA
- *   payload + 4096-byte guard, are kept for the whole open.  Every Decode/Stop
+ *   Four 2 MiB PHYCONT_NC output blocks, each 4096-byte guard + 2,088,960-byte
+ *   payload area + 4096-byte guard, are kept for the whole open.  RGBA uses
+ *   the whole payload area; the NV12 profile uses the first 783,360 bytes (Y
+ *   at 0, interleaved UV at 522,240) and leaves the remaining capacity
+ *   unused.  Both guards stay at the real 2 MiB allocation boundaries.  Every
+ *   Decode/Stop
  *   call declares numOfElm == 1 and points at exactly one real free slot.
  *   A successful SDK output is returned as a lease: NativeAvcFrame carries the
  *   opaque slot/generation token and the real payload address.  The provider
@@ -144,14 +150,30 @@
 #define NATIVE_AVC_REF_FRAMES 4u
 #define NATIVE_AVC_STREAMS 1u
 
-/* Accepted output layout: 4096 guard + 960x544 RGBA8888 + 4096 guard = 2 MiB.
- * This is the accepted probe layout, not an SDK-declared block size. */
+/* Slot capacity: 4096 guard + 2,088,960-byte payload area + 4096 guard =
+ * exactly 2 MiB.  This is the accepted probe layout, not an SDK-declared
+ * block size.  The payload area and guard positions do not change with the
+ * output profile. */
 #define NATIVE_AVC_GUARD_BYTES 4096u
 #define NATIVE_AVC_PIXEL_BYTES 4u
 #define NATIVE_AVC_FRAME_BYTES \
     (NATIVE_AVC_CODED_WIDTH * NATIVE_AVC_CODED_HEIGHT * NATIVE_AVC_PIXEL_BYTES)
 #define NATIVE_AVC_OUT_BLOCK_BYTES (2u * 1024u * 1024u)
 #define NATIVE_AVC_OUT_SLOTS 4u
+
+/* Explicit NV12-style profile (SCE_AVCDEC_PIXELFORMAT_YUV420_PACKED_RASTER):
+ * 960-byte stride (16-aligned), Y plane 960x544 = 522,240 bytes at offset 0,
+ * then interleaved U/V for 960x272 at offset 522,240 (U at offset 0, V at
+ * offset 1, step 2).  Coded height 544 is the layout/pitch height; the visible
+ * 960x540 comes only from the SDK crop readback.  Used payload is 783,360
+ * bytes, not the 2,088,960-byte slot capacity. */
+#define NATIVE_AVC_NV12_STRIDE NATIVE_AVC_CODED_WIDTH
+#define NATIVE_AVC_NV12_Y_BYTES \
+    (NATIVE_AVC_NV12_STRIDE * NATIVE_AVC_CODED_HEIGHT)
+#define NATIVE_AVC_NV12_UV_OFFSET NATIVE_AVC_NV12_Y_BYTES
+#define NATIVE_AVC_NV12_FRAME_BYTES \
+    (NATIVE_AVC_NV12_Y_BYTES + \
+     NATIVE_AVC_NV12_STRIDE * (NATIVE_AVC_CODED_HEIGHT / 2u))
 
 /* Local bounded guard check: the first and last 64 bytes of each 4096-byte
  * guard.  It is deliberately not a claim that all 8 KiB of guard were read. */
@@ -218,14 +240,22 @@ typedef enum NativeAvcStage {
  * must be passed back unchanged to release_frame.  generation is a
  * process-lifetime monotonic lease id: it is never reset by open/close and
  * never wraps, so a token stays unique across all opens in the process.
- * data/data_bytes describe the whole real 960x544 RGBA8888 payload stored in
- * the owned slot; the GPU owner must map exactly that range, not the guards.
- * The caller must treat
+ * data points at the payload base.  data_bytes is the used payload for this
+ * context's profile, not the slot capacity: RGBA8888 2,088,960 bytes;
+ * YUV420_PACKED_RASTER 783,360 bytes (Y 960x544 at data+0, interleaved U/V
+ * 960x272 at data+522,240 with U at offset 0 and V at offset 1, step 2).  For
+ * RGBA8888, data_bytes (2,088,960) is already 4096-byte aligned.  For this NV12
+ * profile only, an external GPU owner maps round_up(data_bytes, 4096) =
+ * 786,432 bytes; that extent stays inside the 2,088,960-byte payload area
+ * (NATIVE_AVC_FRAME_BYTES) and never covers either 4096-byte guard.  Mapping
+ * ownership, Finish and unmap remain the caller's responsibility, and this
+ * provider still performs no GXM mapping.  The caller must treat
  * data as read-only; the provider never writes a leased payload.  frame_width/
  * height are the SDK's coded readback (960x544); visible_width/height are
  * computed from horizontalSize/verticalSize and crop and are 960x540 for the
- * accepted stream.  All other fields are raw SDK readback.  No PTS conversion
- * is done. */
+ * accepted stream, never the coded 544.  frame_pitch is the SDK pixel stride
+ * (960 for both profiles).  All other fields are raw SDK readback.  No PTS
+ * conversion is done. */
 typedef struct NativeAvcFrame {
     uint32_t slot;
     uint64_t generation;
@@ -301,6 +331,16 @@ typedef struct NativeAvcStatus {
  * cleanup failure are both kept in status. */
 NativeAvcResult native_avc_open(NativeAvc **out_avc, uint32_t max_au_bytes,
                                 NativeAvcStatus *status);
+
+/* Open the same single real decoder with the explicit NV12-style SDK output
+ * profile (SCE_AVCDEC_PIXELFORMAT_YUV420_PACKED_RASTER).  Lifetime, caller
+ * capacity, four slots/guards, ownership, failure and retry rules are exactly
+ * those of native_avc_open; only the output metadata and used payload bytes
+ * differ (see NativeAvcFrame).  No CPU CSC and no full-frame copy are done.
+ * This profile is not claimed as device-validated or guest-integrated. */
+NativeAvcResult native_avc_open_nv12(NativeAvc **out_avc,
+                                     uint32_t max_au_bytes,
+                                     NativeAvcStatus *status);
 
 /* Submit one original complete Annex B AU.  On OK, *produced is 1 and
  * out_frame is one real lease, or *produced is 0 when the SDK returned rc==0

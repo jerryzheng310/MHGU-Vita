@@ -16,9 +16,12 @@
  * library; ALREADY_INITIALIZED is a failure here, not a borrowed success.
  *
  * Four 2 MiB PHYCONT_NC output slots keep the accepted probe's layout:
- * 4096-byte canary guard + 960x544 RGBA8888 + 4096-byte canary guard.  A slot
- * is prepared with guard/canary and public picture metadata, but its 2 MiB
- * payload is never cleared, copied or scanned.  Each Decode/Stop call declares
+ * 4096-byte canary guard + 2,088,960-byte payload area + 4096-byte canary
+ * guard.  RGBA8888 uses the whole payload area; the explicit NV12-style
+ * profile uses 783,360 bytes from the payload base and leaves the rest of the
+ * capacity untouched.  Guards stay at the real 2 MiB allocation boundaries.
+ * A slot is prepared with guard/canary and profile-selected public picture
+ * metadata, but its payload is never cleared, copied or scanned.  Each Decode/Stop call declares
  * numOfElm == 1 and exactly one free slot.  After the SDK call the returned
  * array, picture pointers, payload boundary, public frame fields and a bounded
  * short guard window are checked.  Only a fully valid SDK output becomes a
@@ -59,7 +62,15 @@ static_assert(NATIVE_AVC_FRAME_BYTES % 4u == 0u,
               "RGBA frame must be 32-bit word addressable");
 static_assert((NATIVE_AVC_GUARD_BYTES * 2u + NATIVE_AVC_FRAME_BYTES) ==
                   NATIVE_AVC_OUT_BLOCK_BYTES,
-              "one output block must be two guards plus one RGBA frame");
+              "one output block must be two guards plus the payload area");
+static_assert(NATIVE_AVC_CODED_HEIGHT % 2u == 0u,
+              "NV12 chroma rows require an even coded height");
+static_assert(NATIVE_AVC_NV12_STRIDE % 16u == 0u,
+              "public-client NV12 pitch alignment is 16 bytes");
+static_assert(NATIVE_AVC_NV12_UV_OFFSET % 2u == 0u,
+              "NV12 interleaved UV must start on a macro-pixel boundary");
+static_assert(NATIVE_AVC_NV12_FRAME_BYTES <= NATIVE_AVC_FRAME_BYTES,
+              "NV12 used bytes must fit the unchanged slot payload area");
 static_assert(NATIVE_AVC_GUARD_CHECK_BYTES % 4u == 0u,
               "short guard window must be word sized");
 static_assert(NATIVE_AVC_GUARD_CHECK_BYTES <= NATIVE_AVC_GUARD_BYTES,
@@ -103,6 +114,8 @@ struct NativeAvc {
     uint8_t *es;
     uint32_t es_capacity;
     uint32_t max_au_bytes;
+    uint32_t output_pixel_type; /* selected SDK output profile */
+    uint32_t used_frame_bytes;  /* profile payload bytes, not slot capacity */
     uint32_t free_mask;
     int library_owner;
     int decoder_created;
@@ -274,6 +287,20 @@ static void guard_fill(void *addr)
     }
 }
 
+/* Only the two explicit profiles are accepted.  The result is the used
+ * payload byte count, never the unchanged 2 MiB slot capacity. */
+static uint32_t profile_frame_bytes(uint32_t pixel_type)
+{
+    if (pixel_type == (uint32_t)SCE_AVCDEC_PIXELFORMAT_RGBA8888) {
+        return NATIVE_AVC_FRAME_BYTES;
+    }
+    if (pixel_type ==
+        (uint32_t)SCE_AVCDEC_PIXELFORMAT_YUV420_PACKED_RASTER) {
+        return NATIVE_AVC_NV12_FRAME_BYTES;
+    }
+    return 0u;
+}
+
 static int slot_memory_ok(const NativeAvcSlot *slot)
 {
     const uint8_t *base;
@@ -296,17 +323,28 @@ static int slot_memory_ok(const NativeAvcSlot *slot)
 
 /* Reset guards and public picture metadata for a free slot.  The payload is
  * deliberately untouched: no 2 MiB memset/copy/scan is part of a decode. */
-static int slot_prepare(NativeAvcSlot *slot)
+static int slot_prepare(NativeAvc *avc, NativeAvcSlot *slot)
 {
+    uint32_t pixel_type = avc->output_pixel_type;
+
     if (slot->leased || !slot_memory_ok(slot)) {
         return 0;
     }
+    if (pixel_type != (uint32_t)SCE_AVCDEC_PIXELFORMAT_RGBA8888 &&
+        pixel_type !=
+            (uint32_t)SCE_AVCDEC_PIXELFORMAT_YUV420_PACKED_RASTER) {
+        return 0;
+    }
+    if (avc->used_frame_bytes != profile_frame_bytes(pixel_type)) {
+        return 0;
+    }
     guard_fill(slot->block.base);
+    /* The second guard is at the unchanged 2 MiB block boundary; only the
+     * used prefix of the payload area differs by profile. */
     guard_fill(slot->payload + NATIVE_AVC_FRAME_BYTES);
     memset(&slot->pic, 0, sizeof slot->pic);
     slot->pic.size = (uint32_t)sizeof(SceAvcdecPicture);
-    slot->pic.frame.pixelType =
-        (uint32_t)SCE_AVCDEC_PIXELFORMAT_RGBA8888;
+    slot->pic.frame.pixelType = pixel_type;
     slot->pic.frame.framePitch = NATIVE_AVC_CODED_WIDTH;
     slot->pic.frame.frameWidth = NATIVE_AVC_CODED_WIDTH;
     slot->pic.frame.frameHeight = NATIVE_AVC_CODED_HEIGHT;
@@ -333,7 +371,7 @@ static int slot_acquire(NativeAvc *avc, uint32_t *index)
         if ((avc->free_mask & bit) == 0u) {
             continue;
         }
-        if (!slot_prepare(&avc->slots[i])) {
+        if (!slot_prepare(avc, &avc->slots[i])) {
             return -1;
         }
         avc->free_mask &= ~bit;
@@ -399,9 +437,12 @@ static int slot_guard_ok(const NativeAvcSlot *slot)
 
 /* Validate the real SDK readback and fill the raw public fields.  slot and
  * generation are filled only after this succeeds. */
-static int picture_meta_ok(const NativeAvcSlot *slot, NativeAvcFrame *out)
+static int picture_meta_ok(const NativeAvc *avc, const NativeAvcSlot *slot,
+                           NativeAvcFrame *out)
 {
     const SceAvcdecPicture *pic = &slot->pic;
+    uint32_t expected_pixel_type;
+    uint32_t expected_bytes;
     uint32_t left;
     uint32_t right;
     uint32_t top;
@@ -412,6 +453,13 @@ static int picture_meta_ok(const NativeAvcSlot *slot, NativeAvcFrame *out)
     if (!slot_memory_ok(slot)) {
         return 0;
     }
+    expected_pixel_type = avc->output_pixel_type;
+    expected_bytes = avc->used_frame_bytes;
+    if (expected_bytes == 0u ||
+        expected_bytes != profile_frame_bytes(expected_pixel_type) ||
+        expected_bytes > NATIVE_AVC_FRAME_BYTES) {
+        return 0;
+    }
     if (pic->frame.pPicture[0] != (void *)slot->payload ||
         pic->frame.pPicture[1] != NULL) {
         return 0;
@@ -420,8 +468,7 @@ static int picture_meta_ok(const NativeAvcSlot *slot, NativeAvcFrame *out)
         return 0;
     }
     if (pic->size != (uint32_t)sizeof(SceAvcdecPicture) ||
-        pic->frame.pixelType !=
-            (uint32_t)SCE_AVCDEC_PIXELFORMAT_RGBA8888 ||
+        pic->frame.pixelType != expected_pixel_type ||
         pic->frame.framePitch != NATIVE_AVC_CODED_WIDTH ||
         pic->frame.frameWidth != NATIVE_AVC_CODED_WIDTH ||
         pic->frame.frameHeight != NATIVE_AVC_CODED_HEIGHT ||
@@ -450,7 +497,7 @@ static int picture_meta_ok(const NativeAvcSlot *slot, NativeAvcFrame *out)
     }
 
     out->data = slot->payload;
-    out->data_bytes = NATIVE_AVC_FRAME_BYTES;
+    out->data_bytes = expected_bytes;
     out->pixel_type = pic->frame.pixelType;
     out->frame_pitch = pic->frame.framePitch;
     out->frame_width = pic->frame.frameWidth;
@@ -519,7 +566,7 @@ static NativeAvcResult call_finish_frame(NativeAvc *avc, uint32_t index,
         *produced = 0u;
         return set_status(status, NATIVE_AVC_OK, NATIVE_AVC_STAGE_NONE, 0);
     }
-    if (!picture_meta_ok(&avc->slots[index], out)) {
+    if (!picture_meta_ok(avc, &avc->slots[index], out)) {
         avc->fatal = 1;
         slot_unreserve(avc, index);
         *produced = 0u;
@@ -649,8 +696,9 @@ static uint32_t annexb_prefix_len(const uint8_t *bytes, uint32_t size)
     return 0u;
 }
 
-NativeAvcResult native_avc_open(NativeAvc **out_avc, uint32_t max_au_bytes,
-                                NativeAvcStatus *status)
+static NativeAvcResult open_common(NativeAvc **out_avc, uint32_t max_au_bytes,
+                                   uint32_t pixel_type,
+                                   NativeAvcStatus *status)
 {
     NativeAvc *avc;
     SceVideodecQueryInitInfoHwAvcdec init;
@@ -683,6 +731,10 @@ NativeAvcResult native_avc_open(NativeAvc **out_avc, uint32_t max_au_bytes,
         return set_status(status, NATIVE_AVC_RANGE,
                           NATIVE_AVC_STAGE_VALIDATE_CONFIG, 0);
     }
+    if (profile_frame_bytes(pixel_type) == 0u) {
+        return set_status(status, NATIVE_AVC_STATE,
+                          NATIVE_AVC_STAGE_VALIDATE_CONFIG, 0);
+    }
 
     lock_rc = pthread_mutex_lock(&g_api_mutex);
     if (lock_rc != 0) {
@@ -700,6 +752,8 @@ NativeAvcResult native_avc_open(NativeAvc **out_avc, uint32_t max_au_bytes,
     }
     g_instance = avc;
     avc->max_au_bytes = max_au_bytes;
+    avc->output_pixel_type = pixel_type;
+    avc->used_frame_bytes = profile_frame_bytes(pixel_type);
     avc->dpb.uid = -1;
     for (i = 0u; i < NATIVE_AVC_OUT_SLOTS; i++) {
         avc->slots[i].block.uid = -1;
@@ -824,6 +878,22 @@ NativeAvcResult native_avc_open(NativeAvc **out_avc, uint32_t max_au_bytes,
     status_context(status, avc);
     (void)pthread_mutex_unlock(&g_api_mutex);
     return result;
+}
+
+NativeAvcResult native_avc_open(NativeAvc **out_avc, uint32_t max_au_bytes,
+                                NativeAvcStatus *status)
+{
+    return open_common(out_avc, max_au_bytes,
+                       (uint32_t)SCE_AVCDEC_PIXELFORMAT_RGBA8888, status);
+}
+
+NativeAvcResult native_avc_open_nv12(NativeAvc **out_avc,
+                                     uint32_t max_au_bytes,
+                                     NativeAvcStatus *status)
+{
+    return open_common(
+        out_avc, max_au_bytes,
+        (uint32_t)SCE_AVCDEC_PIXELFORMAT_YUV420_PACKED_RASTER, status);
 }
 
 NativeAvcResult native_avc_decode_annexb(NativeAvc *avc, const void *bytes,
@@ -1047,7 +1117,7 @@ NativeAvcResult native_avc_release_frame(NativeAvc *avc, NativeAvcFrame *frame,
     slot = &avc->slots[frame->slot];
     if (!slot->leased || slot->generation != frame->generation ||
         frame->data != slot->payload ||
-        frame->data_bytes != NATIVE_AVC_FRAME_BYTES) {
+        frame->data_bytes != avc->used_frame_bytes) {
         return set_status(status, NATIVE_AVC_STATE,
                           NATIVE_AVC_STAGE_RELEASE_FRAME, 0);
     }

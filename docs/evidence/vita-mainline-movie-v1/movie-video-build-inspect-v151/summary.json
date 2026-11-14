@@ -1,0 +1,388 @@
+{
+  "state": "compiled-and-linked",
+  "objects": 420,
+  "compilerWarnings": 0,
+  "gamelibID": "7a0d2ff5f685605a",
+  "policy": "original-instructions",
+  "finalSources": [
+    {
+      "path": "src/aot/hle/movie.c",
+      "bytes": 150409,
+      "sha256": "d410ad501540dc087c013053cc3b5713a6eb0144d1ef90d574605862a4ab9995",
+      "mtime_ns": 1794670679414783711
+    },
+    {
+      "path": "src/platform/vita/native_avc.c",
+      "bytes": 41354,
+      "sha256": "d733c7f37598d391431e9fab9fbad7b8a81904eefb5fe12b8a02ddb40d63ca2d",
+      "mtime_ns": 1794660050552109978
+    },
+    {
+      "path": "src/platform/vita/native_avc.h",
+      "bytes": 21278,
+      "sha256": "9f3cda6149b00afc0bddb734ee391a82bb540f3702e1047f5de1774df14aeaec",
+      "mtime_ns": 1794663139168015169
+    },
+    {
+      "path": "src/platform/vita/movie_video.c",
+      "bytes": 34419,
+      "sha256": "4c5378c6b38bdea8ffd6d86a905c134318553fd656b939a89aec233dd4320182",
+      "mtime_ns": 1794663054333017773
+    },
+    {
+      "path": "src/platform/vita/movie_video.h",
+      "bytes": 11819,
+      "sha256": "2d56bcdd83b3d536e8add7059a96df748f9d933cc0a7f91bac6ef06cfeb5a9f3",
+      "mtime_ns": 1794663014845018985
+    },
+    {
+      "path": "tools/vita/gen_game.py",
+      "bytes": 88686,
+      "sha256": "f426719013998039813f042d27cda1c7e003a51103a644678f5be4ecce98058b",
+      "mtime_ns": 1794663720545997323
+    }
+  ],
+  "changedUnits": [
+    {
+      "argv": [
+        "/usr/bin/clang-23",
+        "--target=armv7a-none-eabihf",
+        "-std=c11",
+        "-march=armv7-a",
+        "-mtune=cortex-a9",
+        "-mthumb",
+        "-mfpu=neon",
+        "-mfloat-abi=hard",
+        "-O1",
+        "-fno-strict-aliasing",
+        "-ffp-contract=off",
+        "-fno-math-errno",
+        "-fshort-enums",
+        "--sysroot=/usr/local/vitasdk/arm-vita-eabi",
+        "-isystem",
+        "/root/MHGU-Vita/build/vita-local-deps/vita-newlib-headers-0da3cb1dbdb8",
+        "-I",
+        "/root/MHGU-Vita/src/aot/include",
+        "-I",
+        "/root/MHGU-Vita/references/MHGURecomp/runtime",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-femulated-tls",
+        "-D_POSIX_C_SOURCE=200809L",
+        "-include",
+        "bits/posix_opt.h",
+        "-c",
+        "/root/MHGU-Vita/src/platform/vita/native_avc.c",
+        "-o",
+        "/root/MHGU-Vita/build/vita-aot-game/switch-1.4-v151/obj/native/native_avc.o"
+      ],
+      "compilerRc": 0,
+      "detail": null,
+      "index": 393,
+      "object": "build/vita-aot-game/switch-1.4-v151/obj/native/native_avc.o",
+      "source": "src/platform/vita/native_avc.c",
+      "state": "ok",
+      "stderr": "build/vita-aot-game/switch-1.4-v151/logs/native/native_avc.stderr.log",
+      "stdout": "build/vita-aot-game/switch-1.4-v151/logs/native/native_avc.stdout.log"
+    },
+    {
+      "argv": [
+        "/usr/bin/clang-23",
+        "--target=armv7a-none-eabihf",
+        "-std=c11",
+        "-march=armv7-a",
+        "-mtune=cortex-a9",
+        "-mthumb",
+        "-mfpu=neon",
+        "-mfloat-abi=hard",
+        "-O1",
+        "-fno-strict-aliasing",
+        "-ffp-contract=off",
+        "-fno-math-errno",
+        "-fshort-enums",
+        "--sysroot=/usr/local/vitasdk/arm-vita-eabi",
+        "-isystem",
+        "/root/MHGU-Vita/build/vita-local-deps/vita-newlib-headers-0da3cb1dbdb8",
+        "-I",
+        "/root/MHGU-Vita/src/aot/include",
+        "-I",
+        "/root/MHGU-Vita/references/MHGURecomp/runtime",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-femulated-tls",
+        "-D_POSIX_C_SOURCE=200809L",
+        "-include",
+        "bits/posix_opt.h",
+        "-c",
+        "/root/MHGU-Vita/src/platform/vita/movie_video.c",
+        "-o",
+        "/root/MHGU-Vita/build/vita-aot-game/switch-1.4-v151/obj/native/movie_video.o"
+      ],
+      "compilerRc": 0,
+      "detail": null,
+      "index": 394,
+      "object": "build/vita-aot-game/switch-1.4-v151/obj/native/movie_video.o",
+      "source": "src/platform/vita/movie_video.c",
+      "state": "ok",
+      "stderr": "build/vita-aot-game/switch-1.4-v151/logs/native/movie_video.stderr.log",
+      "stdout": "build/vita-aot-game/switch-1.4-v151/logs/native/movie_video.stdout.log"
+    },
+    {
+      "argv": [
+        "/usr/bin/clang-23",
+        "--target=armv7a-none-eabihf",
+        "-std=c11",
+        "-march=armv7-a",
+        "-mtune=cortex-a9",
+        "-mthumb",
+        "-mfpu=neon",
+        "-mfloat-abi=hard",
+        "-O1",
+        "-fno-strict-aliasing",
+        "-ffp-contract=off",
+        "-fno-math-errno",
+        "-fshort-enums",
+        "--sysroot=/usr/local/vitasdk/arm-vita-eabi",
+        "-isystem",
+        "/root/MHGU-Vita/build/vita-local-deps/vita-newlib-headers-0da3cb1dbdb8",
+        "-I",
+        "/root/MHGU-Vita/src/aot/include",
+        "-I",
+        "/root/MHGU-Vita/references/MHGURecomp/runtime",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-femulated-tls",
+        "-D_POSIX_C_SOURCE=200809L",
+        "-include",
+        "bits/posix_opt.h",
+        "-c",
+        "/root/MHGU-Vita/src/aot/hle/movie.c",
+        "-o",
+        "/root/MHGU-Vita/build/vita-aot-game/switch-1.4-v151/obj/native/movie.o"
+      ],
+      "compilerRc": 0,
+      "detail": null,
+      "index": 412,
+      "object": "build/vita-aot-game/switch-1.4-v151/obj/native/movie.o",
+      "source": "src/aot/hle/movie.c",
+      "state": "ok",
+      "stderr": "build/vita-aot-game/switch-1.4-v151/logs/native/movie.stderr.log",
+      "stdout": "build/vita-aot-game/switch-1.4-v151/logs/native/movie.stdout.log"
+    }
+  ],
+  "links": [
+    {
+      "path": "build/vita-aot-game/production-native-v151/mhgugame-native.elf",
+      "bytes": 159970516,
+      "sha256": "3c531aac299265dd277db04073e3c68ac3fb7a90f54d0cf4611e9e8d21cce2b9",
+      "mode": "production-aot",
+      "ABI": {
+        "elf32": 420,
+        "v7": 420,
+        "vfp": 420
+      },
+      "strongUndefined": 0,
+      "symbols": {
+        "native_avc_open": [
+          [
+            "native_avc_open",
+            "T",
+            "87f58838",
+            "6"
+          ]
+        ],
+        "native_avc_open_nv12": [
+          [
+            "native_avc_open_nv12",
+            "T",
+            "87f58c4e",
+            "6"
+          ]
+        ],
+        "native_avc_decode_annexb": [
+          [
+            "native_avc_decode_annexb",
+            "T",
+            "87f58c54",
+            "292"
+          ]
+        ],
+        "native_avc_drain": [
+          [
+            "native_avc_drain",
+            "T",
+            "87f594f8",
+            "210"
+          ]
+        ],
+        "native_avc_release_frame": [
+          [
+            "native_avc_release_frame",
+            "T",
+            "87f59708",
+            "de"
+          ]
+        ],
+        "native_avc_close": [
+          [
+            "native_avc_close",
+            "T",
+            "87f597e6",
+            "10c"
+          ]
+        ],
+        "movie_video_open": [
+          [
+            "movie_video_open",
+            "T",
+            "87f59bb8",
+            "3f6"
+          ]
+        ],
+        "movie_video_info": [
+          [
+            "movie_video_info",
+            "T",
+            "87f5a276",
+            "1e6"
+          ]
+        ],
+        "movie_video_submit": [
+          [
+            "movie_video_submit",
+            "T",
+            "87f5a45c",
+            "2fa"
+          ]
+        ],
+        "movie_video_acquire": [
+          [
+            "movie_video_acquire",
+            "T",
+            "87f5a976",
+            "34e"
+          ]
+        ],
+        "movie_video_release": [
+          [
+            "movie_video_release",
+            "T",
+            "87f5acc4",
+            "3b8"
+          ]
+        ],
+        "movie_video_end_input": [
+          [
+            "movie_video_end_input",
+            "T",
+            "87f5b07c",
+            "2a0"
+          ]
+        ],
+        "movie_video_eos_ready": [
+          [
+            "movie_video_eos_ready",
+            "T",
+            "87f5b31c",
+            "290"
+          ]
+        ],
+        "movie_video_close": [
+          [
+            "movie_video_close",
+            "T",
+            "87f5b5ac",
+            "3fc"
+          ]
+        ]
+      },
+      "nmArgv": [
+        "/usr/local/vitasdk/bin/arm-vita-eabi-nm",
+        "-g",
+        "--format=posix",
+        "build/vita-aot-game/production-native-v151/mhgugame-native.elf"
+      ],
+      "nmStdoutSHA": "13501dddd5f0050487caf233fbdc2ea94544da30626f6b282088186fb2d084d2",
+      "nmStdoutBytes": 2462052
+    },
+    {
+      "path": "build/vita-aot-game/diagnostic-scene-v151/mhgugame-native.elf",
+      "bytes": 19562512,
+      "sha256": "88849ce6ef38ba8f9894e94965fc75698ce16b366c2dfe7b3cd4eba0e835943d",
+      "mode": "diagnostic-scene",
+      "ABI": {
+        "elf32": 420,
+        "v7": 420,
+        "vfp": 420
+      },
+      "strongUndefined": 0,
+      "symbols": {
+        "native_avc_open": [],
+        "native_avc_open_nv12": [],
+        "native_avc_decode_annexb": [],
+        "native_avc_drain": [],
+        "native_avc_release_frame": [],
+        "native_avc_close": [],
+        "movie_video_open": [],
+        "movie_video_info": [],
+        "movie_video_submit": [],
+        "movie_video_acquire": [],
+        "movie_video_release": [],
+        "movie_video_end_input": [],
+        "movie_video_eos_ready": [],
+        "movie_video_close": []
+      },
+      "nmArgv": [
+        "/usr/local/vitasdk/bin/arm-vita-eabi-nm",
+        "-g",
+        "--format=posix",
+        "build/vita-aot-game/diagnostic-scene-v151/mhgugame-native.elf"
+      ],
+      "nmStdoutSHA": "d6c939f9fb4072fa41de9db1fab6f7a430720613f49c8c233758749c2fe4837a",
+      "nmStdoutBytes": 12592
+    }
+  ],
+  "diagnosticIdenticalToV150": true,
+  "protectedArtifacts": [
+    {
+      "path": "build/vita-vpk/cg-playback-current/MHGU-CG-Playback.vpk",
+      "bytes": 141054,
+      "sha256": "acec60842099e7c41f07ee5be6b9a0b7173aad48a26e37a50a734010a3252512"
+    },
+    {
+      "path": "build/vita-vpk/avc-loop-probe-v16/MHGU-AVC-LoopProbe16.vpk",
+      "bytes": 140827,
+      "sha256": "bed5208c59d898d867ff8c4d92bc209bbf65ec4422fdcc518c4b0e9d9520fde1"
+    },
+    {
+      "path": "build/vita-first-native-release-v1/avc-abi-probe-assets-v1/MHGU-AVC-ABI-Probe01-Resources.zip",
+      "bytes": 24501758,
+      "sha256": "d77b0cd799edd1fa62015f36a07d848321336846616a0eadf748e828ca526bd3"
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-accepted-v16-capture-v1/avc-abi-probe-v16.log",
+      "bytes": 1657898,
+      "sha256": "70a0393bd303b56e180122604003e8a7e92c18a1f425419a34640f25d6a2ba5b"
+    },
+    {
+      "path": "build/vita-vpk/experimental-v105/MHGU-Scene64.vpk",
+      "sha256": "3a712c46624dab9bee0c189872278a29a7f1aa1e7cea56bed1f03894eb7e3fd2"
+    }
+  ],
+  "unrelatedSourceWIPUnchanged": true,
+  "frozenSceneSourceUnchanged": true,
+  "videoHLEDataPathConnected": true,
+  "supported": "original AVC(1,4,1), flags0, startup rank0; real NV12 source ordering/native leases/caller-buffer copies",
+  "originalBufferSemantics": "data/capacity/owns preserved; only range0/actual-size updated; AAC max-size8192 and video777600, second raw value1",
+  "unsupported": "EOS/flags2/4, nonNULL events, seek, video Flush, renderer/original CG-to-menu integration",
+  "AACFlush": "held output is STATE before SDK reset; no PCM algorithm changes",
+  "review": "resource bcd0f23d PASS; buffer042e18b5 blockers repaired under fresh snapshot, followup f99307ac plus parent exact-body review",
+  "lsp": "no primary findings on6 paths;16 auxiliary allocation ownership notices reviewed not suppressed",
+  "partialEdit": "43/44 actual snapshot preserved; unique-context3-init correction verified, no rollback/replay",
+  "deviceExecuted": false,
+  "noNewVPK": true,
+  "gameReady": false
+}

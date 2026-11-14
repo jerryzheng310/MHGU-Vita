@@ -1,0 +1,22 @@
+movie_video_acquire T 87f5a976 34e
+movie_video_close T 87f5b5ac 3fc
+movie_video_end_input T 87f5b07c 2a0
+movie_video_eos_ready T 87f5b31c 290
+movie_video_info T 87f5a276 1e6
+movie_video_open T 87f59bb8 3f6
+movie_video_release T 87f5acc4 3b8
+movie_video_submit T 87f5a45c 2fa
+native_avc_close T 87f597e6 10c
+native_avc_decode_annexb T 87f58c54 292
+native_avc_drain T 87f594f8 210
+native_avc_open T 87f58838 6
+native_avc_open_nv12 T 87f58c4e 6
+native_avc_release_frame T 87f59708 de
+sceAvcdecCreateDecoder T 87f91620
+sceAvcdecDecode T 87f91630
+sceAvcdecDecodeAvailableSize T 87f91640
+sceAvcdecDecodeStop T 87f91650
+sceAvcdecDeleteDecoder T 87f91660
+sceAvcdecQueryDecoderMemSize T 87f91670
+sceVideodecInitLibrary T 87f91680
+sceVideodecTermLibrary T 87f91690
