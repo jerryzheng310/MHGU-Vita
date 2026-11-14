@@ -1,0 +1,686 @@
+LOG opened path=ux0:/data/mhxx/avc-abi-probe-v14.log fd=1073873081 exclusive=1 truncate=0
+PROBE mhgu-avc-abi-probe-v14 started audio_output_rc_policy=negative_is_error positive_output_semantics=undocumented_positive no_playback_claim=1 video_present=timed_vblank_slot wait_after_gpu_finish=1 timed_api=avc_probe_video_present_timed
+BOUNDARY matrix_display_enabled=1 visual_confirm=none display_only_in_sync_loop=1 abc_display=off phase_order=sync_loop_first_abc_after case_a_evidence=v8_device_pass gxm_coexist_sync_loop_first=1 abc_probe_params_kept=1 gxm_owners_until_process_exit=1 audio=public_SceAudioOut_MAIN_plus_AAC_LC audio_worker=dedicated_pthread sync_basis=submission_wall_anchor playback_latency_unknown=1 tag_order=unverified_for_pixels audio_only_in_sync_loop=1 no_romfs no_mp4 no_aot no_gid no_interpreter no_guest_call no_production_ready no_game_menu no_cg_claim no_fps_claim no_sync_accuracy_claim
+LOG exclusive_create=1 truncate=0 path=ux0:/data/mhxx/avc-abi-probe-v14.log
+LOG batch=1 buffer_bytes=65536 flush=full_batch_or_1s_or_phase_end preview_no_per_au_flush=1 abc_per_au_unchanged=1 direct_fallback=1 full_buffer_early_flush=1 manual_exit_ram_tail_may_be_lost=1
+ROOT stat path=ux0:/data/mhxx/data/native/probe-avc-v1 rc=0x00000000 mode=0x00001186 size=32768
+ROOT exists=1 directory=1
+CATALOG open root=ux0:/data/mhxx/data/native/probe-avc-v1 result=0 native=0x00000000 bytes=0
+CATALOG lookup key=nativeNX/movie/movie05.mp4 result=0 native=0x00000000 bytes=0 directory=ux0:/data/mhxx/data/native/probe-avc-v1/clips/732272083262414af94f17118dce7f7946d4e5d753e503c53a71cec834f4afaf
+STORE open dir=ux0:/data/mhxx/data/native/probe-avc-v1/clips/732272083262414af94f17118dce7f7946d4e5d753e503c53a71cec834f4afaf result=0 native=0x00000000
+STORE info result=0 native=0x00000000 flags=0x3 video=1535 audio=2403 wh=960x540
+EXPECT count=1535 duplicate_source_tags=0 mapping=floor(pts_us*9/100) probe_specific=1
+PREVIEW timing source_pts=1535 clip_duration_us=51251251 order=sorted_source_pts native90k_claim=probe_only audio_sync=submission_wall_anchor playback_latency_unknown=1 tag_order=unverified_for_pixels latency_claim=none
+SYS bootstrap=linked_import library=SceVideodecUser sysmodule_query=none sysmodule_load=none init_result_authoritative=1 no_ready_claim=1
+SCAN proof_scratch=normal_process_scratch bytes=2088960 aligned=64 words=522240 copy=memcpy_from_uncached_payload sampling=0 memtype_hw_measured=0 render=0 csc=0
+PHASE phase_order=sync_loop_first_abc_after case_a_evidence=v8_device_pass display=sync_loop_only abc=measure_only v9_device_stop=case_a_frame_285_user_exited v9_case_a_approx_ms_per_frame=83 v9_log_missing=AUDIO_gate_PREVIEW_SUMMARY v8_case_a_cap1_device=PASS expected1535=output1535 normal1533 stop2 no_duplicate_missing=1
+PREVIEW gate phase_order=sync_loop_first_abc_after case_a_evidence=v8_device_pass gate_inputs=attempted=0 clean=0 current_case_a_pass=0 stop_all=0 retained=0 pass=0 measure_fail=0 abort=0 required_before_sync_loop=none abc_measure_fail_preserved=0
+MATRIX display-attempt why=preview-loop gxm_coexist=1 abc_params_unchanged=1
+PLAY start coded=960x544 visible=960x540 stride_bytes=3840 pixel_bytes=4
+PLAY ngx_start status=1 raw=0x00000000 flags=0x00000000 PB=0x100000 rings=4xUNCACHED+host_cached
+PLAY ngx_borrow status=1 raw=0x00000000 ctx=0x810D6000
+PLAY mem alloc tag=scanout0 name=mhgu_avc_scan0 type=0x09408060 bytes=2097152 uid=1073807647
+PLAY mem base tag=scanout0 uid=1073807647 rc=0x00000000 base=0x61100000
+PLAY mem map tag=scanout0 base=0x61100000 bytes=2097152 attr=0x3 rc=0x00000000
+PLAY mem alloc tag=scanout1 name=mhgu_avc_scan1 type=0x09408060 bytes=2097152 uid=1073807649
+PLAY mem base tag=scanout1 uid=1073807649 rc=0x00000000 base=0x61300000
+PLAY mem map tag=scanout1 base=0x61300000 bytes=2097152 attr=0x3 rc=0x00000000
+PLAY mem alloc tag=staging name=mhgu_avc_stage type=0x0C208060 bytes=2088960 uid=1073807651
+PLAY mem base tag=staging uid=1073807651 rc=0x00000000 base=0x70400000
+PLAY mem map tag=staging base=0x70400000 bytes=2088960 attr=0x1 rc=0x00000000
+PLAY mem alloc tag=verts name=mhgu_avc_verts type=0x0C208060 bytes=4096 uid=1073807653
+PLAY mem base tag=verts uid=1073807653 rc=0x00000000 base=0x70124000
+PLAY mem map tag=verts base=0x70124000 bytes=4096 attr=0x1 rc=0x00000000
+PLAY mem alloc tag=indices name=mhgu_avc_indices type=0x0C208060 bytes=4096 uid=1073807655
+PLAY mem base tag=indices uid=1073807655 rc=0x00000000 base=0x70125000
+PLAY mem map tag=indices base=0x70125000 bytes=4096 attr=0x1 rc=0x00000000
+PLAY mem alloc tag=ubuf name=mhgu_avc_ubuf type=0x0C208060 bytes=16384 uid=1073807657
+PLAY mem base tag=ubuf uid=1073807657 rc=0x00000000 base=0x70128000
+PLAY mem map tag=ubuf base=0x70128000 bytes=16384 attr=0x1 rc=0x00000000
+PLAY mem alloc tag=vusse name=mhgu_avc_vus type=0x0C208060 bytes=65536 uid=1073807659
+PLAY mem base tag=vusse uid=1073807659 rc=0x00000000 base=0x70130000
+PLAY mem usse-map tag=vusse stage=vertex base=0x70130000 bytes=65536 offset=0 rc=0x00000000
+PLAY mem alloc tag=fusse name=mhgu_avc_fus type=0x0C208060 bytes=65536 uid=1073807661
+PLAY mem base tag=fusse uid=1073807661 rc=0x00000000 base=0x70140000
+PLAY mem usse-map tag=fusse stage=fragment base=0x70140000 bytes=65536 offset=67125248 rc=0x00000000
+PLAY mem alloc tag=host name=mhgu_avc_host type=0x0C20D060 bytes=65536 uid=1073807663
+PLAY mem base tag=host uid=1073807663 rc=0x00000000 base=0x810F0000
+PLAY mem alloc tag=prog name=mhgu_avc_prog type=0x0C208060 bytes=4096 uid=1073807665
+PLAY mem base tag=prog uid=1073807665 rc=0x00000000 base=0x70126000
+PLAY mem map tag=prog base=0x70126000 bytes=4096 attr=0x1 rc=0x00000000
+PLAY mem alloc tag=depth name=mhgu_avc_depth type=0x0C208060 bytes=2088960 uid=1073807667
+PLAY mem base tag=depth uid=1073807667 rc=0x00000000 base=0x70600000
+PLAY mem map tag=depth base=0x70600000 bytes=2088960 attr=0x3 rc=0x00000000
+PLAY depth-real surface format=S8D24 tiled stride=960 bytes=2088960 base=0x70600000 rc=0x00000000
+PLAY depth-real ready=1 background=1.0 depth_real=1 owner_until_exit=1
+PLAY color-surface scanout=0 format=A8B8G8R8 linear pitch=960 rc=0x00000000
+PLAY color-surface scanout=1 format=A8B8G8R8 linear pitch=960 rc=0x00000000
+PLAY depth-surface disabled=1 rc=0x00000000
+PLAY render-target 960x544 msaa=none rc=0x00000000
+PLAY patcher-create ubuf=16384 vusse=65536 fusse=65536 host=65536 rc=0x00000000
+PLAY program-backing chosen_alignment=16 storage=uncached_mapped_memblock gpu_map=READ changed_from_v3_to_v8=1 sdk_public_alignment_constant=none vs_src=0x810847B8 vs_base=0x70126000 vs_bytes=308 vs_mod16=0 vs_byte_equal=1
+PLAY program-backing chosen_alignment=16 storage=uncached_mapped_memblock gpu_map=READ changed_from_v3_to_v8=1 sdk_public_alignment_constant=none fs_src=0x810848F0 fs_base=0x70126200 fs_bytes=320 fs_mod16=0 fs_byte_equal=1
+PLAY program-check vs=debug_ui_vs_gxp rc=0x00000000
+PLAY program-register vs rc=0x00000000
+PLAY program-check fs=debug_ui_fs_gxp rc=0x00000000
+PLAY program-register fs rc=0x00000000
+PLAY params in_pos=1 in_uv=1 mvp=1 tint=1 tex=1
+PLAY uniform-components in_pos=4 in_uv=4 mvp=4 tint=4 tex_unit=0
+PLAY uniform-size-policy gate=none observed_only=1 accepted_route=force_16_4
+PLAY vertex-program in_pos_reg=0 in_uv_reg=4 stride=24 index=u16 rc=0x00000000
+PLAY fragment-program uchar4 msaa=none blend=none rc=0x00000000
+PLAY uniform-rebind route=getprogram vp_prog=0x70126000 vp_prog_nonnull=1 fp_prog=0x70126200 fp_prog_nonnull=1 mvp_found=1 tint_found=1 mvp_ptr_same_registered=1 tint_ptr_same_registered=1
+PLAY texture init-linear-strided format=U8U8U8U8_ABGR coded=960x544 stride_bytes=3840 rc=0x00000000
+PLAY texture min-filter call=none reason=linear_strided_minfield_is_stride_low header=gxm.h:1135,1150
+PLAY texture mag rc=0x00000000
+PLAY texture uaddr rc=0x00000000
+PLAY texture vaddr rc=0x00000000
+PLAY selectedformat=SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR bytes=ABGR evidence=public-Moonlight-RGBA0-to-GxmABGR visually_confirmed=0 not_claimed_proven=1
+PLAY staging=USER_RW_UNCACHE gxm_map=READ bytes=2088960 fallback_only=1 direct=caller_payload_gpu_read cpu_decode=0 cpu_csc=0 cpu_scale=0
+PLAY present-path policy=direct_texture_first fallback=copied_staging map_attr=READ map_hold=until_release_payload unmap=release_or_shutdown direct_texture_bytes=2088960 staging_fallback_bytes=2088960 staging_copy_when_mapped=0 per_frame_gpu_finish=1
+PLAY cache-contract gpu_visible=0x0C208060(=SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,unchanged_from_v7) host=0x0C20D060(=USER_RW) scanout=CDRAM(0x09408060) source=psp2common/kernel/sysmem.h:47,48 v7_log_types
+PLAY cache-contract-note block_types_unchanged_since_v7=1 not_a_new_attempt=1
+PLAY viewport offset=(480,272) scale=(480,272) z=(0.5,0.5) top_ndc_y=-540/544 bottom_ndc_y=+540/544 uv_top=0 uv_bottom=540/544 visible_rows=540 bars=2px
+PLAY scanout=CDRAM 2x2097152 A8B8G8R8 linear pitch=960 displayqueue=not_used PB=0x100000
+PLAY start ready=1 context_borrowed=1 audio=not_connected
+MATRIX display-started why=preview-loop gxm_owner=process_exit present_source=decoder_payload present_path=direct_texture_or_copied_fallback sync_claim=none fps_claim=none
+AUDIO start api=sceAudioOutOpenPort type=MAIN(0) len=1024 freq=48000 mode=STEREO(1) header=audioout.h:39,48,89 pcm=S16_stereo header=audioout.h:34 worker=dedicated_pthread
+AUDIO store-open dir=ux0:/data/mhxx/data/native/probe-avc-v1/clips/732272083262414af94f17118dce7f7946d4e5d753e503c53a71cec834f4afaf result=0 native=0x00000000 independent_handle=1 header=movie_store.h:75
+AUDIO source result=0 native=0x00000000 flags=0x3 rate=48000 channels=2 count=2403 clip_duration_us=51251251 movie_store.h:87,123
+AUDIO open api=sceAudioOutOpenPort type=MAIN len=1024 freq=48000 mode=STEREO rc=7 rc_hex=0x00000007 header=audioout.h:89
+AUDIO setconfig api=sceAudioOutSetConfig port=7 len=1024 freq=48000 mode=STEREO rc=0 rc_hex=0x00000000 header=audioout.h:134
+AUDIO aac-open result=0 stage=0 native=0x00000000 init_error=0x00000000 create_error=0x00000000 cleanup_error=0x00000000 cleanup_stage=0 library_owner=1 decoder_created=1 module_state=0 module_owner=0 object_nonnull=1 header=native_aac.h
+AUDIO aac-ctrl valid=1 wordLength=16 maxEsSize=1792 maxPcmSize=4096 es_alloc=1792 pcm_alloc=4096 info_valid=1 create_role=requirement_source
+AUDIO ready port=7 audio_count=2403 block_samples=1024 block_bytes=4096 block_us=21333 rate=48000 channels=2 source=audio.aac adts_view=complete_frame thread=dedicated_pthread clock=committed_submissions wall_anchor=first_Output_submission latency_claim=none sync_claim=none
+PREVIEW audio-start result=0 available=1 owner=process_exit no_early_close=1
+PREVIEW ctrl sampling rc=0x00000000 mode=analog
+PREVIEW start mode=sync_loop_first_one_clip audio=active sync=submission_wall_anchor sync_basis=submission_wall_anchor playback_latency_unknown=1 tag_order=unverified_for_pixels format_claim=not_visually_confirmed source=movie05 probe_only=1 latency_claim=none
+PREVIEW pixel_audit=off phase=sync_loop reason=measurement_only full_sentinel_reset=0 word_scan=0 guard_kept=1 abc_audit_unchanged=1 audio_worker=dedicated_pthread no_main_audio_block=1
+CASE begin case=PREVIEW cap=1 zero_au=0
+CASE init case=PREVIEW rc=0x00000000 size=20 h=960 v=544 refs=4 streams=1
+CASE query case=PREVIEW rc=0x00000000 frameMemSize=8388608
+MEM alloc tag=dpb name=mhgu_avc_dpb type=0x0D808060 size=8388608 uid=1073807681 rc=0x40010141
+MEM base tag=dpb uid=1073807681 rc=0x00000000 base=0x70900000
+CASE create case=PREVIEW rc=0x00000000 handle=1 frameBuf=0x70900000/8388608
+MEM alloc tag=out0 name=mhgu_avc_out0 type=0x0D808060 size=2097152 uid=1073807683 rc=0x40010143
+MEM base tag=out0 uid=1073807683 rc=0x00000000 base=0x71100000
+AUDIO loop-begin loop=0 audio_count=2403 clock_reset=1 written_samples=0 written_us=0 worker=started decode_owner=worker output_owner=worker aac_reset=0 no_synthetic_silence=1
+PREVIEW audio=active clock=committed_Output_submissions block_us=21333 written_samples=0 sync_basis=submission_wall_anchor playback_latency_unknown=1 sync_claim=none latency_claim=none
+PREVIEW clock-wait anchor_valid=1 anchor_wall_us=67478478473 available=1 failed=0 waited_us=6 start_polled=1 playback_latency_unknown=1
+PREVIEW clock-basis basis=submission_wall_anchor origin_us=67478478473 anchor_valid=1 tag_order=unverified_for_pixels playback_latency_unknown=1
+FEED case=PREVIEW au=0 size=953 in_pts=00000000:00000000 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=PREVIEW au=0 when=before rc=0x000A8C00
+DECODE case=PREVIEW kind=normal au=0 rc=0x00000000 numOut=0 numElm=1
+AVAIL case=PREVIEW au=0 when=after rc=0x000A8C00
+HEARTBEAT case=PREVIEW au=0 out=0 normal=0 zero=0 stop=0 stream_complete=1 elapsed_us=23449
+FEED case=PREVIEW au=1 size=1329 in_pts=00000000:00000BBB dts=FFFFFFFF:FFFFFFFF
+AVAIL case=PREVIEW au=1 when=before rc=0x000A8C00
+DECODE case=PREVIEW kind=normal au=1 rc=0x00000000 numOut=0 numElm=1
+AVAIL case=PREVIEW au=1 when=after rc=0x000A8C00
+FEED case=PREVIEW au=2 size=2386 in_pts=00000000:00001775 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=PREVIEW au=2 when=before rc=0x000A8C00
+DECODE case=PREVIEW kind=normal au=2 rc=0x00000000 numOut=0 numElm=1
+AVAIL case=PREVIEW au=2 when=after rc=0x000A8C00
+FEED case=PREVIEW au=3 size=5591 in_pts=00000000:00002331 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=PREVIEW au=3 when=before rc=0x000A8C00
+DECODE case=PREVIEW kind=normal au=3 rc=0x00000000 numOut=0 numElm=1
+AVAIL case=PREVIEW au=3 when=after rc=0x000A8C00
+FEED case=PREVIEW au=4 size=5197 in_pts=00000000:00002EEC dts=FFFFFFFF:FFFFFFFF
+AVAIL case=PREVIEW au=4 when=before rc=0x000A8C00
+DECODE case=PREVIEW kind=normal au=4 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=PREVIEW kind=normal au=4 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00000000 tick=100/5994 ffr=0 tag_order=unverified_for_pixels
+OUT pixel case=PREVIEW kind=normal au=4 slot=0 audit=off phase=sync_loop changed=unknown
+AUDIO snapshot frame=0 ordinal=4 avail=1 failed=0 cancelled=0 worker_running=1 done=0 source_exhausted=0 drained=0 index=4 count=2403 loop_blocks=3 loop_aus=4 empty=0 dropped=0 pts_back=0 skip=0 discard=0 written_samples=3072 written_us=64000 anchor_valid=1 anchor_wall_us=67478478473 anchor_written_samples=0 err_stage=0 err_result=0 err_native=0x00000000 err_errno=0 ctrl_valid=1 ctrl_wordLength=16 ctrl_maxEsSize=1792 ctrl_maxPcmSize=4096 ctrl_es_alloc=1792 ctrl_pcm_alloc=4096 sync_basis=submission_wall_anchor playback_latency_unknown=1
+AUDIO snapshot-v14 frame=0 output_calls=3 positive=3 last_output_rc=1024 output_call_us=27148 output_call_us_max=16746 pcm_nonzero_samples=2839 pcm_peak_abs=1142 output_rc_policy=negative_is_error positive_semantics=undocumented_positive positive_is_playback=0 no_playback_claim=1 pcm_synth=0
+PREVIEW present-target ordinal=1 kind=normal au=4 source_pts_us=0 source_interval_us=33367 target_us=67478478473 wall_before_us=67478534633 requested_us=0 timed_present=1 pre_present_wait=0 tag_diag=returned_tag_matched_expected tag_order=unverified_for_pixels clock_origin=submission_wall_anchor playback_latency_unknown=1
+PLAY direct-map payload=0x71101000 bytes=2088960 attr=READ rc=0x00000000 hold=until_release_payload unmap=release_or_shutdown
+PLAY direct-texture-init payload=0x71101000 format=U8U8U8U8_ABGR coded=960x544 stride_bytes=3840 texture_bytes=2088960 rc=0x00000000
+PLAY direct-texture mag rc=0x00000000 fatal=0 continue=1 sampler_state=partial
+PLAY direct-texture uaddr rc=0x00000000 fatal=0 continue=1 sampler_state=partial
+PLAY direct-texture vaddr rc=0x00000000 fatal=0 continue=1 sampler_state=partial
+PLAY frame-path frame_next=1 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0
+PLAY ladder policy=once video_variants=3 undocumented_rc=0x805B001F cache_types=unchanged_from_v7
+PLAY ladder texture mode=linear-strided data=0x71101000 path=direct_texture prebuilt=1 texture_bytes=2088960 stride=3840 mip=1
+PLAY ladder begin-scene scanout=0 rc=0x00000000
+PLAY ladder stage=reserve-vertex rc=0x00000000
+PLAY ladder stage=set-mvp rc=0x00000000
+PLAY ladder stage=reserve-fragment rc=0x00000000
+PLAY ladder stage=set-tint rc=0x00000000
+PLAY ladder stage=set-vertex-stream rc=0x00000000
+PLAY ladder stage=set-fragment-texture rc=0x00000000
+PLAY ladder stage=draw rc=0x805B001F
+PLAY scene-abort stage=draw rc=0x805B001F end_rc=0x00000000
+PLAY ladder variant=W1_baseline_disabled_depth draw_rc=0x805B001F end_rc=0x00000000
+PLAY ladder variant=W1_baseline_disabled_depth stage=draw first_rc=0x805B001F
+PLAY ladder texture mode=linear-strided data=0x71101000 path=direct_texture prebuilt=1 texture_bytes=2088960 stride=3840 mip=1
+PLAY ladder begin-scene scanout=0 rc=0x00000000
+PLAY ladder depth-state mode=REAL_S8D24 front_back_func=ALWAYS front_back_write=DISABLED source=gxm_scene.c:2825-2840 calibration_tri
+PLAY ladder stage=reserve-vertex rc=0x00000000
+PLAY ladder stage=set-mvp rc=0x00000000
+PLAY ladder stage=reserve-fragment rc=0x00000000
+PLAY ladder stage=set-tint rc=0x00000000
+PLAY ladder stage=set-vertex-stream rc=0x00000000
+PLAY ladder stage=set-fragment-texture rc=0x00000000
+PLAY ladder stage=draw rc=0x00000000
+PLAY ladder end-scene scanout=0 rc=0x00000000
+PLAY ladder gpu-finish scanout=0 rc=void
+PLAY ladder variant=W2_real_depth draw_rc=0x00000000 end_rc=0x00000000
+PLAY ladder-adopted variant=W2_real_depth video_texture=1 depth_mode=REAL_S8D24
+PLAY gpu-finish scanout=0 before-publish=1 path=direct_texture
+PLAY display set scanout=0 base=0x61100000 pitch=960 rc=0x00000000
+PLAY display wait-set rc=0x00000000
+PLAY display get requested=0x61100000 current=0x61100000 rc=0x00000000
+PLAY cadence rate rc=0x00000000 hz=59.940 api=sceDisplayGetRefreshRate theoretical=1 measured_fps_claim=0 local_safe_range=[30.0,120.0]
+PLAY cadence-lock frame=1 rate_hz=59.940 theoretical=1 rate_rc=0x00000000 ref_vcount=187 ref_latch_wall_us=67478540287 first_source_pts_us=0 startup_phase_offset_us=61814 nominal_target_us=67478478473 source_pts_rewritten=0 audio_latency_claim=none exact_sync_claim=none
+PLAY present-segments frame=1 path=direct_texture copy_us=535 draw_us=675 finish_us=2498 slot_wait_us=22 latch_us=1822 total_us=5581 clock_valid=1
+PLAY slot frame=1 mode=first_frame_no_reference rate_hz=59.940 theoretical_rate=1 target_vcount=0 slot_vcount=0 submit_vcount=186 latch_vcount=187 latch_valid=1 target_bumped=0 deadline_missed=0 missed_vblanks=0 missed_total=0 vcount_actual_delta=0 vcount_target_delta=0 interval_us=0 interval_valid=0 latch_verified_wall_us=67478540287 slot_wait_us=22 source_pts_us=0 nominal_target_us=67478478473 fps_claim=none sync_claim=none
+PLAY frame=1 scanout=0 shown=1 next_back=1 timed=1
+PLAY frame-post frame=1 loop=0 kind=normal au=4 target_us=67478478473 wall_after_us=67478540580 late_us=62107 deadline_missed=1 requested_us=0 present_us=5878 latch_return_interval_us=0 latch_interval_valid=0 audio_submission_vs_latch_return_us=62107 latch_offset_observation_only=1 tag_order=unverified_for_pixels clock_origin=submission_wall_anchor pre_present_wait=0 slot_wait_inside_present=1 late_is_deadline_miss_not_fps=1 submitted_clock_only=1 played_claim=none
+AVAIL case=PREVIEW au=4 when=after rc=0x000A8C00
+FEED case=PREVIEW au=5 size=8215 in_pts=00000000:00003AA7 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=PREVIEW au=5 when=before rc=0x000A8C00
+DECODE case=PREVIEW kind=normal au=5 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=PREVIEW kind=normal au=5 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00000BBB tick=100/5994 ffr=0 tag_order=unverified_for_pixels
+OUT pixel case=PREVIEW kind=normal au=5 slot=0 audit=off phase=sync_loop changed=unknown
+AUDIO snapshot frame=1 ordinal=4 avail=1 failed=0 cancelled=0 worker_running=1 done=0 source_exhausted=0 drained=0 index=4 count=2403 loop_blocks=4 loop_aus=4 empty=0 dropped=0 pts_back=0 skip=0 discard=0 written_samples=4096 written_us=85333 anchor_valid=1 anchor_wall_us=67478478473 anchor_written_samples=0 err_stage=0 err_result=0 err_native=0x00000000 err_errno=0 ctrl_valid=1 ctrl_wordLength=16 ctrl_maxEsSize=1792 ctrl_maxPcmSize=4096 ctrl_es_alloc=1792 ctrl_pcm_alloc=4096 sync_basis=submission_wall_anchor playback_latency_unknown=1
+AUDIO snapshot-v14 frame=1 output_calls=4 positive=4 last_output_rc=1024 output_call_us=44314 output_call_us_max=17166 pcm_nonzero_samples=4887 pcm_peak_abs=3025 output_rc_policy=negative_is_error positive_semantics=undocumented_positive positive_is_playback=0 no_playback_claim=1 pcm_synth=0
+PREVIEW present-target ordinal=2 kind=normal au=5 source_pts_us=33367 source_interval_us=33366 target_us=67478511840 wall_before_us=67478545142 requested_us=0 timed_present=1 pre_present_wait=0 tag_diag=returned_tag_matched_expected tag_order=unverified_for_pixels clock_origin=submission_wall_anchor playback_latency_unknown=1
+PLAY frame-path frame_next=2 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0
+PLAY begin-scene scanout=1 rc=0x00000000
+PLAY end-scene scanout=1 rc=0x00000000
+PLAY gpu-finish scanout=1 before-publish=1 path=direct_texture
+PLAY display set scanout=1 base=0x61300000 pitch=960 rc=0x00000000
+PLAY display wait-set rc=0x00000000
+PLAY display get requested=0x61300000 current=0x61300000 rc=0x00000000
+PLAY present-segments frame=2 path=direct_texture copy_us=30 draw_us=153 finish_us=2227 slot_wait_us=9303 latch_us=16686 total_us=28431 clock_valid=1
+PLAY slot frame=2 mode=vblank_count rate_hz=59.940 theoretical_rate=1 target_vcount=189 slot_vcount=189 submit_vcount=188 latch_vcount=189 latch_valid=1 target_bumped=0 deadline_missed=0 missed_vblanks=0 missed_total=0 vcount_actual_delta=2 vcount_target_delta=0 interval_us=33359 interval_valid=1 latch_verified_wall_us=67478573646 slot_wait_us=9303 source_pts_us=33367 nominal_target_us=67478511840 fps_claim=none sync_claim=none
+PLAY frame=2 scanout=1 shown=1 next_back=0 timed=1
+PLAY frame-post frame=2 loop=0 kind=normal au=5 target_us=67478511840 wall_after_us=67478573830 late_us=61990 deadline_missed=1 requested_us=0 present_us=28618 latch_return_interval_us=33250 latch_interval_valid=1 audio_submission_vs_latch_return_us=95357 latch_offset_observation_only=1 tag_order=unverified_for_pixels clock_origin=submission_wall_anchor pre_present_wait=0 slot_wait_inside_present=1 late_is_deadline_miss_not_fps=1 submitted_clock_only=1 played_claim=none
+AVAIL case=PREVIEW au=5 when=after rc=0x000A8C00
+FEED case=PREVIEW au=6 size=9530 in_pts=00000000:00005DD8 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=PREVIEW au=6 when=before rc=0x000A8C00
+DECODE case=PREVIEW kind=normal au=6 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=PREVIEW kind=normal au=6 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00001775 tick=100/5994 ffr=0 tag_order=unverified_for_pixels
+OUT pixel case=PREVIEW kind=normal au=6 slot=0 audit=off phase=sync_loop changed=unknown
+AUDIO snapshot frame=2 ordinal=6 avail=1 failed=0 cancelled=0 worker_running=1 done=0 source_exhausted=0 drained=0 index=6 count=2403 loop_blocks=5 loop_aus=6 empty=0 dropped=0 pts_back=0 skip=0 discard=0 written_samples=5120 written_us=106666 anchor_valid=1 anchor_wall_us=67478478473 anchor_written_samples=0 err_stage=0 err_result=0 err_native=0x00000000 err_errno=0 ctrl_valid=1 ctrl_wordLength=16 ctrl_maxEsSize=1792 ctrl_maxPcmSize=4096 ctrl_es_alloc=1792 ctrl_pcm_alloc=4096 sync_basis=submission_wall_anchor playback_latency_unknown=1
+AUDIO snapshot-v14 frame=2 output_calls=5 positive=5 last_output_rc=1024 output_call_us=61439 output_call_us_max=17166 pcm_nonzero_samples=6934 pcm_peak_abs=3205 output_rc_policy=negative_is_error positive_semantics=undocumented_positive positive_is_playback=0 no_playback_claim=1 pcm_synth=0
+PREVIEW present-target ordinal=3 kind=normal au=6 source_pts_us=66733 source_interval_us=33367 target_us=67478545206 wall_before_us=67478582357 requested_us=0 timed_present=1 pre_present_wait=0 tag_diag=returned_tag_matched_expected tag_order=unverified_for_pixels clock_origin=submission_wall_anchor playback_latency_unknown=1
+PLAY frame-path frame_next=3 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0
+PLAY begin-scene scanout=0 rc=0x00000000
+PLAY end-scene scanout=0 rc=0x00000000
+PLAY gpu-finish scanout=0 before-publish=1 path=direct_texture
+PLAY display set scanout=0 base=0x61100000 pitch=960 rc=0x00000000
+PLAY display wait-set rc=0x00000000
+PLAY display get requested=0x61100000 current=0x61100000 rc=0x00000000
+PLAY present-segments frame=3 path=direct_texture copy_us=30 draw_us=146 finish_us=2145 slot_wait_us=5549 latch_us=16679 total_us=24581 clock_valid=1
+PLAY slot frame=3 mode=vblank_count rate_hz=59.940 theoretical_rate=1 target_vcount=191 slot_vcount=191 submit_vcount=190 latch_vcount=191 latch_valid=1 target_bumped=0 deadline_missed=0 missed_vblanks=0 missed_total=0 vcount_actual_delta=2 vcount_target_delta=2 interval_us=33364 interval_valid=1 latch_verified_wall_us=67478607010 slot_wait_us=5549 source_pts_us=66733 nominal_target_us=67478545206 fps_claim=none sync_claim=none
+PLAY frame=3 scanout=0 shown=1 next_back=1 timed=1
+PLAY frame-post frame=3 loop=0 kind=normal au=6 target_us=67478545206 wall_after_us=67478607196 late_us=61990 deadline_missed=1 requested_us=0 present_us=24770 latch_return_interval_us=33366 latch_interval_valid=1 audio_submission_vs_latch_return_us=128723 latch_offset_observation_only=1 tag_order=unverified_for_pixels clock_origin=submission_wall_anchor pre_present_wait=0 slot_wait_inside_present=1 late_is_deadline_miss_not_fps=1 submitted_clock_only=1 played_claim=none
+AVAIL case=PREVIEW au=6 when=after rc=0x000A8C00
+FEED case=PREVIEW au=7 size=7045 in_pts=00000000:00004662 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=PREVIEW au=7 when=before rc=0x000A8C00
+DECODE case=PREVIEW kind=normal au=7 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=PREVIEW kind=normal au=7 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00002331 tick=100/5994 ffr=0 tag_order=unverified_for_pixels
+OUT pixel case=PREVIEW kind=normal au=7 slot=0 audit=off phase=sync_loop changed=unknown
+AUDIO snapshot frame=3 ordinal=8 avail=1 failed=0 cancelled=0 worker_running=1 done=0 source_exhausted=0 drained=0 index=8 count=2403 loop_blocks=7 loop_aus=8 empty=0 dropped=0 pts_back=0 skip=0 discard=0 written_samples=7168 written_us=149333 anchor_valid=1 anchor_wall_us=67478478473 anchor_written_samples=0 err_stage=0 err_result=0 err_native=0x00000000 err_errno=0 ctrl_valid=1 ctrl_wordLength=16 ctrl_maxEsSize=1792 ctrl_maxPcmSize=4096 ctrl_es_alloc=1792 ctrl_pcm_alloc=4096 sync_basis=submission_wall_anchor playback_latency_unknown=1
+AUDIO snapshot-v14 frame=3 output_calls=7 positive=7 last_output_rc=1024 output_call_us=95721 output_call_us_max=17208 pcm_nonzero_samples=11029 pcm_peak_abs=3757 output_rc_policy=negative_is_error positive_semantics=undocumented_positive positive_is_playback=0 no_playback_claim=1 pcm_synth=0
+PREVIEW present-target ordinal=4 kind=normal au=7 source_pts_us=100100 source_interval_us=33367 target_us=67478578573 wall_before_us=67478611182 requested_us=0 timed_present=1 pre_present_wait=0 tag_diag=returned_tag_matched_expected tag_order=unverified_for_pixels clock_origin=submission_wall_anchor playback_latency_unknown=1
+PLAY frame-path frame_next=4 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0
+PLAY begin-scene scanout=1 rc=0x00000000
+PLAY end-scene scanout=1 rc=0x00000000
+PLAY gpu-finish scanout=1 before-publish=1 path=direct_texture
+PLAY display set scanout=1 base=0x61300000 pitch=960 rc=0x00000000
+PLAY display wait-set rc=0x00000000
+PLAY display get requested=0x61300000 current=0x61300000 rc=0x00000000
+PLAY present-segments frame=4 path=direct_texture copy_us=30 draw_us=145 finish_us=2217 slot_wait_us=10031 latch_us=16654 total_us=29109 clock_valid=1
+PLAY slot frame=4 mode=vblank_count rate_hz=59.940 theoretical_rate=1 target_vcount=193 slot_vcount=193 submit_vcount=192 latch_vcount=193 latch_valid=1 target_bumped=0 deadline_missed=0 missed_vblanks=0 missed_total=0 vcount_actual_delta=2 vcount_target_delta=2 interval_us=33373 interval_valid=1 latch_verified_wall_us=67478640383 slot_wait_us=10031 source_pts_us=100100 nominal_target_us=67478578573 fps_claim=none sync_claim=none
+PLAY frame=4 scanout=1 shown=1 next_back=0 timed=1
+PLAY frame-post frame=4 loop=0 kind=normal au=7 target_us=67478578573 wall_after_us=67478640572 late_us=61999 deadline_missed=1 requested_us=0 present_us=29300 latch_return_interval_us=33376 latch_interval_valid=1 audio_submission_vs_latch_return_us=162099 latch_offset_observation_only=1 tag_order=unverified_for_pixels clock_origin=submission_wall_anchor pre_present_wait=0 slot_wait_inside_present=1 late_is_deadline_miss_not_fps=1 submitted_clock_only=1 played_claim=none
+AVAIL case=PREVIEW au=7 when=after rc=0x000A8C00
+AUDIO snapshot frame=4 ordinal=9 avail=1 failed=0 cancelled=0 worker_running=1 done=0 source_exhausted=0 drained=0 index=9 count=2403 loop_blocks=8 loop_aus=9 empty=0 dropped=0 pts_back=0 skip=0 discard=0 written_samples=8192 written_us=170666 anchor_valid=1 anchor_wall_us=67478478473 anchor_written_samples=0 err_stage=0 err_result=0 err_native=0x00000000 err_errno=0 ctrl_valid=1 ctrl_wordLength=16 ctrl_maxEsSize=1792 ctrl_maxPcmSize=4096 ctrl_es_alloc=1792 ctrl_pcm_alloc=4096 sync_basis=submission_wall_anchor playback_latency_unknown=1
+AUDIO snapshot-v14 frame=4 output_calls=8 positive=8 last_output_rc=1024 output_call_us=112895 output_call_us_max=17208 pcm_nonzero_samples=13076 pcm_peak_abs=3757 output_rc_policy=negative_is_error positive_semantics=undocumented_positive positive_is_playback=0 no_playback_claim=1 pcm_synth=0
+PREVIEW present-target ordinal=5 kind=normal au=8 source_pts_us=133467 source_interval_us=33367 target_us=67478611940 wall_before_us=67478644397 requested_us=0 timed_present=1 pre_present_wait=0 tag_diag=returned_tag_matched_expected tag_order=unverified_for_pixels clock_origin=submission_wall_anchor playback_latency_unknown=1
+PLAY frame-path frame_next=5 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0
+PLAY begin-scene scanout=0 rc=0x00000000
+PLAY end-scene scanout=0 rc=0x00000000
+PLAY gpu-finish scanout=0 before-publish=1 path=direct_texture
+PLAY display set scanout=0 base=0x61100000 pitch=960 rc=0x00000000
+PLAY display wait-set rc=0x00000000
+PLAY display get requested=0x61100000 current=0x61100000 rc=0x00000000
+PLAY present-segments frame=5 path=direct_texture copy_us=30 draw_us=144 finish_us=2066 slot_wait_us=10321 latch_us=16685 total_us=29277 clock_valid=1
+PLAY slot frame=5 mode=vblank_count rate_hz=59.940 theoretical_rate=1 target_vcount=195 slot_vcount=195 submit_vcount=194 latch_vcount=195 latch_valid=1 target_bumped=0 deadline_missed=0 missed_vblanks=0 missed_total=0 vcount_actual_delta=2 vcount_target_delta=2 interval_us=33365 interval_valid=1 latch_verified_wall_us=67478673748 slot_wait_us=10321 source_pts_us=133467 nominal_target_us=67478611940 fps_claim=none sync_claim=none
+PLAY frame=5 scanout=0 shown=1 next_back=1 timed=1
+PLAY frame-post frame=5 loop=0 kind=normal au=8 target_us=67478611940 wall_after_us=67478673934 late_us=61994 deadline_missed=1 requested_us=0 present_us=29465 latch_return_interval_us=33362 latch_interval_valid=1 audio_submission_vs_latch_return_us=195461 latch_offset_observation_only=1 tag_order=unverified_for_pixels clock_origin=submission_wall_anchor pre_present_wait=0 slot_wait_inside_present=1 late_is_deadline_miss_not_fps=1 submitted_clock_only=1 played_claim=none
+AUDIO snapshot frame=5 ordinal=11 avail=1 failed=0 cancelled=0 worker_running=1 done=0 source_exhausted=0 drained=0 index=11 count=2403 loop_blocks=10 loop_aus=11 empty=0 dropped=0 pts_back=0 skip=0 discard=0 written_samples=10240 written_us=213333 anchor_valid=1 anchor_wall_us=67478478473 anchor_written_samples=0 err_stage=0 err_result=0 err_native=0x00000000 err_errno=0 ctrl_valid=1 ctrl_wordLength=16 ctrl_maxEsSize=1792 ctrl_maxPcmSize=4096 ctrl_es_alloc=1792 ctrl_pcm_alloc=4096 sync_basis=submission_wall_anchor playback_latency_unknown=1
+AUDIO snapshot-v14 frame=5 output_calls=10 positive=10 last_output_rc=1024 output_call_us=146820 output_call_us_max=17208 pcm_nonzero_samples=17172 pcm_peak_abs=4532 output_rc_policy=negative_is_error positive_semantics=undocumented_positive positive_is_playback=0 no_playback_claim=1 pcm_synth=0
+PREVIEW present-target ordinal=6 kind=normal au=9 source_pts_us=166834 source_interval_us=33366 target_us=67478645307 wall_before_us=67478677920 requested_us=0 timed_present=1 pre_present_wait=0 tag_diag=returned_tag_matched_expected tag_order=unverified_for_pixels clock_origin=submission_wall_anchor playback_latency_unknown=1
+PLAY frame-path frame_next=6 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0
+PLAY begin-scene scanout=1 rc=0x00000000
+PLAY end-scene scanout=1 rc=0x00000000
+PLAY gpu-finish scanout=1 before-publish=1 path=direct_texture
+PLAY display set scanout=1 base=0x61300000 pitch=960 rc=0x00000000
+PLAY display wait-set rc=0x00000000
+PLAY display get requested=0x61300000 current=0x61300000 rc=0x00000000
+PLAY present-segments frame=6 path=direct_texture copy_us=30 draw_us=146 finish_us=2284 slot_wait_us=9972 latch_us=16655 total_us=29119 clock_valid=1
+PLAY slot frame=6 mode=vblank_count rate_hz=59.940 theoretical_rate=1 target_vcount=197 slot_vcount=197 submit_vcount=196 latch_vcount=197 latch_valid=1 target_bumped=0 deadline_missed=0 missed_vblanks=0 missed_total=0 vcount_actual_delta=2 vcount_target_delta=2 interval_us=33365 interval_valid=1 latch_verified_wall_us=67478707113 slot_wait_us=9972 source_pts_us=166834 nominal_target_us=67478645307 fps_claim=none sync_claim=none
+PLAY frame=6 scanout=1 shown=1 next_back=0 timed=1
+PLAY frame-post frame=6 loop=0 kind=normal au=9 target_us=67478645307 wall_after_us=67478707299 late_us=61992 deadline_missed=1 requested_us=0 present_us=29307 latch_return_interval_us=33365 latch_interval_valid=1 audio_submission_vs_latch_return_us=228826 latch_offset_observation_only=1 tag_order=unverified_for_pixels clock_origin=submission_wall_anchor pre_present_wait=0 slot_wait_inside_present=1 late_is_deadline_miss_not_fps=1 submitted_clock_only=1 played_claim=none
+AUDIO snapshot frame=6 ordinal=12 avail=1 failed=0 cancelled=0 worker_running=1 done=0 source_exhausted=0 drained=0 index=12 count=2403 loop_blocks=12 loop_aus=12 empty=0 dropped=0 pts_back=0 skip=0 discard=0 written_samples=12288 written_us=256000 anchor_valid=1 anchor_wall_us=67478478473 anchor_written_samples=0 err_stage=0 err_result=0 err_native=0x00000000 err_errno=0 ctrl_valid=1 ctrl_wordLength=16 ctrl_maxEsSize=1792 ctrl_maxPcmSize=4096 ctrl_es_alloc=1792 ctrl_pcm_alloc=4096 sync_basis=submission_wall_anchor playback_latency_unknown=1
+AUDIO snapshot-v14 frame=6 output_calls=12 positive=12 last_output_rc=1024 output_call_us=180568 output_call_us_max=17208 pcm_nonzero_samples=21267 pcm_peak_abs=4532 output_rc_policy=negative_is_error positive_semantics=undocumented_positive positive_is_playback=0 no_playback_claim=1 pcm_synth=0
+PREVIEW present-target ordinal=7 kind=normal au=10 source_pts_us=200200 source_interval_us=33367 target_us=67478678673 wall_before_us=67478715934 requested_us=0 timed_present=1 pre_present_wait=0 tag_diag=returned_tag_matched_expected tag_order=unverified_for_pixels clock_origin=submission_wall_anchor playback_latency_unknown=1
+PLAY frame-path frame_next=7 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0
+PLAY begin-scene scanout=0 rc=0x00000000
+PLAY end-scene scanout=0 rc=0x00000000
+PLAY gpu-finish scanout=0 before-publish=1 path=direct_texture
+PLAY display set scanout=0 base=0x61100000 pitch=960 rc=0x00000000
+PLAY display wait-set rc=0x00000000
+PLAY display get requested=0x61100000 current=0x61100000 rc=0x00000000
+PLAY present-segments frame=7 path=direct_texture copy_us=30 draw_us=148 finish_us=2076 slot_wait_us=5533 latch_us=16653 total_us=24470 clock_valid=1
+PLAY slot frame=7 mode=vblank_count rate_hz=59.940 theoretical_rate=1 target_vcount=199 slot_vcount=199 submit_vcount=198 latch_vcount=199 latch_valid=1 target_bumped=0 deadline_missed=0 missed_vblanks=0 missed_total=0 vcount_actual_delta=2 vcount_target_delta=2 interval_us=33366 interval_valid=1 latch_verified_wall_us=67478740479 slot_wait_us=5533 source_pts_us=200200 nominal_target_us=67478678673 fps_claim=none sync_claim=none
+PLAY frame=7 scanout=0 shown=1 next_back=1 timed=1
+PLAY frame-post frame=7 loop=0 kind=normal au=10 target_us=67478678673 wall_after_us=67478740665 late_us=61992 deadline_missed=1 requested_us=0 present_us=24658 latch_return_interval_us=33366 latch_interval_valid=1 audio_submission_vs_latch_return_us=262192 latch_offset_observation_only=1 tag_order=unverified_for_pixels clock_origin=submission_wall_anchor pre_present_wait=0 slot_wait_inside_present=1 late_is_deadline_miss_not_fps=1 submitted_clock_only=1 played_claim=none
+AUDIO snapshot frame=7 ordinal=14 avail=1 failed=0 cancelled=0 worker_running=1 done=0 source_exhausted=0 drained=0 index=14 count=2403 loop_blocks=13 loop_aus=14 empty=0 dropped=0 pts_back=0 skip=0 discard=0 written_samples=13312 written_us=277333 anchor_valid=1 anchor_wall_us=67478478473 anchor_written_samples=0 err_stage=0 err_result=0 err_native=0x00000000 err_errno=0 ctrl_valid=1 ctrl_wordLength=16 ctrl_maxEsSize=1792 ctrl_maxPcmSize=4096 ctrl_es_alloc=1792 ctrl_pcm_alloc=4096 sync_basis=submission_wall_anchor playback_latency_unknown=1
+AUDIO snapshot-v14 frame=7 output_calls=13 positive=13 last_output_rc=1024 output_call_us=197394 output_call_us_max=17208 pcm_nonzero_samples=23314 pcm_peak_abs=4532 output_rc_policy=negative_is_error positive_semantics=undocumented_positive positive_is_playback=0 no_playback_claim=1 pcm_synth=0
+PREVIEW present-target ordinal=8 kind=normal au=11 source_pts_us=233567 source_interval_us=33367 target_us=67478712040 wall_before_us=67478744526 requested_us=0 timed_present=1 pre_present_wait=0 tag_diag=returned_tag_matched_expected tag_order=unverified_for_pixels clock_origin=submission_wall_anchor playback_latency_unknown=1
+PLAY frame-path frame_next=8 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0
+PLAY begin-scene scanout=1 rc=0x00000000
+PLAY end-scene scanout=1 rc=0x00000000
+PLAY gpu-finish scanout=1 before-publish=1 path=direct_texture
+PLAY display set scanout=1 base=0x61300000 pitch=960 rc=0x00000000
+PLAY display wait-set rc=0x00000000
+PLAY display get requested=0x61300000 current=0x61300000 rc=0x00000000
+PLAY present-segments frame=8 path=direct_texture copy_us=31 draw_us=148 finish_us=2080 slot_wait_us=10267 latch_us=16689 total_us=29245 clock_valid=1
+PLAY slot frame=8 mode=vblank_count rate_hz=59.940 theoretical_rate=1 target_vcount=201 slot_vcount=201 submit_vcount=200 latch_vcount=201 latch_valid=1 target_bumped=0 deadline_missed=0 missed_vblanks=0 missed_total=0 vcount_actual_delta=2 vcount_target_delta=2 interval_us=33366 interval_valid=1 latch_verified_wall_us=67478773845 slot_wait_us=10267 source_pts_us=233567 nominal_target_us=67478712040 fps_claim=none sync_claim=none
+PLAY frame=8 scanout=1 shown=1 next_back=0 timed=1
+PLAY frame-post frame=8 loop=0 kind=normal au=11 target_us=67478712040 wall_after_us=67478774032 late_us=61992 deadline_missed=1 requested_us=0 present_us=29434 latch_return_interval_us=33367 latch_interval_valid=1 audio_submission_vs_latch_return_us=295559 latch_offset_observation_only=1 tag_order=unverified_for_pixels clock_origin=submission_wall_anchor pre_present_wait=0 slot_wait_inside_present=1 late_is_deadline_miss_not_fps=1 submitted_clock_only=1 played_claim=none
+FEED case=PREVIEW au=64 size=9787 in_pts=00000000:0002E305 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=PREVIEW au=64 when=before rc=0x000A8C00
+DECODE case=PREVIEW kind=normal au=64 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=PREVIEW kind=normal au=64 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0002B419 tick=100/5994 ffr=0 tag_order=unverified_for_pixels
+OUT pixel case=PREVIEW kind=normal au=64 slot=0 audit=off phase=sync_loop changed=unknown
+AVAIL case=PREVIEW au=64 when=after rc=0x000A8C00
+HEARTBEAT case=PREVIEW au=64 out=61 normal=61 zero=0 stop=0 stream_complete=1 elapsed_us=2053765
+PLAY frame-path frame_next=64 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0
+PLAY begin-scene scanout=1 rc=0x00000000
+PLAY end-scene scanout=1 rc=0x00000000
+PLAY gpu-finish scanout=1 before-publish=1 path=direct_texture
+PLAY display set scanout=1 base=0x61300000 pitch=960 rc=0x00000000
+PLAY display wait-set rc=0x00000000
+PLAY display get requested=0x61300000 current=0x61300000 rc=0x00000000
+PLAY present-segments frame=64 path=direct_texture copy_us=37 draw_us=144 finish_us=2101 slot_wait_us=10773 latch_us=16684 total_us=29770 clock_valid=1
+PLAY present-segments-64 frame=64 frames=64 copy_us=911 draw_us=8373 finish_us=135357 slot_wait_us=547847 latch_us=1051547 total_us=1745251 avg_copy_us=14 avg_draw_us=130 avg_finish_us=2114 avg_slot_wait_us=8560 avg_latch_us=16430 avg_total_us=27269 clock_valid=1 sync_claim=none fps_claim=none
+PLAY slot frame=64 mode=vblank_count rate_hz=59.940 theoretical_rate=1 target_vcount=313 slot_vcount=313 submit_vcount=312 latch_vcount=313 latch_valid=1 target_bumped=0 deadline_missed=0 missed_vblanks=0 missed_total=0 vcount_actual_delta=2 vcount_target_delta=2 interval_us=33393 interval_valid=1 latch_verified_wall_us=67480642379 slot_wait_us=10773 source_pts_us=2102102 nominal_target_us=67480580575 fps_claim=none sync_claim=none
+PLAY frame=64 scanout=1 shown=1 next_back=0 timed=1
+PREVIEW timing frames=64 video_decode_us=189936 present_us=1747626 wait_us=0 requested_us=0 feed_wall_us=2120262 log_flush_us=9223 log_flushes=1 unaccounted_us=182700 avg_decode_us=2967 avg_present_us=27306 avg_wait_us=0 late_frames=64 worst_late_us=62107 anchor_pts_diff_max_us=62107 anchor_diff_valid_frames=64 audio_blocks=102 audio_aus=103 main_wait_removed=1 components=decode_present slot_wait_inside_present=1 log_flush_not_subtracted=1 feed_wall_scope=this_feed_log_decode_present unaccounted_scope=this_feed_other_overhead sync_basis=submission_wall_anchor playback_latency_unknown=1 fps_claim=none
+AUDIO snapshot frame=64 ordinal=103 avail=1 failed=0 cancelled=0 worker_running=1 done=0 source_exhausted=0 drained=0 index=103 count=2403 loop_blocks=102 loop_aus=103 empty=0 dropped=0 pts_back=0 skip=0 discard=0 written_samples=104448 written_us=2176000 anchor_valid=1 anchor_wall_us=67478478473 anchor_written_samples=0 err_stage=0 err_result=0 err_native=0x00000000 err_errno=0 ctrl_valid=1 ctrl_wordLength=16 ctrl_maxEsSize=1792 ctrl_maxPcmSize=4096 ctrl_es_alloc=1792 ctrl_pcm_alloc=4096 sync_basis=submission_wall_anchor playback_latency_unknown=1
+AUDIO snapshot-v14 frame=64 output_calls=102 positive=102 last_output_rc=1024 output_call_us=1694487 output_call_us_max=17208 pcm_nonzero_samples=205545 pcm_peak_abs=7519 output_rc_policy=negative_is_error positive_semantics=undocumented_positive positive_is_playback=0 no_playback_claim=1 pcm_synth=0
+PREVIEW present-target ordinal=65 kind=normal au=68 source_pts_us=2135469 source_interval_us=33367 target_us=67480613942 wall_before_us=67480646578 requested_us=0 timed_present=1 pre_present_wait=0 tag_diag=returned_tag_matched_expected tag_order=unverified_for_pixels clock_origin=submission_wall_anchor playback_latency_unknown=1
+PLAY frame-post frame=65 loop=0 kind=normal au=68 target_us=67480613942 wall_after_us=67480675723 late_us=61781 deadline_missed=1 requested_us=0 present_us=29069 latch_return_interval_us=33049 latch_interval_valid=1 audio_submission_vs_latch_return_us=2197250 latch_offset_observation_only=1 tag_order=unverified_for_pixels clock_origin=submission_wall_anchor pre_present_wait=0 slot_wait_inside_present=1 late_is_deadline_miss_not_fps=1 submitted_clock_only=1 played_claim=none
+FEED case=PREVIEW au=128 size=27180 in_pts=00000000:0005DD80 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=PREVIEW au=128 when=before rc=0x000A8C00
+DECODE case=PREVIEW kind=normal au=128 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=PREVIEW kind=normal au=128 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0005AE94 tick=100/5994 ffr=0 tag_order=unverified_for_pixels
+OUT pixel case=PREVIEW kind=normal au=128 slot=0 audit=off phase=sync_loop changed=unknown
+AVAIL case=PREVIEW au=128 when=after rc=0x000A8C00
+HEARTBEAT case=PREVIEW au=128 out=125 normal=125 zero=0 stop=0 stream_complete=1 elapsed_us=4189235
+PLAY frame-path frame_next=128 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0
+PLAY begin-scene scanout=1 rc=0x00000000
+PLAY end-scene scanout=1 rc=0x00000000
+PLAY gpu-finish scanout=1 before-publish=1 path=direct_texture
+PLAY display set scanout=1 base=0x61300000 pitch=960 rc=0x00000000
+PLAY display wait-set rc=0x00000000
+PLAY display get requested=0x61300000 current=0x61300000 rc=0x00000000
+PLAY present-segments frame=128 path=direct_texture copy_us=37 draw_us=145 finish_us=2118 slot_wait_us=6127 latch_us=16654 total_us=25112 clock_valid=1
+PLAY present-segments-64 frame=128 frames=128 copy_us=1101 draw_us=16019 finish_us=269792 slot_wait_us=1096680 latch_us=2117892 total_us=3503806 avg_copy_us=8 avg_draw_us=125 avg_finish_us=2107 avg_slot_wait_us=8567 avg_latch_us=16546 avg_total_us=27373 clock_valid=1 sync_claim=none fps_claim=none
+PLAY slot frame=128 mode=vblank_count rate_hz=59.940 theoretical_rate=1 target_vcount=441 slot_vcount=441 submit_vcount=440 latch_vcount=441 latch_valid=1 target_bumped=0 deadline_missed=0 missed_vblanks=0 missed_total=0 vcount_actual_delta=2 vcount_target_delta=2 interval_us=33391 interval_valid=1 latch_verified_wall_us=67482777845 slot_wait_us=6127 source_pts_us=4237571 nominal_target_us=67482716044 fps_claim=none sync_claim=none
+PLAY frame=128 scanout=1 shown=1 next_back=0 timed=1
+PREVIEW timing frames=128 video_decode_us=342862 present_us=3506977 wait_us=0 requested_us=0 feed_wall_us=4255544 log_flush_us=15217 log_flushes=2 unaccounted_us=405705 avg_decode_us=2678 avg_present_us=27398 avg_wait_us=0 late_frames=128 worst_late_us=62107 anchor_pts_diff_max_us=62107 anchor_diff_valid_frames=128 audio_blocks=202 audio_aus=203 main_wait_removed=1 components=decode_present slot_wait_inside_present=1 log_flush_not_subtracted=1 feed_wall_scope=this_feed_log_decode_present unaccounted_scope=this_feed_other_overhead sync_basis=submission_wall_anchor playback_latency_unknown=1 fps_claim=none
+AUDIO snapshot frame=128 ordinal=203 avail=1 failed=0 cancelled=0 worker_running=1 done=0 source_exhausted=0 drained=0 index=203 count=2403 loop_blocks=202 loop_aus=203 empty=0 dropped=0 pts_back=0 skip=0 discard=0 written_samples=206848 written_us=4309333 anchor_valid=1 anchor_wall_us=67478478473 anchor_written_samples=0 err_stage=0 err_result=0 err_native=0x00000000 err_errno=0 ctrl_valid=1 ctrl_wordLength=16 ctrl_maxEsSize=1792 ctrl_maxPcmSize=4096 ctrl_es_alloc=1792 ctrl_pcm_alloc=4096 sync_basis=submission_wall_anchor playback_latency_unknown=1
+AUDIO snapshot-v14 frame=128 output_calls=202 positive=202 last_output_rc=1024 output_call_us=3385782 output_call_us_max=17328 pcm_nonzero_samples=410315 pcm_peak_abs=10729 output_rc_policy=negative_is_error positive_semantics=undocumented_positive positive_is_playback=0 no_playback_claim=1 pcm_synth=0
+PREVIEW present-target ordinal=129 kind=normal au=132 source_pts_us=4270938 source_interval_us=33366 target_us=67482749411 wall_before_us=67482782129 requested_us=0 timed_present=1 pre_present_wait=0 tag_diag=returned_tag_matched_expected tag_order=unverified_for_pixels clock_origin=submission_wall_anchor playback_latency_unknown=1
+PLAY frame-post frame=129 loop=0 kind=normal au=132 target_us=67482749411 wall_after_us=67482811192 late_us=61781 deadline_missed=1 requested_us=0 present_us=28986 latch_return_interval_us=33049 latch_interval_valid=1 audio_submission_vs_latch_return_us=4332719 latch_offset_observation_only=1 tag_order=unverified_for_pixels clock_origin=submission_wall_anchor pre_present_wait=0 slot_wait_inside_present=1 late_is_deadline_miss_not_fps=1 submitted_clock_only=1 played_claim=none
+FEED case=PREVIEW au=192 size=17815 in_pts=00000000:0008C085 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=PREVIEW au=192 when=before rc=0x000A8C00
+DECODE case=PREVIEW kind=normal au=192 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=PREVIEW kind=normal au=192 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00089199 tick=100/5994 ffr=0 tag_order=unverified_for_pixels
+OUT pixel case=PREVIEW kind=normal au=192 slot=0 audit=off phase=sync_loop changed=unknown
+AVAIL case=PREVIEW au=192 when=after rc=0x000A8C00
+HEARTBEAT case=PREVIEW au=192 out=189 normal=189 zero=0 stop=0 stream_complete=1 elapsed_us=6324732
+PLAY frame-path frame_next=192 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0
+PLAY begin-scene scanout=1 rc=0x00000000
+PLAY end-scene scanout=1 rc=0x00000000
+PLAY gpu-finish scanout=1 before-publish=1 path=direct_texture
+PLAY display set scanout=1 base=0x61300000 pitch=960 rc=0x00000000
+PLAY display wait-set rc=0x00000000
+PLAY display get requested=0x61300000 current=0x61300000 rc=0x00000000
+PLAY present-segments frame=192 path=direct_texture copy_us=36 draw_us=146 finish_us=2106 slot_wait_us=10668 latch_us=16668 total_us=29656 clock_valid=1
+PLAY present-segments-64 frame=192 frames=192 copy_us=1281 draw_us=23656 finish_us=404179 slot_wait_us=1619215 latch_us=3183214 total_us=5234962 avg_copy_us=6 avg_draw_us=123 avg_finish_us=2105 avg_slot_wait_us=8433 avg_latch_us=16579 avg_total_us=27265 clock_valid=1 sync_claim=none fps_claim=none
+PLAY slot frame=192 mode=vblank_count rate_hz=59.940 theoretical_rate=1 target_vcount=569 slot_vcount=569 submit_vcount=568 latch_vcount=569 latch_valid=1 target_bumped=0 deadline_missed=0 missed_vblanks=0 missed_total=0 vcount_actual_delta=2 vcount_target_delta=2 interval_us=33407 interval_valid=1 latch_verified_wall_us=67484913327 slot_wait_us=10668 source_pts_us=6373040 nominal_target_us=67484851513 fps_claim=none sync_claim=none
+PLAY frame=192 scanout=1 shown=1 next_back=0 timed=1
+PREVIEW timing frames=192 video_decode_us=495865 present_us=5238931 wait_us=0 requested_us=0 feed_wall_us=6390799 log_flush_us=22274 log_flushes=3 unaccounted_us=656003 avg_decode_us=2582 avg_present_us=27286 avg_wait_us=0 late_frames=192 worst_late_us=62117 anchor_pts_diff_max_us=62117 anchor_diff_valid_frames=192 audio_blocks=302 audio_aus=303 main_wait_removed=1 components=decode_present slot_wait_inside_present=1 log_flush_not_subtracted=1 feed_wall_scope=this_feed_log_decode_present unaccounted_scope=this_feed_other_overhead sync_basis=submission_wall_anchor playback_latency_unknown=1 fps_claim=none
+AUDIO snapshot frame=192 ordinal=303 avail=1 failed=0 cancelled=0 worker_running=1 done=0 source_exhausted=0 drained=0 index=303 count=2403 loop_blocks=303 loop_aus=303 empty=0 dropped=0 pts_back=0 skip=0 discard=0 written_samples=310272 written_us=6464000 anchor_valid=1 anchor_wall_us=67478478473 anchor_written_samples=0 err_stage=0 err_result=0 err_native=0x00000000 err_errno=0 ctrl_valid=1 ctrl_wordLength=16 ctrl_maxEsSize=1792 ctrl_maxPcmSize=4096 ctrl_es_alloc=1792 ctrl_pcm_alloc=4096 sync_basis=submission_wall_anchor playback_latency_unknown=1
+AUDIO snapshot-v14 frame=192 output_calls=303 positive=303 last_output_rc=1024 output_call_us=5072216 output_call_us_max=17328 pcm_nonzero_samples=617127 pcm_peak_abs=15344 output_rc_policy=negative_is_error positive_semantics=undocumented_positive positive_is_playback=0 no_playback_claim=1 pcm_synth=0
+PREVIEW present-target ordinal=193 kind=normal au=196 source_pts_us=6406406 source_interval_us=33367 target_us=67484884879 wall_before_us=67484922118 requested_us=0 timed_present=1 pre_present_wait=0 tag_diag=returned_tag_matched_expected tag_order=unverified_for_pixels clock_origin=submission_wall_anchor playback_latency_unknown=1
+PLAY frame-post frame=193 loop=0 kind=normal au=196 target_us=67484884879 wall_after_us=67484946693 late_us=61814 deadline_missed=1 requested_us=0 present_us=24497 latch_return_interval_us=33063 latch_interval_valid=1 audio_submission_vs_latch_return_us=6468220 latch_offset_observation_only=1 tag_order=unverified_for_pixels clock_origin=submission_wall_anchor pre_present_wait=0 slot_wait_inside_present=1 late_is_deadline_miss_not_fps=1 submitted_clock_only=1 played_claim=none
+FEED case=PREVIEW au=256 size=20206 in_pts=00000000:000BDE31 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=PREVIEW au=256 when=before rc=0x000A8C00
+DECODE case=PREVIEW kind=normal au=256 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=PREVIEW kind=normal au=256 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000BAF45 tick=100/5994 ffr=0 tag_order=unverified_for_pixels
+OUT pixel case=PREVIEW kind=normal au=256 slot=0 audit=off phase=sync_loop changed=unknown
+AVAIL case=PREVIEW au=256 when=after rc=0x000A8C00
+HEARTBEAT case=PREVIEW au=256 out=253 normal=253 zero=0 stop=0 stream_complete=1 elapsed_us=8460166
+PLAY frame-path frame_next=256 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0
+PLAY begin-scene scanout=1 rc=0x00000000
+PLAY end-scene scanout=1 rc=0x00000000
+PLAY gpu-finish scanout=1 before-publish=1 path=direct_texture
+PLAY display set scanout=1 base=0x61300000 pitch=960 rc=0x00000000
+PLAY display wait-set rc=0x00000000
+PLAY display get requested=0x61300000 current=0x61300000 rc=0x00000000
+PLAY present-segments frame=256 path=direct_texture copy_us=37 draw_us=146 finish_us=2104 slot_wait_us=10641 latch_us=16684 total_us=29643 clock_valid=1
+PLAY present-segments-64 frame=256 frames=256 copy_us=1470 draw_us=31248 finish_us=538611 slot_wait_us=2139618 latch_us=4249422 total_us=6964879 avg_copy_us=5 avg_draw_us=122 avg_finish_us=2103 avg_slot_wait_us=8357 avg_latch_us=16599 avg_total_us=27206 clock_valid=1 sync_claim=none fps_claim=none
+PLAY slot frame=256 mode=vblank_count rate_hz=59.940 theoretical_rate=1 target_vcount=697 slot_vcount=697 submit_vcount=696 latch_vcount=697 latch_valid=1 target_bumped=0 deadline_missed=0 missed_vblanks=0 missed_total=0 vcount_actual_delta=2 vcount_target_delta=2 interval_us=33389 interval_valid=1 latch_verified_wall_us=67487048778 slot_wait_us=10641 source_pts_us=8508509 nominal_target_us=67486986982 fps_claim=none sync_claim=none
+PLAY frame=256 scanout=1 shown=1 next_back=0 timed=1
+PREVIEW timing frames=256 video_decode_us=649468 present_us=6969641 wait_us=0 requested_us=0 feed_wall_us=8526078 log_flush_us=29393 log_flushes=4 unaccounted_us=906969 avg_decode_us=2536 avg_present_us=27225 avg_wait_us=0 late_frames=256 worst_late_us=62117 anchor_pts_diff_max_us=62117 anchor_diff_valid_frames=256 audio_blocks=402 audio_aus=403 main_wait_removed=1 components=decode_present slot_wait_inside_present=1 log_flush_not_subtracted=1 feed_wall_scope=this_feed_log_decode_present unaccounted_scope=this_feed_other_overhead sync_basis=submission_wall_anchor playback_latency_unknown=1 fps_claim=none
+AUDIO snapshot frame=256 ordinal=403 avail=1 failed=0 cancelled=0 worker_running=1 done=0 source_exhausted=0 drained=0 index=403 count=2403 loop_blocks=403 loop_aus=403 empty=0 dropped=0 pts_back=0 skip=0 discard=0 written_samples=412672 written_us=8597333 anchor_valid=1 anchor_wall_us=67478478473 anchor_written_samples=0 err_stage=0 err_result=0 err_native=0x00000000 err_errno=0 ctrl_valid=1 ctrl_wordLength=16 ctrl_maxEsSize=1792 ctrl_maxPcmSize=4096 ctrl_es_alloc=1792 ctrl_pcm_alloc=4096 sync_basis=submission_wall_anchor playback_latency_unknown=1
+AUDIO snapshot-v14 frame=256 output_calls=403 positive=403 last_output_rc=1024 output_call_us=6749713 output_call_us_max=17328 pcm_nonzero_samples=821894 pcm_peak_abs=15416 output_rc_policy=negative_is_error positive_semantics=undocumented_positive positive_is_playback=0 no_playback_claim=1 pcm_synth=0
+PREVIEW present-target ordinal=257 kind=normal au=260 source_pts_us=8541875 source_interval_us=33367 target_us=67487020348 wall_before_us=67487057781 requested_us=0 timed_present=1 pre_present_wait=0 tag_diag=returned_tag_matched_expected tag_order=unverified_for_pixels clock_origin=submission_wall_anchor playback_latency_unknown=1
+PLAY frame-post frame=257 loop=0 kind=normal au=260 target_us=67487020348 wall_after_us=67487082125 late_us=61777 deadline_missed=1 requested_us=0 present_us=24266 latch_return_interval_us=33046 latch_interval_valid=1 audio_submission_vs_latch_return_us=8603652 latch_offset_observation_only=1 tag_order=unverified_for_pixels clock_origin=submission_wall_anchor pre_present_wait=0 slot_wait_inside_present=1 late_is_deadline_miss_not_fps=1 submitted_clock_only=1 played_claim=none
+FEED case=PREVIEW au=320 size=22436 in_pts=00000000:000ECCF1 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=PREVIEW au=320 when=before rc=0x000A8C00
+DECODE case=PREVIEW kind=normal au=320 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=PREVIEW kind=normal au=320 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000E9E05 tick=100/5994 ffr=0 tag_order=unverified_for_pixels
+OUT pixel case=PREVIEW kind=normal au=320 slot=0 audit=off phase=sync_loop changed=unknown
+AVAIL case=PREVIEW au=320 when=after rc=0x000A8C00
+HEARTBEAT case=PREVIEW au=320 out=317 normal=317 zero=0 stop=0 stream_complete=1 elapsed_us=10595666
+PLAY frame-path frame_next=320 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0
+PLAY begin-scene scanout=1 rc=0x00000000
+PLAY end-scene scanout=1 rc=0x00000000
+PLAY gpu-finish scanout=1 before-publish=1 path=direct_texture
+PLAY display set scanout=1 base=0x61300000 pitch=960 rc=0x00000000
+PLAY display wait-set rc=0x00000000
+PLAY display get requested=0x61300000 current=0x61300000 rc=0x00000000
+PLAY present-segments frame=320 path=direct_texture copy_us=37 draw_us=144 finish_us=2057 slot_wait_us=10769 latch_us=16718 total_us=29757 clock_valid=1
+PLAY present-segments-64 frame=320 frames=320 copy_us=1656 draw_us=38859 finish_us=674031 slot_wait_us=2677409 latch_us=5315639 total_us=8713207 avg_copy_us=5 avg_draw_us=121 avg_finish_us=2106 avg_slot_wait_us=8366 avg_latch_us=16611 avg_total_us=27228 clock_valid=1 sync_claim=none fps_claim=none
+PLAY slot frame=320 mode=vblank_count rate_hz=59.940 theoretical_rate=1 target_vcount=825 slot_vcount=825 submit_vcount=824 latch_vcount=825 latch_valid=1 target_bumped=0 deadline_missed=0 missed_vblanks=0 missed_total=0 vcount_actual_delta=2 vcount_target_delta=2 interval_us=33429 interval_valid=1 latch_verified_wall_us=67489184282 slot_wait_us=10769 source_pts_us=10643977 nominal_target_us=67489122450 fps_claim=none sync_claim=none
+PLAY frame=320 scanout=1 shown=1 next_back=0 timed=1
+PREVIEW timing frames=320 video_decode_us=802985 present_us=8718783 wait_us=0 requested_us=0 feed_wall_us=10661356 log_flush_us=34547 log_flushes=5 unaccounted_us=1139588 avg_decode_us=2509 avg_present_us=27246 avg_wait_us=0 late_frames=320 worst_late_us=62154 anchor_pts_diff_max_us=62154 anchor_diff_valid_frames=320 audio_blocks=502 audio_aus=503 main_wait_removed=1 components=decode_present slot_wait_inside_present=1 log_flush_not_subtracted=1 feed_wall_scope=this_feed_log_decode_present unaccounted_scope=this_feed_other_overhead sync_basis=submission_wall_anchor playback_latency_unknown=1 fps_claim=none
+AUDIO snapshot frame=320 ordinal=503 avail=1 failed=0 cancelled=0 worker_running=1 done=0 source_exhausted=0 drained=0 index=503 count=2403 loop_blocks=503 loop_aus=503 empty=0 dropped=0 pts_back=0 skip=0 discard=0 written_samples=515072 written_us=10730666 anchor_valid=1 anchor_wall_us=67478478473 anchor_written_samples=0 err_stage=0 err_result=0 err_native=0x00000000 err_errno=0 ctrl_valid=1 ctrl_wordLength=16 ctrl_maxEsSize=1792 ctrl_maxPcmSize=4096 ctrl_es_alloc=1792 ctrl_pcm_alloc=4096 sync_basis=submission_wall_anchor playback_latency_unknown=1
+AUDIO snapshot-v14 frame=320 output_calls=503 positive=503 last_output_rc=1024 output_call_us=8421524 output_call_us_max=17328 pcm_nonzero_samples=1026660 pcm_peak_abs=15416 output_rc_policy=negative_is_error positive_semantics=undocumented_positive positive_is_playback=0 no_playback_claim=1 pcm_synth=0
+PREVIEW present-target ordinal=321 kind=normal au=324 source_pts_us=10677344 source_interval_us=33367 target_us=67489155817 wall_before_us=67489193143 requested_us=0 timed_present=1 pre_present_wait=0 tag_diag=returned_tag_matched_expected tag_order=unverified_for_pixels clock_origin=submission_wall_anchor playback_latency_unknown=1
+PLAY frame-post frame=321 loop=0 kind=normal au=324 target_us=67489155817 wall_after_us=67489217594 late_us=61777 deadline_missed=1 requested_us=0 present_us=24373 latch_return_interval_us=32990 latch_interval_valid=1 audio_submission_vs_latch_return_us=10739121 latch_offset_observation_only=1 tag_order=unverified_for_pixels clock_origin=submission_wall_anchor pre_present_wait=0 slot_wait_inside_present=1 late_is_deadline_miss_not_fps=1 submitted_clock_only=1 played_claim=none
+FEED case=PREVIEW au=384 size=16396 in_pts=00000000:0011810B dts=FFFFFFFF:FFFFFFFF
+AVAIL case=PREVIEW au=384 when=before rc=0x000A8C00
+DECODE case=PREVIEW kind=normal au=384 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=PREVIEW kind=normal au=384 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0011521F tick=100/5994 ffr=0 tag_order=unverified_for_pixels
+OUT pixel case=PREVIEW kind=normal au=384 slot=0 audit=off phase=sync_loop changed=unknown
+AVAIL case=PREVIEW au=384 when=after rc=0x000A8C00
+HEARTBEAT case=PREVIEW au=384 out=381 normal=381 zero=0 stop=0 stream_complete=1 elapsed_us=12731101
+PLAY frame-path frame_next=384 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0
+PLAY begin-scene scanout=1 rc=0x00000000
+PLAY end-scene scanout=1 rc=0x00000000
+PLAY gpu-finish scanout=1 before-publish=1 path=direct_texture
+PLAY display set scanout=1 base=0x61300000 pitch=960 rc=0x00000000
+PLAY display wait-set rc=0x00000000
+PLAY display get requested=0x61300000 current=0x61300000 rc=0x00000000
+PLAY present-segments frame=384 path=direct_texture copy_us=37 draw_us=144 finish_us=2065 slot_wait_us=6124 latch_us=16680 total_us=25083 clock_valid=1
+PLAY present-segments-64 frame=384 frames=384 copy_us=1837 draw_us=46490 finish_us=808079 slot_wait_us=3185380 latch_us=6381656 total_us=10430147 avg_copy_us=4 avg_draw_us=121 avg_finish_us=2104 avg_slot_wait_us=8295 avg_latch_us=16618 avg_total_us=27161 clock_valid=1 sync_claim=none fps_claim=none
+PLAY slot frame=384 mode=vblank_count rate_hz=59.940 theoretical_rate=1 target_vcount=953 slot_vcount=953 submit_vcount=952 latch_vcount=953 latch_valid=1 target_bumped=0 deadline_missed=0 missed_vblanks=0 missed_total=0 vcount_actual_delta=2 vcount_target_delta=2 interval_us=33357 interval_valid=1 latch_verified_wall_us=67491319710 slot_wait_us=6124 source_pts_us=12779446 nominal_target_us=67491257919 fps_claim=none sync_claim=none
+PLAY frame=384 scanout=1 shown=1 next_back=0 timed=1
+PREVIEW timing frames=384 video_decode_us=956327 present_us=10436531 wait_us=0 requested_us=0 feed_wall_us=12796671 log_flush_us=40249 log_flushes=6 unaccounted_us=1403813 avg_decode_us=2490 avg_present_us=27178 avg_wait_us=0 late_frames=384 worst_late_us=62154 anchor_pts_diff_max_us=62154 anchor_diff_valid_frames=384 audio_blocks=602 audio_aus=603 main_wait_removed=1 components=decode_present slot_wait_inside_present=1 log_flush_not_subtracted=1 feed_wall_scope=this_feed_log_decode_present unaccounted_scope=this_feed_other_overhead sync_basis=submission_wall_anchor playback_latency_unknown=1 fps_claim=none
+AUDIO snapshot frame=384 ordinal=603 avail=1 failed=0 cancelled=0 worker_running=1 done=0 source_exhausted=0 drained=0 index=603 count=2403 loop_blocks=603 loop_aus=603 empty=0 dropped=0 pts_back=0 skip=0 discard=0 written_samples=617472 written_us=12864000 anchor_valid=1 anchor_wall_us=67478478473 anchor_written_samples=0 err_stage=0 err_result=0 err_native=0x00000000 err_errno=0 ctrl_valid=1 ctrl_wordLength=16 ctrl_maxEsSize=1792 ctrl_maxPcmSize=4096 ctrl_es_alloc=1792 ctrl_pcm_alloc=4096 sync_basis=submission_wall_anchor playback_latency_unknown=1
+AUDIO snapshot-v14 frame=384 output_calls=603 positive=603 last_output_rc=1024 output_call_us=10092672 output_call_us_max=17328 pcm_nonzero_samples=1231436 pcm_peak_abs=15416 output_rc_policy=negative_is_error positive_semantics=undocumented_positive positive_is_playback=0 no_playback_claim=1 pcm_synth=0
+PREVIEW present-target ordinal=385 kind=normal au=388 source_pts_us=12812813 source_interval_us=33367 target_us=67491291286 wall_before_us=67491323977 requested_us=0 timed_present=1 pre_present_wait=0 tag_diag=returned_tag_matched_expected tag_order=unverified_for_pixels clock_origin=submission_wall_anchor playback_latency_unknown=1
+PLAY frame-post frame=385 loop=0 kind=normal au=388 target_us=67491291286 wall_after_us=67491353056 late_us=61770 deadline_missed=1 requested_us=0 present_us=29001 latch_return_interval_us=33042 latch_interval_valid=1 audio_submission_vs_latch_return_us=12874583 latch_offset_observation_only=1 tag_order=unverified_for_pixels clock_origin=submission_wall_anchor pre_present_wait=0 slot_wait_inside_present=1 late_is_deadline_miss_not_fps=1 submitted_clock_only=1 played_claim=none
+FEED case=PREVIEW au=448 size=20533 in_pts=00000000:00148741 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=PREVIEW au=448 when=before rc=0x000A8C00
+DECODE case=PREVIEW kind=normal au=448 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=PREVIEW kind=normal au=448 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00145855 tick=100/5994 ffr=0 tag_order=unverified_for_pixels
+OUT pixel case=PREVIEW kind=normal au=448 slot=0 audit=off phase=sync_loop changed=unknown
+AVAIL case=PREVIEW au=448 when=after rc=0x000A8C00
+HEARTBEAT case=PREVIEW au=448 out=445 normal=445 zero=0 stop=0 stream_complete=1 elapsed_us=14883249
+PLAY frame-path frame_next=448 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0
+PLAY begin-scene scanout=1 rc=0x00000000
+PLAY end-scene scanout=1 rc=0x00000000
+PLAY gpu-finish scanout=1 before-publish=1 path=direct_texture
+PLAY display set scanout=1 base=0x61300000 pitch=960 rc=0x00000000
+PLAY display wait-set rc=0x00000000
+PLAY display get requested=0x61300000 current=0x61300000 rc=0x00000000
+PLAY present-segments frame=448 path=direct_texture copy_us=37 draw_us=142 finish_us=2089 slot_wait_us=10595 latch_us=16685 total_us=29579 clock_valid=1
+PLAY present-segments-64 frame=448 frames=448 copy_us=2025 draw_us=54153 finish_us=942265 slot_wait_us=3691497 latch_us=7442002 total_us=12139767 avg_copy_us=4 avg_draw_us=120 avg_finish_us=2103 avg_slot_wait_us=8239 avg_latch_us=16611 avg_total_us=27097 clock_valid=1 sync_claim=none fps_claim=none
+PLAY slot frame=448 mode=vblank_count rate_hz=59.940 theoretical_rate=1 target_vcount=1081 slot_vcount=1081 submit_vcount=1080 latch_vcount=1081 latch_valid=1 target_bumped=0 deadline_missed=0 missed_vblanks=0 missed_total=1 vcount_actual_delta=2 vcount_target_delta=2 interval_us=33393 interval_valid=1 latch_verified_wall_us=67493455181 slot_wait_us=10595 source_pts_us=14914915 nominal_target_us=67493393388 fps_claim=none sync_claim=none
+PLAY frame=448 scanout=1 shown=1 next_back=0 timed=1
+PREVIEW timing frames=448 video_decode_us=1110184 present_us=12146956 wait_us=0 requested_us=0 feed_wall_us=14931916 log_flush_us=46233 log_flushes=7 unaccounted_us=1674776 avg_decode_us=2478 avg_present_us=27113 avg_wait_us=0 late_frames=448 worst_late_us=78453 anchor_pts_diff_max_us=78453 anchor_diff_valid_frames=448 audio_blocks=703 audio_aus=703 main_wait_removed=1 components=decode_present slot_wait_inside_present=1 log_flush_not_subtracted=1 feed_wall_scope=this_feed_log_decode_present unaccounted_scope=this_feed_other_overhead sync_basis=submission_wall_anchor playback_latency_unknown=1 fps_claim=none
+AUDIO snapshot frame=448 ordinal=704 avail=1 failed=0 cancelled=0 worker_running=1 done=0 source_exhausted=0 drained=0 index=704 count=2403 loop_blocks=703 loop_aus=704 empty=0 dropped=0 pts_back=0 skip=0 discard=0 written_samples=719872 written_us=14997333 anchor_valid=1 anchor_wall_us=67478478473 anchor_written_samples=0 err_stage=0 err_result=0 err_native=0x00000000 err_errno=0 ctrl_valid=1 ctrl_wordLength=16 ctrl_maxEsSize=1792 ctrl_maxPcmSize=4096 ctrl_es_alloc=1792 ctrl_pcm_alloc=4096 sync_basis=submission_wall_anchor playback_latency_unknown=1
+AUDIO snapshot-v14 frame=448 output_calls=703 positive=703 last_output_rc=1024 output_call_us=11745075 output_call_us_max=17328 pcm_nonzero_samples=1436209 pcm_peak_abs=15544 output_rc_policy=negative_is_error positive_semantics=undocumented_positive positive_is_playback=0 no_playback_claim=1 pcm_synth=0
+PREVIEW present-target ordinal=449 kind=normal au=452 source_pts_us=14948282 source_interval_us=33366 target_us=67493426755 wall_before_us=67493464054 requested_us=0 timed_present=1 pre_present_wait=0 tag_diag=returned_tag_matched_expected tag_order=unverified_for_pixels clock_origin=submission_wall_anchor playback_latency_unknown=1
+PLAY frame-post frame=449 loop=0 kind=normal au=452 target_us=67493426755 wall_after_us=67493488526 late_us=61771 deadline_missed=1 requested_us=0 present_us=24392 latch_return_interval_us=33038 latch_interval_valid=1 audio_submission_vs_latch_return_us=15010053 latch_offset_observation_only=1 tag_order=unverified_for_pixels clock_origin=submission_wall_anchor pre_present_wait=0 slot_wait_inside_present=1 late_is_deadline_miss_not_fps=1 submitted_clock_only=1 played_claim=none
+FEED case=PREVIEW au=512 size=13716 in_pts=00000000:00179932 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=PREVIEW au=512 when=before rc=0x000A8C00
+DECODE case=PREVIEW kind=normal au=512 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=PREVIEW kind=normal au=512 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00176A46 tick=100/5994 ffr=0 tag_order=unverified_for_pixels
+OUT pixel case=PREVIEW kind=normal au=512 slot=0 audit=off phase=sync_loop changed=unknown
+AVAIL case=PREVIEW au=512 when=after rc=0x000A8C00
+HEARTBEAT case=PREVIEW au=512 out=509 normal=509 zero=0 stop=0 stream_complete=1 elapsed_us=17002031
+PLAY frame-path frame_next=512 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0
+PLAY begin-scene scanout=1 rc=0x00000000
+PLAY end-scene scanout=1 rc=0x00000000
+PLAY gpu-finish scanout=1 before-publish=1 path=direct_texture
+PLAY display set scanout=1 base=0x61300000 pitch=960 rc=0x00000000
+PLAY display wait-set rc=0x00000000
+PLAY display get requested=0x61300000 current=0x61300000 rc=0x00000000
+PLAY present-segments frame=512 path=direct_texture copy_us=37 draw_us=144 finish_us=2128 slot_wait_us=10667 latch_us=16687 total_us=29695 clock_valid=1
+PLAY present-segments-64 frame=512 frames=512 copy_us=2211 draw_us=61760 finish_us=1076939 slot_wait_us=4250016 latch_us=8508220 total_us=13908075 avg_copy_us=4 avg_draw_us=120 avg_finish_us=2103 avg_slot_wait_us=8300 avg_latch_us=16617 avg_total_us=27164 clock_valid=1 sync_claim=none fps_claim=none
+PLAY slot frame=512 mode=vblank_count rate_hz=59.940 theoretical_rate=1 target_vcount=1209 slot_vcount=1209 submit_vcount=1208 latch_vcount=1209 latch_valid=1 target_bumped=0 deadline_missed=0 missed_vblanks=0 missed_total=1 vcount_actual_delta=2 vcount_target_delta=2 interval_us=33352 interval_valid=1 latch_verified_wall_us=67495590645 slot_wait_us=10667 source_pts_us=17050384 nominal_target_us=67495528857 fps_claim=none sync_claim=none
+PLAY frame=512 scanout=1 shown=1 next_back=0 timed=1
+PREVIEW timing frames=512 video_decode_us=1262426 present_us=13916061 wait_us=0 requested_us=0 feed_wall_us=17067229 log_flush_us=54731 log_flushes=8 unaccounted_us=1888742 avg_decode_us=2465 avg_present_us=27179 avg_wait_us=0 late_frames=512 worst_late_us=78453 anchor_pts_diff_max_us=78453 anchor_diff_valid_frames=512 audio_blocks=803 audio_aus=803 main_wait_removed=1 components=decode_present slot_wait_inside_present=1 log_flush_not_subtracted=1 feed_wall_scope=this_feed_log_decode_present unaccounted_scope=this_feed_other_overhead sync_basis=submission_wall_anchor playback_latency_unknown=1 fps_claim=none
+AUDIO snapshot frame=512 ordinal=804 avail=1 failed=0 cancelled=0 worker_running=1 done=0 source_exhausted=0 drained=0 index=804 count=2403 loop_blocks=803 loop_aus=804 empty=0 dropped=0 pts_back=0 skip=0 discard=0 written_samples=822272 written_us=17130666 anchor_valid=1 anchor_wall_us=67478478473 anchor_written_samples=0 err_stage=0 err_result=0 err_native=0x00000000 err_errno=0 ctrl_valid=1 ctrl_wordLength=16 ctrl_maxEsSize=1792 ctrl_maxPcmSize=4096 ctrl_es_alloc=1792 ctrl_pcm_alloc=4096 sync_basis=submission_wall_anchor playback_latency_unknown=1
+AUDIO snapshot-v14 frame=512 output_calls=803 positive=803 last_output_rc=1024 output_call_us=13424812 output_call_us_max=17328 pcm_nonzero_samples=1640995 pcm_peak_abs=15544 output_rc_policy=negative_is_error positive_semantics=undocumented_positive positive_is_playback=0 no_playback_claim=1 pcm_synth=0
+PREVIEW present-target ordinal=513 kind=normal au=516 source_pts_us=17083750 source_interval_us=33367 target_us=67495562223 wall_before_us=67495594898 requested_us=0 timed_present=1 pre_present_wait=0 tag_diag=returned_tag_matched_expected tag_order=unverified_for_pixels clock_origin=submission_wall_anchor playback_latency_unknown=1
+PLAY frame-post frame=513 loop=0 kind=normal au=516 target_us=67495562223 wall_after_us=67495623992 late_us=61769 deadline_missed=1 requested_us=0 present_us=29015 latch_return_interval_us=33039 latch_interval_valid=1 audio_submission_vs_latch_return_us=17145519 latch_offset_observation_only=1 tag_order=unverified_for_pixels clock_origin=submission_wall_anchor pre_present_wait=0 slot_wait_inside_present=1 late_is_deadline_miss_not_fps=1 submitted_clock_only=1 played_claim=none
+FEED case=PREVIEW au=576 size=7669 in_pts=00000000:001A4D4B dts=FFFFFFFF:FFFFFFFF
+AVAIL case=PREVIEW au=576 when=before rc=0x000A8C00
+DECODE case=PREVIEW kind=normal au=576 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=PREVIEW kind=normal au=576 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:001A1E5F tick=100/5994 ffr=0 tag_order=unverified_for_pixels
+OUT pixel case=PREVIEW kind=normal au=576 slot=0 audit=off phase=sync_loop changed=unknown
+AVAIL case=PREVIEW au=576 when=after rc=0x000A8C00
+HEARTBEAT case=PREVIEW au=576 out=573 normal=573 zero=0 stop=0 stream_complete=1 elapsed_us=19137498
+PLAY frame-path frame_next=576 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0
+PLAY begin-scene scanout=1 rc=0x00000000
+PLAY end-scene scanout=1 rc=0x00000000
+PLAY gpu-finish scanout=1 before-publish=1 path=direct_texture
+PLAY display set scanout=1 base=0x61300000 pitch=960 rc=0x00000000
+PLAY display wait-set rc=0x00000000
+PLAY display get requested=0x61300000 current=0x61300000 rc=0x00000000
+PLAY present-segments frame=576 path=direct_texture copy_us=37 draw_us=145 finish_us=2117 slot_wait_us=6017 latch_us=16683 total_us=25032 clock_valid=1
+PLAY present-segments-64 frame=576 frames=576 copy_us=2398 draw_us=69405 finish_us=1211116 slot_wait_us=4828484 latch_us=9574717 total_us=15696146 avg_copy_us=4 avg_draw_us=120 avg_finish_us=2102 avg_slot_wait_us=8382 avg_latch_us=16622 avg_total_us=27250 clock_valid=1 sync_claim=none fps_claim=none
+PLAY slot frame=576 mode=vblank_count rate_hz=59.940 theoretical_rate=1 target_vcount=1337 slot_vcount=1337 submit_vcount=1336 latch_vcount=1337 latch_valid=1 target_bumped=0 deadline_missed=0 missed_vblanks=0 missed_total=1 vcount_actual_delta=2 vcount_target_delta=2 interval_us=33358 interval_valid=1 latch_verified_wall_us=67497726111 slot_wait_us=6017 source_pts_us=19185853 nominal_target_us=67497664326 fps_claim=none sync_claim=none
+PLAY frame=576 scanout=1 shown=1 next_back=0 timed=1
+PREVIEW timing frames=576 video_decode_us=1415095 present_us=15704938 wait_us=0 requested_us=0 feed_wall_us=19202501 log_flush_us=59758 log_flushes=9 unaccounted_us=2082468 avg_decode_us=2456 avg_present_us=27265 avg_wait_us=0 late_frames=576 worst_late_us=78453 anchor_pts_diff_max_us=78453 anchor_diff_valid_frames=576 audio_blocks=903 audio_aus=904 main_wait_removed=1 components=decode_present slot_wait_inside_present=1 log_flush_not_subtracted=1 feed_wall_scope=this_feed_log_decode_present unaccounted_scope=this_feed_other_overhead sync_basis=submission_wall_anchor playback_latency_unknown=1 fps_claim=none
+AUDIO snapshot frame=576 ordinal=904 avail=1 failed=0 cancelled=0 worker_running=1 done=0 source_exhausted=0 drained=0 index=904 count=2403 loop_blocks=903 loop_aus=904 empty=0 dropped=0 pts_back=0 skip=0 discard=0 written_samples=924672 written_us=19264000 anchor_valid=1 anchor_wall_us=67478478473 anchor_written_samples=0 err_stage=0 err_result=0 err_native=0x00000000 err_errno=0 ctrl_valid=1 ctrl_wordLength=16 ctrl_maxEsSize=1792 ctrl_maxPcmSize=4096 ctrl_es_alloc=1792 ctrl_pcm_alloc=4096 sync_basis=submission_wall_anchor playback_latency_unknown=1
+AUDIO snapshot-v14 frame=576 output_calls=903 positive=903 last_output_rc=1024 output_call_us=15107533 output_call_us_max=17328 pcm_nonzero_samples=1845770 pcm_peak_abs=15544 output_rc_policy=negative_is_error positive_semantics=undocumented_positive positive_is_playback=0 no_playback_claim=1 pcm_synth=0
+PREVIEW present-target ordinal=577 kind=normal au=580 source_pts_us=19219219 source_interval_us=33367 target_us=67497697692 wall_before_us=67497730355 requested_us=0 timed_present=1 pre_present_wait=0 tag_diag=returned_tag_matched_expected tag_order=unverified_for_pixels clock_origin=submission_wall_anchor playback_latency_unknown=1
+PLAY frame-post frame=577 loop=0 kind=normal au=580 target_us=67497697692 wall_after_us=67497759457 late_us=61765 deadline_missed=1 requested_us=0 present_us=29023 latch_return_interval_us=33037 latch_interval_valid=1 audio_submission_vs_latch_return_us=19280984 latch_offset_observation_only=1 tag_order=unverified_for_pixels clock_origin=submission_wall_anchor pre_present_wait=0 slot_wait_inside_present=1 late_is_deadline_miss_not_fps=1 submitted_clock_only=1 played_claim=none
+FEED case=PREVIEW au=640 size=4641 in_pts=00000000:001D47C6 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=PREVIEW au=640 when=before rc=0x000A8C00
+DECODE case=PREVIEW kind=normal au=640 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=PREVIEW kind=normal au=640 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:001D0D1F tick=100/5994 ffr=0 tag_order=unverified_for_pixels
+OUT pixel case=PREVIEW kind=normal au=640 slot=0 audit=off phase=sync_loop changed=unknown
+AVAIL case=PREVIEW au=640 when=after rc=0x000A8C00
+HEARTBEAT case=PREVIEW au=640 out=637 normal=637 zero=0 stop=0 stream_complete=1 elapsed_us=21272971
+PLAY frame-path frame_next=640 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0
+PLAY begin-scene scanout=1 rc=0x00000000
+PLAY end-scene scanout=1 rc=0x00000000
+PLAY gpu-finish scanout=1 before-publish=1 path=direct_texture
+PLAY display set scanout=1 base=0x61300000 pitch=960 rc=0x00000000
+PLAY display wait-set rc=0x00000000
+PLAY display get requested=0x61300000 current=0x61300000 rc=0x00000000
+PLAY present-segments frame=640 path=direct_texture copy_us=37 draw_us=145 finish_us=2069 slot_wait_us=6296 latch_us=16688 total_us=25268 clock_valid=1
+PLAY present-segments-64 frame=640 frames=640 copy_us=2585 draw_us=77103 finish_us=1345949 slot_wait_us=5416828 latch_us=10640945 total_us=17494561 avg_copy_us=4 avg_draw_us=120 avg_finish_us=2103 avg_slot_wait_us=8463 avg_latch_us=16626 avg_total_us=27335 clock_valid=1 sync_claim=none fps_claim=none
+PLAY slot frame=640 mode=vblank_count rate_hz=59.940 theoretical_rate=1 target_vcount=1465 slot_vcount=1465 submit_vcount=1464 latch_vcount=1465 latch_valid=1 target_bumped=0 deadline_missed=0 missed_vblanks=0 missed_total=1 vcount_actual_delta=2 vcount_target_delta=2 interval_us=33392 interval_valid=1 latch_verified_wall_us=67499861580 slot_wait_us=6296 source_pts_us=21321321 nominal_target_us=67499799794 fps_claim=none sync_claim=none
+PLAY frame=640 scanout=1 shown=1 next_back=0 timed=1
+PREVIEW timing frames=640 video_decode_us=1567726 present_us=17504165 wait_us=0 requested_us=0 feed_wall_us=21337752 log_flush_us=66718 log_flushes=10 unaccounted_us=2265861 avg_decode_us=2449 avg_present_us=27350 avg_wait_us=0 late_frames=640 worst_late_us=78453 anchor_pts_diff_max_us=78453 anchor_diff_valid_frames=640 audio_blocks=1003 audio_aus=1004 main_wait_removed=1 components=decode_present slot_wait_inside_present=1 log_flush_not_subtracted=1 feed_wall_scope=this_feed_log_decode_present unaccounted_scope=this_feed_other_overhead sync_basis=submission_wall_anchor playback_latency_unknown=1 fps_claim=none
+AUDIO snapshot frame=640 ordinal=1004 avail=1 failed=0 cancelled=0 worker_running=1 done=0 source_exhausted=0 drained=0 index=1004 count=2403 loop_blocks=1003 loop_aus=1004 empty=0 dropped=0 pts_back=0 skip=0 discard=0 written_samples=1027072 written_us=21397333 anchor_valid=1 anchor_wall_us=67478478473 anchor_written_samples=0 err_stage=0 err_result=0 err_native=0x00000000 err_errno=0 ctrl_valid=1 ctrl_wordLength=16 ctrl_maxEsSize=1792 ctrl_maxPcmSize=4096 ctrl_es_alloc=1792 ctrl_pcm_alloc=4096 sync_basis=submission_wall_anchor playback_latency_unknown=1
+AUDIO snapshot-v14 frame=640 output_calls=1003 positive=1003 last_output_rc=1024 output_call_us=16796017 output_call_us_max=17342 pcm_nonzero_samples=2050531 pcm_peak_abs=15544 output_rc_policy=negative_is_error positive_semantics=undocumented_positive positive_is_playback=0 no_playback_claim=1 pcm_synth=0
+PREVIEW present-target ordinal=641 kind=normal au=644 source_pts_us=21354688 source_interval_us=33367 target_us=67499833161 wall_before_us=67499865779 requested_us=0 timed_present=1 pre_present_wait=0 tag_diag=returned_tag_matched_expected tag_order=unverified_for_pixels clock_origin=submission_wall_anchor playback_latency_unknown=1
+PLAY frame-post frame=641 loop=0 kind=normal au=644 target_us=67499833161 wall_after_us=67499894924 late_us=61763 deadline_missed=1 requested_us=0 present_us=29066 latch_return_interval_us=33032 latch_interval_valid=1 audio_submission_vs_latch_return_us=21416451 latch_offset_observation_only=1 tag_order=unverified_for_pixels clock_origin=submission_wall_anchor pre_present_wait=0 slot_wait_inside_present=1 late_is_deadline_miss_not_fps=1 submitted_clock_only=1 played_claim=none
+FEED case=PREVIEW au=704 size=11942 in_pts=00000000:00204242 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=PREVIEW au=704 when=before rc=0x000A8C00
+DECODE case=PREVIEW kind=normal au=704 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=PREVIEW kind=normal au=704 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00201356 tick=100/5994 ffr=0 tag_order=unverified_for_pixels
+OUT pixel case=PREVIEW kind=normal au=704 slot=0 audit=off phase=sync_loop changed=unknown
+AVAIL case=PREVIEW au=704 when=after rc=0x000A8C00
+HEARTBEAT case=PREVIEW au=704 out=701 normal=701 zero=0 stop=0 stream_complete=1 elapsed_us=23408433
+PLAY frame-path frame_next=704 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0
+PLAY begin-scene scanout=1 rc=0x00000000
+PLAY end-scene scanout=1 rc=0x00000000
+PLAY gpu-finish scanout=1 before-publish=1 path=direct_texture
+PLAY display set scanout=1 base=0x61300000 pitch=960 rc=0x00000000
+PLAY display wait-set rc=0x00000000
+PLAY display get requested=0x61300000 current=0x61300000 rc=0x00000000
+PLAY present-segments frame=704 path=direct_texture copy_us=37 draw_us=145 finish_us=2072 slot_wait_us=6249 latch_us=16686 total_us=25220 clock_valid=1
+PLAY present-segments-64 frame=704 frames=704 copy_us=2771 draw_us=84820 finish_us=1480500 slot_wait_us=6008844 latch_us=11707233 total_us=19296419 avg_copy_us=3 avg_draw_us=120 avg_finish_us=2102 avg_slot_wait_us=8535 avg_latch_us=16629 avg_total_us=27409 clock_valid=1 sync_claim=none fps_claim=none
+PLAY slot frame=704 mode=vblank_count rate_hz=59.940 theoretical_rate=1 target_vcount=1593 slot_vcount=1593 submit_vcount=1592 latch_vcount=1593 latch_valid=1 target_bumped=0 deadline_missed=0 missed_vblanks=0 missed_total=1 vcount_actual_delta=2 vcount_target_delta=2 interval_us=33359 interval_valid=1 latch_verified_wall_us=67501997046 slot_wait_us=6249 source_pts_us=23456790 nominal_target_us=67501935263 fps_claim=none sync_claim=none
+PLAY frame=704 scanout=1 shown=1 next_back=0 timed=1
+PREVIEW timing frames=704 video_decode_us=1720119 present_us=19306830 wait_us=0 requested_us=0 feed_wall_us=23473056 log_flush_us=73776 log_flushes=11 unaccounted_us=2446107 avg_decode_us=2443 avg_present_us=27424 avg_wait_us=0 late_frames=704 worst_late_us=78453 anchor_pts_diff_max_us=78453 anchor_diff_valid_frames=704 audio_blocks=1103 audio_aus=1104 main_wait_removed=1 components=decode_present slot_wait_inside_present=1 log_flush_not_subtracted=1 feed_wall_scope=this_feed_log_decode_present unaccounted_scope=this_feed_other_overhead sync_basis=submission_wall_anchor playback_latency_unknown=1 fps_claim=none
+AUDIO snapshot frame=704 ordinal=1104 avail=1 failed=0 cancelled=0 worker_running=1 done=0 source_exhausted=0 drained=0 index=1104 count=2403 loop_blocks=1103 loop_aus=1104 empty=0 dropped=0 pts_back=0 skip=0 discard=0 written_samples=1129472 written_us=23530666 anchor_valid=1 anchor_wall_us=67478478473 anchor_written_samples=0 err_stage=0 err_result=0 err_native=0x00000000 err_errno=0 ctrl_valid=1 ctrl_wordLength=16 ctrl_maxEsSize=1792 ctrl_maxPcmSize=4096 ctrl_es_alloc=1792 ctrl_pcm_alloc=4096 sync_basis=submission_wall_anchor playback_latency_unknown=1
+AUDIO snapshot-v14 frame=704 output_calls=1103 positive=1103 last_output_rc=1024 output_call_us=18471241 output_call_us_max=17346 pcm_nonzero_samples=2255311 pcm_peak_abs=15562 output_rc_policy=negative_is_error positive_semantics=undocumented_positive positive_is_playback=0 no_playback_claim=1 pcm_synth=0
+PREVIEW present-target ordinal=705 kind=normal au=708 source_pts_us=23490157 source_interval_us=33367 target_us=67501968630 wall_before_us=67502001304 requested_us=0 timed_present=1 pre_present_wait=0 tag_diag=returned_tag_matched_expected tag_order=unverified_for_pixels clock_origin=submission_wall_anchor playback_latency_unknown=1
+PLAY frame-post frame=705 loop=0 kind=normal au=708 target_us=67501968630 wall_after_us=67502030391 late_us=61761 deadline_missed=1 requested_us=0 present_us=29008 latch_return_interval_us=33035 latch_interval_valid=1 audio_submission_vs_latch_return_us=23551918 latch_offset_observation_only=1 tag_order=unverified_for_pixels clock_origin=submission_wall_anchor pre_present_wait=0 slot_wait_inside_present=1 late_is_deadline_miss_not_fps=1 submitted_clock_only=1 played_claim=none
+FEED case=PREVIEW au=768 size=11994 in_pts=00000000:00232547 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=PREVIEW au=768 when=before rc=0x000A8C00
+DECODE case=PREVIEW kind=normal au=768 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=PREVIEW kind=normal au=768 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0022F65B tick=100/5994 ffr=0 tag_order=unverified_for_pixels
+OUT pixel case=PREVIEW kind=normal au=768 slot=0 audit=off phase=sync_loop changed=unknown
+AVAIL case=PREVIEW au=768 when=after rc=0x000A8C00
+HEARTBEAT case=PREVIEW au=768 out=765 normal=765 zero=0 stop=0 stream_complete=1 elapsed_us=25543901
+PLAY frame-path frame_next=768 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0
+PLAY begin-scene scanout=1 rc=0x00000000
+PLAY end-scene scanout=1 rc=0x00000000
+PLAY gpu-finish scanout=1 before-publish=1 path=direct_texture
+PLAY display set scanout=1 base=0x61300000 pitch=960 rc=0x00000000
+PLAY display wait-set rc=0x00000000
+PLAY display get requested=0x61300000 current=0x61300000 rc=0x00000000
+PLAY present-segments frame=768 path=direct_texture copy_us=37 draw_us=142 finish_us=2080 slot_wait_us=10706 latch_us=16688 total_us=29687 clock_valid=1
+PLAY present-segments-64 frame=768 frames=768 copy_us=2961 draw_us=92426 finish_us=1614612 slot_wait_us=6538883 latch_us=12773710 total_us=21035963 avg_copy_us=3 avg_draw_us=120 avg_finish_us=2102 avg_slot_wait_us=8514 avg_latch_us=16632 avg_total_us=27390 clock_valid=1 sync_claim=none fps_claim=none
+PLAY slot frame=768 mode=vblank_count rate_hz=59.940 theoretical_rate=1 target_vcount=1721 slot_vcount=1721 submit_vcount=1720 latch_vcount=1721 latch_valid=1 target_bumped=0 deadline_missed=0 missed_vblanks=0 missed_total=1 vcount_actual_delta=2 vcount_target_delta=2 interval_us=33395 interval_valid=1 latch_verified_wall_us=67504132513 slot_wait_us=10706 source_pts_us=25592259 nominal_target_us=67504070732 fps_claim=none sync_claim=none
+PLAY frame=768 scanout=1 shown=1 next_back=0 timed=1
+PREVIEW timing frames=768 video_decode_us=1872758 present_us=21047185 wait_us=0 requested_us=0 feed_wall_us=25608300 log_flush_us=81051 log_flushes=12 unaccounted_us=2688357 avg_decode_us=2438 avg_present_us=27405 avg_wait_us=0 late_frames=768 worst_late_us=78453 anchor_pts_diff_max_us=78453 anchor_diff_valid_frames=768 audio_blocks=1203 audio_aus=1204 main_wait_removed=1 components=decode_present slot_wait_inside_present=1 log_flush_not_subtracted=1 feed_wall_scope=this_feed_log_decode_present unaccounted_scope=this_feed_other_overhead sync_basis=submission_wall_anchor playback_latency_unknown=1 fps_claim=none
+AUDIO snapshot frame=768 ordinal=1204 avail=1 failed=0 cancelled=0 worker_running=1 done=0 source_exhausted=0 drained=0 index=1204 count=2403 loop_blocks=1203 loop_aus=1204 empty=0 dropped=0 pts_back=0 skip=0 discard=0 written_samples=1231872 written_us=25664000 anchor_valid=1 anchor_wall_us=67478478473 anchor_written_samples=0 err_stage=0 err_result=0 err_native=0x00000000 err_errno=0 ctrl_valid=1 ctrl_wordLength=16 ctrl_maxEsSize=1792 ctrl_maxPcmSize=4096 ctrl_es_alloc=1792 ctrl_pcm_alloc=4096 sync_basis=submission_wall_anchor playback_latency_unknown=1
+AUDIO snapshot-v14 frame=768 output_calls=1203 positive=1203 last_output_rc=1024 output_call_us=20141687 output_call_us_max=17388 pcm_nonzero_samples=2460101 pcm_peak_abs=15686 output_rc_policy=negative_is_error positive_semantics=undocumented_positive positive_is_playback=0 no_playback_claim=1 pcm_synth=0
+PREVIEW present-target ordinal=769 kind=normal au=772 source_pts_us=25625626 source_interval_us=33366 target_us=67504104099 wall_before_us=67504136762 requested_us=0 timed_present=1 pre_present_wait=0 tag_diag=returned_tag_matched_expected tag_order=unverified_for_pixels clock_origin=submission_wall_anchor playback_latency_unknown=1
+PLAY frame-post frame=769 loop=0 kind=normal au=772 target_us=67504104099 wall_after_us=67504165859 late_us=61760 deadline_missed=1 requested_us=0 present_us=29019 latch_return_interval_us=33036 latch_interval_valid=1 audio_submission_vs_latch_return_us=25687386 latch_offset_observation_only=1 tag_order=unverified_for_pixels clock_origin=submission_wall_anchor pre_present_wait=0 slot_wait_inside_present=1 late_is_deadline_miss_not_fps=1 submitted_clock_only=1 played_claim=none
+FEED case=PREVIEW au=832 size=25935 in_pts=00000000:00261FC2 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=PREVIEW au=832 when=before rc=0x000A8C00
+DECODE case=PREVIEW kind=normal au=832 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=PREVIEW kind=normal au=832 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0025F0D6 tick=100/5994 ffr=0 tag_order=unverified_for_pixels
+OUT pixel case=PREVIEW kind=normal au=832 slot=0 audit=off phase=sync_loop changed=unknown
+AVAIL case=PREVIEW au=832 when=after rc=0x000A8C00
+HEARTBEAT case=PREVIEW au=832 out=829 normal=829 zero=0 stop=0 stream_complete=1 elapsed_us=27679364
+PLAY frame-path frame_next=832 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0
+PLAY begin-scene scanout=1 rc=0x00000000
+PLAY end-scene scanout=1 rc=0x00000000
+PLAY gpu-finish scanout=1 before-publish=1 path=direct_texture
+PLAY display set scanout=1 base=0x61300000 pitch=960 rc=0x00000000
+PLAY display wait-set rc=0x00000000
+PLAY display get requested=0x61300000 current=0x61300000 rc=0x00000000
+PLAY present-segments frame=832 path=direct_texture copy_us=37 draw_us=144 finish_us=2081 slot_wait_us=6172 latch_us=16693 total_us=25158 clock_valid=1
+PLAY present-segments-64 frame=832 frames=832 copy_us=3143 draw_us=100061 finish_us=1748451 slot_wait_us=7061540 latch_us=13839912 total_us=22767574 avg_copy_us=3 avg_draw_us=120 avg_finish_us=2101 avg_slot_wait_us=8487 avg_latch_us=16634 avg_total_us=27364 clock_valid=1 sync_claim=none fps_claim=none
+PLAY slot frame=832 mode=vblank_count rate_hz=59.940 theoretical_rate=1 target_vcount=1849 slot_vcount=1849 submit_vcount=1848 latch_vcount=1849 latch_valid=1 target_bumped=0 deadline_missed=0 missed_vblanks=0 missed_total=1 vcount_actual_delta=2 vcount_target_delta=2 interval_us=33396 interval_valid=1 latch_verified_wall_us=67506267982 slot_wait_us=6172 source_pts_us=27727728 nominal_target_us=67506206201 fps_claim=none sync_claim=none
+PLAY frame=832 scanout=1 shown=1 next_back=0 timed=1
+PREVIEW timing frames=832 video_decode_us=2025484 present_us=22779617 wait_us=0 requested_us=0 feed_wall_us=27743581 log_flush_us=86781 log_flushes=13 unaccounted_us=2938480 avg_decode_us=2434 avg_present_us=27379 avg_wait_us=0 late_frames=832 worst_late_us=78453 anchor_pts_diff_max_us=78453 anchor_diff_valid_frames=832 audio_blocks=1303 audio_aus=1304 main_wait_removed=1 components=decode_present slot_wait_inside_present=1 log_flush_not_subtracted=1 feed_wall_scope=this_feed_log_decode_present unaccounted_scope=this_feed_other_overhead sync_basis=submission_wall_anchor playback_latency_unknown=1 fps_claim=none
+AUDIO snapshot frame=832 ordinal=1304 avail=1 failed=0 cancelled=0 worker_running=1 done=0 source_exhausted=0 drained=0 index=1304 count=2403 loop_blocks=1304 loop_aus=1304 empty=0 dropped=0 pts_back=0 skip=0 discard=0 written_samples=1335296 written_us=27818666 anchor_valid=1 anchor_wall_us=67478478473 anchor_written_samples=0 err_stage=0 err_result=0 err_native=0x00000000 err_errno=0 ctrl_valid=1 ctrl_wordLength=16 ctrl_maxEsSize=1792 ctrl_maxPcmSize=4096 ctrl_es_alloc=1792 ctrl_pcm_alloc=4096 sync_basis=submission_wall_anchor playback_latency_unknown=1
+AUDIO snapshot-v14 frame=832 output_calls=1304 positive=1304 last_output_rc=1024 output_call_us=21824897 output_call_us_max=17388 pcm_nonzero_samples=2666939 pcm_peak_abs=15709 output_rc_policy=negative_is_error positive_semantics=undocumented_positive positive_is_playback=0 no_playback_claim=1 pcm_synth=0
+PREVIEW present-target ordinal=833 kind=normal au=836 source_pts_us=27761094 source_interval_us=33367 target_us=67506239567 wall_before_us=67506276869 requested_us=0 timed_present=1 pre_present_wait=0 tag_diag=returned_tag_matched_expected tag_order=unverified_for_pixels clock_origin=submission_wall_anchor playback_latency_unknown=1
+PLAY frame-post frame=833 loop=0 kind=normal au=836 target_us=67506239567 wall_after_us=67506301325 late_us=61758 deadline_missed=1 requested_us=0 present_us=24377 latch_return_interval_us=33030 latch_interval_valid=1 audio_submission_vs_latch_return_us=27822852 latch_offset_observation_only=1 tag_order=unverified_for_pixels clock_origin=submission_wall_anchor pre_present_wait=0 slot_wait_inside_present=1 late_is_deadline_miss_not_fps=1 submitted_clock_only=1 played_claim=none
+FEED case=PREVIEW au=896 size=23007 in_pts=00000000:00290E82 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=PREVIEW au=896 when=before rc=0x000A8C00
+DECODE case=PREVIEW kind=normal au=896 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=PREVIEW kind=normal au=896 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0028DF96 tick=100/5994 ffr=0 tag_order=unverified_for_pixels
+OUT pixel case=PREVIEW kind=normal au=896 slot=0 audit=off phase=sync_loop changed=unknown
+AVAIL case=PREVIEW au=896 when=after rc=0x000A8C00
+HEARTBEAT case=PREVIEW au=896 out=893 normal=893 zero=0 stop=0 stream_complete=1 elapsed_us=29814831
+PLAY frame-path frame_next=896 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0
+PLAY begin-scene scanout=1 rc=0x00000000
+PLAY end-scene scanout=1 rc=0x00000000
+PLAY gpu-finish scanout=1 before-publish=1 path=direct_texture
+PLAY display set scanout=1 base=0x61300000 pitch=960 rc=0x00000000
+PLAY display wait-set rc=0x00000000
+PLAY display get requested=0x61300000 current=0x61300000 rc=0x00000000
+PLAY present-segments frame=896 path=direct_texture copy_us=37 draw_us=145 finish_us=2096 slot_wait_us=10588 latch_us=16724 total_us=29624 clock_valid=1
+PLAY present-segments-64 frame=896 frames=896 copy_us=3334 draw_us=107817 finish_us=1882704 slot_wait_us=7537440 latch_us=14906065 total_us=24452922 avg_copy_us=3 avg_draw_us=120 avg_finish_us=2101 avg_slot_wait_us=8412 avg_latch_us=16636 avg_total_us=27291 clock_valid=1 sync_claim=none fps_claim=none
+PLAY slot frame=896 mode=vblank_count rate_hz=59.940 theoretical_rate=1 target_vcount=1977 slot_vcount=1977 submit_vcount=1976 latch_vcount=1977 latch_valid=1 target_bumped=0 deadline_missed=0 missed_vblanks=0 missed_total=1 vcount_actual_delta=2 vcount_target_delta=2 interval_us=33399 interval_valid=1 latch_verified_wall_us=67508403485 slot_wait_us=10588 source_pts_us=29863197 nominal_target_us=67508341670 fps_claim=none sync_claim=none
+PLAY frame=896 scanout=1 shown=1 next_back=0 timed=1
+PREVIEW timing frames=896 video_decode_us=2179616 present_us=24465776 wait_us=0 requested_us=0 feed_wall_us=29878896 log_flush_us=94806 log_flushes=14 unaccounted_us=3233504 avg_decode_us=2432 avg_present_us=27305 avg_wait_us=0 late_frames=896 worst_late_us=78453 anchor_pts_diff_max_us=78453 anchor_diff_valid_frames=896 audio_blocks=1403 audio_aus=1404 main_wait_removed=1 components=decode_present slot_wait_inside_present=1 log_flush_not_subtracted=1 feed_wall_scope=this_feed_log_decode_present unaccounted_scope=this_feed_other_overhead sync_basis=submission_wall_anchor playback_latency_unknown=1 fps_claim=none
+AUDIO snapshot frame=896 ordinal=1404 avail=1 failed=0 cancelled=0 worker_running=1 done=0 source_exhausted=0 drained=0 index=1404 count=2403 loop_blocks=1404 loop_aus=1404 empty=0 dropped=0 pts_back=0 skip=0 discard=0 written_samples=1437696 written_us=29952000 anchor_valid=1 anchor_wall_us=67478478473 anchor_written_samples=0 err_stage=0 err_result=0 err_native=0x00000000 err_errno=0 ctrl_valid=1 ctrl_wordLength=16 ctrl_maxEsSize=1792 ctrl_maxPcmSize=4096 ctrl_es_alloc=1792 ctrl_pcm_alloc=4096 sync_basis=submission_wall_anchor playback_latency_unknown=1
+AUDIO snapshot-v14 frame=896 output_calls=1404 positive=1404 last_output_rc=1024 output_call_us=23495343 output_call_us_max=17388 pcm_nonzero_samples=2871726 pcm_peak_abs=15709 output_rc_policy=negative_is_error positive_semantics=undocumented_positive positive_is_playback=0 no_playback_claim=1 pcm_synth=0
+PREVIEW present-target ordinal=897 kind=normal au=900 source_pts_us=29896563 source_interval_us=33367 target_us=67508375036 wall_before_us=67508412336 requested_us=0 timed_present=1 pre_present_wait=0 tag_diag=returned_tag_matched_expected tag_order=unverified_for_pixels clock_origin=submission_wall_anchor playback_latency_unknown=1
+PLAY frame-post frame=897 loop=0 kind=normal au=900 target_us=67508375036 wall_after_us=67508436830 late_us=61794 deadline_missed=1 requested_us=0 present_us=24415 latch_return_interval_us=33030 latch_interval_valid=1 audio_submission_vs_latch_return_us=29958357 latch_offset_observation_only=1 tag_order=unverified_for_pixels clock_origin=submission_wall_anchor pre_present_wait=0 slot_wait_inside_present=1 late_is_deadline_miss_not_fps=1 submitted_clock_only=1 played_claim=none
+FEED case=PREVIEW au=960 size=15749 in_pts=00000000:002BFD42 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=PREVIEW au=960 when=before rc=0x000A8C00
+DECODE case=PREVIEW kind=normal au=960 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=PREVIEW kind=normal au=960 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:002BC29B tick=100/5994 ffr=0 tag_order=unverified_for_pixels
+OUT pixel case=PREVIEW kind=normal au=960 slot=0 audit=off phase=sync_loop changed=unknown
+AVAIL case=PREVIEW au=960 when=after rc=0x000A8C00
+HEARTBEAT case=PREVIEW au=960 out=957 normal=957 zero=0 stop=0 stream_complete=1 elapsed_us=31950299
+PLAY frame-path frame_next=960 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0
+PLAY begin-scene scanout=1 rc=0x00000000
+PLAY end-scene scanout=1 rc=0x00000000
+PLAY gpu-finish scanout=1 before-publish=1 path=direct_texture
+PLAY display set scanout=1 base=0x61300000 pitch=960 rc=0x00000000
+PLAY display wait-set rc=0x00000000
+PLAY display get requested=0x61300000 current=0x61300000 rc=0x00000000
+PLAY present-segments frame=960 path=direct_texture copy_us=37 draw_us=145 finish_us=2061 slot_wait_us=10760 latch_us=16654 total_us=29689 clock_valid=1
+PLAY present-segments-64 frame=960 frames=960 copy_us=3522 draw_us=115445 finish_us=2016574 slot_wait_us=8062617 latch_us=15972398 total_us=26187195 avg_copy_us=3 avg_draw_us=120 avg_finish_us=2100 avg_slot_wait_us=8398 avg_latch_us=16637 avg_total_us=27278 clock_valid=1 sync_claim=none fps_claim=none
+PLAY slot frame=960 mode=vblank_count rate_hz=59.940 theoretical_rate=1 target_vcount=2105 slot_vcount=2105 submit_vcount=2104 latch_vcount=2105 latch_valid=1 target_bumped=0 deadline_missed=0 missed_vblanks=0 missed_total=1 vcount_actual_delta=2 vcount_target_delta=2 interval_us=33390 interval_valid=1 latch_verified_wall_us=67510538911 slot_wait_us=10760 source_pts_us=31998665 nominal_target_us=67510477138 fps_claim=none sync_claim=none
+PLAY frame=960 scanout=1 shown=1 next_back=0 timed=1
+PREVIEW timing frames=960 video_decode_us=2332998 present_us=26200861 wait_us=0 requested_us=0 feed_wall_us=32014148 log_flush_us=103881 log_flushes=15 unaccounted_us=3480289 avg_decode_us=2430 avg_present_us=27292 avg_wait_us=0 late_frames=960 worst_late_us=78453 anchor_pts_diff_max_us=78453 anchor_diff_valid_frames=960 audio_blocks=1503 audio_aus=1504 main_wait_removed=1 components=decode_present slot_wait_inside_present=1 log_flush_not_subtracted=1 feed_wall_scope=this_feed_log_decode_present unaccounted_scope=this_feed_other_overhead sync_basis=submission_wall_anchor playback_latency_unknown=1 fps_claim=none
+AUDIO snapshot frame=960 ordinal=1504 avail=1 failed=0 cancelled=0 worker_running=1 done=0 source_exhausted=0 drained=0 index=1504 count=2403 loop_blocks=1504 loop_aus=1504 empty=0 dropped=0 pts_back=0 skip=0 discard=0 written_samples=1540096 written_us=32085333 anchor_valid=1 anchor_wall_us=67478478473 anchor_written_samples=0 err_stage=0 err_result=0 err_native=0x00000000 err_errno=0 ctrl_valid=1 ctrl_wordLength=16 ctrl_maxEsSize=1792 ctrl_maxPcmSize=4096 ctrl_es_alloc=1792 ctrl_pcm_alloc=4096 sync_basis=submission_wall_anchor playback_latency_unknown=1
+AUDIO snapshot-v14 frame=960 output_calls=1504 positive=1504 last_output_rc=1024 output_call_us=25165418 output_call_us_max=17388 pcm_nonzero_samples=3076511 pcm_peak_abs=15709 output_rc_policy=negative_is_error positive_semantics=undocumented_positive positive_is_playback=0 no_playback_claim=1 pcm_synth=0
+PREVIEW present-target ordinal=961 kind=normal au=964 source_pts_us=32032032 source_interval_us=33367 target_us=67510510505 wall_before_us=67510547703 requested_us=0 timed_present=1 pre_present_wait=0 tag_diag=returned_tag_matched_expected tag_order=unverified_for_pixels clock_origin=submission_wall_anchor playback_latency_unknown=1
+PLAY frame-post frame=961 loop=0 kind=normal au=964 target_us=67510510505 wall_after_us=67510572259 late_us=61754 deadline_missed=1 requested_us=0 present_us=24477 latch_return_interval_us=33036 latch_interval_valid=1 audio_submission_vs_latch_return_us=32093786 latch_offset_observation_only=1 tag_order=unverified_for_pixels clock_origin=submission_wall_anchor pre_present_wait=0 slot_wait_inside_present=1 late_is_deadline_miss_not_fps=1 submitted_clock_only=1 played_claim=none
+FEED case=PREVIEW au=1024 size=16565 in_pts=00000000:002ED48D dts=FFFFFFFF:FFFFFFFF
+AVAIL case=PREVIEW au=1024 when=before rc=0x000A8C00
+DECODE case=PREVIEW kind=normal au=1024 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=PREVIEW kind=normal au=1024 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:002EA5A1 tick=100/5994 ffr=0 tag_order=unverified_for_pixels
+OUT pixel case=PREVIEW kind=normal au=1024 slot=0 audit=off phase=sync_loop changed=unknown
+AVAIL case=PREVIEW au=1024 when=after rc=0x000A8C00
+HEARTBEAT case=PREVIEW au=1024 out=1021 normal=1021 zero=0 stop=0 stream_complete=1 elapsed_us=34085766
+PLAY frame-path frame_next=1024 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0
+PLAY begin-scene scanout=1 rc=0x00000000
+PLAY end-scene scanout=1 rc=0x00000000
+PLAY gpu-finish scanout=1 before-publish=1 path=direct_texture
+PLAY display set scanout=1 base=0x61300000 pitch=960 rc=0x00000000
+PLAY display wait-set rc=0x00000000
+PLAY display get requested=0x61300000 current=0x61300000 rc=0x00000000
+PLAY present-segments frame=1024 path=direct_texture copy_us=37 draw_us=143 finish_us=2072 slot_wait_us=6247 latch_us=16681 total_us=25212 clock_valid=1
+PLAY present-segments-64 frame=1024 frames=1024 copy_us=3706 draw_us=123095 finish_us=2150595 slot_wait_us=8600357 latch_us=17038559 total_us=27934039 avg_copy_us=3 avg_draw_us=120 avg_finish_us=2100 avg_slot_wait_us=8398 avg_latch_us=16639 avg_total_us=27279 clock_valid=1 sync_claim=none fps_claim=none
+PLAY slot frame=1024 mode=vblank_count rate_hz=59.940 theoretical_rate=1 target_vcount=2233 slot_vcount=2233 submit_vcount=2232 latch_vcount=2233 latch_valid=1 target_bumped=0 deadline_missed=0 missed_vblanks=0 missed_total=1 vcount_actual_delta=2 vcount_target_delta=2 interval_us=33394 interval_valid=1 latch_verified_wall_us=67512674379 slot_wait_us=6247 source_pts_us=34134134 nominal_target_us=67512612607 fps_claim=none sync_claim=none
+PLAY frame=1024 scanout=1 shown=1 next_back=0 timed=1
+PREVIEW timing frames=1024 video_decode_us=2485624 present_us=27948522 wait_us=0 requested_us=0 feed_wall_us=34149421 log_flush_us=109045 log_flushes=16 unaccounted_us=3715275 avg_decode_us=2427 avg_present_us=27293 avg_wait_us=0 late_frames=1024 worst_late_us=78453 anchor_pts_diff_max_us=78453 anchor_diff_valid_frames=1024 audio_blocks=1603 audio_aus=1604 main_wait_removed=1 components=decode_present slot_wait_inside_present=1 log_flush_not_subtracted=1 feed_wall_scope=this_feed_log_decode_present unaccounted_scope=this_feed_other_overhead sync_basis=submission_wall_anchor playback_latency_unknown=1 fps_claim=none
+AUDIO snapshot frame=1024 ordinal=1604 avail=1 failed=0 cancelled=0 worker_running=1 done=0 source_exhausted=0 drained=0 index=1604 count=2403 loop_blocks=1604 loop_aus=1604 empty=0 dropped=0 pts_back=0 skip=0 discard=0 written_samples=1642496 written_us=34218666 anchor_valid=1 anchor_wall_us=67478478473 anchor_written_samples=0 err_stage=0 err_result=0 err_native=0x00000000 err_errno=0 ctrl_valid=1 ctrl_wordLength=16 ctrl_maxEsSize=1792 ctrl_maxPcmSize=4096 ctrl_es_alloc=1792 ctrl_pcm_alloc=4096 sync_basis=submission_wall_anchor playback_latency_unknown=1
+AUDIO snapshot-v14 frame=1024 output_calls=1604 positive=1604 last_output_rc=1024 output_call_us=26833592 output_call_us_max=17388 pcm_nonzero_samples=3281297 pcm_peak_abs=15709 output_rc_policy=negative_is_error positive_semantics=undocumented_positive positive_is_playback=0 no_playback_claim=1 pcm_synth=0
+PREVIEW present-target ordinal=1025 kind=normal au=1028 source_pts_us=34167501 source_interval_us=33367 target_us=67512645974 wall_before_us=67512678769 requested_us=0 timed_present=1 pre_present_wait=0 tag_diag=returned_tag_matched_expected tag_order=unverified_for_pixels clock_origin=submission_wall_anchor playback_latency_unknown=1
+PLAY frame-post frame=1025 loop=0 kind=normal au=1028 target_us=67512645974 wall_after_us=67512707724 late_us=61750 deadline_missed=1 requested_us=0 present_us=28875 latch_return_interval_us=33032 latch_interval_valid=1 audio_submission_vs_latch_return_us=34229251 latch_offset_observation_only=1 tag_order=unverified_for_pixels clock_origin=submission_wall_anchor pre_present_wait=0 slot_wait_inside_present=1 late_is_deadline_miss_not_fps=1 submitted_clock_only=1 played_claim=none
+FEED case=PREVIEW au=1088 size=22700 in_pts=00000000:0031DAC3 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=PREVIEW au=1088 when=before rc=0x000A8C00
+DECODE case=PREVIEW kind=normal au=1088 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=PREVIEW kind=normal au=1088 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0031B792 tick=100/5994 ffr=0 tag_order=unverified_for_pixels
+OUT pixel case=PREVIEW kind=normal au=1088 slot=0 audit=off phase=sync_loop changed=unknown
+AVAIL case=PREVIEW au=1088 when=after rc=0x000A8C00
+HEARTBEAT case=PREVIEW au=1088 out=1085 normal=1085 zero=0 stop=0 stream_complete=1 elapsed_us=36221232
+PLAY frame-path frame_next=1088 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0
+PLAY begin-scene scanout=1 rc=0x00000000
+PLAY end-scene scanout=1 rc=0x00000000
+PLAY gpu-finish scanout=1 before-publish=1 path=direct_texture
+PLAY display set scanout=1 base=0x61300000 pitch=960 rc=0x00000000
+PLAY display wait-set rc=0x00000000
+PLAY display get requested=0x61300000 current=0x61300000 rc=0x00000000
+PLAY present-segments frame=1088 path=direct_texture copy_us=38 draw_us=144 finish_us=2073 slot_wait_us=10665 latch_us=16683 total_us=29635 clock_valid=1
+PLAY present-segments-64 frame=1088 frames=1088 copy_us=3899 draw_us=130742 finish_us=2284694 slot_wait_us=9107250 latch_us=18104927 total_us=29650324 avg_copy_us=3 avg_draw_us=120 avg_finish_us=2099 avg_slot_wait_us=8370 avg_latch_us=16640 avg_total_us=27252 clock_valid=1 sync_claim=none fps_claim=none
+PLAY slot frame=1088 mode=vblank_count rate_hz=59.940 theoretical_rate=1 target_vcount=2361 slot_vcount=2361 submit_vcount=2360 latch_vcount=2361 latch_valid=1 target_bumped=0 deadline_missed=0 missed_vblanks=0 missed_total=1 vcount_actual_delta=2 vcount_target_delta=2 interval_us=33393 interval_valid=1 latch_verified_wall_us=67514809845 slot_wait_us=10665 source_pts_us=36269603 nominal_target_us=67514748076 fps_claim=none sync_claim=none
+PLAY frame=1088 scanout=1 shown=1 next_back=0 timed=1
+PREVIEW timing frames=1088 video_decode_us=2638977 present_us=29665622 wait_us=0 requested_us=0 feed_wall_us=36284695 log_flush_us=115634 log_flushes=17 unaccounted_us=3980096 avg_decode_us=2425 avg_present_us=27266 avg_wait_us=0 late_frames=1088 worst_late_us=78453 anchor_pts_diff_max_us=78453 anchor_diff_valid_frames=1088 audio_blocks=1704 audio_aus=1704 main_wait_removed=1 components=decode_present slot_wait_inside_present=1 log_flush_not_subtracted=1 feed_wall_scope=this_feed_log_decode_present unaccounted_scope=this_feed_other_overhead sync_basis=submission_wall_anchor playback_latency_unknown=1 fps_claim=none
+AUDIO snapshot frame=1088 ordinal=1705 avail=1 failed=0 cancelled=0 worker_running=1 done=0 source_exhausted=0 drained=0 index=1705 count=2403 loop_blocks=1704 loop_aus=1705 empty=0 dropped=0 pts_back=0 skip=0 discard=0 written_samples=1744896 written_us=36352000 anchor_valid=1 anchor_wall_us=67478478473 anchor_written_samples=0 err_stage=0 err_result=0 err_native=0x00000000 err_errno=0 ctrl_valid=1 ctrl_wordLength=16 ctrl_maxEsSize=1792 ctrl_maxPcmSize=4096 ctrl_es_alloc=1792 ctrl_pcm_alloc=4096 sync_basis=submission_wall_anchor playback_latency_unknown=1
+AUDIO snapshot-v14 frame=1088 output_calls=1704 positive=1704 last_output_rc=1024 output_call_us=28497900 output_call_us_max=17388 pcm_nonzero_samples=3486075 pcm_peak_abs=15815 output_rc_policy=negative_is_error positive_semantics=undocumented_positive positive_is_playback=0 no_playback_claim=1 pcm_synth=0
+PREVIEW present-target ordinal=1089 kind=normal au=1092 source_pts_us=36302970 source_interval_us=33366 target_us=67514781443 wall_before_us=67514818579 requested_us=0 timed_present=1 pre_present_wait=0 tag_diag=returned_tag_matched_expected tag_order=unverified_for_pixels clock_origin=submission_wall_anchor playback_latency_unknown=1
+PLAY frame-post frame=1089 loop=0 kind=normal au=1092 target_us=67514781443 wall_after_us=67514843192 late_us=61749 deadline_missed=1 requested_us=0 present_us=24535 latch_return_interval_us=33031 latch_interval_valid=1 audio_submission_vs_latch_return_us=36364719 latch_offset_observation_only=1 tag_order=unverified_for_pixels clock_origin=submission_wall_anchor pre_present_wait=0 slot_wait_inside_present=1 late_is_deadline_miss_not_fps=1 submitted_clock_only=1 played_claim=none

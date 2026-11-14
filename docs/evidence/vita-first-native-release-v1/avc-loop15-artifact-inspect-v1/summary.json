@@ -1,0 +1,54 @@
+{
+  "program": {
+    "path": "build/vita-vpk/avc-loop-probe-v15/MHGU-AVC-LoopProbe15.vpk",
+    "bytes": 135102,
+    "sha256": "64815a0b8fb21b2a8dfc9788fbf081bda44dd5be4f40080f6a3d96bb1ca47604"
+  },
+  "title": "MHGU Vita AVC Probe0015",
+  "titleID": "MHGU00071",
+  "otherSfoBytesUnchanged": true,
+  "resources": {
+    "path": "build/vita-first-native-release-v1/avc-abi-probe-assets-v1/MHGU-AVC-ABI-Probe01-Resources.zip",
+    "bytes": 24501758,
+    "sha256": "d77b0cd799edd1fa62015f36a07d848321336846616a0eadf748e828ca526bd3"
+  },
+  "resourcesUnchanged": true,
+  "log": "ux0:/data/mhxx/avc-abi-probe-v15.log",
+  "elf": {
+    "bytes": 312896,
+    "path": "/root/MHGU-Vita/build/vita-avc-abi-probe-v15/sdk-v1/mhgu-avc-abi-probe-v15.elf",
+    "sha256": "e197475f83d44c01e21bb5736af3c05bec5e0b501cd8b25f758bb8977b3ac7b5"
+  },
+  "sources": [
+    {
+      "path": "/root/MHGU-Vita/src/platform/vita/avc_probe_main.c",
+      "sha256": "557bfe7563558f8a8a069568c8bad3d1d3c07332daccd6bc5e6ac56758135190",
+      "bytes": 143294
+    },
+    {
+      "path": "/root/MHGU-Vita/tools/vita/build_avc_probe.py",
+      "sha256": "59eec0b78bf887b5b343d36193b97af98b498cad5b01135c420d16c4415acf18",
+      "bytes": 21503
+    }
+  ],
+  "strictBuild": {
+    "objects": 8,
+    "commands": 9,
+    "warnings": 0
+  },
+  "review": "independent static PASS, actual formatted new lines bounded below768, parent checked sampling and log record core; no runtime validation",
+  "implementationArtifactUnchanged": false,
+  "audioAndPresenterUnchanged": true,
+  "ABCSourceByteIdenticalToV14": true,
+  "scope": "preview-only 16 raw interior words per real output; exact sample comparison plus FNV64 and two CONTENT lines after successful latch; only main and builder version constants edited",
+  "cost": "64 raw bytes read plus hash per output; sample_us does not include logging, which remains in feed_wall_us; new logs estimated below1MB per51s clip",
+  "limits": [
+    "samples equal is not full-frame equal",
+    "no POC or B-frame order proof",
+    "no scanout or LCD pixel proof",
+    "not a stutter fix claim"
+  ],
+  "evidenceBoundary": "v14 user confirmed audible output; source unchanged audio/presenter retains that implementation, but v15 sound or smoothness is not yet device-accepted",
+  "PSVExecuted": false,
+  "gameReady": false
+}

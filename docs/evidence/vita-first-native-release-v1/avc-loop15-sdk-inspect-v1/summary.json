@@ -1,0 +1,125 @@
+{
+  "objects": 8,
+  "commands": 9,
+  "compileAndLinkRc": 0,
+  "compilerWarnings": 0,
+  "sources": [
+    {
+      "path": "/root/MHGU-Vita/src/platform/vita/avc_probe_main.c",
+      "sha256": "557bfe7563558f8a8a069568c8bad3d1d3c07332daccd6bc5e6ac56758135190",
+      "bytes": 143294
+    },
+    {
+      "path": "/root/MHGU-Vita/tools/vita/build_avc_probe.py",
+      "sha256": "59eec0b78bf887b5b343d36193b97af98b498cad5b01135c420d16c4415acf18",
+      "bytes": 21503
+    }
+  ],
+  "compiledInputs": [
+    {
+      "bytes": 143294,
+      "path": "src/platform/vita/avc_probe_main.c",
+      "role": "source",
+      "sha256": "557bfe7563558f8a8a069568c8bad3d1d3c07332daccd6bc5e6ac56758135190"
+    },
+    {
+      "bytes": 48913,
+      "path": "src/platform/vita/avc_probe_audio.c",
+      "role": "source",
+      "sha256": "0991fe97fa45056c295f9186f02dfd3c1db22dca95766407da2be2eae3a51987"
+    },
+    {
+      "bytes": 106937,
+      "path": "src/platform/vita/avc_probe_video.c",
+      "role": "source",
+      "sha256": "a8e4d6adb9d586c541bc7b47d5ea6af49a6bf1cae3d0fbff179957196b4331aa"
+    },
+    {
+      "bytes": 25314,
+      "path": "src/platform/vita/movie_store.c",
+      "role": "source",
+      "sha256": "3322e815456aa85cead381784bb219b71be5ea5ff66a2bce7d0142ebe50a65de"
+    },
+    {
+      "bytes": 16429,
+      "path": "src/platform/vita/movie_catalog.c",
+      "role": "source",
+      "sha256": "3641c2178c5445794aed3cccd9724e58e971c49f31ff451830afc2f9e8c2bcf7"
+    },
+    {
+      "bytes": 19813,
+      "path": "src/platform/vita/native_gxm.c",
+      "role": "source",
+      "sha256": "99521d04add37fdfcceb2c25e33a8e095ef466d451c58a3678353012ed84fef9"
+    },
+    {
+      "bytes": 7159,
+      "path": "src/platform/vita/native_mutex.c",
+      "role": "source",
+      "sha256": "cf78c5f3c03a27f6f3d1110ff725388eade21f9e04604f7c59d9aa9d85335591"
+    },
+    {
+      "bytes": 29419,
+      "path": "src/platform/vita/native_aac.c",
+      "role": "source",
+      "sha256": "b01773d4737c271d967d7754a7c4e3a15e175b8efc98dc43c84c3b9e003d13c5"
+    }
+  ],
+  "elf": {
+    "bytes": 312896,
+    "path": "/root/MHGU-Vita/build/vita-avc-abi-probe-v15/sdk-v1/mhgu-avc-abi-probe-v15.elf",
+    "sha256": "e197475f83d44c01e21bb5736af3c05bec5e0b501cd8b25f758bb8977b3ac7b5"
+  },
+  "frozen": [
+    {
+      "path": "src/platform/vita/aot_main.c",
+      "bytes": 17989,
+      "mtime_ns": 1794512305003645225,
+      "sha256": "bb230f19ba6dbca77269a9e059fce8c8cc77ae8b18e0d76a3c48274ac1303c2a",
+      "boundary": "frozen/read-only, no edit"
+    },
+    {
+      "path": "src/platform/vita/gxm_scene.c",
+      "bytes": 209205,
+      "mtime_ns": 1794488489822376264,
+      "sha256": "666b568f4c4c985064b4d611bb06b8a0ca2c20f82032a00e55c214144b1c7796",
+      "boundary": "frozen/read-only, no edit"
+    },
+    {
+      "path": "src/platform/vita/native_gxm.c",
+      "bytes": 19813,
+      "mtime_ns": 1794274228740780052,
+      "sha256": "99521d04add37fdfcceb2c25e33a8e095ef466d451c58a3678353012ed84fef9",
+      "boundary": "frozen/read-only, no edit"
+    },
+    {
+      "path": "src/platform/vita/native_mutex.c",
+      "bytes": 7159,
+      "mtime_ns": 1793664624999442708,
+      "sha256": "cf78c5f3c03a27f6f3d1110ff725388eade21f9e04604f7c59d9aa9d85335591",
+      "boundary": "frozen/read-only, no edit"
+    },
+    {
+      "path": "src/platform/vita/debug_ui_gxp.h",
+      "bytes": 4312,
+      "mtime_ns": 1793941500421186764,
+      "sha256": "362fad5d2d2738a99c705fc4d3558b1d4e2484a8b466ff2de9e0d95e1d7ce061",
+      "boundary": "frozen/read-only, no edit"
+    },
+    {
+      "path": "tools/vita/gen_game.py",
+      "bytes": 88329,
+      "mtime_ns": 1794533749613986954,
+      "sha256": "3bbb2c3a131107a5c8bbf6579967dd35a708025eb4a5af7b9d944d7ef1423322",
+      "boundary": "frozen/read-only, no edit"
+    }
+  ],
+  "audioAndPresenterUnchanged": true,
+  "ABC": "all compared functions and plans byte-identical to v14",
+  "observation": "16 raw 32-bit interior point reads per output, preview only; explicit little-endian FNV64 plus exact 64-byte memcmp; no CPU rendering or full-frame audit",
+  "samplingLimit": "sample equality is not full-frame equality and does not establish POC order, GPU cache or LCD pixels",
+  "lsp": "no primary findings; O_WRONLY auxiliary info retained; edit-tool reserved-name report on valid C11 _Static_assert did not justify removing assertions, strict C11 build accepted them",
+  "review": "independent static review pending; build evidence only",
+  "PSVExecuted": false,
+  "gameReady": false
+}

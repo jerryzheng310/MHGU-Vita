@@ -39,6 +39,16 @@
  * CG; no hardware latency, played position, sync accuracy or fps is claimed,
  * and output tag order is diagnostic only (tag_order=unverified_for_pixels).
  *
+ * v15 content observation: each real preview output is sampled once, after the
+ * existing guard/meta checks and before the timed present, with 16 separate
+ * 4-byte memcpy reads on a fixed 8x2 interior grid:
+ * x=(col+1)*960/9 for col 0..7, y=(row+1)*540/3 for row 0..1, and
+ * offset=(y*960+x)*4.  The 64 raw bytes are hashed with 64-bit FNV-1a in
+ * explicit little-endian word byte order.  A CONTENT record is written only
+ * after a real latch, and one CONTENT summary reports seen/shown and equality
+ * counters.  Equal samples never claim whole-frame equality, pixel order, POC
+ * or the final LCD picture, and sampling never reorders pixels by tag.
+ *
  * v9 device facts (manifest): the run stopped inside case A at frame 285
  * because the user exited, about 83 ms/frame, and its log contained no AUDIO,
  * gate, PREVIEW or SUMMARY line because audio was only reachable after ABC.
@@ -109,7 +119,7 @@ extern int sceAvcdecDecodeAvailableSize(SceAvcdecCtrl *decoder);
  * re-entered with ngx_query here. */
 void rt_fatal_trace(void) __attribute__((noreturn));
 
-#define PROBE_LOG_PATH "ux0:/data/mhxx/avc-abi-probe-v14.log"
+#define PROBE_LOG_PATH "ux0:/data/mhxx/avc-abi-probe-v15.log"
 #define PROBE_ROOT "ux0:/data/mhxx/data/native/probe-avc-v1"
 #define PROBE_KEY "nativeNX/movie/movie05.mp4"
 
@@ -123,6 +133,23 @@ void rt_fatal_trace(void) __attribute__((noreturn));
 #define PROBE_VISIBLE_WIDTH 960u
 #define PROBE_VISIBLE_HEIGHT 540u
 #define PROBE_PIXEL_BYTES 4u
+
+/* v15 content observation: 16 fixed interior points, 8 columns x 2 rows.
+ * x=(col+1)*960/9 for col 0..7, y=(row+1)*540/3 for row 0..1, and the read
+ * offset is (y*960+x)*4.  All points lie inside the 960x540 visible area and
+ * the 960-pixel pitch, so no crop edge or guard byte is read.  Each point is a
+ * single 4-byte memcpy from the real decoder payload into a local word; there
+ * is no full-frame scan, copy, CPU render, CSC, scale or sentinel reset.  The
+ * 64 raw bytes are hashed with 64-bit FNV-1a in explicit word-little-endian
+ * byte order, so the fingerprint does not depend on host endianness.  Equality
+ * of these 16 points never proves whole-frame equality, pixel order, POC or the
+ * pixels finally scanned out. */
+#define PROBE_CONTENT_POINTS 16u
+#define PROBE_CONTENT_COLS 8u
+#define PROBE_CONTENT_ROWS 2u
+#define PROBE_CONTENT_BYTES (PROBE_CONTENT_POINTS * PROBE_PIXEL_BYTES)
+#define PROBE_FNV_OFFSET 0xCBF29CE484222325ULL
+#define PROBE_FNV_PRIME 0x00000100000001B3ULL
 #define PROBE_FRAME_BYTES (PROBE_FRAME_WIDTH * PROBE_FRAME_HEIGHT * PROBE_PIXEL_BYTES)
 #define PROBE_GUARD_BYTES 4096u
 #define PROBE_OUT_BLOCK_BYTES (2u * 1024u * 1024u)
@@ -147,6 +174,10 @@ _Static_assert((PROBE_FRAME_BYTES % 4u) == 0u,
 _Static_assert(PROBE_ES_CAP > PROBE_ES_MAX_AU,
                "ES capacity must include the 64-byte tail padding");
 _Static_assert(PROBE_AU_MAX > 2u, "last-two EOS accounting needs two AUs");
+_Static_assert(PROBE_CONTENT_POINTS == PROBE_CONTENT_COLS * PROBE_CONTENT_ROWS,
+               "content grid must be exactly 8x2 points");
+_Static_assert(PROBE_CONTENT_BYTES == 64u,
+               "content sample must read exactly 64 raw bytes");
 
 typedef struct BlockOwner {
     SceUID uid;
@@ -171,6 +202,27 @@ typedef struct PixelProof {
     uint32_t first_change;
     uint32_t digest;
 } PixelProof;
+
+/* v15 preview-only content history and counters.  words/valid hold the last
+ * real sample; compared counts samples with a predecessor; same_samples counts
+ * exact memcmp equality of all 16 words (not hash equality); same_run is the
+ * current consecutive equal-sample length including the current output and
+ * max_same_run its high-water mark; sample_total_us/sample_us_max measure only
+ * the 16 memcpy reads plus the FNV-1a walk.  Log formatting and disk flushes
+ * are deliberately outside that span and stay in feed_wall_us. */
+typedef struct ContentStats {
+    uint32_t words[PROBE_CONTENT_POINTS];
+    uint32_t valid;
+    uint32_t outputs_seen;
+    uint32_t shown_records;
+    uint32_t compared;
+    uint32_t same_samples;
+    uint32_t same_run;
+    uint32_t max_same_run;
+    uint64_t sample_total_us;
+    uint64_t sample_us_max;
+    uint32_t summary_logged;
+} ContentStats;
 
 typedef struct Measurement {
     uint8_t used[PROBE_AU_MAX];
@@ -316,6 +368,9 @@ typedef struct PreviewPacingStats {
     uint32_t log_flushes_base;
 } PreviewPacingStats;
 static PreviewPacingStats g_preview_pacing;
+/* v15 preview-only content history/counters; reset once in case_run preview
+ * initialization and never touched by ABC. */
+static ContentStats g_preview_content;
 static int g_preview_audio_fallback_logged;
 static int g_preview_anchor_ignored_logged;
 
@@ -1187,6 +1242,183 @@ static const char *pic_kind_name(PicKind kind)
     }
 }
 
+/* v15: hash exactly the 64 sampled raw bytes.  Each 32-bit word is consumed as
+ * four explicit little-endian bytes, so the fingerprint is independent of the
+ * host endianness and of the word rendering below. */
+static uint64_t content_hash_words(const uint32_t *words)
+{
+    uint64_t hash = PROBE_FNV_OFFSET;
+    uint32_t i;
+    uint32_t b;
+
+    for (i = 0u; i < PROBE_CONTENT_POINTS; i++) {
+        uint32_t word = words[i];
+
+        for (b = 0u; b < 4u; b++) {
+            hash ^= (uint64_t)((word >> (8u * b)) & 0xFFu);
+            hash *= PROBE_FNV_PRIME;
+        }
+    }
+    return hash;
+}
+
+/* Read the fixed 8x2 interior grid with one 4-byte memcpy per point.  No
+ * allocation, no full-frame scan/copy, no CPU render/CSC/scale, no cache
+ * maintenance guess and no reordering by tag: the real payload is read in
+ * place at the documented offsets. */
+static uint64_t content_sample_slot(const uint8_t *payload, uint32_t *words,
+                                    uint64_t *sample_us)
+{
+    uint64_t t0 = preview_now_us();
+    uint64_t t1;
+    uint64_t hash;
+    uint32_t i = 0u;
+    uint32_t row;
+
+    for (row = 0u; row < PROBE_CONTENT_ROWS; row++) {
+        uint32_t y = ((row + 1u) * PROBE_VISIBLE_HEIGHT) / 3u;
+        uint32_t col;
+
+        for (col = 0u; col < PROBE_CONTENT_COLS; col++) {
+            uint32_t x = ((col + 1u) * PROBE_FRAME_WIDTH) / 9u;
+            uint32_t offset =
+                (y * PROBE_FRAME_WIDTH + x) * PROBE_PIXEL_BYTES;
+
+            memcpy(&words[i], payload + offset, sizeof words[i]);
+            i++;
+        }
+    }
+    hash = content_hash_words(words);
+    t1 = preview_now_us();
+    if (t1 >= t0) {
+        uint64_t elapsed = t1 - t0;
+
+        if (sample_us != NULL) {
+            *sample_us = elapsed;
+        }
+        g_preview_content.sample_total_us += elapsed;
+        if (elapsed > g_preview_content.sample_us_max) {
+            g_preview_content.sample_us_max = elapsed;
+        }
+    } else if (sample_us != NULL) {
+        *sample_us = 0u;
+    }
+    return hash;
+}
+
+/* Compare against the previous real sample with an exact 16-word memcmp; hash
+ * equality alone never counts as same.  The run is the number of consecutive
+ * outputs with identical sampled words including the current one, so an
+ * unchanging sample history ends with run == outputs_seen. */
+static uint32_t content_note_sample(const uint32_t *words)
+{
+    uint32_t same = 0u;
+    uint32_t run;
+
+    g_preview_content.outputs_seen++;
+    if (!g_preview_content.valid) {
+        run = 1u;
+    } else {
+        g_preview_content.compared++;
+        if (memcmp(words, g_preview_content.words,
+                   sizeof g_preview_content.words) == 0) {
+            same = 1u;
+            g_preview_content.same_samples++;
+            run = g_preview_content.same_run + 1u;
+        } else {
+            run = 1u;
+        }
+    }
+    g_preview_content.same_run = run;
+    if (run > g_preview_content.max_same_run) {
+        g_preview_content.max_same_run = run;
+    }
+    memcpy(g_preview_content.words, words,
+           sizeof g_preview_content.words);
+    g_preview_content.valid = 1u;
+    return same;
+}
+
+/* One short CONTENT record per real preview output, emitted only after the
+ * timed presenter returned a real latch.  It is split into two physical lines
+ * so each stays well below the 768-byte local log buffer; both carry the
+ * identity fields and the 20-digit uint64 fields.  sample_us covers only the
+ * 16 reads plus the FNV walk, never log formatting/flush. */
+static void content_log_record(uint32_t ordinal, uint32_t au, PicKind kind,
+                               uint64_t source_pts_us, uint32_t tag_upper,
+                               uint32_t tag_lower, uint64_t fp,
+                               const uint32_t *words, uint32_t same_samples,
+                               uint32_t run, uint64_t sample_us)
+{
+    log_printf("CONTENT sample ordinal=%u au=%u kind=%s "
+               "ordinal_source_pts_us=%llu tag_upper=%08X tag_lower=%08X "
+               "tag_diag=1 fp=0x%llX same_samples=%u run=%u "
+               "sample_us=%llu "
+               "words0-7=%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X\n",
+               (unsigned int)ordinal, (unsigned int)au,
+               pic_kind_name(kind),
+               (unsigned long long)source_pts_us,
+               (unsigned int)tag_upper, (unsigned int)tag_lower,
+               (unsigned long long)fp,
+               (unsigned int)same_samples, (unsigned int)run,
+               (unsigned long long)sample_us,
+               (unsigned int)words[0], (unsigned int)words[1],
+               (unsigned int)words[2], (unsigned int)words[3],
+               (unsigned int)words[4], (unsigned int)words[5],
+               (unsigned int)words[6], (unsigned int)words[7]);
+    log_printf("CONTENT sample-words ordinal=%u au=%u kind=%s part=2/2 "
+               "words8-15=%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X "
+               "same_samples=%u sample_equal_not_fullframe=1 "
+               "fullframe_equal=not_claimed pixel_order=not_claimed\n",
+               (unsigned int)ordinal, (unsigned int)au,
+               pic_kind_name(kind),
+               (unsigned int)words[8], (unsigned int)words[9],
+               (unsigned int)words[10], (unsigned int)words[11],
+               (unsigned int)words[12], (unsigned int)words[13],
+               (unsigned int)words[14], (unsigned int)words[15],
+               (unsigned int)same_samples);
+    g_preview_content.shown_records++;
+}
+
+/* Exactly one preview-phase CONTENT summary, called once from main after the
+ * preview phase returns; normal end, START cancel and error paths all pass
+ * through that point.  outputs_seen counts sampled real outputs;
+ * shown_records counts CONTENT records emitted after a real latch.  It never
+ * claims whole-frame equality, pixel order, POC or an LCD picture. */
+static void content_summary_log(void)
+{
+    uint32_t not_shown;
+
+    if (g_preview_content.summary_logged) {
+        return;
+    }
+    g_preview_content.summary_logged = 1u;
+    not_shown =
+        g_preview_content.outputs_seen >= g_preview_content.shown_records
+            ? g_preview_content.outputs_seen -
+                  g_preview_content.shown_records
+            : 0u;
+    log_printf("CONTENT summary once=1 outputs_seen=%u shown_records=%u "
+               "sampled_not_shown=%u compared=%u same_samples_count=%u "
+               "same_sample_run=%u max_same_run=%u sample_total_us=%llu "
+               "max_us=%llu algorithm=fnv1a64_over_64_raw_bytes "
+               "hash_byte_order=little_endian_word_bytes "
+               "sample_us_scope=read_plus_hash_only "
+               "log_overhead_excluded=1 new_log_overhead_in_feed_wall=1 "
+               "sample_equal_not_fullframe=1 fullframe_equal=not_claimed "
+               "pixel_order=not_claimed lcd_picture=not_claimed "
+               "poc_not_claimed=1 tag_order=unverified_for_pixels\n",
+               (unsigned int)g_preview_content.outputs_seen,
+               (unsigned int)g_preview_content.shown_records,
+               (unsigned int)not_shown,
+               (unsigned int)g_preview_content.compared,
+               (unsigned int)g_preview_content.same_samples,
+               (unsigned int)g_preview_content.same_run,
+               (unsigned int)g_preview_content.max_same_run,
+               (unsigned long long)g_preview_content.sample_total_us,
+               (unsigned long long)g_preview_content.sample_us_max);
+}
+
 static void meas_add(Measurement *m, PicKind kind, uint32_t upper,
                      uint32_t lower)
 {
@@ -1558,6 +1790,11 @@ static int process_picture(CaseRuntime *rt, uint32_t slot_index, PicKind kind,
     }
 
     if (rt->plan->preview) {
+        uint32_t content_words[PROBE_CONTENT_POINTS] = {0};
+        uint64_t content_fp = 0u;
+        uint64_t content_sample_us = 0u;
+        uint32_t content_same = 0u;
+        uint32_t content_run = 0u;
         uint64_t frame_pts = 0u;
         uint64_t source_interval_us;
         uint64_t target_us;
@@ -1587,6 +1824,14 @@ static int process_picture(CaseRuntime *rt, uint32_t slot_index, PicKind kind,
                        rt->plan->name);
             return -1;
         }
+        /* v15: read the fixed 16 interior points only after the existing guard
+         * and metadata checks passed and before any timed present call.  The
+         * local words/fp/sample_us stay valid until this call returns; a
+         * CONTENT record is emitted only on a real latch below. */
+        content_fp = content_sample_slot(slot->payload, content_words,
+                                         &content_sample_us);
+        content_same = content_note_sample(content_words);
+        content_run = g_preview_content.same_run;
         log_this = preview_idx_logged(g_preview_ordinal);
         source_interval_us = preview_hold_us(pts_upper, pts_lower,
                                              g_preview_ordinal, &frame_pts,
@@ -1718,6 +1963,13 @@ static int process_picture(CaseRuntime *rt, uint32_t slot_index, PicKind kind,
         rt->preview_outputs++;
         rt->preview_presents++;
         g_preview_frames++;
+        /* Real latch happened: this is the only place a CONTENT sample record
+         * is emitted.  Cancel and present-error paths returned above, so a
+         * sampled-but-not-shown output never gets a CONTENT record; the
+         * summary reports that difference separately. */
+        content_log_record(g_preview_ordinal, au_index, kind, frame_pts,
+                           pts_upper, pts_lower, content_fp, content_words,
+                           content_same, content_run, content_sample_us);
         if (fallback) {
             g_preview_fallback++;
         } else {
@@ -2358,6 +2610,9 @@ static CaseResult case_run(const CasePlan *plan, MovieStore *store)
     }
     if (plan->preview) {
         g_preview_ordinal = 0u;
+        /* v15 content history belongs to this one preview loop; ABC never
+         * samples and never touches these counters. */
+        memset(&g_preview_content, 0, sizeof g_preview_content);
         if (g_stop_all) {
             return CASE_ABORT;
         }
@@ -3000,7 +3255,7 @@ int main(void)
     if (log_open_exclusive() != 0) {
         return 1;
     }
-    log_printf("PROBE mhgu-avc-abi-probe-v14 started "
+    log_printf("PROBE mhgu-avc-abi-probe-v15 started "
                "audio_output_rc_policy=negative_is_error "
                "positive_output_semantics=undocumented_positive "
                "no_playback_claim=1 video_present=timed_vblank_slot "
@@ -3029,6 +3284,17 @@ int main(void)
                "direct_fallback=1 full_buffer_early_flush=1 "
                "manual_exit_ram_tail_may_be_lost=1\n",
                (unsigned int)PROBE_LOG_BATCH_BYTES);
+    log_printf("CONTENT plan algorithm=fnv1a64 points=16 bytes=64 "
+               "hash_byte_order=little_endian_word_bytes grid=8x2 "
+               "x=(col+1)*960/9 y=(row+1)*540/3 offset=(y*960+x)*4 "
+               "read=memcpy4_in_place no_alloc=1 no_full_frame_scan=1 "
+               "no_copy=1 no_render=1 no_csc=1 no_scale=1 "
+               "no_sentinel_reset=1 no_tag_sort=1 cache_guess=0 "
+               "same_run_scope=consecutive_equal_sampled_outputs "
+               "sample_equal_not_fullframe=1 fullframe_equal=not_claimed "
+               "pixel_order=not_claimed lcd_picture=not_claimed "
+               "sample_us_scope=read_plus_hash_only "
+               "log_overhead_excluded=1 content_lines_batched=1\n");
     if (g_stop_all) {
         overall = 2;
         goto out;
@@ -3139,6 +3405,10 @@ int main(void)
                "v8_case_a_cap1_device=PASS expected1535=output1535 "
                "normal1533 stop2 no_duplicate_missing=1\n");
     preview_outcome = preview_run(store, directory);
+    /* One CONTENT summary for every preview outcome.  preview_run already
+     * flushed its 64 KiB batch at phase end; this direct line never discards
+     * an unflushed byte. */
+    content_summary_log();
     g_phase_abc = 1;
     log_printf("PHASE sync_loop_done outcome=%d cancelled=%d "
                "next=abc_measure display=off abc_display=measure_only "
