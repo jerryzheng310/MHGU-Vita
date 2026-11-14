@@ -8,16 +8,19 @@
  * this leaf only turns one original complete ADTS frame into the SDK's actual
  * output buffer for that frame.
  *
- * v12 device fact: v11 logged AUDIO aac-open result=5 stage=6 native=0x00000000
- * with init_error=0 create_error=0, so sceAudiodecInitLibrary and
- * sceAudiodecCreateDecoder both succeeded and only the old post-Create
- * SceAudiodecInfoAac echo check rejected the decoder.  psp2/audiodec.h:155-161
- * defines SceAudiodecInfoAac{size,isAdts,ch,samplingRate,isSbr} as stream
- * configuration, while SceAudiodecCtrl.maxEsSize/maxPcmSize/wordLength
- * (psp2/audiodec.h:163-174) are the create-time outputs this provider fills in
- * itself.  Create-time validation therefore keeps only those outputs; the five
- * info words are observed and logged (NativeAacStatus.info_at_create), and the
- * stream-consistency requirement moved to the post-Decode output validation.
+ * v13 capacity semantics: SceAudiodecCtrl.maxEsSize/maxPcmSize are the
+ * decoder's post-Create requirement.  The fixed public client creates the
+ * decoder first, reads those two fields back, allocates each aligned and only
+ * then binds pEs/pPcm (wiliwili ffmpeg.patch:517-532).  This provider does the
+ * same: before Create pEs/pPcm are NULL and both maxima are 0; after a
+ * successful Create it snapshots and logs wordLength/maxEsSize/maxPcmSize,
+ * applies the local requirement policy in created_ctrl_conflict(), allocates
+ * each requirement rounded up to the SDK's 256-byte alignment and binds the
+ * buffers.  wordLength is an input request (16 = 16-bit PCM); a real post-Create
+ * value other than 16 is logged and rejected rather than ignored.  Decode never
+ * rewrites the returned maxima.  SceAudiodecInfoAac is stream configuration;
+ * the five words are recorded at Create and checked strictly after Decode
+ * (isAdts=1, ch=2, samplingRate=48000, isSbr=0, zero is a conflict).
  */
 #include "native_aac.h"
 
@@ -51,6 +54,8 @@ struct NativeAac {
     SceAudiodecInfo info;
     uint8_t *es;
     uint8_t *pcm;
+    uint32_t es_capacity;
+    uint32_t pcm_capacity;
     int library_owner;
     int decoder_created;
     int ready;
@@ -287,10 +292,9 @@ static NativeAacResult validate_adts(const uint8_t *frame, uint32_t frame_bytes)
     return NATIVE_AAC_OK;
 }
 
-/* v12: record the raw five SceAudiodecInfoAac words as they stand after a
- * successful Create.  This is an observation, not an acceptance decision; the
- * provider itself pre-filled the declared stream configuration before Create,
- * so a matching value does not prove the SDK echoed anything. */
+/* Record the five SceAudiodecInfoAac words as they stand after a successful
+ * Create.  v12's device log showed them correct; this remains evidence, never
+ * an acceptance shortcut. */
 static void snapshot_info_at_create(NativeAacStatus *status,
                                     const NativeAac *aac)
 {
@@ -305,48 +309,66 @@ static void snapshot_info_at_create(NativeAacStatus *status,
     status->info_at_create.valid = 1;
 }
 
-/* The SDK is allowed to report a larger requirement from CreateDecoder than
- * this provider allocated.  Such a decoder is never used: release_locked really
- * deletes/terminates it and open returns UNSUPPORTED.
- *
- * v12: only the create-time outputs this provider may legitimately assert are
- * checked here -- wordLength still 16, and the reported maxima not larger than
- * the buffers this provider declared and allocated (psp2/audiodec.h:163-174).
- * SceAudiodecInfoAac is stream configuration (psp2/audiodec.h:155-161); its
- * post-Create echo is observed in NativeAacStatus.info_at_create and logged,
- * but it never rejects the decoder at Create time.  v11 device fact: Create
- * returned 0 while that echo differed from the declared configuration, so the
- * old create-time info gate rejected a working decoder at stage 6. */
-static int created_decoder_supported(const NativeAac *aac)
+/* Snapshot the real post-Create requirement.  Allocation bytes stay 0 until
+ * the corresponding memalign really succeeded. */
+static void snapshot_ctrl_at_create(NativeAacStatus *status,
+                                    const NativeAac *aac)
 {
-    if (aac->ctrl.maxEsSize > NATIVE_AAC_MAX_ES_BYTES) {
-        return 0;
+    if (status == NULL) {
+        return;
     }
-    if (aac->ctrl.maxPcmSize > NATIVE_AAC_MAX_PCM_BYTES) {
-        return 0;
-    }
-    if (aac->ctrl.wordLength != (SceUInt32)NATIVE_AAC_WORD_LENGTH) {
-        return 0;
-    }
-    return 1;
+    status->ctrl_at_create.max_es_size = (uint32_t)aac->ctrl.maxEsSize;
+    status->ctrl_at_create.max_pcm_size = (uint32_t)aac->ctrl.maxPcmSize;
+    status->ctrl_at_create.word_length = (uint32_t)aac->ctrl.wordLength;
+    status->ctrl_at_create.es_alloc_bytes = 0u;
+    status->ctrl_at_create.pcm_alloc_bytes = 0u;
+    status->ctrl_at_create.valid = 1;
 }
 
-/* v12: after Decode the SDK reports the decoded stream in the same
- * SceAudiodecInfoAac (psp2/audiodec.h:155-161).  Only a reported value that is
- * both nonzero and different from the one configuration this provider declared
- * is a real contradiction; zero means "not reported here" and never fails.
- * Declared stream: isAdts=1, ch=2, samplingRate=48000, isSbr=0.  isSbr has a
- * single supported value, so any nonzero report of it is a conflict. */
+static uint32_t align_up_alloc(uint32_t value)
+{
+    return (value + (uint32_t)SCE_AUDIODEC_ALIGNMENT_SIZE - 1u) &
+           ~((uint32_t)SCE_AUDIODEC_ALIGNMENT_SIZE - 1u);
+}
+
+/* The decoder's own post-Create requirement must fit an explicit local policy:
+ * ES 7 bytes..64 KiB (the lower bound is the smallest possible ADTS frame, the
+ * upper bound is this probe's policy, not an SDK constant), PCM 4..8192 bytes
+ * and a whole 4-byte stereo frame.  wordLength is a real post-Create value and
+ * must stay the 16-bit request; a different true value means a real PCM format
+ * conflict and is rejected, never ignored.  Returns the conflicted field name
+ * or NULL when acceptable. */
+static const char *created_ctrl_conflict(const SceAudiodecCtrl *ctrl)
+{
+    if (ctrl->wordLength != (SceUInt32)NATIVE_AAC_WORD_LENGTH) {
+        return "wordLength";
+    }
+    if (ctrl->maxEsSize < 7u ||
+        ctrl->maxEsSize > NATIVE_AAC_ES_ALLOC_MAX_BYTES) {
+        return "maxEsSize";
+    }
+    if (ctrl->maxPcmSize < 4u ||
+        ctrl->maxPcmSize > NATIVE_AAC_MAX_PCM_BYTES ||
+        (ctrl->maxPcmSize % (NATIVE_AAC_CHANNELS * 2u)) != 0u) {
+        return "maxPcmSize";
+    }
+    return NULL;
+}
+
+/* v13 strict output check: after Decode the SDK reports the decoded stream in
+ * the same SceAudiodecInfoAac (psp2/audiodec.h:155-161).  The only supported
+ * stream is exactly isAdts=1, ch=2, samplingRate=48000, isSbr=0.  A zero word
+ * is a real conflict, not "not reported": v12's Create echo already showed the
+ * five words correct, so no zero-at-output allowance is kept. */
 static int decoded_info_conflicts(const SceAudiodecInfoAac *info)
 {
-    if (info->isAdts != 0u && info->isAdts != 1u) {
+    if (info->isAdts != 1u) {
         return 1;
     }
-    if (info->ch != 0u && info->ch != NATIVE_AAC_CHANNELS) {
+    if (info->ch != NATIVE_AAC_CHANNELS) {
         return 1;
     }
-    if (info->samplingRate != 0u &&
-        info->samplingRate != NATIVE_AAC_SAMPLING_RATE) {
+    if (info->samplingRate != NATIVE_AAC_SAMPLING_RATE) {
         return 1;
     }
     if (info->isSbr != 0u) {
@@ -357,7 +379,8 @@ static int decoded_info_conflicts(const SceAudiodecInfoAac *info)
 
 static int decode_output_supported(const NativeAac *aac, uint32_t bytes)
 {
-    if (bytes == 0u || bytes > NATIVE_AAC_MAX_PCM_BYTES) {
+    if (bytes == 0u || bytes > NATIVE_AAC_MAX_PCM_BYTES ||
+        bytes > aac->pcm_capacity) {
         return 0;
     }
     if ((bytes % (NATIVE_AAC_CHANNELS * 2u)) != 0u) {
@@ -377,6 +400,9 @@ NativeAacResult native_aac_open(NativeAac **out_aac, NativeAacStatus *status)
     NativeAac *aac = NULL;
     SceAudiodecInitParam init;
     NativeAacResult result;
+    const char *conflict;
+    uint32_t es_alloc;
+    uint32_t pcm_alloc;
     int lock_rc;
     int rc;
 
@@ -413,20 +439,10 @@ NativeAacResult native_aac_open(NativeAac **out_aac, NativeAacStatus *status)
     aac->module_owner =
         (g_module_state == NATIVE_AAC_MODULE_OWNED_REFERENCE) ? 1 : 0;
 
-    /* Real newlib memalign/free pairing; both buffers are exactly the SDK
-     * maxima and checked for the SDK's 256-byte alignment. */
-    aac->es = (uint8_t *)memalign(SCE_AUDIODEC_ALIGNMENT_SIZE,
-                                  (size_t)NATIVE_AAC_MAX_ES_BYTES);
-    aac->pcm = (uint8_t *)memalign(SCE_AUDIODEC_ALIGNMENT_SIZE,
-                                   (size_t)NATIVE_AAC_MAX_PCM_BYTES);
-    if (aac->es == NULL || aac->pcm == NULL ||
-        ((uintptr_t)aac->es % (uintptr_t)SCE_AUDIODEC_ALIGNMENT_SIZE) != 0u ||
-        ((uintptr_t)aac->pcm % (uintptr_t)SCE_AUDIODEC_ALIGNMENT_SIZE) != 0u) {
-        discard_locked(aac);
-        (void)pthread_mutex_unlock(&g_api_mutex);
-        return set_status(status, NATIVE_AAC_ALLOC, NATIVE_AAC_STAGE_ALLOC, 0);
-    }
-
+    /* v13: no ES/PCM allocation before Create.  The public fixed client
+     * creates first and allocates from the returned ctrl.maxEsSize/maxPcmSize
+     * (wiliwili ffmpeg.patch:517-532), so pEs/pPcm stay NULL and both maxima 0
+     * until the real requirement is known below. */
     memset(&init, 0, sizeof init);
     init.aac.size = (SceUInt32)sizeof init.aac;
     init.aac.totalStreams = 1u;
@@ -458,12 +474,12 @@ NativeAacResult native_aac_open(NativeAac **out_aac, NativeAacStatus *status)
     memset(&aac->ctrl, 0, sizeof aac->ctrl);
     aac->ctrl.size = (SceUInt32)sizeof aac->ctrl;
     aac->ctrl.handle = 0;
-    aac->ctrl.pEs = aac->es;
+    aac->ctrl.pEs = NULL;
     aac->ctrl.inputEsSize = 0u;
-    aac->ctrl.maxEsSize = NATIVE_AAC_MAX_ES_BYTES;
-    aac->ctrl.pPcm = aac->pcm;
+    aac->ctrl.maxEsSize = 0u;
+    aac->ctrl.pPcm = NULL;
     aac->ctrl.outputPcmSize = 0u;
-    aac->ctrl.maxPcmSize = NATIVE_AAC_MAX_PCM_BYTES;
+    aac->ctrl.maxPcmSize = 0u;
     aac->ctrl.wordLength = (SceUInt32)NATIVE_AAC_WORD_LENGTH;
     aac->ctrl.pInfo = &aac->info;
 
@@ -485,28 +501,40 @@ NativeAacResult native_aac_open(NativeAac **out_aac, NativeAacStatus *status)
         status->decoder_created = 1;
     }
 
-    /* v12: observe, record and log the post-Create SceAudiodecInfoAac words.
-     * Non-fatal by construction: see created_decoder_supported() above.  The
-     * line prints both the raw words and the declared stream configuration so
-     * a differing echo is visible without turning it into a decoder rejection. */
+    /* v13: record and log the real post-Create requirement.  The five info
+     * words are echoed correctly on this device; they are recorded here and
+     * checked strictly after Decode, not used as a capacity shortcut. */
     snapshot_info_at_create(status, aac);
-    sceClibPrintf("native_aac create-info stage=CREATE_DECODER fatal=0 "
-                  "role=observed_post_create create_error=0 "
-                  "post_create_size=0x%08X post_create_isAdts=%u "
-                  "post_create_ch=%u post_create_samplingRate=%u "
-                  "post_create_isSbr=%u declared_size=0x%08X "
-                  "declared_isAdts=1 declared_ch=%u declared_samplingRate=%u "
-                  "declared_isSbr=0\n",
+    snapshot_ctrl_at_create(status, aac);
+    sceClibPrintf("native_aac create-ctrl stage=CREATE_DECODER "
+                  "role=observed_post_create wordLength=%u "
+                  "maxEsSize=%u maxPcmSize=%u info_size=0x%08X "
+                  "info_isAdts=%u info_ch=%u info_samplingRate=%u "
+                  "info_isSbr=%u declared_isAdts=1 declared_ch=%u "
+                  "declared_samplingRate=%u declared_isSbr=0\n",
+                  (unsigned int)aac->ctrl.wordLength,
+                  (unsigned int)aac->ctrl.maxEsSize,
+                  (unsigned int)aac->ctrl.maxPcmSize,
                   (unsigned int)aac->info.aac.size,
                   (unsigned int)aac->info.aac.isAdts,
                   (unsigned int)aac->info.aac.ch,
                   (unsigned int)aac->info.aac.samplingRate,
                   (unsigned int)aac->info.aac.isSbr,
-                  (unsigned int)sizeof aac->info.aac,
                   (unsigned int)NATIVE_AAC_CHANNELS,
                   (unsigned int)NATIVE_AAC_SAMPLING_RATE);
 
-    if (!created_decoder_supported(aac)) {
+    conflict = created_ctrl_conflict(&aac->ctrl);
+    if (conflict != NULL) {
+        sceClibPrintf("native_aac create-ctrl-reject stage=VALIDATE_DECODER "
+                      "reason=%s wordLength=%u maxEsSize=%u maxPcmSize=%u "
+                      "es_policy_min=7 es_policy_max=%u pcm_policy_min=4 "
+                      "pcm_policy_max=%u pcm_multiple=4\n",
+                      conflict,
+                      (unsigned int)aac->ctrl.wordLength,
+                      (unsigned int)aac->ctrl.maxEsSize,
+                      (unsigned int)aac->ctrl.maxPcmSize,
+                      (unsigned int)NATIVE_AAC_ES_ALLOC_MAX_BYTES,
+                      (unsigned int)NATIVE_AAC_MAX_PCM_BYTES);
         result = set_status(status, NATIVE_AAC_UNSUPPORTED,
                             NATIVE_AAC_STAGE_VALIDATE_DECODER, 0);
         if (!release_locked(aac, status)) {
@@ -515,6 +543,44 @@ NativeAacResult native_aac_open(NativeAac **out_aac, NativeAacStatus *status)
         (void)pthread_mutex_unlock(&g_api_mutex);
         return result;
     }
+
+    es_alloc = align_up_alloc((uint32_t)aac->ctrl.maxEsSize);
+    pcm_alloc = align_up_alloc((uint32_t)aac->ctrl.maxPcmSize);
+    aac->es = (uint8_t *)memalign(SCE_AUDIODEC_ALIGNMENT_SIZE,
+                                  (size_t)es_alloc);
+    aac->pcm = (uint8_t *)memalign(SCE_AUDIODEC_ALIGNMENT_SIZE,
+                                   (size_t)pcm_alloc);
+    if (aac->es == NULL || aac->pcm == NULL ||
+        ((uintptr_t)aac->es % (uintptr_t)SCE_AUDIODEC_ALIGNMENT_SIZE) != 0u ||
+        ((uintptr_t)aac->pcm % (uintptr_t)SCE_AUDIODEC_ALIGNMENT_SIZE) != 0u) {
+        result = set_status(status, NATIVE_AAC_ALLOC, NATIVE_AAC_STAGE_ALLOC, 0);
+        sceClibPrintf("native_aac create-alloc-fail stage=ALLOC "
+                      "es_alloc=%u pcm_alloc=%u es_nonnull=%d pcm_nonnull=%d "
+                      "owner_retained=%d\n",
+                      (unsigned int)es_alloc, (unsigned int)pcm_alloc,
+                      aac->es != NULL, aac->pcm != NULL,
+                      aac->decoder_created);
+        if (!release_locked(aac, status)) {
+            *out_aac = aac;
+        }
+        (void)pthread_mutex_unlock(&g_api_mutex);
+        return result;
+    }
+    aac->es_capacity = es_alloc;
+    aac->pcm_capacity = pcm_alloc;
+    aac->ctrl.pEs = aac->es;
+    aac->ctrl.pPcm = aac->pcm;
+    if (status != NULL && status->ctrl_at_create.valid) {
+        status->ctrl_at_create.es_alloc_bytes = es_alloc;
+        status->ctrl_at_create.pcm_alloc_bytes = pcm_alloc;
+    }
+    sceClibPrintf("native_aac create-alloc stage=ALLOC wordLength=%u "
+                  "maxEsSize=%u maxPcmSize=%u es_alloc=%u pcm_alloc=%u "
+                  "alignment=256\n",
+                  (unsigned int)aac->ctrl.wordLength,
+                  (unsigned int)aac->ctrl.maxEsSize,
+                  (unsigned int)aac->ctrl.maxPcmSize,
+                  (unsigned int)es_alloc, (unsigned int)pcm_alloc);
 
     aac->ready = 1;
     *out_aac = aac;
@@ -546,7 +612,8 @@ NativeAacResult native_aac_decode_adts(NativeAac *aac, const void *frame,
     if (status != NULL) {
         status->frame_bytes = frame_bytes;
     }
-    if (frame_bytes > NATIVE_AAC_MAX_ES_BYTES) {
+    if (frame_bytes > NATIVE_AAC_MAX_ES_BYTES ||
+        frame_bytes > aac->es_capacity) {
         return set_status(status, NATIVE_AAC_RANGE,
                           NATIVE_AAC_STAGE_VALIDATE_FRAME, 0);
     }
@@ -555,19 +622,20 @@ NativeAacResult native_aac_decode_adts(NativeAac *aac, const void *frame,
         return set_status(status, validation, NATIVE_AAC_STAGE_VALIDATE_FRAME, 0);
     }
 
-    /* The complete original ADTS frame goes to the SDK; only the unused tail is
-     * zeroed so lookahead cannot read a previous frame's bytes. */
+    /* The complete original ADTS frame goes to the SDK; the whole remaining
+     * allocated ES area (requirement plus 256-byte padding) is zeroed so
+     * lookahead cannot read a previous frame's bytes. */
     memcpy(aac->es, frame, (size_t)frame_bytes);
     memset(aac->es + frame_bytes, 0,
-           (size_t)(NATIVE_AAC_MAX_ES_BYTES - frame_bytes));
+           (size_t)(aac->es_capacity - frame_bytes));
 
+    /* v13: bind only the live pointers/sizes.  The post-Create maxima and
+     * wordLength stay exactly as the SDK returned them; Decode never rewrites
+     * maxEsSize/maxPcmSize. */
     aac->ctrl.pEs = aac->es;
     aac->ctrl.inputEsSize = frame_bytes;
-    aac->ctrl.maxEsSize = NATIVE_AAC_MAX_ES_BYTES;
     aac->ctrl.pPcm = aac->pcm;
     aac->ctrl.outputPcmSize = 0u;
-    aac->ctrl.maxPcmSize = NATIVE_AAC_MAX_PCM_BYTES;
-    aac->ctrl.wordLength = (SceUInt32)NATIVE_AAC_WORD_LENGTH;
     aac->ctrl.pInfo = &aac->info;
 
     aac->decode_calls++;
@@ -598,16 +666,16 @@ NativeAacResult native_aac_decode_adts(NativeAac *aac, const void *frame,
         return set_status(status, NATIVE_AAC_OK, NATIVE_AAC_STAGE_NONE, 0);
     }
     if (!decode_output_supported(aac, pcm_bytes)) {
-        /* v12: this is the real decoded-stream report point.  Log the raw five
-         * words only when a nonzero reported value conflicts with the declared
-         * configuration; a zero word is "not reported here", never a conflict. */
+        /* v13 strict output check: log the raw five words on any conflict with
+         * the declared configuration.  A zero word is a conflict here, not
+         * "not reported". */
         if (decoded_info_conflicts(&aac->info.aac)) {
             sceClibPrintf("native_aac decode-info-conflict "
                           "stage=VALIDATE_OUTPUT size=0x%08X isAdts=%u "
                           "ch=%u samplingRate=%u isSbr=%u "
                           "declared_isAdts=1 declared_ch=%u "
                           "declared_samplingRate=%u declared_isSbr=0 "
-                          "zero_means_not_reported=1 fatal=1\n",
+                          "strict_zero_is_conflict=1 fatal=1\n",
                           (unsigned int)aac->info.aac.size,
                           (unsigned int)aac->info.aac.isAdts,
                           (unsigned int)aac->info.aac.ch,
@@ -651,7 +719,7 @@ NativeAacResult native_aac_reset(NativeAac *aac, NativeAacStatus *status)
     /* Only an SDK rc==0 authorises clearing the host's output state. */
     aac->ctrl.inputEsSize = 0u;
     aac->ctrl.outputPcmSize = 0u;
-    memset(aac->pcm, 0, (size_t)NATIVE_AAC_MAX_PCM_BYTES);
+    memset(aac->pcm, 0, (size_t)aac->pcm_capacity);
     if (status != NULL) {
         status->input_es_size = 0u;
         status->output_pcm_size = 0u;

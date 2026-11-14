@@ -1,0 +1,2240 @@
+{
+  "source": "/root/MHGU-Vita/debug/avc-abi-probe-v12.log",
+  "bytes": 686397,
+  "mtime_ns": 1794632295769961948,
+  "sha256": "1cab6876a8f7a6bf4719eddbb448cee70224244b1896a81c39cb3fb9af54ce78",
+  "lineCount": 8053,
+  "userObservation": "依旧卡顿，没声音；询问是否探针影响",
+  "selected": [
+    {
+      "line": 16,
+      "text": "PHASE phase_order=sync_loop_first_abc_after case_a_evidence=v8_device_pass display=sync_loop_only abc=measure_only v9_device_stop=case_a_frame_285_user_exited v9_case_a_approx_ms_per_frame=83 v9_log_missing=AUDIO_gate_PREVIEW_SUMMARY v8_case_a_cap1_device=PASS expected1535=output1535 normal1533 stop2 no_duplicate_missing=1"
+    },
+    {
+      "line": 92,
+      "text": "AUDIO aac-open result=5 stage=6 native=0x00000000 init_error=0x00000000 create_error=0x00000000 cleanup_error=0x00000000 cleanup_stage=0 library_owner=0 decoder_created=0 module_state=0 module_owner=0 object_nonnull=0 header=native_aac.h:151"
+    },
+    {
+      "line": 93,
+      "text": "AUDIO aac-info valid=1 post_create_size=0x00000014 post_create_isAdts=1 post_create_ch=2 post_create_samplingRate=48000 post_create_isSbr=0 declared_isAdts=1 declared_ch=0 declared_samplingRate=48000 declared_isSbr=0 observed_only=1 gate=none native_aac.h:info_at_create"
+    },
+    {
+      "line": 94,
+      "text": "AUDIO aac-open owner_retained=0 object_nonnull=0 cleanup_reported_by_provider=1"
+    },
+    {
+      "line": 95,
+      "text": "AUDIO unavailable stage=aac_open sdk=0 rc=0 rc_hex=0x00000000 audio_available=0 port_open=1 aac_owned=0 owners_retained=1 no_rollback=1"
+    },
+    {
+      "line": 114,
+      "text": "HEARTBEAT case=PREVIEW au=0 out=0 normal=0 zero=0 stop=0 stream_complete=1 elapsed_us=29702"
+    },
+    {
+      "line": 124,
+      "text": "PLAY direct-map payload=0x71101000 bytes=2088960 attr=READ rc=0x00000000 hold=process_lifetime unmap=shutdown"
+    },
+    {
+      "line": 125,
+      "text": "PLAY direct-texture-init payload=0x71101000 format=U8U8U8U8_ABGR coded=960x544 stride_bytes=3840 texture_bytes=2088960 rc=0x00000000"
+    },
+    {
+      "line": 129,
+      "text": "PLAY frame-path frame_next=1 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 171,
+      "text": "PLAY frame-path frame_next=2 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 188,
+      "text": "PLAY frame-path frame_next=3 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 205,
+      "text": "PLAY frame-path frame_next=4 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 222,
+      "text": "PLAY frame-path frame_next=5 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 239,
+      "text": "PLAY frame-path frame_next=6 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 256,
+      "text": "PLAY frame-path frame_next=7 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 273,
+      "text": "PLAY frame-path frame_next=8 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 290,
+      "text": "PLAY frame-path frame_next=9 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 305,
+      "text": "PLAY frame-path frame_next=10 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 320,
+      "text": "PLAY frame-path frame_next=11 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 335,
+      "text": "PLAY frame-path frame_next=12 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 350,
+      "text": "PLAY frame-path frame_next=13 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 365,
+      "text": "PLAY frame-path frame_next=14 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 380,
+      "text": "PLAY frame-path frame_next=15 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 395,
+      "text": "PLAY frame-path frame_next=16 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 410,
+      "text": "PLAY frame-path frame_next=17 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 425,
+      "text": "PLAY frame-path frame_next=18 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 440,
+      "text": "PLAY frame-path frame_next=19 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 455,
+      "text": "PLAY frame-path frame_next=20 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 470,
+      "text": "PLAY frame-path frame_next=21 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 485,
+      "text": "PLAY frame-path frame_next=22 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 500,
+      "text": "PLAY frame-path frame_next=23 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 515,
+      "text": "PLAY frame-path frame_next=24 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 530,
+      "text": "PLAY frame-path frame_next=25 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 545,
+      "text": "PLAY frame-path frame_next=26 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 560,
+      "text": "PLAY frame-path frame_next=27 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 575,
+      "text": "PLAY frame-path frame_next=28 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 590,
+      "text": "PLAY frame-path frame_next=29 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 605,
+      "text": "PLAY frame-path frame_next=30 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 620,
+      "text": "PLAY frame-path frame_next=31 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 630,
+      "text": "HEARTBEAT case=PREVIEW au=32 out=31 normal=31 zero=0 stop=0 stream_complete=1 elapsed_us=1095383"
+    },
+    {
+      "line": 636,
+      "text": "PLAY frame-path frame_next=32 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 651,
+      "text": "PLAY frame-path frame_next=33 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 666,
+      "text": "PLAY frame-path frame_next=34 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 681,
+      "text": "PLAY frame-path frame_next=35 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 696,
+      "text": "PLAY frame-path frame_next=36 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 711,
+      "text": "PLAY frame-path frame_next=37 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 726,
+      "text": "PLAY frame-path frame_next=38 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 741,
+      "text": "PLAY frame-path frame_next=39 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 756,
+      "text": "PLAY frame-path frame_next=40 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 771,
+      "text": "PLAY frame-path frame_next=41 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 786,
+      "text": "PLAY frame-path frame_next=42 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 801,
+      "text": "PLAY frame-path frame_next=43 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 816,
+      "text": "PLAY frame-path frame_next=44 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 831,
+      "text": "PLAY frame-path frame_next=45 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 846,
+      "text": "PLAY frame-path frame_next=46 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 861,
+      "text": "PLAY frame-path frame_next=47 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 876,
+      "text": "PLAY frame-path frame_next=48 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 891,
+      "text": "PLAY frame-path frame_next=49 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 906,
+      "text": "PLAY frame-path frame_next=50 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 921,
+      "text": "PLAY frame-path frame_next=51 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 936,
+      "text": "PLAY frame-path frame_next=52 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 951,
+      "text": "PLAY frame-path frame_next=53 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 966,
+      "text": "PLAY frame-path frame_next=54 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 981,
+      "text": "PLAY frame-path frame_next=55 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 996,
+      "text": "PLAY frame-path frame_next=56 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1011,
+      "text": "PLAY frame-path frame_next=57 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1026,
+      "text": "PLAY frame-path frame_next=58 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1041,
+      "text": "PLAY frame-path frame_next=59 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1056,
+      "text": "PLAY frame-path frame_next=60 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1071,
+      "text": "PLAY frame-path frame_next=61 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1086,
+      "text": "PLAY frame-path frame_next=62 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1101,
+      "text": "PLAY frame-path frame_next=63 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1111,
+      "text": "HEARTBEAT case=PREVIEW au=64 out=63 normal=63 zero=0 stop=0 stream_complete=1 elapsed_us=2163239"
+    },
+    {
+      "line": 1117,
+      "text": "PLAY frame-path frame_next=64 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1128,
+      "text": "PREVIEW timing frames=64 audio_output_us=156 video_decode_us=181500 present_us=933588 avg_audio_output_us=2 avg_video_decode_us=2835 avg_present_us=14587 late_frames=0 worst_late_us=0 clock_diff_max_us=0 clock_diff_valid_frames=0 audio_blocks=0 audio_aus=0 sync_claim=none fps_claim=none"
+    },
+    {
+      "line": 1135,
+      "text": "PLAY frame-path frame_next=65 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1150,
+      "text": "PLAY frame-path frame_next=66 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1165,
+      "text": "PLAY frame-path frame_next=67 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1180,
+      "text": "PLAY frame-path frame_next=68 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1195,
+      "text": "PLAY frame-path frame_next=69 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1210,
+      "text": "PLAY frame-path frame_next=70 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1225,
+      "text": "PLAY frame-path frame_next=71 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1240,
+      "text": "PLAY frame-path frame_next=72 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1255,
+      "text": "PLAY frame-path frame_next=73 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1270,
+      "text": "PLAY frame-path frame_next=74 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1285,
+      "text": "PLAY frame-path frame_next=75 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1300,
+      "text": "PLAY frame-path frame_next=76 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1315,
+      "text": "PLAY frame-path frame_next=77 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1330,
+      "text": "PLAY frame-path frame_next=78 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1345,
+      "text": "PLAY frame-path frame_next=79 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1360,
+      "text": "PLAY frame-path frame_next=80 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1375,
+      "text": "PLAY frame-path frame_next=81 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1390,
+      "text": "PLAY frame-path frame_next=82 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1405,
+      "text": "PLAY frame-path frame_next=83 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1420,
+      "text": "PLAY frame-path frame_next=84 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1435,
+      "text": "PLAY frame-path frame_next=85 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1450,
+      "text": "PLAY frame-path frame_next=86 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1465,
+      "text": "PLAY frame-path frame_next=87 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1480,
+      "text": "PLAY frame-path frame_next=88 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1495,
+      "text": "PLAY frame-path frame_next=89 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1510,
+      "text": "PLAY frame-path frame_next=90 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1525,
+      "text": "PLAY frame-path frame_next=91 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1540,
+      "text": "PLAY frame-path frame_next=92 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1555,
+      "text": "PLAY frame-path frame_next=93 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1570,
+      "text": "PLAY frame-path frame_next=94 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1585,
+      "text": "PLAY frame-path frame_next=95 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1595,
+      "text": "HEARTBEAT case=PREVIEW au=96 out=95 normal=95 zero=0 stop=0 stream_complete=1 elapsed_us=3229687"
+    },
+    {
+      "line": 1601,
+      "text": "PLAY frame-path frame_next=96 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1616,
+      "text": "PLAY frame-path frame_next=97 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1631,
+      "text": "PLAY frame-path frame_next=98 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1646,
+      "text": "PLAY frame-path frame_next=99 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1661,
+      "text": "PLAY frame-path frame_next=100 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1676,
+      "text": "PLAY frame-path frame_next=101 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1691,
+      "text": "PLAY frame-path frame_next=102 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1706,
+      "text": "PLAY frame-path frame_next=103 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1721,
+      "text": "PLAY frame-path frame_next=104 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1736,
+      "text": "PLAY frame-path frame_next=105 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1751,
+      "text": "PLAY frame-path frame_next=106 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1766,
+      "text": "PLAY frame-path frame_next=107 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1781,
+      "text": "PLAY frame-path frame_next=108 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1796,
+      "text": "PLAY frame-path frame_next=109 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1811,
+      "text": "PLAY frame-path frame_next=110 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1826,
+      "text": "PLAY frame-path frame_next=111 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1841,
+      "text": "PLAY frame-path frame_next=112 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1856,
+      "text": "PLAY frame-path frame_next=113 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1871,
+      "text": "PLAY frame-path frame_next=114 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1886,
+      "text": "PLAY frame-path frame_next=115 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1901,
+      "text": "PLAY frame-path frame_next=116 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1916,
+      "text": "PLAY frame-path frame_next=117 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1931,
+      "text": "PLAY frame-path frame_next=118 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1946,
+      "text": "PLAY frame-path frame_next=119 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1961,
+      "text": "PLAY frame-path frame_next=120 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1976,
+      "text": "PLAY frame-path frame_next=121 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 1991,
+      "text": "PLAY frame-path frame_next=122 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2006,
+      "text": "PLAY frame-path frame_next=123 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2021,
+      "text": "PLAY frame-path frame_next=124 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2036,
+      "text": "PLAY frame-path frame_next=125 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2051,
+      "text": "PLAY frame-path frame_next=126 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2066,
+      "text": "PLAY frame-path frame_next=127 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2076,
+      "text": "HEARTBEAT case=PREVIEW au=128 out=127 normal=127 zero=0 stop=0 stream_complete=1 elapsed_us=4298415"
+    },
+    {
+      "line": 2082,
+      "text": "PLAY frame-path frame_next=128 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2093,
+      "text": "PREVIEW timing frames=128 audio_output_us=310 video_decode_us=333852 present_us=1847283 avg_audio_output_us=2 avg_video_decode_us=2608 avg_present_us=14431 late_frames=0 worst_late_us=0 clock_diff_max_us=0 clock_diff_valid_frames=0 audio_blocks=0 audio_aus=0 sync_claim=none fps_claim=none"
+    },
+    {
+      "line": 2100,
+      "text": "PLAY frame-path frame_next=129 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2115,
+      "text": "PLAY frame-path frame_next=130 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2130,
+      "text": "PLAY frame-path frame_next=131 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2145,
+      "text": "PLAY frame-path frame_next=132 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2160,
+      "text": "PLAY frame-path frame_next=133 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2175,
+      "text": "PLAY frame-path frame_next=134 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2190,
+      "text": "PLAY frame-path frame_next=135 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2205,
+      "text": "PLAY frame-path frame_next=136 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2220,
+      "text": "PLAY frame-path frame_next=137 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2235,
+      "text": "PLAY frame-path frame_next=138 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2250,
+      "text": "PLAY frame-path frame_next=139 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2265,
+      "text": "PLAY frame-path frame_next=140 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2280,
+      "text": "PLAY frame-path frame_next=141 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2295,
+      "text": "PLAY frame-path frame_next=142 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2310,
+      "text": "PLAY frame-path frame_next=143 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2325,
+      "text": "PLAY frame-path frame_next=144 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2340,
+      "text": "PLAY frame-path frame_next=145 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2355,
+      "text": "PLAY frame-path frame_next=146 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2370,
+      "text": "PLAY frame-path frame_next=147 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2385,
+      "text": "PLAY frame-path frame_next=148 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2400,
+      "text": "PLAY frame-path frame_next=149 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2415,
+      "text": "PLAY frame-path frame_next=150 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2430,
+      "text": "PLAY frame-path frame_next=151 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2445,
+      "text": "PLAY frame-path frame_next=152 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2460,
+      "text": "PLAY frame-path frame_next=153 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2475,
+      "text": "PLAY frame-path frame_next=154 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2490,
+      "text": "PLAY frame-path frame_next=155 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2505,
+      "text": "PLAY frame-path frame_next=156 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2520,
+      "text": "PLAY frame-path frame_next=157 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2535,
+      "text": "PLAY frame-path frame_next=158 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2550,
+      "text": "PLAY frame-path frame_next=159 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2560,
+      "text": "HEARTBEAT case=PREVIEW au=160 out=159 normal=159 zero=0 stop=0 stream_complete=1 elapsed_us=5366755"
+    },
+    {
+      "line": 2566,
+      "text": "PLAY frame-path frame_next=160 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2581,
+      "text": "PLAY frame-path frame_next=161 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2596,
+      "text": "PLAY frame-path frame_next=162 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2611,
+      "text": "PLAY frame-path frame_next=163 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2626,
+      "text": "PLAY frame-path frame_next=164 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2641,
+      "text": "PLAY frame-path frame_next=165 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2656,
+      "text": "PLAY frame-path frame_next=166 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2671,
+      "text": "PLAY frame-path frame_next=167 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2686,
+      "text": "PLAY frame-path frame_next=168 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2701,
+      "text": "PLAY frame-path frame_next=169 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2716,
+      "text": "PLAY frame-path frame_next=170 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2731,
+      "text": "PLAY frame-path frame_next=171 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2746,
+      "text": "PLAY frame-path frame_next=172 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2761,
+      "text": "PLAY frame-path frame_next=173 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2776,
+      "text": "PLAY frame-path frame_next=174 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2791,
+      "text": "PLAY frame-path frame_next=175 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2806,
+      "text": "PLAY frame-path frame_next=176 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2821,
+      "text": "PLAY frame-path frame_next=177 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2836,
+      "text": "PLAY frame-path frame_next=178 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2851,
+      "text": "PLAY frame-path frame_next=179 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2866,
+      "text": "PLAY frame-path frame_next=180 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2881,
+      "text": "PLAY frame-path frame_next=181 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2896,
+      "text": "PLAY frame-path frame_next=182 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2911,
+      "text": "PLAY frame-path frame_next=183 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2926,
+      "text": "PLAY frame-path frame_next=184 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2941,
+      "text": "PLAY frame-path frame_next=185 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2960,
+      "text": "PLAY frame-path frame_next=186 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2975,
+      "text": "PLAY frame-path frame_next=187 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 2990,
+      "text": "PLAY frame-path frame_next=188 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3005,
+      "text": "PLAY frame-path frame_next=189 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3020,
+      "text": "PLAY frame-path frame_next=190 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3030,
+      "text": "HEARTBEAT case=PREVIEW au=192 out=190 normal=190 zero=0 stop=0 stream_complete=1 elapsed_us=6400661"
+    },
+    {
+      "line": 3036,
+      "text": "PLAY frame-path frame_next=191 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3051,
+      "text": "PLAY frame-path frame_next=192 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3062,
+      "text": "PREVIEW timing frames=192 audio_output_us=467 video_decode_us=487870 present_us=2809660 avg_audio_output_us=2 avg_video_decode_us=2540 avg_present_us=14633 late_frames=2 worst_late_us=13306 clock_diff_max_us=0 clock_diff_valid_frames=0 audio_blocks=0 audio_aus=0 sync_claim=none fps_claim=none"
+    },
+    {
+      "line": 3069,
+      "text": "PLAY frame-path frame_next=193 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3084,
+      "text": "PLAY frame-path frame_next=194 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3099,
+      "text": "PLAY frame-path frame_next=195 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3114,
+      "text": "PLAY frame-path frame_next=196 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3129,
+      "text": "PLAY frame-path frame_next=197 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3144,
+      "text": "PLAY frame-path frame_next=198 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3159,
+      "text": "PLAY frame-path frame_next=199 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3174,
+      "text": "PLAY frame-path frame_next=200 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3189,
+      "text": "PLAY frame-path frame_next=201 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3204,
+      "text": "PLAY frame-path frame_next=202 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3219,
+      "text": "PLAY frame-path frame_next=203 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3234,
+      "text": "PLAY frame-path frame_next=204 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3249,
+      "text": "PLAY frame-path frame_next=205 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3264,
+      "text": "PLAY frame-path frame_next=206 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3279,
+      "text": "PLAY frame-path frame_next=207 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3294,
+      "text": "PLAY frame-path frame_next=208 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3309,
+      "text": "PLAY frame-path frame_next=209 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3324,
+      "text": "PLAY frame-path frame_next=210 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3339,
+      "text": "PLAY frame-path frame_next=211 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3354,
+      "text": "PLAY frame-path frame_next=212 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3369,
+      "text": "PLAY frame-path frame_next=213 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3384,
+      "text": "PLAY frame-path frame_next=214 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3399,
+      "text": "PLAY frame-path frame_next=215 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3414,
+      "text": "PLAY frame-path frame_next=216 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3429,
+      "text": "PLAY frame-path frame_next=217 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3444,
+      "text": "PLAY frame-path frame_next=218 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3459,
+      "text": "PLAY frame-path frame_next=219 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3474,
+      "text": "PLAY frame-path frame_next=220 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3489,
+      "text": "PLAY frame-path frame_next=221 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3504,
+      "text": "PLAY frame-path frame_next=222 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3514,
+      "text": "HEARTBEAT case=PREVIEW au=224 out=222 normal=222 zero=0 stop=0 stream_complete=1 elapsed_us=7472163"
+    },
+    {
+      "line": 3520,
+      "text": "PLAY frame-path frame_next=223 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3535,
+      "text": "PLAY frame-path frame_next=224 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3550,
+      "text": "PLAY frame-path frame_next=225 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3565,
+      "text": "PLAY frame-path frame_next=226 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3580,
+      "text": "PLAY frame-path frame_next=227 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3595,
+      "text": "PLAY frame-path frame_next=228 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3610,
+      "text": "PLAY frame-path frame_next=229 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3625,
+      "text": "PLAY frame-path frame_next=230 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3640,
+      "text": "PLAY frame-path frame_next=231 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3655,
+      "text": "PLAY frame-path frame_next=232 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3670,
+      "text": "PLAY frame-path frame_next=233 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3685,
+      "text": "PLAY frame-path frame_next=234 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3700,
+      "text": "PLAY frame-path frame_next=235 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3715,
+      "text": "PLAY frame-path frame_next=236 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3730,
+      "text": "PLAY frame-path frame_next=237 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3745,
+      "text": "PLAY frame-path frame_next=238 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3760,
+      "text": "PLAY frame-path frame_next=239 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3775,
+      "text": "PLAY frame-path frame_next=240 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3790,
+      "text": "PLAY frame-path frame_next=241 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3805,
+      "text": "PLAY frame-path frame_next=242 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3820,
+      "text": "PLAY frame-path frame_next=243 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3835,
+      "text": "PLAY frame-path frame_next=244 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3850,
+      "text": "PLAY frame-path frame_next=245 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3865,
+      "text": "PLAY frame-path frame_next=246 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3880,
+      "text": "PLAY frame-path frame_next=247 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3895,
+      "text": "PLAY frame-path frame_next=248 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3910,
+      "text": "PLAY frame-path frame_next=249 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3925,
+      "text": "PLAY frame-path frame_next=250 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3940,
+      "text": "PLAY frame-path frame_next=251 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3955,
+      "text": "PLAY frame-path frame_next=252 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3970,
+      "text": "PLAY frame-path frame_next=253 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3985,
+      "text": "PLAY frame-path frame_next=254 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 3995,
+      "text": "HEARTBEAT case=PREVIEW au=256 out=254 normal=254 zero=0 stop=0 stream_complete=1 elapsed_us=8534870"
+    },
+    {
+      "line": 4001,
+      "text": "PLAY frame-path frame_next=255 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4016,
+      "text": "PLAY frame-path frame_next=256 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4027,
+      "text": "PREVIEW timing frames=256 audio_output_us=623 video_decode_us=640863 present_us=3733565 avg_audio_output_us=2 avg_video_decode_us=2503 avg_present_us=14584 late_frames=2 worst_late_us=13306 clock_diff_max_us=0 clock_diff_valid_frames=0 audio_blocks=0 audio_aus=0 sync_claim=none fps_claim=none"
+    },
+    {
+      "line": 4034,
+      "text": "PLAY frame-path frame_next=257 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4049,
+      "text": "PLAY frame-path frame_next=258 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4064,
+      "text": "PLAY frame-path frame_next=259 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4079,
+      "text": "PLAY frame-path frame_next=260 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4094,
+      "text": "PLAY frame-path frame_next=261 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4109,
+      "text": "PLAY frame-path frame_next=262 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4124,
+      "text": "PLAY frame-path frame_next=263 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4139,
+      "text": "PLAY frame-path frame_next=264 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4154,
+      "text": "PLAY frame-path frame_next=265 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4169,
+      "text": "PLAY frame-path frame_next=266 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4184,
+      "text": "PLAY frame-path frame_next=267 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4199,
+      "text": "PLAY frame-path frame_next=268 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4214,
+      "text": "PLAY frame-path frame_next=269 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4229,
+      "text": "PLAY frame-path frame_next=270 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4244,
+      "text": "PLAY frame-path frame_next=271 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4259,
+      "text": "PLAY frame-path frame_next=272 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4274,
+      "text": "PLAY frame-path frame_next=273 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4289,
+      "text": "PLAY frame-path frame_next=274 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4304,
+      "text": "PLAY frame-path frame_next=275 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4319,
+      "text": "PLAY frame-path frame_next=276 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4334,
+      "text": "PLAY frame-path frame_next=277 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4349,
+      "text": "PLAY frame-path frame_next=278 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4364,
+      "text": "PLAY frame-path frame_next=279 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4379,
+      "text": "PLAY frame-path frame_next=280 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4394,
+      "text": "PLAY frame-path frame_next=281 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4409,
+      "text": "PLAY frame-path frame_next=282 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4424,
+      "text": "PLAY frame-path frame_next=283 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4439,
+      "text": "PLAY frame-path frame_next=284 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4454,
+      "text": "PLAY frame-path frame_next=285 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4469,
+      "text": "PLAY frame-path frame_next=286 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4479,
+      "text": "HEARTBEAT case=PREVIEW au=288 out=286 normal=286 zero=0 stop=0 stream_complete=1 elapsed_us=9604241"
+    },
+    {
+      "line": 4485,
+      "text": "PLAY frame-path frame_next=287 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4500,
+      "text": "PLAY frame-path frame_next=288 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4515,
+      "text": "PLAY frame-path frame_next=289 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4530,
+      "text": "PLAY frame-path frame_next=290 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4545,
+      "text": "PLAY frame-path frame_next=291 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4560,
+      "text": "PLAY frame-path frame_next=292 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4575,
+      "text": "PLAY frame-path frame_next=293 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4590,
+      "text": "PLAY frame-path frame_next=294 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4605,
+      "text": "PLAY frame-path frame_next=295 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4620,
+      "text": "PLAY frame-path frame_next=296 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4635,
+      "text": "PLAY frame-path frame_next=297 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4650,
+      "text": "PLAY frame-path frame_next=298 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4665,
+      "text": "PLAY frame-path frame_next=299 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4680,
+      "text": "PLAY frame-path frame_next=300 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4695,
+      "text": "PLAY frame-path frame_next=301 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4710,
+      "text": "PLAY frame-path frame_next=302 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4725,
+      "text": "PLAY frame-path frame_next=303 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4740,
+      "text": "PLAY frame-path frame_next=304 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4755,
+      "text": "PLAY frame-path frame_next=305 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4770,
+      "text": "PLAY frame-path frame_next=306 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4785,
+      "text": "PLAY frame-path frame_next=307 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4800,
+      "text": "PLAY frame-path frame_next=308 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4815,
+      "text": "PLAY frame-path frame_next=309 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4830,
+      "text": "PLAY frame-path frame_next=310 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4845,
+      "text": "PLAY frame-path frame_next=311 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4860,
+      "text": "PLAY frame-path frame_next=312 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4875,
+      "text": "PLAY frame-path frame_next=313 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4890,
+      "text": "PLAY frame-path frame_next=314 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4905,
+      "text": "PLAY frame-path frame_next=315 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4920,
+      "text": "PLAY frame-path frame_next=316 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4935,
+      "text": "PLAY frame-path frame_next=317 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4950,
+      "text": "PLAY frame-path frame_next=318 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4960,
+      "text": "HEARTBEAT case=PREVIEW au=320 out=318 normal=318 zero=0 stop=0 stream_complete=1 elapsed_us=10672643"
+    },
+    {
+      "line": 4966,
+      "text": "PLAY frame-path frame_next=319 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4981,
+      "text": "PLAY frame-path frame_next=320 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 4992,
+      "text": "PREVIEW timing frames=320 audio_output_us=774 video_decode_us=792927 present_us=4674807 avg_audio_output_us=2 avg_video_decode_us=2477 avg_present_us=14608 late_frames=2 worst_late_us=13306 clock_diff_max_us=0 clock_diff_valid_frames=0 audio_blocks=0 audio_aus=0 sync_claim=none fps_claim=none"
+    },
+    {
+      "line": 4999,
+      "text": "PLAY frame-path frame_next=321 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5014,
+      "text": "PLAY frame-path frame_next=322 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5029,
+      "text": "PLAY frame-path frame_next=323 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5044,
+      "text": "PLAY frame-path frame_next=324 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5059,
+      "text": "PLAY frame-path frame_next=325 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5074,
+      "text": "PLAY frame-path frame_next=326 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5089,
+      "text": "PLAY frame-path frame_next=327 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5104,
+      "text": "PLAY frame-path frame_next=328 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5119,
+      "text": "PLAY frame-path frame_next=329 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5134,
+      "text": "PLAY frame-path frame_next=330 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5149,
+      "text": "PLAY frame-path frame_next=331 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5164,
+      "text": "PLAY frame-path frame_next=332 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5179,
+      "text": "PLAY frame-path frame_next=333 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5194,
+      "text": "PLAY frame-path frame_next=334 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5209,
+      "text": "PLAY frame-path frame_next=335 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5224,
+      "text": "PLAY frame-path frame_next=336 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5239,
+      "text": "PLAY frame-path frame_next=337 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5254,
+      "text": "PLAY frame-path frame_next=338 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5269,
+      "text": "PLAY frame-path frame_next=339 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5284,
+      "text": "PLAY frame-path frame_next=340 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5299,
+      "text": "PLAY frame-path frame_next=341 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5314,
+      "text": "PLAY frame-path frame_next=342 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5329,
+      "text": "PLAY frame-path frame_next=343 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5344,
+      "text": "PLAY frame-path frame_next=344 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5359,
+      "text": "PLAY frame-path frame_next=345 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5374,
+      "text": "PLAY frame-path frame_next=346 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5389,
+      "text": "PLAY frame-path frame_next=347 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5404,
+      "text": "PLAY frame-path frame_next=348 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5419,
+      "text": "PLAY frame-path frame_next=349 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5434,
+      "text": "PLAY frame-path frame_next=350 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5444,
+      "text": "HEARTBEAT case=PREVIEW au=352 out=350 normal=350 zero=0 stop=0 stream_complete=1 elapsed_us=11738138"
+    },
+    {
+      "line": 5450,
+      "text": "PLAY frame-path frame_next=351 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5465,
+      "text": "PLAY frame-path frame_next=352 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5480,
+      "text": "PLAY frame-path frame_next=353 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5495,
+      "text": "PLAY frame-path frame_next=354 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5510,
+      "text": "PLAY frame-path frame_next=355 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5525,
+      "text": "PLAY frame-path frame_next=356 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5540,
+      "text": "PLAY frame-path frame_next=357 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5555,
+      "text": "PLAY frame-path frame_next=358 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5570,
+      "text": "PLAY frame-path frame_next=359 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5585,
+      "text": "PLAY frame-path frame_next=360 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5600,
+      "text": "PLAY frame-path frame_next=361 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5615,
+      "text": "PLAY frame-path frame_next=362 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5630,
+      "text": "PLAY frame-path frame_next=363 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5645,
+      "text": "PLAY frame-path frame_next=364 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5660,
+      "text": "PLAY frame-path frame_next=365 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5675,
+      "text": "PLAY frame-path frame_next=366 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5690,
+      "text": "PLAY frame-path frame_next=367 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5705,
+      "text": "PLAY frame-path frame_next=368 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5720,
+      "text": "PLAY frame-path frame_next=369 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5735,
+      "text": "PLAY frame-path frame_next=370 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5750,
+      "text": "PLAY frame-path frame_next=371 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5765,
+      "text": "PLAY frame-path frame_next=372 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5780,
+      "text": "PLAY frame-path frame_next=373 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5795,
+      "text": "PLAY frame-path frame_next=374 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5810,
+      "text": "PLAY frame-path frame_next=375 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5825,
+      "text": "PLAY frame-path frame_next=376 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5840,
+      "text": "PLAY frame-path frame_next=377 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5855,
+      "text": "PLAY frame-path frame_next=378 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5870,
+      "text": "PLAY frame-path frame_next=379 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5885,
+      "text": "PLAY frame-path frame_next=380 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5900,
+      "text": "PLAY frame-path frame_next=381 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5915,
+      "text": "PLAY frame-path frame_next=382 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5925,
+      "text": "HEARTBEAT case=PREVIEW au=384 out=382 normal=382 zero=0 stop=0 stream_complete=1 elapsed_us=12806988"
+    },
+    {
+      "line": 5931,
+      "text": "PLAY frame-path frame_next=383 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5946,
+      "text": "PLAY frame-path frame_next=384 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5957,
+      "text": "PREVIEW timing frames=384 audio_output_us=924 video_decode_us=945930 present_us=5584129 avg_audio_output_us=2 avg_video_decode_us=2463 avg_present_us=14542 late_frames=2 worst_late_us=13306 clock_diff_max_us=0 clock_diff_valid_frames=0 audio_blocks=0 audio_aus=0 sync_claim=none fps_claim=none"
+    },
+    {
+      "line": 5964,
+      "text": "PLAY frame-path frame_next=385 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5979,
+      "text": "PLAY frame-path frame_next=386 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 5994,
+      "text": "PLAY frame-path frame_next=387 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6009,
+      "text": "PLAY frame-path frame_next=388 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6024,
+      "text": "PLAY frame-path frame_next=389 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6039,
+      "text": "PLAY frame-path frame_next=390 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6054,
+      "text": "PLAY frame-path frame_next=391 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6069,
+      "text": "PLAY frame-path frame_next=392 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6084,
+      "text": "PLAY frame-path frame_next=393 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6099,
+      "text": "PLAY frame-path frame_next=394 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6114,
+      "text": "PLAY frame-path frame_next=395 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6129,
+      "text": "PLAY frame-path frame_next=396 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6144,
+      "text": "PLAY frame-path frame_next=397 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6159,
+      "text": "PLAY frame-path frame_next=398 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6174,
+      "text": "PLAY frame-path frame_next=399 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6189,
+      "text": "PLAY frame-path frame_next=400 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6204,
+      "text": "PLAY frame-path frame_next=401 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6219,
+      "text": "PLAY frame-path frame_next=402 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6234,
+      "text": "PLAY frame-path frame_next=403 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6249,
+      "text": "PLAY frame-path frame_next=404 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6264,
+      "text": "PLAY frame-path frame_next=405 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6279,
+      "text": "PLAY frame-path frame_next=406 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6294,
+      "text": "PLAY frame-path frame_next=407 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6309,
+      "text": "PLAY frame-path frame_next=408 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6324,
+      "text": "PLAY frame-path frame_next=409 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6339,
+      "text": "PLAY frame-path frame_next=410 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6354,
+      "text": "PLAY frame-path frame_next=411 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6369,
+      "text": "PLAY frame-path frame_next=412 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6384,
+      "text": "PLAY frame-path frame_next=413 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6399,
+      "text": "PLAY frame-path frame_next=414 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6409,
+      "text": "HEARTBEAT case=PREVIEW au=416 out=414 normal=414 zero=0 stop=0 stream_complete=1 elapsed_us=13875227"
+    },
+    {
+      "line": 6415,
+      "text": "PLAY frame-path frame_next=415 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6430,
+      "text": "PLAY frame-path frame_next=416 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6445,
+      "text": "PLAY frame-path frame_next=417 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6460,
+      "text": "PLAY frame-path frame_next=418 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6475,
+      "text": "PLAY frame-path frame_next=419 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6490,
+      "text": "PLAY frame-path frame_next=420 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6505,
+      "text": "PLAY frame-path frame_next=421 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6520,
+      "text": "PLAY frame-path frame_next=422 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6535,
+      "text": "PLAY frame-path frame_next=423 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6550,
+      "text": "PLAY frame-path frame_next=424 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6565,
+      "text": "PLAY frame-path frame_next=425 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6580,
+      "text": "PLAY frame-path frame_next=426 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6595,
+      "text": "PLAY frame-path frame_next=427 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6610,
+      "text": "PLAY frame-path frame_next=428 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6625,
+      "text": "PLAY frame-path frame_next=429 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6640,
+      "text": "PLAY frame-path frame_next=430 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6655,
+      "text": "PLAY frame-path frame_next=431 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6670,
+      "text": "PLAY frame-path frame_next=432 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6685,
+      "text": "PLAY frame-path frame_next=433 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6700,
+      "text": "PLAY frame-path frame_next=434 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6715,
+      "text": "PLAY frame-path frame_next=435 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6730,
+      "text": "PLAY frame-path frame_next=436 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6745,
+      "text": "PLAY frame-path frame_next=437 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6760,
+      "text": "PLAY frame-path frame_next=438 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6775,
+      "text": "PLAY frame-path frame_next=439 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6790,
+      "text": "PLAY frame-path frame_next=440 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6805,
+      "text": "PLAY frame-path frame_next=441 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6820,
+      "text": "PLAY frame-path frame_next=442 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6835,
+      "text": "PLAY frame-path frame_next=443 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6850,
+      "text": "PLAY frame-path frame_next=444 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6865,
+      "text": "PLAY frame-path frame_next=445 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6880,
+      "text": "PLAY frame-path frame_next=446 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6890,
+      "text": "HEARTBEAT case=PREVIEW au=448 out=446 normal=446 zero=0 stop=0 stream_complete=1 elapsed_us=14943480"
+    },
+    {
+      "line": 6896,
+      "text": "PLAY frame-path frame_next=447 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6911,
+      "text": "PLAY frame-path frame_next=448 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6922,
+      "text": "PREVIEW timing frames=448 audio_output_us=1068 video_decode_us=1099727 present_us=6567454 avg_audio_output_us=2 avg_video_decode_us=2454 avg_present_us=14659 late_frames=2 worst_late_us=13306 clock_diff_max_us=0 clock_diff_valid_frames=0 audio_blocks=0 audio_aus=0 sync_claim=none fps_claim=none"
+    },
+    {
+      "line": 6929,
+      "text": "PLAY frame-path frame_next=449 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6944,
+      "text": "PLAY frame-path frame_next=450 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6959,
+      "text": "PLAY frame-path frame_next=451 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6974,
+      "text": "PLAY frame-path frame_next=452 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 6989,
+      "text": "PLAY frame-path frame_next=453 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7004,
+      "text": "PLAY frame-path frame_next=454 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7019,
+      "text": "PLAY frame-path frame_next=455 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7034,
+      "text": "PLAY frame-path frame_next=456 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7049,
+      "text": "PLAY frame-path frame_next=457 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7064,
+      "text": "PLAY frame-path frame_next=458 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7079,
+      "text": "PLAY frame-path frame_next=459 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7094,
+      "text": "PLAY frame-path frame_next=460 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7109,
+      "text": "PLAY frame-path frame_next=461 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7124,
+      "text": "PLAY frame-path frame_next=462 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7139,
+      "text": "PLAY frame-path frame_next=463 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7154,
+      "text": "PLAY frame-path frame_next=464 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7169,
+      "text": "PLAY frame-path frame_next=465 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7184,
+      "text": "PLAY frame-path frame_next=466 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7199,
+      "text": "PLAY frame-path frame_next=467 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7214,
+      "text": "PLAY frame-path frame_next=468 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7229,
+      "text": "PLAY frame-path frame_next=469 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7244,
+      "text": "PLAY frame-path frame_next=470 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7259,
+      "text": "PLAY frame-path frame_next=471 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7274,
+      "text": "PLAY frame-path frame_next=472 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7289,
+      "text": "PLAY frame-path frame_next=473 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7304,
+      "text": "PLAY frame-path frame_next=474 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7319,
+      "text": "PLAY frame-path frame_next=475 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7334,
+      "text": "PLAY frame-path frame_next=476 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7349,
+      "text": "PLAY frame-path frame_next=477 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7364,
+      "text": "PLAY frame-path frame_next=478 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7374,
+      "text": "HEARTBEAT case=PREVIEW au=480 out=478 normal=478 zero=0 stop=0 stream_complete=1 elapsed_us=16009287"
+    },
+    {
+      "line": 7380,
+      "text": "PLAY frame-path frame_next=479 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7395,
+      "text": "PLAY frame-path frame_next=480 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7410,
+      "text": "PLAY frame-path frame_next=481 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7425,
+      "text": "PLAY frame-path frame_next=482 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7440,
+      "text": "PLAY frame-path frame_next=483 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7455,
+      "text": "PLAY frame-path frame_next=484 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7470,
+      "text": "PLAY frame-path frame_next=485 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7485,
+      "text": "PLAY frame-path frame_next=486 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7500,
+      "text": "PLAY frame-path frame_next=487 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7515,
+      "text": "PLAY frame-path frame_next=488 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7530,
+      "text": "PLAY frame-path frame_next=489 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7545,
+      "text": "PLAY frame-path frame_next=490 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7560,
+      "text": "PLAY frame-path frame_next=491 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7575,
+      "text": "PLAY frame-path frame_next=492 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7590,
+      "text": "PLAY frame-path frame_next=493 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7605,
+      "text": "PLAY frame-path frame_next=494 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7620,
+      "text": "PLAY frame-path frame_next=495 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7635,
+      "text": "PLAY frame-path frame_next=496 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7650,
+      "text": "PLAY frame-path frame_next=497 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7665,
+      "text": "PLAY frame-path frame_next=498 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7680,
+      "text": "PLAY frame-path frame_next=499 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7695,
+      "text": "PLAY frame-path frame_next=500 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7710,
+      "text": "PLAY frame-path frame_next=501 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7725,
+      "text": "PLAY frame-path frame_next=502 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7740,
+      "text": "PLAY frame-path frame_next=503 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7755,
+      "text": "PLAY frame-path frame_next=504 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7770,
+      "text": "PLAY frame-path frame_next=505 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7785,
+      "text": "PLAY frame-path frame_next=506 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7800,
+      "text": "PLAY frame-path frame_next=507 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7815,
+      "text": "PLAY frame-path frame_next=508 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7830,
+      "text": "PLAY frame-path frame_next=509 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7845,
+      "text": "PLAY frame-path frame_next=510 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7855,
+      "text": "HEARTBEAT case=PREVIEW au=512 out=510 normal=510 zero=0 stop=0 stream_complete=1 elapsed_us=17077682"
+    },
+    {
+      "line": 7861,
+      "text": "PLAY frame-path frame_next=511 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7876,
+      "text": "PLAY frame-path frame_next=512 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7887,
+      "text": "PREVIEW timing frames=512 audio_output_us=1223 video_decode_us=1251602 present_us=7447954 avg_audio_output_us=2 avg_video_decode_us=2444 avg_present_us=14546 late_frames=2 worst_late_us=13306 clock_diff_max_us=0 clock_diff_valid_frames=0 audio_blocks=0 audio_aus=0 sync_claim=none fps_claim=none"
+    },
+    {
+      "line": 7894,
+      "text": "PLAY frame-path frame_next=513 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7909,
+      "text": "PLAY frame-path frame_next=514 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7924,
+      "text": "PLAY frame-path frame_next=515 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7939,
+      "text": "PLAY frame-path frame_next=516 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7954,
+      "text": "PLAY frame-path frame_next=517 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7969,
+      "text": "PLAY frame-path frame_next=518 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7984,
+      "text": "PLAY frame-path frame_next=519 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 7999,
+      "text": "PLAY frame-path frame_next=520 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 8014,
+      "text": "PLAY frame-path frame_next=521 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 8029,
+      "text": "PLAY frame-path frame_next=522 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    },
+    {
+      "line": 8044,
+      "text": "PLAY frame-path frame_next=523 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0"
+    }
+  ],
+  "tail": [
+    "PLAY end-scene scanout=0 rc=0x00000000",
+    "PLAY gpu-finish scanout=0 before-publish=1 path=direct_texture",
+    "PLAY display set scanout=0 base=0x61100000 pitch=960 rc=0x00000000",
+    "PLAY display wait-set rc=0x00000000",
+    "PLAY display get requested=0x61100000 current=0x61100000 rc=0x00000000",
+    "PLAY frame=523 scanout=0 shown=1 next_back=1",
+    "PLAY frame=523 loop=0 kind=normal au=525 pts_us=17350684 source_interval_us=33367 requested_wait_us=3415 wait_us=3415 late_us=0 shown=1 tag_assoc=probe_expected_exact audio=unavailable sync=none reason=audio_unavailable written_samples=0 written_us=0 clock_diff_us=0 clock_diff_valid=0",
+    "AVAIL case=PREVIEW au=525 when=after rc=0x000A8C00"
+  ]
+}

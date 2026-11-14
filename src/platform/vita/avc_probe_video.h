@@ -7,20 +7,23 @@
  * follows the safely completed measurement phase.
  *
  * The decoder's own output buffers stay CPU-owned; no CPU decode, colour
- * conversion or scaling happens in this leaf.  v12: avc_probe_video_present()
+ * conversion or scaling happens in this leaf.  v13: avc_probe_video_present()
  * maps the caller's decoded RGBA payload once with
  * sceGxmMapMemory(SCE_GXM_MEMORY_ATTRIB_READ) and builds the LINEAR_STRIDED
  * texture directly on that pointer, so the per-frame 2088960-byte copy into the
  * private staging block disappears when the map and texture init succeed.  The
  * private USER_RW_UNCACHE staging texture remains as the explicit fallback for
  * a map or texture-init failure (the real rc is logged, never a fake success),
- * and one frame uses exactly one of the two paths.  The mapping is held for the
- * process lifetime and unmapped only by avc_probe_video_shutdown().  Either
- * path draws with the project's own debug_ui_gxp.h program pair, finishes the
- * GPU, and only then publishes a CDRAM scanout.  The direct path requires a
- * page-aligned, whole-page payload and a map/texture rc of 0; anything else
- * copies.  The payload must not be modified or freed while present runs:
- * present returns only after sceGxmFinish() completed all GPU work reading it.
+ * and one frame uses exactly one of the two paths.  The mapping is held until
+ * avc_probe_video_release_payload() is called for that exact payload, before
+ * the caller frees the owner memblock; shutdown only finishes the GPU and
+ * clears mappings still recorded as valid.  It never assumes a payload was
+ * already freed.  Either path draws with the project's own debug_ui_gxp.h
+ * program pair, finishes the GPU, and only then publishes a CDRAM scanout.
+ * The direct path requires a page-aligned, whole-page payload and a map or
+ * texture rc of 0; anything else copies.  The payload must not be modified or
+ * freed while present runs: present returns only after sceGxmFinish() completed
+ * all GPU work reading it.
  *
  * The display is the device-proven Vita path: two 2 MiB CDRAM colour blocks,
  * A8B8G8R8 linear 960x544 with pitch 960, sceDisplaySetFrameBuf(NEXTFRAME),
@@ -31,12 +34,15 @@
  * judge the byte order visually.  It is not claimed as already proven by this
  * file.
  *
- * Ownership: all GPU/display owners are kept for process exit.  The only unmap
- * here is the v12 direct payload mapping in avc_probe_video_shutdown(), whose
- * real rc is logged; there is no free path for the two scanouts, because they
- * may still be latched by the LCD and this probe cannot prove a safe
- * withdrawal.  Decoder Delete/Term and its per-case block cleanup remain in
- * avc_probe_main.c's original case code.
+ * Ownership: all GPU/display owners are kept for process exit.  Direct payload
+ * mappings are unmapped by avc_probe_video_release_payload() after a GPU
+ * Finish, before the owner memblock is freed; a failed unmap keeps both the
+ * mapping and the real rc (the caller must not free that owner).  Shutdown
+ * finishes the GPU first and only clears mappings that are still recorded as
+ * valid; it never assumes a payload was freed.  There is no free path for the
+ * two scanouts, because they may still be latched by the LCD and this probe
+ * cannot prove a safe withdrawal.  Decoder Delete/Term and its per-case block
+ * cleanup remain in avc_probe_main.c's original case code.
  */
 #ifndef MHGU_AVC_PROBE_VIDEO_H
 #define MHGU_AVC_PROBE_VIDEO_H
@@ -82,6 +88,14 @@ int avc_probe_video_start(AvcProbeVideoLogFn log_fn);
  * padded or invented size. */
 int avc_probe_video_present(const void *rgba, uint32_t bytes);
 
+/* Unmap the exact direct mapping of rgba after finishing the GPU.  This is the
+ * only safe point before the caller frees the payload's memblock.  Returns OK
+ * when rgba has no direct mapping (including before presenter start).  On a
+ * real sceGxmUnmapMemory failure the mapping record and direct texture stay
+ * valid, the real rc is kept in avc_probe_video_last_rc(), and the return is
+ * not a success: the caller must retain that owner and stop later cases. */
+int avc_probe_video_release_payload(const void *rgba);
+
 /* Wait hold_us of real system time, polling the cancel callback in short
  * slices.  It uses sceKernelGetSystemTimeWide() and sceKernelDelayThread(); it
  * does not busy-wait.  hold_us == 0 is legal and still checks cancellation. */
@@ -93,9 +107,11 @@ int avc_probe_video_wait(uint64_t hold_us, AvcProbeVideoCancelPoll cancel_poll,
 int avc_probe_video_finish(void);
 
 /* Record the retained GPU/display owners.  This deliberately does not free the
- * scanouts, the borrowed context or any GPU block.  v12: it is the only site
- * that unmaps the process-lifetime direct payload mappings, each with its real
- * sceGxmUnmapMemory rc (a failure stays logged as a retained mapping). */
+ * scanouts, the borrowed context or any GPU block.  It finishes the GPU first
+ * and only then unmaps direct mappings whose owner was never released; each
+ * call keeps its real sceGxmUnmapMemory rc (a failure stays logged as a
+ * retained mapping).  Normal case cleanup must already have called
+ * avc_probe_video_release_payload() before freeing that payload. */
 void avc_probe_video_shutdown(const char *reason);
 
 uint32_t avc_probe_video_frames(void);

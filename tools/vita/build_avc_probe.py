@@ -63,8 +63,8 @@ from typing import Any
 _SYS_STDERR = vars(sys)["stderr"]
 _SYS_ARGV = vars(sys)["argv"]
 
-PROBE_NAME = "mhgu-avc-abi-probe-v12"
-PROBE_VPK_NAME = "MHGU-AVC-LoopProbe12.vpk"
+PROBE_NAME = "mhgu-avc-abi-probe-v13"
+PROBE_VPK_NAME = "MHGU-AVC-LoopProbe13.vpk"
 REPO_ROOT = os.path.realpath(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 )

@@ -57,9 +57,10 @@ typedef struct AvcPreviewBlock {
     int map_uncertain;
 } AvcPreviewBlock;
 
-/* One process-lifetime GPU-read mapping of a caller frame payload (v12).  It is
- * created once per distinct pointer/length pair and released only by
- * avc_probe_video_shutdown(). */
+/* One GPU-read mapping of a caller frame payload.  It is created once per
+ * distinct pointer/length pair and released by
+ * avc_probe_video_release_payload() before the owner is freed, or by shutdown
+ * when the owner was never freed. */
 typedef struct AvcPreviewDirectMap {
     const void *payload;
     uint32_t bytes;
@@ -169,6 +170,7 @@ typedef struct AvcPreviewState {
     unsigned int front;
     int front_valid;
     uint32_t frames;
+    int fallback_first_logged; /* first copied-staging fallback is always logged */
     int ladder_done;
     int tex_variant;
     int tex_ready;
@@ -178,9 +180,10 @@ typedef struct AvcPreviewState {
 
 static AvcPreviewState g_video;
 
-/* v12 direct-texture mappings are held for the process lifetime and unmapped
- * only by avc_probe_video_shutdown().  They live outside g_video so the state
- * reset in avc_probe_video_start() can never forget a mapping still held. */
+/* Direct-texture mappings live outside g_video so the state reset in
+ * avc_probe_video_start() can never forget a mapping still held.  Each entry
+ * is valid until avc_probe_video_release_payload() unmaps that exact pointer
+ * or shutdown unmaps a still-recorded owner. */
 static AvcPreviewDirectMap g_direct_maps[AVC_PREVIEW_DIRECT_MAX];
 static unsigned int g_direct_map_count;
 
@@ -225,6 +228,9 @@ static void avc_display_queue_cb(const void *data)
 {
     (void)data;
 }
+
+static void avc_vlog(const char *fmt, ...)
+    __attribute__((format(printf, 1, 2)));
 
 static void avc_vlog(const char *fmt, ...)
 {
@@ -439,9 +445,10 @@ static const char *avc_direct_reason_name(int reason)
  * (GPU read only) and the LINEAR_STRIDED texture is built directly on that
  * pointer, so the per-frame AVC_PROBE_VIDEO_FRAME_BYTES (2088960-byte) memcpy
  * into the private staging block disappears from the present path.  The
- * mapping is process-lifetime (see g_direct_maps) and avc_probe_video_shutdown()
- * is its only unmap site; a later present with the same pointer/bytes reuses it
- * without a second sceGxmMapMemory call.
+ * mapping is recorded in g_direct_maps until avc_probe_video_release_payload()
+ * unmaps that exact payload (or shutdown clears a still-retained owner); a
+ * later present with the same pointer/bytes reuses it without a second
+ * sceGxmMapMemory call.
  *
  * The live sync-loop caller passes one USER_MAIN_PHYCONT_NC_RW output block
  * payload (avc_probe_main.c out0: block base + the 4096-byte leading guard,
@@ -488,7 +495,8 @@ static AvcPreviewDirectReason avc_direct_texture(const void *payload,
         rc = sceGxmMapMemory((void *)payload, (SceSize)bytes,
                              SCE_GXM_MEMORY_ATTRIB_READ);
         avc_vlog("PLAY direct-map payload=0x%08X bytes=%u attr=READ "
-                 "rc=0x%08X hold=process_lifetime unmap=shutdown",
+                 "rc=0x%08X hold=until_release_payload "
+                 "unmap=release_or_shutdown",
                  (unsigned int)(uintptr_t)payload, (unsigned int)bytes,
                  (unsigned int)rc);
         if (rc != 0) {
@@ -538,6 +546,10 @@ static AvcPreviewDirectReason avc_direct_texture(const void *payload,
     }
     return AVC_PREVIEW_DIRECT_READY;
 }
+
+/* Forward declaration: this per-frame success-line cadence helper is defined
+ * below; avc_scene_draw() and avc_publish() consult it before formatting. */
+static int avc_frame_idx_logged(uint32_t frame_no);
 
 /* One complete scene for one texture mode.  The texture object is rebuilt
  * during the ladder and then reused; the caller decides whether the result is
@@ -672,7 +684,7 @@ static int avc_scene_draw(unsigned int draw, int tex_mode, int depth_mode,
     if (trace) {
         avc_vlog("PLAY ladder begin-scene scanout=%u rc=0x%08X", draw,
                  (unsigned int)rc);
-    } else {
+    } else if (rc != 0 || avc_frame_idx_logged(g_video.frames + 1u)) {
         avc_vlog("PLAY begin-scene scanout=%u rc=0x%08X", draw,
                  (unsigned int)rc);
     }
@@ -830,7 +842,7 @@ static int avc_scene_draw(unsigned int draw, int tex_mode, int depth_mode,
     if (trace) {
         avc_vlog("PLAY ladder end-scene scanout=%u rc=0x%08X", draw,
                  (unsigned int)rc);
-    } else {
+    } else if (rc != 0 || avc_frame_idx_logged(g_video.frames + 1u)) {
         avc_vlog("PLAY end-scene scanout=%u rc=0x%08X", draw,
                  (unsigned int)rc);
     }
@@ -881,15 +893,19 @@ static int avc_publish(unsigned int scanout_index)
     fb.height = AVC_PROBE_VIDEO_HEIGHT;
 
     rc = sceDisplaySetFrameBuf(&fb, SCE_DISPLAY_SETBUF_NEXTFRAME);
-    avc_vlog("PLAY display set scanout=%u base=0x%08X pitch=%u rc=0x%08X",
-             scanout_index, (unsigned int)(uintptr_t)fb.base,
-             (unsigned int)fb.pitch, (unsigned int)rc);
+    if (rc != 0 || avc_frame_idx_logged(g_video.frames + 1u)) {
+        avc_vlog("PLAY display set scanout=%u base=0x%08X pitch=%u rc=0x%08X",
+                 scanout_index, (unsigned int)(uintptr_t)fb.base,
+                 (unsigned int)fb.pitch, (unsigned int)rc);
+    }
     if (rc != 0) {
         return avc_fail("display-set", rc);
     }
 
     wait_rc = sceDisplayWaitSetFrameBuf();
-    avc_vlog("PLAY display wait-set rc=0x%08X", (unsigned int)wait_rc);
+    if (wait_rc != 0 || avc_frame_idx_logged(g_video.frames + 1u)) {
+        avc_vlog("PLAY display wait-set rc=0x%08X", (unsigned int)wait_rc);
+    }
     if (wait_rc != 0) {
         return avc_fail("display-wait", wait_rc);
     }
@@ -897,9 +913,11 @@ static int avc_publish(unsigned int scanout_index)
     memset(&cur, 0, sizeof cur);
     cur.size = (SceSize)sizeof cur;
     get_rc = sceDisplayGetFrameBuf(&cur, SCE_DISPLAY_SETBUF_IMMEDIATE);
-    avc_vlog("PLAY display get requested=0x%08X current=0x%08X rc=0x%08X",
-             (unsigned int)(uintptr_t)fb.base,
-             (unsigned int)(uintptr_t)cur.base, (unsigned int)get_rc);
+    if (get_rc != 0 || avc_frame_idx_logged(g_video.frames + 1u)) {
+        avc_vlog("PLAY display get requested=0x%08X current=0x%08X rc=0x%08X",
+                 (unsigned int)(uintptr_t)fb.base,
+                 (unsigned int)(uintptr_t)cur.base, (unsigned int)get_rc);
+    }
     if (get_rc != 0) {
         return avc_fail("display-get", get_rc);
     }
@@ -1488,7 +1506,7 @@ int avc_probe_video_start(AvcProbeVideoLogFn log_fn)
              (unsigned int)AVC_PROBE_VIDEO_FRAME_BYTES);
     avc_vlog("PLAY present-path policy=direct_texture_first "
              "fallback=copied_staging map_attr=READ "
-             "map_hold=process_lifetime unmap=shutdown "
+             "map_hold=until_release_payload unmap=release_or_shutdown "
              "direct_texture_bytes=%u staging_fallback_bytes=%u "
              "staging_copy_when_mapped=0 per_frame_gpu_finish=1",
              (unsigned int)AVC_PROBE_VIDEO_FRAME_BYTES,
@@ -1580,6 +1598,15 @@ static int avc_ladder_run(unsigned int draw)
     return avc_fail("ladder", last_rc);
 }
 
+/* One cadence for every per-frame success line: the first eight outputs and
+ * every 64th output.  It is checked before formatting, so a successful present
+ * does not build lines it will not write; the first copied-staging fallback,
+ * error, mapping, texture-init and cleanup lines stay unconditional. */
+static int avc_frame_idx_logged(uint32_t frame_no)
+{
+    return frame_no <= 8u || (frame_no % 64u) == 0u;
+}
+
 /* v12: one line per present for the first eight frames and for every 64th
  * frame, plus a running summary at each 64-frame boundary.  Real wall-clock
  * spans of copy/draw/finish/latch only; they never feed an fps, latency or sync
@@ -1658,6 +1685,7 @@ int avc_probe_video_present(const void *rgba, uint32_t bytes)
     int want_direct;
     int direct_reason = AVC_PREVIEW_DIRECT_ALIGN;
     int direct_rc = 0;
+    int log_frame;
     int clock_ok = 1;
     int64_t t_copy0;
     int64_t t_copy1;
@@ -1685,6 +1713,12 @@ int avc_probe_video_present(const void *rgba, uint32_t bytes)
         return AVC_PROBE_VIDEO_ERR_INPUT;
     }
 
+    /* Same first-eight/every-64 gate as avc_seg_log(): one decision for the
+     * picture being presented, taken before any per-frame success line is
+     * formatted.  Path selection, Draw, Finish, publish and latch stay as
+     * they are; only the success-line formatting is gated. */
+    log_frame = avc_frame_idx_logged(g_video.frames + 1u);
+
     /* v12: choose exactly one texture path for this whole frame.  The direct
      * texture is a LINEAR_STRIDED object built on the mapped caller payload;
      * the copied-staging path is the explicit fallback.  Once the ladder has
@@ -1702,19 +1736,26 @@ int avc_probe_video_present(const void *rgba, uint32_t bytes)
     if (want_direct && direct_reason == (int)AVC_PREVIEW_DIRECT_READY) {
         g_video.frame_direct = 1;
         path = "direct_texture";
-        avc_vlog("PLAY frame-path frame_next=%u path=direct_texture "
-                 "payload=0x%08X bytes=%u gpu_map=READ staging_copy_bytes=0",
-                 (unsigned int)(g_video.frames + 1u),
-                 (unsigned int)(uintptr_t)rgba, (unsigned int)bytes);
+        if (log_frame) {
+            avc_vlog("PLAY frame-path frame_next=%u path=direct_texture "
+                     "payload=0x%08X bytes=%u gpu_map=READ staging_copy_bytes=0",
+                     (unsigned int)(g_video.frames + 1u),
+                     (unsigned int)(uintptr_t)rgba, (unsigned int)bytes);
+        }
     } else {
         path = "copied_staging";
         if (!want_direct) {
-            avc_vlog("PLAY frame-path frame_next=%u path=copied_staging "
-                     "reason=adopted_variant_is_not_v1_strided "
-                     "payload=0x%08X bytes=%u",
-                     (unsigned int)(g_video.frames + 1u),
-                     (unsigned int)(uintptr_t)rgba, (unsigned int)bytes);
+            /* A real, non-failing fallback reason: log its first occurrence
+             * and then the same first8/every64 cadence as every success line. */
+            if (log_frame || !g_video.fallback_first_logged) {
+                avc_vlog("PLAY frame-path frame_next=%u path=copied_staging "
+                         "reason=adopted_variant_is_not_v1_strided "
+                         "payload=0x%08X bytes=%u",
+                         (unsigned int)(g_video.frames + 1u),
+                         (unsigned int)(uintptr_t)rgba, (unsigned int)bytes);
+            }
         } else {
+            /* A real direct map/texture-init failure is never filtered. */
             avc_vlog("PLAY frame-path frame_next=%u path=copied_staging "
                      "reason=%s rc=0x%08X sdk_rc_valid=%d "
                      "payload=0x%08X bytes=%u direct_failed=1",
@@ -1734,9 +1775,12 @@ int avc_probe_video_present(const void *rgba, uint32_t bytes)
          * normal memory copy into the private staging block; a map/texture
          * failure above never reaches this branch as a success. */
         memcpy(g_video.staging.base, rgba, (size_t)bytes);
-        avc_vlog("PLAY upload bytes=%u previous_gpu_finish=%d "
-                 "staging_gpu_read=0",
-                 (unsigned int)bytes, g_video.finished);
+        if (log_frame || !g_video.fallback_first_logged) {
+            avc_vlog("PLAY upload bytes=%u previous_gpu_finish=%d "
+                     "staging_gpu_read=0",
+                     (unsigned int)bytes, g_video.finished);
+        }
+        g_video.fallback_first_logged = 1;
     }
     t_copy1 = avc_now_us();
     copy_us = avc_span_us(t_copy0, t_copy1, &clock_ok);
@@ -1774,8 +1818,10 @@ int avc_probe_video_present(const void *rgba, uint32_t bytes)
     }
 
     g_video.finished = 1;
-    avc_vlog("PLAY gpu-finish scanout=%u before-publish=1 path=%s", draw,
-             path);
+    if (log_frame) {
+        avc_vlog("PLAY gpu-finish scanout=%u before-publish=1 path=%s", draw,
+                 path);
+    }
     t_latch0 = avc_now_us();
     rc = avc_publish(draw);
     if (rc != AVC_PROBE_VIDEO_OK) {
@@ -1810,9 +1856,79 @@ int avc_probe_video_present(const void *rgba, uint32_t bytes)
         g_seg.total_sum += total_us;
     }
     avc_seg_log(frame_no, path, clock_ok);
-    avc_vlog("PLAY frame=%u scanout=%u shown=1 next_back=%u",
-             (unsigned int)g_video.frames, draw, draw ^ 1u);
+    if (log_frame) {
+        avc_vlog("PLAY frame=%u scanout=%u shown=1 next_back=%u",
+                 (unsigned int)g_video.frames, draw, draw ^ 1u);
+    }
     g_video.frame_direct = 0;
+    return AVC_PROBE_VIDEO_OK;
+}
+
+/* Unmap one recorded direct mapping after the caller has finished the GPU.
+ * Success removes the record and invalidates the direct texture if it was built
+ * on this payload.  A real unmap failure keeps the record and the real rc. */
+static int avc_direct_release_entry(unsigned int index, const char *why)
+{
+    const void *payload;
+    unsigned int j;
+    int rc;
+
+    if (index >= g_direct_map_count) {
+        return AVC_PROBE_VIDEO_ERR_INPUT;
+    }
+    payload = g_direct_maps[index].payload;
+    rc = sceGxmUnmapMemory((void *)payload);
+    avc_vlog("PLAY direct-unmap why=%s index=%u payload=0x%08X bytes=%u "
+             "rc=0x%08X retained=%d",
+             why != NULL ? why : "unspecified", index,
+             (unsigned int)(uintptr_t)payload,
+             (unsigned int)g_direct_maps[index].bytes, (unsigned int)rc,
+             rc != 0 ? 1 : 0);
+    if (rc != 0) {
+        g_video.last_rc = rc;
+        return AVC_PROBE_VIDEO_ERR_SDK;
+    }
+    if (g_video.direct_tex_payload == payload) {
+        memset(&g_video.direct_tex, 0, sizeof g_video.direct_tex);
+        g_video.direct_tex_payload = NULL;
+    }
+    for (j = index; j + 1u < g_direct_map_count; j++) {
+        g_direct_maps[j] = g_direct_maps[j + 1u];
+    }
+    g_direct_map_count--;
+    g_direct_maps[g_direct_map_count].payload = NULL;
+    g_direct_maps[g_direct_map_count].bytes = 0u;
+    return AVC_PROBE_VIDEO_OK;
+}
+
+int avc_probe_video_release_payload(const void *rgba)
+{
+    unsigned int i;
+
+    if (rgba == NULL) {
+        return AVC_PROBE_VIDEO_ERR_INPUT;
+    }
+    if (g_video.ctx != NULL) {
+        sceGxmFinish(g_video.ctx);
+        g_video.finished = 1;
+        avc_vlog("PLAY direct-release gpu-finish payload=0x%08X "
+                 "finish=void before-unmap=1",
+                 (unsigned int)(uintptr_t)rgba);
+    }
+    for (i = 0u; i < g_direct_map_count; i++) {
+        if (g_direct_maps[i].payload == rgba &&
+            g_direct_maps[i].bytes == AVC_PROBE_VIDEO_FRAME_BYTES) {
+            if (g_video.ctx == NULL) {
+                avc_vlog("PLAY direct-release payload=0x%08X found=1 "
+                         "finish=unavailable retained=1 no_unmap=1",
+                         (unsigned int)(uintptr_t)rgba);
+                return AVC_PROBE_VIDEO_ERR_SDK;
+            }
+            return avc_direct_release_entry(i, "release_payload");
+        }
+    }
+    avc_vlog("PLAY direct-release payload=0x%08X mapped=0 rc=0 "
+             "action=none", (unsigned int)(uintptr_t)rgba);
     return AVC_PROBE_VIDEO_OK;
 }
 
@@ -1900,43 +2016,40 @@ void avc_probe_video_shutdown(const char *reason)
     avc_vlog("PLAY shutdown reason=%s gpu_finished=%d",
              reason != NULL ? reason : "unspecified", g_video.finished);
     avc_seg_summary("shutdown");
-    /* v12: the only unmap site for the process-lifetime direct mappings.  Each
-     * call keeps its real rc; a failure is logged as a retained mapping and
-     * never as a successful unmap.  avc_probe_main.c frees the out0 memblock in
-     * case_cleanup() before this shutdown runs, so the mapped payload may
-     * already be gone; the rc below stays authoritative either way. */
-    for (i = 0u; i < g_direct_map_count; i++) {
-        int rc;
-
-        rc = sceGxmUnmapMemory((void *)g_direct_maps[i].payload);
-        avc_vlog("PLAY direct-unmap index=%u payload=0x%08X bytes=%u "
-                 "rc=0x%08X retained=%d",
-                 i, (unsigned int)(uintptr_t)g_direct_maps[i].payload,
-                 (unsigned int)g_direct_maps[i].bytes, (unsigned int)rc,
-                 rc != 0 ? 1 : 0);
-        if (rc == 0) {
-            g_direct_maps[i].payload = NULL;
-            g_direct_maps[i].bytes = 0u;
-        }
+    /* Shutdown may clear only mappings still recorded as valid.  Normal case
+     * cleanup already called release_payload before freeing that owner; a
+     * mapping that survives here therefore belongs to an owner that was
+     * retained (or a start-failed lifetime), never to freed memory.  Finish the
+     * GPU before the first unmap and keep every real rc. */
+    if (g_video.ctx != NULL) {
+        sceGxmFinish(g_video.ctx);
+        g_video.finished = 1;
+        avc_vlog("PLAY shutdown gpu-finish before-unmap=1 ctx=0x%08X",
+                 (unsigned int)(uintptr_t)g_video.ctx);
     }
-    if (g_direct_map_count > 0u) {
+    {
         unsigned int mapped = g_direct_map_count;
-        unsigned int kept = 0u;
 
-        for (i = 0u; i < mapped; i++) {
-            if (g_direct_maps[i].payload != NULL) {
-                if (kept != i) {
-                    g_direct_maps[kept] = g_direct_maps[i];
-                }
-                kept++;
+        if (g_video.ctx == NULL) {
+            if (mapped > 0u) {
+                avc_vlog("PLAY direct-unmap-summary mapped_at_shutdown=%u "
+                         "retained=%u finish=unavailable no_unmap=1",
+                         mapped, mapped);
             }
+        } else {
+            i = 0u;
+            while (i < g_direct_map_count) {
+                if (avc_direct_release_entry(i, "shutdown") ==
+                    AVC_PROBE_VIDEO_OK) {
+                    continue;
+                }
+                i++;
+            }
+            avc_vlog("PLAY direct-unmap-summary mapped_at_shutdown=%u "
+                     "retained=%u no_lcd_withdraw_claim=1",
+                     mapped, g_direct_map_count);
         }
-        g_direct_map_count = kept;
-        avc_vlog("PLAY direct-unmap-summary mapped_at_shutdown=%u "
-                 "retained=%u no_lcd_withdraw_claim=1",
-                 mapped, kept);
     }
-    g_video.direct_tex_payload = NULL;
     avc_vlog("PLAY retained_to_process_exit scanout0_uid=%d scanout1_uid=%d "
              "scanout_mapped=%d/%d context_borrowed=%d ctx=0x%08X "
              "staging_uid=%d staging_mapped=%d verts_uid=%d ubuf_uid=%d "

@@ -16,23 +16,28 @@
  *
  * v10 phase order: after catalog/store open and the source timeline build, the
  * probe-only GXM presenter starts once and one complete sync-loop clip plays
- * immediately, before any ABC case.  v12: each decoded RGBA frame is handed to
+ * immediately, before any ABC case.  v13: each decoded RGBA frame is handed to
  * the presenter as the caller payload; the presenter maps that payload once
  * with GPU READ and builds its LINEAR_STRIDED texture directly on it, falling
  * back to the private USER_RW_UNCACHE staging copy only when the map or texture
- * init fails, and always finishes the GPU before returning.  The frame is
- * presented with the project's own debug_ui_gxp.h program pair.
- * The real SceAudioOut MAIN port and the real AAC-LC decoder pace that clip
- * through blocking public Output calls when both are available; otherwise the
- * original source-PTS wait is used and the log says sync=none
- * reason=audio_unavailable.  A real presenter failure is recorded but never
- * faked or retried, so the ABC measurement can still continue after it.  After
- * that one clip the presenter is finished/shut down (owners retained to process
- * exit) and only then do A/B/C run as pure measurement with display off; a real
- * SDK rejection there is still a measured case result and does not stop the
- * next case.  The clip is not a game menu and not a complete CG; no hardware
- * latency, sync accuracy or fps is claimed, and the display byte order is
- * confirmed only by the later screen run, never claimed proven here.
+ * init fails, and always finishes the GPU before returning.  case_cleanup calls
+ * avc_probe_video_release_payload() before any out memblock Free; a failed
+ * unmap keeps the owner and stops following cases.  The frame is presented
+ * with the project's own debug_ui_gxp.h program pair.
+ * The real SceAudioOut MAIN port and the real AAC-LC decoder run in a dedicated
+ * pthread that continuously submits real decoded PCM; the main thread never
+ * blocks on audio before draw.  Video pacing uses the monotonic wall clock
+ * anchored at the first actual Output submission
+ * (sync_basis=submission_wall_anchor playback_latency_unknown=1), or the same
+ * monotonic wall clock when no anchor exists; a late anchor switch never lowers
+ * the absolute target.  A real presenter/audio failure is recorded but never
+ * faked or retried, so pure-video preview and the ABC measurement can still
+ * continue.  After that one clip the presenter is finished/shut down (owners
+ * retained to process exit) and only then do A/B/C run as pure measurement with
+ * display off; a real SDK rejection there is still a measured case result and
+ * does not stop the next case.  The clip is not a game menu and not a complete
+ * CG; no hardware latency, played position, sync accuracy or fps is claimed,
+ * and output tag order is diagnostic only (tag_order=unverified_for_pixels).
  *
  * v9 device facts (manifest): the run stopped inside case A at frame 285
  * because the user exited, about 83 ms/frame, and its log contained no AUDIO,
@@ -57,16 +62,17 @@
  * copied.
  *
  * Log rules: one versioned new file opened O_CREAT|O_EXCL|O_WRONLY.  O_TRUNC is
- * never used.  One fed AU's already-formatted lines are batched in a 64 KiB RAM
- * buffer and flushed once per AU through the same real sceIoWrite loop (early
- * flush when full, never overflow); all other lines stay direct, and log_close
- * forces a final flush.  A manual PS exit can still lose the RAM tail of the
- * current AU, and that loss is never reported as persisted.  A partial
- * sceIoWrite is completed in a loop; any failure keeps
- * the already-written prefix, stops further writes and never reopens or
- * overwrites another path.  fd 0 is a valid descriptor, so open flags carry the
- * ownership truth.  The resource root is only stat'ed, never created, so an
- * absent tree can never be reported as ready.
+ * never used.  The preview phase keeps one bounded 64 KiB RAM batch and flushes
+ * it through the same real sceIoWrite loop on a full batch, a 1-second timer or
+ * the phase end; preview no longer flushes per fed AU.  ABC measurement keeps
+ * its original per-AU batch/flush behavior.  All other lines stay direct, and
+ * log_close forces a final flush.  A manual PS exit can still lose the RAM tail
+ * of the current batch, and that loss is never reported as persisted.  A
+ * partial sceIoWrite is completed in a loop; any failure keeps the
+ * already-written prefix, stops further writes and never reopens or overwrites
+ * another path.  fd 0 is a valid descriptor, so open flags carry the ownership
+ * truth.  The resource root is only stat'ed, never created, so an absent tree
+ * can never be reported as ready.
  *
  * Timing note: the probe's explicit input tag is floor(index.pts_us * 9 / 100)
  * for the positive source timestamp.  Returned upper/lower are logged exactly.
@@ -103,7 +109,7 @@ extern int sceAvcdecDecodeAvailableSize(SceAvcdecCtrl *decoder);
  * re-entered with ngx_query here. */
 void rt_fatal_trace(void) __attribute__((noreturn));
 
-#define PROBE_LOG_PATH "ux0:/data/mhxx/avc-abi-probe-v12.log"
+#define PROBE_LOG_PATH "ux0:/data/mhxx/avc-abi-probe-v13.log"
 #define PROBE_ROOT "ux0:/data/mhxx/data/native/probe-avc-v1"
 #define PROBE_KEY "nativeNX/movie/movie05.mp4"
 
@@ -240,11 +246,15 @@ static const CasePlan g_preview_plan = {"PREVIEW", 1u, 0, 1};
 static SceUID g_log_fd = -1;
 static int g_log_open;
 static int g_log_failed;
-/* One AU's lines wait in this RAM batch; the original sceIoWrite loop below is
- * still the only disk writer, flushes early when full and never overflows. */
+/* One bounded RAM batch; the original sceIoWrite loop below is still the only
+ * disk writer.  Preview flushes on a full batch, a 1-second timer or phase end;
+ * ABC keeps its original per-AU flush. */
 static char g_log_batch[PROBE_LOG_BATCH_BYTES];
 static uint32_t g_log_batch_len;
 static int g_log_batch_active;
+static uint64_t g_log_flush_us;
+static uint64_t g_log_last_flush_us;
+static uint32_t g_log_flushes;
 static int g_sysmodule_owned;
 static int g_stop_all;
 static uint64_t g_expected_tags[PROBE_AU_MAX];
@@ -261,9 +271,9 @@ static int g_retained_dpb;
 static int g_retained_out0;
 static int g_retained_out1;
 
-/* Preview-only pacing: real source PTS in source order plus a sorted copy.  The
- * sorted copy is only a preview fallback when the returned native tag is
- * unknown; it is never called native-tag proof or audio/video sync. */
+/* Preview-only pacing: the sorted source-PTS timeline is primary and indexed by
+ * output ordinal.  The returned native tag is diagnostic only (tag_diag), never
+ * image association, pixel order or audio/video sync. */
 static uint64_t g_source_pts[PROBE_AU_MAX];
 static uint64_t g_source_pts_sorted[PROBE_AU_MAX];
 static uint64_t g_clip_duration_us;
@@ -274,39 +284,57 @@ static uint32_t g_preview_loops;
 static uint32_t g_preview_frames;
 static uint32_t g_preview_tagged;
 static uint32_t g_preview_fallback;
-/* One absolute source-clock deadline per preview loop; reset by case_run. */
-static uint64_t g_preview_deadline_us;
-static int g_preview_deadline_valid;
 static int g_preview_measure_fail;
 static int g_preview_gpu_rc;
 static int g_preview_started;
 static int g_preview_attempted;
 
 /* Per-loop preview stage timing.  These are measured wall-clock sums only;
- * they never feed an fps, latency or sync-accuracy claim. */
+ * they never feed an fps, latency or sync-accuracy claim.  video_decode_us,
+ * present_us and wait_us are disjoint measured spans of the same feed_wall_us
+ * window: wait_us is the measured wait, wait_requested_us only the request.
+ * Log formatting/flush is not subtracted a second time, so unaccounted_us stays
+ * this feed's other overhead, never a nested-component residual. */
 typedef struct PreviewPacingStats {
     uint64_t audio_output_us;
     uint64_t video_decode_us;
     uint64_t present_us;
+    uint64_t wait_us;           /* measured wait spans, never the request */
+    uint64_t wait_requested_us; /* requested holds, diagnostic only */
+    uint64_t feed_wall_us;      /* this feed: wait+log+decode+present */
+    uint64_t log_flush_base_us;
+    uint64_t log_flush_us;
+    uint64_t unaccounted_us;
     uint64_t worst_late_us;
     uint64_t max_clock_diff_us;
     uint32_t frames;
     uint32_t late_frames;
     uint32_t clock_diff_frames;
+    uint32_t log_flushes_base;
 } PreviewPacingStats;
 static PreviewPacingStats g_preview_pacing;
-static uint64_t g_preview_audio_written_us;
 static int g_preview_audio_fallback_logged;
+static int g_preview_anchor_ignored_logged;
 
 /* v10 phase: one sync-loop clip runs first; ABC is measurement only and must
  * not touch the presenter that the sync loop already finished/shut down. */
 static int g_phase_abc;
 
-/* Per-frame stage timing for the first eight sync-loop frames.  These are
- * wall-clock observations only; they never feed an fps or sync claim. */
-static uint64_t g_preview_frame_audio_us;
+/* Per-frame decode timing for the first eight sync-loop frames.  This is a
+ * wall-clock observation only; it never feeds an fps or sync claim. */
 static uint64_t g_preview_frame_decode_us;
-static uint64_t g_preview_frame_present_us;
+
+/* Absolute preview clock.  origin is the audio submission-wall anchor when
+ * available, else the same monotonic wall clock.  nominal_us accumulates the
+ * source interval mapped by output ordinal; a late anchor switch may raise the
+ * origin, never lower the absolute target. */
+static uint64_t g_preview_origin_us;
+static uint64_t g_preview_nominal_us;
+static uint64_t g_preview_last_interval_us;
+static int g_preview_origin_anchor;
+static uint64_t g_preview_audio_anchor_us;
+static int g_preview_audio_anchor_valid;
+static int g_preview_presented;
 
 /* Matrix display is a separate, display-only owner: started once by the sync
  * loop before its first fed AU, never retried after a real failure, and its
@@ -363,12 +391,24 @@ static int log_write_direct(const char *data, unsigned int len)
 static int log_flush_batch(void)
 {
     uint32_t len = g_log_batch_len;
+    uint64_t t0;
+    uint64_t t1;
 
     g_log_batch_len = 0u;
     if (len == 0u) {
         return 1;
     }
-    return log_write_direct(g_log_batch, len);
+    t0 = (uint64_t)sceKernelGetSystemTimeWide();
+    if (!log_write_direct(g_log_batch, len)) {
+        return 0;
+    }
+    t1 = (uint64_t)sceKernelGetSystemTimeWide();
+    if (t1 >= t0) {
+        g_log_flush_us += t1 - t0;
+    }
+    g_log_flushes++;
+    g_log_last_flush_us = t1;
+    return 1;
 }
 
 static int log_write(const char *data, unsigned int len)
@@ -390,11 +430,23 @@ static int log_write(const char *data, unsigned int len)
         if (!log_flush_batch()) {
             return 0;
         }
+    } else if (g_log_last_flush_us != 0u) {
+        uint64_t now = (uint64_t)sceKernelGetSystemTimeWide();
+
+        if (now >= g_log_last_flush_us &&
+            now - g_log_last_flush_us >= 1000000u) {
+            if (!log_flush_batch()) {
+                return 0;
+            }
+        }
     }
     memcpy(g_log_batch + g_log_batch_len, data, len);
     g_log_batch_len += len;
     return 1;
 }
+
+static void log_printf(const char *fmt, ...)
+    __attribute__((format(printf, 1, 2)));
 
 static void log_printf(const char *fmt, ...)
 {
@@ -524,61 +576,46 @@ static int any_retained(void)
            g_retained_out0 || g_retained_out1;
 }
 
-/* Real source-PTS spacing.  A returned tag that exactly matches the probe's
- * measured expected tag uses that source PTS (tag association is the probe's
- * own measurement, not an independent native-unit claim).  An unknown tag
- * falls back to the sorted real source PTS at the output ordinal and logs the
- * preview-only fallback explicitly.  The tail frame is held to
- * g_clip_duration_us. */
+/* Preview pacing uses the sorted source-PTS timeline indexed by output ordinal:
+ * frame N targets g_source_pts_sorted[N] and the interval to N+1 (or the clip
+ * duration tail).  The returned tag is diagnostic only (tag_diag): it neither
+ * selects the pacing PTS nor associates pixels, and RGBA is never reordered by
+ * tag (tag_order=unverified_for_pixels). */
 static uint64_t preview_hold_us(uint32_t upper, uint32_t lower,
                                 uint32_t ordinal, uint64_t *pts_out,
                                 int *fallback)
 {
     uint64_t tag;
-    uint64_t cur = 0u;
+    uint64_t cur;
     uint64_t next;
     uint32_t i;
-    uint32_t lo;
-    uint32_t hi;
-    uint32_t mid;
-    int found = 0;
+    int tag_known = 0;
 
-    *fallback = 0;
+    *fallback = 1;
     if (!(upper == PROBE_PTS_UNKNOWN && lower == PROBE_PTS_UNKNOWN)) {
         tag = ((uint64_t)upper << 32) | (uint64_t)lower;
         for (i = 0u; i < g_expected_count; i++) {
             if (g_expected_tags[i] == tag) {
-                cur = g_source_pts[i];
-                found = 1;
+                tag_known = 1;
                 break;
             }
         }
     }
-    if (!found) {
-        if (g_expected_count == 0u) {
-            *pts_out = 0u;
-            *fallback = 1;
-            return 0u;
-        }
-        if (ordinal >= g_expected_count) {
-            ordinal = g_expected_count - 1u;
-        }
-        cur = g_source_pts_sorted[ordinal];
-        *fallback = 1;
+    if (tag_known) {
+        *fallback = 0;
     }
+    if (g_expected_count == 0u) {
+        *pts_out = 0u;
+        return 0u;
+    }
+    if (ordinal >= g_expected_count) {
+        ordinal = g_expected_count - 1u;
+    }
+    cur = g_source_pts_sorted[ordinal];
     *pts_out = cur;
-    lo = 0u;
-    hi = g_expected_count;
-    while (lo < hi) {
-        mid = (lo + hi) / 2u;
-        if (g_source_pts_sorted[mid] <= cur) {
-            lo = mid + 1u;
-        } else {
-            hi = mid;
-        }
-    }
-    next = lo < g_expected_count ? g_source_pts_sorted[lo]
-                                 : g_clip_duration_us;
+    next = ordinal + 1u < g_expected_count
+               ? g_source_pts_sorted[ordinal + 1u]
+               : g_clip_duration_us;
     if (next <= cur) {
         return 0u;
     }
@@ -590,19 +627,169 @@ static uint64_t preview_now_us(void)
     return (uint64_t)sceKernelGetSystemTimeWide();
 }
 
+/* First eight outputs and every 64th output keep their detailed line; the rest
+ * of the preview relies on the 64-frame summaries and error lines. */
+static int preview_idx_logged(uint32_t index)
+{
+    return index < 8u || (index % 64u) == 0u;
+}
+
+/* Bounded worker snapshot pulled only on the logged frames.  It carries the
+ * three post-Create ctrl words and the first-submission wall anchor.  The anchor
+ * is adopted only when it does not move the absolute target backwards; an
+ * earlier late anchor is logged once and the monotonic origin/type is kept. */
+static void preview_audio_snapshot_log(uint32_t frame_no)
+{
+    AvcProbeAudioSnapshot snap;
+    uint64_t candidate;
+    uint64_t current;
+
+    if (!preview_idx_logged(frame_no)) {
+        return;
+    }
+    memset(&snap, 0, sizeof snap);
+    (void)avc_probe_audio_snapshot(&snap);
+    if (snap.wall_anchor_valid) {
+        g_preview_audio_anchor_valid = 1;
+        g_preview_audio_anchor_us = (uint64_t)snap.wall_anchor_us;
+        if (!g_preview_origin_anchor) {
+            current = g_preview_origin_us + g_preview_nominal_us;
+            candidate = g_preview_audio_anchor_us + g_preview_nominal_us;
+            if (candidate >= current) {
+                /* Real adoption: this anchor does not move the absolute target
+                 * backwards, so the origin and its type switch to it. */
+                g_preview_origin_us = g_preview_audio_anchor_us;
+                g_preview_origin_anchor = 1;
+                log_printf("PREVIEW clock-switch from=monotonic_wall "
+                           "to=submission_wall_anchor anchor_wall_us=%llu "
+                           "target_before_us=%llu target_after_us=%llu "
+                           "backwards=0 playback_latency_unknown=1\n",
+                           (unsigned long long)g_preview_audio_anchor_us,
+                           (unsigned long long)current,
+                           (unsigned long long)candidate);
+            } else if (!g_preview_anchor_ignored_logged) {
+                /* An earlier late anchor would move the target backwards, so
+                 * the current origin and its type are kept and no audio-anchor
+                 * adoption is claimed; logged once, not on every frame. */
+                g_preview_anchor_ignored_logged = 1;
+                log_printf("PREVIEW late_anchor_ignored "
+                           "anchor_wall_us=%llu target_current_us=%llu "
+                           "target_anchor_us=%llu origin_kept=monotonic_wall "
+                           "adopted=0 backwards=0 "
+                           "playback_latency_unknown=1\n",
+                           (unsigned long long)g_preview_audio_anchor_us,
+                           (unsigned long long)current,
+                           (unsigned long long)candidate);
+            }
+        }
+    }
+    log_printf("AUDIO snapshot frame=%u ordinal=%u avail=%d failed=%d "
+               "cancelled=%d worker_running=%d done=%d "
+               "source_exhausted=%d drained=%d index=%u count=%u "
+               "loop_blocks=%u loop_aus=%u empty=%u dropped=%u "
+               "pts_back=%u skip=%llu discard=%llu written_samples=%llu "
+               "written_us=%llu anchor_valid=%d anchor_wall_us=%lld "
+               "anchor_written_samples=%llu err_stage=%d err_result=%d "
+               "err_native=0x%08X err_errno=%d ctrl_valid=%d "
+               "ctrl_wordLength=%u ctrl_maxEsSize=%u ctrl_maxPcmSize=%u "
+               "ctrl_es_alloc=%u ctrl_pcm_alloc=%u "
+               "sync_basis=submission_wall_anchor "
+               "playback_latency_unknown=1\n",
+               (unsigned int)frame_no,
+               (unsigned int)snap.audio_index,
+               snap.available, snap.failed, snap.cancelled,
+               snap.worker_running, snap.worker_done,
+               snap.source_exhausted, snap.drained,
+               (unsigned int)snap.audio_index,
+               (unsigned int)snap.audio_count,
+               (unsigned int)snap.loop_blocks,
+               (unsigned int)snap.loop_aus,
+               (unsigned int)snap.empty_pcm_aus,
+               (unsigned int)snap.dropped_blocks,
+               (unsigned int)snap.source_pts_backwards,
+               (unsigned long long)snap.skip_samples_seen,
+               (unsigned long long)snap.discard_padding_seen,
+               (unsigned long long)snap.written_samples,
+               (unsigned long long)snap.written_us,
+               snap.wall_anchor_valid,
+               (long long)snap.wall_anchor_us,
+               (unsigned long long)snap.wall_anchor_written_samples,
+               snap.error_stage, snap.error_result,
+               (unsigned int)snap.error_native, snap.error_errno,
+               snap.ctrl_at_create.valid,
+               (unsigned int)snap.ctrl_at_create.word_length,
+               (unsigned int)snap.ctrl_at_create.max_es_size,
+               (unsigned int)snap.ctrl_at_create.max_pcm_size,
+               (unsigned int)snap.ctrl_at_create.es_alloc_bytes,
+               (unsigned int)snap.ctrl_at_create.pcm_alloc_bytes);
+}
+
+/* Short initial wait for the first real Output submission while START is still
+ * polled.  It never blocks on a dead worker and falls back to the same
+ * monotonic wall clock when no anchor becomes available. */
+static void preview_audio_anchor_wait(void)
+{
+    uint64_t start = preview_now_us();
+    AvcProbeAudioSnapshot snap;
+
+    memset(&snap, 0, sizeof snap);
+    for (;;) {
+        uint64_t now;
+
+        (void)avc_probe_audio_snapshot(&snap);
+        if (snap.wall_anchor_valid) {
+            g_preview_audio_anchor_valid = 1;
+            g_preview_audio_anchor_us = (uint64_t)snap.wall_anchor_us;
+            break;
+        }
+        if (!snap.available || snap.failed || snap.worker_done ||
+            snap.cancelled) {
+            break;
+        }
+        if (preview_poll_start(NULL)) {
+            break;
+        }
+        now = preview_now_us();
+        if (now >= start && now - start >= 250000u) {
+            break;
+        }
+        (void)sceKernelDelayThread(2000);
+    }
+    log_printf("PREVIEW clock-wait anchor_valid=%d anchor_wall_us=%lld "
+               "available=%d failed=%d waited_us=%llu start_polled=1 "
+               "playback_latency_unknown=1\n",
+               snap.wall_anchor_valid,
+               (long long)snap.wall_anchor_us,
+               snap.available, snap.failed,
+               (unsigned long long)(preview_now_us() - start));
+}
+
 static void preview_pacing_reset(void)
 {
     memset(&g_preview_pacing, 0, sizeof g_preview_pacing);
-    g_preview_audio_written_us = 0u;
     g_preview_audio_fallback_logged = 0;
+    g_preview_anchor_ignored_logged = 0;
+    g_preview_pacing.log_flush_base_us = g_log_flush_us;
+    g_preview_pacing.log_flushes_base = g_log_flushes;
+    g_preview_origin_us = 0u;
+    g_preview_nominal_us = 0u;
+    g_preview_last_interval_us = 0u;
+    g_preview_origin_anchor = 0;
+    g_preview_audio_anchor_valid = 0;
+    g_preview_audio_anchor_us = 0u;
+    g_preview_presented = 0;
 }
 
 static void preview_pacing_note(uint64_t late_us, uint64_t clock_diff_us,
                                 int clock_valid)
 {
-    uint64_t avg_audio;
     uint64_t avg_decode;
     uint64_t avg_present;
+    uint64_t avg_wait;
+    uint64_t log_flush_us;
+    uint64_t unaccounted;
+    uint64_t accounted;
+    uint32_t log_flushes;
 
     g_preview_pacing.frames++;
     if (late_us > 0u) {
@@ -620,23 +807,44 @@ static void preview_pacing_note(uint64_t late_us, uint64_t clock_diff_us,
     if ((g_preview_pacing.frames & 63u) != 0u) {
         return;
     }
-    avg_audio = g_preview_pacing.audio_output_us / g_preview_pacing.frames;
-    avg_decode = g_preview_pacing.video_decode_us /
-                 g_preview_pacing.frames;
+    avg_decode = g_preview_pacing.video_decode_us / g_preview_pacing.frames;
     avg_present = g_preview_pacing.present_us / g_preview_pacing.frames;
-    log_printf("PREVIEW timing frames=%u audio_output_us=%llu "
-               "video_decode_us=%llu present_us=%llu "
-               "avg_audio_output_us=%llu avg_video_decode_us=%llu "
-               "avg_present_us=%llu late_frames=%u worst_late_us=%llu "
-               "clock_diff_max_us=%llu clock_diff_valid_frames=%u "
-               "audio_blocks=%u audio_aus=%u sync_claim=none fps_claim=none\n",
+    avg_wait = g_preview_pacing.wait_us / g_preview_pacing.frames;
+    log_flush_us = g_log_flush_us - g_preview_pacing.log_flush_base_us;
+    log_flushes = g_log_flushes - g_preview_pacing.log_flushes_base;
+    accounted = g_preview_pacing.video_decode_us +
+                g_preview_pacing.present_us + g_preview_pacing.wait_us;
+    unaccounted = g_preview_pacing.feed_wall_us > accounted
+                      ? g_preview_pacing.feed_wall_us - accounted
+                      : 0u;
+    g_preview_pacing.log_flush_us = log_flush_us;
+    g_preview_pacing.unaccounted_us = unaccounted;
+    log_printf("PREVIEW timing frames=%u video_decode_us=%llu "
+               "present_us=%llu wait_us=%llu requested_us=%llu "
+               "feed_wall_us=%llu "
+               "log_flush_us=%llu log_flushes=%u unaccounted_us=%llu "
+               "avg_decode_us=%llu avg_present_us=%llu avg_wait_us=%llu "
+               "late_frames=%u worst_late_us=%llu "
+               "anchor_pts_diff_max_us=%llu anchor_diff_valid_frames=%u "
+               "audio_blocks=%u audio_aus=%u wait_actual=1 "
+               "components_decode_present_wait_exclusive=1 "
+               "log_flush_not_subtracted=1 "
+               "feed_wall_scope=this_feed_wait_log_decode_present "
+               "unaccounted_scope=this_feed_other_overhead "
+               "sync_basis=submission_wall_anchor "
+               "playback_latency_unknown=1 fps_claim=none\n",
                (unsigned int)g_preview_pacing.frames,
-               (unsigned long long)g_preview_pacing.audio_output_us,
                (unsigned long long)g_preview_pacing.video_decode_us,
                (unsigned long long)g_preview_pacing.present_us,
-               (unsigned long long)avg_audio,
+               (unsigned long long)g_preview_pacing.wait_us,
+               (unsigned long long)g_preview_pacing.wait_requested_us,
+               (unsigned long long)g_preview_pacing.feed_wall_us,
+               (unsigned long long)log_flush_us,
+               (unsigned int)log_flushes,
+               (unsigned long long)unaccounted,
                (unsigned long long)avg_decode,
                (unsigned long long)avg_present,
+               (unsigned long long)avg_wait,
                (unsigned int)g_preview_pacing.late_frames,
                (unsigned long long)g_preview_pacing.worst_late_us,
                (unsigned long long)g_preview_pacing.max_clock_diff_us,
@@ -647,33 +855,60 @@ static void preview_pacing_note(uint64_t late_us, uint64_t clock_diff_us,
 
 static void preview_pacing_summary(void)
 {
-    uint64_t avg_audio = 0u;
     uint64_t avg_decode = 0u;
     uint64_t avg_present = 0u;
+    uint64_t avg_wait = 0u;
+    uint64_t log_flush_us;
+    uint64_t unaccounted;
+    uint64_t accounted;
+    uint32_t log_flushes;
 
     if (g_preview_pacing.frames > 0u) {
-        avg_audio = g_preview_pacing.audio_output_us /
-                    g_preview_pacing.frames;
         avg_decode = g_preview_pacing.video_decode_us /
                      g_preview_pacing.frames;
         avg_present = g_preview_pacing.present_us /
                       g_preview_pacing.frames;
+        avg_wait = g_preview_pacing.wait_us / g_preview_pacing.frames;
     }
-    log_printf("PREVIEW timing-summary frames=%u audio_output_us=%llu "
-               "video_decode_us=%llu present_us=%llu "
-               "avg_audio_output_us=%llu avg_video_decode_us=%llu "
-               "avg_present_us=%llu late_frames=%u worst_late_us=%llu "
-               "clock_diff_max_us=%llu clock_diff_valid_frames=%u "
+    log_flush_us = g_log_flush_us - g_preview_pacing.log_flush_base_us;
+    log_flushes = g_log_flushes - g_preview_pacing.log_flushes_base;
+    accounted = g_preview_pacing.video_decode_us +
+                g_preview_pacing.present_us + g_preview_pacing.wait_us;
+    unaccounted = g_preview_pacing.feed_wall_us > accounted
+                      ? g_preview_pacing.feed_wall_us - accounted
+                      : 0u;
+    g_preview_pacing.log_flush_us = log_flush_us;
+    g_preview_pacing.unaccounted_us = unaccounted;
+    log_printf("PREVIEW timing-summary frames=%u video_decode_us=%llu "
+               "present_us=%llu wait_us=%llu requested_us=%llu "
+               "feed_wall_us=%llu "
+               "log_flush_us=%llu log_flushes=%u unaccounted_us=%llu "
+               "avg_decode_us=%llu avg_present_us=%llu avg_wait_us=%llu "
+               "late_frames=%u worst_late_us=%llu "
+               "anchor_pts_diff_max_us=%llu anchor_diff_valid_frames=%u "
                "audio_blocks=%u audio_aus=%u audio_written_samples=%llu "
                "audio_written_us=%llu audio_available=%d "
-               "sync_claim=none fps_claim=none\n",
+               "wait_actual=1 components_decode_present_wait_exclusive=1 "
+               "log_flush_not_subtracted=1 "
+               "feed_wall_scope=this_feed_wait_log_decode_present "
+               "unaccounted_scope=this_feed_other_overhead "
+               "submitted_clock_only=1 played_claim=none "
+               "sync_basis=submission_wall_anchor "
+               "playback_latency_unknown=1 "
+               "tag_order=unverified_for_pixels sync_claim=none "
+               "fps_claim=none\n",
                (unsigned int)g_preview_pacing.frames,
-               (unsigned long long)g_preview_pacing.audio_output_us,
                (unsigned long long)g_preview_pacing.video_decode_us,
                (unsigned long long)g_preview_pacing.present_us,
-               (unsigned long long)avg_audio,
+               (unsigned long long)g_preview_pacing.wait_us,
+               (unsigned long long)g_preview_pacing.wait_requested_us,
+               (unsigned long long)g_preview_pacing.feed_wall_us,
+               (unsigned long long)log_flush_us,
+               (unsigned int)log_flushes,
+               (unsigned long long)unaccounted,
                (unsigned long long)avg_decode,
                (unsigned long long)avg_present,
+               (unsigned long long)avg_wait,
                (unsigned int)g_preview_pacing.late_frames,
                (unsigned long long)g_preview_pacing.worst_late_us,
                (unsigned long long)g_preview_pacing.max_clock_diff_us,
@@ -898,7 +1133,9 @@ static int expected_build(MovieStore *store)
     }
     log_printf("PREVIEW timing source_pts=%u clip_duration_us=%llu "
                "order=sorted_source_pts native90k_claim=probe_only "
-               "audio_sync=planned_audioout_clock latency_claim=none\n",
+               "audio_sync=submission_wall_anchor "
+               "playback_latency_unknown=1 "
+               "tag_order=unverified_for_pixels latency_claim=none\n",
                (unsigned int)g_expected_count,
                (unsigned long long)g_clip_duration_us);
     return 1;
@@ -1181,31 +1418,38 @@ static int process_picture(CaseRuntime *rt, uint32_t slot_index, PicKind kind,
     pts_upper = slot->pic.info.pts.upper;
     pts_lower = slot->pic.info.pts.lower;
 
-    log_printf("OUT meta case=%s kind=%s au=%u slot=%u size=0x%X pix=0x%X "
-               "pitch=%u frame=%ux%u hv=%ux%u crop=%u/%u/%u/%u "
-               "pts=%08X:%08X tick=%u/%u ffr=%u\n",
-               rt->plan->name, pic_kind_name(kind),
-               (unsigned int)au_index, (unsigned int)slot_index,
-               (unsigned int)slot->pic.size,
-               (unsigned int)slot->pic.frame.pixelType,
-               (unsigned int)slot->pic.frame.framePitch,
-               (unsigned int)slot->pic.frame.frameWidth,
-               (unsigned int)slot->pic.frame.frameHeight,
-               (unsigned int)slot->pic.frame.horizontalSize,
-               (unsigned int)slot->pic.frame.verticalSize,
-               (unsigned int)slot->pic.frame.frameCropLeftOffset,
-               (unsigned int)slot->pic.frame.frameCropRightOffset,
-               (unsigned int)slot->pic.frame.frameCropTopOffset,
-               (unsigned int)slot->pic.frame.frameCropBottomOffset,
-               (unsigned int)pts_upper, (unsigned int)pts_lower,
-               (unsigned int)slot->pic.info.numUnitsInTick,
-               (unsigned int)slot->pic.info.timeScale,
-               (unsigned int)slot->pic.info.fixedFrameRateFlag);
-    if (rt->plan->preview) {
-        log_printf("OUT pixel case=%s kind=%s au=%u slot=%u audit=off "
-                   "phase=sync_loop changed=unknown\n",
+    if (!rt->plan->preview || preview_idx_logged(au_index)) {
+        log_printf("OUT meta case=%s kind=%s au=%u slot=%u size=0x%X "
+                   "pix=0x%X pitch=%u frame=%ux%u hv=%ux%u "
+                   "crop=%u/%u/%u/%u pts=%08X:%08X tick=%u/%u ffr=%u%s\n",
                    rt->plan->name, pic_kind_name(kind),
-                   (unsigned int)au_index, (unsigned int)slot_index);
+                   (unsigned int)au_index, (unsigned int)slot_index,
+                   (unsigned int)slot->pic.size,
+                   (unsigned int)slot->pic.frame.pixelType,
+                   (unsigned int)slot->pic.frame.framePitch,
+                   (unsigned int)slot->pic.frame.frameWidth,
+                   (unsigned int)slot->pic.frame.frameHeight,
+                   (unsigned int)slot->pic.frame.horizontalSize,
+                   (unsigned int)slot->pic.frame.verticalSize,
+                   (unsigned int)slot->pic.frame.frameCropLeftOffset,
+                   (unsigned int)slot->pic.frame.frameCropRightOffset,
+                   (unsigned int)slot->pic.frame.frameCropTopOffset,
+                   (unsigned int)slot->pic.frame.frameCropBottomOffset,
+                   (unsigned int)pts_upper, (unsigned int)pts_lower,
+                   (unsigned int)slot->pic.info.numUnitsInTick,
+                   (unsigned int)slot->pic.info.timeScale,
+                   (unsigned int)slot->pic.info.fixedFrameRateFlag,
+                   rt->plan->preview
+                       ? " tag_order=unverified_for_pixels"
+                       : "");
+    }
+    if (rt->plan->preview) {
+        if (preview_idx_logged(au_index)) {
+            log_printf("OUT pixel case=%s kind=%s au=%u slot=%u audit=off "
+                       "phase=sync_loop changed=unknown\n",
+                       rt->plan->name, pic_kind_name(kind),
+                       (unsigned int)au_index, (unsigned int)slot_index);
+        }
     } else {
         log_printf("OUT pixel case=%s kind=%s au=%u slot=%u changed=%u "
                    "first=%u digest=0x%08X\n",
@@ -1284,14 +1528,22 @@ static int process_picture(CaseRuntime *rt, uint32_t slot_index, PicKind kind,
     if (rt->plan->preview) {
         uint64_t frame_pts = 0u;
         uint64_t source_interval_us;
-        uint64_t now_us;
-        uint64_t requested_wait_us;
+        uint64_t target_us;
+        uint64_t now_before_us;
+        uint64_t wait_requested_us;
+        uint64_t wait_t0_us;
+        uint64_t wait_t1_us;
         uint64_t wait_us;
+        uint64_t wait_actual_us;
+        uint64_t present_t0;
+        uint64_t present_us;
+        uint64_t now_after_us;
         uint64_t late_us;
-        uint64_t clock_diff_us = 0u;
-        uint64_t audio_written_us;
-        int clock_valid;
+        uint64_t anchor_diff_us = 0u;
+        const char *clock_origin;
         int fallback = 0;
+        int anchor_valid;
+        int log_this;
         int vrc;
 
         if (rt->preview_cancel || g_stop_all) {
@@ -1304,41 +1556,106 @@ static int process_picture(CaseRuntime *rt, uint32_t slot_index, PicKind kind,
                        rt->plan->name);
             return -1;
         }
+        log_this = preview_idx_logged(g_preview_ordinal);
         source_interval_us = preview_hold_us(pts_upper, pts_lower,
                                              g_preview_ordinal, &frame_pts,
                                              &fallback);
-        if (!g_preview_deadline_valid) {
-            g_preview_deadline_us = preview_now_us();
-            g_preview_deadline_valid = 1;
-        }
-        if (source_interval_us > UINT64_MAX - g_preview_deadline_us) {
+        preview_audio_snapshot_log(g_preview_ordinal);
+        if (g_preview_presented &&
+            g_preview_nominal_us >
+                UINT64_MAX - g_preview_last_interval_us) {
             rt->preview_error = 1;
             rt->preview_error_rc = 0;
-            log_printf("PREVIEW timeline-overflow frame=%u deadline_us=%llu "
-                       "source_interval_us=%llu local_error=1 no_sdk_rc=1 "
+            log_printf("PREVIEW timeline-overflow frame=%u nominal_us=%llu "
+                       "interval_us=%llu local_error=1 no_sdk_rc=1 "
                        "stop=1\n",
                        (unsigned int)g_preview_ordinal,
-                       (unsigned long long)g_preview_deadline_us,
-                       (unsigned long long)source_interval_us);
+                       (unsigned long long)g_preview_nominal_us,
+                       (unsigned long long)g_preview_last_interval_us);
             return -1;
         }
-        g_preview_deadline_us += source_interval_us;
-        {
-            uint64_t present_t0 = preview_now_us();
-            uint64_t present_us;
-
-            /* Sync loop: the decoder payload is handed directly to the
-             * presenter.  v12: the presenter maps it once for GPU READ and
-             * builds the texture on it (path=direct_texture); only a map or
-             * texture-init failure takes the copied-staging fallback with its
-             * real rc logged.  Either way present returns after sceGxmFinish(),
-             * before the next AU is decoded into this same payload.  No
-             * main-loop frame copy. */
-            vrc = avc_probe_video_present(slot->payload, PROBE_FRAME_BYTES);
-            present_us = preview_now_us() - present_t0;
-            g_preview_frame_present_us = present_us;
-            g_preview_pacing.present_us += present_us;
+        if (g_preview_presented) {
+            g_preview_nominal_us += g_preview_last_interval_us;
         }
+        g_preview_last_interval_us = source_interval_us;
+        if (g_preview_origin_us > UINT64_MAX - g_preview_nominal_us) {
+            rt->preview_error = 1;
+            rt->preview_error_rc = 0;
+            log_printf("PREVIEW timeline-overflow frame=%u origin_us=%llu "
+                       "nominal_us=%llu local_error=1 no_sdk_rc=1 "
+                       "stop=1\n",
+                       (unsigned int)g_preview_ordinal,
+                       (unsigned long long)g_preview_origin_us,
+                       (unsigned long long)g_preview_nominal_us);
+            return -1;
+        }
+        target_us = g_preview_origin_us + g_preview_nominal_us;
+        now_before_us = preview_now_us();
+        wait_requested_us = target_us > now_before_us
+                                ? target_us - now_before_us
+                                : 0u;
+        g_preview_pacing.wait_requested_us += wait_requested_us;
+        clock_origin = g_preview_origin_anchor
+                           ? "submission_wall_anchor"
+                           : "monotonic_wall_fallback";
+        if (log_this) {
+            log_printf("PREVIEW present-target ordinal=%u kind=%s au=%u "
+                       "source_pts_us=%llu source_interval_us=%llu "
+                       "target_us=%llu wall_before_us=%llu requested_us=%llu "
+                       "tag_diag=%s%s tag_order=unverified_for_pixels "
+                       "clock_origin=%s playback_latency_unknown=1\n",
+                       (unsigned int)(g_preview_ordinal + 1u),
+                       pic_kind_name(kind), (unsigned int)au_index,
+                       (unsigned long long)frame_pts,
+                       (unsigned long long)source_interval_us,
+                       (unsigned long long)target_us,
+                       (unsigned long long)now_before_us,
+                       (unsigned long long)wait_requested_us,
+                       fallback ? "returned_tag_unknown_or_unmatched"
+                                : "returned_tag_matched_expected",
+                       fallback ? " native_tag_unproven=1 no_sync_claim=1"
+                                : "",
+                       clock_origin);
+        }
+        /* That line may flush the RAM batch to disk, which is real time the
+         * requested hold did not include.  Re-read the wall clock after every
+         * log operation and wait only the remaining span of the same absolute
+         * target; the hold actually waited is measured, never assumed. */
+        wait_t0_us = preview_now_us();
+        wait_us = target_us > wait_t0_us ? target_us - wait_t0_us : 0u;
+        vrc = avc_probe_video_wait(wait_us, preview_poll_start, NULL);
+        wait_t1_us = preview_now_us();
+        wait_actual_us = wait_t1_us >= wait_t0_us ? wait_t1_us - wait_t0_us
+                                                  : 0u;
+        g_preview_pacing.wait_us += wait_actual_us;
+        if (vrc == AVC_PROBE_VIDEO_CANCELLED) {
+            rt->preview_cancel = 1;
+            g_preview_cancel = 1;
+            return 0;
+        }
+        if (vrc != AVC_PROBE_VIDEO_OK) {
+            rt->preview_error = 1;
+            rt->preview_error_rc = vrc;
+            log_printf("PREVIEW wait-error rc=%d last_sdk_rc=0x%08X "
+                       "stop=1\n", vrc,
+                       (unsigned int)avc_probe_video_last_rc());
+            (void)avc_probe_video_finish();
+            return -1;
+        }
+
+        present_t0 = preview_now_us();
+        /* Sync loop: the decoder payload is handed directly to the presenter.
+         * The presenter maps it once for GPU READ and builds the texture on it
+         * (path=direct_texture); only a map/texture-init failure takes the
+         * copied-staging fallback with its real rc logged.  Either way present
+         * returns after sceGxmFinish(), before the next AU is decoded into this
+         * same payload.  No main-loop frame copy. */
+        vrc = avc_probe_video_present(slot->payload, PROBE_FRAME_BYTES);
+        now_after_us = preview_now_us();
+        present_us = now_after_us >= present_t0
+                         ? now_after_us - present_t0
+                         : 0u;
+        g_preview_pacing.present_us += present_us;
         if (vrc != AVC_PROBE_VIDEO_OK) {
             rt->preview_error = 1;
             rt->preview_error_rc = vrc;
@@ -1349,6 +1666,8 @@ static int process_picture(CaseRuntime *rt, uint32_t slot_index, PicKind kind,
             (void)avc_probe_video_finish();
             return -1;
         }
+        late_us = now_after_us > target_us ? now_after_us - target_us : 0u;
+        g_preview_presented = 1;
         g_preview_ordinal++;
         rt->preview_outputs++;
         rt->preview_presents++;
@@ -1358,82 +1677,46 @@ static int process_picture(CaseRuntime *rt, uint32_t slot_index, PicKind kind,
         } else {
             g_preview_tagged++;
         }
-        now_us = preview_now_us();
-        requested_wait_us = g_preview_deadline_us > now_us
-                                ? g_preview_deadline_us - now_us
-                                : 0u;
-        late_us = now_us > g_preview_deadline_us
-                      ? now_us - g_preview_deadline_us
-                      : 0u;
-        clock_valid = avc_probe_audio_available();
-        audio_written_us = avc_probe_audio_written_us();
-        if (clock_valid) {
-            clock_diff_us = audio_written_us >= frame_pts
-                                ? audio_written_us - frame_pts
-                                : frame_pts - audio_written_us;
-            wait_us = 0u; /* blocking Output already advanced the clock */
-        } else {
-            wait_us = requested_wait_us; /* original pure-video pacing */
+        anchor_valid = g_preview_origin_anchor &&
+                       g_preview_audio_anchor_valid;
+        if (anchor_valid) {
+            uint64_t wall_since_anchor =
+                now_after_us >= g_preview_audio_anchor_us
+                    ? now_after_us - g_preview_audio_anchor_us
+                    : 0u;
+
+            anchor_diff_us = wall_since_anchor >= frame_pts
+                                 ? wall_since_anchor - frame_pts
+                                 : frame_pts - wall_since_anchor;
         }
-        log_printf("PLAY frame=%u loop=%u kind=%s au=%u pts_us=%llu "
-                   "source_interval_us=%llu requested_wait_us=%llu "
-                   "wait_us=%llu late_us=%llu shown=1 tag_assoc=%s%s "
-                   "audio=%s sync=%s%s written_samples=%llu "
-                   "written_us=%llu clock_diff_us=%llu "
-                   "clock_diff_valid=%d\n",
-                   (unsigned int)g_preview_ordinal,
-                   (unsigned int)g_preview_loops, pic_kind_name(kind),
-                   (unsigned int)au_index,
-                   (unsigned long long)frame_pts,
-                   (unsigned long long)source_interval_us,
-                   (unsigned long long)requested_wait_us,
-                   (unsigned long long)wait_us,
-                   (unsigned long long)late_us,
-                   fallback ? "sorted_source_pts_preview_only"
-                            : "probe_expected_exact",
-                   fallback ? " native_tag_unproven=1 no_sync_claim=1" : "",
-                   clock_valid ? "active" : "unavailable",
-                   clock_valid ? "audio_clock" : "none",
-                   clock_valid ? " audio_latency_claim=none"
-                              : " reason=audio_unavailable",
-                   (unsigned long long)avc_probe_audio_written_samples(),
-                   (unsigned long long)audio_written_us,
-                   (unsigned long long)clock_diff_us, clock_valid);
-        if (g_preview_ordinal <= 8u) {
-            log_printf("PREVIEW timing-frame frame=%u au=%u "
-                       "audio_output_us=%llu video_decode_us=%llu "
-                       "present_us=%llu pts_us=%llu written_us=%llu "
-                       "sync_claim=none fps_claim=none\n",
+        if (log_this) {
+            log_printf("PLAY frame-post frame=%u loop=%u kind=%s au=%u "
+                       "target_us=%llu wall_after_us=%llu late_us=%llu "
+                       "wait_us=%llu requested_us=%llu present_us=%llu "
+                       "tag_order=unverified_for_pixels clock_origin=%s "
+                       "submitted_clock_only=1 played_claim=none\n",
                        (unsigned int)g_preview_ordinal,
+                       (unsigned int)g_preview_loops, pic_kind_name(kind),
                        (unsigned int)au_index,
-                       (unsigned long long)g_preview_frame_audio_us,
-                       (unsigned long long)g_preview_frame_decode_us,
-                       (unsigned long long)g_preview_frame_present_us,
-                       (unsigned long long)frame_pts,
-                       (unsigned long long)audio_written_us);
+                       (unsigned long long)target_us,
+                       (unsigned long long)now_after_us,
+                       (unsigned long long)late_us,
+                       (unsigned long long)wait_actual_us,
+                       (unsigned long long)wait_requested_us,
+                       (unsigned long long)present_us, clock_origin);
         }
-        if (!clock_valid && !g_preview_audio_fallback_logged) {
-            log_printf("PREVIEW sync=none reason=audio_unavailable "
-                       "phase=sync_loop video_pacing=source_pts_original "
-                       "owner=process_exit\n");
+        if (!anchor_valid && !g_preview_audio_fallback_logged) {
+            log_printf("PREVIEW sync=none reason=%s "
+                       "video_pacing=monotonic_wall_targets "
+                       "owner=shutdown tag_order=unverified_for_pixels\n",
+                       g_preview_audio_anchor_valid
+                           ? "audio_anchor_late_ignored"
+                           : "audio_anchor_unavailable");
             g_preview_audio_fallback_logged = 1;
         }
-        preview_pacing_note(late_us, clock_diff_us, clock_valid);
+        preview_pacing_note(late_us, anchor_diff_us, anchor_valid);
         if (g_stop_all || rt->preview_cancel) {
             return 0;
-        }
-        vrc = avc_probe_video_wait(wait_us, preview_poll_start, NULL);
-        if (vrc == AVC_PROBE_VIDEO_CANCELLED) {
-            rt->preview_cancel = 1;
-            g_preview_cancel = 1;
-        } else if (vrc != AVC_PROBE_VIDEO_OK) {
-            rt->preview_error = 1;
-            rt->preview_error_rc = vrc;
-            log_printf("PREVIEW wait-error rc=%d last_sdk_rc=0x%08X "
-                       "stop=1\n", vrc,
-                       (unsigned int)avc_probe_video_last_rc());
-            (void)avc_probe_video_finish();
-            return -1;
         }
     }
     return 0;
@@ -1493,10 +1776,15 @@ static int decode_call(CaseRuntime *rt, const SceAvcdecAu *au, PicKind kind,
         g_preview_frame_decode_us = decode_t1 - decode_t0;
         g_preview_pacing.video_decode_us += g_preview_frame_decode_us;
     }
-    log_printf("DECODE case=%s kind=%s au=%u rc=0x%08X numOut=%u numElm=%u\n",
-               rt->plan->name, pic_kind_name(kind), (unsigned int)au_index,
-               (unsigned int)rc, (unsigned int)array->numOfOutput,
-               (unsigned int)array->numOfElm);
+    if (!rt->plan->preview || kind == PIC_STOP ||
+        preview_idx_logged(au_index)) {
+        log_printf("DECODE case=%s kind=%s au=%u rc=0x%08X numOut=%u "
+                   "numElm=%u\n",
+                   rt->plan->name, pic_kind_name(kind),
+                   (unsigned int)au_index, (unsigned int)rc,
+                   (unsigned int)array->numOfOutput,
+                   (unsigned int)array->numOfElm);
+    }
     if (g_stop_all) {
         return DECODE_CALL_UNSAFE;
     }
@@ -1578,9 +1866,11 @@ static int decode_available(CaseRuntime *rt, const char *when,
         return -1;
     }
     rc = sceAvcdecDecodeAvailableSize(&rt->ctrl);
-    log_printf("AVAIL case=%s au=%u when=%s rc=0x%08X\n",
-               rt->plan->name, (unsigned int)au_index, when,
-               (unsigned int)rc);
+    if (!rt->plan->preview || preview_idx_logged(au_index)) {
+        log_printf("AVAIL case=%s au=%u when=%s rc=0x%08X\n",
+                   rt->plan->name, (unsigned int)au_index, when,
+                   (unsigned int)rc);
+    }
     if (g_stop_all) {
         return -1;
     }
@@ -1670,46 +1960,21 @@ static FeedResult feed_one_body(CaseRuntime *rt, MovieStore *store,
     au.es.pBuf = es_buf;
     au.es.size = (uint32_t)packet.size;
 
-    log_printf("FEED case=%s au=%u size=%u in_pts=%08X:%08X "
-               "dts=%08X:%08X\n",
-               rt->plan->name, (unsigned int)index,
-               (unsigned int)packet.size,
-               (unsigned int)tag_upper, (unsigned int)tag_lower,
-               (unsigned int)PROBE_DTS_UNKNOWN,
-               (unsigned int)PROBE_DTS_UNKNOWN);
+    if (!rt->plan->preview || preview_idx_logged(index)) {
+        log_printf("FEED case=%s au=%u size=%u in_pts=%08X:%08X "
+                   "dts=%08X:%08X\n",
+                   rt->plan->name, (unsigned int)index,
+                   (unsigned int)packet.size,
+                   (unsigned int)tag_upper, (unsigned int)tag_lower,
+                   (unsigned int)PROBE_DTS_UNKNOWN,
+                   (unsigned int)PROBE_DTS_UNKNOWN);
+    }
 
-    /* Requirement order: the frame's real source PTS is known here; put the
-     * audio output first, then decode/present this video frame.  This is the
-     * only audio pump call in the source loop. */
+    /* v13: audio is supplied by its dedicated worker; the main thread never
+     * blocks on Output/decode here, so this video frame can be decoded and
+     * presented independently.  Audio failure leaves pure-video playback. */
     if (rt->plan->preview) {
-        uint64_t audio_t0;
-        uint64_t audio_t1;
-        int audio_was_available;
-        AvcProbeAudioResult audio_result;
-
-        g_preview_frame_audio_us = 0u;
         g_preview_frame_decode_us = 0u;
-        g_preview_frame_present_us = 0u;
-        audio_was_available = avc_probe_audio_available();
-        audio_t0 = preview_now_us();
-        audio_result = avc_probe_audio_pump_until(g_source_pts[index]);
-        audio_t1 = preview_now_us();
-        g_preview_frame_audio_us = audio_t1 - audio_t0;
-        g_preview_pacing.audio_output_us += g_preview_frame_audio_us;
-        g_preview_audio_written_us = avc_probe_audio_written_us();
-        if (audio_was_available &&
-            (audio_result != AVC_PROBE_AUDIO_OK ||
-             !avc_probe_audio_available())) {
-            if (!g_preview_audio_fallback_logged) {
-                log_printf("PREVIEW sync=none reason=audio_unavailable "
-                           "phase=sync_loop stage=pump au=%u "
-                           "result=%d written_us=%llu "
-                           "owner=process_exit\n",
-                           (unsigned int)index, (int)audio_result,
-                           (unsigned long long)g_preview_audio_written_us);
-                g_preview_audio_fallback_logged = 1;
-            }
-        }
     }
 
     if (g_stop_all) {
@@ -1802,10 +2067,18 @@ static FeedResult feed_one(CaseRuntime *rt, MovieStore *store,
 {
     FeedResult fr;
 
-    /* Batch exactly one AU's already-formatted lines, then flush them through
-     * the original sceIoWrite loop.  Every return path restores direct mode; a
-     * real flush failure returns FEED_ABORT so the caller cleans up only after
-     * the error lines were offered to the log. */
+    if (rt != NULL && rt->plan != NULL && rt->plan->preview) {
+        /* Preview keeps one bounded 64 KiB batch across AUs.  Full batches and
+         * the 1-second timer flush inside log_write; phase end, error and
+         * cancel flush the tail.  A pending batch is never reset here. */
+        if (!g_log_batch_active) {
+            g_log_batch_len = 0u;
+            g_log_batch_active = 1;
+            g_log_last_flush_us = (uint64_t)sceKernelGetSystemTimeWide();
+        }
+        return feed_one_body(rt, store, es_buf, index);
+    }
+    /* ABC measurement keeps its original per-AU batch/flush behavior. */
     g_log_batch_len = 0u;
     g_log_batch_active = 1;
     fr = feed_one_body(rt, store, es_buf, index);
@@ -1871,6 +2144,19 @@ static int case_cleanup(CaseRuntime *rt, const char *why)
     if (rt == NULL) {
         return 0;
     }
+    if (rt->plan != NULL && rt->plan->preview) {
+        AvcProbeAudioSnapshot snap;
+
+        /* Every preview teardown -- pass, integrity fail, cancel or abort --
+         * must leave no live audio worker behind.  The state is read under the
+         * audio module mutex; an already drained/joined worker reports
+         * worker_running=0 and is left untouched. */
+        memset(&snap, 0, sizeof snap);
+        (void)avc_probe_audio_snapshot(&snap);
+        if (snap.worker_running) {
+            avc_probe_audio_cancel(why);
+        }
+    }
     log_printf("CLEAN begin case=%s why=%s library_owned=%d "
                "decoder_created=%d dpb_owned=%d out0_owned=%d "
                "out1_owned=%d\n",
@@ -1914,6 +2200,30 @@ static int case_cleanup(CaseRuntime *rt, const char *why)
         rt->library_owned = 0;
     }
 
+    /* Contract B: finish the GPU and unmap each exact payload before this
+     * owner memblock is freed, on normal/cancel/error cleanup alike.  A failed
+     * unmap keeps the mapping and its real rc: free nothing here, retain all
+     * owners and let the caller stop following cases. */
+    for (i = 0u; i < PROBE_OUT_SLOTS; i++) {
+        if (rt->slots[i].block.owned) {
+            int vrc = avc_probe_video_release_payload(rt->slots[i].payload);
+
+            log_printf("MEM payload-release case=%s slot=%u payload=0x%08X "
+                       "rc=%d last_sdk_rc=0x%08X before_free=1\n",
+                       rt->plan->name, (unsigned int)i,
+                       (unsigned int)(uintptr_t)rt->slots[i].payload, vrc,
+                       (unsigned int)avc_probe_video_last_rc());
+            if (vrc != AVC_PROBE_VIDEO_OK) {
+                log_printf("MEM payload-release-fail case=%s slot=%u "
+                           "rc=%d last_sdk_rc=0x%08X retain_all=1 "
+                           "no_free=1 stop_following_cases=1\n",
+                           rt->plan->name, (unsigned int)i, vrc,
+                           (unsigned int)avc_probe_video_last_rc());
+                retain_flags(rt);
+                return 0;
+            }
+        }
+    }
     for (i = 0u; i < PROBE_OUT_SLOTS; i++) {
         if (rt->slots[i].block.owned) {
             rc = block_release(&rt->slots[i].block,
@@ -1992,8 +2302,6 @@ static CaseResult case_run(const CasePlan *plan, MovieStore *store)
     }
     if (plan->preview) {
         g_preview_ordinal = 0u;
-        g_preview_deadline_us = 0u;
-        g_preview_deadline_valid = 0;
         if (g_stop_all) {
             return CASE_ABORT;
         }
@@ -2005,28 +2313,15 @@ static CaseResult case_run(const CasePlan *plan, MovieStore *store)
                        "sdk_error=0\n");
             return CASE_PREVIEW_CANCEL;
         }
+        /* The worker is not started here: it starts after every video/out slot
+         * of this case is ready and just before feed_t0 below, so its
+         * first-submission anchor is not one Init/Query/Create/allocation span
+         * before the first fed AU. */
         preview_pacing_reset();
-        {
-            AvcProbeAudioResult audio_result =
-                avc_probe_audio_begin_loop(g_preview_loops);
-
-            log_printf("PREVIEW pixel_audit=off phase=sync_loop "
-                       "reason=measurement_only full_sentinel_reset=0 "
-                       "word_scan=0 guard_kept=1 abc_audit_unchanged=1\n");
-            if (avc_probe_audio_available()) {
-                log_printf("PREVIEW audio=active "
-                           "clock=blocking_sceAudioOutOutput "
-                           "block_us=%u written_samples=0 "
-                           "sync_claim=none latency_claim=none\n",
-                           (unsigned int)AVC_PROBE_AUDIO_BLOCK_US);
-            } else {
-                log_printf("PREVIEW audio=unavailable sync=none "
-                           "reason=audio_unavailable "
-                           "video_pacing=source_pts_original result=%d\n",
-                           (int)audio_result);
-                g_preview_audio_fallback_logged = 1;
-            }
-        }
+        log_printf("PREVIEW pixel_audit=off phase=sync_loop "
+                   "reason=measurement_only full_sentinel_reset=0 "
+                   "word_scan=0 guard_kept=1 abc_audit_unchanged=1 "
+                   "audio_worker=dedicated_pthread no_main_audio_block=1\n");
     }
 
     log_printf("CASE begin case=%s cap=%u zero_au=%d\n",
@@ -2183,6 +2478,50 @@ static CaseResult case_run(const CasePlan *plan, MovieStore *store)
         if (!g_phase_abc) {
             (void)matrix_display_ensure("case-out-ready");
         }
+    } else {
+        AvcProbeAudioResult audio_result;
+
+        /* v13 review fix: audio and its first-submission wall anchor start only
+         * here, after every video/out slot of this case exists and immediately
+         * before feed_t0, so the first absolute target is not one decoder
+         * Init/Query/Create/allocation span ahead of the first fed AU. */
+        audio_result = avc_probe_audio_begin_loop(g_preview_loops);
+        if (avc_probe_audio_available()) {
+            log_printf("PREVIEW audio=active "
+                       "clock=committed_Output_submissions "
+                       "block_us=%u written_samples=0 "
+                       "sync_basis=submission_wall_anchor "
+                       "playback_latency_unknown=1 "
+                       "sync_claim=none latency_claim=none\n",
+                       (unsigned int)AVC_PROBE_AUDIO_BLOCK_US);
+        } else {
+            log_printf("PREVIEW audio=unavailable sync=none "
+                       "reason=audio_unavailable "
+                       "video_pacing=monotonic_wall_targets result=%d\n",
+                       (int)audio_result);
+            g_preview_audio_fallback_logged = 1;
+        }
+        preview_audio_anchor_wait();
+        if (preview_poll_start(NULL) || g_stop_all) {
+            /* A cancel or hard stop here must never leave the worker alive;
+             * case_cleanup() stops and joins it before this case returns. */
+            (void)case_cleanup(&rt, "preview-cancel-anchor-wait");
+            return g_stop_all ? CASE_ABORT : CASE_PREVIEW_CANCEL;
+        }
+        g_preview_origin_us = g_preview_audio_anchor_valid
+                                  ? g_preview_audio_anchor_us
+                                  : preview_now_us();
+        g_preview_origin_anchor = g_preview_audio_anchor_valid ? 1 : 0;
+        g_preview_nominal_us = 0u;
+        g_preview_last_interval_us = 0u;
+        g_preview_presented = 0;
+        log_printf("PREVIEW clock-basis basis=%s origin_us=%llu "
+                   "anchor_valid=%d tag_order=unverified_for_pixels "
+                   "playback_latency_unknown=1\n",
+                   g_preview_origin_anchor ? "submission_wall_anchor"
+                                           : "monotonic_wall_fallback",
+                   (unsigned long long)g_preview_origin_us,
+                   g_preview_origin_anchor);
     }
     feed_t0 = (uint64_t)sceKernelGetSystemTimeWide();
 
@@ -2202,7 +2541,20 @@ static CaseResult case_run(const CasePlan *plan, MovieStore *store)
             }
             return CASE_PREVIEW_CANCEL;
         }
-        fr = feed_one(&rt, store, g_es_buf, i);
+        {
+            uint64_t feed_call_t0 =
+                plan->preview ? preview_now_us() : 0u;
+
+            fr = feed_one(&rt, store, g_es_buf, i);
+            if (plan->preview) {
+                uint64_t feed_call_t1 = preview_now_us();
+
+                if (feed_call_t1 >= feed_call_t0) {
+                    g_preview_pacing.feed_wall_us +=
+                        feed_call_t1 - feed_call_t0;
+                }
+            }
+        }
         if (fr == FEED_ABORT) {
             (void)case_cleanup(&rt, "feed-abort");
             g_stop_all = 1;
@@ -2221,7 +2573,7 @@ static CaseResult case_run(const CasePlan *plan, MovieStore *store)
             break;
         }
         if (i == 0u || i + 1u == g_expected_count ||
-            (i % 32u) == 0u) {
+            (plan->preview ? (i % 64u) == 0u : (i % 32u) == 0u)) {
             log_printf("HEARTBEAT case=%s au=%u out=%u normal=%u zero=%u "
                        "stop=%u stream_complete=%d elapsed_us=%llu\n",
                        plan->name, (unsigned int)i,
@@ -2277,12 +2629,16 @@ static CaseResult case_run(const CasePlan *plan, MovieStore *store)
 
     if (plan->preview) {
         if (stream_complete) {
-            AvcProbeAudioResult audio_result = avc_probe_audio_finish();
+            AvcProbeAudioResult audio_result =
+                avc_probe_audio_finish(preview_poll_start, NULL);
 
-            if (audio_result != AVC_PROBE_AUDIO_OK) {
+            if (audio_result == AVC_PROBE_AUDIO_CANCELLED) {
+                rt.preview_cancel = 1;
+                g_preview_cancel = 1;
+            } else if (audio_result != AVC_PROBE_AUDIO_OK) {
                 log_printf("PREVIEW audio=unavailable sync=none "
                            "reason=audio_unavailable stage=finish "
-                           "result=%d owner=process_exit\n",
+                           "result=%d owner=shutdown\n",
                            (int)audio_result);
                 avc_probe_audio_cancel("audio-finish-failed");
             }
@@ -2292,6 +2648,15 @@ static CaseResult case_run(const CasePlan *plan, MovieStore *store)
             avc_probe_audio_cancel("stream-incomplete");
         }
         preview_pacing_summary();
+        if (rt.preview_cancel) {
+            int preview_clean = case_cleanup(&rt, "preview-cancel");
+
+            if (!preview_clean) {
+                g_stop_all = 1;
+                return CASE_ABORT;
+            }
+            return CASE_PREVIEW_CANCEL;
+        }
     }
 
     measured = meas_finish(&rt.meas, plan->name);
@@ -2346,7 +2711,7 @@ static CaseResult case_run(const CasePlan *plan, MovieStore *store)
     return measured ? CASE_PASS : CASE_MEAS_FAIL;
 }
 
-static int preview_run(MovieStore *store)
+static int preview_run(MovieStore *store, const char *directory)
 {
     int rc;
     int outcome = 0;
@@ -2401,7 +2766,7 @@ static int preview_run(MovieStore *store)
     }
     {
         AvcProbeAudioResult audio_start_result =
-            avc_probe_audio_start(store, preview_video_log);
+            avc_probe_audio_start(directory, preview_video_log);
 
         log_printf("PREVIEW audio-start result=%d available=%d "
                    "owner=process_exit no_early_close=1\n",
@@ -2426,10 +2791,13 @@ static int preview_run(MovieStore *store)
         return 2;
     }
     log_printf("PREVIEW start mode=sync_loop_first_one_clip audio=%s sync=%s%s "
+               "sync_basis=submission_wall_anchor "
+               "playback_latency_unknown=1 "
+               "tag_order=unverified_for_pixels "
                "format_claim=not_visually_confirmed "
                "source=movie05 probe_only=1 latency_claim=none\n",
                avc_probe_audio_available() ? "active" : "unavailable",
-               avc_probe_audio_available() ? "audio_clock" : "none",
+               avc_probe_audio_available() ? "submission_wall_anchor" : "none",
                avc_probe_audio_available() ? ""
                                           : " reason=audio_unavailable");
     for (;;) {
@@ -2440,6 +2808,7 @@ static int preview_run(MovieStore *store)
             break;
         }
         cr = case_run(&g_preview_plan, store);
+        (void)log_flush_batch();
         if (cr == CASE_PREVIEW_CANCEL) {
             outcome = 0;
             break;
@@ -2501,14 +2870,22 @@ static int preview_run(MovieStore *store)
     if (g_stop_all) {
         outcome = 2;
     }
-    if (outcome != 0 && !g_preview_cancel) {
-        avc_probe_audio_cancel("preview-abort");
+    if (g_preview_cancel || outcome != 0) {
+        avc_probe_audio_cancel(g_preview_cancel ? "preview-START-cancel"
+                                                : "preview-abort");
     }
+    /* The preview batch ends here: flush the tail before ABC switches back to
+     * its original per-AU direct/batch behavior. */
+    g_log_batch_active = 0;
+    (void)log_flush_batch();
     log_printf("PREVIEW stop outcome=%d loops=%u frames=%u tagged=%u "
                "fallback=%u cancel=%d cancelled=%d measure_fail=%d "
                "ctrl_rc=0x%08X gpu_rc=0x%08X audio_available=%d "
                "audio_written_samples=%llu audio_written_us=%llu "
-               "audio_blocks=%u audio_aus=%u next=abc_measure\n",
+               "audio_blocks=%u audio_aus=%u "
+               "tag_order=unverified_for_pixels "
+               "sync_basis=submission_wall_anchor "
+               "playback_latency_unknown=1 next=abc_measure\n",
                outcome, (unsigned int)g_preview_loops,
                (unsigned int)g_preview_frames,
                (unsigned int)g_preview_tagged,
@@ -2567,7 +2944,7 @@ int main(void)
     if (log_open_exclusive() != 0) {
         return 1;
     }
-    log_printf("PROBE mhgu-avc-abi-probe-v12 started\n");
+    log_printf("PROBE mhgu-avc-abi-probe-v13 started\n");
     log_printf("BOUNDARY matrix_display_enabled=1 visual_confirm=none "
                "display_only_in_sync_loop=1 abc_display=off "
                "phase_order=sync_loop_first_abc_after "
@@ -2575,13 +2952,19 @@ int main(void)
                "gxm_coexist_sync_loop_first=1 "
                "abc_probe_params_kept=1 gxm_owners_until_process_exit=1 "
                "audio=public_SceAudioOut_MAIN_plus_AAC_LC "
+               "audio_worker=dedicated_pthread "
+               "sync_basis=submission_wall_anchor "
+               "playback_latency_unknown=1 "
+               "tag_order=unverified_for_pixels "
                "audio_only_in_sync_loop=1 no_romfs no_mp4 "
                "no_aot no_gid no_interpreter no_guest_call "
                "no_production_ready no_game_menu no_cg_claim "
                "no_fps_claim no_sync_accuracy_claim\n");
     log_printf("LOG exclusive_create=1 truncate=0 path=%s\n",
                PROBE_LOG_PATH);
-    log_printf("LOG batch=1 buffer_bytes=%u flush=after_each_fed_au "
+    log_printf("LOG batch=1 buffer_bytes=%u "
+               "flush=full_batch_or_1s_or_phase_end "
+               "preview_no_per_au_flush=1 abc_per_au_unchanged=1 "
                "direct_fallback=1 full_buffer_early_flush=1 "
                "manual_exit_ram_tail_may_be_lost=1\n",
                (unsigned int)PROBE_LOG_BATCH_BYTES);
@@ -2694,7 +3077,7 @@ int main(void)
                "v9_log_missing=AUDIO_gate_PREVIEW_SUMMARY "
                "v8_case_a_cap1_device=PASS expected1535=output1535 "
                "normal1533 stop2 no_duplicate_missing=1\n");
-    preview_outcome = preview_run(store);
+    preview_outcome = preview_run(store, directory);
     g_phase_abc = 1;
     log_printf("PHASE sync_loop_done outcome=%d cancelled=%d "
                "next=abc_measure display=off abc_display=measure_only "
@@ -2827,7 +3210,10 @@ out:
                "tagged=%u fallback=%u cancel=%d measure_fail=%d "
                "ctrl_rc=0x%08X gpu_rc=0x%08X audio_available=%d "
                "audio_written_samples=%llu audio_written_us=%llu "
-               "audio_blocks=%u audio_aus=%u\n",
+               "audio_blocks=%u audio_aus=%u "
+               "tag_order=unverified_for_pixels "
+               "sync_basis=submission_wall_anchor "
+               "playback_latency_unknown=1\n",
                g_preview_started, g_preview_attempted,
                (unsigned int)g_preview_loops,
                (unsigned int)g_preview_frames,

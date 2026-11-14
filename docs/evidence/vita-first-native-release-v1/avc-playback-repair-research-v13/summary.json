@@ -1,0 +1,33 @@
+{
+  "reports": [
+    {
+      "source": "/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts/243f3b8e-b3dc-49fd-94d4-3ce59c9fa1f8_heavy_output.md",
+      "copy": "aac-abi-readonly.md",
+      "sha256": "66d06ba73cb859f087170cb4480d205d8224427b1107f99b307144f6de15cb7d"
+    },
+    {
+      "source": "/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts/e45986c2-6dbf-40f1-a89e-0b3021dcb4af_heavy_output.md",
+      "copy": "playback-readonly.md",
+      "sha256": "4783a240e4adaa36c8b4e22501d0c7b6784567d2154a0d9935299b5ae79a8a26"
+    },
+    {
+      "source": "/root/.pi/agent/sessions/--root-MHGU-Vita--/subagent-artifacts/d28eb8e0-b3a3-4681-a606-7321a569dddb_heavy_output.md",
+      "copy": "v12-audit-readonly.md",
+      "sha256": "390edad87abdb267b90b38807f012e75ea85f48c6df2cc4c49d1c30e192d8acf"
+    }
+  ],
+  "publicSource": {
+    "path": "docs/evidence/vita-first-native-release-v1/avc-public-drain-v1/wiliwili-ffmpeg.patch",
+    "sha256": "2d38529d10c74560db3909cf8c2f3e359b128c04fb29f6dd0085770ed81cef6c",
+    "excerpt": "existing-fixed-client-create-alloc.txt",
+    "observed": "real client calls Create then sizes ES/PCM allocations using ctrl.maxEsSize/maxPcmSize"
+  },
+  "parentCorrections": [
+    "v11 and v12 five InfoAac values were not evidence of mismatch; v12 actually records all five matching",
+    "output PTS tags following feed order do not prove the pixel buffers need B-frame reordering; no pixel reorder authorized by that evidence",
+    "about 10ms/frame is a residual including application work and logging, not a measured log cost; total wall time is near source duration",
+    "threaded audio clock is only submission wall anchor with unknown device latency, not an established played-sample clock"
+  ],
+  "plannedRepair": "SDK returned capacities with explicit application bounds, explicit map release before free, independent continuously-fed audio worker/store, reduced preview logs and absolute wall deadlines; ABC diagnostic semantics preserved",
+  "state": "implementation in progress; no build or device success claimed"
+}

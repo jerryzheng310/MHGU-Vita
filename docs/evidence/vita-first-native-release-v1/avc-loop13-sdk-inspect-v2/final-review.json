@@ -1,0 +1,25 @@
+{
+  "reports": [
+    {
+      "copy": "08469b32-76b4-4576-95f6-2d869876d7c9_heavy_output.md",
+      "sha256": "95edabf335dde8dae464149825f4781c2dd8d56bd0ad41ccc3d693d8130e3356"
+    },
+    {
+      "copy": "ad61f37f-617e-4da0-a765-207b6604d07c_heavy_output.md",
+      "sha256": "4df6395e40ab1186d2964d1ec948c2e7ad38ff7fe45a874bbff11f4c585fef29"
+    },
+    {
+      "copy": "3493723a-d131-461b-8792-e37baba797db_heavy_output.md",
+      "sha256": "61c538a9d8b82533b5d93894414b3cb84813280f4786f385d1ed5834eb75443a"
+    }
+  ],
+  "parentGateCheck": "five internal success vlog sites now before-format first8/every64; nonzero rc and latch mismatch/error logs retained; GPU publish order unchanged",
+  "ABC": "meas_add/meas_finish/slot_prepare/slot_guard_ok/slot_scan/stop_drain/plans/guard budget byte-identical to v12, expected_build differs only in truthful timing log description",
+  "retainedFailures": [
+    "sdk-v1 Werror unused globals",
+    "initial independent review BLOCK",
+    "final delta review BLOCK for five omitted inner success log sites",
+    "partial edits and static errors with fresh snapshots in before manifests"
+  ],
+  "noDeviceClaim": true
+}
