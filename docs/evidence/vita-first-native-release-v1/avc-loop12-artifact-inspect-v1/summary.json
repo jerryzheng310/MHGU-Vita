@@ -1,0 +1,70 @@
+{
+  "program": {
+    "path": "build/vita-vpk/avc-loop-probe-v12/MHGU-AVC-LoopProbe12.vpk",
+    "bytes": 115125,
+    "sha256": "8e9eb002e8c29c64e08e996784255277bf4b051415671e684a0c180cd015f372"
+  },
+  "elf": {
+    "bytes": 301576,
+    "path": "/root/MHGU-Vita/build/vita-avc-abi-probe-v12/sdk-v2/mhgu-avc-abi-probe-v12.elf",
+    "sha256": "bd8faefce9c5cd35baa3ccb67a6b5b913428923283f60d0b8b577ee25982e40b"
+  },
+  "resources": {
+    "path": "build/vita-first-native-release-v1/avc-abi-probe-assets-v1/MHGU-AVC-ABI-Probe01-Resources.zip",
+    "bytes": 24501758,
+    "sha256": "d77b0cd799edd1fa62015f36a07d848321336846616a0eadf748e828ca526bd3"
+  },
+  "resourcesUnchanged": true,
+  "root": "ux0:/data/mhxx/data/native/probe-avc-v1",
+  "log": "ux0:/data/mhxx/avc-abi-probe-v12.log",
+  "titleID": "MHGU00071",
+  "title": "MHGU Vita AVC Probe0012",
+  "otherSfoBytesUnchanged": true,
+  "sdkObjects": 8,
+  "compileAndLinkRc": 0,
+  "compilerWarnings": 0,
+  "changes": {
+    "aacCreateCheck": "after a successful Create only wordLength, maxEsSize and maxPcmSize are asserted; the five SceAudiodecInfoAac words are recorded in NativeAacStatus.info_at_create and logged, never fatal, and stream consistency is checked after Decode and fails only on a conflicting non-zero report",
+    "directTexture": "the presenter maps the caller payload once with SCE_GXM_MEMORY_ATTRIB_READ and builds the LINEAR_STRIDED texture on it, so the per-frame 2088960-byte copy leaves the path; the copied-staging route stays as an explicit fallback that always logs its reason and real rc, and a frame never mixes both",
+    "timing": "present is split into copy_us, draw_us, finish_us and latch_us, logged per frame for the first 8 frames, every 64 frames and at loop end, alongside the existing audio_output_us and video_decode_us",
+    "probeSideAddition": "the probe copies info_at_create into the persistent log as AUDIO aac-info because sceClibPrintf output is not readable on the device; recorded_only=1 gate=none"
+  },
+  "productionRebuild": {
+    "archive": "build/vita-aot-game/switch-1.4-v147",
+    "archiveRc": 0,
+    "productionLinkRc": 0,
+    "diagnosticLinkRc": 0,
+    "gamelibId": "7a0d2ff5f685605a",
+    "abi": {
+      "elf32": 418,
+      "v7": 418,
+      "vfp": 418
+    },
+    "productionElf": {
+      "path": "build/vita-aot-game/production-native-v147/mhgugame-native.elf",
+      "bytes": 159963564,
+      "sha256": "c32128676b521e0818b3bf7a1df5972a872c429d58448f79adc11227bdbf8ae9"
+    },
+    "diagnosticElf": {
+      "path": "build/vita-aot-game/diagnostic-scene-v147/mhgugame-native.elf",
+      "bytes": 19562188,
+      "sha256": "25cfc5422c02553817cd94ead0b0cdd0c74c235ddc628aa1e7617fd1cf774677"
+    },
+    "diagnosticUnchangedFromV145": true
+  },
+  "staleArtifacts": "build/vita-avc-abi-probe-v12/sdk-v1 predates the parent-authorized single probe-side edit and is retained; sdk-v2 plus self-v1 are delivered",
+  "deviations": [
+    {
+      "file": "multiple",
+      "issue": "worker delivered 37 hunks across 6 files as several targeted edits per file, self-reported",
+      "decision": "retained as recorded; fresh snapshots and final hashes are stored"
+    },
+    {
+      "file": "src/platform/vita/avc_probe_video.c",
+      "issue": "parent note: the direct path only accepts page-aligned whole-page payloads, which holds for the decoder output blocks (2088960 = 510 pages) and not for the 64-byte-aligned scratch, so the ABC display path keeps the copy fallback by design",
+      "decision": "verified in source, matches the logged path field"
+    }
+  ],
+  "notClaimed": "smooth playback, sound, sync correctness, drain, game readiness",
+  "PSVExecuted": false
+}

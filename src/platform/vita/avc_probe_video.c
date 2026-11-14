@@ -28,6 +28,14 @@
 #define AVC_PREVIEW_PROG_FS_OFFSET 512u
 #define AVC_PREVIEW_WAIT_SLICE_US 2000u
 
+/* v12 direct-texture path.  A caller frame payload is offered to
+ * sceGxmMapMemory only page-aligned and in whole pages: this is this leaf's own
+ * map-granularity precondition, not an SDK-published alignment constant.  At
+ * most this many distinct process-lifetime payload mappings are ever held; a
+ * further distinct payload keeps the copied-staging fallback. */
+#define AVC_PREVIEW_MAP_GRANULE 4096u
+#define AVC_PREVIEW_DIRECT_MAX 4u
+
 /* Fixed probe geometry: 960*4 == 3840 byte rows, 960*544*4 == 2088960
  * bytes, and one 2 MiB CDRAM scanout holds that coded frame. */
 static_assert(AVC_PROBE_VIDEO_STRIDE_BYTES == 3840u,
@@ -36,6 +44,8 @@ static_assert(AVC_PROBE_VIDEO_FRAME_BYTES == 2088960u,
               "coded 960x544 RGBA frame size changed");
 static_assert(AVC_PREVIEW_SCANOUT_BYTES >= AVC_PROBE_VIDEO_FRAME_BYTES,
               "one CDRAM scanout must hold the coded frame");
+static_assert((AVC_PROBE_VIDEO_FRAME_BYTES % AVC_PREVIEW_MAP_GRANULE) == 0u,
+              "direct-map length must be a whole number of map granules");
 
 typedef struct AvcPreviewBlock {
     SceUID uid;
@@ -46,6 +56,34 @@ typedef struct AvcPreviewBlock {
     int usse_mapped;
     int map_uncertain;
 } AvcPreviewBlock;
+
+/* One process-lifetime GPU-read mapping of a caller frame payload (v12).  It is
+ * created once per distinct pointer/length pair and released only by
+ * avc_probe_video_shutdown(). */
+typedef struct AvcPreviewDirectMap {
+    const void *payload;
+    uint32_t bytes;
+} AvcPreviewDirectMap;
+
+/* v12 present segment timing: real wall-clock spans of the four present stages,
+ * accumulated per presenter lifetime.  Observations only; they never feed an
+ * fps, latency or sync claim.  frames counts presents whose whole measurement
+ * had a valid clock. */
+typedef struct AvcPreviewSegmentTimes {
+    uint64_t copy_us;
+    uint64_t draw_us;
+    uint64_t finish_us;
+    uint64_t latch_us;
+    uint64_t total_us;
+    uint64_t copy_sum;
+    uint64_t draw_sum;
+    uint64_t finish_sum;
+    uint64_t latch_sum;
+    uint64_t total_sum;
+    uint32_t frames;
+    int clock_failed_logged;
+    int summary_logged;
+} AvcPreviewSegmentTimes;
 
 typedef struct AvcPreviewHostAlloc {
     unsigned char *base;
@@ -107,6 +145,10 @@ typedef struct AvcPreviewState {
     SceGxmVertexProgram *vp;
     SceGxmFragmentProgram *fp;
     SceGxmTexture tex;
+    SceGxmTexture direct_tex;       /* v12: built on the mapped caller payload */
+    const void *direct_tex_payload; /* non-NULL when direct_tex is usable */
+    int frame_direct;               /* this present uses only the direct path */
+    uint64_t scene_finish_us;       /* sceGxmFinish spans inside this present */
     SceGxmColorSurface color[AVC_PREVIEW_SCANOUT_COUNT];
     SceGxmDepthStencilSurface depth_disabled;
     SceGxmDepthStencilSurface depth;
@@ -135,6 +177,15 @@ typedef struct AvcPreviewState {
 } AvcPreviewState;
 
 static AvcPreviewState g_video;
+
+/* v12 direct-texture mappings are held for the process lifetime and unmapped
+ * only by avc_probe_video_shutdown().  They live outside g_video so the state
+ * reset in avc_probe_video_start() can never forget a mapping still held. */
+static AvcPreviewDirectMap g_direct_maps[AVC_PREVIEW_DIRECT_MAX];
+static unsigned int g_direct_map_count;
+
+/* v12 present segment timing; reset by avc_probe_video_start(). */
+static AvcPreviewSegmentTimes g_seg;
 
 /* The generated GXP headers are plain byte arrays with no alignment
  * guarantee.  In the v4 standalone ELF the real VS landed at 0x810112f6 and
@@ -200,6 +251,24 @@ static void avc_vlog(const char *fmt, ...)
     }
     /* The callback writes one complete line; this leaf never opens a log. */
     g_video.log_fn(buf);
+}
+
+/* v12 present segment timing helpers.  A negative or non-monotonic clock read
+ * is reported as clock_ok=0 and never converted into an invented duration. */
+static int64_t avc_now_us(void)
+{
+    return (int64_t)sceKernelGetSystemTimeWide();
+}
+
+static uint64_t avc_span_us(int64_t start, int64_t end, int *clock_ok)
+{
+    if (start < 0 || end < start) {
+        if (clock_ok != NULL) {
+            *clock_ok = 0;
+        }
+        return 0u;
+    }
+    return (uint64_t)(end - start);
 }
 
 static int avc_fail(const char *stage, int rc)
@@ -338,6 +407,138 @@ static void avc_host_free(void *user, void *mem)
     (void)mem;
 }
 
+/* Result of one v12 direct-texture attempt.  Every non-READY value is a real
+ * reason the caller logs before it takes the copied-staging fallback. */
+typedef enum AvcPreviewDirectReason {
+    AVC_PREVIEW_DIRECT_READY = 0,
+    AVC_PREVIEW_DIRECT_ALIGN = 1,
+    AVC_PREVIEW_DIRECT_TABLE_FULL = 2,
+    AVC_PREVIEW_DIRECT_MAP_FAILED = 3,
+    AVC_PREVIEW_DIRECT_TEX_INIT_FAILED = 4
+} AvcPreviewDirectReason;
+
+static const char *avc_direct_reason_name(int reason)
+{
+    switch (reason) {
+    case AVC_PREVIEW_DIRECT_ALIGN:
+        return "payload_not_page_aligned";
+    case AVC_PREVIEW_DIRECT_TABLE_FULL:
+        return "map_table_full";
+    case AVC_PREVIEW_DIRECT_MAP_FAILED:
+        return "gxm_map_failed";
+    case AVC_PREVIEW_DIRECT_TEX_INIT_FAILED:
+        return "texture_init_failed";
+    default:
+        return "unknown";
+    }
+}
+
+/* v12 direct texture path.
+ *
+ * The caller's frame payload is mapped once with SCE_GXM_MEMORY_ATTRIB_READ
+ * (GPU read only) and the LINEAR_STRIDED texture is built directly on that
+ * pointer, so the per-frame AVC_PROBE_VIDEO_FRAME_BYTES (2088960-byte) memcpy
+ * into the private staging block disappears from the present path.  The
+ * mapping is process-lifetime (see g_direct_maps) and avc_probe_video_shutdown()
+ * is its only unmap site; a later present with the same pointer/bytes reuses it
+ * without a second sceGxmMapMemory call.
+ *
+ * The live sync-loop caller passes one USER_MAIN_PHYCONT_NC_RW output block
+ * payload (avc_probe_main.c out0: block base + the 4096-byte leading guard,
+ * length 0x1FE000 = 510 pages, followed by the block's 4096-byte trailing
+ * guard), which is both page-aligned and a whole number of pages.  That is the
+ * local precondition checked below before any range is offered to
+ * sceGxmMapMemory; the trailing guard page is deliberately not mapped, and the
+ * last texture row ends exactly at the mapped end, just as the exact-size
+ * staging block already did.  The retained cached matrix scratch
+ * (g_frame_scratch, 64-byte-aligned .bss, and gated off by g_phase_abc anyway)
+ * can therefore never be offered here; it keeps the copied-staging path.  Being
+ * uncached PHYCONT memory is why the GPU sees the decoder's writes without a
+ * cache clean; no cache operation is performed or claimed here.
+ *
+ * Every failure is a real rc or a local precondition; nothing here reports a
+ * mapping or a texture it did not actually obtain. */
+static AvcPreviewDirectReason avc_direct_texture(const void *payload,
+                                                 uint32_t bytes, int *out_rc)
+{
+    AvcPreviewDirectMap *entry = NULL;
+    unsigned int i;
+    int rc;
+
+    if (out_rc != NULL) {
+        *out_rc = 0;
+    }
+    if (payload == NULL ||
+        ((uintptr_t)payload & (uintptr_t)(AVC_PREVIEW_MAP_GRANULE - 1u)) != 0u ||
+        (bytes & (AVC_PREVIEW_MAP_GRANULE - 1u)) != 0u) {
+        return AVC_PREVIEW_DIRECT_ALIGN;
+    }
+    for (i = 0u; i < g_direct_map_count; i++) {
+        if (g_direct_maps[i].payload == payload &&
+            g_direct_maps[i].bytes == bytes) {
+            entry = &g_direct_maps[i];
+            break;
+        }
+    }
+    if (entry == NULL) {
+        if (g_direct_map_count >= AVC_PREVIEW_DIRECT_MAX) {
+            return AVC_PREVIEW_DIRECT_TABLE_FULL;
+        }
+        entry = &g_direct_maps[g_direct_map_count];
+        rc = sceGxmMapMemory((void *)payload, (SceSize)bytes,
+                             SCE_GXM_MEMORY_ATTRIB_READ);
+        avc_vlog("PLAY direct-map payload=0x%08X bytes=%u attr=READ "
+                 "rc=0x%08X hold=process_lifetime unmap=shutdown",
+                 (unsigned int)(uintptr_t)payload, (unsigned int)bytes,
+                 (unsigned int)rc);
+        if (rc != 0) {
+            if (out_rc != NULL) {
+                *out_rc = rc;
+            }
+            return AVC_PREVIEW_DIRECT_MAP_FAILED;
+        }
+        entry->payload = payload;
+        entry->bytes = bytes;
+        g_direct_map_count++;
+    }
+    if (g_video.direct_tex_payload != payload) {
+        memset(&g_video.direct_tex, 0, sizeof g_video.direct_tex);
+        rc = sceGxmTextureInitLinearStrided(
+            &g_video.direct_tex, payload,
+            SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, AVC_PROBE_VIDEO_WIDTH,
+            AVC_PROBE_VIDEO_HEIGHT, AVC_PROBE_VIDEO_STRIDE_BYTES);
+        avc_vlog("PLAY direct-texture-init payload=0x%08X "
+                 "format=U8U8U8U8_ABGR coded=960x544 stride_bytes=3840 "
+                 "texture_bytes=%u rc=0x%08X",
+                 (unsigned int)(uintptr_t)payload,
+                 (unsigned int)AVC_PROBE_VIDEO_FRAME_BYTES,
+                 (unsigned int)rc);
+        if (rc != 0) {
+            if (out_rc != NULL) {
+                *out_rc = rc;
+            }
+            return AVC_PREVIEW_DIRECT_TEX_INIT_FAILED;
+        }
+        g_video.direct_tex_payload = payload;
+        /* Same non-fatal sampler parity as the staging texture in start(): a
+         * failed mode is logged with its real rc, not turned into a
+         * texture-init failure and not claimed as a complete sampler setup. */
+        rc = sceGxmTextureSetMagFilter(&g_video.direct_tex,
+                                       SCE_GXM_TEXTURE_FILTER_POINT);
+        avc_vlog("PLAY direct-texture mag rc=0x%08X fatal=0 continue=1 "
+                 "sampler_state=partial", (unsigned int)rc);
+        rc = sceGxmTextureSetUAddrMode(&g_video.direct_tex,
+                                       SCE_GXM_TEXTURE_ADDR_CLAMP);
+        avc_vlog("PLAY direct-texture uaddr rc=0x%08X fatal=0 continue=1 "
+                 "sampler_state=partial", (unsigned int)rc);
+        rc = sceGxmTextureSetVAddrMode(&g_video.direct_tex,
+                                       SCE_GXM_TEXTURE_ADDR_CLAMP);
+        avc_vlog("PLAY direct-texture vaddr rc=0x%08X fatal=0 continue=1 "
+                 "sampler_state=partial", (unsigned int)rc);
+    }
+    return AVC_PREVIEW_DIRECT_READY;
+}
+
 /* One complete scene for one texture mode.  The texture object is rebuilt
  * during the ladder and then reused; the caller decides whether the result is
  * publishable.  A real failure keeps the original scene-abort log and never
@@ -356,11 +557,14 @@ static int avc_scene_draw(unsigned int draw, int tex_mode, int depth_mode,
     SceGxmTexture other_tex;
     SceGxmTexture *tex = &g_video.tex;
     const void *tex_data = g_video.staging.base;
+    int prebuilt_direct = 0;
     void *vbuf = NULL;
     void *fbuf = NULL;
     const char *stage = "texture-init";
     int end_rc = 0;
     int rc;
+    int64_t finish_t0;
+    int64_t finish_t1;
 
     if (out_stage != NULL) {
         *out_stage = stage;
@@ -378,8 +582,30 @@ static int avc_scene_draw(unsigned int draw, int tex_mode, int depth_mode,
             tex = &other_tex;
             tex_data = g_video.scanout[draw ^ 1u].base;
             need_init = 1;
+        } else if (g_video.frame_direct &&
+                   tex_mode == AVC_PREVIEW_TEX_V1_STRIDED) {
+            /* v12: avc_direct_texture() already mapped the caller's payload and
+             * built this LINEAR_STRIDED object on it for the whole present, so
+             * every draw of this frame samples the same direct texture.  The
+             * staging copy is not consulted here, and avc_probe_video_present()
+             * has already chosen one path for the whole frame.  V3/V4 and the
+             * no-texture mode keep their original storage; avc_ladder_run() can
+             * only adopt V1_STRIDED, so a direct frame never mixes both. */
+            tex = &g_video.direct_tex;
+            tex_data = g_video.direct_tex_payload;
+            need_init = 0;
+            prebuilt_direct = 1;
         }
-        if (need_init) {
+        if (prebuilt_direct) {
+            if (trace) {
+                avc_vlog("PLAY ladder texture mode=linear-strided "
+                         "data=0x%08X path=direct_texture prebuilt=1 "
+                         "texture_bytes=%u stride=%u mip=1",
+                         (unsigned int)(uintptr_t)tex_data,
+                         (unsigned int)AVC_PROBE_VIDEO_FRAME_BYTES,
+                         (unsigned int)AVC_PROBE_VIDEO_STRIDE_BYTES);
+            }
+        } else if (need_init) {
             memset(tex, 0, sizeof *tex);
             if (linear) {
                 rc = sceGxmTextureInitLinear(
@@ -611,7 +837,15 @@ static int avc_scene_draw(unsigned int draw, int tex_mode, int depth_mode,
     if (rc != 0) {
         return rc;
     }
+    /* v12: the finish span of this scene is accumulated so avc_probe_video_present()
+     * can report finish_us separately from draw_us.  A failed clock read adds
+     * nothing rather than inventing a duration. */
+    finish_t0 = avc_now_us();
     sceGxmFinish(g_video.ctx);
+    finish_t1 = avc_now_us();
+    if (finish_t0 >= 0 && finish_t1 >= finish_t0) {
+        g_video.scene_finish_us += (uint64_t)(finish_t1 - finish_t0);
+    }
     if (trace) {
         avc_vlog("PLAY ladder gpu-finish scanout=%u rc=void", draw);
     }
@@ -737,6 +971,7 @@ int avc_probe_video_start(AvcProbeVideoLogFn log_fn)
     }
 
     memset(&g_video, 0, sizeof g_video);
+    memset(&g_seg, 0, sizeof g_seg);
     g_video.log_fn = log_fn;
     g_video.last_rc = 0;
     avc_vlog("PLAY start coded=%ux%u visible=%ux%u stride_bytes=%u "
@@ -1248,7 +1483,15 @@ int avc_probe_video_start(AvcProbeVideoLogFn log_fn)
              "bytes=ABGR evidence=public-Moonlight-RGBA0-to-GxmABGR "
              "visually_confirmed=0 not_claimed_proven=1");
     avc_vlog("PLAY staging=USER_RW_UNCACHE gxm_map=READ bytes=%u "
-             "decoder_gpu_map=0 cpu_decode=0 cpu_csc=0 cpu_scale=0",
+             "fallback_only=1 direct=caller_payload_gpu_read "
+             "cpu_decode=0 cpu_csc=0 cpu_scale=0",
+             (unsigned int)AVC_PROBE_VIDEO_FRAME_BYTES);
+    avc_vlog("PLAY present-path policy=direct_texture_first "
+             "fallback=copied_staging map_attr=READ "
+             "map_hold=process_lifetime unmap=shutdown "
+             "direct_texture_bytes=%u staging_fallback_bytes=%u "
+             "staging_copy_when_mapped=0 per_frame_gpu_finish=1",
+             (unsigned int)AVC_PROBE_VIDEO_FRAME_BYTES,
              (unsigned int)AVC_PROBE_VIDEO_FRAME_BYTES);
     avc_vlog("PLAY cache-contract gpu_visible=0x0C208060(="
              "SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,unchanged_from_v7) "
@@ -1337,12 +1580,96 @@ static int avc_ladder_run(unsigned int draw)
     return avc_fail("ladder", last_rc);
 }
 
+/* v12: one line per present for the first eight frames and for every 64th
+ * frame, plus a running summary at each 64-frame boundary.  Real wall-clock
+ * spans of copy/draw/finish/latch only; they never feed an fps, latency or sync
+ * claim.  g_seg frames/sums only include presents whose clock was valid. */
+static void avc_seg_log(uint32_t frame_no, const char *path, int clock_ok)
+{
+    if (frame_no <= 8u || (frame_no % 64u) == 0u) {
+        avc_vlog("PLAY present-segments frame=%u path=%s copy_us=%llu "
+                 "draw_us=%llu finish_us=%llu latch_us=%llu total_us=%llu "
+                 "clock_valid=%d",
+                 (unsigned int)frame_no, path != NULL ? path : "unknown",
+                 (unsigned long long)g_seg.copy_us,
+                 (unsigned long long)g_seg.draw_us,
+                 (unsigned long long)g_seg.finish_us,
+                 (unsigned long long)g_seg.latch_us,
+                 (unsigned long long)g_seg.total_us, clock_ok);
+    }
+    if ((frame_no % 64u) != 0u || g_seg.frames == 0u) {
+        return;
+    }
+    avc_vlog("PLAY present-segments-64 frame=%u frames=%u copy_us=%llu "
+             "draw_us=%llu finish_us=%llu latch_us=%llu total_us=%llu "
+             "avg_copy_us=%llu avg_draw_us=%llu avg_finish_us=%llu "
+             "avg_latch_us=%llu avg_total_us=%llu clock_valid=%d "
+             "sync_claim=none fps_claim=none",
+             (unsigned int)frame_no, (unsigned int)g_seg.frames,
+             (unsigned long long)g_seg.copy_sum,
+             (unsigned long long)g_seg.draw_sum,
+             (unsigned long long)g_seg.finish_sum,
+             (unsigned long long)g_seg.latch_sum,
+             (unsigned long long)g_seg.total_sum,
+             (unsigned long long)(g_seg.copy_sum / g_seg.frames),
+             (unsigned long long)(g_seg.draw_sum / g_seg.frames),
+             (unsigned long long)(g_seg.finish_sum / g_seg.frames),
+             (unsigned long long)(g_seg.latch_sum / g_seg.frames),
+             (unsigned long long)(g_seg.total_sum / g_seg.frames),
+             clock_ok);
+}
+
+/* v12 loop-end summary.  finish() is the preview loop's end point; shutdown()
+ * calls the same helper so a start-failed path still reports whatever frames
+ * were measured.  Logged at most once per presenter lifetime. */
+static void avc_seg_summary(const char *why)
+{
+    if (g_seg.summary_logged || g_seg.frames == 0u) {
+        return;
+    }
+    g_seg.summary_logged = 1;
+    avc_vlog("PLAY present-segments-summary why=%s frames=%u presents=%u "
+             "copy_us=%llu draw_us=%llu finish_us=%llu latch_us=%llu "
+             "total_us=%llu avg_copy_us=%llu avg_draw_us=%llu "
+             "avg_finish_us=%llu avg_latch_us=%llu avg_total_us=%llu "
+             "clock_failed=%d sync_claim=none fps_claim=none",
+             why != NULL ? why : "unspecified",
+             (unsigned int)g_seg.frames, (unsigned int)g_video.frames,
+             (unsigned long long)g_seg.copy_sum,
+             (unsigned long long)g_seg.draw_sum,
+             (unsigned long long)g_seg.finish_sum,
+             (unsigned long long)g_seg.latch_sum,
+             (unsigned long long)g_seg.total_sum,
+             (unsigned long long)(g_seg.copy_sum / g_seg.frames),
+             (unsigned long long)(g_seg.draw_sum / g_seg.frames),
+             (unsigned long long)(g_seg.finish_sum / g_seg.frames),
+             (unsigned long long)(g_seg.latch_sum / g_seg.frames),
+             (unsigned long long)(g_seg.total_sum / g_seg.frames),
+             g_seg.clock_failed_logged);
+}
+
 int avc_probe_video_present(const void *rgba, uint32_t bytes)
 {
+    const char *path;
     unsigned int draw;
     const char *stage = NULL;
     int end_rc = 0;
     int rc;
+    int want_direct;
+    int direct_reason = AVC_PREVIEW_DIRECT_ALIGN;
+    int direct_rc = 0;
+    int clock_ok = 1;
+    int64_t t_copy0;
+    int64_t t_copy1;
+    int64_t t_draw1;
+    int64_t t_latch0;
+    int64_t t_latch1;
+    uint64_t copy_us;
+    uint64_t draw_us;
+    uint64_t finish_us;
+    uint64_t latch_us;
+    uint64_t total_us;
+    uint32_t frame_no;
 
     if (!g_video.started || g_video.failed) {
         if (g_video.failed) {
@@ -1358,45 +1685,134 @@ int avc_probe_video_present(const void *rgba, uint32_t bytes)
         return AVC_PROBE_VIDEO_ERR_INPUT;
     }
 
-    /* Any previous present ended in sceGxmFinish(), so this CPU upload is the
-     * first write after the GPU finished reading the previous staging contents.
-     * On the first call there is no previous GPU read.  It is a normal memory
-     * copy, never a decoder-buffer GPU map. */
-    memcpy(g_video.staging.base, rgba, (size_t)bytes);
-    avc_vlog("PLAY upload bytes=%u previous_gpu_finish=%d "
-             "staging_gpu_read=0",
-             (unsigned int)bytes, g_video.finished);
+    /* v12: choose exactly one texture path for this whole frame.  The direct
+     * texture is a LINEAR_STRIDED object built on the mapped caller payload;
+     * the copied-staging path is the explicit fallback.  Once the ladder has
+     * adopted a variant, only V1_STRIDED -- the mode avc_ladder_run() can adopt
+     * and the mode the direct texture implements -- is served directly. */
+    want_direct = g_video.ladder_done
+                      ? (g_video.tex_variant == AVC_PREVIEW_TEX_V1_STRIDED)
+                      : 1;
+    g_video.frame_direct = 0;
+    g_video.scene_finish_us = 0u;
+    t_copy0 = avc_now_us();
+    if (want_direct) {
+        direct_reason = (int)avc_direct_texture(rgba, bytes, &direct_rc);
+    }
+    if (want_direct && direct_reason == (int)AVC_PREVIEW_DIRECT_READY) {
+        g_video.frame_direct = 1;
+        path = "direct_texture";
+        avc_vlog("PLAY frame-path frame_next=%u path=direct_texture "
+                 "payload=0x%08X bytes=%u gpu_map=READ staging_copy_bytes=0",
+                 (unsigned int)(g_video.frames + 1u),
+                 (unsigned int)(uintptr_t)rgba, (unsigned int)bytes);
+    } else {
+        path = "copied_staging";
+        if (!want_direct) {
+            avc_vlog("PLAY frame-path frame_next=%u path=copied_staging "
+                     "reason=adopted_variant_is_not_v1_strided "
+                     "payload=0x%08X bytes=%u",
+                     (unsigned int)(g_video.frames + 1u),
+                     (unsigned int)(uintptr_t)rgba, (unsigned int)bytes);
+        } else {
+            avc_vlog("PLAY frame-path frame_next=%u path=copied_staging "
+                     "reason=%s rc=0x%08X sdk_rc_valid=%d "
+                     "payload=0x%08X bytes=%u direct_failed=1",
+                     (unsigned int)(g_video.frames + 1u),
+                     avc_direct_reason_name(direct_reason),
+                     (unsigned int)direct_rc,
+                     (direct_reason == (int)AVC_PREVIEW_DIRECT_MAP_FAILED ||
+                      direct_reason ==
+                          (int)AVC_PREVIEW_DIRECT_TEX_INIT_FAILED)
+                         ? 1
+                         : 0,
+                     (unsigned int)(uintptr_t)rgba, (unsigned int)bytes);
+        }
+        /* Any previous present ended in sceGxmFinish(), so this CPU upload is
+         * the first write after the GPU finished reading the previous staging
+         * contents.  On the first call there is no previous GPU read.  It is a
+         * normal memory copy into the private staging block; a map/texture
+         * failure above never reaches this branch as a success. */
+        memcpy(g_video.staging.base, rgba, (size_t)bytes);
+        avc_vlog("PLAY upload bytes=%u previous_gpu_finish=%d "
+                 "staging_gpu_read=0",
+                 (unsigned int)bytes, g_video.finished);
+    }
+    t_copy1 = avc_now_us();
+    copy_us = avc_span_us(t_copy0, t_copy1, &clock_ok);
 
     draw = g_video.front_valid ? (g_video.front ^ 1u) : 0u;
     if (!g_video.ladder_done) {
         rc = avc_ladder_run(draw);
         if (rc != AVC_PROBE_VIDEO_OK) {
+            g_video.frame_direct = 0;
             return rc;
         }
     } else {
         if (g_video.tex_variant != AVC_PREVIEW_TEX_V1_STRIDED &&
             g_video.tex_variant != AVC_PREVIEW_TEX_V3_LINEAR) {
             g_video.local_failure = 1;
+            g_video.frame_direct = 0;
             return avc_fail("adopted-variant", 0);
         }
         rc = avc_scene_draw(draw, g_video.tex_variant, g_video.depth_mode, 0,
                             0, &stage, &end_rc);
         if (rc != 0) {
+            g_video.frame_direct = 0;
             return avc_fail(stage, rc);
         }
     }
+    t_draw1 = avc_now_us();
+    finish_us = g_video.scene_finish_us;
+    draw_us = avc_span_us(t_copy1, t_draw1, &clock_ok);
+    if (draw_us >= finish_us) {
+        draw_us -= finish_us;
+    } else {
+        draw_us = 0u;
+        finish_us = 0u;
+        clock_ok = 0;
+    }
 
     g_video.finished = 1;
-    avc_vlog("PLAY gpu-finish scanout=%u before-publish=1", draw);
+    avc_vlog("PLAY gpu-finish scanout=%u before-publish=1 path=%s", draw,
+             path);
+    t_latch0 = avc_now_us();
     rc = avc_publish(draw);
     if (rc != AVC_PROBE_VIDEO_OK) {
+        g_video.frame_direct = 0;
         return rc;
     }
+    t_latch1 = avc_now_us();
+    latch_us = avc_span_us(t_latch0, t_latch1, &clock_ok);
+    total_us = avc_span_us(t_copy0, t_latch1, &clock_ok);
+
     g_video.front = draw;
     g_video.front_valid = 1;
     g_video.frames++;
+    frame_no = g_video.frames;
+
+    if (!clock_ok && !g_seg.clock_failed_logged) {
+        g_seg.clock_failed_logged = 1;
+        avc_vlog("PLAY segment-timing clock-failed clock_valid=0 "
+                 "source=sceKernelGetSystemTimeWide no_invented_duration=1");
+    }
+    g_seg.copy_us = copy_us;
+    g_seg.draw_us = draw_us;
+    g_seg.finish_us = finish_us;
+    g_seg.latch_us = latch_us;
+    g_seg.total_us = total_us;
+    if (clock_ok) {
+        g_seg.frames++;
+        g_seg.copy_sum += copy_us;
+        g_seg.draw_sum += draw_us;
+        g_seg.finish_sum += finish_us;
+        g_seg.latch_sum += latch_us;
+        g_seg.total_sum += total_us;
+    }
+    avc_seg_log(frame_no, path, clock_ok);
     avc_vlog("PLAY frame=%u scanout=%u shown=1 next_back=%u",
              (unsigned int)g_video.frames, draw, draw ^ 1u);
+    g_video.frame_direct = 0;
     return AVC_PROBE_VIDEO_OK;
 }
 
@@ -1467,22 +1883,65 @@ int avc_probe_video_finish(void)
     sceGxmFinish(g_video.ctx);
     g_video.finished = 1;
     avc_vlog("PLAY finish gpu_idle=1 frames=%u", (unsigned int)g_video.frames);
+    /* v12: the preview loop's end point, so this is where the present segment
+     * summary is reported (the call is idempotent within the lifetime). */
+    avc_seg_summary("loop-finish");
     return AVC_PROBE_VIDEO_OK;
 }
 
 void avc_probe_video_shutdown(const char *reason)
 {
+    unsigned int i;
+
     if (g_video.shutdown_logged) {
         return;
     }
     g_video.shutdown_logged = 1;
     avc_vlog("PLAY shutdown reason=%s gpu_finished=%d",
              reason != NULL ? reason : "unspecified", g_video.finished);
+    avc_seg_summary("shutdown");
+    /* v12: the only unmap site for the process-lifetime direct mappings.  Each
+     * call keeps its real rc; a failure is logged as a retained mapping and
+     * never as a successful unmap.  avc_probe_main.c frees the out0 memblock in
+     * case_cleanup() before this shutdown runs, so the mapped payload may
+     * already be gone; the rc below stays authoritative either way. */
+    for (i = 0u; i < g_direct_map_count; i++) {
+        int rc;
+
+        rc = sceGxmUnmapMemory((void *)g_direct_maps[i].payload);
+        avc_vlog("PLAY direct-unmap index=%u payload=0x%08X bytes=%u "
+                 "rc=0x%08X retained=%d",
+                 i, (unsigned int)(uintptr_t)g_direct_maps[i].payload,
+                 (unsigned int)g_direct_maps[i].bytes, (unsigned int)rc,
+                 rc != 0 ? 1 : 0);
+        if (rc == 0) {
+            g_direct_maps[i].payload = NULL;
+            g_direct_maps[i].bytes = 0u;
+        }
+    }
+    if (g_direct_map_count > 0u) {
+        unsigned int mapped = g_direct_map_count;
+        unsigned int kept = 0u;
+
+        for (i = 0u; i < mapped; i++) {
+            if (g_direct_maps[i].payload != NULL) {
+                if (kept != i) {
+                    g_direct_maps[kept] = g_direct_maps[i];
+                }
+                kept++;
+            }
+        }
+        g_direct_map_count = kept;
+        avc_vlog("PLAY direct-unmap-summary mapped_at_shutdown=%u "
+                 "retained=%u no_lcd_withdraw_claim=1",
+                 mapped, kept);
+    }
+    g_video.direct_tex_payload = NULL;
     avc_vlog("PLAY retained_to_process_exit scanout0_uid=%d scanout1_uid=%d "
              "scanout_mapped=%d/%d context_borrowed=%d ctx=0x%08X "
              "staging_uid=%d staging_mapped=%d verts_uid=%d ubuf_uid=%d "
              "vusse_uid=%d fusse_uid=%d depth_uid=%d depth_mapped=%d "
-             "prog_uid=%d prog_mapped=%d "
+             "prog_uid=%d prog_mapped=%d direct_maps=%u "
              "depth_real=%d patcher=0x%08X rt=0x%08X "
              "not_freed=1 no_lcd_withdraw_claim=1",
              (int)g_video.scanout[0].uid, (int)g_video.scanout[1].uid,
@@ -1493,7 +1952,7 @@ void avc_probe_video_shutdown(const char *reason)
              (int)g_video.ubuf.uid, (int)g_video.vusse.uid,
              (int)g_video.fusse.uid, (int)g_video.depth_mem.uid,
              g_video.depth_mem.mapped, (int)g_video.prog_mem.uid,
-             g_video.prog_mem.mapped, g_video.depth_real,
+             g_video.prog_mem.mapped, g_direct_map_count, g_video.depth_real,
              (unsigned int)(uintptr_t)g_video.patcher,
              (unsigned int)(uintptr_t)g_video.rt);
     avc_vlog("PLAY retained-owned scanout0=%d scanout1=%d staging=%d "

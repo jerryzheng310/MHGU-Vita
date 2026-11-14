@@ -16,9 +16,12 @@
  *
  * v10 phase order: after catalog/store open and the source timeline build, the
  * probe-only GXM presenter starts once and one complete sync-loop clip plays
- * immediately, before any ABC case: each decoded RGBA frame is copied into a
- * private GXM-mapped USER_RW_UNCACHE staging texture (decoder buffers are never
- * GPU-mapped), presented with the project's own debug_ui_gxp.h program pair.
+ * immediately, before any ABC case.  v12: each decoded RGBA frame is handed to
+ * the presenter as the caller payload; the presenter maps that payload once
+ * with GPU READ and builds its LINEAR_STRIDED texture directly on it, falling
+ * back to the private USER_RW_UNCACHE staging copy only when the map or texture
+ * init fails, and always finishes the GPU before returning.  The frame is
+ * presented with the project's own debug_ui_gxp.h program pair.
  * The real SceAudioOut MAIN port and the real AAC-LC decoder pace that clip
  * through blocking public Output calls when both are available; otherwise the
  * original source-PTS wait is used and the log says sync=none
@@ -100,7 +103,7 @@ extern int sceAvcdecDecodeAvailableSize(SceAvcdecCtrl *decoder);
  * re-entered with ngx_query here. */
 void rt_fatal_trace(void) __attribute__((noreturn));
 
-#define PROBE_LOG_PATH "ux0:/data/mhxx/avc-abi-probe-v11.log"
+#define PROBE_LOG_PATH "ux0:/data/mhxx/avc-abi-probe-v12.log"
 #define PROBE_ROOT "ux0:/data/mhxx/data/native/probe-avc-v1"
 #define PROBE_KEY "nativeNX/movie/movie05.mp4"
 
@@ -473,8 +476,9 @@ static int matrix_display_ensure(const char *why)
     }
     g_matrix_display_started = 1;
     log_printf("MATRIX display-started why=%s gxm_owner=process_exit "
-               "present_source=decoder_rgba_copy sync_claim=none "
-               "fps_claim=none\n", why);
+               "present_source=decoder_payload "
+               "present_path=direct_texture_or_copied_fallback "
+               "sync_claim=none fps_claim=none\n", why);
     if (g_stop_all) {
         return AVC_PROBE_VIDEO_ERR_LOCAL;
     }
@@ -1247,7 +1251,9 @@ static int process_picture(CaseRuntime *rt, uint32_t slot_index, PicKind kind,
      * it does run, the bytes are the cached copy made by slot_scan, the
      * provider copies them again into private staging and calls sceGxmFinish
      * before returning, so the decoder slot reset/free in case_cleanup stays
-     * safe.  It never changes case counts, expected tags, pacing or any
+     * safe.  v12: g_frame_scratch is only 64-byte aligned, so it never takes
+     * the presenter's page-aligned direct-map path and keeps this copy
+     * fallback.  It never changes case counts, expected tags, pacing or any
      * fps/sync claim. */
     if (!rt->plan->preview && !g_phase_abc && g_matrix_display_started &&
         !g_matrix_display_failed && !g_stop_all &&
@@ -1322,8 +1328,12 @@ static int process_picture(CaseRuntime *rt, uint32_t slot_index, PicKind kind,
             uint64_t present_us;
 
             /* Sync loop: the decoder payload is handed directly to the
-             * presenter; the presenter still copies it into its own staging
-             * texture before Draw/Finish/latch.  No main-loop frame copy. */
+             * presenter.  v12: the presenter maps it once for GPU READ and
+             * builds the texture on it (path=direct_texture); only a map or
+             * texture-init failure takes the copied-staging fallback with its
+             * real rc logged.  Either way present returns after sceGxmFinish(),
+             * before the next AU is decoded into this same payload.  No
+             * main-loop frame copy. */
             vrc = avc_probe_video_present(slot->payload, PROBE_FRAME_BYTES);
             present_us = preview_now_us() - present_t0;
             g_preview_frame_present_us = present_us;
@@ -2557,7 +2567,7 @@ int main(void)
     if (log_open_exclusive() != 0) {
         return 1;
     }
-    log_printf("PROBE mhgu-avc-abi-probe-v11 started\n");
+    log_printf("PROBE mhgu-avc-abi-probe-v12 started\n");
     log_printf("BOUNDARY matrix_display_enabled=1 visual_confirm=none "
                "display_only_in_sync_loop=1 abc_display=off "
                "phase_order=sync_loop_first_abc_after "

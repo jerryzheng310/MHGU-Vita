@@ -217,6 +217,24 @@ AvcProbeAudioResult avc_probe_audio_start(MovieStore *store,
               aac_status.library_owner, aac_status.decoder_created,
               (int)aac_status.module_state, aac_status.module_owner,
               g_audio.aac != NULL ? 1 : 0);
+    /* v12: the provider records the five raw SceAudiodecInfoAac words exactly
+     * as they stood after a successful sceAudiodecCreateDecoder.  The provider
+     * also prints them on the debug console, but the console is not readable on
+     * the device, so the persistent probe log carries the same observation.
+     * It is evidence for the create-time versus decode-time distinction only:
+     * native_aac no longer gates on it (native_aac.h STATUS, info_at_create). */
+    audio_log("AUDIO aac-info valid=%d post_create_size=0x%08X "
+              "post_create_isAdts=%u post_create_ch=%u "
+              "post_create_samplingRate=%u post_create_isSbr=%u "
+              "declared_isAdts=1 declared_ch=%u declared_samplingRate=48000 "
+              "declared_isSbr=0 observed_only=1 gate=none "
+              "native_aac.h:info_at_create\n",
+              aac_status.info_at_create.valid,
+              (unsigned int)aac_status.info_at_create.size,
+              (unsigned int)aac_status.info_at_create.is_adts,
+              (unsigned int)aac_status.info_at_create.channels,
+              (unsigned int)aac_status.info_at_create.sampling_rate,
+              (unsigned int)aac_status.info_at_create.is_sbr);
     if (aac_result != NATIVE_AAC_OK) {
         if (g_audio.aac != NULL) {
             g_audio.aac_owned = 1;
