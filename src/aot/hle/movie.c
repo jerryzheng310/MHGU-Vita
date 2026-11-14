@@ -104,12 +104,25 @@
 //   the caller's Buffer destination and ReleaseOutput releases the native
 //   lease.  The AAC PCM path keeps its guest output lease until
 //   ReleaseOutputBufferIndex(0).
-//   There is no async event delivery, end-of-input/drain call, seek/codec-config
-//   success, GXM renderer, CG-to-menu claim or video reordering inside this HLE
-//   layer; a non-NULL RegisterClientEvents is explicitly rejected with STATE and
-//   is never stored, Flush with outstanding output returns STATE until an
-//   explicit Release, video flags other than 0 and the startup rank-0
-//   precondition remain unsupported and fail explicitly.
+//   RegisterClientEvents accepts the original 16-byte DecoderEvents structure
+//   (four guest EventType* values) and delivers input/output/format/error
+//   notifications through the real nn::os SignalEvent/ClearEvent guest symbols;
+//   the pointers are copied, never treated as kernel handles, and every guest
+//   call runs with the full Cpu saved/restored outside g_movie_lock while the
+//   decoder instance is pinned by a monotonic generation cookie and a bounded
+//   notifying count.  This is real event delivery for the original callers, not
+//   a generic asynchronous decoder/renderer.
+//   SendInputBufferForDecode accepts exactly flags 0 (a real AU) and flags 4
+//   with size 0 (the original explicit EOS marker); flags 2 and every other
+//   value remain unsupported FORMAT.  AVC EOS calls the real MovieVideo EndInput
+//   step and only a real Stop with produced == 0 marks it drained; the zero-size
+//   flags-4 output record is published only after every real tail frame has
+//   been acquired/released and the provider reports eos_ready.  AAC has no
+//   public drain: its marker is published after every real PCM output lease is
+//   released, with no fabricated silence.  Stop/Reset clear EOS/format state and
+//   the four guest events; the event pointers themselves survive for a later
+//   Configure.  Video Flush, seek/codec-config, flags 2, a GXM renderer, CG-to-
+//   menu claim and video reordering remain explicitly unsupported.
 //
 // The exact 17 imports answered by HLE_FUNC below are unchanged in name:
 //   SetCoreMask, SetAllocator, Buffer {ctor,dtor,SetDataAndCapacity,SetRange,
@@ -144,6 +157,24 @@
 #define MOVIE_STATUS_STOP 0x2003u
 #define MOVIE_STATUS_DECODER_TYPE 0x4000u
 
+// The original flags-4 end-of-input record.  Only exact 0 and exact 4 are
+// accepted; the value is a wire flag, not a bit that can be ORed into a codec
+// configuration request.
+#define MOVIE_EOS 4u
+#define MOVIE_EVENT_STRUCT_BYTES 16u
+#define MOVIE_EVENT_READABLE_BYTES 8u
+// Concurrent pinned Signal/Clear deliveries are allowed for the game's real
+// guest threads; reaching this hard bound is a failClosed FATAL, not a silent
+// dropped notification.
+#define MOVIE_NOTIFY_MAX 64u
+#define MOVIE_EVENT_INPUT_BIT (1u << 0)
+#define MOVIE_EVENT_OUTPUT_BIT (1u << 1)
+#define MOVIE_EVENT_FORMAT_BIT (1u << 2)
+#define MOVIE_EVENT_ERROR_BIT (1u << 3)
+#define MOVIE_EVENT_ALL_BITS 0xfu
+#define MOVIE_SIGNAL_EVENT_SYMBOL "_ZN2nn2os11SignalEventEPNS0_9EventTypeE"
+#define MOVIE_CLEAR_EVENT_SYMBOL "_ZN2nn2os10ClearEventEPNS0_9EventTypeE"
+
 // Real video output shape.  These mirror native_avc.h's accepted stream and the
 // normalized tight NV12 this HLE caller sees; they are not a claim about other
 // SPS shapes or a soft-rendered/color-converted frame.
@@ -169,6 +200,10 @@ _Static_assert(MOVIE_STATUS_INPUT_EMPTY == 0x1011u, "decoder input empty must be
 _Static_assert(MOVIE_STATUS_START == 0x2002u, "decoder start fallback must be 0x2002");
 _Static_assert(MOVIE_STATUS_STOP == 0x2003u, "decoder stop fallback must be 0x2003");
 _Static_assert(MOVIE_STATUS_DECODER_TYPE == 0x4000u, "decoder type range must be 0x4000");
+_Static_assert(MOVIE_EOS == 4u, "movie EOS wire flag must be exactly 4");
+_Static_assert(MOVIE_EVENT_STRUCT_BYTES == 4u * sizeof(uint32_t),
+               "DecoderEvents is four 32-bit EventType pointers");
+_Static_assert(MOVIE_EVENT_ALL_BITS == 0xfu, "four registered event bits");
 _Static_assert(MOVIE_VIDEO_SLOTS == NATIVE_AVC_OUT_SLOTS,
                "HLE video logical slots must match the provider lease table");
 
@@ -310,7 +345,25 @@ typedef struct {
     uint32_t type;
     uint32_t format;
     uint32_t mode;
-    uint32_t events_addr;   // always 0: a non-NULL DecoderEvents request is rejected
+    uint32_t events[4];        // copied DecoderEvents +0/+4/+8/+12 EventType* values
+    uint32_t event_signal_fn;  // real nn::os::SignalEvent guest symbol
+    uint32_t event_clear_fn;   // real nn::os::ClearEvent guest symbol
+    uint64_t cookie;           // monotonic instance generation; 0 is never issued
+    uint32_t notifying;        // bounded pinned out-of-lock Signal/Clear calls
+    // Monotonic per-event Signal revision, advanced under g_movie_lock when a
+    // delivery is prepared.  A Clear snapshots the same revision so an older
+    // Clear that lands after a newer Signal can re-signal instead of losing it.
+    uint64_t event_revision[4];
+    uint8_t events_set;        // at least one real EventType pointer is registered
+    uint8_t stopped;           // Stop/Reset accepted: no new event signal
+    uint8_t eos_registered;    // explicit size-0 exact-flags-4 EOS accepted
+    uint8_t eos_marker_ready;  // protocol EOS record may be acquired
+    uint8_t eos_marker_announced;
+    uint8_t eos_marker_published;
+    uint8_t format_delivered;  // first real frame/PCM format event was sent
+    uint8_t video_drained;     // real MovieVideo EndInput Stop produced 0
+    uint32_t video_drain_error;  // mapped later-drain failure; 0 means none
+    int64_t eos_pts;           // caller's original signed flags-4 PTS
     uint32_t media_object;  // the real MediaData used for this configuration
     uint32_t sample_rate;
     uint32_t channels;
@@ -371,6 +424,7 @@ static uint32_t g_spam_hits;
 static uint32_t g_life_hits;
 static uint32_t g_io_hits;
 static uint32_t g_seek_hits;
+static uint64_t g_decoder_cookie;  // monotonic Decoder generation; never wraps
 
 static bool spend(uint32_t *counter, uint32_t cap) { return (*counter)++ < cap; }
 
@@ -378,7 +432,8 @@ static bool decoder_has_resources(const MovieDecoderState *decoder) {
     uint32_t i;
 
     if (decoder->aac != NULL || decoder->video != NULL || decoder->host_au != NULL ||
-        decoder->input_guest != 0u || decoder->output_guest != 0u || decoder->configuring != 0u)
+        decoder->input_guest != 0u || decoder->output_guest != 0u || decoder->configuring != 0u ||
+        decoder->notifying != 0u)
         return true;
     for (i = 0u; i < MOVIE_VIDEO_SLOTS; i++)
         if (decoder->video_out[i].acquired) return true;
@@ -685,6 +740,9 @@ static void object_reuse_locked(uint32_t object) {
             memset(slot, 0, sizeof *slot);
             break;
         case MOVIE_SLOT_DECODER:
+            if (slot->u.decoder.configuring != 0u || slot->u.decoder.notifying != 0u)
+                FATAL("movie: object %08x reused while a Decoder Configure/Stop/notification is "
+                      "live; no slot or event target is overwritten\n", object);
             if (decoder_has_resources(&slot->u.decoder)) {
                 slot->kind = MOVIE_SLOT_PENDING_DECODER;
                 LOG("[movie] object %08x reused while its Decoder still owns native/guest resources; "
@@ -848,19 +906,21 @@ static bool decoder_guest_copy(uint32_t dst, uint32_t src, uint32_t bytes, const
     return true;
 }
 
-static void decoder_save_native_error(MovieDecoderState *decoder, const NativeAacStatus *status) {
+static bool decoder_save_native_error(MovieDecoderState *decoder, const NativeAacStatus *status) {
     int error = status->native_error;
     if (error == 0) error = status->cleanup_error;
     if (error != 0) decoder->last_native_error = error;
+    return error != 0;
 }
 
 // Only a real non-zero SDK/store/cleanup rc is kept.  Local format/range/state
 // outcomes never synthesize a native code.
-static void decoder_save_movie_error(MovieDecoderState *decoder, const MovieVideoStatus *status) {
+static bool decoder_save_movie_error(MovieDecoderState *decoder, const MovieVideoStatus *status) {
     int error = status->native.native_error;
     if (error == 0) error = status->store.native_error;
     if (error == 0) error = status->cleanup_error;
     if (error != 0) decoder->last_native_error = error;
+    return error != 0;
 }
 
 static uint32_t decoder_movie_code(MovieVideoResult result) {
@@ -881,6 +941,24 @@ static uint32_t decoder_movie_code(MovieVideoResult result) {
         break;
     }
     return MOVIE_STATUS_STATE;
+}
+
+// Event 3 is only for a real native/store/internal codec failure; a caller
+// format/range/state request is not promoted into an SDK rc or a codec event.
+static bool decoder_movie_status_error(const MovieVideoStatus *status) {
+    if (status->native.native_error != 0 || status->store.native_error != 0 ||
+        status->cleanup_error != 0)
+        return true;
+    if (status->result == MOVIE_VIDEO_NATIVE || status->result == MOVIE_VIDEO_STORE ||
+        status->result == MOVIE_VIDEO_STATE)
+        return true;
+    return status->result == MOVIE_VIDEO_FORMAT &&
+           status->stage == MOVIE_VIDEO_STAGE_END_INPUT_RECORD;
+}
+
+static bool decoder_aac_status_error(const NativeAacStatus *status, NativeAacResult result) {
+    return result == NATIVE_AAC_NATIVE_ERROR || status->native_error != 0 ||
+           status->cleanup_error != 0;
 }
 
 // Release every real owner this record holds: the four external video leases
@@ -995,6 +1073,214 @@ static MovieDecoderState *decoder_get_locked(uint32_t object, MovieSlot **out_sl
     if (!desc_valid(desc, slot_index(slot))) return NULL;
     if (out_slot != NULL) *out_slot = slot;
     return &slot->u.decoder;
+}
+
+// One stack-owned delivery prepared while the producer still holds g_movie_lock.
+// The notifying pin is taken before that lock is released, so Stop/Reset/
+// Configure/reuse/destruction cannot detach the instance cookie or replace/free
+// a registered EventType under a plan that is about to call it.  Every signal
+// bit advances its monotonic revision in the same critical section that made
+// the mask; a clear plan captures the post-signal value so an older Clear can
+// repair a newer Signal that landed first.  No usable pointer means no pin and
+// no guest call.  The notifying bound and a 64-bit revision exhaustion are
+// failClosed FATALs, never silent dropped notifications.
+typedef struct {
+    bool active;
+    uint32_t object;
+    uint64_t cookie;
+    uint32_t signal_mask;
+    uint32_t clear_mask;
+    uint64_t clear_revision[4];
+    uint32_t signal_ptr[4];
+    uint32_t clear_ptr[4];
+    uint32_t signal_fn;
+    uint32_t clear_fn;
+} MovieEventDelivery;
+
+static bool decoder_event_prepare_locked(uint32_t object, uint64_t cookie,
+                                         uint32_t signal_mask, uint32_t clear_mask,
+                                         bool allow_stopped, MovieEventDelivery *plan) {
+    MovieDecoderState *decoder;
+    uint32_t i;
+    bool pin = false;
+
+    memset(plan, 0, sizeof *plan);
+    if (signal_mask == 0u && clear_mask == 0u) return false;
+    decoder = decoder_get_locked(object, NULL);
+    if (decoder == NULL || decoder->cookie != cookie || decoder->events_set == 0u) return false;
+    if (!allow_stopped &&
+        (decoder->lifecycle != MOVIE_DECODER_STARTED || decoder->configuring != 0u ||
+         decoder->stopped != 0u))
+        return false;
+    plan->signal_fn = decoder->event_signal_fn;
+    plan->clear_fn = decoder->event_clear_fn;
+    for (i = 0u; i < 4u; i++) {
+        uint32_t bit = 1u << i;
+        if ((signal_mask & bit) != 0u && plan->signal_fn != 0u && decoder->events[i] != 0u &&
+            decoder_guest_span(decoder->events[i], MOVIE_EVENT_READABLE_BYTES, MHGU_AOT_PERM_R,
+                               "event signal")) {
+            plan->signal_ptr[i] = decoder->events[i];
+            if (decoder->event_revision[i] == UINT64_MAX) {
+                uint32_t count = decoder->notifying;
+                pthread_mutex_unlock(&g_movie_lock);
+                FATAL("movie: Decoder %08x event %u signal revision is exhausted (notifying %u); "
+                      "refusing to wrap or silently drop a prepared notification\n", object, i,
+                      count);
+            }
+            decoder->event_revision[i]++;
+        }
+        if ((clear_mask & bit) != 0u && plan->clear_fn != 0u && decoder->events[i] != 0u &&
+            decoder_guest_span(decoder->events[i], MOVIE_EVENT_READABLE_BYTES, MHGU_AOT_PERM_R,
+                               "event clear"))
+            plan->clear_ptr[i] = decoder->events[i];
+        plan->clear_revision[i] = decoder->event_revision[i];
+        if (plan->signal_ptr[i] != 0u || plan->clear_ptr[i] != 0u) pin = true;
+    }
+    if (!pin) {
+        memset(plan, 0, sizeof *plan);
+        return false;
+    }
+    if (decoder->notifying >= MOVIE_NOTIFY_MAX) {
+        uint32_t count = decoder->notifying;
+        pthread_mutex_unlock(&g_movie_lock);
+        FATAL("movie: Decoder %08x notification count %u reached the hard bound; refusing to "
+              "silently drop event mask %x/%x\n", object, count, signal_mask, clear_mask);
+    }
+    decoder->notifying++;
+    plan->object = object;
+    plan->cookie = cookie;
+    plan->signal_mask = signal_mask;
+    plan->clear_mask = clear_mask;
+    plan->active = true;
+    return true;
+}
+
+// Run one prepared delivery with g_movie_lock released.  Every real Signal/
+// Clear guest call restores the complete Cpu, including the clear-repair call.
+// The notifying pin stays held until the repair comparison is complete, so the
+// record and its EventType* values cannot be reused or freed.  If a clear bit's
+// revision advanced after the plan captured it, a newer Signal may have been
+// cleared; re-signal the same pinned event outside the lock.  A harmless extra
+// signal is allowed, a lost ready is not.  The final lock only releases this
+// plan's own pin; it never overwrites the caller's Cpu context.
+static void decoder_event_deliver(Cpu *c, MovieEventDelivery *plan) {
+    static const uint32_t order[4] = {0u, 2u, 1u, 3u};
+    MovieDecoderState *decoder;
+    uint32_t resignal_mask = 0u;
+    uint32_t i;
+
+    if (plan == NULL || !plan->active) return;
+    for (i = 0u; i < 4u; i++) {
+        uint32_t event = order[i];
+        if (plan->signal_ptr[event] != 0u) {
+            Cpu saved = *c;
+            c->r[0] = plan->signal_ptr[event];
+            guest_call(c, plan->signal_fn);
+            *c = saved;
+        }
+    }
+    for (i = 0u; i < 4u; i++) {
+        if (plan->clear_ptr[i] != 0u) {
+            Cpu saved = *c;
+            c->r[0] = plan->clear_ptr[i];
+            guest_call(c, plan->clear_fn);
+            *c = saved;
+        }
+    }
+    pthread_mutex_lock(&g_movie_lock);
+    decoder = decoder_get_locked(plan->object, NULL);
+    if (decoder == NULL || decoder->cookie != plan->cookie || decoder->notifying == 0u) {
+        pthread_mutex_unlock(&g_movie_lock);
+        FATAL("movie: Decoder %08x notification lifetime changed while a pinned Signal/Clear guest "
+              "call was live\n", plan->object);
+    }
+    for (i = 0u; i < 4u; i++)
+        if (plan->clear_ptr[i] != 0u && plan->signal_fn != 0u &&
+            decoder->event_revision[i] != plan->clear_revision[i])
+            resignal_mask |= 1u << i;
+    pthread_mutex_unlock(&g_movie_lock);
+    if (resignal_mask != 0u) {
+        for (i = 0u; i < 4u; i++) {
+            if ((resignal_mask & (1u << i)) != 0u) {
+                Cpu saved = *c;
+                c->r[0] = plan->clear_ptr[i];
+                guest_call(c, plan->signal_fn);
+                *c = saved;
+            }
+        }
+    }
+    pthread_mutex_lock(&g_movie_lock);
+    decoder = decoder_get_locked(plan->object, NULL);
+    if (decoder == NULL || decoder->cookie != plan->cookie || decoder->notifying == 0u) {
+        pthread_mutex_unlock(&g_movie_lock);
+        FATAL("movie: Decoder %08x notification lifetime changed while a pinned Signal/Clear guest "
+              "call was live\n", plan->object);
+    }
+    decoder->notifying--;
+    pthread_mutex_unlock(&g_movie_lock);
+    plan->active = false;
+}
+
+// Continue the explicit AVC EndInput in bounded steps.  Only a real EndInput
+// call can trigger NativeAvc's one Stop/produced check; a normal Send never
+// reaches here.  Each produced frame keeps its own display rank, and the
+// protocol EOS marker is armed only when the provider says every source rank
+// was returned, acquired and released with no queued lease left.
+static uint32_t decoder_video_drain_locked(MovieDecoderState *decoder, uint32_t budget,
+                                           uint32_t *signal_mask) {
+    uint32_t step;
+
+    if (decoder->video == NULL || decoder->eos_registered == 0u) return MOVIE_STATUS_OK;
+    if (decoder->video_drain_error != 0u) return decoder->video_drain_error;
+    for (step = 0u; step < budget && decoder->video_drained == 0u; step++) {
+        MovieVideoStatus status;
+        MovieVideoResult result;
+        memset(&status, 0, sizeof status);
+        result = movie_video_end_input(decoder->video, &status);
+        if (decoder_save_movie_error(decoder, &status) || decoder_movie_status_error(&status))
+            *signal_mask |= MOVIE_EVENT_ERROR_BIT;
+        if (result == MOVIE_VIDEO_OK) {
+            if (status.drained) {
+                decoder->video_drained = 1u;
+            } else {
+                if (decoder->format_delivered == 0u) {
+                    decoder->format_delivered = 1u;
+                    *signal_mask |= MOVIE_EVENT_FORMAT_BIT;
+                }
+                *signal_mask |= MOVIE_EVENT_OUTPUT_BIT;
+            }
+            continue;
+        }
+        if (result == MOVIE_VIDEO_AGAIN) {
+            if (!status.input_ended) {
+                decoder->video_drain_error = MOVIE_STATUS_STATE;
+                *signal_mask |= MOVIE_EVENT_ERROR_BIT;
+                return MOVIE_STATUS_STATE;
+            }
+            break;
+        }
+        decoder->video_drain_error = decoder_movie_code(result);
+        return decoder->video_drain_error;
+    }
+    if (decoder->video_drained != 0u && decoder->eos_marker_ready == 0u) {
+        MovieVideoStatus status;
+        MovieVideoResult result;
+        int ready = 0;
+        memset(&status, 0, sizeof status);
+        result = movie_video_eos_ready(decoder->video, &ready, &status);
+        if (decoder_save_movie_error(decoder, &status) || decoder_movie_status_error(&status))
+            *signal_mask |= MOVIE_EVENT_ERROR_BIT;
+        if (result != MOVIE_VIDEO_OK) {
+            decoder->video_drain_error = decoder_movie_code(result);
+            return decoder->video_drain_error;
+        }
+        if (ready) {
+            decoder->eos_marker_ready = 1u;
+            decoder->eos_marker_announced = 0u;
+            *signal_mask |= MOVIE_EVENT_OUTPUT_BIT;
+        }
+    }
+    return MOVIE_STATUS_OK;
 }
 
 static void media_fill_pcm_locked(MovieMediaState *media, const MovieDecoderState *decoder) {
@@ -1127,8 +1413,8 @@ static uint32_t decoder_configure(Cpu *c) {
         code = MOVIE_STATUS_INVALID;
         goto unlock;
     }
-    if (decoder->configuring != 0u || decoder->lifecycle != MOVIE_DECODER_EMPTY ||
-        decoder_has_resources(decoder)) {
+    if (decoder->configuring != 0u || decoder->notifying != 0u ||
+        decoder->lifecycle != MOVIE_DECODER_EMPTY || decoder_has_resources(decoder)) {
         code = MOVIE_STATUS_STATE;
         goto unlock;
     }
@@ -1302,6 +1588,15 @@ unlock:
         decoder->asc_value = asc_value;
         decoder->asc_bytes = asc_bytes;
         decoder->last_native_error = last_error;
+        decoder->stopped = 0u;
+        decoder->eos_registered = 0u;
+        decoder->eos_pts = 0;
+        decoder->eos_marker_ready = 0u;
+        decoder->eos_marker_announced = 0u;
+        decoder->eos_marker_published = 0u;
+        decoder->format_delivered = 0u;
+        decoder->video_drained = 0u;
+        decoder->video_drain_error = 0u;
         decoder->lifecycle =
             ready ? MOVIE_DECODER_CONFIGURED
                   : ((aac != NULL || video != NULL || host_au != NULL || input_guest != 0u ||
@@ -1357,22 +1652,29 @@ static uint32_t decoder_stop_or_reset(Cpu *c, bool reset) {
     uint32_t unavailable = reset ? MOVIE_STATUS_STATE : MOVIE_STATUS_STOP;
     MovieDecoderState *decoder;
     MovieDecoderState saved;
+    uint64_t cookie = 0u;
     bool work = false;
     bool failed = false;
     bool keep_pending = false;
+    bool clear_events = false;
+    MovieEventDelivery event_plan;
     uint32_t code;
 
     memset(&saved, 0, sizeof saved);
+    memset(&event_plan, 0, sizeof event_plan);
     pthread_mutex_lock(&g_movie_lock);
     decoder = decoder_get_locked(object, NULL);
     if (decoder == NULL) {
         code = unavailable;
         goto unlock;
     }
-    if (decoder->lifecycle == MOVIE_DECODER_PENDING || decoder->configuring != 0u) {
+    if (decoder->lifecycle == MOVIE_DECODER_PENDING || decoder->configuring != 0u ||
+        decoder->notifying != 0u) {
         code = unavailable;
         goto unlock;
     }
+    cookie = decoder->cookie;
+    decoder->stopped = 1u;
     if (!decoder_has_resources(decoder)) {
         decoder->lifecycle = MOVIE_DECODER_EMPTY;
         decoder->input_acquired = 0u;
@@ -1380,6 +1682,22 @@ static uint32_t decoder_stop_or_reset(Cpu *c, bool reset) {
         decoder->output_announced = 0u;
         decoder->output_bytes = 0u;
         decoder->output_pts = 0;
+        decoder->eos_registered = 0u;
+        decoder->eos_pts = 0;
+        decoder->eos_marker_ready = 0u;
+        decoder->eos_marker_announced = 0u;
+        decoder->eos_marker_published = 0u;
+        decoder->format_delivered = 0u;
+        decoder->video_drained = 0u;
+        decoder->video_drain_error = 0u;
+        memset(&decoder->video_info, 0, sizeof decoder->video_info);
+        memset(decoder->video_out, 0, sizeof decoder->video_out);
+        decoder->host_au_cap = 0u;
+        decoder->input_capacity = 0u;
+        decoder->configuring = 1u;  // keep Configure/Stop/dtor out during ClearEvent
+        clear_events = true;
+        decoder_event_prepare_locked(object, cookie, 0u, MOVIE_EVENT_ALL_BITS, true,
+                                     &event_plan);
         code = MOVIE_STATUS_OK;
         goto unlock;
     }
@@ -1389,39 +1707,59 @@ static uint32_t decoder_stop_or_reset(Cpu *c, bool reset) {
     code = MOVIE_STATUS_OK;
 unlock:
     pthread_mutex_unlock(&g_movie_lock);
-    if (!work) return code;
+    if (work) {
+        if (!decoder_cleanup(c, &saved)) failed = true;
 
-    if (!decoder_cleanup(c, &saved)) failed = true;
-
-    pthread_mutex_lock(&g_movie_lock);
-    decoder = decoder_get_locked(object, NULL);
-    if (decoder != NULL && decoder->configuring != 0u) {
-        // saved was mutated by the cleanup above: successfully released frames
-        // and closed owners are already cleared, while every failed owner is
-        // still the live pointer/frame/guest.  Reinstall the whole record so a
-        // temporary cannot lose a new video/host/guest owner.
-        *decoder = saved;
-        decoder->configuring = 0u;
-        if (failed) {
-            decoder->lifecycle = MOVIE_DECODER_PENDING;
-        } else {
-            decoder->lifecycle = MOVIE_DECODER_EMPTY;
-            memset(&decoder->video_info, 0, sizeof decoder->video_info);
-            memset(decoder->video_out, 0, sizeof decoder->video_out);
-            decoder->host_au_cap = 0u;
-            decoder->input_capacity = 0u;
+        pthread_mutex_lock(&g_movie_lock);
+        decoder = decoder_get_locked(object, NULL);
+        if (decoder != NULL && decoder->configuring != 0u && decoder->cookie == cookie) {
+            // saved was mutated by the cleanup above: successfully released
+            // frames and closed owners are already cleared, while every failed
+            // owner is still the live pointer/frame/guest.  Install the final
+            // record before the ClearEvent guest call, never after it.
+            *decoder = saved;
+            decoder->configuring = 1u;  // still busy through the event clear
+            decoder->stopped = 1u;
+            if (failed) {
+                decoder->lifecycle = MOVIE_DECODER_PENDING;
+            } else {
+                decoder->lifecycle = MOVIE_DECODER_EMPTY;
+                memset(&decoder->video_info, 0, sizeof decoder->video_info);
+                memset(decoder->video_out, 0, sizeof decoder->video_out);
+                decoder->host_au_cap = 0u;
+                decoder->input_capacity = 0u;
+                decoder->eos_registered = 0u;
+                decoder->eos_pts = 0;
+                decoder->eos_marker_ready = 0u;
+                decoder->eos_marker_announced = 0u;
+                decoder->eos_marker_published = 0u;
+                decoder->format_delivered = 0u;
+                decoder->video_drained = 0u;
+                decoder->video_drain_error = 0u;
+            }
+            decoder->input_acquired = 0u;
+            decoder->output_ready = 0u;
+            decoder->output_announced = 0u;
+            decoder->output_bytes = 0u;
+            decoder->output_pts = 0;
+            clear_events = true;
+            decoder_event_prepare_locked(object, cookie, 0u, MOVIE_EVENT_ALL_BITS, true,
+                                         &event_plan);
+        } else if (failed) {
+            keep_pending = true;
         }
-        decoder->input_acquired = 0u;
-        decoder->output_ready = 0u;
-        decoder->output_announced = 0u;
-        decoder->output_bytes = 0u;
-        decoder->output_pts = 0;
-    } else if (failed) {
-        keep_pending = true;
+        pthread_mutex_unlock(&g_movie_lock);
     }
-    pthread_mutex_unlock(&g_movie_lock);
+    if (clear_events) {
+        decoder_event_deliver(c, &event_plan);
+        pthread_mutex_lock(&g_movie_lock);
+        decoder = decoder_get_locked(object, NULL);
+        if (decoder != NULL && decoder->cookie == cookie && decoder->configuring != 0u)
+            decoder->configuring = 0u;
+        pthread_mutex_unlock(&g_movie_lock);
+    }
     if (keep_pending) decoder_keep_pending(object, &saved);
-    return failed ? unavailable : MOVIE_STATUS_OK;
+    return failed ? unavailable : code;
 }
 
 // Flush calls the real sceAudiodecClearContext for the AAC path.  While a copied
@@ -1435,14 +1773,25 @@ static uint32_t decoder_flush(Cpu *c) {
     MovieDecoderState *decoder;
     NativeAacStatus status;
     NativeAacResult result;
+    uint64_t cookie = 0u;
+    uint32_t signal_mask = 0u;
+    MovieEventDelivery event_plan;
     uint32_t code;
 
-    (void)c;
     memset(&status, 0, sizeof status);
+    memset(&event_plan, 0, sizeof event_plan);
     pthread_mutex_lock(&g_movie_lock);
     decoder = decoder_get_locked(object, NULL);
+    if (decoder != NULL) cookie = decoder->cookie;
     if (decoder == NULL || decoder->aac == NULL || decoder->configuring != 0u ||
         decoder->lifecycle != MOVIE_DECODER_STARTED) {
+        code = MOVIE_STATUS_STATE;
+        goto unlock;
+    }
+    if (decoder->eos_registered != 0u) {
+        // Flush after an explicit EOS would discard the marker/lease ordering;
+        // the supported reset is Stop/Reset, which clears both states only
+        // after a fully successful resource release.
         code = MOVIE_STATUS_STATE;
         goto unlock;
     }
@@ -1454,7 +1803,8 @@ static uint32_t decoder_flush(Cpu *c) {
     }
     result = native_aac_reset(decoder->aac, &status);
     if (result != NATIVE_AAC_OK) {
-        decoder_save_native_error(decoder, &status);
+        if (decoder_save_native_error(decoder, &status) || decoder_aac_status_error(&status, result))
+            signal_mask |= MOVIE_EVENT_ERROR_BIT;
         LOG("[movie] Decoder Flush native_aac_reset failed: result %d native_error %d; queues are "
             "not cleared\n", (int)result, status.native_error);
         code = MOVIE_STATUS_STATE;
@@ -1468,7 +1818,10 @@ static uint32_t decoder_flush(Cpu *c) {
         code = MOVIE_STATUS_OK;
     }
 unlock:
+    if (signal_mask != 0u)
+        decoder_event_prepare_locked(object, cookie, signal_mask, 0u, false, &event_plan);
     pthread_mutex_unlock(&g_movie_lock);
+    decoder_event_deliver(c, &event_plan);
     return code;
 }
 
@@ -1497,6 +1850,70 @@ static uint32_t decoder_adts_header(uint8_t *header, uint32_t payload_bytes, uin
     return frame_length;
 }
 
+static uint32_t decoder_send_eos_locked(MovieDecoderState *decoder, uint32_t object,
+                                        uint32_t index, uint32_t offset, uint32_t size,
+                                        int64_t pts, uint32_t *signal_mask) {
+    if (index != 0u || offset != 0u || size != 0u) return MOVIE_STATUS_INVALID;
+    if (decoder->configuring != 0u || decoder->lifecycle != MOVIE_DECODER_STARTED ||
+        decoder->stopped != 0u)
+        return MOVIE_STATUS_STATE;
+    if (decoder->eos_registered != 0u) return MOVIE_STATUS_STATE;
+    if (decoder->video == NULL && decoder->aac == NULL) return MOVIE_STATUS_STATE;
+    if (decoder->video != NULL) {
+        MovieVideoStatus status;
+        MovieVideoResult result;
+        memset(&status, 0, sizeof status);
+        result = movie_video_end_input(decoder->video, &status);
+        if (decoder_save_movie_error(decoder, &status) || decoder_movie_status_error(&status))
+            *signal_mask |= MOVIE_EVENT_ERROR_BIT;
+        if (result == MOVIE_VIDEO_OK) {
+            if (status.drained) {
+                decoder->video_drained = 1u;
+            } else {
+                if (decoder->format_delivered == 0u) {
+                    decoder->format_delivered = 1u;
+                    *signal_mask |= MOVIE_EVENT_FORMAT_BIT;
+                }
+                *signal_mask |= MOVIE_EVENT_OUTPUT_BIT;
+            }
+        } else if (result == MOVIE_VIDEO_AGAIN && status.input_ended) {
+            // The real EndInput accepted the explicit end; drain waits for a
+            // released Native slot and is continued by Acquire/Release.
+        } else {
+            if (result == MOVIE_VIDEO_AGAIN) {
+                if (spend(&g_io_hits, 8u))
+                    LOG("[movie] Decoder %08x EndInput AGAIN before input_ended; the input lease and "
+                        "EOS stay retryable\n", object);
+                return MOVIE_STATUS_OUTPUT_NOT_READY;
+            }
+            if (spend(&g_io_hits, 8u))
+                LOG("[movie] Decoder %08x EndInput failed: result %d stage %d native %d store %d; "
+                    "EOS is not registered\n", object, (int)result, (int)status.stage,
+                    status.native.native_error, status.store.native_error);
+            return decoder_movie_code(result);
+        }
+    }
+    decoder->eos_registered = 1u;
+    decoder->eos_pts = pts;
+    decoder->input_acquired = 0u;
+    if (decoder->video != NULL) {
+        // budget 0 cannot call EndInput/Stop again; it only queries the real
+        // provider eos_ready fact and arms the independent EOS marker now.
+        uint32_t drain_code = decoder_video_drain_locked(decoder, 0u, signal_mask);
+        if (drain_code != MOVIE_STATUS_OK) return drain_code;
+    }
+    if (decoder->video == NULL && decoder->output_ready == 0u &&
+        decoder->output_announced == 0u) {
+        decoder->eos_marker_ready = 1u;
+        *signal_mask |= MOVIE_EVENT_OUTPUT_BIT;
+    }
+    if (spend(&g_io_hits, 8u))
+        LOG("[movie] Decoder %08x explicit EOS registered at caller PTS %lld (size 0, flags 4); %s; "
+            "no synthetic frame/PCM is created\n", object, (long long)pts,
+            decoder->video != NULL ? "AVC EndInput accepted" : "AAC marker waits for all real PCM");
+    return MOVIE_STATUS_OK;
+}
+
 static uint32_t decoder_send_input(Cpu *c) {
     uint32_t object = ARG(0);
     uint32_t index = ARG(1);
@@ -1512,154 +1929,192 @@ static uint32_t decoder_send_input(Cpu *c) {
     NativeAacResult result;
     mhgu_aot_result copy;
     uint32_t frame_bytes;
+    uint64_t cookie = 0u;
+    uint32_t signal_mask = 0u;
+    bool notify = false;
+    MovieEventDelivery event_plan;
     uint32_t code;
 
     (void)c;
     memset(&status, 0, sizeof status);
     memset(&pcm, 0, sizeof pcm);
+    memset(&event_plan, 0, sizeof event_plan);
     pthread_mutex_lock(&g_movie_lock);
     decoder = decoder_get_locked(object, NULL);
     if (decoder == NULL) {
         code = MOVIE_STATUS_STATE;
-    } else if (decoder->video == NULL &&
-               (index != 0u || size == 0u || offset > NATIVE_AAC_MAX_ES_BYTES ||
-                size > NATIVE_AAC_MAX_ES_BYTES - offset ||
-                size > NATIVE_AAC_MAX_ES_BYTES - 7u)) {
-        code = MOVIE_STATUS_INVALID;
-    } else if ((flags = STK(2)) != 0u) {
-        if (spend(&g_io_hits, 8u))
-            LOG("[movie] Decoder SendInput flags %08x are unsupported (only 0 is accepted); no "
-                "codec-config/EOS success is fabricated\n", flags);
-        code = MOVIE_STATUS_FORMAT;
-    } else if (decoder->video != NULL) {
-        MovieVideoStatus mv_status;
-        MovieVideoResult mv_result;
-        if (index != 0u || size == 0u) {
-            code = MOVIE_STATUS_INVALID;
-        } else if (decoder->configuring != 0u ||
-                   decoder->lifecycle != MOVIE_DECODER_STARTED ||
-                   decoder->input_acquired == 0u || decoder->input_guest == 0u ||
-                   decoder->host_au == NULL ||
-                   decoder->input_capacity < NATIVE_AVC_MIN_AU_BYTES) {
+    } else {
+        cookie = decoder->cookie;
+        notify = true;
+        flags = STK(2);
+        if (flags == MOVIE_EOS) {
+            pts_word = ((uint64_t)STK(1) << 32) | (uint64_t)STK(0);
+            pts = (int64_t)pts_word;
+            code = decoder_send_eos_locked(decoder, object, index, offset, size, pts, &signal_mask);
+        } else if (flags != 0u) {
+            if (spend(&g_io_hits, 8u))
+                LOG("[movie] Decoder SendInput flags %08x are unsupported (only exact 0 and exact 4 "
+                    "are accepted); no codec-config/EOS success is fabricated\n", flags);
+            code = MOVIE_STATUS_FORMAT;
+        } else if (decoder->eos_registered != 0u) {
             code = MOVIE_STATUS_STATE;
-        } else if (offset > decoder->input_capacity ||
-                   size > decoder->input_capacity - offset) {
+        } else if (decoder->video == NULL &&
+                   (index != 0u || size == 0u || offset > NATIVE_AAC_MAX_ES_BYTES ||
+                    size > NATIVE_AAC_MAX_ES_BYTES - offset ||
+                    size > NATIVE_AAC_MAX_ES_BYTES - 7u)) {
             code = MOVIE_STATUS_INVALID;
-        } else if (!decoder_guest_span(decoder->input_guest + offset, size,
-                                       MHGU_AOT_PERM_R | MHGU_AOT_PERM_W, "video input")) {
-            code = MOVIE_STATUS_STATE;
-        } else {
-            mhgu_aot_result read = mhgu_aot_read(decoder->input_guest + offset, size,
-                                                  decoder->host_au);
-            if (read.status != MHGU_AOT_OK || read.bytes_completed != size) {
-                if (spend(&g_io_hits, 8u))
-                    LOG("[movie] Decoder video input guest read %08x+%u failed: status %d copied %u; "
-                        "the input slot stays acquired\n", decoder->input_guest + offset, size,
-                        (int)read.status, read.bytes_completed);
+        } else if (decoder->video != NULL) {
+            MovieVideoStatus mv_status;
+            MovieVideoResult mv_result;
+            if (index != 0u || size == 0u) {
+                code = MOVIE_STATUS_INVALID;
+            } else if (decoder->configuring != 0u ||
+                       decoder->lifecycle != MOVIE_DECODER_STARTED ||
+                       decoder->input_acquired == 0u || decoder->input_guest == 0u ||
+                       decoder->host_au == NULL ||
+                       decoder->input_capacity < NATIVE_AVC_MIN_AU_BYTES) {
+                code = MOVIE_STATUS_STATE;
+            } else if (offset > decoder->input_capacity ||
+                       size > decoder->input_capacity - offset) {
+                code = MOVIE_STATUS_INVALID;
+            } else if (!decoder_guest_span(decoder->input_guest + offset, size,
+                                           MHGU_AOT_PERM_R | MHGU_AOT_PERM_W, "video input")) {
                 code = MOVIE_STATUS_STATE;
             } else {
-                pts_word = ((uint64_t)STK(1) << 32) | (uint64_t)STK(0);
-                pts = (int64_t)pts_word;
-                memset(&mv_status, 0, sizeof mv_status);
-                mv_result = movie_video_submit(decoder->video, decoder->host_au, size, pts,
-                                               &mv_status);
-                decoder_save_movie_error(decoder, &mv_status);
-                if (mv_result == MOVIE_VIDEO_OK) {
-                    decoder->input_acquired = 0u;
-                    code = MOVIE_STATUS_OK;
+                mhgu_aot_result read = mhgu_aot_read(decoder->input_guest + offset, size,
+                                                      decoder->host_au);
+                if (read.status != MHGU_AOT_OK || read.bytes_completed != size) {
                     if (spend(&g_io_hits, 8u))
-                        LOG("[movie] Decoder video input slot 0 accepted %u bytes at signed PTS "
-                            "%lld; the exact source record is accepted\n", size, (long long)pts);
-                } else if (mv_result == MOVIE_VIDEO_AGAIN) {
-                    code = MOVIE_STATUS_OUTPUT_NOT_READY;
-                    if (spend(&g_io_hits, 8u))
-                        LOG("[movie] Decoder video submit returned AGAIN; the input lease and AU are "
-                            "not consumed or accepted\n");
-                } else {
-                    code = decoder_movie_code(mv_result);
-                    if (spend(&g_io_hits, 8u))
-                        LOG("[movie] Decoder video submit failed: result %d native %d; the input slot "
-                            "stays acquired\n", (int)mv_result, mv_status.native.native_error);
-                }
-            }
-        }
-    } else if (decoder->input_acquired == 0u || decoder->input_guest == 0u) {
-        code = MOVIE_STATUS_INVALID;
-    } else if (decoder->configuring != 0u || decoder->lifecycle != MOVIE_DECODER_STARTED ||
-               decoder->aac == NULL) {
-        code = MOVIE_STATUS_STATE;
-    } else if (decoder->output_ready != 0u) {
-        if (spend(&g_io_hits, 8u))
-            LOG("[movie] Decoder SendInput while output slot 0 is still leased; the real finite pool "
-                "cannot accept another frame\n");
-        code = MOVIE_STATUS_STATE;
-    } else if ((uint64_t)decoder->input_guest + offset + size > MHGU_AOT_GUEST_LIMIT) {
-        code = MOVIE_STATUS_INVALID;
-    } else {
-        copy = mhgu_aot_read(decoder->input_guest + offset, size, frame + 7u);
-        if (copy.status != MHGU_AOT_OK || copy.bytes_completed != size) {
-            if (spend(&g_io_hits, 8u))
-                LOG("[movie] Decoder input guest read %08x+%u failed: status %d copied %u; the input "
-                    "slot stays acquired\n", decoder->input_guest + offset, size, (int)copy.status,
-                    copy.bytes_completed);
-            code = MOVIE_STATUS_STATE;
-        } else {
-            frame_bytes = decoder_adts_header(frame, size, decoder->asc_value);
-            if (frame_bytes == 0u) {
-                code = MOVIE_STATUS_FORMAT;
-            } else {
-                result = native_aac_decode_adts(decoder->aac, frame, frame_bytes, &pcm, &status);
-                if (result != NATIVE_AAC_OK) {
-                    decoder_save_native_error(decoder, &status);
-                    if (result == NATIVE_AAC_FORMAT || result == NATIVE_AAC_UNSUPPORTED) {
-                        code = MOVIE_STATUS_FORMAT;
-                    } else if (result == NATIVE_AAC_RANGE) {
-                        code = MOVIE_STATUS_INVALID;
-                    } else {
-                        code = MOVIE_STATUS_STATE;
-                    }
-                    if (spend(&g_io_hits, 8u))
-                        LOG("[movie] NativeAac decode failed: result %d native_error %d stage %d; input "
-                            "slot 0 stays acquired and no PCM is published\n", (int)result,
-                            status.native_error, (int)status.stage);
-                } else if (pcm.bytes == 0u) {
-                    decoder->input_acquired = 0u;
-                    code = MOVIE_STATUS_OK;
-                    if (spend(&g_io_hits, 8u))
-                        LOG("[movie] NativeAac accepted the ADTS frame but produced PCM 0; no output "
-                            "slot is created and this is not an EOF result\n");
-                } else if (pcm.data == NULL || pcm.bytes > NATIVE_AAC_MAX_PCM_BYTES ||
-                           (pcm.bytes & 3u) != 0u) {
-                    LOG("[movie] NativeAac returned an invalid PCM size %u/data %p; no output is "
-                        "published\n", pcm.bytes, pcm.data);
+                        LOG("[movie] Decoder video input guest read %08x+%u failed: status %d copied "
+                            "%u; the input slot stays acquired\n", decoder->input_guest + offset,
+                            size, (int)read.status, read.bytes_completed);
                     code = MOVIE_STATUS_STATE;
                 } else {
-                    copy = mhgu_aot_write(decoder->output_guest, pcm.bytes, pcm.data);
-                    if (copy.status != MHGU_AOT_OK || copy.bytes_completed != pcm.bytes) {
-                        if (spend(&g_io_hits, 8u))
-                            LOG("[movie] Decoder PCM guest write %08x+%u failed: status %d copied %u; "
-                                "input slot 0 stays acquired\n", decoder->output_guest, pcm.bytes,
-                                (int)copy.status, copy.bytes_completed);
-                        code = MOVIE_STATUS_STATE;
-                    } else {
-                        pts_word = ((uint64_t)STK(1) << 32) | (uint64_t)STK(0);
-                        pts = (int64_t)pts_word;
-                        decoder->output_ready = 1u;
-                        decoder->output_announced = 0u;
-                        decoder->output_bytes = pcm.bytes;
-                        decoder->output_pts = pts;
+                    pts_word = ((uint64_t)STK(1) << 32) | (uint64_t)STK(0);
+                    pts = (int64_t)pts_word;
+                    memset(&mv_status, 0, sizeof mv_status);
+                    mv_result = movie_video_submit(decoder->video, decoder->host_au, size, pts,
+                                                   &mv_status);
+                    if (decoder_save_movie_error(decoder, &mv_status) ||
+                        decoder_movie_status_error(&mv_status))
+                        signal_mask |= MOVIE_EVENT_ERROR_BIT;
+                    if (mv_result == MOVIE_VIDEO_OK) {
                         decoder->input_acquired = 0u;
                         code = MOVIE_STATUS_OK;
+                        signal_mask |= MOVIE_EVENT_INPUT_BIT;
+                        if (mv_status.returned_count != 0u && decoder->format_delivered == 0u) {
+                            decoder->format_delivered = 1u;
+                            signal_mask |= MOVIE_EVENT_FORMAT_BIT;
+                        }
+                        if (mv_status.queued_count != 0u) signal_mask |= MOVIE_EVENT_OUTPUT_BIT;
                         if (spend(&g_io_hits, 8u))
-                            LOG("[movie] Decoder input slot 0 returned after a real decode and %u-byte "
-                                "PCM copy; output slot 0 holds the submitted PTS %lld\n", pcm.bytes,
+                            LOG("[movie] Decoder video input slot 0 accepted %u bytes at signed PTS "
+                                "%lld; the exact source record is accepted\n", size,
                                 (long long)pts);
+                    } else if (mv_result == MOVIE_VIDEO_AGAIN) {
+                        code = MOVIE_STATUS_OUTPUT_NOT_READY;
+                        if (spend(&g_io_hits, 8u))
+                            LOG("[movie] Decoder video submit returned AGAIN; the input lease and AU "
+                                "are not consumed or accepted\n");
+                    } else {
+                        code = decoder_movie_code(mv_result);
+                        if (spend(&g_io_hits, 8u))
+                            LOG("[movie] Decoder video submit failed: result %d native %d; the input "
+                                "slot stays acquired\n", (int)mv_result,
+                                mv_status.native.native_error);
+                    }
+                }
+            }
+        } else if (decoder->input_acquired == 0u || decoder->input_guest == 0u) {
+            code = MOVIE_STATUS_INVALID;
+        } else if (decoder->configuring != 0u || decoder->lifecycle != MOVIE_DECODER_STARTED ||
+                   decoder->aac == NULL) {
+            code = MOVIE_STATUS_STATE;
+        } else if (decoder->output_ready != 0u) {
+            if (spend(&g_io_hits, 8u))
+                LOG("[movie] Decoder SendInput while output slot 0 is still leased; the real finite "
+                    "pool cannot accept another frame\n");
+            code = MOVIE_STATUS_STATE;
+        } else if ((uint64_t)decoder->input_guest + offset + size > MHGU_AOT_GUEST_LIMIT) {
+            code = MOVIE_STATUS_INVALID;
+        } else {
+            copy = mhgu_aot_read(decoder->input_guest + offset, size, frame + 7u);
+            if (copy.status != MHGU_AOT_OK || copy.bytes_completed != size) {
+                if (spend(&g_io_hits, 8u))
+                    LOG("[movie] Decoder input guest read %08x+%u failed: status %d copied %u; the "
+                        "input slot stays acquired\n", decoder->input_guest + offset, size,
+                        (int)copy.status, copy.bytes_completed);
+                code = MOVIE_STATUS_STATE;
+            } else {
+                frame_bytes = decoder_adts_header(frame, size, decoder->asc_value);
+                if (frame_bytes == 0u) {
+                    code = MOVIE_STATUS_FORMAT;
+                } else {
+                    result = native_aac_decode_adts(decoder->aac, frame, frame_bytes, &pcm, &status);
+                    if (result != NATIVE_AAC_OK) {
+                        if (decoder_save_native_error(decoder, &status) ||
+                            decoder_aac_status_error(&status, result))
+                            signal_mask |= MOVIE_EVENT_ERROR_BIT;
+                        if (result == NATIVE_AAC_FORMAT || result == NATIVE_AAC_UNSUPPORTED) {
+                            code = MOVIE_STATUS_FORMAT;
+                        } else if (result == NATIVE_AAC_RANGE) {
+                            code = MOVIE_STATUS_INVALID;
+                        } else {
+                            code = MOVIE_STATUS_STATE;
+                        }
+                        if (spend(&g_io_hits, 8u))
+                            LOG("[movie] NativeAac decode failed: result %d native_error %d stage %d; "
+                                "input slot 0 stays acquired and no PCM is published\n", (int)result,
+                                status.native_error, (int)status.stage);
+                    } else if (pcm.bytes == 0u) {
+                        decoder->input_acquired = 0u;
+                        code = MOVIE_STATUS_OK;
+                        signal_mask |= MOVIE_EVENT_INPUT_BIT;
+                        if (spend(&g_io_hits, 8u))
+                            LOG("[movie] NativeAac accepted the ADTS frame but produced PCM 0; no "
+                                "output slot is created and this is not an EOF result\n");
+                    } else if (pcm.data == NULL || pcm.bytes > NATIVE_AAC_MAX_PCM_BYTES ||
+                               (pcm.bytes & 3u) != 0u) {
+                        LOG("[movie] NativeAac returned an invalid PCM size %u/data %p; no output is "
+                            "published\n", pcm.bytes, pcm.data);
+                        signal_mask |= MOVIE_EVENT_ERROR_BIT;
+                        code = MOVIE_STATUS_STATE;
+                    } else {
+                        copy = mhgu_aot_write(decoder->output_guest, pcm.bytes, pcm.data);
+                        if (copy.status != MHGU_AOT_OK || copy.bytes_completed != pcm.bytes) {
+                            if (spend(&g_io_hits, 8u))
+                                LOG("[movie] Decoder PCM guest write %08x+%u failed: status %d copied "
+                                    "%u; input slot 0 stays acquired\n", decoder->output_guest,
+                                    pcm.bytes, (int)copy.status, copy.bytes_completed);
+                            code = MOVIE_STATUS_STATE;
+                        } else {
+                            pts_word = ((uint64_t)STK(1) << 32) | (uint64_t)STK(0);
+                            pts = (int64_t)pts_word;
+                            decoder->output_ready = 1u;
+                            decoder->output_announced = 0u;
+                            decoder->output_bytes = pcm.bytes;
+                            decoder->output_pts = pts;
+                            decoder->input_acquired = 0u;
+                            code = MOVIE_STATUS_OK;
+                            signal_mask |= MOVIE_EVENT_INPUT_BIT | MOVIE_EVENT_OUTPUT_BIT;
+                            if (decoder->format_delivered == 0u) {
+                                decoder->format_delivered = 1u;
+                                signal_mask |= MOVIE_EVENT_FORMAT_BIT;
+                            }
+                            if (spend(&g_io_hits, 8u))
+                                LOG("[movie] Decoder input slot 0 returned after a real decode and "
+                                    "%u-byte PCM copy; output slot 0 holds the submitted PTS %lld\n",
+                                    pcm.bytes, (long long)pts);
+                        }
                     }
                 }
             }
         }
     }
+    if (notify && signal_mask != 0u)
+        decoder_event_prepare_locked(object, cookie, signal_mask, 0u, false, &event_plan);
     pthread_mutex_unlock(&g_movie_lock);
+    decoder_event_deliver(c, &event_plan);
     return code;
 }
 
@@ -1684,7 +2139,7 @@ static uint32_t decoder_acquire_input(Cpu *c) {
         ST32(index_out, 0xffffffffu);
         ST32(count_out, 0u);
         if (decoder->configuring != 0u || decoder->lifecycle != MOVIE_DECODER_STARTED ||
-            decoder->input_guest == 0u ||
+            decoder->eos_registered != 0u || decoder->input_guest == 0u ||
             (decoder->video != NULL
                  ? (decoder->host_au == NULL ||
                     decoder->input_capacity < NATIVE_AVC_MIN_AU_BYTES)
@@ -1710,9 +2165,14 @@ static uint32_t decoder_acquire_output(Cpu *c) {
     uint32_t flags_out = ARG(3);
     uint32_t remaining_out;
     MovieDecoderState *decoder;
+    uint64_t cookie = 0u;
+    uint32_t signal_mask = 0u;
+    uint32_t clear_mask = 0u;
+    bool notify = false;
+    MovieEventDelivery event_plan;
     uint32_t code;
 
-    (void)c;
+    memset(&event_plan, 0, sizeof event_plan);
     pthread_mutex_lock(&g_movie_lock);
     decoder = decoder_get_locked(object, NULL);
     if (decoder == NULL) {
@@ -1733,6 +2193,8 @@ static uint32_t decoder_acquire_output(Cpu *c) {
     } else {
         uint32_t slot;
         bool free_slot = false;
+        cookie = decoder->cookie;
+        notify = true;
         ST32(index_out, 0xffffffffu);
         ST64(time_out, 0u);
         ST32(flags_out, 0u);
@@ -1747,27 +2209,62 @@ static uint32_t decoder_acquire_output(Cpu *c) {
             }
             if (!free_slot) {
                 code = MOVIE_STATUS_OUTPUT_NOT_READY;
+                clear_mask |= MOVIE_EVENT_OUTPUT_BIT;
+            } else if (decoder->video_drain_error != 0u) {
+                // A previous explicit-EOS drain failed; keep propagating that
+                // error instead of reporting a normal no-output condition.
+                code = decoder->video_drain_error;
             } else {
-                MovieVideoFrame frame;
-                MovieVideoStatus mv_status;
-                MovieVideoResult mv_result;
-                uint32_t remaining = 0u;
-                memset(&frame, 0, sizeof frame);
-                memset(&mv_status, 0, sizeof mv_status);
-                mv_result = movie_video_acquire(decoder->video, &frame, &remaining, &mv_status);
-                decoder_save_movie_error(decoder, &mv_status);
-                if (mv_result == MOVIE_VIDEO_AGAIN) {
-                    code = MOVIE_STATUS_OUTPUT_NOT_READY;
-                } else if (mv_result != MOVIE_VIDEO_OK) {
-                    code = decoder_movie_code(mv_result);
+                uint32_t drain_code = MOVIE_STATUS_OK;
+                if (decoder->eos_registered != 0u && decoder->video_drained == 0u)
+                    drain_code = decoder_video_drain_locked(decoder, 4u, &signal_mask);
+                if (drain_code != MOVIE_STATUS_OK) {
+                    code = drain_code;
                 } else {
-                    decoder->video_out[slot].frame = frame;
-                    decoder->video_out[slot].acquired = 1u;
-                    ST32(index_out, slot);
-                    ST64(time_out, (uint64_t)frame.pts_us);
-                    ST32(flags_out, 0u);
-                    ST32(remaining_out, remaining);
-                    code = MOVIE_STATUS_OK;
+                    MovieVideoFrame frame;
+                    MovieVideoStatus mv_status;
+                    MovieVideoResult mv_result;
+                    uint32_t remaining = 0u;
+                    memset(&frame, 0, sizeof frame);
+                    memset(&mv_status, 0, sizeof mv_status);
+                    mv_result = movie_video_acquire(decoder->video, &frame, &remaining, &mv_status);
+                    if (decoder_save_movie_error(decoder, &mv_status) ||
+                        decoder_movie_status_error(&mv_status))
+                        signal_mask |= MOVIE_EVENT_ERROR_BIT;
+                    if (mv_result == MOVIE_VIDEO_OK) {
+                        decoder->video_out[slot].frame = frame;
+                        decoder->video_out[slot].acquired = 1u;
+                        ST32(index_out, slot);
+                        ST64(time_out, (uint64_t)frame.pts_us);
+                        ST32(flags_out, 0u);
+                        ST32(remaining_out, remaining);
+                        if (decoder->format_delivered == 0u) {
+                            decoder->format_delivered = 1u;
+                            signal_mask |= MOVIE_EVENT_FORMAT_BIT;
+                        }
+                        if (remaining != 0u || mv_status.queued_count != 0u)
+                            signal_mask |= MOVIE_EVENT_OUTPUT_BIT;
+                        code = MOVIE_STATUS_OK;
+                    } else if (mv_result == MOVIE_VIDEO_AGAIN) {
+                        if (decoder->eos_registered != 0u && decoder->eos_marker_ready != 0u &&
+                            decoder->eos_marker_announced == 0u &&
+                            decoder->eos_marker_published == 0u) {
+                            // The independent protocol marker uses guest index
+                            // 0 but never a NativeAvc lease or a pixel buffer.
+                            ST32(index_out, 0u);
+                            ST64(time_out, (uint64_t)decoder->eos_pts);
+                            ST32(flags_out, MOVIE_EOS);
+                            ST32(remaining_out, 0u);
+                            decoder->eos_marker_announced = 1u;
+                            decoder->eos_marker_published = 1u;
+                            code = MOVIE_STATUS_OK;
+                        } else {
+                            code = MOVIE_STATUS_OUTPUT_NOT_READY;
+                            clear_mask |= MOVIE_EVENT_OUTPUT_BIT;
+                        }
+                    } else {
+                        code = decoder_movie_code(mv_result);
+                    }
                 }
             }
         } else if (decoder->configuring == 0u && decoder->video == NULL &&
@@ -1777,12 +2274,32 @@ static uint32_t decoder_acquire_output(Cpu *c) {
             ST32(flags_out, 0u);
             ST32(remaining_out, 0u);
             decoder->output_announced = 1u;
+            if (decoder->format_delivered == 0u) {
+                decoder->format_delivered = 1u;
+                signal_mask |= MOVIE_EVENT_FORMAT_BIT;
+            }
+            code = MOVIE_STATUS_OK;
+        } else if (decoder->configuring == 0u && decoder->video == NULL &&
+                   decoder->eos_registered != 0u && decoder->output_ready == 0u &&
+                   decoder->eos_marker_ready != 0u &&
+                   decoder->eos_marker_announced == 0u &&
+                   decoder->eos_marker_published == 0u) {
+            ST32(index_out, 0u);
+            ST64(time_out, (uint64_t)decoder->eos_pts);
+            ST32(flags_out, MOVIE_EOS);
+            ST32(remaining_out, 0u);
+            decoder->eos_marker_announced = 1u;
+            decoder->eos_marker_published = 1u;
             code = MOVIE_STATUS_OK;
         } else {
             code = MOVIE_STATUS_OUTPUT_NOT_READY;
+            clear_mask |= MOVIE_EVENT_OUTPUT_BIT;
         }
     }
+    if (notify && (signal_mask != 0u || clear_mask != 0u))
+        decoder_event_prepare_locked(object, cookie, signal_mask, clear_mask, false, &event_plan);
     pthread_mutex_unlock(&g_movie_lock);
+    decoder_event_deliver(c, &event_plan);
     return code;
 }
 
@@ -1839,11 +2356,15 @@ static uint32_t decoder_get_output_buffer(Cpu *c) {
     uint32_t index = ARG(1);
     uint32_t buffer = ARG(2);
     MovieDecoderState *decoder;
+    uint64_t cookie = 0u;
+    uint32_t signal_mask = 0u;
+    bool notify = false;
+    MovieEventDelivery event_plan;
     uint32_t code;
     uint32_t data;
     uint32_t capacity;
 
-    (void)c;
+    memset(&event_plan, 0, sizeof event_plan);
     pthread_mutex_lock(&g_movie_lock);
     decoder = decoder_get_locked(object, NULL);
     if (decoder == NULL) {
@@ -1853,50 +2374,67 @@ static uint32_t decoder_get_output_buffer(Cpu *c) {
                                    "output Buffer")) {
         code = MOVIE_STATUS_INVALID;
     } else {
+        cookie = decoder->cookie;
+        notify = true;
         data = LD32(buffer + 0x20u);
         capacity = LD32(buffer + 0x14u);
         if (decoder->video != NULL) {
-            if (index >= MOVIE_VIDEO_SLOTS || !decoder->video_out[index].acquired) {
-                code = MOVIE_STATUS_INVALID;
-            } else if (data == 0u || capacity < MOVIE_VIDEO_FORMAT_BYTES ||
-                       !decoder_guest_span(data, MOVIE_VIDEO_FORMAT_BYTES,
-                                           MHGU_AOT_PERM_R | MHGU_AOT_PERM_W,
-                                           "output destination")) {
-                code = MOVIE_STATUS_INVALID;
-            } else {
-                const NativeAvcFrame *frame = &decoder->video_out[index].frame.native;
-                uint32_t y_offset;
-                uint32_t uv_offset;
-                if (!decoder_video_layout(frame, &y_offset, &uv_offset)) {
-                    code = MOVIE_STATUS_FORMAT;
+            if (index < MOVIE_VIDEO_SLOTS && decoder->video_out[index].acquired) {
+                if (data == 0u || capacity < MOVIE_VIDEO_FORMAT_BYTES ||
+                    !decoder_guest_span(data, MOVIE_VIDEO_FORMAT_BYTES,
+                                        MHGU_AOT_PERM_R | MHGU_AOT_PERM_W,
+                                        "output destination")) {
+                    code = MOVIE_STATUS_INVALID;
                 } else {
-                    mhgu_aot_result write_y = mhgu_aot_write(data, MOVIE_VIDEO_Y_BYTES,
-                                                             frame->data + y_offset);
-                    if (write_y.status != MHGU_AOT_OK ||
-                        write_y.bytes_completed != MOVIE_VIDEO_Y_BYTES) {
-                        LOG("[movie] Decoder NV12 Y write %08x+%u failed: status %d copied %u; the "
-                            "Buffer range is unchanged\n", data, MOVIE_VIDEO_Y_BYTES,
-                            (int)write_y.status, write_y.bytes_completed);
-                        code = MOVIE_STATUS_STATE;
+                    const NativeAvcFrame *frame = &decoder->video_out[index].frame.native;
+                    uint32_t y_offset;
+                    uint32_t uv_offset;
+                    if (!decoder_video_layout(frame, &y_offset, &uv_offset)) {
+                        signal_mask |= MOVIE_EVENT_ERROR_BIT;
+                        code = MOVIE_STATUS_FORMAT;
                     } else {
-                        mhgu_aot_result write_uv =
-                            mhgu_aot_write(data + MOVIE_VIDEO_Y_BYTES, MOVIE_VIDEO_UV_BYTES,
-                                           frame->data + uv_offset);
-                        if (write_uv.status != MHGU_AOT_OK ||
-                            write_uv.bytes_completed != MOVIE_VIDEO_UV_BYTES) {
-                            LOG("[movie] Decoder NV12 UV write %08x+%u failed: status %d copied "
-                                "%u; the Buffer range is unchanged\n",
-                                data + MOVIE_VIDEO_Y_BYTES, MOVIE_VIDEO_UV_BYTES,
-                                (int)write_uv.status, write_uv.bytes_completed);
+                        mhgu_aot_result write_y = mhgu_aot_write(data, MOVIE_VIDEO_Y_BYTES,
+                                                                 frame->data + y_offset);
+                        if (write_y.status != MHGU_AOT_OK ||
+                            write_y.bytes_completed != MOVIE_VIDEO_Y_BYTES) {
+                            LOG("[movie] Decoder NV12 Y write %08x+%u failed: status %d copied %u; "
+                                "the Buffer range is unchanged\n", data, MOVIE_VIDEO_Y_BYTES,
+                                (int)write_y.status, write_y.bytes_completed);
                             code = MOVIE_STATUS_STATE;
                         } else {
-                            ST32(buffer + 0u, 0u);
-                            ST32(buffer + 4u, MOVIE_VIDEO_FORMAT_BYTES);
-                            code = MOVIE_STATUS_OK;
+                            mhgu_aot_result write_uv =
+                                mhgu_aot_write(data + MOVIE_VIDEO_Y_BYTES, MOVIE_VIDEO_UV_BYTES,
+                                               frame->data + uv_offset);
+                            if (write_uv.status != MHGU_AOT_OK ||
+                                write_uv.bytes_completed != MOVIE_VIDEO_UV_BYTES) {
+                                LOG("[movie] Decoder NV12 UV write %08x+%u failed: status %d "
+                                    "copied %u; the Buffer range is unchanged\n",
+                                    data + MOVIE_VIDEO_Y_BYTES, MOVIE_VIDEO_UV_BYTES,
+                                    (int)write_uv.status, write_uv.bytes_completed);
+                                code = MOVIE_STATUS_STATE;
+                            } else {
+                                ST32(buffer + 0u, 0u);
+                                ST32(buffer + 4u, MOVIE_VIDEO_FORMAT_BYTES);
+                                code = MOVIE_STATUS_OK;
+                            }
                         }
                     }
                 }
+            } else if (index == 0u && decoder->eos_marker_announced != 0u) {
+                // The independent EOS record has no pixels and no data/cap/
+                // owns change: only SetRange(0, 0) is written.
+                ST32(buffer + 0u, 0u);
+                ST32(buffer + 4u, 0u);
+                code = MOVIE_STATUS_OK;
+            } else {
+                code = MOVIE_STATUS_INVALID;
             }
+        } else if (index == 0u && decoder->output_ready == 0u &&
+                   decoder->eos_marker_announced != 0u) {
+            // AAC EOS marker: no synthetic silence and no pixel/data write.
+            ST32(buffer + 0u, 0u);
+            ST32(buffer + 4u, 0u);
+            code = MOVIE_STATUS_OK;
         } else if (index != 0u || decoder->output_ready == 0u ||
                    decoder->output_announced == 0u || decoder->output_guest == 0u) {
             code = MOVIE_STATUS_INVALID;
@@ -1918,7 +2456,10 @@ static uint32_t decoder_get_output_buffer(Cpu *c) {
             code = MOVIE_STATUS_OK;
         }
     }
+    if (notify && signal_mask != 0u)
+        decoder_event_prepare_locked(object, cookie, signal_mask, 0u, false, &event_plan);
     pthread_mutex_unlock(&g_movie_lock);
+    decoder_event_deliver(c, &event_plan);
     return code;
 }
 
@@ -1944,9 +2485,10 @@ static uint32_t decoder_fill_output_format(uint32_t object, uint32_t index,
             decoder->host_au == NULL) {
             code = MOVIE_STATUS_STATE;
         } else if (buffer_format &&
-                   (index >= MOVIE_VIDEO_SLOTS || !decoder->video_out[index].acquired)) {
-            // Per-frame format is legal only for a frame this HLE layer really
-            // acquired; it is never synthesized from the current input PTS.
+                   (index >= MOVIE_VIDEO_SLOTS || !decoder->video_out[index].acquired) &&
+                   !(index == 0u && decoder->eos_marker_announced != 0u)) {
+            // Per-frame format is legal only for a real acquired frame or the
+            // independent zero-size EOS marker; the marker has no pixels.
             code = MOVIE_STATUS_STATE;
         } else {
             media = media_get_locked(media_object);
@@ -1959,7 +2501,9 @@ static uint32_t decoder_fill_output_format(uint32_t object, uint32_t index,
         }
     } else if (buffer_format &&
                (index != 0u || decoder->output_ready == 0u ||
-                decoder->output_announced == 0u)) {
+                decoder->output_announced == 0u) &&
+               !(index == 0u && decoder->output_ready == 0u &&
+                 decoder->eos_marker_announced != 0u)) {
         // fn-3445b0's output-record scan returns 0x1000 when the index misses.
         code = MOVIE_STATUS_STATE;
     } else {
@@ -2036,67 +2580,176 @@ static uint32_t decoder_release_output(Cpu *c) {
     uint32_t object = ARG(0);
     uint32_t index = ARG(1);
     MovieDecoderState *decoder;
+    uint64_t cookie = 0u;
+    uint32_t signal_mask = 0u;
+    bool notify = false;
+    MovieEventDelivery event_plan;
     uint32_t code;
 
-    (void)c;
+    memset(&event_plan, 0, sizeof event_plan);
     pthread_mutex_lock(&g_movie_lock);
     decoder = decoder_get_locked(object, NULL);
     if (decoder == NULL) {
         code = MOVIE_STATUS_STATE;
     } else if (decoder->configuring != 0u) {
         code = MOVIE_STATUS_INVALID;
-    } else if (decoder->video != NULL) {
-        if (index >= MOVIE_VIDEO_SLOTS || !decoder->video_out[index].acquired) {
-            code = MOVIE_STATUS_INVALID;
-        } else {
-            MovieVideoStatus mv_status;
-            MovieVideoResult mv_result;
-            memset(&mv_status, 0, sizeof mv_status);
-            mv_result = movie_video_release(decoder->video, &decoder->video_out[index].frame,
-                                            &mv_status);
-            decoder_save_movie_error(decoder, &mv_status);
-            if (mv_result == MOVIE_VIDEO_OK) {
-                decoder->video_out[index].acquired = 0u;
-                memset(&decoder->video_out[index].frame, 0,
-                       sizeof decoder->video_out[index].frame);
+    } else {
+        cookie = decoder->cookie;
+        notify = true;
+        if (decoder->video != NULL) {
+            if (index < MOVIE_VIDEO_SLOTS && decoder->video_out[index].acquired) {
+                MovieVideoStatus mv_status;
+                MovieVideoResult mv_result;
+                memset(&mv_status, 0, sizeof mv_status);
+                mv_result = movie_video_release(decoder->video, &decoder->video_out[index].frame,
+                                                &mv_status);
+                if (decoder_save_movie_error(decoder, &mv_status) ||
+                    decoder_movie_status_error(&mv_status))
+                    signal_mask |= MOVIE_EVENT_ERROR_BIT;
+                if (mv_result == MOVIE_VIDEO_OK) {
+                    decoder->video_out[index].acquired = 0u;
+                    memset(&decoder->video_out[index].frame, 0,
+                           sizeof decoder->video_out[index].frame);
+                    if (decoder->eos_registered != 0u) {
+                        uint32_t drain_code =
+                            decoder_video_drain_locked(decoder, 4u, &signal_mask);
+                        if (drain_code != MOVIE_STATUS_OK && spend(&g_io_hits, 8u))
+                            LOG("[movie] Decoder video release continued EOS drain and failed "
+                                "with 0x%x; the release itself is complete\n", drain_code);
+                        // A released slot can expose the next real tail frame or
+                        // the provider's eos_ready marker.
+                        signal_mask |= MOVIE_EVENT_OUTPUT_BIT;
+                    }
+                    code = MOVIE_STATUS_OK;
+                } else {
+                    code = decoder_movie_code(mv_result);
+                }
+            } else if (index == 0u && decoder->eos_marker_announced != 0u) {
+                decoder->eos_marker_announced = 0u;
+                code = MOVIE_STATUS_OK;
+            } else if (index == 0u && decoder->eos_marker_published != 0u) {
+                // Release of an already-released marker is explicitly idempotent
+                // and never touches a real frame lease.
                 code = MOVIE_STATUS_OK;
             } else {
-                code = decoder_movie_code(mv_result);
+                code = MOVIE_STATUS_INVALID;
+            }
+        } else {
+            if (index == 0u && decoder->output_ready == 0u &&
+                decoder->eos_marker_announced != 0u) {
+                decoder->eos_marker_announced = 0u;
+                code = MOVIE_STATUS_OK;
+            } else if (index == 0u && decoder->output_ready == 0u &&
+                       decoder->output_announced == 0u &&
+                       decoder->eos_marker_published != 0u) {
+                code = MOVIE_STATUS_OK;
+            } else if (index == 0u && decoder->output_ready != 0u &&
+                       decoder->output_announced != 0u) {
+                decoder->output_ready = 0u;
+                decoder->output_announced = 0u;
+                decoder->output_bytes = 0u;
+                decoder->output_pts = 0;
+                if (decoder->eos_registered != 0u) {
+                    // Every real PCM output is now delivered; the AAC zero-size
+                    // marker becomes the next and only output record.
+                    decoder->eos_marker_ready = 1u;
+                    signal_mask |= MOVIE_EVENT_OUTPUT_BIT;
+                }
+                code = MOVIE_STATUS_OK;
+            } else {
+                code = MOVIE_STATUS_INVALID;
             }
         }
-    } else if (index != 0u || decoder->output_ready == 0u ||
-               decoder->output_announced == 0u) {
-        code = MOVIE_STATUS_INVALID;
-    } else {
-        decoder->output_ready = 0u;
-        decoder->output_announced = 0u;
-        decoder->output_bytes = 0u;
-        decoder->output_pts = 0;
-        code = MOVIE_STATUS_OK;
     }
+    if (notify && signal_mask != 0u)
+        decoder_event_prepare_locked(object, cookie, signal_mask, 0u, false, &event_plan);
     pthread_mutex_unlock(&g_movie_lock);
+    decoder_event_deliver(c, &event_plan);
     return code;
 }
 
 static uint32_t decoder_register_events(Cpu *c) {
     uint32_t object = ARG(0);
     uint32_t events = ARG(1);
+    uint32_t ptr[4] = {0u, 0u, 0u, 0u};
+    uint32_t signal_fn = 0u;
+    uint32_t clear_fn = 0u;
+    uint64_t cookie = 0u;
+    bool any = false;
+    bool bad = false;
     MovieDecoderState *decoder;
-    uint32_t code;
+    uint32_t i;
+    uint32_t code = MOVIE_STATUS_STATE;
 
     (void)c;
     pthread_mutex_lock(&g_movie_lock);
     decoder = decoder_get_locked(object, NULL);
     if (decoder == NULL) {
         code = MOVIE_STATUS_STATE;
-    } else if (events != 0u) {
-        // This HLE slice has no event consumer, so a non-NULL registration is
-        // unsupported (STATE) and the pointer is not kept: it is not a
-        // successfully registered callback.
+        goto unlock;
+    }
+    // Register is not a producer and prepares no delivery.  A pinned Signal/
+    // Clear owns the current EventType* set, so replace/unregister stays STATE
+    // until decoder_event_deliver has released that pin; no active event is freed.
+    if (decoder->configuring != 0u || decoder->notifying != 0u) {
+        code = MOVIE_STATUS_STATE;
+        goto unlock;
+    }
+    cookie = decoder->cookie;
+    if (events == 0u) {
+        for (i = 0u; i < 4u; i++) decoder->events[i] = 0u;
+        decoder->event_signal_fn = 0u;
+        decoder->event_clear_fn = 0u;
+        decoder->events_set = 0u;
+        code = MOVIE_STATUS_OK;
+        goto unlock;
+    }
+    if (!decoder_guest_span(events, MOVIE_EVENT_STRUCT_BYTES, MHGU_AOT_PERM_R,
+                            "DecoderEvents")) {
+        code = MOVIE_STATUS_STATE;
+        goto unlock;
+    }
+    for (i = 0u; i < 4u; i++) {
+        ptr[i] = LD32(events + 4u * i);
+        if (ptr[i] != 0u) {
+            any = true;
+            if (!decoder_guest_span(ptr[i], MOVIE_EVENT_READABLE_BYTES, MHGU_AOT_PERM_R,
+                                    "event"))
+                bad = true;
+        }
+    }
+    if (bad) {
+        code = MOVIE_STATUS_STATE;
+        goto unlock;
+    }
+unlock:
+    pthread_mutex_unlock(&g_movie_lock);
+    if (code != MOVIE_STATUS_OK || events == 0u) return code;
+    if (any) {
+        signal_fn = loader_find_symbol(MOVIE_SIGNAL_EVENT_SYMBOL);
+        clear_fn = loader_find_symbol(MOVIE_CLEAR_EVENT_SYMBOL);
+        if (signal_fn == 0u || clear_fn == 0u) {
+            LOG("[movie] Decoder %08x RegisterClientEvents: real SignalEvent/ClearEvent symbol is "
+                "missing (signal %08x clear %08x); no registration is stored\n", object, signal_fn,
+                clear_fn);
+            return MOVIE_STATUS_STATE;
+        }
+    }
+    pthread_mutex_lock(&g_movie_lock);
+    decoder = decoder_get_locked(object, NULL);
+    if (decoder == NULL || decoder->cookie != cookie || decoder->configuring != 0u ||
+        decoder->notifying != 0u) {
         code = MOVIE_STATUS_STATE;
     } else {
-        decoder->events_addr = 0u;
+        for (i = 0u; i < 4u; i++) decoder->events[i] = ptr[i];
+        decoder->event_signal_fn = signal_fn;
+        decoder->event_clear_fn = clear_fn;
+        decoder->events_set = any ? 1u : 0u;
         code = MOVIE_STATUS_OK;
+        if (spend(&g_io_hits, 8u))
+            LOG("[movie] Decoder %08x events registered at guest %08x: %08x %08x %08x %08x "
+                "(real SignalEvent %08x ClearEvent %08x)\n", object, events, ptr[0], ptr[1],
+                ptr[2], ptr[3], signal_fn, clear_fn);
     }
     pthread_mutex_unlock(&g_movie_lock);
     return code;
@@ -2137,11 +2790,11 @@ static void decoder_destroy(Cpu *c, bool deleting) {
         const MovieSlot *slot = &g_slots[i];
         if (slot->object != object) continue;
         if (slot->kind != MOVIE_SLOT_DECODER && slot->kind != MOVIE_SLOT_PENDING_DECODER) continue;
-        if (slot->u.decoder.configuring != 0u) {
+        if (slot->u.decoder.configuring != 0u || slot->u.decoder.notifying != 0u) {
             pthread_mutex_unlock(&g_movie_lock);
-            FATAL("movie: Decoder %08x destructor re-entered while Configure/Stop owns the record; "
-                  "concurrent destruction is not supported; every slot and owner is retained\n",
-                  object);
+            FATAL("movie: Decoder %08x destructor re-entered while Configure/Stop or a pinned "
+                  "Signal/Clear guest call owns the record; concurrent destruction is not "
+                  "supported; every slot and owner is retained\n", object);
         }
     }
     for (i = 0u; i < MOVIE_SLOTS; i++) {
@@ -2989,6 +3642,9 @@ HLE_FUNC("_ZN5movie7DecoderC1ENS_11DecoderTypeENS_19DecoderOutputFormatENS_11Dec
     slot->u.decoder.type = type;
     slot->u.decoder.format = format;
     slot->u.decoder.mode = mode;
+    if (g_decoder_cookie == ~(uint64_t)0)
+        FATAL("movie: Decoder instance generation is exhausted; no cookie can be issued\n");
+    slot->u.decoder.cookie = ++g_decoder_cookie;
     slot->u.decoder.lifecycle = MOVIE_DECODER_EMPTY;
     ST32(object + 4u, slot->u.decoder.desc_addr);
     pthread_mutex_unlock(&g_movie_lock);
@@ -3504,46 +4160,79 @@ static void movie_dec_slot_4(Cpu *c) {
 static void movie_dec_slot_5(Cpu *c) {
     uint32_t object = ARG(0);
     MovieDecoderState *decoder;
+    uint64_t cookie = 0u;
+    bool signal_input = false;
+    MovieEventDelivery event_plan;
     uint32_t status;
 
+    memset(&event_plan, 0, sizeof event_plan);
     pthread_mutex_lock(&g_movie_lock);
     decoder = decoder_get_locked(object, NULL);
     if (decoder == NULL) {
         status = MOVIE_STATUS_START;
     } else if (decoder->configuring != 0u) {
         status = MOVIE_STATUS_START;
-    } else if (decoder->lifecycle == MOVIE_DECODER_STARTED) {
-        status = MOVIE_STATUS_OK;
-    } else if (decoder->lifecycle != MOVIE_DECODER_CONFIGURED) {
-        status = MOVIE_STATUS_START;
-    } else if (decoder->video != NULL) {
-        if (decoder->video_info.visible_width != NATIVE_AVC_VISIBLE_WIDTH ||
-            decoder->video_info.visible_height != NATIVE_AVC_VISIBLE_HEIGHT ||
-            decoder->host_au == NULL || decoder->input_guest == 0u ||
-            decoder->input_capacity < NATIVE_AVC_MIN_AU_BYTES) {
+    } else {
+        cookie = decoder->cookie;
+        if (decoder->lifecycle == MOVIE_DECODER_STARTED) {
+            status = MOVIE_STATUS_OK;
+            if (decoder->input_acquired == 0u && decoder->eos_registered == 0u)
+                signal_input = true;
+        } else if (decoder->lifecycle != MOVIE_DECODER_CONFIGURED) {
+            status = MOVIE_STATUS_START;
+        } else if (decoder->video != NULL) {
+            if (decoder->video_info.visible_width != NATIVE_AVC_VISIBLE_WIDTH ||
+                decoder->video_info.visible_height != NATIVE_AVC_VISIBLE_HEIGHT ||
+                decoder->host_au == NULL || decoder->input_guest == 0u ||
+                decoder->input_capacity < NATIVE_AVC_MIN_AU_BYTES) {
+                status = MOVIE_STATUS_START;
+            } else {
+                decoder->lifecycle = MOVIE_DECODER_STARTED;
+                decoder->stopped = 0u;
+                decoder->input_acquired = 0u;
+                decoder->output_ready = 0u;
+                decoder->output_announced = 0u;
+                decoder->output_bytes = 0u;
+                decoder->output_pts = 0;
+                decoder->eos_registered = 0u;
+                decoder->eos_pts = 0;
+                decoder->eos_marker_ready = 0u;
+                decoder->eos_marker_announced = 0u;
+                decoder->eos_marker_published = 0u;
+                decoder->format_delivered = 0u;
+                decoder->video_drained = 0u;
+                decoder->video_drain_error = 0u;
+                status = MOVIE_STATUS_OK;
+                signal_input = true;
+            }
+        } else if (decoder->aac == NULL || decoder->input_guest == 0u ||
+                   decoder->output_guest == 0u) {
             status = MOVIE_STATUS_START;
         } else {
             decoder->lifecycle = MOVIE_DECODER_STARTED;
+            decoder->stopped = 0u;
             decoder->input_acquired = 0u;
             decoder->output_ready = 0u;
             decoder->output_announced = 0u;
             decoder->output_bytes = 0u;
             decoder->output_pts = 0;
+            decoder->eos_registered = 0u;
+            decoder->eos_pts = 0;
+            decoder->eos_marker_ready = 0u;
+            decoder->eos_marker_announced = 0u;
+            decoder->eos_marker_published = 0u;
+            decoder->format_delivered = 0u;
+            decoder->video_drained = 0u;
+            decoder->video_drain_error = 0u;
             status = MOVIE_STATUS_OK;
+            signal_input = true;
         }
-    } else if (decoder->aac == NULL || decoder->input_guest == 0u ||
-               decoder->output_guest == 0u) {
-        status = MOVIE_STATUS_START;
-    } else {
-        decoder->lifecycle = MOVIE_DECODER_STARTED;
-        decoder->input_acquired = 0u;
-        decoder->output_ready = 0u;
-        decoder->output_announced = 0u;
-        decoder->output_bytes = 0u;
-        decoder->output_pts = 0;
-        status = MOVIE_STATUS_OK;
     }
+    if (signal_input)
+        decoder_event_prepare_locked(object, cookie, MOVIE_EVENT_INPUT_BIT, 0u, false,
+                                     &event_plan);
     pthread_mutex_unlock(&g_movie_lock);
+    decoder_event_deliver(c, &event_plan);
     RET(status);
 }
 static void movie_dec_slot_6(Cpu *c) { RET(decoder_stop_or_reset(c, false)); }

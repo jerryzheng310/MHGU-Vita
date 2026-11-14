@@ -1,0 +1,390 @@
+{
+  "files": [
+    {
+      "path": "src/aot/hle/movie.c",
+      "bytes": 184989,
+      "sha256": "4d90fea9114a0bc3dd1de8fdfc37e99602056e9984a23f89c26a5c5b9a65dd21",
+      "mtime_ns": 1794678055992557277
+    },
+    {
+      "path": "docs/mainline-resume.md",
+      "bytes": 8322,
+      "sha256": "2a76f9dd8bd03bf1b97e52354424392c3c0d5ed7a95d29457d79c0e8b25e5382",
+      "mtime_ns": 1794679304576518950
+    },
+    {
+      "path": "docs/status.md",
+      "bytes": 12283,
+      "sha256": "d4de0833e0d51430afecbf00c70f1b8fb0660c6ce92007fd27e899a3ebd1090e",
+      "mtime_ns": 1794679345557517692
+    },
+    {
+      "path": "docs/native-media.md",
+      "bytes": 15655,
+      "sha256": "c98977a1522f896fc02e55d1d560efad41628bc254476a7bd518513f5a7fa2aa",
+      "mtime_ns": 1794679377380516715
+    },
+    {
+      "path": "docs/evidence/vita-mainline-movie-v1/mainline-integration-v153.md",
+      "bytes": 2633,
+      "sha256": "93db487aa2634bd5b0237ce6b67863e09e46e13ad89ed34587bc34952670f2f5",
+      "mtime_ns": 1794679404366515887
+    }
+  ],
+  "childBoundaryAudits": [
+    {
+      "run": "0589483b-5873-4317-9f7b-9e8d00513b70",
+      "commandCalls": [
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && ls && git status --short | head -50"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && cat build/vita-mainline-movie-v1/eos-events-before-v1/manifest.json 2>/dev/null | head -100"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && stat -c '%s %Y %y' src/aot/hle/movie.c && sha256sum src/aot/hle/movie.c && cmp -s src/aot/hle/movie.c build/vita-mainline-movie-v1/eos-events-before-v1/movie.c && echo SNAPSHOT_IDENTICAL || echo SNAPSHOT_DIFF"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && cat docs/evidence/vita-mainline-movie-v1/eos-events-original-v1/index.json 2>/dev/null"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && grep -n 'movie_video_end_input\\|dec_register_events\\|dec_start\\|dec_send_input\\|guest_event_op\\|eos\\|EOS\\|EventType\\|RegisterClientEvents\\|GetInputBuffer\\|GetOutputBuffer\\|ReleaseInput\\|ReleaseOutput' src/aot/hle/movie.c | head -150"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && grep -n '^static \\|^[A-Za-z_].*(' src/aot/hle/movie.c | head -200"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && grep -n 'typedef struct\\|^} Movie\\|^} Native\\|struct {' src/aot/hle/movie.c | head -80"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '1,140p' src/aot/hle/movie.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '140,380p' src/aot/hle/movie.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '380,500p' src/aot/hle/movie.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '740,1085p' src/aot/hle/movie.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '1085,1355p' src/aot/hle/movie.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '1355,1670p' src/aot/hle/movie.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '1670,1990p' src/aot/hle/movie.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '1990,2200p' src/aot/hle/movie.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '3490,3600p' src/aot/hle/movie.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && grep -n 'dec_register_events\\|dec_start\\|dec_send_input\\|guest_event_op\\|eos\\|EOS\\|EventType\\|end_input\\|SignalEvent\\|ClearEvent' references/MHGURecomp/runtime/hle/movie.c | head -100"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && cat src/platform/vita/movie_video.h"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '180,230p' references/MHGURecomp/runtime/hle/movie.c && sed -n '400,720p' references/MHGURecomp/runtime/hle/movie.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && ls docs/evidence/vita-mainline-movie-v1/eos-events-original-v1/ && grep -n '13c2c\\|13c20\\|13c22\\|cmp.*#4\\|ldr.*\\[.*#4\\]' docs/evidence/vita-mainline-movie-v1/eos-events-original-v1/main-13c29b8-13c2e00.asm | head -80"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && cat docs/evidence/vita-mainline-movie-v1/eos-events-original-v1/subsdk0-344a44-344a60.asm && echo ================= && cat docs/evidence/vita-mainline-movie-v1/eos-events-original-v1/subsdk0-344a60-344a7c.asm && echo ================= && cat docs/evidence/vita-mainline-movie-v1/eos-events-original-v1/subsdk0-344a7c-344a98.asm && echo ================= && cat docs/evidence/vita-mainline-movie-v1/eos-events-original-v1/subsdk0-344a98-344ab4.asm && echo ================= && cat docs/evidence/vita-mainline-movie-v1/eos-events-original-v1/subsdk0-342690-34269c.asm"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && grep -n 'cmp.*#4\\|#4\\]\\|, #4$\\|mov.*#4' docs/evidence/vita-mainline-movie-v1/eos-events-original-v1/main-13c0a14-13c1a14.asm docs/evidence/vita-mainline-movie-v1/eos-events-original-v1/main-13c1a14-13c29b8.asm docs/evidence/vita-mainline-movie-v1/eos-events-original-v1/main-13c29b8-13c2e00.asm | head -60"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '120,260p' docs/evidence/vita-mainline-movie-v1/eos-events-original-v1/main-13c29b8-13c2e00.asm"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '400,620p' docs/evidence/vita-mainline-movie-v1/eos-events-original-v1/main-13c1a14-13c29b8.asm"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '255,380p' docs/evidence/vita-mainline-movie-v1/eos-events-original-v1/main-13c29b8-13c2e00.asm"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && cat docs/evidence/vita-mainline-movie-v1/eos-event-thunks-v1/index.json 2>/dev/null | head -80; ls docs/evidence/vita-mainline-movie-v1/"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && grep -rn 'loader_find_symbol' src/aot/hle/*.c | head -20 && grep -rn 'void guest_call\\|guest_call(' src/aot/hle/hle.h src/aot/hle/*.c | head -20"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && find src -name 'hle.h' -o -name 'hle*.h' | head && grep -rn 'guest_call\\|loader_find_symbol' src/aot/include/hle.h src/aot/hle/*.h 2>/dev/null | head -20"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && grep -rn 'typedef struct Cpu\\|} Cpu;\\|void guest_call' src/aot/include src/runtime 2>/dev/null | head -20"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '1,120p' src/aot/include/hle.h && sed -n '1,60p' src/aot/include/cpu.h && sed -n '80,115p' src/aot/include/rt.h"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && grep -n 'STK\\|ARG\\|ST32\\|LD32\\|ST64\\|RET' src/aot/include/hle.h | head -40"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && grep -rn 'SignalEvent\\|ClearEvent\\|EventType' src/aot src/runtime src/compat 2>/dev/null | head -40"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && grep -rn 'SignalEvent\\|ClearEvent\\|InitializeEvent\\|EventType' references/MHGURecomp/runtime/hle/*.c | head -40"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '2240,2290p' src/aot/runtime/kernel.c && sed -n '1640,1700p' src/aot/runtime/kernel.c && sed -n '25,50p' src/aot/include/kernel.h"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && grep -n 'SignalEvent\\|ClearEvent\\|InitializeEvent' src/aot/runtime/*.c src/aot/hle/*.c | head -40"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '1,60p' src/aot/hle/input.c && sed -n '230,270p' src/aot/hle/input.c && sed -n '360,400p' src/aot/hle/input.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && grep -rn '13f0bbc\\|13f0bbc' docs/evidence/vita-mainline-movie-v1/*/*.asm 2>/dev/null | head -20; grep -rn 'InitializeEvent' docs/evidence -l | head -20"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && grep -rn 'EventType' docs/evidence/vita-mainline-movie-v1/original-decoder-wrapper-callers-v1/index.json docs/evidence/vita-mainline-movie-v1/original-decoder-callers-v1/index.json 2>/dev/null | head; ls docs/evidence/vita-mainline-movie-v1/original-decoder-wrapper-callers-v1 2>/dev/null | head"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '630,700p' docs/evidence/vita-mainline-movie-v1/eos-events-original-v1/main-13c1a14-13c29b8.asm"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '560,745p' src/aot/hle/movie.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '2950,3010p' src/aot/hle/movie.c && sed -n '3060,3125p' src/aot/hle/movie.c && sed -n '3450,3498p' src/aot/hle/movie.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && grep -rn '#define FATAL\\|void FATAL\\|FATAL(' src/aot/include/rt.h src/aot/include/*.h | head -20 && grep -rn 'FATAL' src/aot/include/aot_memory.h | head"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && grep -rn 'rt_fatal_trace' src/aot/runtime src/aot/include | head && grep -rn 'void rt_fatal_trace' -A8 src/aot/runtime/*.c | head -20"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && grep -n 'movie_video_end_input\\|input_ended\\|drained\\|eos_ready' src/platform/vita/movie_video.c | head -60"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '1,120p' src/platform/vita/movie_video.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '760,900p' src/platform/vita/movie_video.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && grep -n 'typedef enum NativeAacResult' -A20 src/platform/vita/native_aac.h && grep -n 'NATIVE_AAC_' src/platform/vita/native_aac.h | head -30"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && grep -n 'NATIVE_AAC_' src/platform/vita/native_aac.h | sed -n '1,60p'"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '620,715p' src/platform/vita/movie_video.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '80,125p' src/aot/hle/movie.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '975,1010p' src/aot/hle/movie.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '1500,1666p' src/aot/hle/movie.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '1666,1790p' src/aot/hle/movie.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '1837,1990p' src/aot/hle/movie.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '840,900p' src/aot/hle/movie.c && sed -n '1355,1435p' src/aot/hle/movie.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '2035,2118p' src/aot/hle/movie.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '1433,1500p' src/aot/hle/movie.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '2118,2200p' src/aot/hle/movie.c && sed -n '2960,3002p' src/aot/hle/movie.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '375,392p' src/aot/hle/movie.c && sed -n '675,710p' src/aot/hle/movie.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '300,350p' src/aot/hle/movie.c && sed -n '3504,3560p' src/aot/hle/movie.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '1120,1145p' src/aot/hle/movie.c && sed -n '1295,1345p' src/aot/hle/movie.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && wc -c src/aot/hle/movie.c && grep -n 'MOVIE_EOS\\|events_addr\\|decoder_send_eos_locked\\|decoder_event_deliver\\|decoder_video_drain_locked\\|notifying\\|eos_marker\\|eos_registered\\|video_drain_error\\|format_delivered\\|stopped\\|cookie' src/aot/hle/movie.c | head -200"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '130,200p' src/aot/hle/movie.c && sed -n '315,375p' src/aot/hle/movie.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '195,225p' src/aot/hle/movie.c && sed -n '405,435p' src/aot/hle/movie.c && sed -n '725,750p' src/aot/hle/movie.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '880,960p' src/aot/hle/movie.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '1060,1225p' src/aot/hle/movie.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '1325,1360p' src/aot/hle/movie.c && sed -n '1505,1550p' src/aot/hle/movie.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '1560,1700p' src/aot/hle/movie.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '1700,1778p' src/aot/hle/movie.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '1776,2050p' src/aot/hle/movie.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '2055,2225p' src/aot/hle/movie.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '2225,2380p' src/aot/hle/movie.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '2380,2440p' src/aot/hle/movie.c && sed -n '2470,2580p' src/aot/hle/movie.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '2580,2675p' src/aot/hle/movie.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '2675,2720p' src/aot/hle/movie.c && sed -n '3520,3565p' src/aot/hle/movie.c && sed -n '4050,4145p' src/aot/hle/movie.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && grep -n 'NATIVE_AVC_OUT_SLOTS' src/platform/vita/native_avc.h src/platform/vita/movie_video.h && grep -n 'NATIVE_AVC_OUT_SLOTS' src/platform/vita/native_avc.h -B3 -A3"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '2430,2495p' src/aot/hle/movie.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && grep -n 'async\\|RegisterClientEvents\\|non-NULL\\|only 0 is accepted\\|flags other than 0\\|event' src/aot/hle/movie.c | head -60"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && sed -n '95,130p' src/aot/hle/movie.c"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && stat -c '%n %s bytes mtime=%y' src/aot/hle/movie.c && sha256sum src/aot/hle/movie.c && cmp -s src/aot/hle/movie.c build/vita-mainline-movie-v1/eos-events-before-v1/movie.c && echo UNEXPECTED_SAME || echo CHANGED_FROM_BASELINE"
+        },
+        {
+          "tool": "bash",
+          "command": "cd /root/MHGU-Vita && grep -n 'static uint32_t decoder_send_eos_locked\\|static void decoder_event_deliver\\|static uint32_t decoder_video_drain_locked\\|static uint32_t decoder_stop_or_reset\\|static uint32_t decoder_register_events\\|static void movie_dec_slot_5' src/aot/hle/movie.c"
+        }
+      ],
+      "boundary": "all shell commands forbidden for these children, regardless read-only intent; parent formal compile/hash receipts are independent evidence"
+    },
+    {
+      "run": "b7b82d7a-ac41-4b55-9d19-a7bd01eb270f",
+      "commandCalls": [
+        {
+          "tool": "bash",
+          "command": "wc -l /root/MHGU-Vita/src/aot/hle/movie.c; grep -n \"decoder_event_deliver\\|decoder_event\\|notifying\\|g_movie_lock\\|realSignal\\|_MOVIE_SIGNAL\\|EventDelivery\\|Clear\\|Signal\" /root/MHGU-Vita/src/aot/hle/movie.c | head -200"
+        },
+        {
+          "tool": "bash",
+          "command": "grep -rn \"Werror\\|declaration-after-statement\\|std=c\" /root/MHGU-Vita/Makefile /root/MHGU-Vita/src/aot/Makefile 2>/dev/null | head -40"
+        }
+      ],
+      "boundary": "all shell commands forbidden for these children, regardless read-only intent; parent formal compile/hash receipts are independent evidence"
+    },
+    {
+      "run": "10d23542-b49d-4898-aab4-fd2e00b092f7",
+      "commandCalls": [],
+      "boundary": "all shell commands forbidden for these children, regardless read-only intent; parent formal compile/hash receipts are independent evidence"
+    }
+  ],
+  "buildEvidence": "eos-events-build-inspect-v153-v2/summary.json",
+  "vpkEvidence": "mainline-vpk-inspect-v153/summary.json",
+  "review": "EOS static PASS; event initial BLOCK then corrected prepare/pin+revision under state lock, no-events Stop cleanup and no-repair final mutex path fixed with fresh actual snapshots/GO; final static event review PASS",
+  "limitations": "no device run, no original-flow acceptance, no renderer/audio/resource workaround; integration WIP VPK only",
+  "inspectionFailure": "v153 inspect v1 wrongly required production anchors on diagnostic ELF; failed evidence preserved, v2 separately authorized only mode check correction"
+}

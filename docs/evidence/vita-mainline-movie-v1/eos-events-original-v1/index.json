@@ -1,0 +1,395 @@
+{
+  "modules": [
+    {
+      "module": "main",
+      "source": "references/repacks/switch_pack/updated/exefs/main",
+      "sourceSHA": "b3935415499549adaf4c0e89822831daa175cfd456a7990791c79be3997645ef",
+      "buildID": "fb08f1d20fd1204fe7070672777f869b",
+      "symbols": [
+        {
+          "name": "_ZN2nn5codec11OpusDecoderC1Ev",
+          "defined": false,
+          "address": "0x0",
+          "bytes": 0
+        },
+        {
+          "name": "_ZN5movie11SetCoreMaskEy",
+          "defined": false,
+          "address": "0x0",
+          "bytes": 0
+        },
+        {
+          "name": "_ZN5movie12SetAllocatorEPFPvjjS0_EPFvS0_S0_EPFS0_S0_jS0_ES0_",
+          "defined": false,
+          "address": "0x0",
+          "bytes": 0
+        },
+        {
+          "name": "_ZN5movie9ExtractorC1ENS_13ContainerTypeENS_9CacheSizeE",
+          "defined": false,
+          "address": "0x0",
+          "bytes": 0
+        },
+        {
+          "name": "_ZN5movie9MediaData5ClearEv",
+          "defined": false,
+          "address": "0x0",
+          "bytes": 0
+        },
+        {
+          "name": "_ZN5movie9MediaDataC1Ev",
+          "defined": false,
+          "address": "0x0",
+          "bytes": 0
+        },
+        {
+          "name": "_ZN5movie9MediaDataD1Ev",
+          "defined": false,
+          "address": "0x0",
+          "bytes": 0
+        },
+        {
+          "name": "_ZNK5movie9MediaData10FindStringEPKcPS2_",
+          "defined": false,
+          "address": "0x0",
+          "bytes": 0
+        },
+        {
+          "name": "_ZNK5movie9MediaData8FindRectEPKcPiS3_S3_S3_",
+          "defined": false,
+          "address": "0x0",
+          "bytes": 0
+        },
+        {
+          "name": "_ZNK5movie9MediaData9FindInt32EPKcPi",
+          "defined": false,
+          "address": "0x0",
+          "bytes": 0
+        },
+        {
+          "name": "_ZNK5movie9MediaData9FindInt64EPKcPx",
+          "defined": false,
+          "address": "0x0",
+          "bytes": 0
+        },
+        {
+          "name": "_ZN5movie6Buffer18SetDataAndCapacityEPvj",
+          "defined": false,
+          "address": "0x0",
+          "bytes": 0
+        },
+        {
+          "name": "_ZN5movie6Buffer8SetRangeEii",
+          "defined": false,
+          "address": "0x0",
+          "bytes": 0
+        },
+        {
+          "name": "_ZN5movie6BufferC1Ev",
+          "defined": false,
+          "address": "0x0",
+          "bytes": 0
+        },
+        {
+          "name": "_ZN5movie6BufferD1Ev",
+          "defined": false,
+          "address": "0x0",
+          "bytes": 0
+        },
+        {
+          "name": "_ZNK5movie6Buffer4SizeEv",
+          "defined": false,
+          "address": "0x0",
+          "bytes": 0
+        },
+        {
+          "name": "_ZN5movie7DecoderC1ENS_11DecoderTypeENS_19DecoderOutputFormatENS_11DecoderModeE",
+          "defined": false,
+          "address": "0x0",
+          "bytes": 0
+        },
+        {
+          "name": "_ZNK5movie6Buffer6OffsetEv",
+          "defined": false,
+          "address": "0x0",
+          "bytes": 0
+        }
+      ],
+      "ranges": [
+        {
+          "start": "0x13c0a14",
+          "end": "0x13c1a14",
+          "asm": "docs/evidence/vita-mainline-movie-v1/eos-events-original-v1/main-13c0a14-13c1a14.asm",
+          "argv": [
+            "/usr/local/vitasdk/bin/arm-vita-eabi-objdump",
+            "-D",
+            "-b",
+            "binary",
+            "-m",
+            "arm",
+            "-EL",
+            "--adjust-vma=0x13c0a14",
+            "docs/evidence/vita-mainline-movie-v1/eos-events-original-v1/main-13c0a14-13c1a14.bin"
+          ],
+          "rc": 0
+        },
+        {
+          "start": "0x13c1a14",
+          "end": "0x13c29b8",
+          "asm": "docs/evidence/vita-mainline-movie-v1/eos-events-original-v1/main-13c1a14-13c29b8.asm",
+          "argv": [
+            "/usr/local/vitasdk/bin/arm-vita-eabi-objdump",
+            "-D",
+            "-b",
+            "binary",
+            "-m",
+            "arm",
+            "-EL",
+            "--adjust-vma=0x13c1a14",
+            "docs/evidence/vita-mainline-movie-v1/eos-events-original-v1/main-13c1a14-13c29b8.bin"
+          ],
+          "rc": 0
+        },
+        {
+          "start": "0x13c29b8",
+          "end": "0x13c2e00",
+          "asm": "docs/evidence/vita-mainline-movie-v1/eos-events-original-v1/main-13c29b8-13c2e00.asm",
+          "argv": [
+            "/usr/local/vitasdk/bin/arm-vita-eabi-objdump",
+            "-D",
+            "-b",
+            "binary",
+            "-m",
+            "arm",
+            "-EL",
+            "--adjust-vma=0x13c29b8",
+            "docs/evidence/vita-mainline-movie-v1/eos-events-original-v1/main-13c29b8-13c2e00.bin"
+          ],
+          "rc": 0
+        }
+      ]
+    },
+    {
+      "module": "subsdk0",
+      "source": "references/repacks/switch_pack/updated/exefs/subsdk0",
+      "sourceSHA": "75fb812705612ec68cd0760640183a140a32d4d07181a40355cc002c52096245",
+      "buildID": "c2774fa4cace9ecc6a712bfc839214c19515f36e",
+      "symbols": [
+        {
+          "name": "_ZN5movie11DecoderImpl24SendInputBufferForDecodeEiiixj",
+          "defined": true,
+          "address": "0x3429d4",
+          "bytes": 100
+        },
+        {
+          "name": "_ZN5movie11DecoderImpl29ReleaseAllOutputBufferIndicesEv",
+          "defined": true,
+          "address": "0x342708",
+          "bytes": 148
+        },
+        {
+          "name": "_ZN5movie11DecoderImpl22SendErrorEventToClientEv",
+          "defined": true,
+          "address": "0x344a98",
+          "bytes": 28
+        },
+        {
+          "name": "_ZN5movie11DecoderImpl19GetOutputBufferSizeEPiS1_",
+          "defined": true,
+          "address": "0x34331c",
+          "bytes": 428
+        },
+        {
+          "name": "_ZN5movie11DecoderImpl38SendOutputBufferEventAvailableToClientEv",
+          "defined": true,
+          "address": "0x344a60",
+          "bytes": 28
+        },
+        {
+          "name": "_ZN5movie11DecoderImpl30SendFormatChangedEventToClientEv",
+          "defined": true,
+          "address": "0x344a7c",
+          "bytes": 28
+        },
+        {
+          "name": "_ZN5movie11DecoderImpl24AcquireOutputBufferIndexEPiPxPjS1_",
+          "defined": true,
+          "address": "0x342b04",
+          "bytes": 544
+        },
+        {
+          "name": "_ZN5movie11DecoderImpl20RegisterClientEventsEPNS_13DecoderEventsE",
+          "defined": true,
+          "address": "0x342690",
+          "bytes": 12
+        },
+        {
+          "name": "_ZN5movie11DecoderImpl12SetLastErrorENS_6StatusE",
+          "defined": true,
+          "address": "0x344a3c",
+          "bytes": 8
+        },
+        {
+          "name": "_ZN5movie11DecoderImpl37SendInputBufferEventAvailableToClientEv",
+          "defined": true,
+          "address": "0x344a44",
+          "bytes": 28
+        },
+        {
+          "name": "_ZN5movie11DecoderImpl12GetLastErrorEv",
+          "defined": true,
+          "address": "0x3449e0",
+          "bytes": 8
+        },
+        {
+          "name": "_ZN5movie11DecoderImpl23AcquireInputBufferIndexEPiS1_",
+          "defined": true,
+          "address": "0x344778",
+          "bytes": 208
+        },
+        {
+          "name": "_ZN5movie11DecoderImpl14GetInputBufferEiPNS_6BufferE",
+          "defined": true,
+          "address": "0x344910",
+          "bytes": 208
+        },
+        {
+          "name": "_ZN5movie11DecoderImpl24ReleaseOutputBufferIndexEi",
+          "defined": true,
+          "address": "0x342a38",
+          "bytes": 68
+        },
+        {
+          "name": "_ZN5movie11DecoderImpl41CopyOutputBufferToClientTextureAndReleaseEiPv",
+          "defined": true,
+          "address": "0x343990",
+          "bytes": 168
+        },
+        {
+          "name": "_ZN5movie11DecoderImpl15GetOutputBufferEiPvPi",
+          "defined": true,
+          "address": "0x3440e8",
+          "bytes": 1224
+        },
+        {
+          "name": "_ZN5movie11DecoderImpl21GetOutputBufferFormatEiPNS_9MediaDataE",
+          "defined": true,
+          "address": "0x3445b0",
+          "bytes": 456
+        },
+        {
+          "name": "_ZN5movie11DecoderImpl32GetOutputBufferFormatFromDecoderEiPNS_9MediaDataE",
+          "defined": true,
+          "address": "0x342e1c",
+          "bytes": 1280
+        },
+        {
+          "name": "_ZN5movie11DecoderImpl15GetOutputBufferEiPNS_6BufferEPNS_9MediaDataE",
+          "defined": true,
+          "address": "0x3449e8",
+          "bytes": 84
+        },
+        {
+          "name": "_ZN5movie11DecoderImpl15GetOutputBufferEiPNS_6BufferE",
+          "defined": true,
+          "address": "0x343a38",
+          "bytes": 1412
+        },
+        {
+          "name": "_ZN5movie11DecoderImpl28ReleaseAllInputBufferIndicesEv",
+          "defined": true,
+          "address": "0x342700",
+          "bytes": 8
+        }
+      ],
+      "ranges": [
+        {
+          "start": "0x344a98",
+          "end": "0x344ab4",
+          "asm": "docs/evidence/vita-mainline-movie-v1/eos-events-original-v1/subsdk0-344a98-344ab4.asm",
+          "argv": [
+            "/usr/local/vitasdk/bin/arm-vita-eabi-objdump",
+            "-D",
+            "-b",
+            "binary",
+            "-m",
+            "arm",
+            "-EL",
+            "--adjust-vma=0x344a98",
+            "docs/evidence/vita-mainline-movie-v1/eos-events-original-v1/subsdk0-344a98-344ab4.bin"
+          ],
+          "rc": 0
+        },
+        {
+          "start": "0x344a60",
+          "end": "0x344a7c",
+          "asm": "docs/evidence/vita-mainline-movie-v1/eos-events-original-v1/subsdk0-344a60-344a7c.asm",
+          "argv": [
+            "/usr/local/vitasdk/bin/arm-vita-eabi-objdump",
+            "-D",
+            "-b",
+            "binary",
+            "-m",
+            "arm",
+            "-EL",
+            "--adjust-vma=0x344a60",
+            "docs/evidence/vita-mainline-movie-v1/eos-events-original-v1/subsdk0-344a60-344a7c.bin"
+          ],
+          "rc": 0
+        },
+        {
+          "start": "0x344a7c",
+          "end": "0x344a98",
+          "asm": "docs/evidence/vita-mainline-movie-v1/eos-events-original-v1/subsdk0-344a7c-344a98.asm",
+          "argv": [
+            "/usr/local/vitasdk/bin/arm-vita-eabi-objdump",
+            "-D",
+            "-b",
+            "binary",
+            "-m",
+            "arm",
+            "-EL",
+            "--adjust-vma=0x344a7c",
+            "docs/evidence/vita-mainline-movie-v1/eos-events-original-v1/subsdk0-344a7c-344a98.bin"
+          ],
+          "rc": 0
+        },
+        {
+          "start": "0x342690",
+          "end": "0x34269c",
+          "asm": "docs/evidence/vita-mainline-movie-v1/eos-events-original-v1/subsdk0-342690-34269c.asm",
+          "argv": [
+            "/usr/local/vitasdk/bin/arm-vita-eabi-objdump",
+            "-D",
+            "-b",
+            "binary",
+            "-m",
+            "arm",
+            "-EL",
+            "--adjust-vma=0x342690",
+            "docs/evidence/vita-mainline-movie-v1/eos-events-original-v1/subsdk0-342690-34269c.bin"
+          ],
+          "rc": 0
+        },
+        {
+          "start": "0x344a44",
+          "end": "0x344a60",
+          "asm": "docs/evidence/vita-mainline-movie-v1/eos-events-original-v1/subsdk0-344a44-344a60.asm",
+          "argv": [
+            "/usr/local/vitasdk/bin/arm-vita-eabi-objdump",
+            "-D",
+            "-b",
+            "binary",
+            "-m",
+            "arm",
+            "-EL",
+            "--adjust-vma=0x344a44",
+            "docs/evidence/vita-mainline-movie-v1/eos-events-original-v1/subsdk0-344a44-344a60.bin"
+          ],
+          "rc": 0
+        }
+      ]
+    }
+  ],
+  "policy": "static original bytes only, no original/PC execution; named events limited4096B per function, main three bounded caller ranges"
+}

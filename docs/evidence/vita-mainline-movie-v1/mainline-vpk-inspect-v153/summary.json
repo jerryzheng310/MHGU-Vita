@@ -1,0 +1,83 @@
+{
+  "artifact": {
+    "path": "build/vita-vpk/mainline-integration-v153/MHGU-Mainline-WIP.vpk",
+    "bytes": 75954165,
+    "sha256": "71322c6a9bc7a934322be68d340fa2fd899fc4e9c4db75936070e6e5465a46b5",
+    "members": [
+      {
+        "name": "sce_sys/param.sfo",
+        "bytes": 912,
+        "compressedBytes": 366
+      },
+      {
+        "name": "eboot.bin",
+        "bytes": 215897402,
+        "compressedBytes": 75953573
+      }
+    ]
+  },
+  "eboot": {
+    "path": "build/vita-mainline-release-v1/production-v153/eboot.bin",
+    "bytes": 215897402,
+    "sha256": "2b67a9638856cc2bd514e7572c75a48cd55d499774c6141e70622e51ca13c0fc",
+    "zipByteIdentical": true,
+    "magic": "SCE0"
+  },
+  "sfo": {
+    "title": "MHGU Vita Mainline WIP1",
+    "titleID": "MHGU00071",
+    "changedOffsets": [
+      722,
+      723,
+      724,
+      725,
+      727,
+      728,
+      729,
+      730,
+      731,
+      732,
+      733,
+      774,
+      775,
+      776,
+      777,
+      779,
+      780,
+      781,
+      782,
+      783,
+      784,
+      785
+    ],
+    "onlyTITLEandSTITLEChanged": true,
+    "allOtherBytesIdentical": true
+  },
+  "source": {
+    "path": "src/aot/hle/movie.c",
+    "bytes": 184989,
+    "sha256": "4d90fea9114a0bc3dd1de8fdfc37e99602056e9984a23f89c26a5c5b9a65dd21",
+    "mtime_ns": 1794678055992557277,
+    "snapshot": "build/vita-mainline-movie-v1/eos-events-final-before-v153/movie.c",
+    "GO": "parent formal v153 strict build/links/SELF/WIP VPK after review; no further source edit authorization",
+    "corrections": [
+      "immediate no-tail EOF marker wakeup",
+      "event prepare+pin under producer lock; per-event signal revisions repair old clear",
+      "no-event Stop configuring release",
+      "unconditional final lock before event notifying decrement"
+    ],
+    "v152": "preserved successful archive, not used for package because review found event race"
+  },
+  "buildSummary": "docs/evidence/vita-mainline-movie-v1/eos-events-build-inspect-v153-v2/summary.json",
+  "scope": "production AOT integration WIP artifact, NOT playable or accepted original CG/menu; not standalone CG or Scene64",
+  "deviceTest": false,
+  "originalFlowAccepted": "0/5",
+  "knownGates": [
+    "original game Draw/Present -> native GXM consumption not connected; no production display initialization",
+    "native/cpu real resource contents/factory coverage incomplete; do not create empty directory to imply ready",
+    "original nn::audio/audout/BGM/SFX path unconnected",
+    "original menu/font/UI resource consumption and raw input/VI/service gaps remain",
+    "new mainline NV12/EOS/event implementation has no device acceptance; flags2/seek/video Flush unsupported"
+  ],
+  "deliveryBoundary": "VPK contains program+SFO only; no original resources; same TITLE_ID replaces any installed Scene64/CG app. Integration build output, not normal device test request or installation recommendation."
+}

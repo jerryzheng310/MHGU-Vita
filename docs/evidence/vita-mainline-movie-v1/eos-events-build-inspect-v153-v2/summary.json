@@ -1,0 +1,39 @@
+{
+  "compileObjects": 420,
+  "compilerNonzero": 0,
+  "compilerWarningLogs": [],
+  "source": {
+    "path": "src/aot/hle/movie.c",
+    "bytes": 184989,
+    "sha256": "4d90fea9114a0bc3dd1de8fdfc37e99602056e9984a23f89c26a5c5b9a65dd21",
+    "mtime_ns": 1794678055992557277,
+    "snapshot": "build/vita-mainline-movie-v1/eos-events-final-before-v153/movie.c",
+    "GO": "parent formal v153 strict build/links/SELF/WIP VPK after review; no further source edit authorization",
+    "corrections": [
+      "immediate no-tail EOF marker wakeup",
+      "event prepare+pin under producer lock; per-event signal revisions repair old clear",
+      "no-event Stop configuring release",
+      "unconditional final lock before event notifying decrement"
+    ],
+    "v152": "preserved successful archive, not used for package because review found event race"
+  },
+  "links": [
+    {
+      "mode": "production-aot",
+      "path": "build/vita-aot-game/production-native-v153/mhgugame-native.elf",
+      "bytes": 160037892,
+      "sha256": "ce2da6b12abbfb1486d3ba244061a5a2ba9a425e0649be6397132b6f169120cf",
+      "strongUndefined": 0,
+      "nativeMovieSymbols": 14
+    },
+    {
+      "mode": "diagnostic-scene",
+      "path": "build/vita-aot-game/diagnostic-scene-v153/mhgugame-native.elf",
+      "bytes": 19562512,
+      "sha256": "88849ce6ef38ba8f9894e94965fc75698ce16b366c2dfe7b3cd4eba0e835943d",
+      "strongUndefined": 0,
+      "nativeMovieSymbols": 0
+    }
+  ],
+  "policy": "strict cross compile/static linkage only; no device functionality or PC comparison"
+}

@@ -1,0 +1,23 @@
+{
+  "rows": [
+    {
+      "module": "subsdk0",
+      "PLT": "0x36034c",
+      "got": "0x52b0e0",
+      "symbol": "_ZN2nn2os11SignalEventEPNS0_9EventTypeE",
+      "defined": false,
+      "target": "0x0",
+      "bytes": 0
+    },
+    {
+      "module": "main",
+      "PLT": "0x13f0bbc",
+      "got": "0x18384d8",
+      "symbol": "_ZN2nn2os15InitializeEventEPNS0_9EventTypeEbNS0_14EventClearModeE",
+      "defined": false,
+      "target": "0x0",
+      "bytes": 0
+    }
+  ],
+  "policy": "static ARM PLT relocation resolution only, no guest run"
+}

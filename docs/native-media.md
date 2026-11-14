@@ -1,6 +1,6 @@
 # 原版影片：离线准备与端上读取
 
-已完成原生压缩流／时间索引／真实文件读取，以及原 Extractor／AAC polling Decoder＋v151 flags0 原 AVC 视频 HLE。
+已完成原生压缩流／时间索引／真实文件读取，以及原 Extractor／AAC／AVC data HLE；v153 新接显式 flags4 EOS 与四个真实 guest EventType 通知。
 **独立 v16 播放器已在 PSV 播放实际 movie05，用户确认 CG 音画符合预期**：1535 帧完整呈现、2403 音频块完成排空；该验收只覆盖独立播放器，不等于新 HLE／NV12 已实机。
 主线游戏的 Decoder 视频分支已接真实 NV12（未实机），原版开场 CG→菜单及完整音频服务仍待接入，不以独立包替代原游戏流程验收。
 关键修复、真实帧队列和主线复用约束见 [CG 播放技术基线](native-movie-playback.md)，下一接缝见 [主线续接](mainline-resume.md)。
@@ -74,8 +74,8 @@ header 保存尺寸、48 kHz／双声道、两轨数量、原片 clipDuration、
 UID 0 有效；短读返回实际部分长度且不报完整成功；失败 close 保留对象和失败 FD，不能丢失所有权。
 调用者须串行，不可并发 close/read。
 
-组件、真实 Extractor、AAC polling Decoder 与 flags0 原 AVC 视频 HLE 已编入生产归档；当前 v151 为 420 对象、零编译警告并完成生产／诊断双链接。
-catalog／store／native AAC 及独立 AVC/GXM/AudioOut 已在 v16 实机执行；**guest Extractor／Decoder 视频 flags0 已接生产但未实机，原版流程尚未整合验收**。
+组件、真实 Extractor、AAC／AVC data HLE 与 EOS／四事件已编入 v153：420 对象、零编译警告，生产／诊断双链接成功，并生成[未就绪集成候选 VPK](evidence/vita-mainline-movie-v1/mainline-integration-v153.md)。
+catalog／store／native AAC 及独立 AVC/GXM/AudioOut 已在 v16 实机执行；**guest Extractor／Decoder／NV12／EOS／事件尚未实机，原版流程仍 0/5**。
 部分时间戳／缓冲语义仍有限定证据，不能把单片播放通过外推为 SDK 全等价或所有片段通过。
 
 ## AAC-LC SDK 组件（独立播放已验证，主线待整合）
@@ -94,7 +94,7 @@ movie05 实机返回 ES 1792B、PCM 4096B、wordLength16；应用安全上界为
 `native-aac-final-review-v1` 核实 418 对象、零编译／入口警告、双链接及最终 ELF 中实际 decoder 定义。
 v144 起加入下述 Decoder HLE 调用路径；native AAC/AudioOut 已在 v16 独立包有声验收，但 guest HLE 到游戏音频输出的整条链仍待接通。
 
-## Decoder HLE：AAC polling＋原 AVC flags0（不是完整 SDK／播放）
+## Decoder HLE：AAC／AVC 数据＋显式 EOS／四事件（不是完整 SDK／播放）
 
 `movie.c` 在同一实际 RO 数据页安装独立的 19 槽 Decoder 表与 `audio/raw` MIME，保存真实 native context descriptor，
 不复制 Android 私有 0xb4 对象，不把 host 指针暴露给 guest。17 个导入名保持不变。
@@ -102,12 +102,14 @@ v144 起加入下述 Decoder HLE 调用路径；native AAC/AudioOut 已在 v16 �
 
 - AAC 的 input 1536B、PCM 8192B 均由原重编译 `_Znwj` 真分配 guest 内存，匹配 `_ZdlPv` 释放；guest_call 完整保存 Cpu 且不持 movie 锁。AVC 的 guest input 按真实源 max-AU 分配，输出目的 Buffer 由调用方提供，不预造四份 guest 输出池。
 - AAC 为一个 input／一个 output slot；AVC 为一个 input／四个逻辑输出槽，各持真实 native lease。Acquire 最后 count 是剩余可取数量，不是字节数；已借出的槽到 Release 才复用。GetOutputBuffer 对两路都复制到预提供且跨度／容量合法的 Buffer.data，成功仅改 offset／size，保留 data／capacity／owns。
-- Send 使用 r1/r2/r3 的 index/offset/size，STK0/1 的完整 int64 PTS 与 STK2 flags；当前只支持 flags=0。
+- Send 使用 r1/r2/r3 的 index/offset/size、STK0/1 的完整 int64 PTS 与 STK2 flags；支持 flags0 数据与 size0／flags4 EOS。原 main 生产者与 exact4 消费判断已静态证明，保留 caller EOS PTS；标记不占 native picture lease，不捏造图像／样本。
+- 视频仅显式 EOS 后调用真实 EndInput／Stop，保留全部真实尾帧，provider 确认所有帧已 acquire／release 才发 EOS 标记；立即排空也即时唤醒。AAC 等已有 PCM 释放后才发零字节标记，不新增虚构 AAC drain API。
+- RegisterEvents 读取真实 guest 16B／四 EventType 指针，复用原 nn::os Signal／Clear。producer 锁内准备通知／pin，锁外全 Cpu 保存后 guest_call；单调逐事件 revision 修复旧 Clear 覆盖新 Signal。Stop／重配置／析构不可跨活动 pin，未注册事件的 Stop 仍释放 configuring；非通用完整 SDK async 等价。
 - Extractor **仍返回原 raw AAC**。HLE 根据验证过的源 ASC 与 raw 长度生成标准 7B、无 CRC 的 MPEG4 ADTS **传输封装**，逐字复制 raw payload 再调用 NativeAac；这不是原文件 header 的字节复制，也不伪称保留了原 CRC。没有新编码或假 sample。
 - 只发布实际 SDK PCM 字节；0 PCM 不造静音／EOF。PCM 的 MediaData 为 `audio/raw`／真实 rate、channels，不携带压缩 AAC ASC。
 - Delete／Term／guest free 任一步失败都保留剩余 owner 为 PENDING；销毁先检查进行中的 Configure／Stop，fail closed，不清 slot 后双删。
 
-**该 Decoder HLE 子集尚不支持**：视频 flags2/4、codec-config／EOS／drain、seek、video Flush、非 NULL RegisterEvents／async 通知、SceAudioOut、GXM 呈现及音画／skip／discard／clipEnd 调度；视频 flags0 已接真实 NV12（未实机）。
+**该 Decoder HLE 子集尚不支持**：flags2／codec-config、seek、video Flush、完整通用 async 协议、游戏 SceAudioOut 消费、GXM 呈现及音画／skip／discard／clipEnd 调度。flags0 数据、flags4 EOS／真实视频 drain、四个 guest events 已编入候选包，但无本项目实机验收。
 这些主线缺口与独立播放器的已验证后端必须区分，不能将 probe 的 native 指针直接塞入 guest Buffer。
 GetOutputBufferSize 对 audio 8192／channel-count<<12、video 777600，second 值 1 不宣称 buffer-count；GetBuffer 未就绪仍 fail closed／不改 caller，而非完整复现原 0x80000000＋清空行为；
 未实现原 mode2 无 lease 的格式委派。GetLastError 只保留实际 native error，不把 local 状态编成 SceError。

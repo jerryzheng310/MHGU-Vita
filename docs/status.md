@@ -10,18 +10,18 @@ v64 实机证据见[验收记录](evidence/vita-native-scene-accepted-v64-v1/REA
 | 基准与输入 | 只读 `references/MHGURecomp` `c25f1c88…`；输入 `references/repacks/switch_pack/updated/exefs/{main,sdk,main.npdm}`，资源 `updated/romfs/nativeNX/`。**原版 romfs 只作开发机离线输入，PSV 不读取／挂载／构造镜像** |
 | 生成器 | 维护副本 `tools/aot/`（MIT 保留）；`--original-instructions` 默认关、generate 显式传；neon／nso 与基准逐字节一致；`references/` 未改 |
 | 生成 C | `build/mhgu-gen/switch-1.4-v10/`，gamelib id `7a0d2ff5f685605a`，383 个生成 C；生成物不提交 |
-| ARM 归档 | `switch-1.4-v151`：420 对象，全部 compilerRc0、零编译警告；native AVC 增 `open_nv12`（PACKED_RASTER20、coded 960×544、used 783360、Y0／UV522240、stride 960、visible 960×540 来自 crop），新增 `movie_video`；gamelib `7a0d2ff5f685605a` 与 `--original-instructions` 不变。GXM 绘图／资产源未改 |
-| 生产 ELF | `production-native-v151/mhgugame-native.elf`，159,970,516 B，SHA-256 `3c531aac…`；AOT／生产 boot 监管 SDK 链接 rc0，native AVC 6 个 API＋MV 8 个 API 进入本 ELF，ABI elf32／v7／vfp 各 420、strong undefined 0；**未实机验收，未据此发游戏 VPK** |
-| 轻量诊断 ELF | `diagnostic-scene-v151/mhgugame-native.elf`，19,562,512 B，SHA-256 `88849ce6…`；与 v150 逐字节相同，新 native AVC／MV provider 未拉入；未引入 runtime trace，渲染源／资产不变，原 Scene64 验收包保留 |
+| ARM 归档 | `switch-1.4-v153`：420 对象，全部 compilerRc0、零编译警告；原 AVC／AAC HLE 新接显式 EOS4／四 guest EventType 通知。gamelib `7a0d2ff5f685605a`／`--original-instructions`／ABI 不变；GXM 绘图／资产源未改 |
+| 生产 ELF | `production-native-v153/mhgugame-native.elf`，160,037,892 B，SHA-256 `ce2da6b1…`；SDK 链接 rc0，native AVC 6＋MV 8 个 API，ABI elf32／v7／vfp 各 420、strong undefined 0；**未实机，仅产出未就绪的集成候选 VPK** |
+| 轻量诊断 ELF | `diagnostic-scene-v153/mhgugame-native.elf`，19,562,512 B，SHA-256 `88849ce6…`；与 v151 逐字节相同，新 native AVC／MV provider 未拉入；未引入 runtime trace，渲染源／资产不变，原 Scene64 验收包保留 |
 | v64 VPK | `build/vita-vpk/experimental-v105/MHGU-Scene64.vpk`，12,559,794 B，SHA-256 `3a712c46…`，TITLE_ID `MHGU00071`；实机已显示原资源场景 |
 | v64 实机日志 | `debug/aot.log` 为 v64：`totalCalls=56 successCalls=56`，原 Draw `completedPairs=55`；捕获在 `docs/evidence/vita-native-scene-accepted-v64-v1/capture-v1/` |
 | 场景内容 | 44 mesh（43 个地图材质 mesh＋1 个 actor mesh）、46 texture、pack 18,993,152 B、零截断；actor 5 材质批共享一条 10512 顶点 skin；地图固定 m24d/a01 五 MOD |
 | 当前入口 | 默认生产 `rt_boot_start`＋main 结束／BUSY／RELEASED／owner／NPDM 监管已交叉编译／链接；`MHGU_DIAGNOSTIC_SCENE_LINK=1` 保留 v64。`rt_boot_start` OK 只表示线程已 launch，不表示 CG／UI 就绪 |
 | 直接文件接口 | `MountRom`／`QueryMountRomCacheSize` ABI 适配转调原 SDK `MountHost`，原 SDK 构造 mount/accessor／FileHandle；fsp cmd17 返回真实只读 HostFs，根为 `ux0:/data/mhxx/data/native/cpu`。根必须实际存在，不造空树假 ready；**未完成原 ARC／TEX native seam** |
-| 原版影片／独立 CG | 10 段离线原生流／索引共 32,915 视频 AU／51,490 音频包，media tree 为 30 文件／1,116,441,533 B。**v16 movie05 已实机完整播放并获用户确认**：1535 帧顺序呈现、2403 音频块排空，四槽 queue 最大 pending3／结束0。catalog/store/native AAC/AVC/GXM/AudioOut 已在独立包执行；原 AVC `(1,4,1)` 对原 mode1 实现 polling 方法子集已证。v151 生产 guest Decoder 已接 flags0 原 AVC：真实 NV12 copy、MV 4 lease、source metadata、8 keys、`video/raw` MIME（未实机）；EOS／flags2/4／seek／非 NULL events／GXM／AudioOut 未接。见[技术基线](native-movie-playback.md) |
+| 原版影片／独立 CG | 10 段离线原生流／索引共 32,915 视频 AU／51,490 音频包，media tree 为 30 文件／1,116,441,533 B。**v16 movie05 已实机完整播放并获用户确认**：1535 帧顺序呈现、2403 音频块排空，四槽 queue 最大 pending3／结束0。catalog/store/native AAC/AVC/GXM/AudioOut 已在独立包执行；原 AVC `(1,4,1)` 对原 mode1 实现 polling 方法子集已证。v153 生产 guest Decoder 已接原 AVC flags0／真实 NV12 copy、MV 4 lease、source metadata、8 keys、`video/raw` MIME，并接显式 EOS4／真实尾帧 drain／四 guest events（均未实机）；flags2／seek／video Flush／原 GXM／AudioOut 未接。见[技术基线](native-movie-playback.md) |
 | 离线转换 | `tools/mhxx/vita_assets.py`，515 行，SHA-256 `33f2cfe9…`。m24d v2：68 identity／43 converted／25 out_of_scope／0 failed；native 16,103,936 B；ZIP 16,148,981 B／45 entries。inspect v1 全 SHA／CRC 通过；41 张 v64 地图 payload 逐字相同，2 张新增未用于旧场景。**仅纹理首阶段** |
 | 旧解码线 | 根 `Makefile` 的 `vita-runtime` → `src/runtime/Makefile` → `src/app/vita_main.c`＋`src/compat/3ds/`，保留但不是本路线 |
-| 生产集成 VPK（非交付） | 保留 v133 的 `MHGU-AOT-Build0001-NOT-READY.vpk`，SHA-256 `04ec0b3e…`；不是可用首版，不建议安装，也没有配套完整资源 ZIP |
+| 生产集成 VPK（未就绪候选） | **新产物** `build/vita-vpk/mainline-integration-v153/MHGU-Mainline-WIP.vpk`，75,954,165 B，SHA-256 `71322c6a…`，TITLE_ID `MHGU00071`。仅程序／SFO，非原 CG→菜单可玩版，不建议安装覆盖已验收 CG；无完整资源 ZIP。见[产物边界](evidence/vita-mainline-movie-v1/mainline-integration-v153.md)。旧 v133 NOT-READY 保留 |
 | 设备验收 | 独立原片 CG 播放与 Scene64 原资源显示已验收；**原游戏整合流程仍 0/5**（开场 CG／菜单／选档／建角／村庄），不以独立包自动充数 |
 | 运行日志 | 维护入口每次启动先 Remove 旧日志并 EXCL 新建；aot/trace 仅 READY 才追加本次文件，初始化／失败 console-only。本轮代码已交叉编译，设备删除／权限失败行为未另行实测 |
 
@@ -32,7 +32,7 @@ v64 实机证据见[验收记录](evidence/vita-native-scene-accepted-v64-v1/REA
 | 访存／装载 | `aot_memory.c` 真实 `sceKernelAllocMemBlock(USER_RW)`、alias／borrow pin、宽度感知 LD／ST；`loader.c` 真实 NSO／MOD0 三视图；`gamelib_static.c` 直接绑定表，不 dlopen |
 | Kernel／Dispatch | `kernel.c` QueryMemory／heap／protect／TLS／原生线程／共享映射；`dispatch.c` 真实表、`rt_dispatch`／`rt_svc`／`rt_ticks`，未知入口 fail closed |
 | IPC／服务 | `ipc.c` CMIF＋`sm:`／`fsp-srv`／`time:*`；`fs.c` 真实 `sceIo*`（save／SD／只读 prepared files）；IStorage 200／202／203 仍 error，**不恢复 RomFS storage**；`time.c` RTC／steady；`input.c` 30 个 `nn::hid` 名接 `sceCtrl`（仅 Npad0 FullKey） |
-| HLE | `libc`／`abort`／`fs_mount`（原 SDK MountHost 转接）／`movie`（真实 Extractor／metadata／Buffer；AAC polling＋原 AVC flags0 视频 HLE，真实 NV12 输出，16＋19 槽有真实映射数据页；EOS／flags2/4／seek／events 未支持，未上机；FindInt64 8B、FindRect 栈参数已修）／`nvn`（75 入口，未实现计数返回 0）／`set`／`am`／`misc`／`lm`／`os_mem`（现存短授予，未等价／安全验收） |
+| HLE | `libc`／`abort`／`fs_mount`（原 SDK MountHost 转接）／`movie`（真实 Extractor／metadata／Buffer；AAC／原 AVC flags0 视频 HLE、真实 NV12、显式 EOS4 与四 guest EventType 通知，16＋19 槽有真实映射数据页；flags2／seek／video Flush 未支持，未上机；FindInt64 8B、FindRect 栈参数已修）／`nvn`（75 入口，未实现计数返回 0）／`set`／`am`／`misc`／`lm`／`os_mem`（现存短授予，未等价／安全验收） |
 | 启动库 | `boot.c` 串 `sceAppUtilInit`→memory／budget→静态表→Loader→Kernel→Dispatch→fsRoots→time／input→NPDM→原 `nn::init::Start`；生产监管已 SDK 编译／链接，不等于原版流程成功 |
 | 图形 | `native_gxm` context 所有权；`gxm_scene` 诊断场景（44 mesh／46 texture、逐 Draw uniform）；`res_screen` 无 GXM 失败屏 |
 
@@ -42,16 +42,16 @@ v64 实机证据见[验收记录](evidence/vita-native-scene-accepted-v64-v1/REA
 - **内存**：`GuestCreateSharedMemory`／`TransferMemory`／Physical 等返回非 0（无 fake 句柄）。现存 `os_mem`／kernel 短授予未做等价或安全验收；非 NULL 不代表请求范围全部真实映射，guest 可见容量必须与真实内存相符；本轮不改 WIP allocator、不宣称已修。
 - **直接文件与资源入口**：文件接口适配已实现并 SDK 链接，但原 ARC member／资源 factory／native TEX GPU 消费接缝仍未完成。已查的两个 entry-stream read 均无条件解压，不能改 flags=0 冒充直读；不恢复 RomFS storage，不给 guest 返回 native BC 冒充 TEX／ARC，不猜对象布局。
 - **启动监管**：生产入口已 SDK 编译／链接，未实机启动验收。生产 fatal 路径的持久日志仍有缺口；线程 launch、ELF LOAD 大小或非 NULL 分配都不证明 UI 就绪／Vita RAM 可加载。
-- **离线转换／媒体**：TEX 仍为 BC1／BC3 level0 子集；电影十段离线准备完成，独立 movie05 音画已验收，生产 guest 视频 Decoder flags0 已接真实 NV12，但原音频协议、EOS／skip／discard／clipEnd 调度、GXM 呈现与 AudioOut 未完成，不能用 native 指针冒充 guest Buffer。BGM／GUI／LMT、完整 game/native 资源 loader pending；238 类未识别类型不算已转换，`gameComplete` 恒 false。
+- **离线转换／媒体**：TEX 仍为 BC1／BC3 level0 子集；电影十段离线准备完成，独立 movie05 音画已验收，生产 guest 视频 Decoder flags0 已接真实 NV12，显式 EOS4／四事件已编译；但原音频协议、skip／discard／clipEnd 调度、GXM 呈现与 AudioOut 未完成，不能用 native 指针冒充 guest Buffer。BGM／GUI／LMT、完整 game/native 资源 loader pending；238 类未识别类型不算已转换，`gameComplete` 恒 false。
 - **图形**：NVN 场景提取、完整材质库、雾／光照／lightmap、草 PGRS、mip 过滤与 LMT 未完成；当前是资产直读的 GXM 诊断场景。
 - **骨骼**：v53 用户模拟器接受 ASSET target-f32／direct node rows、own-vertices pivot、measured-only 55 边；69 prim／10512 顶点，2378 个活动 slot 误映射已修。own-vertices 是主导权顶点质心诊断 pivot，不是原解剖 joint／inverse-bind 已证；v64 龙显示通过不扩为 LMT／原 joints／骨线全部 PSV 验收。
-- **主线**：CG 专项已结束；v151 已编入 flags0 原 AVC 的 data HLE／真实 NV12 输出与 guest Buffer copy（未实机），下一为 EOS 原 caller flag 证明＋真实通知／GXM 呈现／AudioOut 消费者接缝，同时补真实资源入口／菜单所需转换。下一正常实机节点仍是原版开场 CG → 可操作原版菜单（含音效），不再逐函数发 CG 探针包。
+- **主线**：CG 专项已结束；v153 原 AVC／AAC data HLE 已接显式 EOS4／四事件，原 caller flag／SignalEvent thunk 静态证据已闭合。新 VPK 仅集成候选，原 game Draw／Present 与生产显示初始化、AudioOut、真实资源 factory／菜单转换仍缺。下一正常实机仍是原版开场 CG → 可操作原版菜单（含音效），不因候选包存在逐函数请用户测。
 
 `1018805`／v140 后发现五个 Movie 状态宏误写成十进制，已按原库改为显式十六进制并加 C11 编译期约束；
 旧编译／复核不能证明当时的 wire 值正确，原提交不改写。见[数值修正记录](evidence/vita-first-native-release-v1/movie-wire-status-correction.md)。
 
 Decoder 首轮的锁重入／owner 丢失已另修；v143 虽编译通过仍被 ABI 复核 BLOCK，原结果保留，v144 修正后才获子集静态复核 OK。
-flags2/4、async 通知与部分 GetBuffer／格式委派语义仍明确不支持，不据此称 SDK 完全等价；见[媒体边界](native-media.md)。
+v153 支持 flags4 EOS 与四 guest EventType 通知，但 flags2／seek／video Flush 与完整异步 SDK／格式语义仍未等价；不据此称 SDK 全实现。v152 编译成功但事件并发复核 BLOCK，已留原记录；v153 修复后通过限定静态复核。见[媒体边界](native-media.md)。
 
 ## 4. 验收边界
 

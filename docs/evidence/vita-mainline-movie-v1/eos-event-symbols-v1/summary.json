@@ -1,0 +1,58 @@
+{
+  "modules": [
+    {
+      "module": "main",
+      "sourceSHA": "b3935415499549adaf4c0e89822831daa175cfd456a7990791c79be3997645ef",
+      "matches": [
+        {
+          "name": "_ZN2nn2os10ClearEventEPNS0_9EventTypeE",
+          "defined": false,
+          "address": "0x0",
+          "bytes": 0,
+          "symbolIndex": 314
+        },
+        {
+          "name": "_ZN2nn2os11SignalEventEPNS0_9EventTypeE",
+          "defined": false,
+          "address": "0x0",
+          "bytes": 0,
+          "symbolIndex": 315
+        }
+      ]
+    },
+    {
+      "module": "sdk",
+      "sourceSHA": "9a9b7035266637ee693a32da6b0fde54bda00e897bef05b1c8d8cda30f8ac8b0",
+      "matches": [
+        {
+          "name": "_ZN2nn2os10ClearEventEPNS0_9EventTypeE",
+          "defined": true,
+          "address": "0x99fac",
+          "bytes": 44,
+          "symbolIndex": 6471
+        },
+        {
+          "name": "_ZN2nn2os11SignalEventEPNS0_9EventTypeE",
+          "defined": true,
+          "address": "0x99f14",
+          "bytes": 152,
+          "symbolIndex": 16850
+        }
+      ]
+    },
+    {
+      "module": "subsdk0",
+      "sourceSHA": "75fb812705612ec68cd0760640183a140a32d4d07181a40355cc002c52096245",
+      "matches": [
+        {
+          "name": "_ZN2nn2os11SignalEventEPNS0_9EventTypeE",
+          "defined": false,
+          "address": "0x0",
+          "bytes": 0,
+          "symbolIndex": 563
+        }
+      ]
+    }
+  ],
+  "policy": "original static dynamic-symbol definitions exist, not device load/call/functional proof"
+}
