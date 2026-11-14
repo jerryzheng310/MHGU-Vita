@@ -1,0 +1,1959 @@
+#!/usr/bin/env python3
+"""Bounded offline content comparison for the v15 AVC probe evidence.
+
+This is a host-side analysis of already-captured evidence only:
+
+  * the archived v15 CONTENT sample log (87 shown / 88 sampled),
+  * the exact video.h264 member of the prepared probe resource ZIP,
+  * the exact clip.idx member in the same ZIP root.
+
+The script extracts only the genuine video.h264 member to a new output
+directory, verifies its SHA-256, and asks the installed ffmpeg to decode the
+first 120 display-order frames as raw RGBA 960x540.  It reads exactly
+960*540*4 bytes per frame from a pipe, keeps only the same 16 fixed interior
+pixels, discards every other byte, and writes ffmpeg stderr to a new file.
+No source asset is modified, re-encoded, replaced or deleted.
+
+The comparison deliberately has no forced monotonic matching, no epsilon, and
+no tag-selected pixel candidate.  Exact matches, exact RGB matches with alpha
+excluded, RGB nearest neighbours under an as-is and an R/B-swapped channel
+interpretation, and independent tag-to-index diagnostics are all reported
+side by side, including ambiguities and distance gaps.
+
+This script does not prove the final LCD picture, whole-frame equality, H.264
+POC/display-order internals, hardware colour conversion, or game acceptance.
+It is not a PC baseline build or functional test.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import struct
+import subprocess
+import sys
+import traceback
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+SCHEMA = "mhgu-vita-avc-content-v15-analysis/1"
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+LOG_PATH = (
+    PROJECT_ROOT
+    / "docs/evidence/vita-first-native-release-v1/"
+    "avc-loop-psv-capture-v15/avc-abi-probe-v15.log"
+)
+ZIP_PATH = (
+    PROJECT_ROOT
+    / "build/vita-first-native-release-v1/"
+    "avc-abi-probe-assets-v1/MHGU-AVC-ABI-Probe01-Resources.zip"
+)
+MANIFEST_PATH = ZIP_PATH.parent / "manifest.json"
+
+VIDEO_MEMBER = (
+    "data/native/probe-avc-v1/clips/"
+    "732272083262414af94f17118dce7f7946d4e5d753e503c53a71cec834f4afaf/"
+    "video.h264"
+)
+CLIP_MEMBER = (
+    "data/native/probe-avc-v1/clips/"
+    "732272083262414af94f17118dce7f7946d4e5d753e503c53a71cec834f4afaf/"
+    "clip.idx"
+)
+
+EXPECTED_VIDEO_SHA256 = "7c1616875d299efbd86c3d2ddc5024ae6a09c34f3876131f4405ea9cdd77a257"
+EXPECTED_VIDEO_BYTES = 22607978
+EXPECTED_CLIP_SHA256 = "eeb077a24cadc0735a218973b6c3439e0b24114cec47f4b4d1b48dc49d3465c8"
+EXPECTED_CLIP_BYTES = 252128
+EXPECTED_ZIP_SHA256 = "d77b0cd799edd1fa62015f36a07d848321336846616a0eadf748e828ca526bd3"
+EXPECTED_ZIP_BYTES = 24501758
+EXPECTED_VIDEO_COUNT = 1535
+EXPECTED_AUDIO_COUNT = 2403
+EXPECTED_AUDIO_BYTES = 1640448
+EXPECTED_CLIP_DURATION_US = 51251251
+EXPECTED_ASC_VALUE = 0x9011
+
+FRAME_WIDTH = 960
+FRAME_HEIGHT = 540
+FRAME_BYTES = FRAME_WIDTH * FRAME_HEIGHT * 4
+OFFLINE_FRAMES = 120
+FEATURE_POINTS = 16
+FEATURE_BYTES = FEATURE_POINTS * 4
+XS = (106, 213, 320, 426, 533, 640, 746, 853)
+YS = (180, 360)
+FFMPEG = "/usr/bin/ffmpeg"
+
+CLIP_HEADER = struct.Struct("<4sHH8Iq6Q")
+CLIP_RECORD = struct.Struct("<QQqqIIQIIII")
+if CLIP_HEADER.size != 96 or CLIP_RECORD.size != 64:
+    raise SystemExit("clip.idx struct layout is not 96/64 bytes")
+
+FIELD_RE = re.compile(r"(?:^| )([A-Za-z0-9_-]+)=([^ ]*)")
+
+
+class AnalysisError(RuntimeError):
+    def __init__(self, stage, message, details=None):
+        super().__init__(f"{stage}: {message}")
+        self.stage = stage
+        self.message = message
+        self.details = details or {}
+
+
+def fail(stage, message, details=None):
+    raise AnalysisError(stage, message, details)
+
+
+def utc_now():
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    total = 0
+    with Path(path).open("rb") as handle:
+        while True:
+            chunk = handle.read(1 << 20)
+            if not chunk:
+                break
+            digest.update(chunk)
+            total += len(chunk)
+    return digest.hexdigest(), total
+
+
+def write_json_exclusive(path, value):
+    with Path(path).open("x", encoding="utf-8", newline="\n") as handle:
+        json.dump(value, handle, ensure_ascii=False, indent=2, sort_keys=False)
+        handle.write("\n")
+
+
+def read_exact(stream, size):
+    parts = []
+    remaining = size
+    while remaining > 0:
+        chunk = stream.read(remaining)
+        if not chunk:
+            break
+        parts.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(parts)
+
+
+def parse_fields(line):
+    return dict(FIELD_RE.findall(line))
+
+
+def int_field(fields, key, context, base=10):
+    if key not in fields:
+        fail("log", f"{context}: missing field {key}")
+    try:
+        return int(fields[key], base)
+    except (TypeError, ValueError):
+        fail("log", f"{context}: field {key} is not an integer: {fields[key]!r}")
+
+
+def parse_hex_words(text, context):
+    parts = text.split(",")
+    if len(parts) != 8:
+        fail("log", f"{context}: expected 8 words, got {len(parts)}")
+    values = []
+    for part in parts:
+        try:
+            value = int(part, 16)
+        except ValueError:
+            fail("log", f"{context}: non-hex word {part!r}")
+        if value < 0 or value > 0xFFFFFFFF:
+            fail("log", f"{context}: word out of uint32 range {part!r}")
+        values.append(value)
+    return values
+
+
+def read_log():
+    if not LOG_PATH.is_file():
+        fail("input", f"log not found: {LOG_PATH}")
+    try:
+        raw = LOG_PATH.read_bytes()
+        stat = LOG_PATH.stat()
+    except OSError as exc:
+        fail("input", f"cannot read log {LOG_PATH}: {exc}")
+    info = {
+        "path": str(LOG_PATH),
+        "bytes": len(raw),
+        "sha256": sha256_bytes(raw),
+        "lineCount": len(raw.decode("utf-8", "replace").splitlines()),
+        "mtimeNs": stat.st_mtime_ns,
+    }
+    return raw, info
+
+
+def parse_content_log(raw, log_info):
+    text = raw.decode("utf-8", "replace")
+    lines = text.splitlines()
+    sample_lines = {}
+    word_lines = {}
+    summary = None
+    expect = None
+    preview_stop = None
+    play_cadence = None
+    preview_timing = None
+    boundary = None
+    warnings = []
+
+    for line_number, line in enumerate(lines, 1):
+        if line.startswith("CONTENT sample ordinal="):
+            fields = parse_fields(line)
+            ordinal = int_field(fields, "ordinal", f"line {line_number}")
+            if ordinal in sample_lines:
+                fail("log", f"duplicate CONTENT sample ordinal={ordinal}")
+            sample_lines[ordinal] = (line_number, fields)
+        elif line.startswith("CONTENT sample-words "):
+            fields = parse_fields(line)
+            ordinal = int_field(fields, "ordinal", f"line {line_number}")
+            if ordinal in word_lines:
+                fail("log", f"duplicate CONTENT sample-words ordinal={ordinal}")
+            word_lines[ordinal] = (line_number, fields)
+        elif line.startswith("CONTENT summary "):
+            summary = parse_fields(line)
+        elif line.startswith("EXPECT count="):
+            expect = parse_fields(line)
+        elif line.startswith("PREVIEW stop outcome="):
+            preview_stop = parse_fields(line)
+        elif line.startswith("PLAY cadence-summary "):
+            play_cadence = parse_fields(line)
+        elif line.startswith("PREVIEW timing source_pts="):
+            preview_timing = parse_fields(line)
+        elif line.startswith("BOUNDARY "):
+            boundary = parse_fields(line)
+
+    if not sample_lines:
+        fail("log", "no CONTENT sample lines found")
+    if summary is None:
+        fail("log", "no CONTENT summary line found")
+
+    ordinals = sorted(sample_lines)
+    expected_ordinals = list(range(1, len(ordinals) + 1))
+    if ordinals != expected_ordinals:
+        fail("log", f"CONTENT sample ordinals are not 1..N: {ordinals[:5]}...{ordinals[-5:]}")
+    if set(word_lines) != set(sample_lines):
+        missing = sorted(set(sample_lines) - set(word_lines))
+        extra = sorted(set(word_lines) - set(sample_lines))
+        fail("log", f"sample/sample-words ordinal mismatch missing={missing} extra={extra}")
+
+    samples = []
+    tag_diag_values = {}
+    for ordinal in ordinals:
+        sample_line_no, fields = sample_lines[ordinal]
+        words_line_no, word_fields = word_lines[ordinal]
+        context = f"CONTENT sample ordinal={ordinal}"
+        if fields.get("au") != word_fields.get("au"):
+            fail("log", f"{context}: au differs between the two lines")
+        if fields.get("kind") != word_fields.get("kind"):
+            fail("log", f"{context}: kind differs between the two lines")
+        if word_fields.get("part") != "2/2":
+            fail("log", f"{context}: sample-words part is not 2/2")
+        if "words0-7" not in fields:
+            fail("log", f"{context}: missing words0-7")
+        if "words8-15" not in word_fields:
+            fail("log", f"{context}: missing words8-15")
+        words = parse_hex_words(fields["words0-7"], f"{context}.words0-7")
+        words += parse_hex_words(word_fields["words8-15"], f"{context}.words8-15")
+        if len(words) != FEATURE_POINTS:
+            fail("log", f"{context}: expected 16 words, got {len(words)}")
+        tag_upper = int_field(fields, "tag_upper", context, 16)
+        tag_lower = int_field(fields, "tag_lower", context, 16)
+        tag = (tag_upper << 32) | tag_lower
+        tag_diag = fields.get("tag_diag")
+        tag_diag_values[str(tag_diag)] = tag_diag_values.get(str(tag_diag), 0) + 1
+        alpha_values = [(word >> 24) & 0xFF for word in words]
+        sample = {
+            "ordinal": ordinal,
+            "lineNumber": sample_line_no,
+            "wordsLineNumber": words_line_no,
+            "au": int_field(fields, "au", context),
+            "kind": fields.get("kind"),
+            "ordinalSourcePtsUs": int_field(fields, "ordinal_source_pts_us", context),
+            "tagUpper": tag_upper,
+            "tagLower": tag_lower,
+            "tag": tag,
+            "tagDiag": tag_diag,
+            "fp": fields.get("fp"),
+            "sameSamples": int_field(fields, "same_samples", context),
+            "run": int_field(fields, "run", context),
+            "sampleUs": int_field(fields, "sample_us", context),
+            "words": words,
+            "rawWordsHex": [f"0x{word:08X}" for word in words],
+            "alphaValues": alpha_values,
+            "alphaAll255": all(alpha == 255 for alpha in alpha_values),
+        }
+        samples.append(sample)
+
+    shown_records = int_field(summary, "shown_records", "CONTENT summary")
+    if shown_records != len(samples):
+        fail("log", f"summary shown_records={shown_records} but parsed {len(samples)} samples")
+    outputs_seen = int_field(summary, "outputs_seen", "CONTENT summary")
+    compared = int_field(summary, "compared", "CONTENT summary")
+    sampled_not_shown = int_field(summary, "sampled_not_shown", "CONTENT summary")
+    same_samples_count = int_field(summary, "same_samples_count", "CONTENT summary")
+    max_same_run = int_field(summary, "max_same_run", "CONTENT summary")
+    if outputs_seen != len(samples) + sampled_not_shown:
+        warnings.append(
+            f"summary outputs_seen={outputs_seen} is not shown_records+sampled_not_shown"
+        )
+    if compared != len(samples):
+        warnings.append(f"summary compared={compared} differs from parsed {len(samples)}")
+    if same_samples_count != 0:
+        warnings.append(f"summary same_samples_count={same_samples_count} (expected 0)")
+    if max_same_run != 1:
+        warnings.append(f"summary max_same_run={max_same_run} (expected 1)")
+
+    expect_info = {}
+    if expect is not None:
+        expect_info = {
+            "count": int_field(expect, "count", "EXPECT count"),
+            "duplicateSourceTags": int_field(expect, "duplicate_source_tags", "EXPECT count"),
+            "mapping": expect.get("mapping"),
+        }
+        if expect_info["count"] != EXPECTED_VIDEO_COUNT:
+            warnings.append(f"EXPECT count={expect_info['count']} differs from {EXPECTED_VIDEO_COUNT}")
+        if expect_info["duplicateSourceTags"] != 0:
+            warnings.append("EXPECT duplicate_source_tags is not zero")
+
+    preview_stop_info = {}
+    if preview_stop is not None:
+        preview_stop_info = {
+            "frames": int_field(preview_stop, "frames", "PREVIEW stop"),
+            "tagged": int_field(preview_stop, "tagged", "PREVIEW stop"),
+            "cancel": int_field(preview_stop, "cancel", "PREVIEW stop"),
+            "outcome": int_field(preview_stop, "outcome", "PREVIEW stop"),
+        }
+        if preview_stop_info["frames"] != len(samples):
+            warnings.append(f"PREVIEW stop frames={preview_stop_info['frames']} differs from samples")
+
+    cadence_info = {}
+    if play_cadence is not None:
+        cadence_info = {
+            "timedFrames": int_field(play_cadence, "timed_frames", "PLAY cadence-summary"),
+            "missedSlots": int_field(play_cadence, "missed_slots", "PLAY cadence-summary"),
+            "rateValid": int_field(play_cadence, "rate_valid", "PLAY cadence-summary"),
+        }
+        if cadence_info["timedFrames"] != len(samples):
+            warnings.append(f"cadence timed_frames={cadence_info['timedFrames']} differs from samples")
+
+    timing_info = {}
+    if preview_timing is not None:
+        timing_info = {
+            "sourcePts": int_field(preview_timing, "source_pts", "PREVIEW timing"),
+            "order": preview_timing.get("order"),
+        }
+
+    meta = {
+        "path": log_info["path"],
+        "bytes": log_info["bytes"],
+        "sha256": log_info["sha256"],
+        "lineCount": log_info["lineCount"],
+        "mtimeNs": log_info["mtimeNs"],
+        "contentSampleCount": len(samples),
+        "contentSampleWordsCount": len(word_lines),
+        "contentSummary": {key: summary.get(key) for key in summary},
+        "summaryCounts": {
+            "outputsSeen": outputs_seen,
+            "shownRecords": shown_records,
+            "sampledNotShown": sampled_not_shown,
+            "compared": compared,
+            "sameSamplesCount": same_samples_count,
+            "maxSameRun": max_same_run,
+        },
+        "tagDiagValues": tag_diag_values,
+        "tagDiagAllOne": set(tag_diag_values) == {"1"},
+        "expect": expect_info,
+        "previewStop": preview_stop_info,
+        "playCadence": cadence_info,
+        "previewTiming": timing_info,
+        "boundary": boundary or {},
+        "warnings": warnings,
+    }
+    return samples, meta
+
+
+def read_manifest():
+    if not MANIFEST_PATH.is_file():
+        fail("input", f"manifest not found: {MANIFEST_PATH}")
+    try:
+        raw = MANIFEST_PATH.read_bytes()
+        manifest = json.loads(raw.decode("utf-8"))
+    except OSError as exc:
+        fail("input", f"cannot read manifest {MANIFEST_PATH}: {exc}")
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        fail("input", f"manifest is not valid UTF-8 JSON: {exc}")
+    if not isinstance(manifest, dict):
+        fail("input", "manifest is not a JSON object")
+    info = {
+        "path": str(MANIFEST_PATH),
+        "bytes": len(raw),
+        "sha256": sha256_bytes(raw),
+    }
+    return manifest, info
+
+
+def verify_manifest(manifest, zip_sha, zip_bytes):
+    zip_entry = manifest.get("zip")
+    if not isinstance(zip_entry, dict):
+        fail("manifest", "manifest.zip is missing or not an object")
+    if zip_entry.get("sha256") != EXPECTED_ZIP_SHA256:
+        fail("manifest", "manifest.zip.sha256 differs from the expected source ZIP SHA")
+    if zip_entry.get("sha256") != zip_sha:
+        fail("manifest", "manifest.zip.sha256 differs from the actual ZIP SHA")
+    if zip_entry.get("bytes") != zip_bytes:
+        fail("manifest", "manifest.zip.bytes differs from the actual ZIP size")
+    if zip_entry.get("bytes") != EXPECTED_ZIP_BYTES:
+        fail("manifest", "manifest.zip.bytes differs from the expected source ZIP size")
+
+    files = manifest.get("files")
+    if not isinstance(files, list) or not files:
+        fail("manifest", "manifest.files is missing or empty")
+    by_name = {}
+    for entry in files:
+        if not isinstance(entry, dict):
+            fail("manifest", "manifest.files contains a non-object entry")
+        declared_path = entry.get("path")
+        if not isinstance(declared_path, str) or not declared_path:
+            fail("manifest", "manifest.files entry has no path")
+        name = Path(declared_path).name
+        if name in by_name:
+            fail("manifest", f"duplicate manifest file basename {name}")
+        by_name[name] = entry
+
+    expected = {
+        "video.h264": (EXPECTED_VIDEO_SHA256, EXPECTED_VIDEO_BYTES),
+        "clip.idx": (EXPECTED_CLIP_SHA256, EXPECTED_CLIP_BYTES),
+    }
+    declared_files = []
+    for name, (expected_sha, expected_bytes) in expected.items():
+        entry = by_name.get(name)
+        if entry is None:
+            fail("manifest", f"manifest.files has no {name}")
+        if entry.get("sha256") != expected_sha:
+            fail("manifest", f"manifest {name} sha256 differs from the constant")
+        if entry.get("bytes") != expected_bytes:
+            fail("manifest", f"manifest {name} bytes differs from the constant")
+        declared_files.append(
+            {
+                "name": name,
+                "declaredPath": entry.get("path"),
+                "declaredSha256": entry.get("sha256"),
+                "declaredBytes": entry.get("bytes"),
+            }
+        )
+
+    if manifest.get("videoAU") != EXPECTED_VIDEO_COUNT:
+        fail("manifest", "manifest.videoAU is not 1535")
+    if manifest.get("audioPackets") != EXPECTED_AUDIO_COUNT:
+        fail("manifest", "manifest.audioPackets is not 2403")
+    if manifest.get("nativeClipUnchanged") is not True:
+        fail("manifest", "manifest.nativeClipUnchanged is not true")
+
+    return {
+        "zipDeclaredPath": zip_entry.get("path"),
+        "zipDeclaredSha256": zip_entry.get("sha256"),
+        "zipDeclaredBytes": zip_entry.get("bytes"),
+        "actualZipSha256": zip_sha,
+        "actualZipBytes": zip_bytes,
+        "files": declared_files,
+        "selectedManifestFields": {
+            "resourceRoot": manifest.get("resourceRoot"),
+            "resourceKey": manifest.get("resourceKey"),
+            "probeOnly": manifest.get("probeOnly"),
+            "gameComplete": manifest.get("gameComplete"),
+            "nativeClipUnchanged": manifest.get("nativeClipUnchanged"),
+            "videoAU": manifest.get("videoAU"),
+            "audioPackets": manifest.get("audioPackets"),
+            "clipDurationUs": manifest.get("clipDurationUs"),
+        },
+    }
+
+
+def prepare_inputs(out, manifest, manifest_info):
+    if not ZIP_PATH.is_file():
+        fail("input", f"source ZIP not found: {ZIP_PATH}")
+    try:
+        zip_sha, zip_bytes = sha256_file(ZIP_PATH)
+    except OSError as exc:
+        fail("input", f"cannot hash source ZIP {ZIP_PATH}: {exc}")
+    if zip_sha != EXPECTED_ZIP_SHA256:
+        fail("input", f"source ZIP SHA mismatch: {zip_sha}")
+    if zip_bytes != EXPECTED_ZIP_BYTES:
+        fail("input", f"source ZIP size mismatch: {zip_bytes}")
+
+    manifest_check = verify_manifest(manifest, zip_sha, zip_bytes)
+    video_path = out / "video.h264"
+    clip_data = None
+    members = {}
+
+    try:
+        with zipfile.ZipFile(ZIP_PATH, "r") as archive:
+            names = archive.namelist()
+            if len(names) != len(set(names)):
+                fail("zip", "source ZIP has duplicate member names")
+            for required in (VIDEO_MEMBER, CLIP_MEMBER):
+                if required not in names:
+                    fail("zip", f"source ZIP is missing required member {required}")
+            video_info = archive.getinfo(VIDEO_MEMBER)
+            clip_info = archive.getinfo(CLIP_MEMBER)
+            if video_info.flag_bits & 0x1:
+                fail("zip", "video.h264 member is encrypted")
+            if clip_info.flag_bits & 0x1:
+                fail("zip", "clip.idx member is encrypted")
+            if video_info.file_size != EXPECTED_VIDEO_BYTES:
+                fail("zip", f"video.h264 member size is {video_info.file_size}")
+            if clip_info.file_size != EXPECTED_CLIP_BYTES:
+                fail("zip", f"clip.idx member size is {clip_info.file_size}")
+
+            video_digest = hashlib.sha256()
+            video_total = 0
+            with archive.open(video_info, "r") as source:
+                with video_path.open("xb") as destination:
+                    while True:
+                        chunk = source.read(1 << 20)
+                        if not chunk:
+                            break
+                        destination.write(chunk)
+                        video_digest.update(chunk)
+                        video_total += len(chunk)
+                        if video_total > EXPECTED_VIDEO_BYTES:
+                            fail("zip", "video.h264 extraction exceeded the declared size")
+            if video_total != EXPECTED_VIDEO_BYTES:
+                fail("zip", f"video.h264 extracted {video_total} bytes")
+            if video_digest.hexdigest() != EXPECTED_VIDEO_SHA256:
+                fail("zip", f"video.h264 extracted SHA mismatch: {video_digest.hexdigest()}")
+
+            clip_data = archive.read(clip_info)
+            members = {
+                "video": {
+                    "member": VIDEO_MEMBER,
+                    "bytes": video_info.file_size,
+                    "sha256": EXPECTED_VIDEO_SHA256,
+                    "compressedBytes": video_info.compress_size,
+                },
+                "clipIdx": {
+                    "member": CLIP_MEMBER,
+                    "bytes": clip_info.file_size,
+                    "sha256": EXPECTED_CLIP_SHA256,
+                    "compressedBytes": clip_info.compress_size,
+                },
+            }
+    except zipfile.BadZipFile as exc:
+        fail("zip", f"source ZIP is not readable: {exc}")
+
+    if clip_data is None:
+        fail("zip", "clip.idx was not read")
+    if len(clip_data) != EXPECTED_CLIP_BYTES:
+        fail("zip", f"clip.idx read {len(clip_data)} bytes")
+    clip_sha = sha256_bytes(clip_data)
+    if clip_sha != EXPECTED_CLIP_SHA256:
+        fail("zip", f"clip.idx SHA mismatch: {clip_sha}")
+    try:
+        video_stat = video_path.stat()
+        video_sha, video_bytes = sha256_file(video_path)
+    except OSError as exc:
+        fail("output", f"cannot stat/hash extracted video copy: {exc}")
+    if video_sha != EXPECTED_VIDEO_SHA256 or video_bytes != EXPECTED_VIDEO_BYTES:
+        fail("output", "extracted video copy does not preserve bytes/SHA-256")
+
+    inputs = {
+        "assetZip": {
+            "path": str(ZIP_PATH),
+            "bytes": zip_bytes,
+            "sha256": zip_sha,
+            "expectedSha256": EXPECTED_ZIP_SHA256,
+            "expectedBytes": EXPECTED_ZIP_BYTES,
+            "match": True,
+            "manifest": manifest_info,
+            "manifestDeclared": manifest_check,
+        },
+        "zipMembers": names,
+        "members": members,
+        "videoCopy": {
+            "path": str(video_path),
+            "bytes": video_stat.st_size,
+            "sha256": video_sha,
+        },
+        "clipIndex": {
+            "member": CLIP_MEMBER,
+            "bytes": len(clip_data),
+            "sha256": clip_sha,
+        },
+    }
+    return inputs, clip_data
+
+
+def parse_clip_index(clip_data):
+    if len(clip_data) < CLIP_HEADER.size:
+        fail("clip.idx", "file is shorter than its 96-byte header")
+    values = CLIP_HEADER.unpack_from(clip_data, 0)
+    (
+        magic,
+        version,
+        header_bytes,
+        flags,
+        width,
+        height,
+        audio_rate,
+        audio_channels,
+        video_count,
+        audio_count,
+        packet_bytes,
+        clip_duration_us,
+        video_bytes,
+        audio_bytes,
+        video_index_offset,
+        audio_index_offset,
+        asc_value,
+        asc_bytes,
+    ) = values
+
+    if magic != b"VMOV":
+        fail("clip.idx", f"bad magic {magic!r}")
+    if version != 1 or header_bytes != 96:
+        fail("clip.idx", f"unsupported version/header {version}/{header_bytes}")
+    if flags != 3:
+        fail("clip.idx", f"unexpected flags {flags}")
+    if width != FRAME_WIDTH or height != FRAME_HEIGHT:
+        fail("clip.idx", f"unexpected dimensions {width}x{height}")
+    if audio_rate != 48000 or audio_channels != 2:
+        fail("clip.idx", f"unexpected audio parameters {audio_rate}/{audio_channels}")
+    if video_count != EXPECTED_VIDEO_COUNT:
+        fail("clip.idx", f"video count {video_count} is not {EXPECTED_VIDEO_COUNT}")
+    if audio_count != EXPECTED_AUDIO_COUNT:
+        fail("clip.idx", f"audio count {audio_count} is not {EXPECTED_AUDIO_COUNT}")
+    if packet_bytes != 64:
+        fail("clip.idx", f"packet bytes {packet_bytes} is not 64")
+    if clip_duration_us != EXPECTED_CLIP_DURATION_US:
+        fail("clip.idx", f"clip duration {clip_duration_us} is not {EXPECTED_CLIP_DURATION_US}")
+    if video_bytes != EXPECTED_VIDEO_BYTES:
+        fail("clip.idx", f"video bytes {video_bytes} is not {EXPECTED_VIDEO_BYTES}")
+    if audio_bytes != EXPECTED_AUDIO_BYTES:
+        fail("clip.idx", f"audio bytes {audio_bytes} is not {EXPECTED_AUDIO_BYTES}")
+    if video_index_offset != 96:
+        fail("clip.idx", f"video index offset {video_index_offset} is not 96")
+    if audio_index_offset != 96 + 64 * video_count:
+        fail("clip.idx", "audio index offset does not follow the video records")
+    if asc_bytes != 2 or asc_value != EXPECTED_ASC_VALUE:
+        fail("clip.idx", f"unexpected AAC ASC value/bytes {asc_value}/{asc_bytes}")
+    expected_len = 96 + 64 * (video_count + audio_count)
+    if len(clip_data) != expected_len:
+        fail("clip.idx", f"file length {len(clip_data)} is not {expected_len}")
+    if video_count < OFFLINE_FRAMES:
+        fail("clip.idx", "video count is smaller than the 120 requested offline frames")
+
+    header = {
+        "magic": "VMOV",
+        "version": version,
+        "headerBytes": header_bytes,
+        "flags": flags,
+        "width": width,
+        "height": height,
+        "audioRate": audio_rate,
+        "audioChannels": audio_channels,
+        "videoCount": video_count,
+        "audioCount": audio_count,
+        "packetBytes": packet_bytes,
+        "clipDurationUs": clip_duration_us,
+        "videoBytes": video_bytes,
+        "audioBytes": audio_bytes,
+        "videoIndexOffset": video_index_offset,
+        "audioIndexOffset": audio_index_offset,
+        "ascValue": f"0x{asc_value:04X}",
+        "ascBytes": asc_bytes,
+        "recordLayout": "<QQqqIIQIIII>",
+    }
+
+    records = []
+    tag_to_inputs = {}
+    for input_index in range(OFFLINE_FRAMES):
+        offset_in_file = 96 + 64 * input_index
+        record_values = CLIP_RECORD.unpack_from(clip_data, offset_in_file)
+        (
+            packet_offset,
+            packet_size,
+            pts_us,
+            dts_us,
+            duration_us,
+            record_flags,
+            source_pos,
+            skip_samples,
+            discard_padding,
+            reserved,
+            track_id,
+        ) = record_values
+        if track_id != 0:
+            fail("clip.idx", f"record {input_index} is not a video record")
+        if reserved != 0:
+            fail("clip.idx", f"record {input_index} reserved field is not zero")
+        if packet_size == 0:
+            fail("clip.idx", f"record {input_index} has zero size")
+        if packet_offset > video_bytes or packet_size > video_bytes - packet_offset:
+            fail("clip.idx", f"record {input_index} is outside video.h264")
+        if record_flags & ~0x3:
+            fail("clip.idx", f"record {input_index} has unknown flags {record_flags}")
+        if pts_us < 0:
+            fail("clip.idx", f"record {input_index} has negative PTS {pts_us}")
+        tag = (pts_us * 9) // 100
+        record = {
+            "inputAuIndex": input_index,
+            "offset": packet_offset,
+            "size": packet_size,
+            "ptsUs": pts_us,
+            "dtsUs": dts_us,
+            "durationUs": duration_us,
+            "flags": record_flags,
+            "sourcePos": source_pos,
+            "skipSamples": skip_samples,
+            "discardPadding": discard_padding,
+            "reserved": reserved,
+            "trackId": track_id,
+            "tag": tag,
+            "tagHex": f"0x{tag:016X}",
+            "displayIndex": None,
+        }
+        records.append(record)
+        tag_to_inputs.setdefault(tag, []).append(input_index)
+
+    order = sorted(
+        range(OFFLINE_FRAMES),
+        key=lambda index: (records[index]["ptsUs"], records[index]["dtsUs"], index),
+    )
+    display_by_input = {}
+    display_order = []
+    for display_index, input_index in enumerate(order):
+        display_by_input[input_index] = display_index
+        record = records[input_index]
+        record["displayIndex"] = display_index
+        display_order.append(
+            {
+                "displayIndex": display_index,
+                "inputAuIndex": input_index,
+                "ptsUs": record["ptsUs"],
+                "dtsUs": record["dtsUs"],
+                "durationUs": record["durationUs"],
+                "tag": record["tag"],
+                "tagHex": record["tagHex"],
+            }
+        )
+
+    pts_to_displays = {}
+    for display_index, input_index in enumerate(order):
+        pts_to_displays.setdefault(records[input_index]["ptsUs"], []).append(display_index)
+
+    duplicate_pts = []
+    for pts_us, displays in sorted(pts_to_displays.items()):
+        if len(displays) > 1:
+            duplicate_pts.append({"ptsUs": pts_us, "displayIndices": sorted(displays)})
+    duplicate_tags = []
+    for tag, inputs in sorted(tag_to_inputs.items()):
+        if len(inputs) > 1:
+            duplicate_tags.append({"tagHex": f"0x{tag:016X}", "inputAuIndices": list(inputs)})
+
+    pts_sequence = [record["ptsUs"] for record in records]
+    dts_sequence = [record["dtsUs"] for record in records]
+    pts_decreases = [index for index in range(1, len(pts_sequence)) if pts_sequence[index] < pts_sequence[index - 1]]
+    dts_decreases = [index for index in range(1, len(dts_sequence)) if dts_sequence[index] < dts_sequence[index - 1]]
+    pts_order = {
+        "nonDecreasingInDecodeOrder": all(
+            pts_sequence[index] >= pts_sequence[index - 1]
+            for index in range(1, len(pts_sequence))
+        ),
+        "strictlyIncreasingInDecodeOrder": all(
+            pts_sequence[index] > pts_sequence[index - 1]
+            for index in range(1, len(pts_sequence))
+        ),
+        "negativeStepAtInputIndex": pts_decreases,
+        "reorderedInputCount": len(pts_decreases),
+    }
+    dts_order = {
+        "nonDecreasingInDecodeOrder": all(
+            dts_sequence[index] >= dts_sequence[index - 1]
+            for index in range(1, len(dts_sequence))
+        ),
+        "strictlyIncreasingInDecodeOrder": all(
+            dts_sequence[index] > dts_sequence[index - 1]
+            for index in range(1, len(dts_sequence))
+        ),
+        "negativeStepAtInputIndex": dts_decreases,
+    }
+
+    tag_stats = {
+        "uniqueTagCount": len(tag_to_inputs),
+        "recordCount": OFFLINE_FRAMES,
+        "duplicateTags": duplicate_tags,
+    }
+    clip = {
+        "header": header,
+        "records": records,
+        "displayOrder": display_order,
+        "tagStats": tag_stats,
+        "ptsOrder": pts_order,
+        "dtsOrder": dts_order,
+        "duplicatePts": duplicate_pts,
+        "duplicateTags": duplicate_tags,
+        "_tagToInputs": tag_to_inputs,
+        "_ptsToDisplays": pts_to_displays,
+        "_displayByInput": display_by_input,
+    }
+    return clip
+
+
+def clip_report(clip):
+    return {
+        "header": clip["header"],
+        "first120VideoRecords": clip["records"],
+        "displayOrder": clip["displayOrder"],
+        "displayOrderDefinition": "stable sort by (pts_us, dts_us, input AU index); input AU index is decode order and is not display index",
+        "tagStats": clip["tagStats"],
+        "ptsOrder": clip["ptsOrder"],
+        "dtsOrder": clip["dtsOrder"],
+        "duplicatePts": clip["duplicatePts"],
+        "duplicateTags": clip["duplicateTags"],
+    }
+
+
+def extract_feature(frame):
+    if len(frame) != FRAME_BYTES:
+        fail("ffmpeg", f"frame bytes {len(frame)} is not {FRAME_BYTES}")
+    words = []
+    for y in YS:
+        row_base = y * FRAME_WIDTH * 4
+        for x in XS:
+            offset = row_base + x * 4
+            words.append(int.from_bytes(frame[offset:offset + 4], "little"))
+    if len(words) != FEATURE_POINTS:
+        fail("feature", f"expected {FEATURE_POINTS} points, got {len(words)}")
+    return words
+
+
+def ffmpeg_extract(video_path, out):
+    ffmpeg_path = Path(FFMPEG)
+    if not ffmpeg_path.is_file():
+        fail("ffmpeg", f"ffmpeg is not a file: {FFMPEG}")
+    if not os.access(FFMPEG, os.X_OK):
+        fail("ffmpeg", f"ffmpeg is not executable: {FFMPEG}")
+
+    stderr_path = out / "ffmpeg.stderr"
+    argv = [
+        FFMPEG,
+        "-v",
+        "error",
+        "-i",
+        str(video_path),
+        "-frames:v",
+        str(OFFLINE_FRAMES),
+        "-fps_mode",
+        "passthrough",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgba",
+        "pipe:1",
+    ]
+    info = {
+        "path": FFMPEG,
+        "argv": argv,
+        "shell": False,
+        "timeoutSeconds": None,
+        "retry": False,
+        "stderrPath": str(stderr_path),
+        "expectedFrameWidth": FRAME_WIDTH,
+        "expectedFrameHeight": FRAME_HEIGHT,
+        "expectedFrameBytes": FRAME_BYTES,
+    }
+
+    frames = []
+    extra_bytes = 0
+    rc = None
+    with stderr_path.open("xb") as stderr_handle:
+        try:
+            proc = subprocess.Popen(
+                argv,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=stderr_handle,
+                bufsize=0,
+                shell=False,
+                close_fds=True,
+                cwd=str(out),
+            )
+        except OSError as exc:
+            fail("ffmpeg", f"cannot start ffmpeg: {exc}", details={"ffmpeg": info})
+        try:
+            for frame_index in range(OFFLINE_FRAMES):
+                frame = read_exact(proc.stdout, FRAME_BYTES)
+                if len(frame) != FRAME_BYTES:
+                    fail(
+                        "ffmpeg",
+                        f"frame {frame_index}: short read {len(frame)} of {FRAME_BYTES} bytes",
+                        details={
+                            "ffmpeg": info,
+                            "frameIndex": frame_index,
+                            "bytesRead": len(frame),
+                            "expectedBytes": FRAME_BYTES,
+                        },
+                    )
+                frames.append(extract_feature(frame))
+            while True:
+                tail = proc.stdout.read(1 << 20)
+                if not tail:
+                    break
+                extra_bytes += len(tail)
+        except BaseException:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            try:
+                proc.wait()
+            except Exception:
+                pass
+            raise
+        finally:
+            try:
+                proc.stdout.close()
+            except Exception:
+                pass
+        rc = proc.wait()
+
+    try:
+        stderr_sha, stderr_bytes = sha256_file(stderr_path)
+        stderr_preview = ""
+        if stderr_bytes:
+            stderr_preview = stderr_path.read_text(encoding="utf-8", errors="replace")[:2000]
+    except OSError as exc:
+        fail("ffmpeg", f"cannot read ffmpeg stderr file: {exc}")
+    info["rc"] = rc
+    info["frameCount"] = len(frames)
+    info["stdout"] = {
+        "bytesRead": len(frames) * FRAME_BYTES,
+        "expectedBytes": OFFLINE_FRAMES * FRAME_BYTES,
+        "extraBytes": extra_bytes,
+    }
+    info["stderr"] = {
+        "bytes": stderr_bytes,
+        "sha256": stderr_sha,
+        "preview": stderr_preview,
+    }
+    info["frameOrder"] = "ffmpeg decoded output order with -fps_mode passthrough; no frame-rate conversion"
+
+    if rc != 0:
+        fail("ffmpeg", f"ffmpeg exited with rc={rc}", details={"ffmpeg": info})
+    if len(frames) != OFFLINE_FRAMES:
+        fail("ffmpeg", f"decoded {len(frames)} frames, expected {OFFLINE_FRAMES}", details={"ffmpeg": info})
+    if extra_bytes != 0:
+        fail(
+            "ffmpeg",
+            f"unexpected {extra_bytes} stdout bytes after 120 frames; frame size may not be 960x540",
+            details={"ffmpeg": info},
+        )
+    return frames, info
+
+
+def build_offline(frame_words, clip):
+    order = clip["displayOrder"]
+    if len(order) != OFFLINE_FRAMES:
+        fail("offline", f"display order has {len(order)} entries, expected {OFFLINE_FRAMES}")
+    internal = []
+    json_frames = []
+    offline_alpha_values = set()
+    for display_index, words in enumerate(frame_words):
+        if len(words) != FEATURE_POINTS:
+            fail("offline", f"frame {display_index} has {len(words)} points")
+        triplets = [
+            (word & 0xFF, (word >> 8) & 0xFF, (word >> 16) & 0xFF)
+            for word in words
+        ]
+        for word in words:
+            offline_alpha_values.add((word >> 24) & 0xFF)
+        entry = order[display_index]
+        internal.append(
+            {
+                "displayIndex": display_index,
+                "inputAuIndex": entry["inputAuIndex"],
+                "ptsUs": entry["ptsUs"],
+                "dtsUs": entry["dtsUs"],
+                "words": words,
+                "triplets": triplets,
+            }
+        )
+        json_frames.append(
+            {
+                "displayIndex": display_index,
+                "inputAuIndex": entry["inputAuIndex"],
+                "ptsUs": entry["ptsUs"],
+                "dtsUs": entry["dtsUs"],
+                "tagHex": entry["tagHex"],
+                "featureWordsHex": [f"0x{word:08X}" for word in words],
+                "featureRgbaHex": [word.to_bytes(4, "little").hex() for word in words],
+            }
+        )
+    return internal, json_frames, sorted(offline_alpha_values)
+
+
+def exact_info(indices, offline_json):
+    ordered = sorted(set(indices))
+    if len(ordered) == 0:
+        status = "unmatched"
+    elif len(ordered) == 1:
+        status = "unique"
+    else:
+        status = "ambiguous"
+    return {
+        "displayIndices": ordered,
+        "inputAuIndices": [offline_json[index]["inputAuIndex"] for index in ordered],
+        "count": len(ordered),
+        "status": status,
+        "uniqueDisplayIndex": ordered[0] if len(ordered) == 1 else None,
+    }
+
+
+def nearest_info(hw_triplets, offline_internal, metric, interpretation):
+    if metric not in ("l1", "l2"):
+        fail("match", f"unknown metric {metric}")
+    distances = []
+    for frame in offline_internal:
+        distance = 0
+        for hardware_pixel, offline_pixel in zip(hw_triplets, frame["triplets"]):
+            for hardware_channel, offline_channel in zip(hardware_pixel, offline_pixel):
+                delta = hardware_channel - offline_channel
+                if delta < 0:
+                    delta = -delta
+                if metric == "l1":
+                    distance += delta
+                else:
+                    distance += delta * delta
+        distances.append((distance, frame["displayIndex"]))
+    minimum = min(distance for distance, _ in distances)
+    candidates = sorted(index for distance, index in distances if distance == minimum)
+    larger = [distance for distance, _ in distances if distance > minimum]
+    second = min(larger) if larger else None
+    gap = second - minimum if second is not None else None
+    ratio = None
+    if minimum > 0 and second is not None:
+        ratio = round(second / minimum, 6)
+    return {
+        "metric": "RGB_L1_abs_sum_bytes" if metric == "l1" else "RGB_L2_squared_sum_bytes",
+        "channelInterpretation": interpretation,
+        "minDistance": minimum,
+        "minIsZero": minimum == 0,
+        "candidateDisplayIndices": candidates,
+        "candidateInputAuIndices": [
+            offline_internal[index]["inputAuIndex"] for index in candidates
+        ],
+        "candidateCount": len(candidates),
+        "status": "unique" if len(candidates) == 1 else "tied",
+        "uniqueDisplayIndex": candidates[0] if len(candidates) == 1 else None,
+        "secondDistance": second,
+        "gap": gap,
+        "gapRatio": ratio,
+        "note": "minimum-distance candidate set; no epsilon and not a proof of equivalence",
+    }
+
+
+def map_tag(tag_value, clip):
+    inputs = list(clip["_tagToInputs"].get(tag_value, []))
+    displays = sorted({clip["_displayByInput"][index] for index in inputs})
+    if len(displays) == 0:
+        status = "unmatched"
+    elif len(displays) == 1:
+        status = "unique"
+    else:
+        status = "ambiguous"
+    return {
+        "rawTagHex": f"0x{tag_value:016X}",
+        "matchesInputAuIndices": inputs,
+        "displayIndices": displays,
+        "count": len(displays),
+        "status": status,
+        "uniqueDisplayIndex": displays[0] if len(displays) == 1 else None,
+        "knownInFirst120": bool(inputs),
+    }
+
+
+def map_pts(pts_us, clip):
+    displays = sorted(clip["_ptsToDisplays"].get(pts_us, []))
+    tag_value = (pts_us * 9) // 100
+    tag_displays = sorted(
+        {
+            clip["_displayByInput"][index]
+            for index in clip["_tagToInputs"].get(tag_value, [])
+        }
+    )
+    if len(displays) == 0:
+        status = "unmatched"
+    elif len(displays) == 1:
+        status = "unique"
+    else:
+        status = "ambiguous"
+    return {
+        "ptsUs": pts_us,
+        "timelineTagHex": f"0x{tag_value:016X}",
+        "displayIndices": displays,
+        "count": len(displays),
+        "status": status,
+        "uniqueDisplayIndex": displays[0] if len(displays) == 1 else None,
+        "timelineTagDisplayIndices": tag_displays,
+        "timelineTagMatchesPtsDisplays": tag_displays == displays,
+    }
+
+
+def make_relation(left_index, left_status, right_index, right_status):
+    if left_index is not None and right_index is not None:
+        status = "agree" if left_index == right_index else "different"
+    elif left_index is not None:
+        status = "right_unresolved"
+    elif right_index is not None:
+        status = "left_unresolved"
+    else:
+        status = "both_unresolved"
+    return {
+        "status": status,
+        "leftDisplayIndex": left_index,
+        "leftStatus": left_status,
+        "rightDisplayIndex": right_index,
+        "rightStatus": right_status,
+    }
+
+
+def build_hardware(samples, clip, offline_internal, offline_json):
+    hardware = []
+    for sample in samples:
+        words = sample["words"]
+        as_is_triplets = [
+            (word & 0xFF, (word >> 8) & 0xFF, (word >> 16) & 0xFF)
+            for word in words
+        ]
+        swapped_triplets = [
+            ((word >> 16) & 0xFF, (word >> 8) & 0xFF, word & 0xFF)
+            for word in words
+        ]
+
+        full_candidates = [
+            frame["displayIndex"]
+            for frame in offline_internal
+            if frame["words"] == words
+        ]
+        as_is_candidates = [
+            frame["displayIndex"]
+            for frame in offline_internal
+            if frame["triplets"] == as_is_triplets
+        ]
+        swapped_candidates = [
+            frame["displayIndex"]
+            for frame in offline_internal
+            if frame["triplets"] == swapped_triplets
+        ]
+
+        full_exact = exact_info(full_candidates, offline_json)
+        as_is_exact = exact_info(as_is_candidates, offline_json)
+        swapped_exact = exact_info(swapped_candidates, offline_json)
+
+        tag_map = map_tag(sample["tag"], clip)
+        timeline = map_pts(sample["ordinalSourcePtsUs"], clip)
+        tag_vs_pixel = make_relation(
+            tag_map["uniqueDisplayIndex"], tag_map["status"],
+            full_exact["uniqueDisplayIndex"], full_exact["status"],
+        )
+        pixel_vs_timeline = make_relation(
+            full_exact["uniqueDisplayIndex"], full_exact["status"],
+            timeline["uniqueDisplayIndex"], timeline["status"],
+        )
+        tag_vs_timeline = make_relation(
+            tag_map["uniqueDisplayIndex"], tag_map["status"],
+            timeline["uniqueDisplayIndex"], timeline["status"],
+        )
+
+        nearest = {
+            "rgbaAsIs": {
+                "L1": nearest_info(as_is_triplets, offline_internal, "l1", "rgba_as_is"),
+                "L2": nearest_info(as_is_triplets, offline_internal, "l2", "rgba_as_is"),
+            },
+            "rgbRBSwapped": {
+                "L1": nearest_info(swapped_triplets, offline_internal, "l1", "rgb_rb_swapped"),
+                "L2": nearest_info(swapped_triplets, offline_internal, "l2", "rgb_rb_swapped"),
+            },
+        }
+
+        pixel_index = full_exact["uniqueDisplayIndex"]
+        tag_index = tag_map["uniqueDisplayIndex"]
+        timeline_index = timeline["uniqueDisplayIndex"]
+        comparisons = {
+            "tagVsPixel": tag_vs_pixel,
+            "pixelVsTimeline": pixel_vs_timeline,
+            "tagVsTimeline": tag_vs_timeline,
+            "tagInPixelExactCandidates": (
+                tag_index in full_exact["displayIndices"]
+                if tag_index is not None
+                else None
+            ),
+            "pixelInTagCandidates": (
+                pixel_index in tag_map["displayIndices"]
+                if pixel_index is not None
+                else None
+            ),
+            "pixelInTimelineCandidates": (
+                pixel_index in timeline["displayIndices"]
+                if pixel_index is not None
+                else None
+            ),
+            "timelineInPixelCandidates": (
+                timeline_index in full_exact["displayIndices"]
+                if timeline_index is not None
+                else None
+            ),
+            "rawTagEqualsOrdinalTimelineTag": sample["tag"]
+            == int(timeline["timelineTagHex"], 16),
+            "pixelMatchesOutputOrdinalMinusOne": (
+                pixel_index == sample["ordinal"] - 1
+                if pixel_index is not None
+                else None
+            ),
+            "timelineMatchesOutputOrdinalMinusOne": (
+                timeline_index == sample["ordinal"] - 1
+                if timeline_index is not None
+                else None
+            ),
+            "tagMatchesOutputOrdinalMinusOne": (
+                tag_index == sample["ordinal"] - 1
+                if tag_index is not None
+                else None
+            ),
+        }
+
+        hardware.append(
+            {
+                "ordinal": sample["ordinal"],
+                "logAuInputIndex": sample["au"],
+                "kind": sample["kind"],
+                "ordinalSourcePtsUs": sample["ordinalSourcePtsUs"],
+                "rawWordsHex": sample["rawWordsHex"],
+                "alphaValues": sample["alphaValues"],
+                "alphaAll255": sample["alphaAll255"],
+                "fp": sample["fp"],
+                "sameSamples": sample["sameSamples"],
+                "run": sample["run"],
+                "sampleUs": sample["sampleUs"],
+                "tagDiagField": sample["tagDiag"],
+                "rawTagHex": f"0x{sample['tag']:016X}",
+                "tag": tag_map,
+                "timeline": timeline,
+                "pixelMatch": {
+                    "fullRgbaExact": full_exact,
+                    "rgbAsIsExact": as_is_exact,
+                    "rgbRBSwappedExact": swapped_exact,
+                    "nearest": nearest,
+                },
+                "comparisons": comparisons,
+            }
+        )
+    return hardware
+
+
+def exact_stats(hardware, key):
+    counts = {"unique": 0, "ambiguous": 0, "unmatched": 0}
+    for sample in hardware:
+        status = sample["pixelMatch"][key]["status"]
+        counts[status] += 1
+    total = len(hardware)
+    counts["total"] = total
+    counts["uniqueFraction"] = round(counts["unique"] / total, 6) if total else 0.0
+    return counts
+
+
+def alpha_stats(hardware):
+    histogram = {}
+    non_opaque_ordinals = []
+    points = 0
+    for sample in hardware:
+        for alpha in sample["alphaValues"]:
+            key = str(alpha)
+            histogram[key] = histogram.get(key, 0) + 1
+            points += 1
+        if not sample["alphaAll255"]:
+            non_opaque_ordinals.append(sample["ordinal"])
+    ordered_histogram = {
+        key: histogram[key]
+        for key in sorted(histogram, key=lambda value: int(value))
+    }
+    return {
+        "pointsChecked": points,
+        "histogram": ordered_histogram,
+        "distinctValues": sorted(int(key) for key in histogram),
+        "allSamplesOpaque255": len(non_opaque_ordinals) == 0,
+        "nonOpaqueSampleOrdinals": non_opaque_ordinals,
+        "note": "alpha was measured from the raw words, not assumed; full exact match includes it, RGB-only match excludes it",
+    }
+
+
+def sequence_stats(entries):
+    forward = 0
+    backward = 0
+    equal = 0
+    backward_examples = []
+    for index in range(1, len(entries)):
+        previous = entries[index - 1]
+        current = entries[index]
+        if current[1] > previous[1]:
+            forward += 1
+        elif current[1] < previous[1]:
+            backward += 1
+            if len(backward_examples) < 12:
+                backward_examples.append(
+                    {
+                        "previousOrdinal": previous[0],
+                        "previousDisplayIndex": previous[1],
+                        "currentOrdinal": current[0],
+                        "currentDisplayIndex": current[1],
+                    }
+                )
+        else:
+            equal += 1
+    inversions = 0
+    for left in range(len(entries)):
+        for right in range(left + 1, len(entries)):
+            if entries[left][1] > entries[right][1]:
+                inversions += 1
+    return {
+        "resolvedSamples": len(entries),
+        "resolvedOrdinals": [ordinal for ordinal, _ in entries],
+        "resolvedDisplayIndices": [display for _, display in entries],
+        "adjacentForwardSteps": forward,
+        "adjacentBackwardSteps": backward,
+        "adjacentEqualSteps": equal,
+        "inversionPairs": inversions,
+        "backwardExamples": backward_examples,
+    }
+
+
+def build_sequence(hardware, getter, basis):
+    entries = []
+    for sample in hardware:
+        display_index = getter(sample)
+        if display_index is not None:
+            entries.append((sample["ordinal"], display_index))
+    result = sequence_stats(entries)
+    result["basis"] = basis
+
+    strict_pairs = []
+    previous = None
+    for sample in hardware:
+        display_index = getter(sample)
+        if display_index is None:
+            previous = None
+            continue
+        if previous is not None and sample["ordinal"] == previous[0] + 1:
+            strict_pairs.append((previous[0], previous[1], sample["ordinal"], display_index))
+        previous = (sample["ordinal"], display_index)
+    strict_backward = 0
+    strict_forward = 0
+    strict_examples = []
+    for pair in strict_pairs:
+        if pair[3] > pair[1]:
+            strict_forward += 1
+        elif pair[3] < pair[1]:
+            strict_backward += 1
+            if len(strict_examples) < 12:
+                strict_examples.append(
+                    {
+                        "previousOrdinal": pair[0],
+                        "previousDisplayIndex": pair[1],
+                        "currentOrdinal": pair[2],
+                        "currentDisplayIndex": pair[3],
+                    }
+                )
+    result["strictConsecutivePairs"] = len(strict_pairs)
+    result["strictAdjacentForwardSteps"] = strict_forward
+    result["strictAdjacentBackwardSteps"] = strict_backward
+    result["strictBackwardExamples"] = strict_examples
+    return result
+
+
+def relation_counts(hardware, key):
+    counts = {
+        "agree": 0,
+        "different": 0,
+        "right_unresolved": 0,
+        "left_unresolved": 0,
+        "both_unresolved": 0,
+    }
+    differences = []
+    for sample in hardware:
+        relation = sample["comparisons"][key]
+        status = relation["status"]
+        counts[status] = counts.get(status, 0) + 1
+        if status == "different" and len(differences) < 12:
+            differences.append(
+                {
+                    "ordinal": sample["ordinal"],
+                    "leftDisplayIndex": relation["leftDisplayIndex"],
+                    "rightDisplayIndex": relation["rightDisplayIndex"],
+                    "leftStatus": relation["leftStatus"],
+                    "rightStatus": relation["rightStatus"],
+                }
+            )
+    counts["total"] = len(hardware)
+    counts["differentExamples"] = differences
+    return counts
+
+
+def build_claim_gate(hardware, full_exact, rgb_as_is):
+    total = len(hardware)
+    unique = full_exact["unique"]
+    majority = unique * 2 > total
+    if majority:
+        scope = (
+            "per-sample 16-point raw-content correspondence for samples with a "
+            "unique full 64-byte exact match; not whole-frame, LCD, POC or all-frame proof"
+        )
+        reason = "a strict majority has exactly one full 64-byte exact match"
+    else:
+        scope = "none; only candidate sets and distances are reported"
+        reason = "no strict majority has exactly one full 64-byte exact match"
+    return {
+        "criterion": "strict majority of samples with exactly one full 64-byte exact match; no epsilon, no tag filtering",
+        "totalSamples": total,
+        "fullRgbaExactUnique": unique,
+        "fullRgbaExactAmbiguous": full_exact["ambiguous"],
+        "fullRgbaExactUnmatched": full_exact["unmatched"],
+        "rgbAsIsExactUnique": rgb_as_is["unique"],
+        "strictMajorityUniqueExact": majority,
+        "allowed": majority,
+        "allowedScope": scope,
+        "reason": reason,
+        "note": "even when allowed, only the uniquely matched samples support a per-sample correspondence; unresolved samples remain candidates only",
+    }
+
+
+def compute_stats(hardware, clip, log_meta):
+    total = len(hardware)
+    full_exact = exact_stats(hardware, "fullRgbaExact")
+    rgb_as_is = exact_stats(hardware, "rgbAsIsExact")
+    rgb_swapped = exact_stats(hardware, "rgbRBSwappedExact")
+    alpha = alpha_stats(hardware)
+
+    full_sequence = build_sequence(
+        hardware,
+        lambda sample: sample["pixelMatch"]["fullRgbaExact"]["uniqueDisplayIndex"],
+        "full 64-byte exact match unique only",
+    )
+    as_is_sequence = build_sequence(
+        hardware,
+        lambda sample: sample["pixelMatch"]["rgbAsIsExact"]["uniqueDisplayIndex"],
+        "RGB-only exact match unique only (alpha excluded)",
+    )
+    tag_sequence = build_sequence(
+        hardware,
+        lambda sample: sample["tag"]["uniqueDisplayIndex"],
+        "raw tag unique display index only",
+    )
+    timeline_sequence = build_sequence(
+        hardware,
+        lambda sample: sample["timeline"]["uniqueDisplayIndex"],
+        "log ordinal_source_pts_us unique display index only",
+    )
+
+    tag_vs_pixel = relation_counts(hardware, "tagVsPixel")
+    tag_vs_timeline = relation_counts(hardware, "tagVsTimeline")
+    pixel_vs_timeline = relation_counts(hardware, "pixelVsTimeline")
+
+    tag_unique_pixel_ambiguous = sum(
+        1
+        for sample in hardware
+        if sample["tag"]["uniqueDisplayIndex"] is not None
+        and sample["pixelMatch"]["fullRgbaExact"]["status"] == "ambiguous"
+    )
+    tag_unique_pixel_unmatched = sum(
+        1
+        for sample in hardware
+        if sample["tag"]["uniqueDisplayIndex"] is not None
+        and sample["pixelMatch"]["fullRgbaExact"]["status"] == "unmatched"
+    )
+    pixel_unique_tag_ambiguous = sum(
+        1
+        for sample in hardware
+        if sample["pixelMatch"]["fullRgbaExact"]["uniqueDisplayIndex"] is not None
+        and sample["tag"]["status"] == "ambiguous"
+    )
+    pixel_unique_tag_unmatched = sum(
+        1
+        for sample in hardware
+        if sample["pixelMatch"]["fullRgbaExact"]["uniqueDisplayIndex"] is not None
+        and sample["tag"]["status"] == "unmatched"
+    )
+    tag_in_pixel_candidates = sum(
+        1
+        for sample in hardware
+        if sample["comparisons"]["tagInPixelExactCandidates"] is True
+    )
+    pixel_in_tag_candidates = sum(
+        1
+        for sample in hardware
+        if sample["comparisons"]["pixelInTagCandidates"] is True
+    )
+
+    timeline_unique = sum(1 for sample in hardware if sample["timeline"]["status"] == "unique")
+    timeline_ambiguous = sum(1 for sample in hardware if sample["timeline"]["status"] == "ambiguous")
+    timeline_unmatched = sum(1 for sample in hardware if sample["timeline"]["status"] == "unmatched")
+    timeline_match_ordinal = sum(
+        1
+        for sample in hardware
+        if sample["comparisons"]["timelineMatchesOutputOrdinalMinusOne"] is True
+    )
+    timeline_mismatch_examples = []
+    for sample in hardware:
+        if sample["comparisons"]["timelineMatchesOutputOrdinalMinusOne"] is False:
+            if len(timeline_mismatch_examples) < 12:
+                timeline_mismatch_examples.append(
+                    {
+                        "ordinal": sample["ordinal"],
+                        "ordinalSourcePtsUs": sample["ordinalSourcePtsUs"],
+                        "timelineDisplayIndex": sample["timeline"]["uniqueDisplayIndex"],
+                        "outputOrdinalMinusOne": sample["ordinal"] - 1,
+                    }
+                )
+
+    log_pts_vs_display_order = []
+    log_pts_matches = 0
+    for sample in hardware:
+        output_index = sample["ordinal"] - 1
+        expected = (
+            clip["displayOrder"][output_index]["ptsUs"]
+            if 0 <= output_index < len(clip["displayOrder"])
+            else None
+        )
+        if expected == sample["ordinalSourcePtsUs"]:
+            log_pts_matches += 1
+        else:
+            if len(log_pts_vs_display_order) < 12:
+                log_pts_vs_display_order.append(
+                    {
+                        "ordinal": sample["ordinal"],
+                        "logOrdinalSourcePtsUs": sample["ordinalSourcePtsUs"],
+                        "first120DisplayOrderPtsUs": expected,
+                    }
+                )
+
+    pixel_match_ordinal = sum(
+        1
+        for sample in hardware
+        if sample["comparisons"]["pixelMatchesOutputOrdinalMinusOne"] is True
+    )
+    pixel_unresolved_ordinal = sum(
+        1
+        for sample in hardware
+        if sample["comparisons"]["pixelMatchesOutputOrdinalMinusOne"] is None
+    )
+    tag_match_ordinal = sum(
+        1
+        for sample in hardware
+        if sample["comparisons"]["tagMatchesOutputOrdinalMinusOne"] is True
+    )
+    tag_unresolved_ordinal = sum(
+        1
+        for sample in hardware
+        if sample["comparisons"]["tagMatchesOutputOrdinalMinusOne"] is None
+    )
+
+    claim_gate = build_claim_gate(hardware, full_exact, rgb_as_is)
+
+    return {
+        "sampleCount": total,
+        "logSummary": log_meta["summaryCounts"],
+        "tagDiag": {
+            "values": log_meta["tagDiagValues"],
+            "allOne": log_meta["tagDiagAllOne"],
+            "meaning": "CONTENT tag_diag is a constant diagnostic marker in the v15 logging call; it is not a per-sample match or display-index proof",
+        },
+        "alpha": alpha,
+        "exactMatch": {
+            "fullRgbaExact": full_exact,
+            "rgbAsIsExact": rgb_as_is,
+            "rgbRBSwappedExact": rgb_swapped,
+            "notes": {
+                "fullRgbaExact": "all 64 bytes (16 little-endian RGBA words) must be equal",
+                "rgbAsIsExact": "all 48 RGB bytes must be equal; alpha excluded",
+                "rgbRBSwappedExact": "all 48 RGB bytes must be equal after interpreting the hardware word bytes as B,G,R,A",
+                "noEpsilon": "exact means equality only; nearest neighbours below are separate and are not treated as equality",
+            },
+        },
+        "sequence": {
+            "fullRgbaExactUnique": full_sequence,
+            "rgbAsIsExactUnique": as_is_sequence,
+            "tagUnique": tag_sequence,
+            "logOrdinalTimelineUnique": timeline_sequence,
+        },
+        "relations": {
+            "tagVsPixel": {
+                **tag_vs_pixel,
+                "tagUniquePixelAmbiguous": tag_unique_pixel_ambiguous,
+                "tagUniquePixelUnmatched": tag_unique_pixel_unmatched,
+                "pixelUniqueTagAmbiguous": pixel_unique_tag_ambiguous,
+                "pixelUniqueTagUnmatched": pixel_unique_tag_unmatched,
+                "tagInPixelExactCandidates": tag_in_pixel_candidates,
+                "pixelInTagCandidates": pixel_in_tag_candidates,
+            },
+            "tagVsTimeline": tag_vs_timeline,
+            "pixelVsTimeline": pixel_vs_timeline,
+            "timelineVsOutputOrdinal": {
+                "unique": timeline_unique,
+                "ambiguous": timeline_ambiguous,
+                "unmatched": timeline_unmatched,
+                "matchesOutputOrdinalMinusOne": timeline_match_ordinal,
+                "mismatchExamples": timeline_mismatch_examples,
+            },
+            "pixelVsOutputOrdinal": {
+                "matchesOutputOrdinalMinusOne": pixel_match_ordinal,
+                "unresolved": pixel_unresolved_ordinal,
+            },
+            "tagVsOutputOrdinal": {
+                "matchesOutputOrdinalMinusOne": tag_match_ordinal,
+                "unresolved": tag_unresolved_ordinal,
+            },
+        },
+        "logOrdinalPtsVsFirst120DisplayOrder": {
+            "matches": log_pts_matches,
+            "total": total,
+            "mismatchExamples": log_pts_vs_display_order,
+        },
+        "claimGate": claim_gate,
+    }
+
+
+def build_method():
+    return {
+        "contentSampleParsing": (
+            "CONTENT sample and sample-words lines are paired by ordinal; each "
+            "uint32 hex word is interpreted as little-endian bytes R,G,B,A. "
+            "Alpha values are measured and reported before any matching; they are "
+            "not assumed to be opaque."
+        ),
+        "clipIndex": (
+            "VMOV 96-byte header and 64-byte records are parsed directly from the "
+            "ZIP's clip.idx member. Only the first 120 video records are used. "
+            "Display order is a stable sort by (pts_us, dts_us, input AU index). "
+            "Input AU index is decode/input order and is never called display index."
+        ),
+        "offlineFrames": (
+            "The exact video.h264 ZIP member is copied once to the new output dir "
+            "and SHA-256 checked. ffmpeg is invoked with the fixed argv below, no "
+            "shell, no timeout and no retry; exactly 960*540*4 stdout bytes per "
+            "frame are streamed and only the 16 fixed points are retained. stderr "
+            "goes to a new file. Non-zero rc or a short frame stops the analysis."
+        ),
+        "pixelMatching": (
+            "Full 64-byte exact matching includes alpha; RGB-only exact matching "
+            "excludes alpha. Nearest neighbours use RGB L1 and L2 distances under "
+            "as-is RGBA and R/B-swapped byte interpretations. Ties are candidate "
+            "sets; no epsilon converts a near neighbour into an equality."
+        ),
+        "tagDiagnostic": (
+            "Each returned raw tag is independently mapped through "
+            "floor(pts_us*9/100) to first-120 clip.idx records and then to display "
+            "indices. This tag-derived index is reported beside, never used to "
+            "filter, the pixel match. CONTENT tag_diag=1 is a constant marker."
+        ),
+        "orderHandling": (
+            "No monotonic pixel matching is imposed. Forward and backward steps "
+            "and inversion pairs are counted; a backward step is evidence to "
+            "report, not something to remove."
+        ),
+        "timestampSemantics": (
+            "ordinal_source_pts_us in the log is the sorted source-PTS timeline "
+            "value for the output ordinal (preview_hold_us), not the returned "
+            "tag's own PTS. The returned tag is logged separately. Neither is "
+            "assumed to be display order."
+        ),
+    }
+
+
+def build_source_references():
+    return [
+        "src/platform/vita/avc_probe_main.c:646-695 preview_hold_us: frame_pts is g_source_pts_sorted[ordinal]; returned tag is diagnostic only.",
+        "src/platform/vita/avc_probe_main.c:1173 expected input tag = (pts_us * 9) / 100.",
+        "src/platform/vita/avc_probe_main.c:1269-1310 content_sample_slot: fixed 8x2 grid and in-place 4-byte reads.",
+        "src/platform/vita/avc_probe_main.c:1348-1361 content_log_record: CONTENT sample and sample-words formatting; tag_diag is fixed 1.",
+        "src/platform/vita/avc_probe_main.c:1682-1683 OUT meta pts comes from decoder pic.info.pts (returned tag).",
+        "src/platform/vita/avc_probe_main.c:1831-1836 content_sample_slot is called before the timed present; the CONTENT record is emitted only after a real latch.",
+        "src/platform/vita/movie_store.h:36-45 96-byte header, 64-byte record and packet field contract.",
+        "tools/mhxx/vita_movie_store.py:29-32 struct.Struct('<4sHH8Iq6Q') header and struct.Struct('<QQqqIIQIIII') record.",
+    ]
+
+
+def build_limitations():
+    return [
+        "Only 16 fixed interior points per frame are compared; this is not a whole-frame or 960x540 image equality test.",
+        "ffmpeg's H.264 decode, RGB conversion, colour matrix, range handling and rounding may differ from the PS Vita hardware decoder; an exact mismatch is not by itself proof that the hardware frame is wrong.",
+        "Only the first 120 video records and the first 120 ffmpeg display-order frames are used; the remaining 1415 AUs and the full 51.25 s clip are outside this analysis.",
+        "The display-index mapping comes from sorting source PTS (tie-break DTS/input index). H.264 POC and decoder-internal presentation order are not parsed or proven.",
+        "Returned tag values are decoder metadata and may lag, lead or otherwise not identify the presented picture; tag-derived indices are diagnostic and are not pixel evidence.",
+        "CONTENT tag_diag=1 is a constant logging marker, not a per-sample verification that the returned tag equals the ordinal timeline tag.",
+        "Only 87 shown samples exist; the one sampled-but-not-shown output has no CONTENT record and is not analysed as an image.",
+        "Alpha is measured, not assumed. If any alpha is non-255, full exact matching includes it while RGB-only matching and nearest-neighbour distances exclude it; those are deliberately separate statistics.",
+        "Low-texture or repeated 16-point features can make exact matches ambiguous or nearest-neighbour minima tied; candidate sets and gaps are reported without an epsilon.",
+        "This is an in-memory decoder payload sample, not a capture of the final LCD scanout, GPU composition, display colour conversion or user-visible picture.",
+        "The fixed ffmpeg argv uses -fps_mode passthrough; if the installed ffmpeg does not support that option or the decoded frame size is not 960x540, the script stops with a real rc/short-frame/extra-byte failure rather than guessing a fallback.",
+        "The script has no timeout and no retry by design; a hanging ffmpeg is not bounded by this script.",
+        "No game code, ROMFS, MP4, VPK, baseline PC build or functional acceptance was run or modified.",
+    ]
+
+
+def build_report(started, log_meta, samples, inputs, clip, offline_frames, offline_internal,
+                 offline_json, offline_alpha_values, ffmpeg_info, hardware, stats):
+    full_sequence = stats["sequence"]["fullRgbaExactUnique"]
+    tag_sequence = stats["sequence"]["tagUnique"]
+    claim_gate = stats["claimGate"]
+    total = stats["sampleCount"]
+    unique_full = stats["exactMatch"]["fullRgbaExact"]["unique"]
+    if claim_gate["allowed"]:
+        allowed_statement = (
+            f"{unique_full}/{total} samples have exactly one full 64-byte exact "
+            "match to an offline display-order frame. For those samples only, the "
+            "sampled 16-point content corresponds to the listed display index. "
+            "This is not a whole-frame, final-LCD, POC or all-frame proof."
+        )
+    else:
+        allowed_statement = (
+            f"No strict majority of samples ({unique_full}/{total}) has a unique "
+            "full 64-byte exact match. Only candidate sets and nearest-neighbour "
+            "distances are reported; they are not treated as proof of display "
+            "order, pixel equivalence or original order correctness."
+        )
+
+    feature_hash = hashlib.sha256()
+    for words in offline_frames:
+        for word in words:
+            feature_hash.update(word.to_bytes(4, "little"))
+
+    report = {
+        "schema": SCHEMA,
+        "status": "analysis_complete",
+        "createdUtc": started,
+        "finishedUtc": utc_now(),
+        "scope": (
+            "offline host content comparison of the v15 16-point CONTENT samples "
+            "against ffmpeg-decoded first 120 display-order frames from the exact "
+            "prepared video.h264 member; no game code, baseline build or asset "
+            "modification"
+        ),
+        "inputs": {
+            "sourceLog": {
+                "path": log_meta["path"],
+                "bytes": log_meta["bytes"],
+                "sha256": log_meta["sha256"],
+                "lineCount": log_meta["lineCount"],
+                "mtimeNs": log_meta["mtimeNs"],
+            },
+            "assets": inputs,
+        },
+        "method": build_method(),
+        "sourceReferences": build_source_references(),
+        "log": {
+            "contentSampleCount": log_meta["contentSampleCount"],
+            "contentSampleWordsCount": log_meta["contentSampleWordsCount"],
+            "contentSummary": log_meta["contentSummary"],
+            "summaryCounts": log_meta["summaryCounts"],
+            "tagDiagValues": log_meta["tagDiagValues"],
+            "tagDiagAllOne": log_meta["tagDiagAllOne"],
+            "expect": log_meta["expect"],
+            "previewStop": log_meta["previewStop"],
+            "playCadence": log_meta["playCadence"],
+            "previewTiming": log_meta["previewTiming"],
+            "boundary": log_meta["boundary"],
+            "warnings": log_meta["warnings"],
+        },
+        "clipIndex": clip_report(clip),
+        "offline": {
+            "decoder": "ffmpeg",
+            "command": ffmpeg_info,
+            "frameCount": len(offline_frames),
+            "frameWidth": FRAME_WIDTH,
+            "frameHeight": FRAME_HEIGHT,
+            "frameBytes": FRAME_BYTES,
+            "featurePointCount": FEATURE_POINTS,
+            "featureBytes": FEATURE_BYTES,
+            "x": list(XS),
+            "y": list(YS),
+            "grid": "8 columns x 2 rows; x=(col+1)*960/9, y=(row+1)*540/3",
+            "featureSha256": feature_hash.hexdigest(),
+            "offlineAlphaDistinctValues": offline_alpha_values,
+            "frames": offline_json,
+        },
+        "hardware": {
+            "sampleCount": len(hardware),
+            "rawWordByteOrder": "little-endian uint32 word bytes; bytes are R,G,B,A per the probe plan",
+            "alphaChecked": True,
+            "samples": hardware,
+        },
+        "statistics": {
+            **stats,
+            "sequence": {
+                **stats["sequence"],
+                "fullRgbaExactUniqueBackwardSteps": full_sequence["adjacentBackwardSteps"],
+                "tagUniqueBackwardSteps": tag_sequence["adjacentBackwardSteps"],
+            },
+        },
+        "conclusions": {
+            "allowedStatement": allowed_statement,
+            "claimGate": claim_gate,
+            "tagRole": (
+                "The raw tag was used only to propose an independent display index; "
+                "it never selected or filtered a pixel candidate. Tag/pixel "
+                "agreement and disagreement are both reported."
+            ),
+            "orderRole": (
+                "No monotonic constraint was applied. Backward steps and "
+                "inversion pairs in the unique exact-match sequence are evidence "
+                "reported as-is."
+            ),
+            "notClaimed": [
+                "final PS Vita LCD or scanout picture equality",
+                "whole-frame 960x540 equality",
+                "H.264 POC or decoder-internal display-order proof",
+                "original source order correctness from monotonic matching",
+                "definitive RGBA versus BGRA channel order",
+                "hardware/software colour matrix or rounding equivalence",
+                "coverage of all 1535 AUs or all 120 offline frames beyond the 16 sampled points",
+                "tag as pixel evidence or input AU index as display index",
+                "PC baseline build or functional acceptance",
+            ],
+        },
+        "limitations": build_limitations(),
+    }
+    return report
+
+
+def run_analysis(out):
+    started = utc_now()
+    log_raw, log_info = read_log()
+    samples, log_meta = parse_content_log(log_raw, log_info)
+    manifest, manifest_info = read_manifest()
+    inputs, clip_data = prepare_inputs(out, manifest, manifest_info)
+    clip = parse_clip_index(clip_data)
+    frame_words, ffmpeg_info = ffmpeg_extract(out / "video.h264", out)
+    offline_internal, offline_json, offline_alpha_values = build_offline(frame_words, clip)
+    hardware = build_hardware(samples, clip, offline_internal, offline_json)
+    stats = compute_stats(hardware, clip, log_meta)
+    return build_report(
+        started,
+        log_meta,
+        samples,
+        inputs,
+        clip,
+        frame_words,
+        offline_internal,
+        offline_json,
+        offline_alpha_values,
+        ffmpeg_info,
+        hardware,
+        stats,
+    )
+
+
+def write_failure(out, exc, started):
+    path = out / "failure.json"
+    if path.exists():
+        return
+    if isinstance(exc, AnalysisError):
+        stage = exc.stage
+        message = exc.message
+        details = exc.details
+    else:
+        stage = "unexpected"
+        message = repr(exc)
+        details = {}
+    failure = {
+        "schema": SCHEMA,
+        "status": "failed",
+        "createdUtc": started,
+        "failedUtc": utc_now(),
+        "stage": stage,
+        "error": message,
+        "details": details,
+        "outputDirectory": str(out),
+        "note": "analysis stopped on the first real failure; no retry and no PASS claim",
+    }
+    try:
+        write_json_exclusive(path, failure)
+    except OSError as write_exc:
+        print(f"cannot write {path}: {write_exc}", file=sys.stderr)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Bounded v15 AVC 16-point content comparison analysis"
+    )
+    parser.add_argument("--out", required=True, help="new analysis output directory")
+    args = parser.parse_args(argv)
+    out = Path(args.out)
+    try:
+        out.mkdir(parents=True, exist_ok=False)
+    except FileExistsError:
+        print(f"output directory already exists, refusing to overwrite: {out}", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"cannot create output directory {out}: {exc}", file=sys.stderr)
+        return 2
+    out = out.resolve()
+    started = utc_now()
+    try:
+        report = run_analysis(out)
+    except AnalysisError as exc:
+        write_failure(out, exc, started)
+        print(f"ANALYSIS FAILED stage={exc.stage}: {exc.message}", file=sys.stderr)
+        return 1
+    except Exception as exc:
+        write_failure(out, exc, started)
+        traceback.print_exc()
+        return 1
+
+    analysis_path = out / "analysis.json"
+    try:
+        write_json_exclusive(analysis_path, report)
+    except OSError as exc:
+        print(f"cannot write {analysis_path}: {exc}", file=sys.stderr)
+        return 1
+
+    full = report["statistics"]["exactMatch"]["fullRgbaExact"]
+    rgb = report["statistics"]["exactMatch"]["rgbAsIsExact"]
+    relations = report["statistics"]["relations"]
+    sequence = report["statistics"]["sequence"]
+    tag_unique = sum(
+        1
+        for sample in report["hardware"]["samples"]
+        if sample["tag"]["status"] == "unique"
+    )
+    print(f"ANALYSIS COMPLETE {analysis_path}")
+    print(
+        f"samples={report['statistics']['sampleCount']} "
+        f"full_exact_unique={full['unique']} ambiguous={full['ambiguous']} unmatched={full['unmatched']}"
+    )
+    print(
+        f"rgb_exact_unique={rgb['unique']} ambiguous={rgb['ambiguous']} unmatched={rgb['unmatched']}"
+    )
+    print(
+        f"tag_map_unique={tag_unique} "
+        f"tag_pixel_agree={relations['tagVsPixel']['agree']} "
+        f"tag_pixel_different={relations['tagVsPixel']['different']}"
+    )
+    print(
+        f"full_unique_backward_steps={sequence['fullRgbaExactUnique']['adjacentBackwardSteps']} "
+        f"tag_unique_backward_steps={sequence['tagUnique']['adjacentBackwardSteps']}"
+    )
+    print(f"claim_allowed={report['statistics']['claimGate']['allowed']}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

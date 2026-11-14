@@ -49,6 +49,21 @@
  * counters.  Equal samples never claim whole-frame equality, pixel order, POC
  * or the final LCD picture, and sampling never reorders pixels by tag.
  *
+ * v16 display-order preview: the sync loop owns four real physical output
+ * slots (same 2 MiB PHYCONT_NC memblock, 4096-byte guards, 960x544) as a free
+ * list plus a pending queue.  Every sceAvcdecDecode/DecodeStop call still
+ * declares numOfElm == cap == 1 and exactly one picture; only that picture
+ * pointer rotates onto one free slot.  The returned tag is mapped once onto
+ * the verified source time table to a unique display rank
+ * (pixel_tag_assoc=opening_samples_supported_not_general_sdk_guarantee, an
+ * opening-sample association and not a general SDK guarantee).  A frame is
+ * presented only when its rank is the next one, directly from its owned slot
+ * with no full-frame copy; the slot returns to the free list only after the
+ * timed presenter finished the GPU.  Out-of-order arrivals wait in the queue,
+ * and unknown/duplicate/out-of-range output metadata fails closed with the
+ * owner kept.  Decoded-arrival counts and presented display ranks are
+ * reported separately, and queued-but-unshown frames are never "shown".
+ *
  * v9 device facts (manifest): the run stopped inside case A at frame 285
  * because the user exited, about 83 ms/frame, and its log contained no AUDIO,
  * gate, PREVIEW or SUMMARY line because audio was only reachable after ABC.
@@ -119,7 +134,7 @@ extern int sceAvcdecDecodeAvailableSize(SceAvcdecCtrl *decoder);
  * re-entered with ngx_query here. */
 void rt_fatal_trace(void) __attribute__((noreturn));
 
-#define PROBE_LOG_PATH "ux0:/data/mhxx/avc-abi-probe-v15.log"
+#define PROBE_LOG_PATH "ux0:/data/mhxx/avc-abi-probe-v16.log"
 #define PROBE_ROOT "ux0:/data/mhxx/data/native/probe-avc-v1"
 #define PROBE_KEY "nativeNX/movie/movie05.mp4"
 
@@ -154,6 +169,13 @@ void rt_fatal_trace(void) __attribute__((noreturn));
 #define PROBE_GUARD_BYTES 4096u
 #define PROBE_OUT_BLOCK_BYTES (2u * 1024u * 1024u)
 #define PROBE_OUT_SLOTS 2u
+/* v16: preview keeps four real owned physical output slots.  ABC keeps its
+ * original cap <= PROBE_OUT_SLOTS picture-array semantics and only ever
+ * allocates/uses slots 0..cap-1; the preview free list + pending queue use all
+ * four with numOfElm == 1 on every Decode/Stop call. */
+#define PROBE_OUT_POOL_SLOTS 4u
+#define PROBE_PREVIEW_QUEUE_SLOTS PROBE_OUT_POOL_SLOTS
+#define PROBE_SLOT_NONE 0xFFFFFFFFu
 #define PROBE_DPB_ROUND (1024u * 1024u)
 #define PROBE_STOP_BUDGET 8u
 #define PROBE_LOG_BATCH_BYTES 65536u
@@ -182,6 +204,7 @@ _Static_assert(PROBE_CONTENT_BYTES == 64u,
 typedef struct BlockOwner {
     SceUID uid;
     void *base;
+    uint32_t bytes; /* real size passed to the successful allocation */
     int owned;
 } BlockOwner;
 
@@ -196,6 +219,28 @@ typedef enum PicKind {
     PIC_ZERO = 1,
     PIC_STOP = 2
 } PicKind;
+
+/* v16 preview display-order queue entry.  Only small metadata is copied here:
+ * the returned picture struct (whose pPicture[0] still names the owned pool
+ * slot payload), the returned tag, the mapped source PTS/display rank, the
+ * original decode-arrival AU/ordinal/kind and the 16-word CONTENT fingerprint.
+ * The RGBA bytes themselves are never copied: they stay in that owned slot
+ * until the real timed present returned and the slot is freed again. */
+typedef struct PreviewPending {
+    SceAvcdecPicture pic;
+    uint32_t valid;
+    uint32_t slot_index;
+    uint32_t au_index;
+    uint32_t arrival_ordinal;
+    uint32_t display_rank;
+    uint32_t tag_upper;
+    uint32_t tag_lower;
+    PicKind kind;
+    uint64_t source_pts_us;
+    uint64_t fp;
+    uint64_t sample_us;
+    uint32_t words[PROBE_CONTENT_POINTS];
+} PreviewPending;
 
 typedef struct PixelProof {
     uint32_t changed_words;
@@ -221,6 +266,7 @@ typedef struct ContentStats {
     uint32_t max_same_run;
     uint64_t sample_total_us;
     uint64_t sample_us_max;
+    uint32_t cancelled_pending;
     uint32_t summary_logged;
 } ContentStats;
 
@@ -256,13 +302,24 @@ typedef struct CaseRuntime {
     int library_owned;
     int decoder_created;
     BlockOwner dpb;
-    OutSlot slots[PROBE_OUT_SLOTS];
+    OutSlot slots[PROBE_OUT_POOL_SLOTS];
     SceAvcdecCtrl ctrl;
     SceAvcdecPicture *pics[PROBE_OUT_SLOTS];
     SceAvcdecArrayPicture array;
     Measurement meas;
-    uint32_t preview_outputs;
-    uint32_t preview_presents;
+    uint32_t preview_outputs;   /* real decoded arrivals enqueued */
+    uint32_t preview_presents;  /* real timed presents in display order */
+    uint32_t preview_next_rank; /* next display rank that may be presented */
+    uint32_t preview_pending;   /* queued, not yet presented */
+    uint32_t preview_free_mask; /* bit set: physical slot is free */
+    uint32_t preview_inflight_slot;
+    uint32_t preview_enqueued;
+    uint32_t preview_cancelled_pending;
+    uint32_t preview_overflow;
+    uint32_t preview_tag_fail;
+    uint32_t preview_rank_conflict;
+    uint32_t preview_max_pending;
+    PreviewPending pending[PROBE_PREVIEW_QUEUE_SLOTS];
     int preview_cancel;
     int preview_error;
     int preview_error_rc;
@@ -295,6 +352,16 @@ static const CasePlan g_case_plans[3] = {
  * Only this cap changes; zero_au and preview stay as they were. */
 static const CasePlan g_preview_plan = {"PREVIEW", 1u, 0, 1};
 
+/* v16: four preview physical output slots keep the original per-slot memblock
+ * name/tag shape (2 MiB PHYCONT_NC + 4096-byte guards).  ABC only allocates
+ * and touches 0..cap-1, so its memblock count/tags are unchanged. */
+static const char *const g_out_block_names[PROBE_OUT_POOL_SLOTS] = {
+    "mhgu_avc_out0", "mhgu_avc_out1", "mhgu_avc_out2", "mhgu_avc_out3"
+};
+static const char *const g_out_block_tags[PROBE_OUT_POOL_SLOTS] = {
+    "out0", "out1", "out2", "out3"
+};
+
 static SceUID g_log_fd = -1;
 static int g_log_open;
 static int g_log_failed;
@@ -317,11 +384,38 @@ static uint32_t g_cases_fail;
 static uint32_t g_cases_abort;
 static uint32_t g_cases_clean;
 static int g_case_a_pass;
+
+/* v16 retained-owner snapshot: the first real cleanup failure copies only the
+ * still-owned control/ownership metadata out of case_run's stack frame.  The
+ * SceAvcdecCtrl value, DPB/out UIDs, bases, real allocation bytes and owned
+ * flags live in BSS so later entry gates never read a dead stack frame.  The
+ * CaseRuntime pics[]/pending/payload pointers are deliberately not copied and
+ * no RGBA bytes or new SDK cleanup are added.  valid is 1 only when at least
+ * one owner in this snapshot is really still owned. */
+typedef struct RetainedOwnerBlock {
+    SceUID uid;
+    void *base;
+    uint32_t bytes;
+    int owned;
+} RetainedOwnerBlock;
+
+typedef struct RetainedNativeOwners {
+    int valid;
+    int decoder_created;
+    int library_owned;
+    SceAvcdecCtrl ctrl;
+    RetainedOwnerBlock dpb;
+    RetainedOwnerBlock out[PROBE_OUT_POOL_SLOTS]; /* owner slots 0..3 */
+} RetainedNativeOwners;
+
+static RetainedNativeOwners g_retained_owners;
 static int g_retained_decoder;
 static int g_retained_library;
 static int g_retained_dpb;
 static int g_retained_out0;
 static int g_retained_out1;
+static int g_retained_out2;
+static int g_retained_out3;
 
 /* Preview-only pacing: the sorted source-PTS timeline is primary and indexed by
  * output ordinal.  The returned native tag is diagnostic only (tag_diag), never
@@ -634,8 +728,25 @@ static int preview_poll_start(void *ctx)
 
 static int any_retained(void)
 {
+    uint32_t i;
+
+    /* Owned truth lives in the BSS snapshot; the original seven bools stay as
+     * a compatibility fallback and are still set on every failure path. */
+    if (g_retained_owners.valid) {
+        if (g_retained_owners.decoder_created ||
+            g_retained_owners.library_owned ||
+            g_retained_owners.dpb.owned) {
+            return 1;
+        }
+        for (i = 0u; i < PROBE_OUT_POOL_SLOTS; i++) {
+            if (g_retained_owners.out[i].owned) {
+                return 1;
+            }
+        }
+    }
     return g_retained_decoder || g_retained_library || g_retained_dpb ||
-           g_retained_out0 || g_retained_out1;
+           g_retained_out0 || g_retained_out1 ||
+           g_retained_out2 || g_retained_out3;
 }
 
 /* Preview pacing uses the sorted source-PTS timeline indexed by output ordinal:
@@ -1079,11 +1190,13 @@ static int block_alloc(BlockOwner *block, const char *name,
     }
     block->uid = -1;
     block->base = NULL;
+    block->bytes = 0u;
     block->owned = 0;
 
     uid = sceKernelAllocMemBlock(name, type, (SceSize)size, NULL);
     if (uid >= 0) {
         block->uid = uid;
+        block->bytes = size;
         block->owned = 1;
     }
     log_printf("MEM alloc tag=%s name=%s type=0x%08X size=%u uid=%d rc=0x%08X\n",
@@ -1111,9 +1224,13 @@ static int block_alloc(BlockOwner *block, const char *name,
 
 static void retain_flags(CaseRuntime *rt)
 {
+    uint32_t i;
+    int any_owned;
+
     if (rt == NULL) {
         return;
     }
+    /* Original seven bools and their meaning are kept unchanged. */
     if (rt->decoder_created) {
         g_retained_decoder = 1;
     }
@@ -1128,6 +1245,75 @@ static void retain_flags(CaseRuntime *rt)
     }
     if (rt->slots[1].block.owned) {
         g_retained_out1 = 1;
+    }
+    if (rt->slots[2].block.owned) {
+        g_retained_out2 = 1;
+    }
+    if (rt->slots[3].block.owned) {
+        g_retained_out3 = 1;
+    }
+    if (g_retained_owners.valid) {
+        /* A repeated same-case call is already blocked at case_run entry; a
+         * later empty or partial cleanup must never overwrite the first real
+         * retained snapshot. */
+        return;
+    }
+    any_owned = rt->decoder_created || rt->library_owned || rt->dpb.owned;
+    for (i = 0u; i < PROBE_OUT_POOL_SLOTS; i++) {
+        if (rt->slots[i].block.owned) {
+            any_owned = 1;
+        }
+    }
+    if (!any_owned) {
+        /* Successful cleanup: no real owner remains, so claim none. */
+        return;
+    }
+    g_retained_owners.decoder_created = rt->decoder_created;
+    g_retained_owners.library_owned = rt->library_owned;
+    g_retained_owners.ctrl = rt->ctrl;
+    g_retained_owners.dpb.uid = rt->dpb.uid;
+    g_retained_owners.dpb.base = rt->dpb.base;
+    g_retained_owners.dpb.bytes = rt->dpb.bytes;
+    g_retained_owners.dpb.owned = rt->dpb.owned;
+    for (i = 0u; i < PROBE_OUT_POOL_SLOTS; i++) {
+        g_retained_owners.out[i].uid = rt->slots[i].block.uid;
+        g_retained_owners.out[i].base = rt->slots[i].block.base;
+        g_retained_owners.out[i].bytes = rt->slots[i].block.bytes;
+        g_retained_owners.out[i].owned = rt->slots[i].block.owned;
+    }
+    g_retained_owners.valid = 1;
+    /* Failure-only persistent evidence.  Every fixed format below expands far
+     * below the 768-byte log buffer.  UID 0 is a legal real descriptor here.
+     * No SDK cleanup, retry or forced free is performed, and nothing is
+     * reported as released. */
+    log_printf("RETAINED snapshot valid=1 decoder_created=%d "
+               "library_owned=%d handle=%u ctrl_saved=1 dpb_owned=%d "
+               "ctrl_frameBuf=0x%08X/%u owner_slots=0..3\n",
+               g_retained_owners.decoder_created,
+               g_retained_owners.library_owned,
+               (unsigned int)g_retained_owners.ctrl.handle,
+               g_retained_owners.dpb.owned,
+               (unsigned int)(uintptr_t)g_retained_owners.ctrl.frameBuf.pBuf,
+               (unsigned int)g_retained_owners.ctrl.frameBuf.size);
+    if (g_retained_owners.dpb.owned) {
+        log_printf("RETAINED owner kind=dpb uid=%d base=0x%08X bytes=%u "
+                   "owned=1 valid=1 uid_zero_is_real=1 no_sdk_cleanup=1 "
+                   "no_retry=1 no_fake_release=1\n",
+                   (int)g_retained_owners.dpb.uid,
+                   (unsigned int)(uintptr_t)g_retained_owners.dpb.base,
+                   (unsigned int)g_retained_owners.dpb.bytes);
+    }
+    for (i = 0u; i < PROBE_OUT_POOL_SLOTS; i++) {
+        if (!g_retained_owners.out[i].owned) {
+            continue;
+        }
+        log_printf("RETAINED owner kind=out slot=%u uid=%d base=0x%08X "
+                   "bytes=%u owned=1 valid=1 uid_zero_is_real=1 "
+                   "no_sdk_cleanup=1 no_retry=1 no_fake_release=1\n",
+                   (unsigned int)i,
+                   (int)g_retained_owners.out[i].uid,
+                   (unsigned int)(uintptr_t)g_retained_owners.out[i].base,
+                   (unsigned int)g_retained_owners.out[i].bytes);
     }
 }
 
@@ -1307,15 +1493,17 @@ static uint64_t content_sample_slot(const uint8_t *payload, uint32_t *words,
 }
 
 /* Compare against the previous real sample with an exact 16-word memcmp; hash
- * equality alone never counts as same.  The run is the number of consecutive
- * outputs with identical sampled words including the current one, so an
- * unchanging sample history ends with run == outputs_seen. */
+ * equality alone never counts as same.  v16 calls this once per real present,
+ * in display-rank order, so the comparison order is display_rank and never
+ * decode_arrival: the run is the number of consecutive displayed samples with
+ * identical words including the current one, and an unchanging sample history
+ * ends with run == shown_records.  outputs_seen is counted at decode arrival,
+ * so a queued-but-unshown frame is never counted as shown. */
 static uint32_t content_note_sample(const uint32_t *words)
 {
     uint32_t same = 0u;
     uint32_t run;
 
-    g_preview_content.outputs_seen++;
     if (!g_preview_content.valid) {
         run = 1u;
     } else {
@@ -1348,7 +1536,8 @@ static void content_log_record(uint32_t ordinal, uint32_t au, PicKind kind,
                                uint64_t source_pts_us, uint32_t tag_upper,
                                uint32_t tag_lower, uint64_t fp,
                                const uint32_t *words, uint32_t same_samples,
-                               uint32_t run, uint64_t sample_us)
+                               uint32_t run, uint64_t sample_us,
+                               uint32_t arrival_ordinal, uint32_t pool_slot)
 {
     log_printf("CONTENT sample ordinal=%u au=%u kind=%s "
                "ordinal_source_pts_us=%llu tag_upper=%08X tag_lower=%08X "
@@ -1377,6 +1566,14 @@ static void content_log_record(uint32_t ordinal, uint32_t au, PicKind kind,
                (unsigned int)words[12], (unsigned int)words[13],
                (unsigned int)words[14], (unsigned int)words[15],
                (unsigned int)same_samples);
+    log_printf("CONTENT order ordinal=%u display_rank=%u arrival_ordinal=%u "
+               "pool_slot=%u au=%u tag_upper=%08X tag_lower=%08X "
+               "origin=returned_tag_pixel_link "
+               "pixel_tag_assoc=opening_samples_supported_not_general_sdk_guarantee\n",
+               (unsigned int)ordinal, (unsigned int)(ordinal - 1u),
+               (unsigned int)arrival_ordinal, (unsigned int)pool_slot,
+               (unsigned int)au, (unsigned int)tag_upper,
+               (unsigned int)tag_lower);
     g_preview_content.shown_records++;
 }
 
@@ -1417,6 +1614,15 @@ static void content_summary_log(void)
                (unsigned int)g_preview_content.max_same_run,
                (unsigned long long)g_preview_content.sample_total_us,
                (unsigned long long)g_preview_content.sample_us_max);
+    log_printf("CONTENT summary-v16 once=1 comparison_order=display_rank "
+               "arrival_order=decode_arrival outputs_seen_at_arrival=1 "
+               "shown_only_after_present=1 cancelled_pending=%u "
+               "sampled_not_shown=%u shown_records=%u "
+               "pixel_tag_assoc=opening_samples_supported_not_general_sdk_guarantee "
+               "enqueue_not_shown=1\n",
+               (unsigned int)g_preview_content.cancelled_pending,
+               (unsigned int)not_shown,
+               (unsigned int)g_preview_content.shown_records);
 }
 
 static void meas_add(Measurement *m, PicKind kind, uint32_t upper,
@@ -1638,6 +1844,110 @@ static void slot_scan(const OutSlot *slot, PixelProof *proof)
     proof->digest = digest;
 }
 
+/* -------------------------------------------------------------------------
+ * v16 preview display-order pool helpers.
+ *
+ * Preview owns PROBE_OUT_POOL_SLOTS real physical output slots (same 2 MiB
+ * PHYCONT_NC memblock, 4096-byte guards, pitch 960x544 as out0).  Each
+ * sceAvcdecDecode/DecodeStop call still declares numOfElm == cap == 1 and
+ * exactly one picture; only that picture pointer is rotated onto one free
+ * slot.  A decoded picture keeps its slot until the real timed present has
+ * returned and the GPU has finished, so presentation reads the real decoder
+ * RGBA bytes in place: no full-frame copy, no cached duplicate, no reordering
+ * by copying.
+ *
+ * The returned tag is the only image association used and it must map onto
+ * exactly one display rank of the verified source time table
+ * (pixel_tag_assoc=opening_samples_supported_not_general_sdk_guarantee; an
+ * opening-sample association, not a general SDK guarantee).  Only
+ * display_rank == next_display_rank is presented; anything unknown, duplicate
+ * or out of range fails closed with the owner kept and no PTS guessed.
+ * ---------------------------------------------------------------------- */
+
+static int preview_pool_take(CaseRuntime *rt)
+{
+    uint32_t i;
+
+    for (i = 0u; i < PROBE_OUT_POOL_SLOTS; i++) {
+        if ((rt->preview_free_mask & (1u << i)) != 0u) {
+            rt->preview_free_mask &= ~(1u << i);
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+static void preview_pool_put(CaseRuntime *rt, uint32_t slot_index)
+{
+    if (slot_index < PROBE_OUT_POOL_SLOTS) {
+        rt->preview_free_mask |= 1u << slot_index;
+    }
+}
+
+static PreviewPending *preview_pending_by_rank(CaseRuntime *rt, uint32_t rank)
+{
+    uint32_t i;
+
+    for (i = 0u; i < PROBE_PREVIEW_QUEUE_SLOTS; i++) {
+        if (rt->pending[i].valid && rt->pending[i].display_rank == rank) {
+            return &rt->pending[i];
+        }
+    }
+    return NULL;
+}
+
+/* Map one real returned tag onto exactly one display rank of the verified
+ * source time table.  A tag that is unknown, present twice in the table, or
+ * whose source PTS has no unique sorted position is refused: no rank and no
+ * PTS is guessed. */
+static int preview_tag_display_rank(uint32_t upper, uint32_t lower,
+                                    uint32_t *rank_out, uint64_t *pts_out)
+{
+    uint64_t tag;
+    uint32_t i;
+    uint32_t match = g_expected_count;
+    uint32_t rank = 0u;
+
+    if (g_expected_count == 0u || rank_out == NULL || pts_out == NULL) {
+        return 0;
+    }
+    if (upper == PROBE_PTS_UNKNOWN && lower == PROBE_PTS_UNKNOWN) {
+        return 0;
+    }
+    tag = ((uint64_t)upper << 32) | (uint64_t)lower;
+    for (i = 0u; i < g_expected_count; i++) {
+        if (g_expected_tags[i] == tag) {
+            if (match != g_expected_count) {
+                return 0; /* the table names this tag twice: ambiguous */
+            }
+            match = i;
+        }
+    }
+    if (match == g_expected_count) {
+        return 0; /* returned tag is not in the expected source table */
+    }
+    for (i = 0u; i < g_expected_count; i++) {
+        if (g_source_pts[i] < g_source_pts[match]) {
+            rank++;
+        } else if (i != match && g_source_pts[i] == g_source_pts[match]) {
+            return 0; /* equal source PTS: this rank is not unique */
+        }
+    }
+    if (rank >= g_expected_count ||
+        g_source_pts_sorted[rank] != g_source_pts[match]) {
+        return 0;
+    }
+    *rank_out = rank;
+    *pts_out = g_source_pts[match];
+    return 1;
+}
+
+static int preview_enqueue(CaseRuntime *rt, uint32_t slot_index, PicKind kind,
+                           uint32_t au_index, uint32_t pts_upper,
+                           uint32_t pts_lower);
+static int preview_present_entry(CaseRuntime *rt, uint32_t entry_index);
+static int preview_present_ready(CaseRuntime *rt);
+
 static int process_picture(CaseRuntime *rt, uint32_t slot_index, PicKind kind,
                            uint32_t au_index)
 {
@@ -1649,7 +1959,11 @@ static int process_picture(CaseRuntime *rt, uint32_t slot_index, PicKind kind,
     uint32_t pts_lower;
     int meta_mismatch = 0;
 
-    if (rt == NULL || rt->plan == NULL || slot_index >= rt->plan->cap) {
+    if (rt == NULL || rt->plan == NULL) {
+        return -1;
+    }
+    if (slot_index >= (rt->plan->preview ? PROBE_OUT_POOL_SLOTS
+                                        : rt->plan->cap)) {
         return -1;
     }
     slot = &rt->slots[slot_index];
@@ -1790,13 +2104,98 @@ static int process_picture(CaseRuntime *rt, uint32_t slot_index, PicKind kind,
     }
 
     if (rt->plan->preview) {
-        uint32_t content_words[PROBE_CONTENT_POINTS] = {0};
-        uint64_t content_fp = 0u;
-        uint64_t content_sample_us = 0u;
-        uint32_t content_same = 0u;
-        uint32_t content_run = 0u;
-        uint64_t frame_pts = 0u;
-        uint64_t source_interval_us;
+        if (rt->preview_cancel || g_stop_all) {
+            return 0;
+        }
+        if (meta_mismatch) {
+            rt->preview_error = 1;
+            log_printf("PREVIEW frame-refused case=%s reason=meta-mismatch "
+                       "pixel_audit=off no_fake_frame=1\n",
+                       rt->plan->name);
+            return -1;
+        }
+        return preview_enqueue(rt, slot_index, kind, au_index, pts_upper,
+                               pts_lower);
+    }
+    return 0;
+}
+
+/* v16: present exactly one queued entry.  The body below is the v15 sync-loop
+ * present/pacing code with unchanged structure; slot/kind/au/tag now come from
+ * the real returned output that was enqueued at arrival, and the ordinal is
+ * the source display rank (g_preview_ordinal == display_rank here), never the
+ * decode-arrival order. */
+static int preview_present_entry(CaseRuntime *rt, uint32_t entry_index)
+{
+    PreviewPending *entry;
+    OutSlot *slot;
+    PicKind kind;
+    uint32_t au_index;
+    uint32_t pts_upper;
+    uint32_t pts_lower;
+    uint32_t display_rank;
+    uint32_t content_words[PROBE_CONTENT_POINTS] = {0};
+    uint64_t content_fp = 0u;
+    uint64_t content_sample_us = 0u;
+    uint32_t content_same = 0u;
+    uint32_t content_run = 0u;
+    uint64_t frame_pts = 0u;
+    uint64_t source_interval_us;
+    int meta_mismatch = 0;
+
+    if (rt == NULL || rt->plan == NULL ||
+        entry_index >= PROBE_PREVIEW_QUEUE_SLOTS) {
+        return -1;
+    }
+    entry = &rt->pending[entry_index];
+    if (!entry->valid || entry->slot_index >= PROBE_OUT_POOL_SLOTS) {
+        return -1;
+    }
+    slot = &rt->slots[entry->slot_index];
+    kind = entry->kind;
+    au_index = entry->au_index;
+    pts_upper = entry->tag_upper;
+    pts_lower = entry->tag_lower;
+    display_rank = entry->display_rank;
+    if (display_rank != g_preview_ordinal ||
+        display_rank != rt->preview_next_rank) {
+        rt->preview_error = 1;
+        rt->preview_error_rc = 0;
+        log_printf("QUEUE rank-out-of-step case=%s display_rank=%u "
+                   "ordinal=%u next_display_rank=%u owner_kept=1 "
+                   "no_present=1\n",
+                   rt->plan->name, (unsigned int)display_rank,
+                   (unsigned int)g_preview_ordinal,
+                   (unsigned int)rt->preview_next_rank);
+        return -1;
+    }
+    if (slot->pic.frame.pPicture[0] != (void *)slot->payload ||
+        slot->pic.frame.pPicture[1] != NULL ||
+        entry->pic.frame.pPicture[0] != (void *)slot->payload) {
+        rt->preview_error = 1;
+        rt->preview_error_rc = 0;
+        log_printf("QUEUE slot-rewrite case=%s display_rank=%u pool_slot=%u "
+                   "owner_kept=1 no_present=1\n",
+                   rt->plan->name, (unsigned int)display_rank,
+                   (unsigned int)entry->slot_index);
+        return -1;
+    }
+    if (!slot_guard_ok(slot, NULL, NULL)) {
+        rt->preview_error = 1;
+        rt->preview_error_rc = 0;
+        log_printf("QUEUE slot-guard case=%s display_rank=%u pool_slot=%u "
+                   "owner_kept=1 no_present=1\n",
+                   rt->plan->name, (unsigned int)display_rank,
+                   (unsigned int)entry->slot_index);
+        return -1;
+    }
+    meta_mismatch = entry->pic.size != (uint32_t)sizeof(SceAvcdecPicture) ||
+                    entry->pic.frame.pixelType !=
+                        (uint32_t)SCE_AVCDEC_PIXELFORMAT_RGBA8888 ||
+                    entry->pic.frame.framePitch != PROBE_FRAME_WIDTH ||
+                    entry->pic.frame.frameWidth != PROBE_FRAME_WIDTH ||
+                    entry->pic.frame.frameHeight != PROBE_FRAME_HEIGHT;
+    if (rt->plan->preview) {
         uint64_t target_us;
         uint64_t now_before_us;
         uint64_t wait_requested_us;
@@ -1824,18 +2223,31 @@ static int process_picture(CaseRuntime *rt, uint32_t slot_index, PicKind kind,
                        rt->plan->name);
             return -1;
         }
-        /* v15: read the fixed 16 interior points only after the existing guard
-         * and metadata checks passed and before any timed present call.  The
-         * local words/fp/sample_us stay valid until this call returns; a
-         * CONTENT record is emitted only on a real latch below. */
-        content_fp = content_sample_slot(slot->payload, content_words,
-                                         &content_sample_us);
+        /* v16: the 16-point, 64-byte sample was taken once at decode arrival;
+         * only its words/fp/sample_us were queued.  The real RGBA bytes stay in
+         * this owned slot and are read in place by the timed presenter.
+         * Comparison and the CONTENT record happen here, after a real latch, in
+         * display-rank order. */
+        content_fp = entry->fp;
+        content_sample_us = entry->sample_us;
+        memcpy(content_words, entry->words, sizeof content_words);
         content_same = content_note_sample(content_words);
         content_run = g_preview_content.same_run;
         log_this = preview_idx_logged(g_preview_ordinal);
         source_interval_us = preview_hold_us(pts_upper, pts_lower,
                                              g_preview_ordinal, &frame_pts,
                                              &fallback);
+        if (frame_pts != entry->source_pts_us) {
+            rt->preview_error = 1;
+            rt->preview_error_rc = 0;
+            log_printf("QUEUE rank-pts-mismatch case=%s display_rank=%u "
+                       "rank_pts_us=%llu queued_pts_us=%llu hard_fail=1 "
+                       "no_present=1\n",
+                       rt->plan->name, (unsigned int)display_rank,
+                       (unsigned long long)frame_pts,
+                       (unsigned long long)entry->source_pts_us);
+            return -1;
+        }
         preview_audio_snapshot_log(g_preview_ordinal);
         if (g_preview_presented &&
             g_preview_nominal_us >
@@ -1959,8 +2371,8 @@ static int process_picture(CaseRuntime *rt, uint32_t slot_index, PicKind kind,
             audio_vs_latch_us = now_after_us - g_preview_audio_anchor_us;
         }
         g_preview_presented = 1;
-        g_preview_ordinal++;
-        rt->preview_outputs++;
+        g_preview_ordinal = display_rank + 1u;
+        rt->preview_next_rank = display_rank + 1u;
         rt->preview_presents++;
         g_preview_frames++;
         /* Real latch happened: this is the only place a CONTENT sample record
@@ -1969,7 +2381,8 @@ static int process_picture(CaseRuntime *rt, uint32_t slot_index, PicKind kind,
          * summary reports that difference separately. */
         content_log_record(g_preview_ordinal, au_index, kind, frame_pts,
                            pts_upper, pts_lower, content_fp, content_words,
-                           content_same, content_run, content_sample_us);
+                           content_same, content_run, content_sample_us,
+                           entry->arrival_ordinal, entry->slot_index);
         if (fallback) {
             g_preview_fallback++;
         } else {
@@ -2026,6 +2439,184 @@ static int process_picture(CaseRuntime *rt, uint32_t slot_index, PicKind kind,
         if (g_stop_all || rt->preview_cancel) {
             return 0;
         }
+        /* v16: the real timed present returned OK, so the GPU already finished
+         * reading this exact payload.  Only now does the physical slot return
+         * to the free list and the queue entry disappear. */
+        entry->valid = 0u;
+        rt->preview_pending--;
+        preview_pool_put(rt, entry->slot_index);
+        if (preview_idx_logged(entry->display_rank)) {
+            log_printf("QUEUE dequeue display_rank=%u arrival_ordinal=%u "
+                       "au=%u pool_slot=%u pending=%u free_mask=0x%X "
+                       "next_display_rank=%u shown=1\n",
+                       (unsigned int)entry->display_rank,
+                       (unsigned int)entry->arrival_ordinal,
+                       (unsigned int)entry->au_index,
+                       (unsigned int)entry->slot_index,
+                       (unsigned int)rt->preview_pending,
+                       (unsigned int)rt->preview_free_mask,
+                       (unsigned int)rt->preview_next_rank);
+        }
+    }
+    return 0;
+}
+
+/* v16 arrival side: one real decoder output is sampled once (64 bytes), its
+ * small metadata is queued together with the owned slot, and the display-rank
+ * drain runs immediately afterwards.  Nothing here presents out of order,
+ * copies RGBA or guesses a PTS. */
+static int preview_enqueue(CaseRuntime *rt, uint32_t slot_index, PicKind kind,
+                           uint32_t au_index, uint32_t pts_upper,
+                           uint32_t pts_lower)
+{
+    PreviewPending *p = NULL;
+    uint32_t i;
+    uint32_t display_rank = 0u;
+    uint64_t source_pts_us = 0u;
+    uint64_t sample_us = 0u;
+    uint64_t fp;
+    uint32_t words[PROBE_CONTENT_POINTS];
+
+    memset(words, 0, sizeof words);
+    if (rt == NULL || rt->plan == NULL) {
+        return -1;
+    }
+    if (slot_index >= PROBE_OUT_POOL_SLOTS ||
+        slot_index != rt->preview_inflight_slot) {
+        rt->preview_error = 1;
+        rt->preview_error_rc = 0;
+        log_printf("QUEUE slot-unexpected case=%s slot=%u inflight=%u "
+                   "hard_fail=1 owner_kept=1 no_present=1\n",
+                   rt->plan->name, (unsigned int)slot_index,
+                   (unsigned int)rt->preview_inflight_slot);
+        return -1;
+    }
+    if (!preview_tag_display_rank(pts_upper, pts_lower, &display_rank,
+                                  &source_pts_us)) {
+        rt->preview_tag_fail++;
+        rt->preview_error = 1;
+        rt->preview_error_rc = 0;
+        log_printf("QUEUE tag-unmapped case=%s kind=%s au=%u pool_slot=%u "
+                   "tag=%08X:%08X display_rank=unknown "
+                   "pixel_tag_assoc=opening_samples_supported_not_general_sdk_guarantee "
+                   "no_guess_pts=1 owner_kept=1 hard_fail=1\n",
+                   rt->plan->name, pic_kind_name(kind),
+                   (unsigned int)au_index, (unsigned int)slot_index,
+                   (unsigned int)pts_upper, (unsigned int)pts_lower);
+        return -1;
+    }
+    if (display_rank < rt->preview_next_rank ||
+        preview_pending_by_rank(rt, display_rank) != NULL) {
+        rt->preview_rank_conflict++;
+        rt->preview_error = 1;
+        rt->preview_error_rc = 0;
+        log_printf("QUEUE rank-conflict case=%s kind=%s au=%u pool_slot=%u "
+                   "display_rank=%u next_display_rank=%u pending=%u "
+                   "duplicate_or_already_presented=1 owner_kept=1 "
+                   "hard_fail=1\n",
+                   rt->plan->name, pic_kind_name(kind),
+                   (unsigned int)au_index, (unsigned int)slot_index,
+                   (unsigned int)display_rank,
+                   (unsigned int)rt->preview_next_rank,
+                   (unsigned int)rt->preview_pending);
+        return -1;
+    }
+    for (i = 0u; i < PROBE_PREVIEW_QUEUE_SLOTS; i++) {
+        if (!rt->pending[i].valid) {
+            p = &rt->pending[i];
+            break;
+        }
+    }
+    if (p == NULL) {
+        rt->preview_overflow++;
+        rt->preview_error = 1;
+        rt->preview_error_rc = 0;
+        log_printf("QUEUE queue-full case=%s kind=%s au=%u pool_slot=%u "
+                   "display_rank=%u pending=%u pool_slots=%u no_overwrite=1 "
+                   "owner_kept=1 hard_fail=1\n",
+                   rt->plan->name, pic_kind_name(kind),
+                   (unsigned int)au_index, (unsigned int)slot_index,
+                   (unsigned int)display_rank,
+                   (unsigned int)rt->preview_pending,
+                   (unsigned int)PROBE_OUT_POOL_SLOTS);
+        return -1;
+    }
+    /* The only preview payload read: the fixed 16-point, 64-byte sample.  The
+     * RGBA frame itself stays in this owned pool slot. */
+    fp = content_sample_slot(rt->slots[slot_index].payload, words, &sample_us);
+    g_preview_content.outputs_seen++;
+    p->pic = rt->slots[slot_index].pic;
+    p->valid = 1u;
+    p->slot_index = slot_index;
+    p->au_index = au_index;
+    p->display_rank = display_rank;
+    p->tag_upper = pts_upper;
+    p->tag_lower = pts_lower;
+    p->source_pts_us = source_pts_us;
+    p->kind = kind;
+    p->fp = fp;
+    p->sample_us = sample_us;
+    memcpy(p->words, words, sizeof p->words);
+    p->arrival_ordinal = rt->preview_outputs + 1u;
+    rt->preview_outputs = p->arrival_ordinal;
+    rt->preview_enqueued++;
+    rt->preview_pending++;
+    if (rt->preview_pending > rt->preview_max_pending) {
+        rt->preview_max_pending = rt->preview_pending;
+    }
+    rt->preview_inflight_slot = PROBE_SLOT_NONE;
+    if (preview_idx_logged(p->arrival_ordinal) ||
+        preview_idx_logged(display_rank)) {
+        log_printf("QUEUE enqueue arrival_ordinal=%u display_rank=%u au=%u "
+                   "kind=%s pool_slot=%u tag=%08X:%08X source_pts_us=%llu "
+                   "fp=0x%llX pending=%u free_mask=0x%X "
+                   "next_display_rank=%u sampled_at_arrival=1 rgba_copy=0\n",
+                   (unsigned int)p->arrival_ordinal,
+                   (unsigned int)display_rank, (unsigned int)au_index,
+                   pic_kind_name(kind), (unsigned int)slot_index,
+                   (unsigned int)pts_upper, (unsigned int)pts_lower,
+                   (unsigned long long)source_pts_us,
+                   (unsigned long long)fp,
+                   (unsigned int)rt->preview_pending,
+                   (unsigned int)rt->preview_free_mask,
+                   (unsigned int)rt->preview_next_rank);
+    }
+    return preview_present_ready(rt);
+}
+
+/* Drain every queued frame whose display rank is exactly next_display_rank.
+ * One decode round may therefore present more than one real frame; nothing is
+ * presented early, skipped or invented. */
+static int preview_present_ready(CaseRuntime *rt)
+{
+    while (rt->preview_pending > 0u && !rt->preview_cancel && !g_stop_all) {
+        PreviewPending *p = preview_pending_by_rank(rt, rt->preview_next_rank);
+        uint32_t index;
+        int rc;
+
+        if (p == NULL) {
+            break; /* the next display rank has not been decoded yet */
+        }
+        index = (uint32_t)(p - rt->pending);
+        rc = preview_present_entry(rt, index);
+        if (rc != 0) {
+            return rc;
+        }
+        if (rt->preview_cancel || g_stop_all) {
+            break;
+        }
+        if (rt->pending[index].valid &&
+            rt->pending[index].display_rank == rt->preview_next_rank) {
+            rt->preview_error = 1;
+            rt->preview_error_rc = 0;
+            log_printf("QUEUE no-progress case=%s display_rank=%u "
+                       "next_display_rank=%u pending=%u hard_fail=1\n",
+                       rt->plan->name,
+                       (unsigned int)rt->pending[index].display_rank,
+                       (unsigned int)rt->preview_next_rank,
+                       (unsigned int)rt->preview_pending);
+            return -1;
+        }
     }
     return 0;
 }
@@ -2057,11 +2648,41 @@ static int decode_call(CaseRuntime *rt, const SceAvcdecAu *au, PicKind kind,
     if (rt->plan->cap == 0u || rt->plan->cap > PROBE_OUT_SLOTS) {
         return DECODE_CALL_UNSAFE;
     }
-    for (i = 0u; i < rt->plan->cap; i++) {
-        if (!slot_prepare(&rt->slots[i], rt->plan->preview ? 0 : 1)) {
-            log_printf("DECODE prepare-failed case=%s slot=%u\n",
-                       rt->plan->name, (unsigned int)i);
+    if (rt->plan->preview) {
+        /* v16: every Decode/Stop call still declares numOfElm == cap == 1 and
+         * exactly one output picture.  Only that single picture pointer is
+         * rotated onto one free physical pool slot; the decoder still writes
+         * into caller-owned PHYCONT_NC memory with both guards intact. */
+        int slot_index = preview_pool_take(rt);
+
+        if (slot_index < 0) {
+            rt->preview_overflow++;
+            rt->preview_error = 1;
+            rt->preview_error_rc = 0;
+            log_printf("QUEUE pool-exhausted case=%s kind=%s au=%u "
+                       "free_mask=0x%X pending=%u next_display_rank=%u "
+                       "hard_fail=1 no_overwrite=1 no_drop=1\n",
+                       rt->plan->name, pic_kind_name(kind),
+                       (unsigned int)au_index,
+                       (unsigned int)rt->preview_free_mask,
+                       (unsigned int)rt->preview_pending,
+                       (unsigned int)rt->preview_next_rank);
             return DECODE_CALL_UNSAFE;
+        }
+        rt->preview_inflight_slot = (uint32_t)slot_index;
+        rt->pics[0] = &rt->slots[slot_index].pic;
+        if (!slot_prepare(&rt->slots[slot_index], 0)) {
+            log_printf("DECODE prepare-failed case=%s slot=%u\n",
+                       rt->plan->name, (unsigned int)slot_index);
+            return DECODE_CALL_UNSAFE;
+        }
+    } else {
+        for (i = 0u; i < rt->plan->cap; i++) {
+            if (!slot_prepare(&rt->slots[i], 1)) {
+                log_printf("DECODE prepare-failed case=%s slot=%u\n",
+                           rt->plan->name, (unsigned int)i);
+                return DECODE_CALL_UNSAFE;
+            }
         }
     }
 
@@ -2136,18 +2757,47 @@ static int decode_call(CaseRuntime *rt, const SceAvcdecAu *au, PicKind kind,
     /* Check every active guard before any payload read, including a call that
      * reports numOut == 0.  This keeps an undeclared overflow from surviving
      * until the next reset. */
-    for (i = 0u; i < rt->plan->cap; i++) {
-        if (!slot_guard_ok(&rt->slots[i], &region, &offset)) {
+    if (rt->plan->preview) {
+        if (rt->preview_inflight_slot >= PROBE_OUT_POOL_SLOTS ||
+            !slot_guard_ok(&rt->slots[rt->preview_inflight_slot], &region,
+                           &offset)) {
             log_printf("DECODE guard-broken case=%s kind=%s slot=%u "
                        "region=%u offset=%u\n",
                        rt->plan->name, pic_kind_name(kind),
-                       (unsigned int)i, (unsigned int)region,
-                       (unsigned int)offset);
+                       (unsigned int)rt->preview_inflight_slot,
+                       (unsigned int)region, (unsigned int)offset);
             return DECODE_CALL_UNSAFE;
+        }
+    } else {
+        for (i = 0u; i < rt->plan->cap; i++) {
+            if (!slot_guard_ok(&rt->slots[i], &region, &offset)) {
+                log_printf("DECODE guard-broken case=%s kind=%s slot=%u "
+                           "region=%u offset=%u\n",
+                           rt->plan->name, pic_kind_name(kind),
+                           (unsigned int)i, (unsigned int)region,
+                           (unsigned int)offset);
+                return DECODE_CALL_UNSAFE;
+            }
         }
     }
 
     num_out = array->numOfOutput;
+    if (rt->plan->preview) {
+        /* The only output picture is the one already pointed at the in-flight
+         * pool slot; the returned array/picture pointers are checked above, so
+         * no other slot can be the source of this output. */
+        if (num_out == 1u) {
+            if (process_picture(rt, rt->preview_inflight_slot, kind,
+                                au_index) != 0) {
+                return DECODE_CALL_UNSAFE;
+            }
+        } else {
+            /* No picture was written; this slot never entered the queue. */
+            preview_pool_put(rt, rt->preview_inflight_slot);
+            rt->preview_inflight_slot = PROBE_SLOT_NONE;
+        }
+        return DECODE_CALL_OK;
+    }
     for (i = 0u; i < num_out; i++) {
         if (process_picture(rt, i, kind, au_index) != 0) {
             return DECODE_CALL_UNSAFE;
@@ -2455,6 +3105,21 @@ static int case_cleanup(CaseRuntime *rt, const char *why)
     if (rt->plan != NULL && rt->plan->preview) {
         AvcProbeAudioSnapshot snap;
 
+        /* v16: queued-but-unpresented real pictures are cancelled here, never
+         * added to the preview frame count and never presented later.  Their
+         * pool slots stay owned until the payload release/Free below. */
+        if (rt->preview_pending > 0u) {
+            rt->preview_cancelled_pending += rt->preview_pending;
+            g_preview_content.cancelled_pending += rt->preview_pending;
+            log_printf("QUEUE cancel case=%s pending=%u presented=%u "
+                       "next_display_rank=%u cancelled_not_in_frames=1 "
+                       "owner_released_in_cleanup=1\n",
+                       rt->plan->name,
+                       (unsigned int)rt->preview_pending,
+                       (unsigned int)rt->preview_presents,
+                       (unsigned int)rt->preview_next_rank);
+            rt->preview_pending = 0u;
+        }
         /* Every preview teardown -- pass, integrity fail, cancel or abort --
          * must leave no live audio worker behind.  The state is read under the
          * audio module mutex; an already drained/joined worker reports
@@ -2467,11 +3132,12 @@ static int case_cleanup(CaseRuntime *rt, const char *why)
     }
     log_printf("CLEAN begin case=%s why=%s library_owned=%d "
                "decoder_created=%d dpb_owned=%d out0_owned=%d "
-               "out1_owned=%d\n",
+               "out1_owned=%d out2_owned=%d out3_owned=%d\n",
                rt->plan->name, why,
                rt->library_owned, rt->decoder_created,
                rt->dpb.owned, rt->slots[0].block.owned,
-               rt->slots[1].block.owned);
+               rt->slots[1].block.owned, rt->slots[2].block.owned,
+               rt->slots[3].block.owned);
 
     if (rt->decoder_created) {
         rc = sceAvcdecDeleteDecoder(&rt->ctrl);
@@ -2481,10 +3147,12 @@ static int case_cleanup(CaseRuntime *rt, const char *why)
         if (rc != 0) {
             log_printf("CLEAN delete-fail case=%s retain_decoder=1 "
                        "retain_library=%d retain_dpb=%d retain_out0=%d "
-                       "retain_out1=%d no_term_no_free=1\n",
+                       "retain_out1=%d retain_out2=%d retain_out3=%d "
+                       "no_term_no_free=1\n",
                        rt->plan->name, rt->library_owned,
                        rt->dpb.owned, rt->slots[0].block.owned,
-                       rt->slots[1].block.owned);
+                       rt->slots[1].block.owned,
+                       rt->slots[2].block.owned, rt->slots[3].block.owned);
             retain_flags(rt);
             return 0;
         }
@@ -2498,10 +3166,11 @@ static int case_cleanup(CaseRuntime *rt, const char *why)
         if (rc != 0) {
             log_printf("CLEAN term-fail case=%s retain_library=1 "
                        "retain_dpb=%d retain_out0=%d retain_out1=%d "
-                       "no_free=1\n",
+                       "retain_out2=%d retain_out3=%d no_free=1\n",
                        rt->plan->name, rt->dpb.owned,
                        rt->slots[0].block.owned,
-                       rt->slots[1].block.owned);
+                       rt->slots[1].block.owned,
+                       rt->slots[2].block.owned, rt->slots[3].block.owned);
             retain_flags(rt);
             return 0;
         }
@@ -2512,7 +3181,7 @@ static int case_cleanup(CaseRuntime *rt, const char *why)
      * owner memblock is freed, on normal/cancel/error cleanup alike.  A failed
      * unmap keeps the mapping and its real rc: free nothing here, retain all
      * owners and let the caller stop following cases. */
-    for (i = 0u; i < PROBE_OUT_SLOTS; i++) {
+    for (i = 0u; i < PROBE_OUT_POOL_SLOTS; i++) {
         if (rt->slots[i].block.owned) {
             int vrc = avc_probe_video_release_payload(rt->slots[i].payload);
 
@@ -2532,10 +3201,9 @@ static int case_cleanup(CaseRuntime *rt, const char *why)
             }
         }
     }
-    for (i = 0u; i < PROBE_OUT_SLOTS; i++) {
+    for (i = 0u; i < PROBE_OUT_POOL_SLOTS; i++) {
         if (rt->slots[i].block.owned) {
-            rc = block_release(&rt->slots[i].block,
-                               i == 0u ? "out0" : "out1");
+            rc = block_release(&rt->slots[i].block, g_out_block_tags[i]);
             if (rc != 0) {
                 clean = 0;
             }
@@ -2550,10 +3218,11 @@ static int case_cleanup(CaseRuntime *rt, const char *why)
     retain_flags(rt);
     log_printf("CLEAN end case=%s clean=%d library_owned=%d "
                "decoder_created=%d dpb_owned=%d out0_owned=%d "
-               "out1_owned=%d\n",
+               "out1_owned=%d out2_owned=%d out3_owned=%d\n",
                rt->plan->name, clean, rt->library_owned,
                rt->decoder_created, rt->dpb.owned,
-               rt->slots[0].block.owned, rt->slots[1].block.owned);
+               rt->slots[0].block.owned, rt->slots[1].block.owned,
+               rt->slots[2].block.owned, rt->slots[3].block.owned);
     return clean;
 }
 
@@ -2598,6 +3267,13 @@ static CaseResult case_run(const CasePlan *plan, MovieStore *store)
         plan->cap > PROBE_OUT_SLOTS) {
         return CASE_ABORT;
     }
+    if (any_retained()) {
+        g_stop_all = 1;
+        log_printf("RETAINED gate phase=case_run case=%s entry_block=1 "
+                   "stop_all=1 no_new_case=1 no_sdk_retry=1 "
+                   "existing_owners_preserved=1\n", plan->name);
+        return CASE_ABORT;
+    }
     if (g_stop_all) {
         return CASE_ABORT;
     }
@@ -2605,7 +3281,7 @@ static CaseResult case_run(const CasePlan *plan, MovieStore *store)
     memset(&rt, 0, sizeof rt);
     rt.plan = plan;
     rt.dpb.uid = -1;
-    for (i = 0u; i < PROBE_OUT_SLOTS; i++) {
+    for (i = 0u; i < PROBE_OUT_POOL_SLOTS; i++) {
         rt.slots[i].block.uid = -1;
     }
     if (plan->preview) {
@@ -2751,25 +3427,31 @@ static CaseResult case_run(const CasePlan *plan, MovieStore *store)
         return CASE_ABORT;
     }
 
-    for (i = 0u; i < plan->cap; i++) {
-        const char *name0 = i == 0u ? "mhgu_avc_out0" : "mhgu_avc_out1";
-        const char *tag0 = i == 0u ? "out0" : "out1";
-        rc = block_alloc(&rt.slots[i].block, name0,
-                         SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW,
-                         PROBE_OUT_BLOCK_BYTES, tag0);
-        if (rc != 0) {
-            log_printf("CASE out-alloc-failed case=%s slot=%u rc=0x%08X\n",
-                       plan->name, (unsigned int)i, (unsigned int)rc);
-            (void)case_cleanup(&rt, "out-alloc-failed");
-            g_stop_all = 1;
-            return CASE_ABORT;
-        }
-        rt.slots[i].payload =
-            (uint8_t *)rt.slots[i].block.base + PROBE_GUARD_BYTES;
-        if (g_stop_all) {
-            (void)case_cleanup(&rt, "log-abort-out");
-            g_stop_all = 1;
-            return CASE_ABORT;
+    {
+        /* Preview allocates all four owned physical slots; ABC keeps exactly
+         * its original cap-sized allocation (out0, or out0+out1 for case B). */
+        uint32_t slot_count = plan->preview ? PROBE_OUT_POOL_SLOTS : plan->cap;
+
+        for (i = 0u; i < slot_count; i++) {
+            const char *name0 = g_out_block_names[i];
+            const char *tag0 = g_out_block_tags[i];
+            rc = block_alloc(&rt.slots[i].block, name0,
+                             SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW,
+                             PROBE_OUT_BLOCK_BYTES, tag0);
+            if (rc != 0) {
+                log_printf("CASE out-alloc-failed case=%s slot=%u rc=0x%08X\n",
+                           plan->name, (unsigned int)i, (unsigned int)rc);
+                (void)case_cleanup(&rt, "out-alloc-failed");
+                g_stop_all = 1;
+                return CASE_ABORT;
+            }
+            rt.slots[i].payload =
+                (uint8_t *)rt.slots[i].block.base + PROBE_GUARD_BYTES;
+            if (g_stop_all) {
+                (void)case_cleanup(&rt, "log-abort-out");
+                g_stop_all = 1;
+                return CASE_ABORT;
+            }
         }
     }
 
@@ -2780,6 +3462,23 @@ static CaseResult case_run(const CasePlan *plan, MovieStore *store)
     }
     rt.array.pPicture = rt.pics;
     memset(&rt.meas, 0, sizeof rt.meas);
+    if (plan->preview) {
+        /* Four owned physical slots as a free list; numOfElm stays 1 so each
+         * Decode/Stop call offers exactly one picture from this list. */
+        rt.preview_free_mask = (1u << PROBE_OUT_POOL_SLOTS) - 1u;
+        rt.preview_inflight_slot = PROBE_SLOT_NONE;
+        rt.preview_next_rank = 0u;
+        rt.preview_pending = 0u;
+        memset(rt.pending, 0, sizeof rt.pending);
+        log_printf("QUEUE pool case=%s slots=%u bytes_per_slot=%u "
+                   "free_mask=0x%X numOfElm=%u pictures=1 cap=1 "
+                   "queue=free_list_plus_pending zero_copy=1 "
+                   "pixel_tag_assoc=opening_samples_supported_not_general_sdk_guarantee\n",
+                   plan->name, (unsigned int)PROBE_OUT_POOL_SLOTS,
+                   (unsigned int)PROBE_OUT_BLOCK_BYTES,
+                   (unsigned int)rt.preview_free_mask,
+                   (unsigned int)rt.array.numOfElm);
+    }
 
     /* Original Init/Query/Create/out0 allocation order is untouched.  Display
      * is owned only by the sync loop now: main sets g_phase_abc after the one
@@ -2972,14 +3671,46 @@ static CaseResult case_run(const CasePlan *plan, MovieStore *store)
 
     measured = meas_finish(&rt.meas, plan->name);
     if (plan->preview) {
+        int queue_empty = rt.preview_pending == 0u;
         int integrity = stream_complete &&
                         rt.meas.out_count == g_expected_count &&
                         rt.preview_outputs == g_expected_count &&
                         rt.preview_presents == g_expected_count &&
+                        rt.preview_next_rank == g_expected_count &&
+                        queue_empty &&
+                        rt.preview_cancelled_pending == 0u &&
+                        rt.preview_overflow == 0u &&
+                        rt.preview_tag_fail == 0u &&
+                        rt.preview_rank_conflict == 0u &&
                         rt.meas.meta_bad == 0u &&
                         rt.meas.backpressure == 0u &&
                         rt.meas.stop_budget == 0u &&
                         !rt.preview_error && !rt.preview_cancel;
+
+        log_printf("QUEUE summary case=%s pool_slots=%u enqueued=%u "
+                   "decoded_arrivals=%u presented=%u next_display_rank=%u "
+                   "expected=%u pending=%u free_mask=0x%X "
+                   "cancelled_pending=%u overflow=%u tag_unmapped=%u "
+                   "rank_conflict=%u max_pending=%u stop_outputs=%u "
+                   "queue_empty=%d drain_complete=%d "
+                   "pixel_tag_assoc=opening_samples_supported_not_general_sdk_guarantee "
+                   "enqueue_not_shown=1\n",
+                   plan->name, (unsigned int)PROBE_OUT_POOL_SLOTS,
+                   (unsigned int)rt.preview_enqueued,
+                   (unsigned int)rt.preview_outputs,
+                   (unsigned int)rt.preview_presents,
+                   (unsigned int)rt.preview_next_rank,
+                   (unsigned int)g_expected_count,
+                   (unsigned int)rt.preview_pending,
+                   (unsigned int)rt.preview_free_mask,
+                   (unsigned int)rt.preview_cancelled_pending,
+                   (unsigned int)rt.preview_overflow,
+                   (unsigned int)rt.preview_tag_fail,
+                   (unsigned int)rt.preview_rank_conflict,
+                   (unsigned int)rt.preview_max_pending,
+                   (unsigned int)rt.meas.stop_outputs,
+                   queue_empty,
+                   rt.preview_next_rank == g_expected_count ? 1 : 0);
         log_printf("PREVIEW integrity case=%s outputs=%u presents=%u "
                    "expected=%u missing=%u extra=%u unknown=%u "
                    "duplicate=%u zero_write=%u pixel_audit=off "
@@ -3049,6 +3780,13 @@ static int preview_run(MovieStore *store, const char *directory)
                (unsigned int)g_cases_pass, (unsigned int)g_cases_fail,
                (unsigned int)g_cases_abort,
                g_cases_fail != 0u ? 1 : 0);
+    if (any_retained()) {
+        g_stop_all = 1;
+        log_printf("RETAINED gate phase=preview_run entry_block=1 "
+                   "stop_all=1 no_presenter_start=1 no_new_case=1 "
+                   "existing_owners_preserved=1\n");
+        return 2;
+    }
     if (g_stop_all) {
         return 2;
     }
@@ -3105,6 +3843,8 @@ static int preview_run(MovieStore *store, const char *directory)
                "sync_basis=submission_wall_anchor "
                "playback_latency_unknown=1 "
                "tag_order=unverified_for_pixels "
+               "display_order=sorted_source_pts queue=pool4_cap1 "
+               "pixel_tag_assoc=opening_samples_supported_not_general_sdk_guarantee "
                "format_claim=not_visually_confirmed "
                "source=movie05 probe_only=1 latency_claim=none\n",
                avc_probe_audio_available() ? "active" : "unavailable",
@@ -3255,7 +3995,8 @@ int main(void)
     if (log_open_exclusive() != 0) {
         return 1;
     }
-    log_printf("PROBE mhgu-avc-abi-probe-v15 started "
+    log_printf("PROBE mhgu-avc-abi-probe-v16 started "
+               "preview_pool=4_cap1 display_order=sorted_source_pts "
                "audio_output_rc_policy=negative_is_error "
                "positive_output_semantics=undocumented_positive "
                "no_playback_claim=1 video_present=timed_vblank_slot "
@@ -3419,6 +4160,11 @@ int main(void)
                "presenter=off_no_abc_present no_fake_draw=1 "
                "abc_measure_only=1\n");
 
+    if (any_retained()) {
+        g_stop_all = 1;
+        log_printf("RETAINED gate phase=abc_loop entry_block=1 stop_all=1 "
+                   "no_new_case=1 existing_owners_preserved=1\n");
+    }
     for (i = 0u; i < 3u; i++) {
         CaseResult cr;
 
@@ -3568,9 +4314,11 @@ out:
                "audio_owner=see_AUDIO_lines to_process_exit=%d "
                "no_lcd_withdraw_claim=1\n",
                g_preview_attempted, g_preview_attempted);
-    log_printf("RETAINED decoder=%d library=%d dpb=%d out0=%d out1=%d\n",
+    log_printf("RETAINED decoder=%d library=%d dpb=%d out0=%d out1=%d "
+               "out2=%d out3=%d\n",
                g_retained_decoder, g_retained_library, g_retained_dpb,
-               g_retained_out0, g_retained_out1);
+               g_retained_out0, g_retained_out1,
+               g_retained_out2, g_retained_out3);
     log_printf("OWNERS_AT_EXIT sysmodule_owned=%d "
                "videodec_counter_only=1 "
                "audio_module_owner=see_AUDIO_aac-open "

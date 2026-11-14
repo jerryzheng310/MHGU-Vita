@@ -1,0 +1,6 @@
+ANALYSIS COMPLETE /root/MHGU-Vita/build/vita-avc-content-v15-analysis/result-v2/analysis.json
+samples=87 full_exact_unique=1 ambiguous=0 unmatched=86
+rgb_exact_unique=1 ambiguous=0 unmatched=86
+tag_map_unique=87 tag_pixel_agree=1 tag_pixel_different=0
+full_unique_backward_steps=0 tag_unique_backward_steps=40
+claim_allowed=False

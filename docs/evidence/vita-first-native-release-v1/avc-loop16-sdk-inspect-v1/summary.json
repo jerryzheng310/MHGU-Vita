@@ -1,0 +1,182 @@
+{
+  "objects": 8,
+  "commands": 9,
+  "compileAndLinkRc": 0,
+  "compilerWarnings": 0,
+  "sources": [
+    {
+      "path": "/root/MHGU-Vita/src/platform/vita/avc_probe_main.c",
+      "bytes": 177086,
+      "sha256": "1b38a2ef9d3cf864aaddbb705c4f3c51d86835ec7dc0f8b3638d5140ca9b2bca"
+    },
+    {
+      "path": "/root/MHGU-Vita/tools/vita/build_avc_probe.py",
+      "bytes": 21503,
+      "sha256": "9237c5a3eab0b5a6e2ab8b2dbc976367f65bc6d98577be3c1cedabc8c34e9529"
+    }
+  ],
+  "compiledInputs": [
+    {
+      "bytes": 177086,
+      "path": "src/platform/vita/avc_probe_main.c",
+      "role": "source",
+      "sha256": "1b38a2ef9d3cf864aaddbb705c4f3c51d86835ec7dc0f8b3638d5140ca9b2bca"
+    },
+    {
+      "bytes": 48913,
+      "path": "src/platform/vita/avc_probe_audio.c",
+      "role": "source",
+      "sha256": "0991fe97fa45056c295f9186f02dfd3c1db22dca95766407da2be2eae3a51987"
+    },
+    {
+      "bytes": 106937,
+      "path": "src/platform/vita/avc_probe_video.c",
+      "role": "source",
+      "sha256": "a8e4d6adb9d586c541bc7b47d5ea6af49a6bf1cae3d0fbff179957196b4331aa"
+    },
+    {
+      "bytes": 25314,
+      "path": "src/platform/vita/movie_store.c",
+      "role": "source",
+      "sha256": "3322e815456aa85cead381784bb219b71be5ea5ff66a2bce7d0142ebe50a65de"
+    },
+    {
+      "bytes": 16429,
+      "path": "src/platform/vita/movie_catalog.c",
+      "role": "source",
+      "sha256": "3641c2178c5445794aed3cccd9724e58e971c49f31ff451830afc2f9e8c2bcf7"
+    },
+    {
+      "bytes": 19813,
+      "path": "src/platform/vita/native_gxm.c",
+      "role": "source",
+      "sha256": "99521d04add37fdfcceb2c25e33a8e095ef466d451c58a3678353012ed84fef9"
+    },
+    {
+      "bytes": 7159,
+      "path": "src/platform/vita/native_mutex.c",
+      "role": "source",
+      "sha256": "cf78c5f3c03a27f6f3d1110ff725388eade21f9e04604f7c59d9aa9d85335591"
+    },
+    {
+      "bytes": 29419,
+      "path": "src/platform/vita/native_aac.c",
+      "role": "source",
+      "sha256": "b01773d4737c271d967d7754a7c4e3a15e175b8efc98dc43c84c3b9e003d13c5"
+    }
+  ],
+  "elf": {
+    "bytes": 381144,
+    "path": "/root/MHGU-Vita/build/vita-avc-abi-probe-v16/sdk-v2/mhgu-avc-abi-probe-v16.elf",
+    "sha256": "5e3321f09e8fc97054c065266e6bd8d9cc39da438e1e69285713c5bd854eacb2"
+  },
+  "frozen": [
+    {
+      "path": "src/platform/vita/aot_main.c",
+      "bytes": 17989,
+      "mtime_ns": 1794512305003645225,
+      "sha256": "bb230f19ba6dbca77269a9e059fce8c8cc77ae8b18e0d76a3c48274ac1303c2a",
+      "boundary": "frozen/read-only, no edit"
+    },
+    {
+      "path": "src/platform/vita/gxm_scene.c",
+      "bytes": 209205,
+      "mtime_ns": 1794488489822376264,
+      "sha256": "666b568f4c4c985064b4d611bb06b8a0ca2c20f82032a00e55c214144b1c7796",
+      "boundary": "frozen/read-only, no edit"
+    },
+    {
+      "path": "src/platform/vita/native_gxm.c",
+      "bytes": 19813,
+      "mtime_ns": 1794274228740780052,
+      "sha256": "99521d04add37fdfcceb2c25e33a8e095ef466d451c58a3678353012ed84fef9",
+      "boundary": "frozen/read-only, no edit"
+    },
+    {
+      "path": "src/platform/vita/native_mutex.c",
+      "bytes": 7159,
+      "mtime_ns": 1793664624999442708,
+      "sha256": "cf78c5f3c03a27f6f3d1110ff725388eade21f9e04604f7c59d9aa9d85335591",
+      "boundary": "frozen/read-only, no edit"
+    },
+    {
+      "path": "src/platform/vita/debug_ui_gxp.h",
+      "bytes": 4312,
+      "mtime_ns": 1793941500421186764,
+      "sha256": "362fad5d2d2738a99c705fc4d3558b1d4e2484a8b466ff2de9e0d95e1d7ce061",
+      "boundary": "frozen/read-only, no edit"
+    },
+    {
+      "path": "tools/vita/gen_game.py",
+      "bytes": 88329,
+      "mtime_ns": 1794533749613986954,
+      "sha256": "3bbb2c3a131107a5c8bbf6579967dd35a708025eb4a5af7b9d944d7ef1423322",
+      "boundary": "frozen/read-only, no edit"
+    }
+  ],
+  "audioPresenterNativeAACUnchanged": true,
+  "ABCSourceComparedByteIdentical": true,
+  "review": {
+    "queueCore": "independent review passed cap1/free-pending lifetime, ordered real slots, measurement counts, Stop drain and ABC branches",
+    "soleBlock": "retention only bool, local CaseRuntime owner metadata lost on failure",
+    "resolution": "fresh snapshot and one corrective edit stores complete ctrl and actual DPB/out0..3 UID/base/bytes/owned in BSS and explicitly blocks case/preview/ABC entries; parent read retain_flags and final strict build passed",
+    "noClaim": "independent report remains BLOCK at its original reviewed state; parent accepts the narrow documented correction, not a retroactive independent PASS"
+  },
+  "evidence": {
+    "sampleCount": 87,
+    "fullExactUnique": 1,
+    "L2NearestMatchesTag": 87,
+    "L1NearestMatchesTag": 84,
+    "L2CandidateBackwardSteps": 40,
+    "knownInputOrdering": {
+      "videoAU": 1535,
+      "first32DisplayRanksInDecodeOrder": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        8,
+        6,
+        7,
+        12,
+        10,
+        9,
+        11,
+        16,
+        14,
+        13,
+        15,
+        20,
+        18,
+        17,
+        19,
+        24,
+        22,
+        21,
+        23,
+        28,
+        26,
+        25,
+        27,
+        32,
+        30,
+        29
+      ],
+      "maxPendingIncludingArrivingFrame": 3,
+      "maxAheadOfNextDisplayRank": 3,
+      "meaning": "metadata-derived bounds assuming returned pictures follow input rank order; not an SDK guarantee, actual queue overflow must fail closed"
+    },
+    "helperSHA": "e2fa3320b625fc754b9e418a8a1f80334f015739bbadb386aa7ef674506f6e68",
+    "limits": "87/87 independent RGB squared-distance nearest candidates match tag display ranks, with40 backward steps. This strongly supports a content-order problem in the observed opening, but only1 full exact sample match exists; no epsilon, whole-frame equality or general SDK tag-to-pixel guarantee claimed."
+  },
+  "retainedHistory": [
+    "partial37of38 followed by actual snapshot and GO for one missing CONTENT order line",
+    "independent owner BLOCK and original sdk-v1 retained; final sdk-v2 follows owner correction",
+    "offline analysis-v1 KeyError retained; helper fix separately snapshotted, v2 completed; helper initial extra edit/no-op shell disclosed in receipt"
+  ],
+  "lsp": "no primary findings, O_WRONLY auxiliary information retained",
+  "PSVExecuted": false,
+  "gameReady": false
+}
