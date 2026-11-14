@@ -1,0 +1,202 @@
+{
+  "state": "compiled-and-linked",
+  "objects": 419,
+  "compilerWarnings": 0,
+  "gamelibID": "7a0d2ff5f685605a",
+  "policy": "original-instructions",
+  "nativeObject": {
+    "argv": [
+      "/usr/bin/clang-23",
+      "--target=armv7a-none-eabihf",
+      "-std=c11",
+      "-march=armv7-a",
+      "-mtune=cortex-a9",
+      "-mthumb",
+      "-mfpu=neon",
+      "-mfloat-abi=hard",
+      "-O1",
+      "-fno-strict-aliasing",
+      "-ffp-contract=off",
+      "-fno-math-errno",
+      "-fshort-enums",
+      "--sysroot=/usr/local/vitasdk/arm-vita-eabi",
+      "-isystem",
+      "/root/MHGU-Vita/build/vita-local-deps/vita-newlib-headers-0da3cb1dbdb8",
+      "-I",
+      "/root/MHGU-Vita/src/aot/include",
+      "-I",
+      "/root/MHGU-Vita/references/MHGURecomp/runtime",
+      "-Wall",
+      "-Wextra",
+      "-Werror",
+      "-femulated-tls",
+      "-D_POSIX_C_SOURCE=200809L",
+      "-include",
+      "bits/posix_opt.h",
+      "-c",
+      "/root/MHGU-Vita/src/platform/vita/native_avc.c",
+      "-o",
+      "/root/MHGU-Vita/build/vita-aot-game/switch-1.4-v150/obj/native/native_avc.o"
+    ],
+    "compilerRc": 0,
+    "detail": null,
+    "index": 393,
+    "object": "build/vita-aot-game/switch-1.4-v150/obj/native/native_avc.o",
+    "source": "src/platform/vita/native_avc.c",
+    "state": "ok",
+    "stderr": "build/vita-aot-game/switch-1.4-v150/logs/native/native_avc.stderr.log",
+    "stdout": "build/vita-aot-game/switch-1.4-v150/logs/native/native_avc.stdout.log"
+  },
+  "finalSources": [
+    {
+      "path": "src/platform/vita/native_avc.c",
+      "bytes": 38304,
+      "mtime_ns": 1794656951524205107,
+      "sha256": "a473ee3239f8e6349accc1ef8f0da56117c8587b70ebc79421d916a4ae4e3cdb"
+    },
+    {
+      "path": "src/platform/vita/native_avc.h",
+      "bytes": 18683,
+      "mtime_ns": 1794656937100205550,
+      "sha256": "6bb1ae3144ff16ef1a5e3f83f8ae8093164598e50d542fdc60bfef885c25ee99"
+    },
+    {
+      "path": "tools/vita/gen_game.py",
+      "bytes": 88530,
+      "mtime_ns": 1794655726721242704,
+      "sha256": "a7ddf34ba5167927711fb6cda8e852290bbd9993d15ed0257b4448006e2dd1a1"
+    }
+  ],
+  "links": [
+    {
+      "mode": "production-aot",
+      "path": "build/vita-aot-game/production-native-v150/mhgugame-native.elf",
+      "bytes": 159967232,
+      "sha256": "38e9fabf3bbd6346f87beceff08725a761341066e0df26ae65d83af7f2b7ecf2",
+      "ABI": {
+        "elf32": 419,
+        "v7": 419,
+        "vfp": 419
+      },
+      "nativeAVCSymbols": {
+        "native_avc_open": [
+          [
+            "native_avc_open",
+            "T",
+            "87f58838",
+            "39a"
+          ]
+        ],
+        "native_avc_decode_annexb": [
+          [
+            "native_avc_decode_annexb",
+            "T",
+            "87f58d14",
+            "292"
+          ]
+        ],
+        "native_avc_drain": [
+          [
+            "native_avc_drain",
+            "T",
+            "87f594ae",
+            "210"
+          ]
+        ],
+        "native_avc_release_frame": [
+          [
+            "native_avc_release_frame",
+            "T",
+            "87f596be",
+            "de"
+          ]
+        ],
+        "native_avc_close": [
+          [
+            "native_avc_close",
+            "T",
+            "87f5979c",
+            "10c"
+          ]
+        ]
+      },
+      "strongUndefined": 0,
+      "nmArgv": [
+        "/usr/local/vitasdk/bin/arm-vita-eabi-nm",
+        "-g",
+        "--format=posix",
+        "build/vita-aot-game/production-native-v150/mhgugame-native.elf"
+      ],
+      "nmStdoutBytes": 2461724,
+      "nmStdoutSHA": "8a953a453a2dccf2ef455cfeb1b83f8eb8f1f4af6baf54861f6a809343294556"
+    },
+    {
+      "mode": "diagnostic-scene",
+      "path": "build/vita-aot-game/diagnostic-scene-v150/mhgugame-native.elf",
+      "bytes": 19562512,
+      "sha256": "88849ce6ef38ba8f9894e94965fc75698ce16b366c2dfe7b3cd4eba0e835943d",
+      "ABI": {
+        "elf32": 419,
+        "v7": 419,
+        "vfp": 419
+      },
+      "nativeAVCSymbols": {
+        "native_avc_open": [],
+        "native_avc_decode_annexb": [],
+        "native_avc_drain": [],
+        "native_avc_release_frame": [],
+        "native_avc_close": []
+      },
+      "strongUndefined": 0,
+      "nmArgv": [
+        "/usr/local/vitasdk/bin/arm-vita-eabi-nm",
+        "-g",
+        "--format=posix",
+        "build/vita-aot-game/diagnostic-scene-v150/mhgugame-native.elf"
+      ],
+      "nmStdoutBytes": 12592,
+      "nmStdoutSHA": "d6c939f9fb4072fa41de9db1fab6f7a430720613f49c8c233758749c2fe4837a"
+    }
+  ],
+  "diagnosticIdenticalToV149": true,
+  "protectedArtifacts": [
+    {
+      "path": "build/vita-vpk/cg-playback-current/MHGU-CG-Playback.vpk",
+      "bytes": 141054,
+      "sha256": "acec60842099e7c41f07ee5be6b9a0b7173aad48a26e37a50a734010a3252512"
+    },
+    {
+      "path": "build/vita-vpk/avc-loop-probe-v16/MHGU-AVC-LoopProbe16.vpk",
+      "bytes": 140827,
+      "sha256": "bed5208c59d898d867ff8c4d92bc209bbf65ec4422fdcc518c4b0e9d9520fde1"
+    },
+    {
+      "path": "build/vita-first-native-release-v1/avc-abi-probe-assets-v1/MHGU-AVC-ABI-Probe01-Resources.zip",
+      "bytes": 24501758,
+      "sha256": "d77b0cd799edd1fa62015f36a07d848321336846616a0eadf748e828ca526bd3"
+    },
+    {
+      "path": "docs/evidence/vita-first-native-release-v1/avc-accepted-v16-capture-v1/avc-abi-probe-v16.log",
+      "bytes": 1657898,
+      "sha256": "70a0393bd303b56e180122604003e8a7e92c18a1f425419a34640f25d6a2ba5b"
+    },
+    {
+      "path": "build/vita-vpk/experimental-v105/MHGU-Scene64.vpk",
+      "sha256": "3a712c46624dab9bee0c189872278a29a7f1aa1e7cea56bed1f03894eb7e3fd2"
+    }
+  ],
+  "movieHLEUnchanged": {
+    "path": "src/aot/hle/movie.c",
+    "bytes": 116118,
+    "sha256": "0666cf9f8031c5af980315910e7072aa8e8ce647137584156a7f85a21b97f649",
+    "mtime_ns": 1794539731071803345,
+    "snapshot": "build/vita-mainline-movie-v1/source-before-v1/src/aot/hle/movie.c"
+  },
+  "review": "initial lock failure corrected; independent final review 3196bec9 PASS on owner/null-output/64bit lifetime lease boundaries",
+  "lsp": "no primary diagnostics on exact3 paths;3 auxiliary allocation ownership notices reviewed, not suppressed",
+  "noNewVPK": true,
+  "deviceExecuted": false,
+  "videoHLEConnected": false,
+  "gameReady": false,
+  "limits": "fixed RGBA native provider only; NV12/guest output/renderer/CG-to-menu not implemented"
+}

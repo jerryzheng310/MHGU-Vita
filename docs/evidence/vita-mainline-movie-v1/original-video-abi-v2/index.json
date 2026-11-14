@@ -1,0 +1,325 @@
+{
+  "source": "references/repacks/switch_pack/updated/exefs/subsdk0",
+  "sourceSHA": "75fb812705612ec68cd0760640183a140a32d4d07181a40355cc002c52096245",
+  "buildID": "c2774fa4cace9ecc6a712bfc839214c19515f36e",
+  "keys": [
+    {
+      "addInstruction": "0x344634",
+      "literal": "0x344758",
+      "displacement": "0x12d28c",
+      "expression": "ARM add_pc+8+literal_word",
+      "address": "0x4718c8",
+      "bytesHex": "776964746800",
+      "text": "width"
+    },
+    {
+      "addInstruction": "0x344640",
+      "literal": "0x34475c",
+      "displacement": "0x12d286",
+      "expression": "ARM add_pc+8+literal_word",
+      "address": "0x4718ce",
+      "bytesHex": "68656967687400",
+      "text": "height"
+    },
+    {
+      "addInstruction": "0x34464c",
+      "literal": "0x344760",
+      "displacement": "0x14854c",
+      "expression": "ARM add_pc+8+literal_word",
+      "address": "0x48cba0",
+      "bytesHex": "63726f702d776964746800",
+      "text": "crop-width"
+    },
+    {
+      "addInstruction": "0x344658",
+      "literal": "0x344764",
+      "displacement": "0x14852a",
+      "expression": "ARM add_pc+8+literal_word",
+      "address": "0x48cb8a",
+      "bytesHex": "63726f702d68656967687400",
+      "text": "crop-height"
+    },
+    {
+      "addInstruction": "0x344664",
+      "literal": "0x344768",
+      "displacement": "0x148659",
+      "expression": "ARM add_pc+8+literal_word",
+      "address": "0x48ccc5",
+      "bytesHex": "6e7631322d792d73747269646500",
+      "text": "nv12-y-stride"
+    },
+    {
+      "addInstruction": "0x344670",
+      "literal": "0x34476c",
+      "displacement": "0x1485fb",
+      "expression": "ARM add_pc+8+literal_word",
+      "address": "0x48cc73",
+      "bytesHex": "6e7631322d75762d73747269646500",
+      "text": "nv12-uv-stride"
+    },
+    {
+      "addInstruction": "0x34467c",
+      "literal": "0x344770",
+      "displacement": "0x148633",
+      "expression": "ARM add_pc+8+literal_word",
+      "address": "0x48ccb7",
+      "bytesHex": "6e7631322d792d6f666673657400",
+      "text": "nv12-y-offset"
+    },
+    {
+      "addInstruction": "0x344688",
+      "literal": "0x344774",
+      "displacement": "0x1485d4",
+      "expression": "ARM add_pc+8+literal_word",
+      "address": "0x48cc64",
+      "bytesHex": "6e7631322d75762d6f666673657400",
+      "text": "nv12-uv-offset"
+    }
+  ],
+  "resolved": [
+    {
+      "veneer": "0x360304",
+      "GOT": "0x52b0c8",
+      "symbol": "_ZN5movie11DecoderImpl32GetOutputBufferFormatFromDecoderEiPNS_9MediaDataE",
+      "defined": true,
+      "target": "0x342e1c",
+      "bytes": 1280
+    },
+    {
+      "veneer": "0x35f1c4",
+      "GOT": "0x52ab08",
+      "symbol": "_ZN5movie9MediaData8SetInt32EPKci",
+      "defined": true,
+      "target": "0x348718",
+      "bytes": 16
+    },
+    {
+      "veneer": "0x360334",
+      "GOT": "0x52b0d8",
+      "symbol": "_ZN5movie11DecoderImpl21GetOutputBufferFormatEiPNS_9MediaDataE",
+      "defined": true,
+      "target": "0x3445b0",
+      "bytes": 456
+    },
+    {
+      "veneer": "0x360340",
+      "GOT": "0x52b0dc",
+      "symbol": "_ZN5movie11DecoderImpl15GetOutputBufferEiPNS_6BufferE",
+      "defined": true,
+      "target": "0x343a38",
+      "bytes": 1412
+    }
+  ],
+  "functions": [
+    {
+      "symbol": "_ZN5movie11DecoderImpl9ConfigureEPNS_9MediaDataE",
+      "aliases": [],
+      "address": "0x3420f4",
+      "bytes": 1144,
+      "asm": "docs/evidence/vita-mainline-movie-v1/original-video-abi-v2/fn-3420f4.asm",
+      "objdumpArgv": [
+        "/usr/local/vitasdk/bin/arm-vita-eabi-objdump",
+        "-D",
+        "-b",
+        "binary",
+        "-m",
+        "arm",
+        "-EL",
+        "--adjust-vma=0x3420f4",
+        "docs/evidence/vita-mainline-movie-v1/original-video-abi-v2/fn-3420f4.bin"
+      ],
+      "rc": 0
+    },
+    {
+      "symbol": "_ZN5movie11DecoderImpl24SendInputBufferForDecodeEiiixj",
+      "aliases": [],
+      "address": "0x3429d4",
+      "bytes": 100,
+      "asm": "docs/evidence/vita-mainline-movie-v1/original-video-abi-v2/fn-3429d4.asm",
+      "objdumpArgv": [
+        "/usr/local/vitasdk/bin/arm-vita-eabi-objdump",
+        "-D",
+        "-b",
+        "binary",
+        "-m",
+        "arm",
+        "-EL",
+        "--adjust-vma=0x3429d4",
+        "docs/evidence/vita-mainline-movie-v1/original-video-abi-v2/fn-3429d4.bin"
+      ],
+      "rc": 0
+    },
+    {
+      "symbol": "_ZN5movie11DecoderImpl24ReleaseOutputBufferIndexEi",
+      "aliases": [],
+      "address": "0x342a38",
+      "bytes": 68,
+      "asm": "docs/evidence/vita-mainline-movie-v1/original-video-abi-v2/fn-342a38.asm",
+      "objdumpArgv": [
+        "/usr/local/vitasdk/bin/arm-vita-eabi-objdump",
+        "-D",
+        "-b",
+        "binary",
+        "-m",
+        "arm",
+        "-EL",
+        "--adjust-vma=0x342a38",
+        "docs/evidence/vita-mainline-movie-v1/original-video-abi-v2/fn-342a38.bin"
+      ],
+      "rc": 0
+    },
+    {
+      "symbol": "_ZN5movie11DecoderImpl15GetOutputFormatEPNS_9MediaDataE",
+      "aliases": [],
+      "address": "0x342a7c",
+      "bytes": 136,
+      "asm": "docs/evidence/vita-mainline-movie-v1/original-video-abi-v2/fn-342a7c.asm",
+      "objdumpArgv": [
+        "/usr/local/vitasdk/bin/arm-vita-eabi-objdump",
+        "-D",
+        "-b",
+        "binary",
+        "-m",
+        "arm",
+        "-EL",
+        "--adjust-vma=0x342a7c",
+        "docs/evidence/vita-mainline-movie-v1/original-video-abi-v2/fn-342a7c.bin"
+      ],
+      "rc": 0
+    },
+    {
+      "symbol": "_ZN5movie11DecoderImpl24AcquireOutputBufferIndexEPiPxPjS1_",
+      "aliases": [],
+      "address": "0x342b04",
+      "bytes": 544,
+      "asm": "docs/evidence/vita-mainline-movie-v1/original-video-abi-v2/fn-342b04.asm",
+      "objdumpArgv": [
+        "/usr/local/vitasdk/bin/arm-vita-eabi-objdump",
+        "-D",
+        "-b",
+        "binary",
+        "-m",
+        "arm",
+        "-EL",
+        "--adjust-vma=0x342b04",
+        "docs/evidence/vita-mainline-movie-v1/original-video-abi-v2/fn-342b04.bin"
+      ],
+      "rc": 0
+    },
+    {
+      "symbol": "_ZN5movie11DecoderImpl32GetOutputBufferFormatFromDecoderEiPNS_9MediaDataE",
+      "aliases": [],
+      "address": "0x342e1c",
+      "bytes": 1280,
+      "asm": "docs/evidence/vita-mainline-movie-v1/original-video-abi-v2/fn-342e1c.asm",
+      "objdumpArgv": [
+        "/usr/local/vitasdk/bin/arm-vita-eabi-objdump",
+        "-D",
+        "-b",
+        "binary",
+        "-m",
+        "arm",
+        "-EL",
+        "--adjust-vma=0x342e1c",
+        "docs/evidence/vita-mainline-movie-v1/original-video-abi-v2/fn-342e1c.bin"
+      ],
+      "rc": 0
+    },
+    {
+      "symbol": "_ZN5movie11DecoderImpl19GetOutputBufferSizeEPiS1_",
+      "aliases": [],
+      "address": "0x34331c",
+      "bytes": 428,
+      "asm": "docs/evidence/vita-mainline-movie-v1/original-video-abi-v2/fn-34331c.asm",
+      "objdumpArgv": [
+        "/usr/local/vitasdk/bin/arm-vita-eabi-objdump",
+        "-D",
+        "-b",
+        "binary",
+        "-m",
+        "arm",
+        "-EL",
+        "--adjust-vma=0x34331c",
+        "docs/evidence/vita-mainline-movie-v1/original-video-abi-v2/fn-34331c.bin"
+      ],
+      "rc": 0
+    },
+    {
+      "symbol": "_ZN5movie11DecoderImpl15GetOutputBufferEiPNS_6BufferE",
+      "aliases": [],
+      "address": "0x343a38",
+      "bytes": 1412,
+      "asm": "docs/evidence/vita-mainline-movie-v1/original-video-abi-v2/fn-343a38.asm",
+      "objdumpArgv": [
+        "/usr/local/vitasdk/bin/arm-vita-eabi-objdump",
+        "-D",
+        "-b",
+        "binary",
+        "-m",
+        "arm",
+        "-EL",
+        "--adjust-vma=0x343a38",
+        "docs/evidence/vita-mainline-movie-v1/original-video-abi-v2/fn-343a38.bin"
+      ],
+      "rc": 0
+    },
+    {
+      "symbol": "_ZN5movie11DecoderImpl21GetOutputBufferFormatEiPNS_9MediaDataE",
+      "aliases": [],
+      "address": "0x3445b0",
+      "bytes": 456,
+      "asm": "docs/evidence/vita-mainline-movie-v1/original-video-abi-v2/fn-3445b0.asm",
+      "objdumpArgv": [
+        "/usr/local/vitasdk/bin/arm-vita-eabi-objdump",
+        "-D",
+        "-b",
+        "binary",
+        "-m",
+        "arm",
+        "-EL",
+        "--adjust-vma=0x3445b0",
+        "docs/evidence/vita-mainline-movie-v1/original-video-abi-v2/fn-3445b0.bin"
+      ],
+      "rc": 0
+    },
+    {
+      "symbol": "_ZN5movie11DecoderImpl15GetOutputBufferEiPNS_6BufferEPNS_9MediaDataE",
+      "aliases": [],
+      "address": "0x3449e8",
+      "bytes": 84,
+      "asm": "docs/evidence/vita-mainline-movie-v1/original-video-abi-v2/fn-3449e8.asm",
+      "objdumpArgv": [
+        "/usr/local/vitasdk/bin/arm-vita-eabi-objdump",
+        "-D",
+        "-b",
+        "binary",
+        "-m",
+        "arm",
+        "-EL",
+        "--adjust-vma=0x3449e8",
+        "docs/evidence/vita-mainline-movie-v1/original-video-abi-v2/fn-3449e8.bin"
+      ],
+      "rc": 0
+    },
+    {
+      "symbol": "_ZN5movie9MediaData8SetInt32EPKci",
+      "aliases": [],
+      "address": "0x348718",
+      "bytes": 16,
+      "asm": "docs/evidence/vita-mainline-movie-v1/original-video-abi-v2/fn-348718.asm",
+      "objdumpArgv": [
+        "/usr/local/vitasdk/bin/arm-vita-eabi-objdump",
+        "-D",
+        "-b",
+        "binary",
+        "-m",
+        "arm",
+        "-EL",
+        "--adjust-vma=0x348718",
+        "docs/evidence/vita-mainline-movie-v1/original-video-abi-v2/fn-348718.bin"
+      ],
+      "rc": 0
+    }
+  ],
+  "scope": "static original NSO bytes only, no mapping/link/execution or PC functional comparison"
+}

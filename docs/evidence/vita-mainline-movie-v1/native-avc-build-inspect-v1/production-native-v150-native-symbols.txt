@@ -1,0 +1,13 @@
+native_avc_close T 87f5979c 10c
+native_avc_decode_annexb T 87f58d14 292
+native_avc_drain T 87f594ae 210
+native_avc_open T 87f58838 39a
+native_avc_release_frame T 87f596be de
+sceAvcdecCreateDecoder T 87f8e420
+sceAvcdecDecode T 87f8e430
+sceAvcdecDecodeAvailableSize T 87f8e440
+sceAvcdecDecodeStop T 87f8e450
+sceAvcdecDeleteDecoder T 87f8e460
+sceAvcdecQueryDecoderMemSize T 87f8e470
+sceVideodecInitLibrary T 87f8e480
+sceVideodecTermLibrary T 87f8e490

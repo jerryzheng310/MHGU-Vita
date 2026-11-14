@@ -1,0 +1,343 @@
+{
+  "source": "references/repacks/switch_pack/updated/exefs/subsdk0",
+  "sourceSHA": "75fb812705612ec68cd0760640183a140a32d4d07181a40355cc002c52096245",
+  "buildID": "c2774fa4cace9ecc6a712bfc839214c19515f36e",
+  "resolved": [
+    {
+      "address": "0x360310",
+      "kind": "reviewedARMPLT",
+      "got": "0x52b0cc",
+      "symbol": "_ZN5movie11DecoderImpl13ConvertToArgbEPhiiPKhS3_S3_Pi",
+      "defined": true,
+      "target": "0x3434c8",
+      "bytes": 436
+    },
+    {
+      "address": "0x36031c",
+      "kind": "reviewedARMPLT",
+      "got": "0x52b0d0",
+      "symbol": "_ZN5movie15NnCodecConsumer13acquireBufferEPjPv",
+      "defined": true,
+      "target": "0x34ac90",
+      "bytes": 336
+    },
+    {
+      "address": "0x360328",
+      "kind": "reviewedARMPLT",
+      "got": "0x52b0d4",
+      "symbol": "_ZN5movie11DecoderImpl21UpdateVideoDimensionsEPNS_9MediaDataE",
+      "defined": true,
+      "target": "0x343fbc",
+      "bytes": 300
+    },
+    {
+      "address": "0x35ee88",
+      "kind": "reviewedARMPLT",
+      "got": "0x52a9f4",
+      "symbol": "_ZN5movie6Buffer8SetRangeEii",
+      "defined": true,
+      "target": "0x348590",
+      "bytes": 16
+    },
+    {
+      "address": "0x35ee40",
+      "kind": "reviewedARMPLT",
+      "got": "0x52a9dc",
+      "symbol": "_ZNK5movie6Buffer4BaseEv",
+      "defined": true,
+      "target": "0x3485a0",
+      "bytes": 8
+    },
+    {
+      "address": "0x35b57c",
+      "kind": "reviewedARMPLT",
+      "got": "0x5296f0",
+      "symbol": "_ZN7android10MediaCodec15getOutputBufferEjPNS_2spINS_7ABufferEEE",
+      "defined": true,
+      "target": "0x29e7dc",
+      "bytes": 80
+    },
+    {
+      "address": "0x355dec",
+      "kind": "reviewedARMPLT",
+      "got": "0x5279c0",
+      "symbol": "_ZN7android10MediaCodec19releaseOutputBufferEj",
+      "defined": true,
+      "target": "0x29e0e0",
+      "bytes": 244
+    },
+    {
+      "address": "0x355ef4",
+      "kind": "reviewedARMPLT",
+      "got": "0x527a18",
+      "symbol": "_ZN7android10MediaCodec16queueInputBufferEjjjxjPNS_7AStringE",
+      "defined": true,
+      "target": "0x29d754",
+      "bytes": 384
+    },
+    {
+      "address": "0x35f410",
+      "kind": "reviewedARMPLT",
+      "got": "0x52abcc",
+      "symbol": "_ZN7android10MediaCodec28renderOutputBufferAndReleaseEj",
+      "defined": true,
+      "target": "0x29dea4",
+      "bytes": 268
+    },
+    {
+      "address": "0x35f440",
+      "kind": "reviewedARMPLT",
+      "got": "0x52abdc",
+      "symbol": "_ZN5movie15NnCodecConsumer13releaseBufferEi",
+      "defined": true,
+      "target": "0x34ade0",
+      "bytes": 100
+    },
+    {
+      "address": "0x35f44c",
+      "kind": "reviewedARMPLT",
+      "got": "0x52abe0",
+      "symbol": "_ZN5movie15NnCodecConsumer9getStrideEPiS1_S1_",
+      "defined": true,
+      "target": "0x34a824",
+      "bytes": 288
+    },
+    {
+      "address": "0x35f47c",
+      "kind": "reviewedARMPLT",
+      "got": "0x52abf0",
+      "symbol": "_ZN5movie15NnCodecConsumer7setRectEiiii",
+      "defined": true,
+      "target": "0x34a7c4",
+      "bytes": 96
+    },
+    {
+      "address": "0x354790",
+      "kind": "reviewedARMPLT",
+      "got": "0x52724c",
+      "symbol": "_ZNK7android8AMessage9findInt32EPKcPi",
+      "defined": true,
+      "target": "0x21700c",
+      "bytes": 164
+    },
+    {
+      "address": "0x3559f0",
+      "kind": "reviewedARMPLT",
+      "got": "0x52786c",
+      "symbol": "_ZNK7android8AMessage8findRectEPKcPiS3_S3_S3_",
+      "defined": true,
+      "target": "0x217a18",
+      "bytes": 200
+    },
+    {
+      "address": "0x34e970",
+      "kind": "reviewedARMPLT",
+      "got": "0x5252ec",
+      "symbol": "__aeabi_memcpy",
+      "defined": false,
+      "target": "0x0",
+      "bytes": 0
+    }
+  ],
+  "functions": [
+    {
+      "symbol": "_ZNK7android8AMessage9findInt32EPKcPi",
+      "address": "0x21700c",
+      "bytes": 164,
+      "extractedBytes": 164,
+      "truncated": false,
+      "asm": "docs/evidence/vita-mainline-movie-v1/original-video-abi-extra-v1/fn-21700c.asm"
+    },
+    {
+      "symbol": "_ZNK7android8AMessage8findRectEPKcPiS3_S3_S3_",
+      "address": "0x217a18",
+      "bytes": 200,
+      "extractedBytes": 200,
+      "truncated": false,
+      "asm": "docs/evidence/vita-mainline-movie-v1/original-video-abi-extra-v1/fn-217a18.asm"
+    },
+    {
+      "symbol": "_ZN7android10MediaCodec16queueInputBufferEjjjxjPNS_7AStringE",
+      "address": "0x29d754",
+      "bytes": 384,
+      "extractedBytes": 384,
+      "truncated": false,
+      "asm": "docs/evidence/vita-mainline-movie-v1/original-video-abi-extra-v1/fn-29d754.asm"
+    },
+    {
+      "symbol": "_ZN7android10MediaCodec28renderOutputBufferAndReleaseEj",
+      "address": "0x29dea4",
+      "bytes": 268,
+      "extractedBytes": 268,
+      "truncated": false,
+      "asm": "docs/evidence/vita-mainline-movie-v1/original-video-abi-extra-v1/fn-29dea4.asm"
+    },
+    {
+      "symbol": "_ZN7android10MediaCodec19releaseOutputBufferEj",
+      "address": "0x29e0e0",
+      "bytes": 244,
+      "extractedBytes": 244,
+      "truncated": false,
+      "asm": "docs/evidence/vita-mainline-movie-v1/original-video-abi-extra-v1/fn-29e0e0.asm"
+    },
+    {
+      "symbol": "_ZN7android10MediaCodec15getOutputBufferEjPNS_2spINS_7ABufferEEE",
+      "address": "0x29e7dc",
+      "bytes": 80,
+      "extractedBytes": 80,
+      "truncated": false,
+      "asm": "docs/evidence/vita-mainline-movie-v1/original-video-abi-extra-v1/fn-29e7dc.asm"
+    },
+    {
+      "symbol": "_ZN5movie11DecoderImplC2ENS_11DecoderTypeENS_19DecoderOutputFormatENS_11DecoderModeEi",
+      "address": "0x340ccc",
+      "bytes": 2884,
+      "extractedBytes": 2884,
+      "truncated": false,
+      "asm": "docs/evidence/vita-mainline-movie-v1/original-video-abi-extra-v1/fn-340ccc.asm"
+    },
+    {
+      "symbol": "_ZN5movie11DecoderImpl9ConfigureEPNS_9MediaDataE",
+      "address": "0x3420f4",
+      "bytes": 1144,
+      "extractedBytes": 1144,
+      "truncated": false,
+      "asm": "docs/evidence/vita-mainline-movie-v1/original-video-abi-extra-v1/fn-3420f4.asm"
+    },
+    {
+      "symbol": "_ZN5movie11DecoderImpl15GetOutputFormatEPNS_9MediaDataE",
+      "address": "0x342a7c",
+      "bytes": 136,
+      "extractedBytes": 136,
+      "truncated": false,
+      "asm": "docs/evidence/vita-mainline-movie-v1/original-video-abi-extra-v1/fn-342a7c.asm"
+    },
+    {
+      "symbol": "_ZN5movie11DecoderImpl13ConvertToArgbEPhiiPKhS3_S3_Pi",
+      "address": "0x3434c8",
+      "bytes": 436,
+      "extractedBytes": 436,
+      "truncated": false,
+      "asm": "docs/evidence/vita-mainline-movie-v1/original-video-abi-extra-v1/fn-3434c8.asm"
+    },
+    {
+      "symbol": "_ZN5movie11DecoderImpl21UpdateVideoDimensionsEPNS_9MediaDataE",
+      "address": "0x343fbc",
+      "bytes": 300,
+      "extractedBytes": 300,
+      "truncated": false,
+      "asm": "docs/evidence/vita-mainline-movie-v1/original-video-abi-extra-v1/fn-343fbc.asm"
+    },
+    {
+      "symbol": "_ZN5movie6Buffer8SetRangeEii",
+      "address": "0x348590",
+      "bytes": 16,
+      "extractedBytes": 16,
+      "truncated": false,
+      "asm": "docs/evidence/vita-mainline-movie-v1/original-video-abi-extra-v1/fn-348590.asm"
+    },
+    {
+      "symbol": "_ZNK5movie6Buffer4BaseEv",
+      "address": "0x3485a0",
+      "bytes": 8,
+      "extractedBytes": 8,
+      "truncated": false,
+      "asm": "docs/evidence/vita-mainline-movie-v1/original-video-abi-extra-v1/fn-3485a0.asm"
+    },
+    {
+      "symbol": "_ZN5movie15NnCodecConsumer7setRectEiiii",
+      "address": "0x34a7c4",
+      "bytes": 96,
+      "extractedBytes": 96,
+      "truncated": false,
+      "asm": "docs/evidence/vita-mainline-movie-v1/original-video-abi-extra-v1/fn-34a7c4.asm"
+    },
+    {
+      "symbol": "_ZN5movie15NnCodecConsumer9getStrideEPiS1_S1_",
+      "address": "0x34a824",
+      "bytes": 288,
+      "extractedBytes": 288,
+      "truncated": false,
+      "asm": "docs/evidence/vita-mainline-movie-v1/original-video-abi-extra-v1/fn-34a824.asm"
+    },
+    {
+      "symbol": "_ZN5movie15NnCodecConsumer13acquireBufferEPjPv",
+      "address": "0x34ac90",
+      "bytes": 336,
+      "extractedBytes": 336,
+      "truncated": false,
+      "asm": "docs/evidence/vita-mainline-movie-v1/original-video-abi-extra-v1/fn-34ac90.asm"
+    },
+    {
+      "symbol": "_ZN5movie15NnCodecConsumer13releaseBufferEi",
+      "address": "0x34ade0",
+      "bytes": 100,
+      "extractedBytes": 100,
+      "truncated": false,
+      "asm": "docs/evidence/vita-mainline-movie-v1/original-video-abi-extra-v1/fn-34ade0.asm"
+    }
+  ],
+  "strings": [
+    {
+      "address": "0x48b54a",
+      "text": "stride",
+      "linkPolicy": "address supplied by prior asm analysis; this row verifies bytes/string only, not its call-site use"
+    },
+    {
+      "address": "0x48b63e",
+      "text": "slice-height",
+      "linkPolicy": "address supplied by prior asm analysis; this row verifies bytes/string only, not its call-site use"
+    },
+    {
+      "address": "0x48cc36",
+      "text": "nv12-height",
+      "linkPolicy": "address supplied by prior asm analysis; this row verifies bytes/string only, not its call-site use"
+    },
+    {
+      "address": "0x48cc9b",
+      "text": "nv12-width",
+      "linkPolicy": "address supplied by prior asm analysis; this row verifies bytes/string only, not its call-site use"
+    },
+    {
+      "address": "0x48941f",
+      "text": "frame-rate",
+      "linkPolicy": "address supplied by prior asm analysis; this row verifies bytes/string only, not its call-site use"
+    },
+    {
+      "address": "0x48cc14",
+      "text": "is-sync-frame",
+      "linkPolicy": "address supplied by prior asm analysis; this row verifies bytes/string only, not its call-site use"
+    },
+    {
+      "address": "0x485745",
+      "text": "crop",
+      "linkPolicy": "address supplied by prior asm analysis; this row verifies bytes/string only, not its call-site use"
+    },
+    {
+      "address": "0x482350",
+      "text": "mime",
+      "linkPolicy": "address supplied by prior asm analysis; this row verifies bytes/string only, not its call-site use"
+    },
+    {
+      "address": "0x481709",
+      "text": "video/",
+      "linkPolicy": "address supplied by prior asm analysis; this row verifies bytes/string only, not its call-site use"
+    },
+    {
+      "address": "0x4813be",
+      "text": "iled.",
+      "linkPolicy": "address supplied by prior asm analysis; this row verifies bytes/string only, not its call-site use"
+    },
+    {
+      "address": "0x485456",
+      "text": "channel-count",
+      "linkPolicy": "address supplied by prior asm analysis; this row verifies bytes/string only, not its call-site use"
+    },
+    {
+      "address": "0x485468",
+      "text": "le-rate",
+      "linkPolicy": "address supplied by prior asm analysis; this row verifies bytes/string only, not its call-site use"
+    }
+  ],
+  "scope": "original static bytes only, no runtime execution or baseline PC validation"
+}

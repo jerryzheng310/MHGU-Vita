@@ -1,0 +1,50 @@
+{
+  "constructor": "_ZN5movie7DecoderC1ENS_11DecoderTypeENS_19DecoderOutputFormatENS_11DecoderModeE",
+  "modules": [
+    {
+      "module": "main",
+      "source": "references/repacks/switch_pack/updated/exefs/main",
+      "sha256": "b3935415499549adaf4c0e89822831daa175cfd456a7990791c79be3997645ef",
+      "buildID": "fb08f1d20fd1204fe7070672777f869b",
+      "textStart": "0x0",
+      "textBytes": 20913644,
+      "got": [
+        "0x18389b8"
+      ],
+      "direct": [],
+      "PLT": [
+        "0x13f1a5c"
+      ],
+      "candidateCount": 1,
+      "windows": [
+        {
+          "call": "0x13c2a08",
+          "word": "0xeb00bc13",
+          "target": "0x13f1a5c",
+          "start": "0x13c29b8",
+          "end": "0x13c2a1c",
+          "asm": "docs/evidence/vita-mainline-movie-v1/original-decoder-callers-v1/main-13c2a08.asm"
+        }
+      ],
+      "unextractedCandidateAddresses": []
+    },
+    {
+      "module": "subsdk0",
+      "source": "references/repacks/switch_pack/updated/exefs/subsdk0",
+      "sha256": "75fb812705612ec68cd0760640183a140a32d4d07181a40355cc002c52096245",
+      "buildID": "c2774fa4cace9ecc6a712bfc839214c19515f36e",
+      "textStart": "0x0",
+      "textBytes": 3542512,
+      "got": [],
+      "direct": [
+        "0x34592c"
+      ],
+      "PLT": [],
+      "candidateCount": 0,
+      "windows": [],
+      "unextractedCandidateAddresses": []
+    }
+  ],
+  "policy": "potential A32 BL callers from original text bytes, at most6 windows/module; must review instruction context before classifying arguments or executable callsites",
+  "branchRule": "sign extend24 then shift2, not sign-bit subtraction proposed by child; corrected before running; no original code execution"
+}

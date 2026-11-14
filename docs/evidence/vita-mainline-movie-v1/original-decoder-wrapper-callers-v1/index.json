@@ -1,0 +1,26 @@
+{
+  "source": "references/repacks/switch_pack/updated/exefs/main",
+  "sourceSHA": "b3935415499549adaf4c0e89822831daa175cfd456a7990791c79be3997645ef",
+  "buildID": "fb08f1d20fd1204fe7070672777f869b",
+  "target": "0x13c29dc",
+  "candidateCount": 2,
+  "windows": [
+    {
+      "call": "0x13c0a2c",
+      "word": "0xeb0007ea",
+      "start": "0x13c09ac",
+      "end": "0x13c0a40",
+      "asm": "docs/evidence/vita-mainline-movie-v1/original-decoder-wrapper-callers-v1/main-13c0a2c.asm"
+    },
+    {
+      "call": "0x13c1c78",
+      "word": "0xeb000357",
+      "start": "0x13c1bf8",
+      "end": "0x13c1c8c",
+      "asm": "docs/evidence/vita-mainline-movie-v1/original-decoder-wrapper-callers-v1/main-13c1c78.asm"
+    }
+  ],
+  "unextractedCandidates": [],
+  "priorEvidence": "original-decoder-callers-v1/main-13c2a08.asm: wrapper r3 -> DecoderType, wrapper entrySP+0 -> DecoderOutputFormat, DecoderMode immediate1",
+  "policy": "static original BL candidates only; review context before claiming game configuration"
+}

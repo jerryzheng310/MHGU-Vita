@@ -10,15 +10,15 @@ v64 实机证据见[验收记录](evidence/vita-native-scene-accepted-v64-v1/REA
 | 基准与输入 | 只读 `references/MHGURecomp` `c25f1c88…`；输入 `references/repacks/switch_pack/updated/exefs/{main,sdk,main.npdm}`，资源 `updated/romfs/nativeNX/`。**原版 romfs 只作开发机离线输入，PSV 不读取／挂载／构造镜像** |
 | 生成器 | 维护副本 `tools/aot/`（MIT 保留）；`--original-instructions` 默认关、generate 显式传；neon／nso 与基准逐字节一致；`references/` 未改 |
 | 生成 C | `build/mhgu-gen/switch-1.4-v10/`，gamelib id `7a0d2ff5f685605a`，383 个生成 C；生成物不提交 |
-| ARM 归档 | `switch-1.4-v149`：418 对象，编译 rc0、零编译警告；包含 native AAC 实际容量修复与本次启动日志清旧。GXM 绘图／资产源未改 |
-| 生产 ELF | `production-native-v149/mhgugame-native.elf`，159,964,576 B，SHA-256 `199d4fb2…`；AOT／生产 boot 监管 SDK 链接 rc0，**未实机验收，未据此发游戏 VPK** |
-| 轻量诊断 ELF | `diagnostic-scene-v149/mhgugame-native.elf`，19,562,512 B，SHA-256 `88849ce6…`；只因 aot 日志启动代码更新而变化，未引入 runtime trace；渲染源／资产不变，原 Scene64 验收包保留 |
+| ARM 归档 | `switch-1.4-v150`：419 对象，编译 rc0、零编译警告；沿用 native AAC 容量修复与启动日志清旧，新增 native AVC 硬件叶子，gamelib `7a0d2ff5f685605a` 与 `--original-instructions` 不变。GXM 绘图／资产源未改 |
+| 生产 ELF | `production-native-v150/mhgugame-native.elf`，159,967,232 B，SHA-256 `38e9fabf…`；AOT／生产 boot 监管 SDK 链接 rc0，新 native AVC 5 个 API 进入本 ELF，**未实机验收，未据此发游戏 VPK** |
+| 轻量诊断 ELF | `diagnostic-scene-v150/mhgugame-native.elf`，19,562,512 B，SHA-256 `88849ce6…`；与 v149 逐字节相同，新 native AVC provider 未拉入；未引入 runtime trace，渲染源／资产不变，原 Scene64 验收包保留 |
 | v64 VPK | `build/vita-vpk/experimental-v105/MHGU-Scene64.vpk`，12,559,794 B，SHA-256 `3a712c46…`，TITLE_ID `MHGU00071`；实机已显示原资源场景 |
 | v64 实机日志 | `debug/aot.log` 为 v64：`totalCalls=56 successCalls=56`，原 Draw `completedPairs=55`；捕获在 `docs/evidence/vita-native-scene-accepted-v64-v1/capture-v1/` |
 | 场景内容 | 44 mesh（43 个地图材质 mesh＋1 个 actor mesh）、46 texture、pack 18,993,152 B、零截断；actor 5 材质批共享一条 10512 顶点 skin；地图固定 m24d/a01 五 MOD |
 | 当前入口 | 默认生产 `rt_boot_start`＋main 结束／BUSY／RELEASED／owner／NPDM 监管已交叉编译／链接；`MHGU_DIAGNOSTIC_SCENE_LINK=1` 保留 v64。`rt_boot_start` OK 只表示线程已 launch，不表示 CG／UI 就绪 |
 | 直接文件接口 | `MountRom`／`QueryMountRomCacheSize` ABI 适配转调原 SDK `MountHost`，原 SDK 构造 mount/accessor／FileHandle；fsp cmd17 返回真实只读 HostFs，根为 `ux0:/data/mhxx/data/native/cpu`。根必须实际存在，不造空树假 ready；**未完成原 ARC／TEX native seam** |
-| 原版影片／独立 CG | 10 段离线原生流／索引共 32,915 视频 AU／51,490 音频包，media tree 为 30 文件／1,116,441,533 B。**v16 movie05 已实机完整播放并获用户确认**：1535 帧顺序呈现、2403 音频块排空，四槽 queue 最大 pending3／结束0。catalog/store/native AAC/AVC/GXM/AudioOut 已在独立包执行；生产 guest Decoder 仍仅 AAC polling，视频／EOS／原游戏音频接线待做。见[技术基线](native-movie-playback.md) |
+| 原版影片／独立 CG | 10 段离线原生流／索引共 32,915 视频 AU／51,490 音频包，media tree 为 30 文件／1,116,441,533 B。**v16 movie05 已实机完整播放并获用户确认**：1535 帧顺序呈现、2403 音频块排空，四槽 queue 最大 pending3／结束0。catalog/store/native AAC/AVC/GXM/AudioOut 已在独立包执行；原 AVC `(1,4,1)` tight NV12 polling 需求已证，v150 native 硬件叶子已编入生产，下一 native NV12／HLE。生产 guest Decoder 仍仅 AAC polling，视频／EOS／原游戏音频接线待做。见[技术基线](native-movie-playback.md) |
 | 离线转换 | `tools/mhxx/vita_assets.py`，515 行，SHA-256 `33f2cfe9…`。m24d v2：68 identity／43 converted／25 out_of_scope／0 failed；native 16,103,936 B；ZIP 16,148,981 B／45 entries。inspect v1 全 SHA／CRC 通过；41 张 v64 地图 payload 逐字相同，2 张新增未用于旧场景。**仅纹理首阶段** |
 | 旧解码线 | 根 `Makefile` 的 `vita-runtime` → `src/runtime/Makefile` → `src/app/vita_main.c`＋`src/compat/3ds/`，保留但不是本路线 |
 | 生产集成 VPK（非交付） | 保留 v133 的 `MHGU-AOT-Build0001-NOT-READY.vpk`，SHA-256 `04ec0b3e…`；不是可用首版，不建议安装，也没有配套完整资源 ZIP |
@@ -45,7 +45,7 @@ v64 实机证据见[验收记录](evidence/vita-native-scene-accepted-v64-v1/REA
 - **离线转换／媒体**：TEX 仍为 BC1／BC3 level0 子集；电影十段离线准备完成，独立 movie05 音画已验收，但生产 guest 视频 Decoder、原音频协议、EOS／skip／discard／clipEnd 接线未完成，不能用 native 指针冒充 guest Buffer。BGM／GUI／LMT、完整 game/native 资源 loader pending；238 类未识别类型不算已转换，`gameComplete` 恒 false。
 - **图形**：NVN 场景提取、完整材质库、雾／光照／lightmap、草 PGRS、mip 过滤与 LMT 未完成；当前是资产直读的 GXM 诊断场景。
 - **骨骼**：v53 用户模拟器接受 ASSET target-f32／direct node rows、own-vertices pivot、measured-only 55 边；69 prim／10512 顶点，2378 个活动 slot 误映射已修。own-vertices 是主导权顶点质心诊断 pivot，不是原解剖 joint／inverse-bind 已证；v64 龙显示通过不扩为 LMT／原 joints／骨线全部 PSV 验收。
-- **主线**：CG 专项已结束；优先核实原 movie::Decoder 视频输出契约并复用已验收后端，同时补真实资源入口／菜单所需转换。下一正常实机节点仍是原版开场 CG → 可操作原版菜单（含音效），不再逐函数发 CG 探针包。
+- **主线**：CG 专项已结束；原 AVC `(1,4,1)` NV12 需求已证，下一 native NV12／HLE 输出与 guest Buffer／EOS，同时补真实资源入口／菜单所需转换。下一正常实机节点仍是原版开场 CG → 可操作原版菜单（含音效），不再逐函数发 CG 探针包。
 
 `1018805`／v140 后发现五个 Movie 状态宏误写成十进制，已按原库改为显式十六进制并加 C11 编译期约束；
 旧编译／复核不能证明当时的 wire 值正确，原提交不改写。见[数值修正记录](evidence/vita-first-native-release-v1/movie-wire-status-correction.md)。

@@ -1,0 +1,118 @@
+{
+  "source": "references/repacks/switch_pack/updated/exefs/main",
+  "sourceSHA": "b3935415499549adaf4c0e89822831daa175cfd456a7990791c79be3997645ef",
+  "buildID": "fb08f1d20fd1204fe7070672777f869b",
+  "expressions": [
+    {
+      "role": "media-key",
+      "addPC": "0x13c01cc",
+      "literal": "0x13c03b8",
+      "word": "0x1cf9bf",
+      "address": "0x158fb93",
+      "text": "mime"
+    },
+    {
+      "role": "mime-index0",
+      "addPC": "0x13c01d4",
+      "literal": "0x13c03bc",
+      "word": "0x1cf968",
+      "address": "0x158fb44",
+      "text": "video/avc"
+    },
+    {
+      "role": "mime-index1",
+      "addPC": "0x13c0204",
+      "literal": "0x13c03c0",
+      "word": "0x1cf942",
+      "address": "0x158fb4e",
+      "text": "video/x-vnd.on2.vp8"
+    },
+    {
+      "role": "mime-index2",
+      "addPC": "0x13c0210",
+      "literal": "0x13c03c4",
+      "word": "0x1cf94a",
+      "address": "0x158fb62",
+      "text": "video/x-vnd.on2.vp9"
+    },
+    {
+      "role": "mime-index3",
+      "addPC": "0x13c021c",
+      "literal": "0x13c03c8",
+      "word": "0x1cf952",
+      "address": "0x158fb76",
+      "text": "audio/mp4a-latm"
+    },
+    {
+      "role": "mime-index4",
+      "addPC": "0x13c0228",
+      "literal": "0x13c03cc",
+      "word": "0x1cf956",
+      "address": "0x158fb86",
+      "text": "audio/vorbis"
+    },
+    {
+      "role": "format4-prefix",
+      "addPC": "0x13c01e0",
+      "literal": "0x13c03d0",
+      "word": "0x1cf9b0",
+      "address": "0x158fb98",
+      "text": "video/"
+    },
+    {
+      "role": "type-table",
+      "addPC": "0x13c01ec",
+      "literal": "0x13c03d4",
+      "word": "0x477460",
+      "address": "0x1837654",
+      "text": null
+    },
+    {
+      "role": "format1-prefix",
+      "addPC": "0x13c01f8",
+      "literal": "0x13c03d8",
+      "word": "0x1cf99f",
+      "address": "0x158fb9f",
+      "text": "audio/"
+    }
+  ],
+  "decoderTypeTable": [
+    {
+      "index": 0,
+      "entry": "0x1837654",
+      "firstWord": "0x158fb44",
+      "decoderType": 1,
+      "matchingMime": "video/avc"
+    },
+    {
+      "index": 1,
+      "entry": "0x183765c",
+      "firstWord": "0x158fb4e",
+      "decoderType": 2,
+      "matchingMime": "video/x-vnd.on2.vp8"
+    },
+    {
+      "index": 2,
+      "entry": "0x1837664",
+      "firstWord": "0x158fb62",
+      "decoderType": 3,
+      "matchingMime": "video/x-vnd.on2.vp9"
+    },
+    {
+      "index": 3,
+      "entry": "0x183766c",
+      "firstWord": "0x158fb76",
+      "decoderType": 4,
+      "matchingMime": "audio/mp4a-latm"
+    },
+    {
+      "index": 4,
+      "entry": "0x1837674",
+      "firstWord": "0x158fb86",
+      "decoderType": 5,
+      "matchingMime": "audio/vorbis"
+    }
+  ],
+  "callEvidence": "original-decoder-factory-v2/main-13c0190-13c03b0.asm plus original-decoder-wrapper-callers-v1 and original-decoder-callers-v1",
+  "scope": "static MIME prefix / constructor argument lookup; not execution or feature acceptance"
+}

@@ -1,0 +1,86 @@
+{
+  "source": "references/repacks/switch_pack/updated/exefs/main",
+  "sourceSHA": "b3935415499549adaf4c0e89822831daa175cfd456a7990791c79be3997645ef",
+  "buildID": "fb08f1d20fd1204fe7070672777f869b",
+  "asm": "docs/evidence/vita-mainline-movie-v1/original-decoder-factory-v2/main-13c0190-13c03b0.asm",
+  "resolved": [
+    {
+      "PLT": "0x13f0400",
+      "GOT": "0x1838244",
+      "symbol": "strncasecmp",
+      "defined": false
+    },
+    {
+      "PLT": "0x13effa4",
+      "GOT": "0x18380d0",
+      "symbol": "strcmp",
+      "defined": false
+    }
+  ],
+  "literals": [
+    {
+      "ldrPC": "0x13c01b0",
+      "register": 0,
+      "literalAddress": "0x13c03b8",
+      "literalValue": "0x1cf9bf",
+      "policy": "raw literal only; ADD-PC use must be separately calculated from actual instruction context"
+    },
+    {
+      "ldrPC": "0x13c01d0",
+      "register": 0,
+      "literalAddress": "0x13c03bc",
+      "literalValue": "0x1cf968",
+      "policy": "raw literal only; ADD-PC use must be separately calculated from actual instruction context"
+    },
+    {
+      "ldrPC": "0x13c01dc",
+      "register": 0,
+      "literalAddress": "0x13c03d0",
+      "literalValue": "0x1cf9b0",
+      "policy": "raw literal only; ADD-PC use must be separately calculated from actual instruction context"
+    },
+    {
+      "ldrPC": "0x13c01e8",
+      "register": 0,
+      "literalAddress": "0x13c03d4",
+      "literalValue": "0x477460",
+      "policy": "raw literal only; ADD-PC use must be separately calculated from actual instruction context"
+    },
+    {
+      "ldrPC": "0x13c01f4",
+      "register": 0,
+      "literalAddress": "0x13c03d8",
+      "literalValue": "0x1cf99f",
+      "policy": "raw literal only; ADD-PC use must be separately calculated from actual instruction context"
+    },
+    {
+      "ldrPC": "0x13c0200",
+      "register": 0,
+      "literalAddress": "0x13c03c0",
+      "literalValue": "0x1cf942",
+      "policy": "raw literal only; ADD-PC use must be separately calculated from actual instruction context"
+    },
+    {
+      "ldrPC": "0x13c020c",
+      "register": 0,
+      "literalAddress": "0x13c03c4",
+      "literalValue": "0x1cf94a",
+      "policy": "raw literal only; ADD-PC use must be separately calculated from actual instruction context"
+    },
+    {
+      "ldrPC": "0x13c0218",
+      "register": 0,
+      "literalAddress": "0x13c03c8",
+      "literalValue": "0x1cf952",
+      "policy": "raw literal only; ADD-PC use must be separately calculated from actual instruction context"
+    },
+    {
+      "ldrPC": "0x13c0224",
+      "register": 0,
+      "literalAddress": "0x13c03cc",
+      "literalValue": "0x1cf956",
+      "policy": "raw literal only; ADD-PC use must be separately calculated from actual instruction context"
+    }
+  ],
+  "scope": "original static factory context; parent-command extraction, not runtime execution"
+}
