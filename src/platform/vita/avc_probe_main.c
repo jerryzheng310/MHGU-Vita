@@ -12,24 +12,31 @@
  * synthetic sample), submits the original Annex B access units unchanged, and
  * logs what the hardware decoder returns into caller-owned memory.  The three
  * original measurement cases keep their names, caps, zero-AU input, expected
- * tags, stop budget and pass gates.  Once the first case's real
- * Init/Query/Create/out0 allocation has succeeded, the probe-only GXM
- * presenter is started once and every real changed frame that passed the
- * metadata/pixel proof is shown from an ordinary cached copy of the payload;
- * a real presenter failure is recorded but never faked or retried, so the ABC
- * measurement can continue.  A real SDK rejection is a measured case result and
- * does not stop the next case.  Only when every attempted case has cleaned up
- * and case A's own measurement passed does a separate probe-only GXM preview
- * replay the same store in a loop: each decoded RGBA
- * frame is copied into a private GXM-mapped USER_RW_UNCACHE staging texture
- * (decoder buffers are never GPU-mapped), presented with the project's own
- * debug_ui_gxp.h program pair.  The real SceAudioOut MAIN port and the real
- * AAC-LC decoder pace that preview through blocking public Output calls when
- * both are available; otherwise the original source-PTS wait is used and the
- * log says sync=none reason=audio_unavailable.  That preview is not a game menu
- * and not a complete CG; no hardware latency, sync accuracy or fps is claimed,
- * and the display byte order is confirmed only by the later screen run, never
- * claimed proven here.
+ * tags, stop budget and pass gates; their content and verdicts are untouched.
+ *
+ * v10 phase order: after catalog/store open and the source timeline build, the
+ * probe-only GXM presenter starts once and one complete sync-loop clip plays
+ * immediately, before any ABC case: each decoded RGBA frame is copied into a
+ * private GXM-mapped USER_RW_UNCACHE staging texture (decoder buffers are never
+ * GPU-mapped), presented with the project's own debug_ui_gxp.h program pair.
+ * The real SceAudioOut MAIN port and the real AAC-LC decoder pace that clip
+ * through blocking public Output calls when both are available; otherwise the
+ * original source-PTS wait is used and the log says sync=none
+ * reason=audio_unavailable.  A real presenter failure is recorded but never
+ * faked or retried, so the ABC measurement can still continue after it.  After
+ * that one clip the presenter is finished/shut down (owners retained to process
+ * exit) and only then do A/B/C run as pure measurement with display off; a real
+ * SDK rejection there is still a measured case result and does not stop the
+ * next case.  The clip is not a game menu and not a complete CG; no hardware
+ * latency, sync accuracy or fps is claimed, and the display byte order is
+ * confirmed only by the later screen run, never claimed proven here.
+ *
+ * v9 device facts (manifest): the run stopped inside case A at frame 285
+ * because the user exited, about 83 ms/frame, and its log contained no AUDIO,
+ * gate, PREVIEW or SUMMARY line because audio was only reachable after ABC.
+ * Case A cap=1 already PASSed on device in v8 (expected 1535 = output 1535,
+ * normal 1533 + stop 2, no duplicate/missing).  v10 therefore starts the sync
+ * loop first and keeps ABC afterwards as measurement only.
  *
  * Public API basis (bounded evidence already saved by the parent):
  *   - Moonlight 701a8e7f: RGBA, framePitch in pixels, one picture, main-memory
@@ -93,7 +100,7 @@ extern int sceAvcdecDecodeAvailableSize(SceAvcdecCtrl *decoder);
  * re-entered with ngx_query here. */
 void rt_fatal_trace(void) __attribute__((noreturn));
 
-#define PROBE_LOG_PATH "ux0:/data/mhxx/avc-abi-probe-v9.log"
+#define PROBE_LOG_PATH "ux0:/data/mhxx/avc-abi-probe-v10.log"
 #define PROBE_ROOT "ux0:/data/mhxx/data/native/probe-avc-v1"
 #define PROBE_KEY "nativeNX/movie/movie05.mp4"
 
@@ -282,9 +289,20 @@ static PreviewPacingStats g_preview_pacing;
 static uint64_t g_preview_audio_written_us;
 static int g_preview_audio_fallback_logged;
 
-/* Matrix display is a separate, display-only owner: started once before the
- * first fed AU, never retried after a real failure, and its frame counter never
- * feeds g_preview_frames/cases_pass or any fps/sync claim. */
+/* v10 phase: one sync-loop clip runs first; ABC is measurement only and must
+ * not touch the presenter that the sync loop already finished/shut down. */
+static int g_phase_abc;
+
+/* Per-frame stage timing for the first eight sync-loop frames.  These are
+ * wall-clock observations only; they never feed an fps or sync claim. */
+static uint64_t g_preview_frame_audio_us;
+static uint64_t g_preview_frame_decode_us;
+static uint64_t g_preview_frame_present_us;
+
+/* Matrix display is a separate, display-only owner: started once by the sync
+ * loop before its first fed AU, never retried after a real failure, and its
+ * frame counter never feeds g_preview_frames/cases_pass or any fps/sync
+ * claim.  ABC runs with this display gated off. */
 static int g_matrix_display_attempted;
 static int g_matrix_display_started;
 static int g_matrix_display_failed;
@@ -412,11 +430,11 @@ static void preview_video_log(const char *line)
     }
 }
 
-/* Start the probe-only presenter once, after the first case's real
- * Init/Query/Create/out0 allocation succeeded and before its first AU.  A real
- * failure is logged with its SDK rc, its owners stay retained, it is never
- * retried, and no fake frame is drawn; the ABC measurement still runs with its
- * original parameters/counts. */
+/* Start the probe-only presenter once.  In v10 the only caller is the sync
+ * loop, before its first fed AU; ABC never calls this path and runs with the
+ * display off.  A real failure is logged with its SDK rc, its owners stay
+ * retained, it is never retried, and no fake frame is drawn; the ABC
+ * measurement still runs with its original parameters/counts. */
 static int matrix_display_ensure(const char *why)
 {
     int rc;
@@ -1218,13 +1236,14 @@ static int process_picture(CaseRuntime *rt, uint32_t slot_index, PicKind kind,
 
     meas_add(&rt->meas, kind, pts_upper, pts_lower);
 
-    /* The ABC cases now show the same real frame the proof just measured.  The
-     * bytes are the cached copy made by slot_scan; the provider copies them
-     * again into private staging and calls sceGxmFinish before returning, so
-     * the decoder slot reset/free in case_cleanup stays safe.  This is a
-     * display-only path: it never changes case counts, expected tags, pacing or
-     * any fps/sync claim. */
-    if (!rt->plan->preview && g_matrix_display_started &&
+    /* v10: ABC is pure measurement, so this display-only path is gated off by
+     * g_phase_abc.  The code is retained unchanged for the non-ABC path; when
+     * it does run, the bytes are the cached copy made by slot_scan, the
+     * provider copies them again into private staging and calls sceGxmFinish
+     * before returning, so the decoder slot reset/free in case_cleanup stays
+     * safe.  It never changes case counts, expected tags, pacing or any
+     * fps/sync claim. */
+    if (!rt->plan->preview && !g_phase_abc && g_matrix_display_started &&
         !g_matrix_display_failed && !g_stop_all &&
         proof.changed_words > 0u && !meta_mismatch) {
         int vrc = avc_probe_video_present(g_frame_scratch, PROBE_FRAME_BYTES);
@@ -1294,12 +1313,15 @@ static int process_picture(CaseRuntime *rt, uint32_t slot_index, PicKind kind,
         g_preview_deadline_us += source_interval_us;
         {
             uint64_t present_t0 = preview_now_us();
+            uint64_t present_us;
 
             /* Sync loop: the decoder payload is handed directly to the
              * presenter; the presenter still copies it into its own staging
              * texture before Draw/Finish/latch.  No main-loop frame copy. */
             vrc = avc_probe_video_present(slot->payload, PROBE_FRAME_BYTES);
-            g_preview_pacing.present_us += preview_now_us() - present_t0;
+            present_us = preview_now_us() - present_t0;
+            g_preview_frame_present_us = present_us;
+            g_preview_pacing.present_us += present_us;
         }
         if (vrc != AVC_PROBE_VIDEO_OK) {
             rt->preview_error = 1;
@@ -1361,6 +1383,19 @@ static int process_picture(CaseRuntime *rt, uint32_t slot_index, PicKind kind,
                    (unsigned long long)avc_probe_audio_written_samples(),
                    (unsigned long long)audio_written_us,
                    (unsigned long long)clock_diff_us, clock_valid);
+        if (g_preview_ordinal <= 8u) {
+            log_printf("PREVIEW timing-frame frame=%u au=%u "
+                       "audio_output_us=%llu video_decode_us=%llu "
+                       "present_us=%llu pts_us=%llu written_us=%llu "
+                       "sync_claim=none fps_claim=none\n",
+                       (unsigned int)g_preview_ordinal,
+                       (unsigned int)au_index,
+                       (unsigned long long)g_preview_frame_audio_us,
+                       (unsigned long long)g_preview_frame_decode_us,
+                       (unsigned long long)g_preview_frame_present_us,
+                       (unsigned long long)frame_pts,
+                       (unsigned long long)audio_written_us);
+        }
         if (!clock_valid && !g_preview_audio_fallback_logged) {
             log_printf("PREVIEW sync=none reason=audio_unavailable "
                        "phase=sync_loop video_pacing=source_pts_original "
@@ -1439,7 +1474,8 @@ static int decode_call(CaseRuntime *rt, const SceAvcdecAu *au, PicKind kind,
     }
     decode_t1 = preview_now_us();
     if (rt->plan->preview && kind == PIC_NORMAL) {
-        g_preview_pacing.video_decode_us += decode_t1 - decode_t0;
+        g_preview_frame_decode_us = decode_t1 - decode_t0;
+        g_preview_pacing.video_decode_us += g_preview_frame_decode_us;
     }
     log_printf("DECODE case=%s kind=%s au=%u rc=0x%08X numOut=%u numElm=%u\n",
                rt->plan->name, pic_kind_name(kind), (unsigned int)au_index,
@@ -1635,11 +1671,15 @@ static FeedResult feed_one_body(CaseRuntime *rt, MovieStore *store,
         int audio_was_available;
         AvcProbeAudioResult audio_result;
 
+        g_preview_frame_audio_us = 0u;
+        g_preview_frame_decode_us = 0u;
+        g_preview_frame_present_us = 0u;
         audio_was_available = avc_probe_audio_available();
         audio_t0 = preview_now_us();
         audio_result = avc_probe_audio_pump_until(g_source_pts[index]);
         audio_t1 = preview_now_us();
-        g_preview_pacing.audio_output_us += audio_t1 - audio_t0;
+        g_preview_frame_audio_us = audio_t1 - audio_t0;
+        g_preview_pacing.audio_output_us += g_preview_frame_audio_us;
         g_preview_audio_written_us = avc_probe_audio_written_us();
         if (audio_was_available &&
             (audio_result != AVC_PROBE_AUDIO_OK ||
@@ -2119,10 +2159,14 @@ static CaseResult case_run(const CasePlan *plan, MovieStore *store)
     rt.array.pPicture = rt.pics;
     memset(&rt.meas, 0, sizeof rt.meas);
 
-    /* Original Init/Query/Create/out0 allocation order is untouched; only the
-     * probe-only presenter comes up here, before the first AU is fed. */
+    /* Original Init/Query/Create/out0 allocation order is untouched.  Display
+     * is owned only by the sync loop now: main sets g_phase_abc after the one
+     * preview clip, so ABC never calls this ensure path and the single
+     * matrix_display=off line is logged at that phase transition in main. */
     if (!plan->preview) {
-        (void)matrix_display_ensure("case-out-ready");
+        if (!g_phase_abc) {
+            (void)matrix_display_ensure("case-out-ready");
+        }
     }
     feed_t0 = (uint64_t)sceKernelGetSystemTimeWide();
 
@@ -2297,10 +2341,16 @@ static int preview_run(MovieStore *store)
                    (unsigned long long)g_clip_duration_us);
         return 2;
     }
-    log_printf("PREVIEW gate gate_inputs=attempted=%u clean=%u "
-               "case_a_pass=%d stop_all=%d retained=%d pass=%u "
-               "measure_fail=%u abort=%u required_attempted=3 "
-               "required_clean=all required_case_a=PASS "
+    /* v10 phase order: the sync loop no longer waits for the current run's
+     * ABC gate.  Case A cap=1 already passed on device in v8 (expected 1535 =
+     * output 1535, normal 1533 + stop 2, no duplicate/missing), so the gate
+     * evidence is historical and the current-run ABC counters are logged only
+     * as information.  ABC content, gates and verdicts remain untouched. */
+    log_printf("PREVIEW gate phase_order=sync_loop_first_abc_after "
+               "case_a_evidence=v8_device_pass "
+               "gate_inputs=attempted=%u clean=%u current_case_a_pass=%d "
+               "stop_all=%d retained=%d pass=%u measure_fail=%u abort=%u "
+               "required_before_sync_loop=none "
                "abc_measure_fail_preserved=%d\n",
                (unsigned int)g_cases_run, (unsigned int)g_cases_clean,
                g_case_a_pass, g_stop_all, any_retained(),
@@ -2309,13 +2359,6 @@ static int preview_run(MovieStore *store)
                g_cases_fail != 0u ? 1 : 0);
     if (g_stop_all) {
         return 2;
-    }
-    if (g_cases_clean != g_cases_run || !g_case_a_pass) {
-        log_printf("PREVIEW unavailable reason=gate_not_met "
-                   "gate_inputs=attempted=%u clean=%u case_a_pass=%d\n",
-                   (unsigned int)g_cases_run, (unsigned int)g_cases_clean,
-                   g_case_a_pass);
-        return 1;
     }
     if (g_matrix_display_failed) {
         /* The one presenter attempt already failed; never retry it. */
@@ -2366,7 +2409,7 @@ static int preview_run(MovieStore *store)
         avc_probe_video_shutdown("ctrl-init-failed");
         return 2;
     }
-    log_printf("PREVIEW start mode=loop_after_abc audio=%s sync=%s%s "
+    log_printf("PREVIEW start mode=sync_loop_first_one_clip audio=%s sync=%s%s "
                "format_claim=not_visually_confirmed "
                "source=movie05 probe_only=1 latency_claim=none\n",
                avc_probe_audio_available() ? "active" : "unavailable",
@@ -2400,11 +2443,27 @@ static int preview_run(MovieStore *store)
         }
         g_preview_loops++;
         log_printf("PREVIEW loop-complete loops=%u frames=%u tagged=%u "
-                   "fallback=%u next=reinit_decoder_case\n",
+                   "fallback=%u next=abc_measure_one_clip_only\n",
                    (unsigned int)g_preview_loops,
                    (unsigned int)g_preview_frames,
                    (unsigned int)g_preview_tagged,
                    (unsigned int)g_preview_fallback);
+        /* Exactly one complete clip: the loop's audio finish already drained
+         * through sceAudioOutOutput(port, NULL) and all owners stay retained;
+         * ABC measurement follows in main after this function shuts the
+         * presenter down. */
+        log_printf("PREVIEW clip-complete loops=%u frames=%u expected=%u "
+                   "tagged=%u fallback=%u clip_duration_us=%llu "
+                   "audio_written_us=%llu owner_retained=1 "
+                   "next=abc_measure display=off\n",
+                   (unsigned int)g_preview_loops,
+                   (unsigned int)g_preview_frames,
+                   (unsigned int)g_expected_count,
+                   (unsigned int)g_preview_tagged,
+                   (unsigned int)g_preview_fallback,
+                   (unsigned long long)g_clip_duration_us,
+                   (unsigned long long)avc_probe_audio_written_us());
+        break;
     }
     rc = avc_probe_video_finish();
     if (rc != AVC_PROBE_VIDEO_OK) {
@@ -2430,14 +2489,15 @@ static int preview_run(MovieStore *store)
         avc_probe_audio_cancel("preview-abort");
     }
     log_printf("PREVIEW stop outcome=%d loops=%u frames=%u tagged=%u "
-               "fallback=%u cancel=%d measure_fail=%d ctrl_rc=0x%08X "
-               "gpu_rc=0x%08X audio_available=%d "
+               "fallback=%u cancel=%d cancelled=%d measure_fail=%d "
+               "ctrl_rc=0x%08X gpu_rc=0x%08X audio_available=%d "
                "audio_written_samples=%llu audio_written_us=%llu "
-               "audio_blocks=%u audio_aus=%u\n",
+               "audio_blocks=%u audio_aus=%u next=abc_measure\n",
                outcome, (unsigned int)g_preview_loops,
                (unsigned int)g_preview_frames,
                (unsigned int)g_preview_tagged,
                (unsigned int)g_preview_fallback, g_preview_cancel,
+               g_preview_cancel,
                g_preview_measure_fail, (unsigned int)g_preview_ctrl_rc,
                (unsigned int)g_preview_gpu_rc,
                avc_probe_audio_available(),
@@ -2486,14 +2546,17 @@ int main(void)
     int catalog_close_result = 0;
     int catalog_close_ptr = 0;
     int close_fail;
-    int preview_gate;
+    int preview_outcome = 0;
 
     if (log_open_exclusive() != 0) {
         return 1;
     }
-    log_printf("PROBE mhgu-avc-abi-probe-v9 started\n");
+    log_printf("PROBE mhgu-avc-abi-probe-v10 started\n");
     log_printf("BOUNDARY matrix_display_enabled=1 visual_confirm=none "
-               "gxm_coexist_from_case_a=1 "
+               "display_only_in_sync_loop=1 abc_display=off "
+               "phase_order=sync_loop_first_abc_after "
+               "case_a_evidence=v8_device_pass "
+               "gxm_coexist_sync_loop_first=1 "
                "abc_probe_params_kept=1 gxm_owners_until_process_exit=1 "
                "audio=public_SceAudioOut_MAIN_plus_AAC_LC "
                "audio_only_in_sync_loop=1 no_romfs no_mp4 "
@@ -2605,6 +2668,27 @@ int main(void)
         goto out;
     }
 
+    /* v10: show and hear the clip first.  expected_build() above is a required
+     * prerequisite (g_expected_count/g_expected_tags/g_source_pts feed the
+     * sync loop), and catalog/store/clip duration are already validated. */
+    log_printf("PHASE phase_order=sync_loop_first_abc_after "
+               "case_a_evidence=v8_device_pass display=sync_loop_only "
+               "abc=measure_only v9_device_stop=case_a_frame_285_user_exited "
+               "v9_case_a_approx_ms_per_frame=83 "
+               "v9_log_missing=AUDIO_gate_PREVIEW_SUMMARY "
+               "v8_case_a_cap1_device=PASS expected1535=output1535 "
+               "normal1533 stop2 no_duplicate_missing=1\n");
+    preview_outcome = preview_run(store);
+    g_phase_abc = 1;
+    log_printf("PHASE sync_loop_done outcome=%d cancelled=%d "
+               "next=abc_measure display=off abc_display=measure_only "
+               "cancel_continues_abc=1\n",
+               preview_outcome, g_preview_cancel);
+    log_printf("MATRIX matrix_display=off phase=abc "
+               "reason=display_only_in_sync_loop "
+               "presenter=off_no_abc_present no_fake_draw=1 "
+               "abc_measure_only=1\n");
+
     for (i = 0u; i < 3u; i++) {
         CaseResult cr;
 
@@ -2632,40 +2716,15 @@ int main(void)
     } else {
         overall = 1;
     }
-
-    {
-        int gate_retained = any_retained();
-
-        preview_gate = (g_cases_run == 3u &&
-                        g_cases_clean == g_cases_run &&
-                        g_case_a_pass &&
-                        !g_stop_all && !gate_retained);
-        log_printf("PREVIEW gate gate_inputs=attempted=%u clean=%u "
-                   "case_a_pass=%d stop_all=%d retained=%d "
-                   "required_attempted=3 required_clean=all "
-                   "required_case_a=PASS\n",
-                   (unsigned int)g_cases_run,
-                   (unsigned int)g_cases_clean, g_case_a_pass,
-                   g_stop_all, gate_retained);
-        if (preview_gate) {
-            int preview_outcome = preview_run(store);
-
-            if (preview_outcome == 2) {
-                g_stop_all = 1;
-                overall = 2;
-            } else if (preview_outcome == 1) {
-                if (overall == 0) {
-                    overall = 1;
-                }
-            }
-        } else {
-            log_printf("PREVIEW skipped gate_inputs=attempted=%u clean=%u "
-                       "case_a_pass=%d stop_all=%d retained=%d "
-                       "reason=gate_not_met\n",
-                       (unsigned int)g_cases_run,
-                       (unsigned int)g_cases_clean, g_case_a_pass,
-                       g_stop_all, gate_retained);
-        }
+    /* The sync-loop outcome never changes ABC's own counts or verdicts.  It is
+     * folded only after ABC has run, so a pure presenter failure cannot skip
+     * the measurement; the same outcome mapping as the old post-ABC gate is
+     * kept (2 -> stop_all + overall 2, 1 -> overall 1 unless already worse). */
+    if (preview_outcome == 2) {
+        g_stop_all = 1;
+        overall = 2;
+    } else if (preview_outcome == 1 && overall == 0) {
+        overall = 1;
     }
 
 out:

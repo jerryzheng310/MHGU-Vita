@@ -1,0 +1,36 @@
+{
+  "program": {
+    "path": "build/vita-vpk/avc-loop-probe-v10/MHGU-AVC-LoopProbe10.vpk",
+    "bytes": 111235,
+    "sha256": "c420e9a25bf9bf5795a844e57d6ac8417f7e39e849a802adb31c5b19c49d7ad5"
+  },
+  "elf": {
+    "bytes": 299628,
+    "path": "/root/MHGU-Vita/build/vita-avc-abi-probe-v10/sdk-v1/mhgu-avc-abi-probe-v10.elf",
+    "sha256": "b19fec8609e4fb71fd51a7d134e8aa8fe5254d4d8071cbe3d2a2ab0b1fe4b348"
+  },
+  "resources": {
+    "path": "build/vita-first-native-release-v1/avc-abi-probe-assets-v1/MHGU-AVC-ABI-Probe01-Resources.zip",
+    "bytes": 24501758,
+    "sha256": "d77b0cd799edd1fa62015f36a07d848321336846616a0eadf748e828ca526bd3"
+  },
+  "resourcesUnchanged": true,
+  "root": "ux0:/data/mhxx/data/native/probe-avc-v1",
+  "log": "ux0:/data/mhxx/avc-abi-probe-v10.log",
+  "titleID": "MHGU00071",
+  "title": "MHGU Vita AVC Probe0010",
+  "otherSfoBytesUnchanged": true,
+  "sdkObjects": 8,
+  "orderAfterV9Failure": {
+    "v9": "user exited during case A at frame 285 (about 83ms per frame); no AUDIO or PREVIEW lines exist, so sceAudioOut was never reached and the silence is not evidence about audio",
+    "v10": "sync loop with audio runs first right after catalog and store open, plays exactly one clip, then ABC runs as pure measurement with display gated off"
+  },
+  "whatToReadFirst": [
+    "first 8 per-frame audio_output/video_decode/present lines",
+    "AUDIO au-done source_delta_us values",
+    "PREVIEW clip-complete and stop lines with audio_written_us",
+    "PHASE sync_loop_done and the ABC MEASURE verdicts afterwards"
+  ],
+  "notClaimed": "smooth playback, audible sync correctness, color order, orientation, drain acceptance, game readiness",
+  "PSVExecuted": false
+}
