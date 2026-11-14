@@ -4,12 +4,16 @@
 // sceClibPrintf BEFORE any file is attempted, and only the SDK's sceClibVsnprintf/sceClibSnprintf
 // format it: no newlib stdio (printf/vsnprintf/fputs/stderr), no heap, no new lock, no call back into
 // aot/fs/kernel.  After the console copy, one append (a real sceIoOpen/sceIoWrite/sceIoClose) to
-// ux0:/data/mhxx/trace.log is tried; the two canonical directories are created once, ux0:/data first.
-// The real mkdir/open/write/close return codes go to the console when they are not the expected
-// success, under two small independent budgets (2 reports for the mkdir attempts, 8 for every other
-// I/O result, including a short write and a failed close).  A report never retries, never loops and
-// never re-enters the trace, so a dead card or a full card cannot change what the guest does: the
-// console line is already out.  The line itself is built on a 192-byte stack buffer.
+// ux0:/data/mhxx/trace.log is tried only when the one-time current-session init is ready.  That init
+// (trace_begin_session, called by the production main before its guest threads start) creates the two
+// canonical directories, unlinks the previous trace.log, exclusive-creates a new empty file and closes
+// it; a hook arriving while it runs or after it failed stays console-only.  The init's real
+// mkdir/remove/create/close return codes are printed once.  Per-line open/write/close return codes go
+// to the console when they are not the expected success, under two small independent budgets (2
+// reports for the mkdir attempts, 8 for every other I/O result, including a short write and a failed
+// close).  A report never retries, never loops and never re-enters the trace, so a dead card or a full
+// card cannot change what the guest does: the console line is already out.  The line itself is built
+// on a 192-byte stack buffer.
 //
 // Counters, gates and key slots are C11 atomics, because the hooks run on the boot thread and on guest
 // workers at the same time: a sequence number is reserved by one atomic step and passed down as a local
@@ -40,6 +44,11 @@
 #define TRACE_FILE_MODE 0x1a4u  // the file mode 0644: rw-r--r--, an ordinary diagnostic file
 #define TRACE_IO_ERR_MAX 8u  // console reports for a failed/short open, write or close, ever
 #define TRACE_IO_MKDIR_MAX 2u  // the two mkdir attempts report their real rc once each
+// The session is one-shot per process: 0 unclaimed, 1 initializing, 2 ready, 3 file-disabled.
+#define TRACE_SESSION_UNCLAIMED 0u
+#define TRACE_SESSION_INIT 1u
+#define TRACE_SESSION_READY 2u
+#define TRACE_SESSION_DISABLED 3u
 // The ARM SVC immediate is 8 bits, so one counter per imm value is a complete table, not a sample.
 #define TRACE_SVC_SLOTS 256u
 // HLE names are identified by a hash of their first characters, held in a direct-mapped table: the
@@ -63,6 +72,17 @@ typedef struct { _Atomic unsigned shown, total; } TraceCount;
 
 static _Atomic unsigned trace_lines;   // lines attempted: the cap counts calls, not I/O successes
 static _Atomic unsigned trace_capped;  // the single "trace capped" notice was already sent
+static _Atomic unsigned trace_session_state;  // 0 unclaimed, 1 initializing, 2 ready, 3 file-disabled
+static _Atomic unsigned trace_io_seen;        // per-line open/write/close report budget
+static _Atomic unsigned trace_io_mkdir_seen;  // the two init mkdir attempts report once each
+// BSS-initialized ownership record for the one-shot EXCL session create: a failed close keeps the real
+// fd and rc here, so the console line reports actual retained ownership instead of a bare fd_retained
+// token.  owned==0 with fd==-1 means no session-create descriptor is owned.
+static struct {
+    SceUID fd;
+    int owned;
+    int close_error;
+} trace_create_owner;
 static TraceCount svc_counts[TRACE_SVC_SLOTS];
 static TraceCount svc_other;       // an imm outside the 8-bit table: impossible for a real SVC, never silent
 static TraceCount nameless_count;  // trace_hle(NULL)
@@ -80,41 +100,93 @@ static bool trace_io_allow(_Atomic unsigned *seen, unsigned limit) {
     return false;  // saturating budget: wraparound cannot reopen a diagnostic gate
 }
 
+// One-time current-process log reset.  The CAS winner performs all directory/create I/O; every other
+// caller returns immediately, so a hook racing this init never waits and never appends to a file that
+// is about to be unlinked.  The init reports its real return codes itself, once and directly, and it
+// never calls trace_event/trace_out (that would recurse into the uninitialized state).
+void trace_begin_session(void) {
+    unsigned expected = TRACE_SESSION_UNCLAIMED;
+    SceUID fd;
+    int mkdir_root_rc;
+    int mkdir_dir_rc;
+    int remove_rc;
+    int close_rc;
+
+    if (!atomic_compare_exchange_strong_explicit(&trace_session_state, &expected,
+                                                 TRACE_SESSION_INIT,
+                                                 memory_order_acq_rel,
+                                                 memory_order_acquire))
+        return;  // init already claimed (running, ready or failed): never wait, never retry
+
+    mkdir_root_rc = sceIoMkdir(TRACE_DIR_ROOT, TRACE_DIR_MODE);
+    if (trace_io_allow(&trace_io_mkdir_seen, TRACE_IO_MKDIR_MAX))
+        (void)sceClibPrintf("trace io mkdir %s rc=%d\n", TRACE_DIR_ROOT, mkdir_root_rc);
+    mkdir_dir_rc = sceIoMkdir(TRACE_DIR, TRACE_DIR_MODE);
+    if (trace_io_allow(&trace_io_mkdir_seen, TRACE_IO_MKDIR_MAX))
+        (void)sceClibPrintf("trace io mkdir %s rc=%d\n", TRACE_DIR, mkdir_dir_rc);
+
+    remove_rc = sceIoRemove(TRACE_PATH);
+    fd = sceIoOpen(TRACE_PATH, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_EXCL, TRACE_FILE_MODE);
+    if (fd < 0) {  // SceUID 0 is a valid descriptor, so only a negative value is a failure
+        (void)sceClibPrintf("trace session reset reset_on_start=1 delete_previous=1 "
+                            "mkdir_root_rc=%d mkdir_dir_rc=%d remove_rc=%d create_rc=0x%08X "
+                            "console_only=1 no_retry=1\n",
+                            mkdir_root_rc, mkdir_dir_rc, remove_rc, (unsigned int)fd);
+        atomic_store_explicit(&trace_session_state, TRACE_SESSION_DISABLED, memory_order_release);
+        return;
+    }
+    trace_create_owner.fd = fd;
+    trace_create_owner.owned = 1;
+    trace_create_owner.close_error = 0;
+    close_rc = sceIoClose(fd);
+    if (close_rc != 0) {
+        trace_create_owner.close_error = close_rc;
+        (void)sceClibPrintf("trace session reset reset_on_start=1 delete_previous=1 "
+                            "mkdir_root_rc=%d mkdir_dir_rc=%d remove_rc=%d create_fd=%d "
+                            "close_rc=%d owned=%d fd_retained=%d console_only=1 no_retry=1\n",
+                            mkdir_root_rc, mkdir_dir_rc, remove_rc,
+                            (int)trace_create_owner.fd, trace_create_owner.close_error,
+                            trace_create_owner.owned, trace_create_owner.owned);
+        atomic_store_explicit(&trace_session_state, TRACE_SESSION_DISABLED, memory_order_release);
+        return;
+    }
+    trace_create_owner.owned = 0;
+    trace_create_owner.fd = -1;
+    (void)sceClibPrintf("trace session reset reset_on_start=1 delete_previous=1 "
+                        "mkdir_root_rc=%d mkdir_dir_rc=%d remove_rc=%d create_fd=%d close_rc=0\n",
+                        mkdir_root_rc, mkdir_dir_rc, remove_rc, (int)fd);
+    atomic_store_explicit(&trace_session_state, TRACE_SESSION_READY, memory_order_release);
+}
+
 // ---- the real output: console first, then one append.  Every I/O result is reported as it really is.
 static void trace_out(const char *text, size_t len) {
-    static _Atomic unsigned io_seen;       // the independent budget for open/write/close reports
-    static _Atomic unsigned io_mkdir_seen; // the mkdir attempts keep their own two reports
-    static _Atomic unsigned dirs_claimed;  // the two directories are created once, by whoever gets here first
     SceUID fd;
     int rc;
 
     (void)sceClibPrintf("%s", text);  // the copy that survives a missing card: the console, first
 
-    if (atomic_exchange_explicit(&dirs_claimed, 1u, memory_order_acq_rel) == 0u) {
-        rc = sceIoMkdir(TRACE_DIR_ROOT, TRACE_DIR_MODE);
-        if (trace_io_allow(&io_mkdir_seen, TRACE_IO_MKDIR_MAX))
-            (void)sceClibPrintf("trace io mkdir %s rc=%d\n", TRACE_DIR_ROOT, rc);
-        rc = sceIoMkdir(TRACE_DIR, TRACE_DIR_MODE);
-        if (trace_io_allow(&io_mkdir_seen, TRACE_IO_MKDIR_MAX))
-            (void)sceClibPrintf("trace io mkdir %s rc=%d\n", TRACE_DIR, rc);
+    if (atomic_load_explicit(&trace_session_state, memory_order_acquire) != TRACE_SESSION_READY) {
+        trace_begin_session();  // no-wait fallback; production main normally did this before any hook
+        if (atomic_load_explicit(&trace_session_state, memory_order_acquire) != TRACE_SESSION_READY)
+            return;  // init running or file-disabled: this line is console-only, no old-file append
     }
 
     fd = sceIoOpen(TRACE_PATH, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_APPEND, TRACE_FILE_MODE);
     if (fd < 0) {  // SceUID 0 is a valid descriptor, so only a negative value is a failure
-        if (trace_io_allow(&io_seen, TRACE_IO_ERR_MAX))
+        if (trace_io_allow(&trace_io_seen, TRACE_IO_ERR_MAX))
             (void)sceClibPrintf("trace io open %s rc=%d\n", TRACE_PATH, (int)fd);
         return;
     }
     rc = sceIoWrite(fd, text, (SceSize)len);
     if (rc < 0) {
-        if (trace_io_allow(&io_seen, TRACE_IO_ERR_MAX))
+        if (trace_io_allow(&trace_io_seen, TRACE_IO_ERR_MAX))
             (void)sceClibPrintf("trace io write rc=%d\n", rc);
     } else if ((size_t)rc != len) {
-        if (trace_io_allow(&io_seen, TRACE_IO_ERR_MAX))  // a partial write: reported once, never retried
+        if (trace_io_allow(&trace_io_seen, TRACE_IO_ERR_MAX))  // a partial write: reported once, never retried
             (void)sceClibPrintf("trace io short write rc=%d want=%u\n", rc, (unsigned)len);
     }
     rc = sceIoClose(fd);
-    if (rc != 0 && trace_io_allow(&io_seen, TRACE_IO_ERR_MAX))  // a failed close is said, not looped on
+    if (rc != 0 && trace_io_allow(&trace_io_seen, TRACE_IO_ERR_MAX))  // a failed close is said, not looped on
         (void)sceClibPrintf("trace io close rc=%d\n", rc);
 }
 

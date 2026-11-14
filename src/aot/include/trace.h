@@ -1,6 +1,8 @@
 // Bounded diagnostic trace for the Vita AOT slice: every event goes to the real device console FIRST
-// (the SDK's sceClibPrintf) and only then to an append-only text file, so the next crash can be read as
-// "the last thing the runtime really did" even when the card, the directory or the file is unavailable.
+// (the SDK's sceClibPrintf) and only then to the current-session text file, so the next crash can be
+// read as "the last thing the runtime really did" even when the card, the directory or the file is
+// unavailable.  trace_begin_session() resets the file once per process start: its CAS winner deletes
+// any previous trace.log, exclusive-creates a new empty one and closes it before any per-event APPEND.
 // Diagnostics only: no lock, no heap, no stdio (the SDK's sceClib* formatter is the only formatting) and
 // no call back into any aot/fs/kernel path (see runtime/trace.c).  All counters, gates and name-key
 // slots are lock-free C11 atomics, checked at compile time, so the hooks may run concurrently on the
@@ -21,13 +23,21 @@
 #define TRACE_HLE_LIMIT 4
 
 // One line: mirrored to the console, then appended to ux0:/data/mhxx/trace.log with its own
-// open/write/close inside the call (the canonical ux0:/data and ux0:/data/mhxx are mkdir'ed once, each
-// attempt made once).  A missing directory, a failed open, a short write or a failed close changes
-// nothing at all for the caller: the console copy already happened and the real mkdir/open/write/close
-// return codes are reported to the console under small independent budgets (2 reports for the mkdir
-// attempts, 8 for every other I/O result), never retried and never recursive.  A '\n' is appended when
-// the text does not end with one; a text longer than the 192-byte line buffer is truncated, always
-// keeping room for the newline.
+// open/write/close inside the call, only once the one-time session init is ready (that init mkdir'ed
+// ux0:/data and ux0:/data/mhxx, each attempt made once).  While init is still running or after it
+// failed, only the console copy is made and the file is not touched.  A missing directory, a failed
+// open, a short write or a failed close changes nothing at all for the caller: the console copy
+// already happened and the real mkdir/open/write/close return codes are reported to the console under
+// small independent budgets (2 reports for the mkdir attempts, 8 for every other I/O result), never
+// retried and never recursive.  A '\n' is appended when the text does not end with one; a text longer
+// than the 192-byte line buffer is truncated, always keeping room for the newline.
+
+// One-shot current-process log reset.  The CAS winner creates the canonical directories, unlinks the
+// previous trace.log, exclusive-creates a new empty file and closes it, then publishes READY; every
+// other caller returns immediately without waiting.  A failed create/close publishes FILE-DISABLED:
+// later events stay console-only for the rest of the process, with no retry and no old-file append.
+void trace_begin_session(void);
+
 void trace_event(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
 // An SVC about to be dispatched, with its first four arguments, taken before the switch runs.

@@ -1,0 +1,131 @@
+{
+  "userAcceptance": "CG播放已符合预期",
+  "scope": "PSV standalone movie05 complete audiovisual playback using v16; not the original game boot or CG00-to-menu acceptance",
+  "acceptedCommit": "5793690abd2049a7d4db87f87b01b66d8d7f8fb8",
+  "acceptedProgram": {
+    "path": "build/vita-vpk/avc-loop-probe-v16/MHGU-AVC-LoopProbe16.vpk",
+    "bytes": 140827,
+    "sha256": "bed5208c59d898d867ff8c4d92bc209bbf65ec4422fdcc518c4b0e9d9520fde1"
+  },
+  "resources": {
+    "path": "build/vita-first-native-release-v1/avc-abi-probe-assets-v1/MHGU-AVC-ABI-Probe01-Resources.zip",
+    "bytes": 24501758,
+    "sha256": "d77b0cd799edd1fa62015f36a07d848321336846616a0eadf748e828ca526bd3"
+  },
+  "resourceRoot": "ux0:/data/mhxx/data/native/probe-avc-v1",
+  "resourceKey": "nativeNX/movie/movie05.mp4",
+  "sourceFilesAtAcceptance": [
+    {
+      "path": "/root/MHGU-Vita/src/platform/vita/avc_probe_main.c",
+      "bytes": 177086,
+      "sha256": "1b38a2ef9d3cf864aaddbb705c4f3c51d86835ec7dc0f8b3638d5140ca9b2bca"
+    },
+    {
+      "path": "/root/MHGU-Vita/tools/vita/build_avc_probe.py",
+      "bytes": 21503,
+      "sha256": "9237c5a3eab0b5a6e2ab8b2dbc976367f65bc6d98577be3c1cedabc8c34e9529"
+    }
+  ],
+  "nativeLog": {
+    "path": "docs/evidence/vita-first-native-release-v1/avc-accepted-v16-capture-v1/avc-abi-probe-v16.log",
+    "bytes": 1657898,
+    "sha256": "70a0393bd303b56e180122604003e8a7e92c18a1f425419a34640f25d6a2ba5b"
+  },
+  "observed": {
+    "videoExpected": 1535,
+    "videoDecoded": 1535,
+    "videoPresented": 1535,
+    "normalVideoOutputs": 1531,
+    "stopVideoOutputs": 4,
+    "stopCalls": 5,
+    "missing": 0,
+    "duplicate": 0,
+    "extra": 0,
+    "queueMaxPending": 3,
+    "queuePendingAtEnd": 0,
+    "queueOverflow": 0,
+    "queueTagUnmapped": 0,
+    "queueRankConflict": 0,
+    "previewCleanupClean": true,
+    "audioAU": 2403,
+    "audioOutputBlocks": 2403,
+    "audioSubmittedSamples": 2460672,
+    "audioSubmittedUs": 51264000,
+    "clipDurationUs": 51251251,
+    "audioDrained": true,
+    "audioDrainRc": 0,
+    "audioDiscardPaddingSeen": 612,
+    "gaplessImplemented": false,
+    "actualAACMaxES": 1792,
+    "actualAACMaxPCM": 4096,
+    "actualAACWordLength": 16,
+    "cadenceTheoreticalHz": 59.94,
+    "cadenceMissedSlots": 2
+  },
+  "evidenceLines": [
+    {
+      "line": 17,
+      "text": "PHASE phase_order=sync_loop_first_abc_after case_a_evidence=v8_device_pass display=sync_loop_only abc=measure_only v9_device_stop=case_a_frame_285_user_exited v9_case_a_approx_ms_per_frame=83 v9_log_missing=AUDIO_gate_PREVIEW_SUMMARY v8_case_a_cap1_device=PASS expected1535=output1535 normal1533 stop2 no_duplicate_missing=1"
+    },
+    {
+      "line": 94,
+      "text": "AUDIO aac-ctrl valid=1 wordLength=16 maxEsSize=1792 maxPcmSize=4096 es_alloc=1792 pcm_alloc=4096 info_valid=1 create_role=requirement_source"
+    },
+    {
+      "line": 9275,
+      "text": "AUDIO clip-end begin index=2403 count=2403 worker=alive cancel_poll=1 no_fake_completion=1"
+    },
+    {
+      "line": 9277,
+      "text": "AUDIO clip-end done failed=0 no_pcm_output=0 error_stage=0 result_origin=0 native=0x00000000 errno=0 drained=1 drain_rc=0 index=2403 count=2403 loop_blocks=2403 loop_aus=2403 empty_pcm_aus=0 source_pts_backwards=0 skip_samples_seen=0 discard_padding_seen=612 written_samples=2460672 written_us=51264000 gapless_implemented=0 played_claim=none"
+    },
+    {
+      "line": 9281,
+      "text": "MEASURE counts case=PREVIEW expected=1535 out=1535 normal=1531 zero=0 stop=4 unknown=0 duplicate=0 extra=0 missing=0"
+    },
+    {
+      "line": 9282,
+      "text": "MEASURE flags case=PREVIEW zero_write=0 meta_bad=0 backpressure=0 stop_calls=5 stop_budget=0 last2_before=0/0 last2_after=1/1 verdict=PASS"
+    },
+    {
+      "line": 9283,
+      "text": "QUEUE summary case=PREVIEW pool_slots=4 enqueued=1535 decoded_arrivals=1535 presented=1535 next_display_rank=1535 expected=1535 pending=0 free_mask=0xF cancelled_pending=0 overflow=0 tag_unmapped=0 rank_conflict=0 max_pending=3 stop_outputs=4 queue_empty=1 drain_complete=1 pixel_tag_assoc=opening_samples_supported_not_general_sdk_guarantee enqueue_not_shown=1"
+    },
+    {
+      "line": 9305,
+      "text": "CLEAN end case=PREVIEW clean=1 library_owned=0 decoder_created=0 dpb_owned=0 out0_owned=0 out1_owned=0 out2_owned=0 out3_owned=0"
+    },
+    {
+      "line": 9307,
+      "text": "PREVIEW clip-complete loops=1 frames=1535 expected=1535 tagged=1535 fallback=0 clip_duration_us=51251251 audio_written_us=51264000 owner_retained=1 next=abc_measure display=off"
+    },
+    {
+      "line": 9309,
+      "text": "PLAY cadence-summary timed_frames=1535 missed_slots=2 rate_valid=1 rate_hz=59.940 rate_rc=0x00000000 ref_valid=1 vcount_unavailable=0 theoretical_rate=1 fps_claim=none"
+    },
+    {
+      "line": 9316,
+      "text": "PREVIEW stop outcome=0 loops=1 frames=1535 tagged=1535 fallback=0 cancel=0 cancelled=0 measure_fail=0 ctrl_rc=0x00000000 gpu_rc=0x00000000 audio_available=1 audio_written_samples=2460672 audio_written_us=51264000 audio_blocks=2403 audio_aus=2403 tag_order=unverified_for_pixels sync_basis=submission_wall_anchor playback_latency_unknown=1 next=abc_measure"
+    },
+    {
+      "line": 9317,
+      "text": "CONTENT summary once=1 outputs_seen=1535 shown_records=1535 sampled_not_shown=0 compared=1534 same_samples_count=0 same_sample_run=1 max_same_run=1 sample_total_us=9655 max_us=8 algorithm=fnv1a64_over_64_raw_bytes hash_byte_order=little_endian_word_bytes sample_us_scope=read_plus_hash_only log_overhead_excluded=1 new_log_overhead_in_feed_wall=1 sample_equal_not_fullframe=1 fullframe_equal=not_claimed pixel_order=not_claimed lcd_picture=not_claimed poc_not_claimed=1 tag_order=unverified_for_pixels"
+    },
+    {
+      "line": 9318,
+      "text": "CONTENT summary-v16 once=1 comparison_order=display_rank arrival_order=decode_arrival outputs_seen_at_arrival=1 shown_only_after_present=1 cancelled_pending=0 sampled_not_shown=0 shown_records=1535 pixel_tag_assoc=opening_samples_supported_not_general_sdk_guarantee enqueue_not_shown=1"
+    }
+  ],
+  "limitations": [
+    "raw log stops during following ABC phase, not all ABC cases completed",
+    "submission clock is not measured playback position; device latency unknown",
+    "sparse RGB nearest matching supports tag/frame association, not universal SDK or whole-frame equality",
+    "original game movie video HLE and menu integration remain pending"
+  ],
+  "scene64Preserved": {
+    "path": "build/vita-vpk/experimental-v105/MHGU-Scene64.vpk",
+    "sha256": "3a712c46624dab9bee0c189872278a29a7f1aa1e7cea56bed1f03894eb7e3fd2"
+  },
+  "latestLogPolicy": "subsequent maintained runtime builds delete each old runtime logfile once before new-process file writes; accepted artifact itself predates this maintenance change",
+  "historyPolicy": "user authorized removing superseded AVC bundles/build snapshots/review logs after committing technical summary; Git history is not rewritten"
+}

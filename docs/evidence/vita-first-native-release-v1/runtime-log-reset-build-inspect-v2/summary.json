@@ -1,0 +1,95 @@
+{
+  "productionObjects": 418,
+  "productionCompilerWarnings": 0,
+  "gamelibId": "7a0d2ff5f685605a",
+  "elfs": [
+    {
+      "name": "production-native-v149",
+      "path": "build/vita-aot-game/production-native-v149/mhgugame-native.elf",
+      "bytes": 159964576,
+      "sha256": "199d4fb29f98beedfad3ae841b11ee4b56b4e9d42f463d32880b7a75b3de0c55",
+      "trace_begin_session": [
+        "87f5fcf0 T trace_begin_session"
+      ]
+    },
+    {
+      "name": "diagnostic-scene-v149",
+      "path": "build/vita-aot-game/diagnostic-scene-v149/mhgugame-native.elf",
+      "bytes": 19562512,
+      "sha256": "88849ce6ef38ba8f9894e94965fc75698ce16b366c2dfe7b3cd4eba0e835943d",
+      "trace_begin_session": []
+    }
+  ],
+  "CGMaintenanceElf": {
+    "bytes": 381332,
+    "path": "/root/MHGU-Vita/build/vita-cg-mainline-resume-v1/cg-logger-sdk-v1/mhgu-avc-abi-probe-v16.elf",
+    "sha256": "e20a47fa80d2c905e38d21de416c5e8a6757a834da699bedb886ed958453a7bd"
+  },
+  "CGObjects": 8,
+  "CGCompilerWarnings": 0,
+  "sources": [
+    {
+      "path": "/root/MHGU-Vita/src/platform/vita/avc_probe_main.c",
+      "bytes": 178000,
+      "sha256": "80dbc0b4a8e1a5f23a70c626a298f6dde4be3f5d86ea435d6a18c4159207ee39"
+    },
+    {
+      "path": "/root/MHGU-Vita/src/platform/vita/aot_main.c",
+      "bytes": 22116,
+      "sha256": "8631a0c1d96e53a8aa8f3b520f16da7b2a2663ef93cce0762c231530d64145d6"
+    },
+    {
+      "path": "/root/MHGU-Vita/src/aot/runtime/trace.c",
+      "bytes": 17898,
+      "sha256": "c04b60f0b585c9513206e0e6c8e8b9afe3f3206f6da714972a521e10c3a4b0ea"
+    },
+    {
+      "path": "/root/MHGU-Vita/src/aot/include/trace.h",
+      "bytes": 3905,
+      "sha256": "74b3222c5aed242535e4b9c097768835102a52ff1dda1b47191820386e5e3a43"
+    }
+  ],
+  "frozenRendererSources": [
+    {
+      "path": "src/platform/vita/gxm_scene.c",
+      "bytes": 209205,
+      "mtime_ns": 1794488489822376264,
+      "sha256": "666b568f4c4c985064b4d611bb06b8a0ca2c20f82032a00e55c214144b1c7796",
+      "boundary": "frozen/read-only, no edit"
+    },
+    {
+      "path": "src/platform/vita/native_gxm.c",
+      "bytes": 19813,
+      "mtime_ns": 1794274228740780052,
+      "sha256": "99521d04add37fdfcceb2c25e33a8e095ef466d451c58a3678353012ed84fef9",
+      "boundary": "frozen/read-only, no edit"
+    },
+    {
+      "path": "src/platform/vita/native_mutex.c",
+      "bytes": 7159,
+      "mtime_ns": 1793664624999442708,
+      "sha256": "cf78c5f3c03a27f6f3d1110ff725388eade21f9e04604f7c59d9aa9d85335591",
+      "boundary": "frozen/read-only, no edit"
+    },
+    {
+      "path": "src/platform/vita/debug_ui_gxp.h",
+      "bytes": 4312,
+      "mtime_ns": 1793941500421186764,
+      "sha256": "362fad5d2d2738a99c705fc4d3558b1d4e2484a8b466ff2de9e0d95e1d7ce061",
+      "boundary": "frozen/read-only, no edit"
+    },
+    {
+      "path": "tools/vita/gen_game.py",
+      "bytes": 88329,
+      "mtime_ns": 1794533749613986954,
+      "sha256": "3bbb2c3a131107a5c8bbf6579967dd35a708025eb4a5af7b9d944d7ef1423322",
+      "boundary": "frozen/read-only, no edit"
+    }
+  ],
+  "policy": "Remove then exclusive fresh creation once per process; only ready current-process log may append, INIT/failed console-only; no old-log append fallback",
+  "review": "independent read-only review found no reachable BLOCK; only first-write runtime file reset, no playback/renderer/protocol edits",
+  "boundary": "aot_main changed only logger/header/main preparation calls; diagnostic ELF may change from log code, not from graphics edits; original accepted Scene64 package retained unchanged",
+  "deviations": "initial worker changed valid0644 tohex in unauthorized second edit; preserved receipt, fresh snapshot then restored0644; false auxiliary lint not used as authority",
+  "PSVLogResetExecuted": false,
+  "gameReady": false
+}

@@ -86,8 +86,10 @@
  * implementation, Internal/UnmapMem/SetDecodeMode call or third-party logic is
  * copied.
  *
- * Log rules: one versioned new file opened O_CREAT|O_EXCL|O_WRONLY.  O_TRUNC is
- * never used.  The preview phase keeps one bounded 64 KiB RAM batch and flushes
+ * Log rules: the versioned log path is unlinked once at startup, then one new
+ * file is opened O_CREAT|O_EXCL|O_WRONLY; an old same-name file is deleted,
+ * not used to refuse the start.  O_TRUNC is never used.  The preview phase
+ * keeps one bounded 64 KiB RAM batch and flushes
  * it through the same real sceIoWrite loop on a full batch, a 1-second timer or
  * the phase end; preview no longer flushes per fed AU.  ABC measurement keeps
  * its original per-AU batch/flush behavior.  All other lines stay direct, and
@@ -1120,18 +1122,31 @@ static void preview_pacing_summary(void)
 
 static int log_open_exclusive(void)
 {
-    SceUID fd = sceIoOpen(PROBE_LOG_PATH,
-                          SCE_O_WRONLY | SCE_O_CREAT | SCE_O_EXCL, 0644);
+    SceUID fd;
+    int remove_rc;
+
+    /* One reset per process start: delete the old fixed-name log first, then require a
+     * brand-new exclusive file.  A negative remove rc is legal when nothing was there;
+     * only an EXCL create that really succeeded may be written to later. */
+    remove_rc = sceIoRemove(PROBE_LOG_PATH);
+    fd = sceIoOpen(PROBE_LOG_PATH,
+                   SCE_O_WRONLY | SCE_O_CREAT | SCE_O_EXCL, 0644);
     if (fd < 0) {
-        sceClibPrintf("avc probe: exclusive log open failed path=%s rc=0x%08X\n",
-                      PROBE_LOG_PATH, (unsigned int)fd);
+        sceClibPrintf("avc probe: exclusive log create failed path=%s rc=0x%08X "
+                      "remove_rc=%d reset_on_start=1 delete_previous=1 "
+                      "console_only=1 no_retry=1\n",
+                      PROBE_LOG_PATH, (unsigned int)fd, remove_rc);
         return (int)fd;
     }
     g_log_fd = fd;
     g_log_open = 1;
     g_log_failed = 0;
-    log_printf("LOG opened path=%s fd=%d exclusive=1 truncate=0\n",
-               PROBE_LOG_PATH, (int)fd);
+    sceClibPrintf("avc probe: log reset path=%s remove_rc=%d create_fd=%d "
+                  "reset_on_start=1 delete_previous=1\n",
+                  PROBE_LOG_PATH, remove_rc, (int)fd);
+    log_printf("LOG opened reset_on_start=1 delete_previous=1 remove_rc=%d "
+               "path=%s create_fd=%d exclusive=1 truncate=0\n",
+               remove_rc, PROBE_LOG_PATH, (int)fd);
     return 0;
 }
 
@@ -1150,6 +1165,7 @@ static int log_close(void)
     rc = sceIoClose(g_log_fd);
     if (rc != 0) {
         sceClibPrintf("avc probe: log close failed fd=%d rc=0x%08X; "
+                      "fd_retained=1 console_only=1 no_retry=1 "
                       "already-written bytes retained\n",
                       (int)g_log_fd, (unsigned int)rc);
         return rc;

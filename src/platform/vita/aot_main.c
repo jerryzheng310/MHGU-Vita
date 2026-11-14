@@ -36,6 +36,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdatomic.h>
 #include <stdio.h>  // fflush(stderr) on the exit paths only
 
 #if defined(MHGU_DIAGNOSTIC_SCENE_LINK) && MHGU_DIAGNOSTIC_SCENE_LINK
@@ -48,6 +49,7 @@
 #include <psp2/kernel/threadmgr.h>  // sceKernelDelayThread in the production supervisor
 
 #include "boot.h"
+#include "trace.h"  // current-session log reset before rt_boot_start launches guest threads
 #endif
 
 #define AOT_DIR_ROOT "ux0:/data"
@@ -56,14 +58,87 @@
 #define AOT_LOG      "ux0:/data/mhxx/aot.log"
 #define AOT_LOG_MODE 0666
 #define AOT_IO_BUDGET 16u
+// One-shot log session: 0 unprepared, 1 preparing, 2 ready, 3 failed (console-only).
+#define AOT_LOG_UNPREPARED 0u
+#define AOT_LOG_INIT 1u
+#define AOT_LOG_READY 2u
+#define AOT_LOG_FAILED 3u
 
-static unsigned aot_io_seen;
+static _Atomic unsigned aot_io_seen;
+static _Atomic unsigned aot_log_state;
+// BSS-initialized ownership record for the one-shot EXCL create: after a failed close the real fd and
+// its real rc stay readable here, so the console line reports what is actually retained instead of a
+// bare fd_retained text token.  owned==0 with fd==-1 means no startup-create descriptor is owned.
+static struct {
+    SceUID fd;
+    int owned;
+    int close_error;
+} g_aot_log_owner;
 
 static bool aot_io_allow(void)
 {
-    if (aot_io_seen >= AOT_IO_BUDGET) return false;
-    aot_io_seen++;
-    return true;
+    unsigned cur = atomic_load_explicit(&aot_io_seen, memory_order_relaxed);
+
+    while (cur < AOT_IO_BUDGET) {
+        if (atomic_compare_exchange_weak_explicit(&aot_io_seen, &cur, cur + 1u,
+                                                  memory_order_relaxed, memory_order_relaxed))
+            return true;
+    }
+    return false;  // saturating budget: concurrent callers cannot reopen the gate
+}
+
+// One-shot current-process log reset.  Only the CAS winner touches the directory/file, so a logger
+// that arrives during init does not append to a file that is about to be removed; it stays console
+// only.  The initial EXCL create is closed before READY: later records use normal APPEND, and only
+// READY allows those appends.  A create/close failure is reported once with its real rc and leaves
+// the logger console-only for the rest of the process, with no retry and no fake release.
+static void aot_log_prepare(void)
+{
+    unsigned expected = AOT_LOG_UNPREPARED;
+    SceUID fd;
+    int mkdir_root_rc;
+    int mkdir_dir_rc;
+    int remove_rc;
+    int close_rc;
+
+    if (!atomic_compare_exchange_strong_explicit(&aot_log_state, &expected, AOT_LOG_INIT,
+                                                 memory_order_acq_rel,
+                                                 memory_order_acquire))
+        return;  // another thread owns init, or the session is ready/failed: never wait, never retry
+
+    mkdir_root_rc = sceIoMkdir(AOT_DIR_ROOT, AOT_DIR_MODE);
+    mkdir_dir_rc = sceIoMkdir(AOT_DIR, AOT_DIR_MODE);
+    remove_rc = sceIoRemove(AOT_LOG);
+    fd = sceIoOpen(AOT_LOG, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_EXCL, AOT_LOG_MODE);
+    if (fd < 0) {  // SceUID 0 is a valid descriptor: only a negative value is a failure
+        (void)sceClibPrintf("[aot-main] log reset reset_on_start=1 delete_previous=1 "
+                            "mkdir_root_rc=%d mkdir_dir_rc=%d remove_rc=%d create_rc=0x%08X "
+                            "console_only=1 no_retry=1\n",
+                            mkdir_root_rc, mkdir_dir_rc, remove_rc, (unsigned int)fd);
+        atomic_store_explicit(&aot_log_state, AOT_LOG_FAILED, memory_order_release);
+        return;
+    }
+    g_aot_log_owner.fd = fd;
+    g_aot_log_owner.owned = 1;
+    g_aot_log_owner.close_error = 0;
+    close_rc = sceIoClose(fd);
+    if (close_rc != 0) {
+        g_aot_log_owner.close_error = close_rc;
+        (void)sceClibPrintf("[aot-main] log reset reset_on_start=1 delete_previous=1 "
+                            "mkdir_root_rc=%d mkdir_dir_rc=%d remove_rc=%d create_fd=%d "
+                            "close_rc=%d owned=%d fd_retained=%d console_only=1 no_retry=1\n",
+                            mkdir_root_rc, mkdir_dir_rc, remove_rc,
+                            (int)g_aot_log_owner.fd, g_aot_log_owner.close_error,
+                            g_aot_log_owner.owned, g_aot_log_owner.owned);
+        atomic_store_explicit(&aot_log_state, AOT_LOG_FAILED, memory_order_release);
+        return;
+    }
+    g_aot_log_owner.owned = 0;
+    g_aot_log_owner.fd = -1;
+    (void)sceClibPrintf("[aot-main] log reset reset_on_start=1 delete_previous=1 "
+                        "mkdir_root_rc=%d mkdir_dir_rc=%d remove_rc=%d create_fd=%d close_rc=0\n",
+                        mkdir_root_rc, mkdir_dir_rc, remove_rc, (int)fd);
+    atomic_store_explicit(&aot_log_state, AOT_LOG_READY, memory_order_release);
 }
 
 // One record goes to the real console first, then to the log file; the console copy cannot
@@ -76,7 +151,6 @@ static void aot_log(const char *fmt, ...)
     SceUID fd;
     int n;
     int rc;
-    static bool prepared;
 
     va_start(ap, fmt);
     n = sceClibVsnprintf(buf, sizeof buf, fmt, ap);
@@ -87,14 +161,10 @@ static void aot_log(const char *fmt, ...)
     while (len < sizeof buf && buf[len] != 0) len++;
     if (len >= sizeof buf) len = sizeof buf - 1u;
     (void)sceClibPrintf("%s", buf);
-    if (!prepared) {
-        prepared = true;
-        rc = sceIoMkdir(AOT_DIR_ROOT, AOT_DIR_MODE);
-        if (aot_io_allow())
-            (void)sceClibPrintf("[aot-main] io mkdir %s rc=%d\n", AOT_DIR_ROOT, rc);
-        rc = sceIoMkdir(AOT_DIR, AOT_DIR_MODE);
-        if (aot_io_allow())
-            (void)sceClibPrintf("[aot-main] io mkdir %s rc=%d\n", AOT_DIR, rc);
+    if (atomic_load_explicit(&aot_log_state, memory_order_acquire) != AOT_LOG_READY) {
+        aot_log_prepare();  // safe fallback; the explicit main call normally did this first
+        if (atomic_load_explicit(&aot_log_state, memory_order_acquire) != AOT_LOG_READY)
+            return;  // init running or file-disabled: this record is console-only
     }
     fd = sceIoOpen(AOT_LOG, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_APPEND, AOT_LOG_MODE);
     if (fd < 0) {
@@ -195,6 +265,7 @@ int main(void)
 {
     GxmSceneStatus st;
 
+    aot_log_prepare();
     aot_log("[aot-main] aot diagnostic-v64 scene probe (FROZEN accepted binding:\n");
     aot_log("[aot-main] CALIBRATION ONLY: green2D top-right 32x32 GPU transfer fill at x896 "
             "y0; cyan3D top-left 64px triangle, float4 POSITION passthrough in clip space, "
@@ -357,6 +428,8 @@ int main(void)
     mhgu_aot_result r;
     RtBootInfo info;
 
+    aot_log_prepare();
+    trace_begin_session();  // before rt_boot_start: no guest thread appends to a stale trace.log
     r = rt_boot_start(&paths);
     if (r.status != MHGU_AOT_OK) {
         record_result("rt_boot_start failed", r);

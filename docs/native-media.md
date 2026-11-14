@@ -1,9 +1,9 @@
 # 原版影片：离线准备与端上读取
 
-当前完成的是**原生压缩流＋时间索引＋真实 SceIo 文件读取＋Extractor／AAC polling Decoder 接口**，不是 CG 播放。
-AAC-LC SceAudiodec 已接入 Decoder HLE 的受限 polling 路径并 SDK 编译，尚未在硬件执行。
-视频解码、PCM 音频输出、GXM 呈现、同步与末帧／EOS 调度尚未连接。
-不以 AvPlayer 空壳、假 sample 或返回成功的 stub 代替这些接口。
+已完成原生压缩流／时间索引／真实文件读取，以及原 Extractor／AAC polling Decoder 子集。
+**独立 v16 播放器已在 PSV 播放实际 movie05，用户确认 CG 音画符合预期**：1535 帧完整呈现、2403 音频块完成排空。
+主线游戏的 Decoder 视频分支、原版开场 CG→菜单及完整音频服务仍待接入，不以独立包替代原游戏流程验收。
+关键修复、真实帧队列和主线复用约束见 [CG 播放技术基线](native-movie-playback.md)，下一接缝见 [主线续接](mainline-resume.md)。
 
 ## 已核实产物
 
@@ -14,9 +14,9 @@ AAC-LC SceAudiodec 已接入 Decoder HLE 的受限 polling 路径并 SDK 编译�
 - `build/vita-first-native-release-v1/movies-stores-v1/`：每片 `clip.idx`、`video.h264`、`audio.aac`、provenance／status。
 - `docs/evidence/vita-first-native-release-v1/movie-stores-inspect-v2/summary.json`：独立检查全部 84,405 records 的每一字段、完整 payload SHA、索引 SHA／边界与原片 clipEnd。
 
-这些不是完整游戏资源 ZIP，也未宣称硬件解码／CG／菜单通过。
+这些不是完整游戏资源 ZIP；movie05 独立 CG 已验收，不代表全部十片或原菜单通过。
 已另生成 `build/vita-first-native-release-v1/native-media-tree-v1/`：`catalog.bin` 与 10 个完整原生片目录，
-30 个 native 文件共 1,116,441,533 B；不是完整游戏资源包。C 目录查询与真实 Extractor 路径适配已实现，尚未在 PSV 执行。
+30 个 native 文件共 1,116,441,533 B；不是完整游戏资源包。catalog／store 已用于独立实机播放，guest Extractor 调用路径仍未整体验收。
 
 ## 三步离线管线
 
@@ -74,24 +74,25 @@ header 保存尺寸、48 kHz／双声道、两轨数量、原片 clipDuration、
 UID 0 有效；短读返回实际部分长度且不报完整成功；失败 close 保留对象和失败 FD，不能丢失所有权。
 调用者须串行，不可并发 close/read。
 
-组件、真实 Extractor 与 AAC polling Decoder 已编入 v144 的 418 对象严格归档并完成双模式链接；`media-component-link-scope-v1` 已核最终生产 ELF
-确实保留 `movie_catalog_open/lookup`、`movie_store_open/read_packet` 定义，不仅是未使用归档对象。
-**未在 PSV 执行该读取组件或解码**。
-公开 SDK 缺少部分解码时间戳／缓冲／结束语义的证据，不能借组件编译通过虚称播放已接。
+组件、真实 Extractor 与 AAC polling Decoder 已编入生产归档；当前 v149 为 418 对象并完成生产／诊断双链接。
+catalog／store／native AAC 及独立 AVC/GXM/AudioOut 已在 v16 实机执行；**guest Extractor／Decoder 视频与原版流程尚未整合验收**。
+部分时间戳／缓冲语义仍有限定证据，不能把单片播放通过外推为 SDK 全等价或所有片段通过。
 
-## AAC-LC SDK 组件（尚未接播放）
+## AAC-LC SDK 组件（独立播放已验证，主线待整合）
 
 `native_aac.[ch]` 真实调用 public AUDIOCODEC module、SceAudiodec Init／Create／Decode／ClearContext／Delete／Term，
 不是 AvPlayer 或成功 stub。仅支持 ADTS／LC／48 kHz／双声道／16bit；模块引用按 process lifetime 持有，
 AAC library／decoder／ES／PCM 各自记录所有权，handle0 有效；Delete／Term 失败保留 owner，不先 free。
-ES 1536B、PCM 8192B 均按 SDK 的 256B 对齐；返回实际 outputPcmSize，0 输出不捏造静音，不假定每包固定 1024 samples。
+逻辑 ADTS 输入上限仍为 1536B；ES／PCM 在 Create 后按 SDK 返回需求分配并 256B 对齐，不预设需求必须等于调用者容量。
+movie05 实机返回 ES 1792B、PCM 4096B、wordLength16；应用安全上界为 ES64KiB／PCM8192B。
+返回实际 outputPcmSize，0 输出不捏造静音或 EOF；不能从 codec 名字猜每次实际输出量。
 不新增未声明的 Flush／EOS API，不把 inputEsSize 的 raw 回读虚称为精确消费保证。
 
 `movie_store_read_audio_frame` 复用已验证的前置原 ADTS header，从原文件一次读完整帧（CRC 在 9B header 内）；
 原 `read_packet` 仍返回 raw AAC。容量不足不写 dst，bytes_read 在入口置0，短读返回实际部分且不成功。
 全 51,490 帧实测最大 ADTS 989B，小于 SDK 1536B 上限，无需因此改写原音频。
 `native-aac-final-review-v1` 核实 418 对象、零编译／入口警告、双链接及最终 ELF 中实际 decoder 定义。
-v144 已加入下述 Decoder HLE 调用路径；**未执行 SDK 解码、未接 SceAudioOut、没有声音／CG 验收**。
+v144 起加入下述 Decoder HLE 调用路径；native AAC/AudioOut 已在 v16 独立包有声验收，但 guest HLE 到游戏音频输出的整条链仍待接通。
 
 ## Decoder AAC polling 子集（不是完整 SDK／播放）
 
@@ -106,7 +107,8 @@ v144 已加入下述 Decoder HLE 调用路径；**未执行 SDK 解码、未接 
 - 只发布实际 SDK PCM 字节；0 PCM 不造静音／EOF。PCM 的 MediaData 为 `audio/raw`／真实 rate、channels，不携带压缩 AAC ASC。
 - Delete／Term／guest free 任一步失败都保留剩余 owner 为 PENDING；销毁先检查进行中的 Configure／Stop，fail closed，不清 slot 后双删。
 
-**尚不支持**：视频、flags2/4、codec-config／EOS／drain、async 通知、SceAudioOut、GXM 呈现及音画／skip／discard／clipEnd 调度。
+**该 Decoder HLE 子集尚不支持**：视频、flags2/4、codec-config／EOS／drain、async 通知、SceAudioOut、GXM 呈现及音画／skip／discard／clipEnd 调度。
+这些主线缺口与独立播放器的已验证后端必须区分，不能将 probe 的 native 指针直接塞入 guest Buffer。
 GetOutputBufferSize 未证语义返回 unsupported；GetBuffer 未就绪仍 fail closed／不改 caller，而非完整复现原 0x80000000＋清空行为；
 未实现原 mode2 无 lease 的格式委派。GetLastError 只保留实际 native error，不把 local 状态编成 SceError。
 因此该子集不代表 SDK 完全等价，也不能据此发可玩包。
@@ -116,7 +118,8 @@ GetOutputBufferSize 未证语义返回 unsupported；GetBuffer 未就绪仍 fail
 辅助命名规则对 19 个 C11 `_Static_assert` 的发现原样保留，不以实际 C11 编译通过改写为 lint 全净。
 
 视频准备事实另见 `movie-avc-sps-v1/summary.json`：扫描全部 32,915 AU，每片唯一 SPS，
-均 coded 960×544／visible 960×540、max ref=4、max reorder=2，最大 AU 379,810B；仅离线 metadata，未证明端上视频 API／drain。
+均 coded 960×544／visible 960×540、max ref=4、max reorder=2，最大 AU 379,810B；这是全片集的离线 metadata。
+movie05 的端上视频／drain 另由 v16 实机证明（本次 normal1531 + Stop4），不能把尾帧数写死或外推其它九片。
 
 ## Extractor 与元数据接口
 

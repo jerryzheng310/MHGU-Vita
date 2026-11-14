@@ -1,0 +1,193 @@
+{
+  "program": {
+    "path": "build/vita-vpk/cg-playback-current/MHGU-CG-Playback.vpk",
+    "bytes": 141054,
+    "sha256": "acec60842099e7c41f07ee5be6b9a0b7173aad48a26e37a50a734010a3252512"
+  },
+  "title": "MHGU Vita CG Playback01",
+  "titleID": "MHGU00071",
+  "SfoOtherBytesUnchanged": true,
+  "acceptedProgramUnchanged": {
+    "path": "build/vita-vpk/avc-loop-probe-v16/MHGU-AVC-LoopProbe16.vpk",
+    "bytes": 140827,
+    "sha256": "bed5208c59d898d867ff8c4d92bc209bbf65ec4422fdcc518c4b0e9d9520fde1"
+  },
+  "resourcesUnchanged": {
+    "path": "build/vita-first-native-release-v1/avc-abi-probe-assets-v1/MHGU-AVC-ABI-Probe01-Resources.zip",
+    "bytes": 24501758,
+    "sha256": "d77b0cd799edd1fa62015f36a07d848321336846616a0eadf748e828ca526bd3"
+  },
+  "acceptedLogUnchanged": {
+    "path": "docs/evidence/vita-first-native-release-v1/avc-accepted-v16-capture-v1/avc-abi-probe-v16.log",
+    "bytes": 1657898,
+    "sha256": "70a0393bd303b56e180122604003e8a7e92c18a1f425419a34640f25d6a2ba5b"
+  },
+  "Scene64Unchanged": {
+    "path": "build/vita-vpk/experimental-v105/MHGU-Scene64.vpk",
+    "sha256": "3a712c46624dab9bee0c189872278a29a7f1aa1e7cea56bed1f03894eb7e3fd2"
+  },
+  "CGCoreFunctionsByteIdentical": [
+    {
+      "function": "expected_build",
+      "sha256": "550ca30322d31b8d9cc228826a6186a6106c363ef233f0b383f24433a5eca743"
+    },
+    {
+      "function": "meas_add",
+      "sha256": "707f89a6db8045e9175c5b41461de2acbfd40c6d542d551f84e502e3c28ed154"
+    },
+    {
+      "function": "meas_finish",
+      "sha256": "35a1a12f6acbdb783278e86fed568db3a3e7c217f7ddd3aee37d8ced1bee6701"
+    },
+    {
+      "function": "slot_prepare",
+      "sha256": "e328159c127396f0228ae238ecdc53e3d8e5f96b978dac9bf8a8203ba733b8cc"
+    },
+    {
+      "function": "slot_guard_ok",
+      "sha256": "7391d93cc2823533b455de95f2629d99ad466bf6ed43b094b75b2781054cf2de"
+    },
+    {
+      "function": "slot_scan",
+      "sha256": "7a56e6afbf061c939d471fac92f0d022232cfe96b76ca01dacade8c723530af3"
+    },
+    {
+      "function": "process_picture",
+      "sha256": "9bce4b822efdc25835a363352f2bd81ea6136852a50077f369e32caf2643ef28"
+    },
+    {
+      "function": "preview_enqueue",
+      "sha256": "c3c6e6262ff3b7b6d3f0c9f538dee4978405b8d6e5c966c265d55ecdcdea2bc2"
+    },
+    {
+      "function": "preview_present_entry",
+      "sha256": "4b705624a08e982974f10932c43dc4a3446b54ad4e9f9cf78ab190a11353ef3c"
+    },
+    {
+      "function": "preview_present_ready",
+      "sha256": "c730e2e9eba3778a781576c0321cdf779dacadbd1a9b07a8a3ce334814c73c17"
+    },
+    {
+      "function": "decode_call",
+      "sha256": "950a7afb36fb3a0566c4970b6e19c450f18bb90adfd200de80446e9e1d4cf9c6"
+    },
+    {
+      "function": "stop_drain",
+      "sha256": "23d51f2231f18e911bbb14f321f5135fe5858f05e31429e8f1c165f16808e56a"
+    },
+    {
+      "function": "case_run",
+      "sha256": "6d64fd1ce7af07518be00cea3507b83800c6396cf7932c7ec715fd366caf15f8"
+    },
+    {
+      "function": "preview_run",
+      "sha256": "8cbd6ad0800ebf7eb7f1a33d93c79d2b7ccbc4ce2216d03a7ea4dd6c1c42fdaa"
+    }
+  ],
+  "productionBuild": {
+    "productionObjects": 418,
+    "productionCompilerWarnings": 0,
+    "gamelibId": "7a0d2ff5f685605a",
+    "elfs": [
+      {
+        "name": "production-native-v149",
+        "path": "build/vita-aot-game/production-native-v149/mhgugame-native.elf",
+        "bytes": 159964576,
+        "sha256": "199d4fb29f98beedfad3ae841b11ee4b56b4e9d42f463d32880b7a75b3de0c55",
+        "trace_begin_session": [
+          "87f5fcf0 T trace_begin_session"
+        ]
+      },
+      {
+        "name": "diagnostic-scene-v149",
+        "path": "build/vita-aot-game/diagnostic-scene-v149/mhgugame-native.elf",
+        "bytes": 19562512,
+        "sha256": "88849ce6ef38ba8f9894e94965fc75698ce16b366c2dfe7b3cd4eba0e835943d",
+        "trace_begin_session": []
+      }
+    ],
+    "CGMaintenanceElf": {
+      "bytes": 381332,
+      "path": "/root/MHGU-Vita/build/vita-cg-mainline-resume-v1/cg-logger-sdk-v1/mhgu-avc-abi-probe-v16.elf",
+      "sha256": "e20a47fa80d2c905e38d21de416c5e8a6757a834da699bedb886ed958453a7bd"
+    },
+    "CGObjects": 8,
+    "CGCompilerWarnings": 0,
+    "sources": [
+      {
+        "path": "/root/MHGU-Vita/src/platform/vita/avc_probe_main.c",
+        "bytes": 178000,
+        "sha256": "80dbc0b4a8e1a5f23a70c626a298f6dde4be3f5d86ea435d6a18c4159207ee39"
+      },
+      {
+        "path": "/root/MHGU-Vita/src/platform/vita/aot_main.c",
+        "bytes": 22116,
+        "sha256": "8631a0c1d96e53a8aa8f3b520f16da7b2a2663ef93cce0762c231530d64145d6"
+      },
+      {
+        "path": "/root/MHGU-Vita/src/aot/runtime/trace.c",
+        "bytes": 17898,
+        "sha256": "c04b60f0b585c9513206e0e6c8e8b9afe3f3206f6da714972a521e10c3a4b0ea"
+      },
+      {
+        "path": "/root/MHGU-Vita/src/aot/include/trace.h",
+        "bytes": 3905,
+        "sha256": "74b3222c5aed242535e4b9c097768835102a52ff1dda1b47191820386e5e3a43"
+      }
+    ],
+    "frozenRendererSources": [
+      {
+        "path": "src/platform/vita/gxm_scene.c",
+        "bytes": 209205,
+        "mtime_ns": 1794488489822376264,
+        "sha256": "666b568f4c4c985064b4d611bb06b8a0ca2c20f82032a00e55c214144b1c7796",
+        "boundary": "frozen/read-only, no edit"
+      },
+      {
+        "path": "src/platform/vita/native_gxm.c",
+        "bytes": 19813,
+        "mtime_ns": 1794274228740780052,
+        "sha256": "99521d04add37fdfcceb2c25e33a8e095ef466d451c58a3678353012ed84fef9",
+        "boundary": "frozen/read-only, no edit"
+      },
+      {
+        "path": "src/platform/vita/native_mutex.c",
+        "bytes": 7159,
+        "mtime_ns": 1793664624999442708,
+        "sha256": "cf78c5f3c03a27f6f3d1110ff725388eade21f9e04604f7c59d9aa9d85335591",
+        "boundary": "frozen/read-only, no edit"
+      },
+      {
+        "path": "src/platform/vita/debug_ui_gxp.h",
+        "bytes": 4312,
+        "mtime_ns": 1793941500421186764,
+        "sha256": "362fad5d2d2738a99c705fc4d3558b1d4e2484a8b466ff2de9e0d95e1d7ce061",
+        "boundary": "frozen/read-only, no edit"
+      },
+      {
+        "path": "tools/vita/gen_game.py",
+        "bytes": 88329,
+        "mtime_ns": 1794533749613986954,
+        "sha256": "3bbb2c3a131107a5c8bbf6579967dd35a708025eb4a5af7b9d944d7ef1423322",
+        "boundary": "frozen/read-only, no edit"
+      }
+    ],
+    "policy": "Remove then exclusive fresh creation once per process; only ready current-process log may append, INIT/failed console-only; no old-log append fallback",
+    "review": "independent read-only review found no reachable BLOCK; only first-write runtime file reset, no playback/renderer/protocol edits",
+    "boundary": "aot_main changed only logger/header/main preparation calls; diagnostic ELF may change from log code, not from graphics edits; original accepted Scene64 package retained unchanged",
+    "deviations": "initial worker changed valid0644 tohex in unauthorized second edit; preserved receipt, fresh snapshot then restored0644; false auxiliary lint not used as authority",
+    "PSVLogResetExecuted": false,
+    "gameReady": false
+  },
+  "activeDocsChecked": [
+    "AGENTS.md",
+    "docs/native-movie-playback.md",
+    "docs/native-media.md",
+    "docs/mainline-resume.md",
+    "docs/status.md",
+    "docs/plan.md"
+  ],
+  "missingRelativeLinks": [],
+  "maintenanceScope": "startup log deletion/fresh creation only; original accepted CG package preserved, no new device acceptance claimed",
+  "PSVLogResetExecuted": false
+}
