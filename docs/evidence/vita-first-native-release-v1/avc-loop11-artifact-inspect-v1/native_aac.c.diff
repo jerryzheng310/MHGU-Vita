@@ -1,0 +1,72 @@
+--- v10/native_aac.c
++++ v11/native_aac.c
+@@ -1,7 +1,8 @@
+ /* Real SceAudiodec AAC-LC ADTS decoder (native-only; see native_aac.h).
+  *
+- * Every named SDK symbol and field below comes from the installed header
+- * /usr/local/vitasdk/arm-vita-eabi/include/psp2/audiodec.h and sysmodule.h.
++ * Every named SDK symbol and field below comes from the installed headers
++ * /usr/local/vitasdk/arm-vita-eabi/include/psp2/audiodec.h,
++ * psp2/sysmodule.h and psp2/kernel/clib.h.
+  * No SDK context layout, no invented error constant, no fake PCM and no
+  * SceAudioOut path is used.  The stage-4 movie path still owns presentation;
+  * this leaf only turns one original complete ADTS frame into the SDK's actual
+@@ -17,6 +18,7 @@
+ #include <string.h>
+ 
+ #include <psp2/audiodec.h>
++#include <psp2/kernel/clib.h>
+ #include <psp2/sysmodule.h>
+ 
+ static_assert((uint32_t)SCE_AUDIODEC_AAC_MAX_ES_SIZE == NATIVE_AAC_MAX_ES_BYTES,
+@@ -166,9 +168,15 @@
+     return 1;
+ }
+ 
+-/* Only the public AUDIOCODEC module id is used.  rc 0 is a borrow; exactly
+- * UNLOADED triggers Load.  No other negative rc is retried or turned into a
+- * different module, and no internal module id appears here. */
++/* Only the public AUDIOCODEC module id is used.  rc 0 is a borrow and exactly
++ * UNLOADED is load-then-own.  v10 device fact: IsLoaded(0x0037) returned
++ * 0x805A1000 SCE_SYSMODULE_ERROR_INVALID_VALUE, which the old MODULE_CHECK
++ * rejection treated as fatal before sceAudiodecInitLibrary ever ran (the same
++ * class as the v2 AVCDEC 0x54 INVALID_VALUE episode).  For any other negative
++ * rc this attempts Load exactly once, logs both real rcs, and if Load also
++ * fails lets InitLibrary be authoritative with no reference claimed.  It never
++ * Unloads, never invents a different module id and never reports a reference
++ * it did not acquire. */
+ static NativeAacResult ensure_audio_module(NativeAacStatus *status)
+ {
+     int rc;
+@@ -203,8 +211,29 @@
+     g_module_state = NATIVE_AAC_MODULE_UNKNOWN;
+     status_module(status);
+     if (rc < 0) {
+-        return set_status(status, NATIVE_AAC_NATIVE_ERROR,
+-                          NATIVE_AAC_STAGE_MODULE_CHECK, rc);
++        int load_rc;
++
++        sceClibPrintf("native_aac module-check stage=MODULE_CHECK "
++                      "isloaded_rc=0x%08X action=load_once\n",
++                      (unsigned int)rc);
++        load_rc = sceSysmoduleLoadModule(SCE_SYSMODULE_AUDIOCODEC);
++        if (load_rc == 0) {
++            g_module_state = NATIVE_AAC_MODULE_OWNED_REFERENCE;
++            status_module(status);
++            sceClibPrintf("native_aac module-load stage=MODULE_LOAD "
++                          "isloaded_rc=0x%08X load_rc=0x%08X "
++                          "module_ref_held=1 module_ref_unknown=0\n",
++                          (unsigned int)rc, (unsigned int)load_rc);
++            return NATIVE_AAC_OK;
++        }
++        sceClibPrintf("native_aac module-load stage=MODULE_LOAD "
++                      "isloaded_rc=0x%08X load_rc=0x%08X "
++                      "module_ref_held=0 module_ref_unknown=1 "
++                      "continue=INIT_LIBRARY\n",
++                      (unsigned int)rc, (unsigned int)load_rc);
++        /* Load did not give this process a reference: claim none and Unload
++         * nothing.  The real Init return code below is authoritative. */
++        return NATIVE_AAC_OK;
+     }
+     return set_status(status, NATIVE_AAC_STATE, NATIVE_AAC_STAGE_MODULE_CHECK, 0);
+ }

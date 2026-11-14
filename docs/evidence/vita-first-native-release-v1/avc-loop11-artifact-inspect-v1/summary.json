@@ -1,0 +1,66 @@
+{
+  "program": {
+    "path": "build/vita-vpk/avc-loop-probe-v11/MHGU-AVC-LoopProbe11.vpk",
+    "bytes": 111451,
+    "sha256": "b1ba6957720d4e427691fea6a871175fa64354322bdb52db6f9c972ac2bd57cb"
+  },
+  "elf": {
+    "bytes": 299772,
+    "path": "/root/MHGU-Vita/build/vita-avc-abi-probe-v11/sdk-v1/mhgu-avc-abi-probe-v11.elf",
+    "sha256": "c8c2acbd683fb65251db85b06f8a28ab5dbfa03d1340e11a597a14c4f1a08056"
+  },
+  "resources": {
+    "path": "build/vita-first-native-release-v1/avc-abi-probe-assets-v1/MHGU-AVC-ABI-Probe01-Resources.zip",
+    "bytes": 24501758,
+    "sha256": "d77b0cd799edd1fa62015f36a07d848321336846616a0eadf748e828ca526bd3"
+  },
+  "resourcesUnchanged": true,
+  "root": "ux0:/data/mhxx/data/native/probe-avc-v1",
+  "log": "ux0:/data/mhxx/avc-abi-probe-v11.log",
+  "titleID": "MHGU00071",
+  "title": "MHGU Vita AVC Probe0011",
+  "otherSfoBytesUnchanged": true,
+  "sdkObjects": 8,
+  "compileAndLinkRc": 0,
+  "compilerWarnings": 0,
+  "changes": {
+    "previewPlan": "output buffers 2 to 1, the device-proven configuration (v8 case A cap=1 PASS; v10 preview cap=2 rejected at the first Decode with 0x80620002)",
+    "audioModuleBootstrap": "IsLoaded rc 0 stays a borrow and UNLOADED stays load-then-own; for any other negative rc the module is loaded exactly once with both real return codes logged, a successful load claims the reference, and a failing load continues to sceAudiodecInitLibrary with module_ref_held=0 module_ref_unknown=1 so the init return code is authoritative; nothing is unloaded and no unacquired reference is claimed",
+    "diagnostics": "native_aac now reports the module ladder through sceClibPrintf on the debug console; the persistent probe log keeps its own AUDIO lines and module_state, so console output is extra and never the only evidence"
+  },
+  "productionRebuild": {
+    "archive": "build/vita-aot-game/switch-1.4-v146",
+    "units": 418,
+    "archiveRc": 0,
+    "productionLinkRc": 0,
+    "diagnosticLinkRc": 0,
+    "gamelibId": "7a0d2ff5f685605a",
+    "productionElf": {
+      "path": "build/vita-aot-game/production-native-v146/mhgugame-native.elf",
+      "bytes": 159963536,
+      "sha256": "c99b317271648acaf101666f5fbb8f479cb2df9ddbcc3aef29e378629a1ef038"
+    },
+    "diagnosticElfUnchanged": true,
+    "diagnosticSha": "25cfc5422c02553817cd94ead0b0cdd0c74c235ddc628aa1e7617fd1cf774677",
+    "note": "link and archive success is a build check, not device or game acceptance"
+  },
+  "deviations": [
+    {
+      "file": "src/platform/vita/avc_probe_main.c",
+      "issue": "3 hunks in several targeted edits",
+      "decision": "retained"
+    },
+    {
+      "file": "src/platform/vita/native_aac.c",
+      "issue": "4 hunks in several targeted edits, and it added a psp2/kernel/clib.h include for console diagnostics that was not in the original GO wording",
+      "decision": "accepted after parent review: real SDK API, resolves in both production and diagnostic links, no behaviour change to ownership; recorded here as scope beyond the literal GO"
+    },
+    {
+      "file": "tools/vita/build_avc_probe.py",
+      "issue": "one hunk; libSceSysmodule_stub.a already present in the link list so nothing was added",
+      "decision": "compliant, and the worker corrected the parent premise instead of duplicating the stub"
+    }
+  ],
+  "notClaimed": "picture, sound, smoothness, sync correctness, drain, game readiness",
+  "PSVExecuted": false
+}

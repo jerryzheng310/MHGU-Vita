@@ -1,0 +1,51 @@
+{
+  "userObservation": "black screen, no sound",
+  "bytes": 284872,
+  "mtime_ns": 1794625872566159117,
+  "sha256": "71380584f3a38c5b448cf6bc7feeb99a239b4ef91bec4e67ed7f96d85660f54d",
+  "phaseOrder": [
+    "PHASE phase_order=sync_loop_first_abc_after case_a_evidence=v8_device_pass display=sync_loop_only abc=measure_only v9_device_stop=case_a_frame_285_user_exited v9_case_a_approx_ms_per_frame=83 v9_log_missing=AUDIO_gate_PREVIEW_SUMMARY v8_case_a_cap1_device=PASS expected1535=output1535 normal1533 stop2 no_duplicate_missing=1",
+    "PHASE sync_loop_done outcome=1 cancelled=0 next=abc_measure display=off abc_display=measure_only cancel_continues_abc=1"
+  ],
+  "previewPlan": [
+    "CASE begin case=PREVIEW cap=2 zero_au=0"
+  ],
+  "previewDecodeFail": [
+    "DECODE case=PREVIEW kind=normal au=0 rc=0x80620002 numOut=0 numElm=2",
+    "CASE sdk-reject case=PREVIEW stage=decode au=0 rc=0 rc_hex=0x00000000 measure_result=1 local_unsafe=0 cleanup_continue=1",
+    "MEASURE counts case=PREVIEW expected=1535 out=0 normal=0 zero=0 stop=0 unknown=0 duplicate=0 extra=0 missing=1535",
+    "PREVIEW stop outcome=1 loops=0 frames=0 tagged=0 fallback=0 cancel=0 cancelled=0 measure_fail=1 ctrl_rc=0x00000000 gpu_rc=0x00000000 audio_available=0 audio_written_samples=0 audio_written_us=0 audio_blocks=0 audio_aus=0 next=abc_measure"
+  ],
+  "audioBootstrap": {
+    "port": [
+      "AUDIO open api=sceAudioOutOpenPort type=MAIN len=1024 freq=48000 mode=STEREO rc=7 rc_hex=0x00000007 header=audioout.h:89",
+      "AUDIO setconfig api=sceAudioOutSetConfig port=7 len=1024 freq=48000 mode=STEREO rc=0 rc_hex=0x00000000 header=audioout.h:134"
+    ],
+    "aacOpen": [
+      "AUDIO aac-open result=6 stage=2 native=0x805A1000 init_error=0x00000000 create_error=0x00000000 cleanup_error=0x00000000 cleanup_stage=0 library_owner=0 decoder_created=0 module_state=0 module_owner=0 object_nonnull=0 header=native_aac.h:151",
+      "AUDIO aac-open owner_retained=0 object_nonnull=0 cleanup_reported_by_provider=1"
+    ],
+    "unavailable": [
+      "AUDIO unavailable stage=aac_open sdk=1 rc=-2141581312 rc_hex=0x805A1000 audio_available=0 port_open=1 aac_owned=0 owners_retained=1 no_rollback=1"
+    ],
+    "stageMeaning": "native_aac.h:92 NATIVE_AAC_STAGE_MODULE_CHECK=2, i.e. the failure is sceSysmoduleIsLoaded(SCE_SYSMODULE_AUDIOCODEC=0x0037) returning 0x805A1000 before any InitLibrary call (init_error=0 create_error=0)",
+    "portFacts": "audioout.h:89 open returned port=7 and audioout.h:134 SetConfig returned 0, so the audio port itself works"
+  },
+  "abcAfterLoop": {
+    "caseAStart": [
+      "CASE begin case=A cap=1 zero_au=0"
+    ],
+    "heartbeats": "HEARTBEAT case=A au=576 out=575 normal=575 zero=0 stop=0 stream_complete=1 elapsed_us=31976345",
+    "caseAOutputs": 575,
+    "reading": "ABC still measures correctly with display off; case A reached au 576 in 31.98s, about 55.5ms per frame without display, versus 83ms with display in v9, so the remaining per-frame cost is the full-frame audit rather than presentation"
+  },
+  "conclusions": [
+    "the black screen is the preview plan cap=2 hitting the same undocumented 0x80620002 that rejected case B in v8; cap=1 is the device-proven configuration",
+    "the silence is not the audio port: native_aac treats IsLoaded INVALID_VALUE as fatal and never calls sceAudiodecInitLibrary, the same bootstrap mistake class as the v2 AVCDEC 0x54 gate"
+  ],
+  "fixesPlannedV11": [
+    "preview plan uses one output buffer",
+    "native_aac treats a non-UNLOADED IsLoaded result by trying Load once and then letting sceAudiodecInitLibrary be authoritative, never Unload and never claiming a reference it did not acquire"
+  ],
+  "notClaimed": "picture, sound, smoothness, sync correctness"
+}
