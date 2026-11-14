@@ -1,0 +1,1025 @@
+LOG opened path=ux0:/data/mhxx/avc-abi-probe-v13.log fd=1073873081 exclusive=1 truncate=0
+PROBE mhgu-avc-abi-probe-v13 started
+BOUNDARY matrix_display_enabled=1 visual_confirm=none display_only_in_sync_loop=1 abc_display=off phase_order=sync_loop_first_abc_after case_a_evidence=v8_device_pass gxm_coexist_sync_loop_first=1 abc_probe_params_kept=1 gxm_owners_until_process_exit=1 audio=public_SceAudioOut_MAIN_plus_AAC_LC audio_worker=dedicated_pthread sync_basis=submission_wall_anchor playback_latency_unknown=1 tag_order=unverified_for_pixels audio_only_in_sync_loop=1 no_romfs no_mp4 no_aot no_gid no_interpreter no_guest_call no_production_ready no_game_menu no_cg_claim no_fps_claim no_sync_accuracy_claim
+LOG exclusive_create=1 truncate=0 path=ux0:/data/mhxx/avc-abi-probe-v13.log
+LOG batch=1 buffer_bytes=65536 flush=full_batch_or_1s_or_phase_end preview_no_per_au_flush=1 abc_per_au_unchanged=1 direct_fallback=1 full_buffer_early_flush=1 manual_exit_ram_tail_may_be_lost=1
+ROOT stat path=ux0:/data/mhxx/data/native/probe-avc-v1 rc=0x00000000 mode=0x00001186 size=32768
+ROOT exists=1 directory=1
+CATALOG open root=ux0:/data/mhxx/data/native/probe-avc-v1 result=0 native=0x00000000 bytes=0
+CATALOG lookup key=nativeNX/movie/movie05.mp4 result=0 native=0x00000000 bytes=0 directory=ux0:/data/mhxx/data/native/probe-avc-v1/clips/732272083262414af94f17118dce7f7946d4e5d753e503c53a71cec834f4afaf
+STORE open dir=ux0:/data/mhxx/data/native/probe-avc-v1/clips/732272083262414af94f17118dce7f7946d4e5d753e503c53a71cec834f4afaf result=0 native=0x00000000
+STORE info result=0 native=0x00000000 flags=0x3 video=1535 audio=2403 wh=960x540
+EXPECT count=1535 duplicate_source_tags=0 mapping=floor(pts_us*9/100) probe_specific=1
+PREVIEW timing source_pts=1535 clip_duration_us=51251251 order=sorted_source_pts native90k_claim=probe_only audio_sync=submission_wall_anchor playback_latency_unknown=1 tag_order=unverified_for_pixels latency_claim=none
+SYS bootstrap=linked_import library=SceVideodecUser sysmodule_query=none sysmodule_load=none init_result_authoritative=1 no_ready_claim=1
+SCAN proof_scratch=normal_process_scratch bytes=2088960 aligned=64 words=522240 copy=memcpy_from_uncached_payload sampling=0 memtype_hw_measured=0 render=0 csc=0
+PHASE phase_order=sync_loop_first_abc_after case_a_evidence=v8_device_pass display=sync_loop_only abc=measure_only v9_device_stop=case_a_frame_285_user_exited v9_case_a_approx_ms_per_frame=83 v9_log_missing=AUDIO_gate_PREVIEW_SUMMARY v8_case_a_cap1_device=PASS expected1535=output1535 normal1533 stop2 no_duplicate_missing=1
+PREVIEW gate phase_order=sync_loop_first_abc_after case_a_evidence=v8_device_pass gate_inputs=attempted=0 clean=0 current_case_a_pass=0 stop_all=0 retained=0 pass=0 measure_fail=0 abort=0 required_before_sync_loop=none abc_measure_fail_preserved=0
+MATRIX display-attempt why=preview-loop gxm_coexist=1 abc_params_unchanged=1
+PLAY start coded=960x544 visible=960x540 stride_bytes=3840 pixel_bytes=4
+PLAY ngx_start status=1 raw=0x00000000 flags=0x00000000 PB=0x100000 rings=4xUNCACHED+host_cached
+PLAY ngx_borrow status=1 raw=0x00000000 ctx=0x810AF000
+PLAY mem alloc tag=scanout0 name=mhgu_avc_scan0 type=0x09408060 bytes=2097152 uid=1073807647
+PLAY mem base tag=scanout0 uid=1073807647 rc=0x00000000 base=0x61100000
+PLAY mem map tag=scanout0 base=0x61100000 bytes=2097152 attr=0x3 rc=0x00000000
+PLAY mem alloc tag=scanout1 name=mhgu_avc_scan1 type=0x09408060 bytes=2097152 uid=1073807649
+PLAY mem base tag=scanout1 uid=1073807649 rc=0x00000000 base=0x61300000
+PLAY mem map tag=scanout1 base=0x61300000 bytes=2097152 attr=0x3 rc=0x00000000
+PLAY mem alloc tag=staging name=mhgu_avc_stage type=0x0C208060 bytes=2088960 uid=1073807651
+PLAY mem base tag=staging uid=1073807651 rc=0x00000000 base=0x70400000
+PLAY mem map tag=staging base=0x70400000 bytes=2088960 attr=0x1 rc=0x00000000
+PLAY mem alloc tag=verts name=mhgu_avc_verts type=0x0C208060 bytes=4096 uid=1073807653
+PLAY mem base tag=verts uid=1073807653 rc=0x00000000 base=0x70124000
+PLAY mem map tag=verts base=0x70124000 bytes=4096 attr=0x1 rc=0x00000000
+PLAY mem alloc tag=indices name=mhgu_avc_indices type=0x0C208060 bytes=4096 uid=1073807655
+PLAY mem base tag=indices uid=1073807655 rc=0x00000000 base=0x70125000
+PLAY mem map tag=indices base=0x70125000 bytes=4096 attr=0x1 rc=0x00000000
+PLAY mem alloc tag=ubuf name=mhgu_avc_ubuf type=0x0C208060 bytes=16384 uid=1073807657
+PLAY mem base tag=ubuf uid=1073807657 rc=0x00000000 base=0x70128000
+PLAY mem map tag=ubuf base=0x70128000 bytes=16384 attr=0x1 rc=0x00000000
+PLAY mem alloc tag=vusse name=mhgu_avc_vus type=0x0C208060 bytes=65536 uid=1073807659
+PLAY mem base tag=vusse uid=1073807659 rc=0x00000000 base=0x70130000
+PLAY mem usse-map tag=vusse stage=vertex base=0x70130000 bytes=65536 offset=0 rc=0x00000000
+PLAY mem alloc tag=fusse name=mhgu_avc_fus type=0x0C208060 bytes=65536 uid=1073807661
+PLAY mem base tag=fusse uid=1073807661 rc=0x00000000 base=0x70140000
+PLAY mem usse-map tag=fusse stage=fragment base=0x70140000 bytes=65536 offset=67125248 rc=0x00000000
+PLAY mem alloc tag=host name=mhgu_avc_host type=0x0C20D060 bytes=65536 uid=1073807663
+PLAY mem base tag=host uid=1073807663 rc=0x00000000 base=0x810D0000
+PLAY mem alloc tag=prog name=mhgu_avc_prog type=0x0C208060 bytes=4096 uid=1073807665
+PLAY mem base tag=prog uid=1073807665 rc=0x00000000 base=0x70126000
+PLAY mem map tag=prog base=0x70126000 bytes=4096 attr=0x1 rc=0x00000000
+PLAY mem alloc tag=depth name=mhgu_avc_depth type=0x0C208060 bytes=2088960 uid=1073807667
+PLAY mem base tag=depth uid=1073807667 rc=0x00000000 base=0x70600000
+PLAY mem map tag=depth base=0x70600000 bytes=2088960 attr=0x3 rc=0x00000000
+PLAY depth-real surface format=S8D24 tiled stride=960 bytes=2088960 base=0x70600000 rc=0x00000000
+PLAY depth-real ready=1 background=1.0 depth_real=1 owner_until_exit=1
+PLAY color-surface scanout=0 format=A8B8G8R8 linear pitch=960 rc=0x00000000
+PLAY color-surface scanout=1 format=A8B8G8R8 linear pitch=960 rc=0x00000000
+PLAY depth-surface disabled=1 rc=0x00000000
+PLAY render-target 960x544 msaa=none rc=0x00000000
+PLAY patcher-create ubuf=16384 vusse=65536 fusse=65536 host=65536 rc=0x00000000
+PLAY program-backing chosen_alignment=16 storage=uncached_mapped_memblock gpu_map=READ changed_from_v3_to_v8=1 sdk_public_alignment_constant=none vs_src=0x81099C60 vs_base=0x70126000 vs_bytes=308 vs_mod16=0 vs_byte_equal=1
+PLAY program-backing chosen_alignment=16 storage=uncached_mapped_memblock gpu_map=READ changed_from_v3_to_v8=1 sdk_public_alignment_constant=none fs_src=0x81099D98 fs_base=0x70126200 fs_bytes=320 fs_mod16=0 fs_byte_equal=1
+PLAY program-check vs=debug_ui_vs_gxp rc=0x00000000
+PLAY program-register vs rc=0x00000000
+PLAY program-check fs=debug_ui_fs_gxp rc=0x00000000
+PLAY program-register fs rc=0x00000000
+PLAY params in_pos=1 in_uv=1 mvp=1 tint=1 tex=1
+PLAY uniform-components in_pos=4 in_uv=4 mvp=4 tint=4 tex_unit=0
+PLAY uniform-size-policy gate=none observed_only=1 accepted_route=force_16_4
+PLAY vertex-program in_pos_reg=0 in_uv_reg=4 stride=24 index=u16 rc=0x00000000
+PLAY fragment-program uchar4 msaa=none blend=none rc=0x00000000
+PLAY uniform-rebind route=getprogram vp_prog=0x70126000 vp_prog_nonnull=1 fp_prog=0x70126200 fp_prog_nonnull=1 mvp_found=1 tint_found=1 mvp_ptr_same_registered=1 tint_ptr_same_registered=1
+PLAY texture init-linear-strided format=U8U8U8U8_ABGR coded=960x544 stride_bytes=3840 rc=0x00000000
+PLAY texture min-filter call=none reason=linear_strided_minfield_is_stride_low header=gxm.h:1135,1150
+PLAY texture mag rc=0x00000000
+PLAY texture uaddr rc=0x00000000
+PLAY texture vaddr rc=0x00000000
+PLAY selectedformat=SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR bytes=ABGR evidence=public-Moonlight-RGBA0-to-GxmABGR visually_confirmed=0 not_claimed_proven=1
+PLAY staging=USER_RW_UNCACHE gxm_map=READ bytes=2088960 fallback_only=1 direct=caller_payload_gpu_read cpu_decode=0 cpu_csc=0 cpu_scale=0
+PLAY present-path policy=direct_texture_first fallback=copied_staging map_attr=READ map_hold=until_release_payload unmap=release_or_shutdown direct_texture_bytes=2088960 staging_fallback_bytes=2088960 staging_copy_when_mapped=0 per_frame_gpu_finish=1
+PLAY cache-contract gpu_visible=0x0C208060(=SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,unchanged_from_v7) host=0x0C20D060(=USER_RW) scanout=CDRAM(0x09408060) source=psp2common/kernel/sysmem.h:47,48 v7_log_types
+PLAY cache-contract-note block_types_unchanged_since_v7=1 not_a_new_attempt=1
+PLAY viewport offset=(480,272) scale=(480,272) z=(0.5,0.5) top_ndc_y=-540/544 bottom_ndc_y=+540/544 uv_top=0 uv_bottom=540/544 visible_rows=540 bars=2px
+PLAY scanout=CDRAM 2x2097152 A8B8G8R8 linear pitch=960 displayqueue=not_used PB=0x100000
+PLAY start ready=1 context_borrowed=1 audio=not_connected
+MATRIX display-started why=preview-loop gxm_owner=process_exit present_source=decoder_payload present_path=direct_texture_or_copied_fallback sync_claim=none fps_claim=none
+AUDIO start api=sceAudioOutOpenPort type=MAIN(0) len=1024 freq=48000 mode=STEREO(1) header=audioout.h:39,48,89 pcm=S16_stereo header=audioout.h:34 worker=dedicated_pthread
+AUDIO store-open dir=ux0:/data/mhxx/data/native/probe-avc-v1/clips/732272083262414af94f17118dce7f7946d4e5d753e503c53a71cec834f4afaf result=0 native=0x00000000 independent_handle=1 header=movie_store.h:75
+AUDIO source result=0 native=0x00000000 flags=0x3 rate=48000 channels=2 count=2403 clip_duration_us=51251251 movie_store.h:87,123
+AUDIO open api=sceAudioOutOpenPort type=MAIN len=1024 freq=48000 mode=STEREO rc=7 rc_hex=0x00000007 header=audioout.h:89
+AUDIO setconfig api=sceAudioOutSetConfig port=7 len=1024 freq=48000 mode=STEREO rc=0 rc_hex=0x00000000 header=audioout.h:134
+AUDIO aac-open result=0 stage=0 native=0x00000000 init_error=0x00000000 create_error=0x00000000 cleanup_error=0x00000000 cleanup_stage=0 library_owner=1 decoder_created=1 module_state=0 module_owner=0 object_nonnull=1 header=native_aac.h
+AUDIO aac-ctrl valid=1 wordLength=16 maxEsSize=1792 maxPcmSize=4096 es_alloc=1792 pcm_alloc=4096 info_valid=1 create_role=requirement_source
+AUDIO ready port=7 audio_count=2403 block_samples=1024 block_bytes=4096 block_us=21333 rate=48000 channels=2 source=audio.aac adts_view=complete_frame thread=dedicated_pthread clock=committed_submissions wall_anchor=first_Output_submission latency_claim=none sync_claim=none
+PREVIEW audio-start result=0 available=1 owner=process_exit no_early_close=1
+PREVIEW ctrl sampling rc=0x00000000 mode=analog
+PREVIEW start mode=sync_loop_first_one_clip audio=active sync=submission_wall_anchor sync_basis=submission_wall_anchor playback_latency_unknown=1 tag_order=unverified_for_pixels format_claim=not_visually_confirmed source=movie05 probe_only=1 latency_claim=none
+PREVIEW pixel_audit=off phase=sync_loop reason=measurement_only full_sentinel_reset=0 word_scan=0 guard_kept=1 abc_audit_unchanged=1 audio_worker=dedicated_pthread no_main_audio_block=1
+CASE begin case=PREVIEW cap=1 zero_au=0
+CASE init case=PREVIEW rc=0x00000000 size=20 h=960 v=544 refs=4 streams=1
+CASE query case=PREVIEW rc=0x00000000 frameMemSize=8388608
+MEM alloc tag=dpb name=mhgu_avc_dpb type=0x0D808060 size=8388608 uid=1073807681 rc=0x40010141
+MEM base tag=dpb uid=1073807681 rc=0x00000000 base=0x70900000
+CASE create case=PREVIEW rc=0x00000000 handle=1 frameBuf=0x70900000/8388608
+MEM alloc tag=out0 name=mhgu_avc_out0 type=0x0D808060 size=2097152 uid=1073807683 rc=0x40010143
+MEM base tag=out0 uid=1073807683 rc=0x00000000 base=0x71100000
+AUDIO loop-begin loop=0 audio_count=2403 clock_reset=1 written_samples=0 written_us=0 worker=started decode_owner=worker output_owner=worker aac_reset=0 no_synthetic_silence=1
+PREVIEW audio=active clock=committed_Output_submissions block_us=21333 written_samples=0 sync_basis=submission_wall_anchor playback_latency_unknown=1 sync_claim=none latency_claim=none
+PREVIEW clock-wait anchor_valid=0 anchor_wall_us=0 available=0 failed=1 waited_us=4435 start_polled=1 playback_latency_unknown=1
+PREVIEW clock-basis basis=monotonic_wall_fallback origin_us=66578822243 anchor_valid=0 tag_order=unverified_for_pixels playback_latency_unknown=1
+FEED case=PREVIEW au=0 size=953 in_pts=00000000:00000000 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=PREVIEW au=0 when=before rc=0x000A8C00
+DECODE case=PREVIEW kind=normal au=0 rc=0x00000000 numOut=0 numElm=1
+AVAIL case=PREVIEW au=0 when=after rc=0x000A8C00
+HEARTBEAT case=PREVIEW au=0 out=0 normal=0 zero=0 stop=0 stream_complete=1 elapsed_us=15909
+FEED case=PREVIEW au=1 size=1329 in_pts=00000000:00000BBB dts=FFFFFFFF:FFFFFFFF
+AVAIL case=PREVIEW au=1 when=before rc=0x000A8C00
+DECODE case=PREVIEW kind=normal au=1 rc=0x00000000 numOut=0 numElm=1
+AVAIL case=PREVIEW au=1 when=after rc=0x000A8C00
+FEED case=PREVIEW au=2 size=2386 in_pts=00000000:00001775 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=PREVIEW au=2 when=before rc=0x000A8C00
+DECODE case=PREVIEW kind=normal au=2 rc=0x00000000 numOut=0 numElm=1
+AVAIL case=PREVIEW au=2 when=after rc=0x000A8C00
+FEED case=PREVIEW au=3 size=5591 in_pts=00000000:00002331 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=PREVIEW au=3 when=before rc=0x000A8C00
+DECODE case=PREVIEW kind=normal au=3 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=PREVIEW kind=normal au=3 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00000000 tick=100/5994 ffr=0 tag_order=unverified_for_pixels
+OUT pixel case=PREVIEW kind=normal au=3 slot=0 audit=off phase=sync_loop changed=unknown
+AUDIO snapshot frame=0 ordinal=1 avail=0 failed=1 cancelled=0 worker_running=0 done=1 source_exhausted=0 drained=0 index=1 count=2403 loop_blocks=0 loop_aus=1 empty=0 dropped=0 pts_back=0 skip=0 discard=0 written_samples=0 written_us=0 anchor_valid=0 anchor_wall_us=0 anchor_written_samples=0 err_stage=13 err_result=4 err_native=0x00000400 err_errno=0 ctrl_valid=1 ctrl_wordLength=16 ctrl_maxEsSize=1792 ctrl_maxPcmSize=4096 ctrl_es_alloc=1792 ctrl_pcm_alloc=4096 sync_basis=submission_wall_anchor playback_latency_unknown=1
+PREVIEW present-target ordinal=1 kind=normal au=3 source_pts_us=0 source_interval_us=33367 target_us=66578822243 wall_before_us=66578864286 requested_us=0 tag_diag=returned_tag_matched_expected tag_order=unverified_for_pixels clock_origin=monotonic_wall_fallback playback_latency_unknown=1
+PLAY direct-map payload=0x71101000 bytes=2088960 attr=READ rc=0x00000000 hold=until_release_payload unmap=release_or_shutdown
+PLAY direct-texture-init payload=0x71101000 format=U8U8U8U8_ABGR coded=960x544 stride_bytes=3840 texture_bytes=2088960 rc=0x00000000
+PLAY direct-texture mag rc=0x00000000 fatal=0 continue=1 sampler_state=partial
+PLAY direct-texture uaddr rc=0x00000000 fatal=0 continue=1 sampler_state=partial
+PLAY direct-texture vaddr rc=0x00000000 fatal=0 continue=1 sampler_state=partial
+PLAY frame-path frame_next=1 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0
+PLAY ladder policy=once video_variants=3 undocumented_rc=0x805B001F cache_types=unchanged_from_v7
+PLAY ladder texture mode=linear-strided data=0x71101000 path=direct_texture prebuilt=1 texture_bytes=2088960 stride=3840 mip=1
+PLAY ladder begin-scene scanout=0 rc=0x00000000
+PLAY ladder stage=reserve-vertex rc=0x00000000
+PLAY ladder stage=set-mvp rc=0x00000000
+PLAY ladder stage=reserve-fragment rc=0x00000000
+PLAY ladder stage=set-tint rc=0x00000000
+PLAY ladder stage=set-vertex-stream rc=0x00000000
+PLAY ladder stage=set-fragment-texture rc=0x00000000
+PLAY ladder stage=draw rc=0x805B001F
+PLAY scene-abort stage=draw rc=0x805B001F end_rc=0x00000000
+PLAY ladder variant=W1_baseline_disabled_depth draw_rc=0x805B001F end_rc=0x00000000
+PLAY ladder variant=W1_baseline_disabled_depth stage=draw first_rc=0x805B001F
+PLAY ladder texture mode=linear-strided data=0x71101000 path=direct_texture prebuilt=1 texture_bytes=2088960 stride=3840 mip=1
+PLAY ladder begin-scene scanout=0 rc=0x00000000
+PLAY ladder depth-state mode=REAL_S8D24 front_back_func=ALWAYS front_back_write=DISABLED source=gxm_scene.c:2825-2840 calibration_tri
+PLAY ladder stage=reserve-vertex rc=0x00000000
+PLAY ladder stage=set-mvp rc=0x00000000
+PLAY ladder stage=reserve-fragment rc=0x00000000
+PLAY ladder stage=set-tint rc=0x00000000
+PLAY ladder stage=set-vertex-stream rc=0x00000000
+PLAY ladder stage=set-fragment-texture rc=0x00000000
+PLAY ladder stage=draw rc=0x00000000
+PLAY ladder end-scene scanout=0 rc=0x00000000
+PLAY ladder gpu-finish scanout=0 rc=void
+PLAY ladder variant=W2_real_depth draw_rc=0x00000000 end_rc=0x00000000
+PLAY ladder-adopted variant=W2_real_depth video_texture=1 depth_mode=REAL_S8D24
+PLAY gpu-finish scanout=0 before-publish=1 path=direct_texture
+PLAY display set scanout=0 base=0x61100000 pitch=960 rc=0x00000000
+PLAY display wait-set rc=0x00000000
+PLAY display get requested=0x61100000 current=0x61100000 rc=0x00000000
+PLAY present-segments frame=1 path=direct_texture copy_us=561 draw_us=735 finish_us=2558 latch_us=12232 total_us=16101 clock_valid=1
+PLAY frame=1 scanout=0 shown=1 next_back=1
+PLAY frame-post frame=1 loop=0 kind=normal au=3 target_us=66578822243 wall_after_us=66578880537 late_us=58294 wait_us=21 requested_us=0 present_us=16161 tag_order=unverified_for_pixels clock_origin=monotonic_wall_fallback submitted_clock_only=1 played_claim=none
+PREVIEW sync=none reason=audio_anchor_unavailable video_pacing=monotonic_wall_targets owner=shutdown tag_order=unverified_for_pixels
+AVAIL case=PREVIEW au=3 when=after rc=0x000A8C00
+FEED case=PREVIEW au=4 size=5197 in_pts=00000000:00002EEC dts=FFFFFFFF:FFFFFFFF
+AVAIL case=PREVIEW au=4 when=before rc=0x000A8C00
+DECODE case=PREVIEW kind=normal au=4 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=PREVIEW kind=normal au=4 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00000BBB tick=100/5994 ffr=0 tag_order=unverified_for_pixels
+OUT pixel case=PREVIEW kind=normal au=4 slot=0 audit=off phase=sync_loop changed=unknown
+AUDIO snapshot frame=1 ordinal=1 avail=0 failed=1 cancelled=0 worker_running=0 done=1 source_exhausted=0 drained=0 index=1 count=2403 loop_blocks=0 loop_aus=1 empty=0 dropped=0 pts_back=0 skip=0 discard=0 written_samples=0 written_us=0 anchor_valid=0 anchor_wall_us=0 anchor_written_samples=0 err_stage=13 err_result=4 err_native=0x00000400 err_errno=0 ctrl_valid=1 ctrl_wordLength=16 ctrl_maxEsSize=1792 ctrl_maxPcmSize=4096 ctrl_es_alloc=1792 ctrl_pcm_alloc=4096 sync_basis=submission_wall_anchor playback_latency_unknown=1
+PREVIEW present-target ordinal=2 kind=normal au=4 source_pts_us=33367 source_interval_us=33366 target_us=66578855610 wall_before_us=66578884482 requested_us=0 tag_diag=returned_tag_matched_expected tag_order=unverified_for_pixels clock_origin=monotonic_wall_fallback playback_latency_unknown=1
+PLAY frame-path frame_next=2 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0
+PLAY begin-scene scanout=1 rc=0x00000000
+PLAY end-scene scanout=1 rc=0x00000000
+PLAY gpu-finish scanout=1 before-publish=1 path=direct_texture
+PLAY display set scanout=1 base=0x61300000 pitch=960 rc=0x00000000
+PLAY display wait-set rc=0x00000000
+PLAY display get requested=0x61300000 current=0x61300000 rc=0x00000000
+PLAY present-segments frame=2 path=direct_texture copy_us=31 draw_us=145 finish_us=2064 latch_us=10323 total_us=12580 clock_valid=1
+PLAY frame=2 scanout=1 shown=1 next_back=0
+PLAY frame-post frame=2 loop=0 kind=normal au=4 target_us=66578855610 wall_after_us=66578897207 late_us=41597 wait_us=20 requested_us=0 present_us=12636 tag_order=unverified_for_pixels clock_origin=monotonic_wall_fallback submitted_clock_only=1 played_claim=none
+AVAIL case=PREVIEW au=4 when=after rc=0x000A8C00
+FEED case=PREVIEW au=5 size=8215 in_pts=00000000:00003AA7 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=PREVIEW au=5 when=before rc=0x000A8C00
+DECODE case=PREVIEW kind=normal au=5 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=PREVIEW kind=normal au=5 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00001775 tick=100/5994 ffr=0 tag_order=unverified_for_pixels
+OUT pixel case=PREVIEW kind=normal au=5 slot=0 audit=off phase=sync_loop changed=unknown
+AUDIO snapshot frame=2 ordinal=1 avail=0 failed=1 cancelled=0 worker_running=0 done=1 source_exhausted=0 drained=0 index=1 count=2403 loop_blocks=0 loop_aus=1 empty=0 dropped=0 pts_back=0 skip=0 discard=0 written_samples=0 written_us=0 anchor_valid=0 anchor_wall_us=0 anchor_written_samples=0 err_stage=13 err_result=4 err_native=0x00000400 err_errno=0 ctrl_valid=1 ctrl_wordLength=16 ctrl_maxEsSize=1792 ctrl_maxPcmSize=4096 ctrl_es_alloc=1792 ctrl_pcm_alloc=4096 sync_basis=submission_wall_anchor playback_latency_unknown=1
+PREVIEW present-target ordinal=3 kind=normal au=5 source_pts_us=66733 source_interval_us=33367 target_us=66578888976 wall_before_us=66578901406 requested_us=0 tag_diag=returned_tag_matched_expected tag_order=unverified_for_pixels clock_origin=monotonic_wall_fallback playback_latency_unknown=1
+PLAY frame-path frame_next=3 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0
+PLAY begin-scene scanout=0 rc=0x00000000
+PLAY end-scene scanout=0 rc=0x00000000
+PLAY gpu-finish scanout=0 before-publish=1 path=direct_texture
+PLAY display set scanout=0 base=0x61100000 pitch=960 rc=0x00000000
+PLAY display wait-set rc=0x00000000
+PLAY display get requested=0x61100000 current=0x61100000 rc=0x00000000
+PLAY present-segments frame=3 path=direct_texture copy_us=30 draw_us=140 finish_us=2084 latch_us=10076 total_us=12346 clock_valid=1
+PLAY frame=3 scanout=0 shown=1 next_back=1
+PLAY frame-post frame=3 loop=0 kind=normal au=5 target_us=66578888976 wall_after_us=66578913897 late_us=24921 wait_us=19 requested_us=0 present_us=12403 tag_order=unverified_for_pixels clock_origin=monotonic_wall_fallback submitted_clock_only=1 played_claim=none
+AVAIL case=PREVIEW au=5 when=after rc=0x000A8C00
+FEED case=PREVIEW au=6 size=9530 in_pts=00000000:00005DD8 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=PREVIEW au=6 when=before rc=0x000A8C00
+DECODE case=PREVIEW kind=normal au=6 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=PREVIEW kind=normal au=6 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00002331 tick=100/5994 ffr=0 tag_order=unverified_for_pixels
+OUT pixel case=PREVIEW kind=normal au=6 slot=0 audit=off phase=sync_loop changed=unknown
+AUDIO snapshot frame=3 ordinal=1 avail=0 failed=1 cancelled=0 worker_running=0 done=1 source_exhausted=0 drained=0 index=1 count=2403 loop_blocks=0 loop_aus=1 empty=0 dropped=0 pts_back=0 skip=0 discard=0 written_samples=0 written_us=0 anchor_valid=0 anchor_wall_us=0 anchor_written_samples=0 err_stage=13 err_result=4 err_native=0x00000400 err_errno=0 ctrl_valid=1 ctrl_wordLength=16 ctrl_maxEsSize=1792 ctrl_maxPcmSize=4096 ctrl_es_alloc=1792 ctrl_pcm_alloc=4096 sync_basis=submission_wall_anchor playback_latency_unknown=1
+PREVIEW present-target ordinal=4 kind=normal au=6 source_pts_us=100100 source_interval_us=33367 target_us=66578922343 wall_before_us=66578922359 requested_us=0 tag_diag=returned_tag_matched_expected tag_order=unverified_for_pixels clock_origin=monotonic_wall_fallback playback_latency_unknown=1
+PLAY frame-path frame_next=4 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0
+PLAY begin-scene scanout=1 rc=0x00000000
+PLAY end-scene scanout=1 rc=0x00000000
+PLAY gpu-finish scanout=1 before-publish=1 path=direct_texture
+PLAY display set scanout=1 base=0x61300000 pitch=960 rc=0x00000000
+PLAY display wait-set rc=0x00000000
+PLAY display get requested=0x61300000 current=0x61300000 rc=0x00000000
+PLAY present-segments frame=4 path=direct_texture copy_us=31 draw_us=143 finish_us=2083 latch_us=5831 total_us=8105 clock_valid=1
+PLAY frame=4 scanout=1 shown=1 next_back=0
+PLAY frame-post frame=4 loop=0 kind=normal au=6 target_us=66578922343 wall_after_us=66578930608 late_us=8265 wait_us=20 requested_us=0 present_us=8159 tag_order=unverified_for_pixels clock_origin=monotonic_wall_fallback submitted_clock_only=1 played_claim=none
+AVAIL case=PREVIEW au=6 when=after rc=0x000A8C00
+FEED case=PREVIEW au=7 size=7045 in_pts=00000000:00004662 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=PREVIEW au=7 when=before rc=0x000A8C00
+DECODE case=PREVIEW kind=normal au=7 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=PREVIEW kind=normal au=7 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00002EEC tick=100/5994 ffr=0 tag_order=unverified_for_pixels
+OUT pixel case=PREVIEW kind=normal au=7 slot=0 audit=off phase=sync_loop changed=unknown
+AUDIO snapshot frame=4 ordinal=1 avail=0 failed=1 cancelled=0 worker_running=0 done=1 source_exhausted=0 drained=0 index=1 count=2403 loop_blocks=0 loop_aus=1 empty=0 dropped=0 pts_back=0 skip=0 discard=0 written_samples=0 written_us=0 anchor_valid=0 anchor_wall_us=0 anchor_written_samples=0 err_stage=13 err_result=4 err_native=0x00000400 err_errno=0 ctrl_valid=1 ctrl_wordLength=16 ctrl_maxEsSize=1792 ctrl_maxPcmSize=4096 ctrl_es_alloc=1792 ctrl_pcm_alloc=4096 sync_basis=submission_wall_anchor playback_latency_unknown=1
+PREVIEW present-target ordinal=5 kind=normal au=7 source_pts_us=133467 source_interval_us=33367 target_us=66578955710 wall_before_us=66578934501 requested_us=21209 tag_diag=returned_tag_matched_expected tag_order=unverified_for_pixels clock_origin=monotonic_wall_fallback playback_latency_unknown=1
+PLAY frame-path frame_next=5 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0
+PLAY begin-scene scanout=0 rc=0x00000000
+PLAY end-scene scanout=0 rc=0x00000000
+PLAY gpu-finish scanout=0 before-publish=1 path=direct_texture
+PLAY display set scanout=0 base=0x61100000 pitch=960 rc=0x00000000
+PLAY display wait-set rc=0x00000000
+PLAY display get requested=0x61100000 current=0x61100000 rc=0x00000000
+PLAY present-segments frame=5 path=direct_texture copy_us=34 draw_us=145 finish_us=2074 latch_us=5615 total_us=7884 clock_valid=1
+PLAY frame=5 scanout=0 shown=1 next_back=1
+PLAY frame-post frame=5 loop=0 kind=normal au=7 target_us=66578955710 wall_after_us=66578963945 late_us=8235 wait_us=21431 requested_us=21209 present_us=7938 tag_order=unverified_for_pixels clock_origin=monotonic_wall_fallback submitted_clock_only=1 played_claim=none
+AVAIL case=PREVIEW au=7 when=after rc=0x000A8C00
+AUDIO snapshot frame=5 ordinal=1 avail=0 failed=1 cancelled=0 worker_running=0 done=1 source_exhausted=0 drained=0 index=1 count=2403 loop_blocks=0 loop_aus=1 empty=0 dropped=0 pts_back=0 skip=0 discard=0 written_samples=0 written_us=0 anchor_valid=0 anchor_wall_us=0 anchor_written_samples=0 err_stage=13 err_result=4 err_native=0x00000400 err_errno=0 ctrl_valid=1 ctrl_wordLength=16 ctrl_maxEsSize=1792 ctrl_maxPcmSize=4096 ctrl_es_alloc=1792 ctrl_pcm_alloc=4096 sync_basis=submission_wall_anchor playback_latency_unknown=1
+PREVIEW present-target ordinal=6 kind=normal au=8 source_pts_us=166834 source_interval_us=33366 target_us=66578989077 wall_before_us=66578967759 requested_us=21318 tag_diag=returned_tag_matched_expected tag_order=unverified_for_pixels clock_origin=monotonic_wall_fallback playback_latency_unknown=1
+PLAY frame-path frame_next=6 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0
+PLAY begin-scene scanout=1 rc=0x00000000
+PLAY end-scene scanout=1 rc=0x00000000
+PLAY gpu-finish scanout=1 before-publish=1 path=direct_texture
+PLAY display set scanout=1 base=0x61300000 pitch=960 rc=0x00000000
+PLAY display wait-set rc=0x00000000
+PLAY display get requested=0x61300000 current=0x61300000 rc=0x00000000
+PLAY present-segments frame=6 path=direct_texture copy_us=33 draw_us=143 finish_us=2051 latch_us=5620 total_us=7864 clock_valid=1
+PLAY frame=6 scanout=1 shown=1 next_back=0
+PLAY frame-post frame=6 loop=0 kind=normal au=8 target_us=66578989077 wall_after_us=66578997305 late_us=8228 wait_us=21553 requested_us=21318 present_us=7918 tag_order=unverified_for_pixels clock_origin=monotonic_wall_fallback submitted_clock_only=1 played_claim=none
+AUDIO snapshot frame=6 ordinal=1 avail=0 failed=1 cancelled=0 worker_running=0 done=1 source_exhausted=0 drained=0 index=1 count=2403 loop_blocks=0 loop_aus=1 empty=0 dropped=0 pts_back=0 skip=0 discard=0 written_samples=0 written_us=0 anchor_valid=0 anchor_wall_us=0 anchor_written_samples=0 err_stage=13 err_result=4 err_native=0x00000400 err_errno=0 ctrl_valid=1 ctrl_wordLength=16 ctrl_maxEsSize=1792 ctrl_maxPcmSize=4096 ctrl_es_alloc=1792 ctrl_pcm_alloc=4096 sync_basis=submission_wall_anchor playback_latency_unknown=1
+PREVIEW present-target ordinal=7 kind=normal au=9 source_pts_us=200200 source_interval_us=33367 target_us=66579022443 wall_before_us=66579001121 requested_us=21322 tag_diag=returned_tag_matched_expected tag_order=unverified_for_pixels clock_origin=monotonic_wall_fallback playback_latency_unknown=1
+PLAY frame-path frame_next=7 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0
+PLAY begin-scene scanout=0 rc=0x00000000
+PLAY end-scene scanout=0 rc=0x00000000
+PLAY gpu-finish scanout=0 before-publish=1 path=direct_texture
+PLAY display set scanout=0 base=0x61100000 pitch=960 rc=0x00000000
+PLAY display wait-set rc=0x00000000
+PLAY display get requested=0x61100000 current=0x61100000 rc=0x00000000
+PLAY present-segments frame=7 path=direct_texture copy_us=32 draw_us=143 finish_us=2065 latch_us=5884 total_us=8139 clock_valid=1
+PLAY frame=7 scanout=0 shown=1 next_back=1
+PLAY frame-post frame=7 loop=0 kind=normal au=9 target_us=66579022443 wall_after_us=66579030710 late_us=8267 wait_us=21319 requested_us=21322 present_us=8195 tag_order=unverified_for_pixels clock_origin=monotonic_wall_fallback submitted_clock_only=1 played_claim=none
+AUDIO snapshot frame=7 ordinal=1 avail=0 failed=1 cancelled=0 worker_running=0 done=1 source_exhausted=0 drained=0 index=1 count=2403 loop_blocks=0 loop_aus=1 empty=0 dropped=0 pts_back=0 skip=0 discard=0 written_samples=0 written_us=0 anchor_valid=0 anchor_wall_us=0 anchor_written_samples=0 err_stage=13 err_result=4 err_native=0x00000400 err_errno=0 ctrl_valid=1 ctrl_wordLength=16 ctrl_maxEsSize=1792 ctrl_maxPcmSize=4096 ctrl_es_alloc=1792 ctrl_pcm_alloc=4096 sync_basis=submission_wall_anchor playback_latency_unknown=1
+PREVIEW present-target ordinal=8 kind=normal au=10 source_pts_us=233567 source_interval_us=33367 target_us=66579055810 wall_before_us=66579039171 requested_us=16639 tag_diag=returned_tag_matched_expected tag_order=unverified_for_pixels clock_origin=monotonic_wall_fallback playback_latency_unknown=1
+PLAY frame-path frame_next=8 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0
+PLAY begin-scene scanout=1 rc=0x00000000
+PLAY end-scene scanout=1 rc=0x00000000
+PLAY gpu-finish scanout=1 before-publish=1 path=direct_texture
+PLAY display set scanout=1 base=0x61300000 pitch=960 rc=0x00000000
+PLAY display wait-set rc=0x00000000
+PLAY display get requested=0x61300000 current=0x61300000 rc=0x00000000
+PLAY present-segments frame=8 path=direct_texture copy_us=33 draw_us=145 finish_us=2062 latch_us=5496 total_us=7754 clock_valid=1
+PLAY frame=8 scanout=1 shown=1 next_back=0
+PLAY frame-post frame=8 loop=0 kind=normal au=10 target_us=66579055810 wall_after_us=66579064044 late_us=8234 wait_us=16985 requested_us=16639 present_us=7810 tag_order=unverified_for_pixels clock_origin=monotonic_wall_fallback submitted_clock_only=1 played_claim=none
+FEED case=PREVIEW au=64 size=9787 in_pts=00000000:0002E305 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=PREVIEW au=64 when=before rc=0x000A8C00
+DECODE case=PREVIEW kind=normal au=64 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=PREVIEW kind=normal au=64 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0002EEC0 tick=100/5994 ffr=0 tag_order=unverified_for_pixels
+OUT pixel case=PREVIEW kind=normal au=64 slot=0 audit=off phase=sync_loop changed=unknown
+AVAIL case=PREVIEW au=64 when=after rc=0x000A8C00
+HEARTBEAT case=PREVIEW au=64 out=62 normal=62 zero=0 stop=0 stream_complete=1 elapsed_us=2039156
+PLAY frame-path frame_next=64 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0
+PLAY begin-scene scanout=1 rc=0x00000000
+PLAY end-scene scanout=1 rc=0x00000000
+PLAY gpu-finish scanout=1 before-publish=1 path=direct_texture
+PLAY display set scanout=1 base=0x61300000 pitch=960 rc=0x00000000
+PLAY display wait-set rc=0x00000000
+PLAY display get requested=0x61300000 current=0x61300000 rc=0x00000000
+PLAY present-segments frame=64 path=direct_texture copy_us=36 draw_us=141 finish_us=2185 latch_us=5496 total_us=7875 clock_valid=1
+PLAY present-segments-64 frame=64 frames=64 copy_us=952 draw_us=8368 finish_us=137839 latch_us=379702 total_us=527120 avg_copy_us=14 avg_draw_us=130 avg_finish_us=2153 avg_latch_us=5932 avg_total_us=8236 clock_valid=1 sync_claim=none fps_claim=none
+PLAY frame=64 scanout=1 shown=1 next_back=0
+PREVIEW timing frames=64 video_decode_us=182213 present_us=527974 wait_us=1179113 requested_us=1168072 feed_wall_us=2072291 log_flush_us=8378 log_flushes=1 unaccounted_us=182991 avg_decode_us=2847 avg_present_us=8249 avg_wait_us=18423 late_frames=64 worst_late_us=58294 anchor_pts_diff_max_us=0 anchor_diff_valid_frames=0 audio_blocks=0 audio_aus=1 wait_actual=1 components_decode_present_wait_exclusive=1 log_flush_not_subtracted=1 feed_wall_scope=this_feed_wait_log_decode_present unaccounted_scope=this_feed_other_overhead sync_basis=submission_wall_anchor playback_latency_unknown=1 fps_claim=none
+AUDIO snapshot frame=64 ordinal=1 avail=0 failed=1 cancelled=0 worker_running=0 done=1 source_exhausted=0 drained=0 index=1 count=2403 loop_blocks=0 loop_aus=1 empty=0 dropped=0 pts_back=0 skip=0 discard=0 written_samples=0 written_us=0 anchor_valid=0 anchor_wall_us=0 anchor_written_samples=0 err_stage=13 err_result=4 err_native=0x00000400 err_errno=0 ctrl_valid=1 ctrl_wordLength=16 ctrl_maxEsSize=1792 ctrl_maxPcmSize=4096 ctrl_es_alloc=1792 ctrl_pcm_alloc=4096 sync_basis=submission_wall_anchor playback_latency_unknown=1
+PREVIEW present-target ordinal=65 kind=normal au=67 source_pts_us=2135469 source_interval_us=33367 target_us=66580957712 wall_before_us=66580936626 requested_us=21086 tag_diag=returned_tag_matched_expected tag_order=unverified_for_pixels clock_origin=monotonic_wall_fallback playback_latency_unknown=1
+PLAY frame-post frame=65 loop=0 kind=normal au=67 target_us=66580957712 wall_after_us=66580965865 late_us=8153 wait_us=21085 requested_us=21086 present_us=8072 tag_order=unverified_for_pixels clock_origin=monotonic_wall_fallback submitted_clock_only=1 played_claim=none
+FEED case=PREVIEW au=128 size=27180 in_pts=00000000:0005DD80 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=PREVIEW au=128 when=before rc=0x000A8C00
+DECODE case=PREVIEW kind=normal au=128 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=PREVIEW kind=normal au=128 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0005A2D9 tick=100/5994 ffr=0 tag_order=unverified_for_pixels
+OUT pixel case=PREVIEW kind=normal au=128 slot=0 audit=off phase=sync_loop changed=unknown
+AVAIL case=PREVIEW au=128 when=after rc=0x000A8C00
+HEARTBEAT case=PREVIEW au=128 out=126 normal=126 zero=0 stop=0 stream_complete=1 elapsed_us=4174614
+PLAY frame-path frame_next=128 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0
+PLAY begin-scene scanout=1 rc=0x00000000
+PLAY end-scene scanout=1 rc=0x00000000
+PLAY gpu-finish scanout=1 before-publish=1 path=direct_texture
+PLAY display set scanout=1 base=0x61300000 pitch=960 rc=0x00000000
+PLAY display wait-set rc=0x00000000
+PLAY display get requested=0x61300000 current=0x61300000 rc=0x00000000
+PLAY present-segments frame=128 path=direct_texture copy_us=36 draw_us=144 finish_us=2178 latch_us=5583 total_us=7959 clock_valid=1
+PLAY present-segments-64 frame=128 frames=128 copy_us=1136 draw_us=15847 finish_us=279257 latch_us=739912 total_us=1036556 avg_copy_us=8 avg_draw_us=123 avg_finish_us=2181 avg_latch_us=5780 avg_total_us=8098 clock_valid=1 sync_claim=none fps_claim=none
+PLAY frame=128 scanout=1 shown=1 next_back=0
+PREVIEW timing frames=128 video_decode_us=335024 present_us=1037846 wait_us=2430748 requested_us=2407684 feed_wall_us=4207577 log_flush_us=15060 log_flushes=2 unaccounted_us=403959 avg_decode_us=2617 avg_present_us=8108 avg_wait_us=18990 late_frames=128 worst_late_us=58294 anchor_pts_diff_max_us=0 anchor_diff_valid_frames=0 audio_blocks=0 audio_aus=1 wait_actual=1 components_decode_present_wait_exclusive=1 log_flush_not_subtracted=1 feed_wall_scope=this_feed_wait_log_decode_present unaccounted_scope=this_feed_other_overhead sync_basis=submission_wall_anchor playback_latency_unknown=1 fps_claim=none
+AUDIO snapshot frame=128 ordinal=1 avail=0 failed=1 cancelled=0 worker_running=0 done=1 source_exhausted=0 drained=0 index=1 count=2403 loop_blocks=0 loop_aus=1 empty=0 dropped=0 pts_back=0 skip=0 discard=0 written_samples=0 written_us=0 anchor_valid=0 anchor_wall_us=0 anchor_written_samples=0 err_stage=13 err_result=4 err_native=0x00000400 err_errno=0 ctrl_valid=1 ctrl_wordLength=16 ctrl_maxEsSize=1792 ctrl_maxPcmSize=4096 ctrl_es_alloc=1792 ctrl_pcm_alloc=4096 sync_basis=submission_wall_anchor playback_latency_unknown=1
+PREVIEW present-target ordinal=129 kind=normal au=131 source_pts_us=4270938 source_interval_us=33366 target_us=66583093181 wall_before_us=66583076639 requested_us=16542 tag_diag=returned_tag_matched_expected tag_order=unverified_for_pixels clock_origin=monotonic_wall_fallback playback_latency_unknown=1
+PLAY frame-post frame=129 loop=0 kind=normal au=131 target_us=66583093181 wall_after_us=66583101331 late_us=8150 wait_us=16608 requested_us=16542 present_us=8001 tag_order=unverified_for_pixels clock_origin=monotonic_wall_fallback submitted_clock_only=1 played_claim=none
+FEED case=PREVIEW au=192 size=17815 in_pts=00000000:0008C085 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=PREVIEW au=192 when=before rc=0x000A8C00
+DECODE case=PREVIEW kind=normal au=192 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=PREVIEW kind=normal au=192 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0008CC40 tick=100/5994 ffr=0 tag_order=unverified_for_pixels
+OUT pixel case=PREVIEW kind=normal au=192 slot=0 audit=off phase=sync_loop changed=unknown
+AVAIL case=PREVIEW au=192 when=after rc=0x000A8C00
+HEARTBEAT case=PREVIEW au=192 out=190 normal=190 zero=0 stop=0 stream_complete=1 elapsed_us=6310113
+PLAY frame-path frame_next=192 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0
+PLAY begin-scene scanout=1 rc=0x00000000
+PLAY end-scene scanout=1 rc=0x00000000
+PLAY gpu-finish scanout=1 before-publish=1 path=direct_texture
+PLAY display set scanout=1 base=0x61300000 pitch=960 rc=0x00000000
+PLAY display wait-set rc=0x00000000
+PLAY display get requested=0x61300000 current=0x61300000 rc=0x00000000
+PLAY present-segments frame=192 path=direct_texture copy_us=36 draw_us=143 finish_us=2068 latch_us=5616 total_us=7880 clock_valid=1
+PLAY present-segments-64 frame=192 frames=192 copy_us=1327 draw_us=23389 finish_us=413522 latch_us=1106997 total_us=1545787 avg_copy_us=6 avg_draw_us=121 avg_finish_us=2153 avg_latch_us=5765 avg_total_us=8050 clock_valid=1 sync_claim=none fps_claim=none
+PLAY frame=192 scanout=1 shown=1 next_back=0
+PREVIEW timing frames=192 video_decode_us=488659 present_us=1547516 wait_us=3650056 requested_us=3614787 feed_wall_us=6342856 log_flush_us=21731 log_flushes=3 unaccounted_us=656625 avg_decode_us=2545 avg_present_us=8059 avg_wait_us=19010 late_frames=192 worst_late_us=58294 anchor_pts_diff_max_us=0 anchor_diff_valid_frames=0 audio_blocks=0 audio_aus=1 wait_actual=1 components_decode_present_wait_exclusive=1 log_flush_not_subtracted=1 feed_wall_scope=this_feed_wait_log_decode_present unaccounted_scope=this_feed_other_overhead sync_basis=submission_wall_anchor playback_latency_unknown=1 fps_claim=none
+AUDIO snapshot frame=192 ordinal=1 avail=0 failed=1 cancelled=0 worker_running=0 done=1 source_exhausted=0 drained=0 index=1 count=2403 loop_blocks=0 loop_aus=1 empty=0 dropped=0 pts_back=0 skip=0 discard=0 written_samples=0 written_us=0 anchor_valid=0 anchor_wall_us=0 anchor_written_samples=0 err_stage=13 err_result=4 err_native=0x00000400 err_errno=0 ctrl_valid=1 ctrl_wordLength=16 ctrl_maxEsSize=1792 ctrl_maxPcmSize=4096 ctrl_es_alloc=1792 ctrl_pcm_alloc=4096 sync_basis=submission_wall_anchor playback_latency_unknown=1
+PREVIEW present-target ordinal=193 kind=normal au=195 source_pts_us=6406406 source_interval_us=33367 target_us=66585228649 wall_before_us=66585207516 requested_us=21133 tag_diag=returned_tag_matched_expected tag_order=unverified_for_pixels clock_origin=monotonic_wall_fallback playback_latency_unknown=1
+PLAY frame-post frame=193 loop=0 kind=normal au=195 target_us=66585228649 wall_after_us=66585236795 late_us=8146 wait_us=21485 requested_us=21133 present_us=7683 tag_order=unverified_for_pixels clock_origin=monotonic_wall_fallback submitted_clock_only=1 played_claim=none
+FEED case=PREVIEW au=256 size=20206 in_pts=00000000:000BDE31 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=PREVIEW au=256 when=before rc=0x000A8C00
+DECODE case=PREVIEW kind=normal au=256 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=PREVIEW kind=normal au=256 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000B97CF tick=100/5994 ffr=0 tag_order=unverified_for_pixels
+OUT pixel case=PREVIEW kind=normal au=256 slot=0 audit=off phase=sync_loop changed=unknown
+AVAIL case=PREVIEW au=256 when=after rc=0x000A8C00
+HEARTBEAT case=PREVIEW au=256 out=254 normal=254 zero=0 stop=0 stream_complete=1 elapsed_us=8445542
+PLAY frame-path frame_next=256 path=direct_texture payload=0x71101000 bytes=2088960 gpu_map=READ staging_copy_bytes=0
+PLAY begin-scene scanout=1 rc=0x00000000
+PLAY end-scene scanout=1 rc=0x00000000
+PLAY gpu-finish scanout=1 before-publish=1 path=direct_texture
+PLAY display set scanout=1 base=0x61300000 pitch=960 rc=0x00000000
+PLAY display wait-set rc=0x00000000
+PLAY display get requested=0x61300000 current=0x61300000 rc=0x00000000
+PLAY present-segments frame=256 path=direct_texture copy_us=36 draw_us=142 finish_us=2076 latch_us=5676 total_us=7946 clock_valid=1
+PLAY present-segments-64 frame=256 frames=256 copy_us=1515 draw_us=30887 finish_us=547085 latch_us=1474387 total_us=2054570 avg_copy_us=5 avg_draw_us=120 avg_finish_us=2137 avg_latch_us=5759 avg_total_us=8025 clock_valid=1 sync_claim=none fps_claim=none
+PLAY frame=256 scanout=1 shown=1 next_back=0
+PREVIEW timing frames=256 video_decode_us=641946 present_us=2056743 wait_us=4871280 requested_us=4823621 feed_wall_us=8478128 log_flush_us=27962 log_flushes=4 unaccounted_us=908159 avg_decode_us=2507 avg_present_us=8034 avg_wait_us=19028 late_frames=256 worst_late_us=58294 anchor_pts_diff_max_us=0 anchor_diff_valid_frames=0 audio_blocks=0 audio_aus=1 wait_actual=1 components_decode_present_wait_exclusive=1 log_flush_not_subtracted=1 feed_wall_scope=this_feed_wait_log_decode_present unaccounted_scope=this_feed_other_overhead sync_basis=submission_wall_anchor playback_latency_unknown=1 fps_claim=none
+AUDIO snapshot frame=256 ordinal=1 avail=0 failed=1 cancelled=0 worker_running=0 done=1 source_exhausted=0 drained=0 index=1 count=2403 loop_blocks=0 loop_aus=1 empty=0 dropped=0 pts_back=0 skip=0 discard=0 written_samples=0 written_us=0 anchor_valid=0 anchor_wall_us=0 anchor_written_samples=0 err_stage=13 err_result=4 err_native=0x00000400 err_errno=0 ctrl_valid=1 ctrl_wordLength=16 ctrl_maxEsSize=1792 ctrl_maxPcmSize=4096 ctrl_es_alloc=1792 ctrl_pcm_alloc=4096 sync_basis=submission_wall_anchor playback_latency_unknown=1
+PREVIEW present-target ordinal=257 kind=normal au=259 source_pts_us=8541875 source_interval_us=33367 target_us=66587364118 wall_before_us=66587342936 requested_us=21182 tag_diag=returned_tag_matched_expected tag_order=unverified_for_pixels clock_origin=monotonic_wall_fallback playback_latency_unknown=1
+PREVIEW START normal_cancel=1 sdk_error=0 stop=1
+PLAY finish gpu_idle=1 frames=256
+PLAY present-segments-summary why=loop-finish frames=256 presents=256 copy_us=1515 draw_us=30887 finish_us=547085 latch_us=1474387 total_us=2054570 avg_copy_us=5 avg_draw_us=120 avg_finish_us=2137 avg_latch_us=5759 avg_total_us=8025 clock_failed=0 sync_claim=none fps_claim=none
+CLEAN begin case=PREVIEW why=preview-cancel library_owned=1 decoder_created=1 dpb_owned=1 out0_owned=1 out1_owned=0
+CLEAN delete case=PREVIEW handle=1 rc=0x00000000
+CLEAN term case=PREVIEW rc=0x00000000
+PLAY direct-release gpu-finish payload=0x71101000 finish=void before-unmap=1
+PLAY direct-unmap why=release_payload index=0 payload=0x71101000 bytes=2088960 rc=0x00000000 retained=0
+MEM payload-release case=PREVIEW slot=0 payload=0x71101000 rc=0 last_sdk_rc=0x00000000 before_free=1
+MEM free tag=out0 uid=1073807683 owned_before=1 rc=0x00000000
+MEM free tag=dpb uid=1073807681 owned_before=1 rc=0x00000000
+CLEAN end case=PREVIEW clean=1 library_owned=0 decoder_created=0 dpb_owned=0 out0_owned=0 out1_owned=0
+PLAY finish gpu_idle=1 frames=256
+PLAY shutdown reason=START-normal-cancel gpu_finished=1
+PLAY shutdown gpu-finish before-unmap=1 ctx=0x810AF000
+PLAY direct-unmap-summary mapped_at_shutdown=0 retained=0 no_lcd_withdraw_claim=1
+PLAY retained_to_process_exit scanout0_uid=1073807647 scanout1_uid=1073807649 scanout_mapped=1/1 context_borrowed=1 ctx=0x810AF000 staging_uid=1073807651 staging_mapped=1 verts_uid=1073807653 ubuf_uid=1073807657 vusse_uid=1073807659 fusse_uid=1073807661 depth_uid=1073807667 depth_mapped=1 prog_uid=1073807665 prog_mapped=1 direct_maps=0 depth_real=1 patcher=0x810D0000 rt=0x0000001F not_freed=1 no_lcd_withdraw_claim=1
+PLAY retained-owned scanout0=1 scanout1=1 staging=1 verts=1 indices=1 ubuf=1 vusse=1 fusse=1 host=1 depth=1 prog=1
+AUDIO cancel why=preview-START-cancel stop_new=1 drain=skipped cancel_drain=0 no_fake_completion=1 owner_retained=1
+AUDIO join why=cancel errno=0 thread_stopped=1
+AUDIO cancel done why=preview-START-cancel drained=0 written_samples=0 written_us=0 dropped_blocks=0 store_retained=1 port_retained=1 aac_retained=1
+PREVIEW stop outcome=0 loops=0 frames=256 tagged=256 fallback=0 cancel=1 cancelled=1 measure_fail=0 ctrl_rc=0x00000000 gpu_rc=0x00000000 audio_available=0 audio_written_samples=0 audio_written_us=0 audio_blocks=0 audio_aus=1 tag_order=unverified_for_pixels sync_basis=submission_wall_anchor playback_latency_unknown=1 next=abc_measure
+PHASE sync_loop_done outcome=0 cancelled=1 next=abc_measure display=off abc_display=measure_only cancel_continues_abc=1
+MATRIX matrix_display=off phase=abc reason=display_only_in_sync_loop presenter=off_no_abc_present no_fake_draw=1 abc_measure_only=1
+CASE begin case=A cap=1 zero_au=0
+CASE init case=A rc=0x00000000 size=20 h=960 v=544 refs=4 streams=1
+CASE query case=A rc=0x00000000 frameMemSize=8388608
+MEM alloc tag=dpb name=mhgu_avc_dpb type=0x0D808060 size=8388608 uid=1073807693 rc=0x4001014D
+MEM base tag=dpb uid=1073807693 rc=0x00000000 base=0x70900000
+CASE create case=A rc=0x00000000 handle=1 frameBuf=0x70900000/8388608
+MEM alloc tag=out0 name=mhgu_avc_out0 type=0x0D808060 size=2097152 uid=1073807695 rc=0x4001014F
+MEM base tag=out0 uid=1073807695 rc=0x00000000 base=0x71100000
+FEED case=A au=0 size=953 in_pts=00000000:00000000 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=0 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=0 rc=0x00000000 numOut=0 numElm=1
+AVAIL case=A au=0 when=after rc=0x000A8C00
+HEARTBEAT case=A au=0 out=0 normal=0 zero=0 stop=0 stream_complete=1 elapsed_us=31928
+FEED case=A au=1 size=1329 in_pts=00000000:00000BBB dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=1 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=1 rc=0x00000000 numOut=0 numElm=1
+AVAIL case=A au=1 when=after rc=0x000A8C00
+FEED case=A au=2 size=2386 in_pts=00000000:00001775 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=2 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=2 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=2 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00000000 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=2 slot=0 changed=522240 first=0 digest=0xE98D6995
+AVAIL case=A au=2 when=after rc=0x000A8C00
+FEED case=A au=3 size=5591 in_pts=00000000:00002331 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=3 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=3 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=3 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00000BBB tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=3 slot=0 changed=522240 first=0 digest=0x6B8A65DF
+AVAIL case=A au=3 when=after rc=0x000A8C00
+FEED case=A au=4 size=5197 in_pts=00000000:00002EEC dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=4 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=4 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=4 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00001775 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=4 slot=0 changed=522240 first=0 digest=0x8D9BC220
+AVAIL case=A au=4 when=after rc=0x000A8C00
+FEED case=A au=5 size=8215 in_pts=00000000:00003AA7 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=5 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=5 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=5 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00002331 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=5 slot=0 changed=522240 first=0 digest=0x454F4A43
+AVAIL case=A au=5 when=after rc=0x000A8C00
+FEED case=A au=6 size=9530 in_pts=00000000:00005DD8 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=6 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=6 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=6 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00002EEC tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=6 slot=0 changed=522240 first=0 digest=0x23464E19
+AVAIL case=A au=6 when=after rc=0x000A8C00
+FEED case=A au=7 size=7045 in_pts=00000000:00004662 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=7 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=7 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=7 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00003AA7 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=7 slot=0 changed=522240 first=0 digest=0xDF4A433C
+AVAIL case=A au=7 when=after rc=0x000A8C00
+FEED case=A au=8 size=6067 in_pts=00000000:0000521D dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=8 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=8 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=8 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00005DD8 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=8 slot=0 changed=522240 first=0 digest=0x9194E099
+AVAIL case=A au=8 when=after rc=0x000A8C00
+FEED case=A au=9 size=11993 in_pts=00000000:00008CC4 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=9 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=9 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=9 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00004662 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=9 slot=0 changed=522240 first=0 digest=0x5F452C0A
+AVAIL case=A au=9 when=after rc=0x000A8C00
+FEED case=A au=10 size=10221 in_pts=00000000:0000754E dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=10 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=10 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=10 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0000521D tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=10 slot=0 changed=522240 first=0 digest=0xB34412F8
+AVAIL case=A au=10 when=after rc=0x000A8C00
+FEED case=A au=11 size=7066 in_pts=00000000:00006993 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=11 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=11 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=11 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00008CC4 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=11 slot=0 changed=522240 first=0 digest=0xF186AC3E
+AVAIL case=A au=11 when=after rc=0x000A8C00
+FEED case=A au=12 size=8126 in_pts=00000000:00008109 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=12 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=12 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=12 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0000754E tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=12 slot=0 changed=522240 first=0 digest=0x0B4ABFBB
+AVAIL case=A au=12 when=after rc=0x000A8C00
+FEED case=A au=13 size=13155 in_pts=00000000:0000BBB0 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=13 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=13 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=13 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00006993 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=13 slot=0 changed=522240 first=0 digest=0x659276E4
+AVAIL case=A au=13 when=after rc=0x000A8C00
+FEED case=A au=14 size=11915 in_pts=00000000:0000A43A dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=14 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=14 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=14 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00008109 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=14 slot=0 changed=522240 first=0 digest=0xB5D3FFD9
+AVAIL case=A au=14 when=after rc=0x000A8C00
+FEED case=A au=15 size=9174 in_pts=00000000:0000987F dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=15 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=15 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=15 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0000BBB0 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=15 slot=0 changed=522240 first=0 digest=0x624699C4
+AVAIL case=A au=15 when=after rc=0x000A8C00
+FEED case=A au=16 size=9810 in_pts=00000000:0000AFF5 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=16 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=16 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=16 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0000A43A tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=16 slot=0 changed=522240 first=0 digest=0x9BAA88A1
+AVAIL case=A au=16 when=after rc=0x000A8C00
+FEED case=A au=17 size=16023 in_pts=00000000:0000EA9C dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=17 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=17 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=17 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0000987F tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=17 slot=0 changed=522240 first=0 digest=0x7906C5C3
+AVAIL case=A au=17 when=after rc=0x000A8C00
+FEED case=A au=18 size=13769 in_pts=00000000:0000D326 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=18 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=18 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=18 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0000AFF5 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=18 slot=0 changed=522240 first=0 digest=0x9D532DD9
+AVAIL case=A au=18 when=after rc=0x000A8C00
+FEED case=A au=19 size=9570 in_pts=00000000:0000C76B dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=19 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=19 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=19 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0000EA9C tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=19 slot=0 changed=522240 first=0 digest=0x52187800
+AVAIL case=A au=19 when=after rc=0x000A8C00
+FEED case=A au=20 size=10466 in_pts=00000000:0000DEE1 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=20 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=20 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=20 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0000D326 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=20 slot=0 changed=522240 first=0 digest=0x471C6139
+AVAIL case=A au=20 when=after rc=0x000A8C00
+FEED case=A au=21 size=15259 in_pts=00000000:00011988 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=21 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=21 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=21 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0000C76B tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=21 slot=0 changed=522240 first=0 digest=0x0BEAA4E4
+AVAIL case=A au=21 when=after rc=0x000A8C00
+FEED case=A au=22 size=12488 in_pts=00000000:00010212 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=22 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=22 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=22 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0000DEE1 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=22 slot=0 changed=522240 first=0 digest=0x6882075D
+AVAIL case=A au=22 when=after rc=0x000A8C00
+FEED case=A au=23 size=9079 in_pts=00000000:0000F657 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=23 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=23 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=23 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00011988 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=23 slot=0 changed=522240 first=0 digest=0xD63AD9BF
+AVAIL case=A au=23 when=after rc=0x000A8C00
+FEED case=A au=24 size=8803 in_pts=00000000:00010DCD dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=24 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=24 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=24 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00010212 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=24 slot=0 changed=522240 first=0 digest=0x398ECD3C
+AVAIL case=A au=24 when=after rc=0x000A8C00
+FEED case=A au=25 size=17281 in_pts=00000000:00014874 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=25 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=25 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=25 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0000F657 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=25 slot=0 changed=522240 first=0 digest=0x4201F51F
+AVAIL case=A au=25 when=after rc=0x000A8C00
+FEED case=A au=26 size=13561 in_pts=00000000:000130FE dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=26 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=26 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=26 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00010DCD tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=26 slot=0 changed=522240 first=0 digest=0x639E9778
+AVAIL case=A au=26 when=after rc=0x000A8C00
+FEED case=A au=27 size=9339 in_pts=00000000:00012543 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=27 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=27 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=27 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00014874 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=27 slot=0 changed=522240 first=0 digest=0xD5E13BCC
+AVAIL case=A au=27 when=after rc=0x000A8C00
+FEED case=A au=28 size=10397 in_pts=00000000:00013CB9 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=28 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=28 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=28 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000130FE tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=28 slot=0 changed=522240 first=0 digest=0xAE4141C7
+AVAIL case=A au=28 when=after rc=0x000A8C00
+FEED case=A au=29 size=22014 in_pts=00000000:00017760 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=29 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=29 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=29 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00012543 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=29 slot=0 changed=522240 first=0 digest=0xD470D9A5
+AVAIL case=A au=29 when=after rc=0x000A8C00
+FEED case=A au=30 size=13853 in_pts=00000000:00015FEA dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=30 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=30 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=30 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00013CB9 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=30 slot=0 changed=522240 first=0 digest=0xE2A64186
+AVAIL case=A au=30 when=after rc=0x000A8C00
+FEED case=A au=31 size=10993 in_pts=00000000:0001542F dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=31 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=31 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=31 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00017760 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=31 slot=0 changed=522240 first=0 digest=0x84F37DA7
+AVAIL case=A au=31 when=after rc=0x000A8C00
+FEED case=A au=32 size=9302 in_pts=00000000:00016BA5 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=32 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=32 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=32 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00015FEA tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=32 slot=0 changed=522240 first=0 digest=0x43D7BB19
+AVAIL case=A au=32 when=after rc=0x000A8C00
+HEARTBEAT case=A au=32 out=31 normal=31 zero=0 stop=0 stream_complete=1 elapsed_us=1779894
+FEED case=A au=33 size=20711 in_pts=00000000:0001A64C dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=33 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=33 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=33 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0001542F tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=33 slot=0 changed=522240 first=0 digest=0x95B23ED4
+AVAIL case=A au=33 when=after rc=0x000A8C00
+FEED case=A au=34 size=14457 in_pts=00000000:00018ED6 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=34 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=34 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=34 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00016BA5 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=34 slot=0 changed=522240 first=0 digest=0x6CC4D9B0
+AVAIL case=A au=34 when=after rc=0x000A8C00
+FEED case=A au=35 size=9722 in_pts=00000000:0001831B dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=35 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=35 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=35 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0001A64C tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=35 slot=0 changed=522240 first=0 digest=0xE999E9EC
+AVAIL case=A au=35 when=after rc=0x000A8C00
+FEED case=A au=36 size=10329 in_pts=00000000:00019A91 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=36 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=36 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=36 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00018ED6 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=36 slot=0 changed=522240 first=0 digest=0xDED36D56
+AVAIL case=A au=36 when=after rc=0x000A8C00
+FEED case=A au=37 size=22437 in_pts=00000000:0001D538 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=37 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=37 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=37 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0001831B tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=37 slot=0 changed=522240 first=0 digest=0x88600EDA
+AVAIL case=A au=37 when=after rc=0x000A8C00
+FEED case=A au=38 size=16539 in_pts=00000000:0001BDC2 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=38 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=38 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=38 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00019A91 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=38 slot=0 changed=522240 first=0 digest=0x9E598A3F
+AVAIL case=A au=38 when=after rc=0x000A8C00
+FEED case=A au=39 size=12022 in_pts=00000000:0001B207 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=39 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=39 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=39 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0001D538 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=39 slot=0 changed=522240 first=0 digest=0x427C3C95
+AVAIL case=A au=39 when=after rc=0x000A8C00
+FEED case=A au=40 size=11840 in_pts=00000000:0001C97D dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=40 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=40 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=40 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0001BDC2 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=40 slot=0 changed=522240 first=0 digest=0xB03DF17D
+AVAIL case=A au=40 when=after rc=0x000A8C00
+FEED case=A au=41 size=21461 in_pts=00000000:00020424 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=41 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=41 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=41 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0001B207 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=41 slot=0 changed=522240 first=0 digest=0x80404F1A
+AVAIL case=A au=41 when=after rc=0x000A8C00
+FEED case=A au=42 size=17009 in_pts=00000000:0001ECAE dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=42 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=42 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=42 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0001C97D tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=42 slot=0 changed=522240 first=0 digest=0x84CF077B
+AVAIL case=A au=42 when=after rc=0x000A8C00
+FEED case=A au=43 size=11834 in_pts=00000000:0001E0F3 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=43 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=43 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=43 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00020424 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=43 slot=0 changed=522240 first=0 digest=0x155DA5BA
+AVAIL case=A au=43 when=after rc=0x000A8C00
+FEED case=A au=44 size=12017 in_pts=00000000:0001F869 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=44 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=44 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=44 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0001ECAE tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=44 slot=0 changed=522240 first=0 digest=0x4FC62F07
+AVAIL case=A au=44 when=after rc=0x000A8C00
+FEED case=A au=45 size=22577 in_pts=00000000:00023310 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=45 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=45 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=45 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0001E0F3 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=45 slot=0 changed=522240 first=0 digest=0x65A40534
+AVAIL case=A au=45 when=after rc=0x000A8C00
+FEED case=A au=46 size=16490 in_pts=00000000:00021B9A dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=46 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=46 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=46 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0001F869 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=46 slot=0 changed=522240 first=0 digest=0x0152B512
+AVAIL case=A au=46 when=after rc=0x000A8C00
+FEED case=A au=47 size=11954 in_pts=00000000:00020FDF dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=47 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=47 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=47 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00023310 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=47 slot=0 changed=522240 first=0 digest=0x60861BF9
+AVAIL case=A au=47 when=after rc=0x000A8C00
+FEED case=A au=48 size=14105 in_pts=00000000:00022755 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=48 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=48 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=48 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00021B9A tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=48 slot=0 changed=522240 first=0 digest=0x27E6B603
+AVAIL case=A au=48 when=after rc=0x000A8C00
+FEED case=A au=49 size=23165 in_pts=00000000:000261FC dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=49 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=49 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=49 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00020FDF tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=49 slot=0 changed=522240 first=0 digest=0xD83B02C8
+AVAIL case=A au=49 when=after rc=0x000A8C00
+FEED case=A au=50 size=14724 in_pts=00000000:00024A86 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=50 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=50 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=50 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00022755 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=50 slot=0 changed=522240 first=0 digest=0xC46ABD8A
+AVAIL case=A au=50 when=after rc=0x000A8C00
+FEED case=A au=51 size=11829 in_pts=00000000:00023ECB dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=51 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=51 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=51 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000261FC tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=51 slot=0 changed=522240 first=0 digest=0x4F0C8BC9
+AVAIL case=A au=51 when=after rc=0x000A8C00
+FEED case=A au=52 size=10163 in_pts=00000000:00025641 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=52 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=52 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=52 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00024A86 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=52 slot=0 changed=522240 first=0 digest=0x3B0F251C
+AVAIL case=A au=52 when=after rc=0x000A8C00
+FEED case=A au=53 size=22399 in_pts=00000000:000290E8 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=53 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=53 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=53 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00023ECB tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=53 slot=0 changed=522240 first=0 digest=0x5C6CAD43
+AVAIL case=A au=53 when=after rc=0x000A8C00
+FEED case=A au=54 size=14335 in_pts=00000000:00027972 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=54 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=54 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=54 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00025641 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=54 slot=0 changed=522240 first=0 digest=0x1A5B430C
+AVAIL case=A au=54 when=after rc=0x000A8C00
+FEED case=A au=55 size=9732 in_pts=00000000:00026DB7 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=55 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=55 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=55 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000290E8 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=55 slot=0 changed=522240 first=0 digest=0xE91A82E4
+AVAIL case=A au=55 when=after rc=0x000A8C00
+FEED case=A au=56 size=10156 in_pts=00000000:0002852D dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=56 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=56 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=56 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00027972 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=56 slot=0 changed=522240 first=0 digest=0x0010A15E
+AVAIL case=A au=56 when=after rc=0x000A8C00
+FEED case=A au=57 size=19501 in_pts=00000000:0002BFD4 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=57 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=57 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=57 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00026DB7 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=57 slot=0 changed=522240 first=0 digest=0x236AC56A
+AVAIL case=A au=57 when=after rc=0x000A8C00
+FEED case=A au=58 size=14365 in_pts=00000000:0002A85E dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=58 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=58 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=58 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0002852D tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=58 slot=0 changed=522240 first=0 digest=0x9B267A7C
+AVAIL case=A au=58 when=after rc=0x000A8C00
+FEED case=A au=59 size=9713 in_pts=00000000:00029CA3 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=59 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=59 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=59 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0002BFD4 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=59 slot=0 changed=522240 first=0 digest=0x200D938D
+AVAIL case=A au=59 when=after rc=0x000A8C00
+FEED case=A au=60 size=9745 in_pts=00000000:0002B419 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=60 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=60 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=60 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0002A85E tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=60 slot=0 changed=522240 first=0 digest=0x069F2A4D
+AVAIL case=A au=60 when=after rc=0x000A8C00
+FEED case=A au=61 size=21046 in_pts=00000000:0002EEC0 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=61 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=61 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=61 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00029CA3 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=61 slot=0 changed=522240 first=0 digest=0xE4A0FDB8
+AVAIL case=A au=61 when=after rc=0x000A8C00
+FEED case=A au=62 size=12712 in_pts=00000000:0002D74A dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=62 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=62 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=62 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0002B419 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=62 slot=0 changed=522240 first=0 digest=0xA322777B
+AVAIL case=A au=62 when=after rc=0x000A8C00
+FEED case=A au=63 size=10146 in_pts=00000000:0002CB8F dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=63 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=63 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=63 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0002EEC0 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=63 slot=0 changed=522240 first=0 digest=0x74879742
+AVAIL case=A au=63 when=after rc=0x000A8C00
+FEED case=A au=64 size=9787 in_pts=00000000:0002E305 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=64 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=64 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=64 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0002D74A tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=64 slot=0 changed=522240 first=0 digest=0x91A68EFD
+AVAIL case=A au=64 when=after rc=0x000A8C00
+HEARTBEAT case=A au=64 out=63 normal=63 zero=0 stop=0 stream_complete=1 elapsed_us=3558215
+FEED case=A au=65 size=21106 in_pts=00000000:00031DAC dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=65 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=65 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=65 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0002CB8F tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=65 slot=0 changed=522240 first=0 digest=0xACC3A2ED
+AVAIL case=A au=65 when=after rc=0x000A8C00
+FEED case=A au=66 size=12542 in_pts=00000000:00030636 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=66 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=66 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=66 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0002E305 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=66 slot=0 changed=522240 first=0 digest=0xB19F6148
+AVAIL case=A au=66 when=after rc=0x000A8C00
+FEED case=A au=67 size=9306 in_pts=00000000:0002FA7B dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=67 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=67 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=67 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00031DAC tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=67 slot=0 changed=522240 first=0 digest=0x48FF8C2C
+AVAIL case=A au=67 when=after rc=0x000A8C00
+FEED case=A au=68 size=9729 in_pts=00000000:000311F1 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=68 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=68 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=68 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00030636 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=68 slot=0 changed=522240 first=0 digest=0xD15AAA4B
+AVAIL case=A au=68 when=after rc=0x000A8C00
+FEED case=A au=69 size=20116 in_pts=00000000:00034C98 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=69 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=69 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=69 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0002FA7B tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=69 slot=0 changed=522240 first=0 digest=0xEE0B79C6
+AVAIL case=A au=69 when=after rc=0x000A8C00
+FEED case=A au=70 size=13362 in_pts=00000000:00033522 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=70 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=70 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=70 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000311F1 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=70 slot=0 changed=522240 first=0 digest=0xB6FBB734
+AVAIL case=A au=70 when=after rc=0x000A8C00
+FEED case=A au=71 size=9886 in_pts=00000000:00032967 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=71 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=71 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=71 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00034C98 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=71 slot=0 changed=522240 first=0 digest=0x9324E110
+AVAIL case=A au=71 when=after rc=0x000A8C00
+FEED case=A au=72 size=10186 in_pts=00000000:000340DD dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=72 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=72 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=72 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00033522 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=72 slot=0 changed=522240 first=0 digest=0x9FEA8144
+AVAIL case=A au=72 when=after rc=0x000A8C00
+FEED case=A au=73 size=20146 in_pts=00000000:00037B84 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=73 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=73 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=73 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00032967 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=73 slot=0 changed=522240 first=0 digest=0xE5912761
+AVAIL case=A au=73 when=after rc=0x000A8C00
+FEED case=A au=74 size=14462 in_pts=00000000:0003640E dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=74 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=74 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=74 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000340DD tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=74 slot=0 changed=522240 first=0 digest=0xA30C8597
+AVAIL case=A au=74 when=after rc=0x000A8C00
+FEED case=A au=75 size=10443 in_pts=00000000:00035853 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=75 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=75 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=75 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00037B84 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=75 slot=0 changed=522240 first=0 digest=0xDE34962E
+AVAIL case=A au=75 when=after rc=0x000A8C00
+FEED case=A au=76 size=11217 in_pts=00000000:00036FC9 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=76 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=76 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=76 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0003640E tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=76 slot=0 changed=522240 first=0 digest=0x6287CF96
+AVAIL case=A au=76 when=after rc=0x000A8C00
+FEED case=A au=77 size=20925 in_pts=00000000:0003AA70 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=77 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=77 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=77 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00035853 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=77 slot=0 changed=522240 first=0 digest=0xB22040BB
+AVAIL case=A au=77 when=after rc=0x000A8C00
+FEED case=A au=78 size=15139 in_pts=00000000:000392FA dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=78 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=78 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=78 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00036FC9 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=78 slot=0 changed=522240 first=0 digest=0x56E6CF9F
+AVAIL case=A au=78 when=after rc=0x000A8C00
+FEED case=A au=79 size=13199 in_pts=00000000:0003873F dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=79 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=79 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=79 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0003AA70 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=79 slot=0 changed=522240 first=0 digest=0x3E521E68
+AVAIL case=A au=79 when=after rc=0x000A8C00
+FEED case=A au=80 size=11473 in_pts=00000000:00039EB5 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=80 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=80 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=80 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000392FA tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=80 slot=0 changed=522240 first=0 digest=0x3E8BF488
+AVAIL case=A au=80 when=after rc=0x000A8C00
+FEED case=A au=81 size=19222 in_pts=00000000:0003D95C dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=81 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=81 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=81 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0003873F tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=81 slot=0 changed=522240 first=0 digest=0x36226741
+AVAIL case=A au=81 when=after rc=0x000A8C00
+FEED case=A au=82 size=15411 in_pts=00000000:0003C1E6 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=82 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=82 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=82 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00039EB5 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=82 slot=0 changed=522240 first=0 digest=0x8DE5ACE0
+AVAIL case=A au=82 when=after rc=0x000A8C00
+FEED case=A au=83 size=11567 in_pts=00000000:0003B62B dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=83 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=83 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=83 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0003D95C tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=83 slot=0 changed=522240 first=0 digest=0x86FCB5AC
+AVAIL case=A au=83 when=after rc=0x000A8C00
+FEED case=A au=84 size=11752 in_pts=00000000:0003CDA1 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=84 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=84 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=84 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0003C1E6 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=84 slot=0 changed=522240 first=0 digest=0x6CC3400D
+AVAIL case=A au=84 when=after rc=0x000A8C00
+FEED case=A au=85 size=17188 in_pts=00000000:00040848 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=85 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=85 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=85 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0003B62B tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=85 slot=0 changed=522240 first=0 digest=0xCCE7D379
+AVAIL case=A au=85 when=after rc=0x000A8C00
+FEED case=A au=86 size=14594 in_pts=00000000:0003F0D2 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=86 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=86 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=86 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0003CDA1 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=86 slot=0 changed=522240 first=0 digest=0x14049999
+AVAIL case=A au=86 when=after rc=0x000A8C00
+FEED case=A au=87 size=9916 in_pts=00000000:0003E517 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=87 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=87 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=87 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00040848 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=87 slot=0 changed=522240 first=0 digest=0x8F2EDC1B
+AVAIL case=A au=87 when=after rc=0x000A8C00
+FEED case=A au=88 size=10107 in_pts=00000000:0003FC8D dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=88 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=88 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=88 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0003F0D2 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=88 slot=0 changed=522240 first=0 digest=0x62477774
+AVAIL case=A au=88 when=after rc=0x000A8C00
+FEED case=A au=89 size=19836 in_pts=00000000:00043734 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=89 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=89 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=89 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0003E517 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=89 slot=0 changed=522240 first=0 digest=0x20CB86EC
+AVAIL case=A au=89 when=after rc=0x000A8C00
+FEED case=A au=90 size=13701 in_pts=00000000:00041FBE dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=90 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=90 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=90 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0003FC8D tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=90 slot=0 changed=522240 first=0 digest=0xDBFEACCA
+AVAIL case=A au=90 when=after rc=0x000A8C00
+FEED case=A au=91 size=9869 in_pts=00000000:00041403 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=91 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=91 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=91 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00043734 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=91 slot=0 changed=522240 first=0 digest=0xBF565E84
+AVAIL case=A au=91 when=after rc=0x000A8C00
+FEED case=A au=92 size=13525 in_pts=00000000:00042B79 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=92 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=92 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=92 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00041FBE tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=92 slot=0 changed=522240 first=0 digest=0x0EB6B0B6
+AVAIL case=A au=92 when=after rc=0x000A8C00
+FEED case=A au=93 size=21189 in_pts=00000000:00046620 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=93 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=93 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=93 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00041403 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=93 slot=0 changed=522240 first=0 digest=0xA98D06EE
+AVAIL case=A au=93 when=after rc=0x000A8C00
+FEED case=A au=94 size=15761 in_pts=00000000:00044EAA dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=94 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=94 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=94 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00042B79 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=94 slot=0 changed=522240 first=0 digest=0x46768B71
+AVAIL case=A au=94 when=after rc=0x000A8C00
+FEED case=A au=95 size=11427 in_pts=00000000:000442EF dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=95 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=95 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=95 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00046620 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=95 slot=0 changed=522240 first=0 digest=0xDFDB6057
+AVAIL case=A au=95 when=after rc=0x000A8C00
+FEED case=A au=96 size=11060 in_pts=00000000:00045A65 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=96 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=96 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=96 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00044EAA tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=96 slot=0 changed=522240 first=0 digest=0x18BADE75
+AVAIL case=A au=96 when=after rc=0x000A8C00
+HEARTBEAT case=A au=96 out=95 normal=95 zero=0 stop=0 stream_complete=1 elapsed_us=5349635
+FEED case=A au=97 size=18540 in_pts=00000000:0004950C dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=97 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=97 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=97 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000442EF tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=97 slot=0 changed=522240 first=0 digest=0x2C23ACD1
+AVAIL case=A au=97 when=after rc=0x000A8C00
+FEED case=A au=98 size=13870 in_pts=00000000:00047D96 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=98 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=98 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=98 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00045A65 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=98 slot=0 changed=522240 first=0 digest=0x513253F9
+AVAIL case=A au=98 when=after rc=0x000A8C00
+FEED case=A au=99 size=11297 in_pts=00000000:000471DB dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=99 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=99 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=99 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0004950C tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=99 slot=0 changed=522240 first=0 digest=0x80B3F2A8
+AVAIL case=A au=99 when=after rc=0x000A8C00
+FEED case=A au=100 size=11421 in_pts=00000000:00048951 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=100 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=100 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=100 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00047D96 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=100 slot=0 changed=522240 first=0 digest=0xA5000753
+AVAIL case=A au=100 when=after rc=0x000A8C00
+FEED case=A au=101 size=20242 in_pts=00000000:0004C3F8 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=101 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=101 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=101 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:000471DB tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=101 slot=0 changed=522240 first=0 digest=0xD1F48460
+AVAIL case=A au=101 when=after rc=0x000A8C00
+FEED case=A au=102 size=15068 in_pts=00000000:0004AC82 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=102 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=102 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=102 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:00048951 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=102 slot=0 changed=522240 first=0 digest=0x179AAF42
+AVAIL case=A au=102 when=after rc=0x000A8C00
+FEED case=A au=103 size=10491 in_pts=00000000:0004A0C7 dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=103 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=103 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=103 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0004C3F8 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=103 slot=0 changed=522240 first=0 digest=0xC4BBEDE1
+AVAIL case=A au=103 when=after rc=0x000A8C00
+FEED case=A au=104 size=10765 in_pts=00000000:0004B83D dts=FFFFFFFF:FFFFFFFF
+AVAIL case=A au=104 when=before rc=0x000A8C00
+DECODE case=A kind=normal au=104 rc=0x00000000 numOut=1 numElm=1
+OUT meta case=A kind=normal au=104 slot=0 size=0x64 pix=0x0 pitch=960 frame=960x544 hv=960x544 crop=0/0/0/4 pts=00000000:0004AC82 tick=100/5994 ffr=0
+OUT pixel case=A kind=normal au=104 slot=0 changed=522240 first=0 digest=0x0369C069
+AVAIL case=A au=104 when=after rc=0x000A8C00

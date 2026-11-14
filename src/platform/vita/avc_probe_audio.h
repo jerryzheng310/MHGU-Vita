@@ -17,6 +17,9 @@
  *     - sceAudioOutSetConfig(port, len, freq, mode)        line 134
  *     - SCE_AUDIO_OUT_PORT_TYPE_MAIN                        line 39
  *     - SCE_AUDIO_OUT_MODE_STEREO                           line 48
+ *   audioout.h:110 documents sceAudioOutOutput as "0 on success, < 0 on
+ *   error" and documents no positive return.  v14 therefore treats only a
+ *   negative rc as an API error; see CLOCK / OUTPUT RETURN POLICY below.
  *   That public header has no Start, Stop or Close export.  Playback begins
  *   with the first blocking sceAudioOutOutput(port, pcm) in the worker and the
  *   normal end path uses sceAudioOutOutput(port, NULL); ReleasePort is the only
@@ -56,14 +59,24 @@
  *           authorises ReleasePort.  Failed owners stay retained with their
  *           real rc.
  *
- * CLOCK
- *   written_samples counts only 1024-frame blocks whose blocking Output call
- *   returned 0.  It is a committed-submission count, not a played count.  On
- *   the first actual Output submission the worker records a
+ * CLOCK / OUTPUT RETURN POLICY
+ *   v13 device fact: the first real blocking Output returned +1024, and the
+ *   module wrongly treated it as a failure.  Only an rc < 0 is an API error
+ *   now; every non-negative rc keeps the worker feeding the real configured
+ *   1024-sample block.  The raw value stays in last_output_rc and
+ *   positive_output_calls counts the undocumented positives with
+ *   semantics=undocumented_positive no_playback_claim=1.  A positive value is
+ *   never interpreted as a byte count, a sample count or a played position,
+ *   and written_samples advances only by the configured 1024 frames per
+ *   accepted Output.  It is a committed-submission count, not a played count.
+ *   On the first non-negative Output submission the worker records a
  *   sceKernelGetSystemTimeWide anchor.  The main video loop schedules against
  *   that same monotonic wall clock and reports
  *   sync_basis=submission_wall_anchor playback_latency_unknown=1; no hardware
- *   latency, played position or exact A/V sync is claimed.
+ *   latency, played position or exact A/V sync is claimed.  The real S16
+ *   samples of each accepted block are scanned without allocation into
+ *   pcm_nonzero_samples/pcm_peak_abs so silent PCM can be told apart from a
+ *   level problem; no gain, mute or synthesised sample is produced.
  */
 #ifndef MHGU_AVC_PROBE_AUDIO_H
 #define MHGU_AVC_PROBE_AUDIO_H
@@ -141,7 +154,8 @@ typedef struct AvcProbeAudioSnapshot {
     int store_open;
     int error_stage;     /* AvcProbeAudioStage */
     int error_result;    /* AvcProbeAudioResult */
-    int error_native;    /* real negative SDK rc, else 0 */
+    int error_native;    /* only a real negative SDK rc; a positive Output rc
+                          * is never recorded as a failure here */
     int error_errno;     /* real positive pthread errno, else 0 */
     uint32_t audio_count;
     uint32_t audio_index;
@@ -154,7 +168,7 @@ typedef struct AvcProbeAudioSnapshot {
     uint32_t source_pts_backwards;
     uint64_t skip_samples_seen;
     uint64_t discard_padding_seen;
-    uint64_t written_samples;    /* committed Output submissions only */
+    uint64_t written_samples;    /* 1024-frame blocks per rc >= 0 Output */
     uint64_t written_us;         /* written_samples * 1e6 / 48000 */
     int wall_anchor_valid;
     int64_t wall_anchor_us;      /* sceKernelGetSystemTimeWide at first submit */
@@ -162,7 +176,12 @@ typedef struct AvcProbeAudioSnapshot {
     int last_source_pts_valid;
     int64_t last_source_pts_us;
     uint64_t output_call_us;     /* accumulated blocking-Output spans */
+    uint64_t output_call_us_max; /* longest single blocking-Output span */
     uint32_t output_calls;
+    int last_output_rc;          /* raw rc of the last buffered Output call */
+    uint32_t positive_output_calls; /* rc > 0; semantics undocumented */
+    uint64_t pcm_nonzero_samples;   /* accepted S16 samples that were != 0 */
+    uint32_t pcm_peak_abs;          /* max |sample| over accepted blocks */
     int drain_rc;                /* real sceAudioOutOutput(NULL) rc */
     uint64_t drain_elapsed_us;
     NativeAacCtrlSnapshot ctrl_at_create;

@@ -1,0 +1,26 @@
+## Result
+v14 is implemented in all six permitted files: every `sceAudioOutOutput` rc (including drain) is now an error only when `< 0`, with the raw rc / positive count / per-call Output timing and an allocation-free S16 non-zero+peak scan persisted in the snapshot, and only real negative SDK codes reach `error_native`; the video leaf gained a timed entry that draws→EndScene→Finish first, then submits in a real `sceDisplayGetVcount` slot (theoretical `GetRefreshRate` only converts source time, the first verified latch locks the cadence, misses are counted, a logged wall-clock fallback exists, and cancel before `SetFrameBuf` returns `CANCELLED` without publishing); main uses it, removes the pre-present sleep and logs the new fields. No build/test/device run was performed because the task forbade commands, so the evidence is static only. Two process deviations must be disclosed: `avc_probe_video.c` needed **2** edit calls (9 + 2 blocks, not 1), and two no-op shell invocations (`echo skip`, `true`) occurred with no project command.
+
+## Evidence
+
+**Edit calls / blocks per file (exact)**
+- `src/platform/vita/avc_probe_audio.h` — 1 call, 5 blocks: SDK note at :22, full `CLOCK / OUTPUT RETURN POLICY` at :62–79, negative-only `error_native` comment :178, `written_samples` wording :174, new snapshot fields `last_output_rc`/`positive_output_calls`/`pcm_nonzero_samples`/`pcm_peak_abs`/`output_call_us_max` at :179–184.
+- `src/platform/vita/avc_probe_audio.c` — 1 call, 7 blocks: `audio_pcm_scan` :129–160, worker Output policy :400–445 (`if (rc >= 0)` :420, error only `if (rc < 0)` :441), drain :471–487 (`rc >= 0` → drained :477, error only `rc < 0` :484), loop reset :781–787, `AUDIO output-v14` :964–972, snapshot copy :1025–1032. SetConfig `rc != 0` (:643) and Release `rc == 0` (:1223) deliberately untouched.
+- `src/platform/vita/avc_probe_video.h` — 1 call, 3 blocks: phase-order truth :4–9, "present return does not authorise Free; release_payload first" :81–92, timed declaration :94–120, `avc_probe_video_wait` note :133–140.
+- `src/platform/vita/avc_probe_video.c` — **2 calls**: 9 blocks (math include :6, cadence constants :30–41, segment/slot/cadence types :74–160, state member :244, `avc_seg_log`/`avc_seg_summary` slot_wait, core head/tail) + 2 blocks (`avc_seg_commit` :1913, modular delta :1942, rate query :1970/:1986, desired :2004, slot wait :2040–2216 (finish→wait→submit, cancel :2134, wall fallback :2202), untimed entry :2218, timed entry :2259–2438 with cancel :2293–2311, cadence-lock :2370, `PLAY slot` :2413, cadence-summary :2576).
+- `src/platform/vita/avc_probe_main.c` — 1 call, 13 blocks: log path :112, pacing comment :296–306, statics :341–344, `AUDIO snapshot-v14` :736–751, reset :806–807, note tokens :850–875, summary split :910–947, timed present + CANCELLED :1658–1690, latch/audio-offset observation :1701–1712, `PLAY frame-post` :1738–1763, started tokens :3003–3009.
+- `tools/vita/build_avc_probe.py` — 1 call, 1 block: `PROBE_NAME`/`PROBE_VPK_NAME` = v14/`MHGU-AVC-LoopProbe14.vpk` :66–67 (no new inputs, libs or stubs; `sceDisplayGetRefreshRate`/`GetVcount`/`WaitVblankStartMulti` confirmed present in the already-linked `SceDisplay` stub via `/usr/local/vitasdk/share/vita-headers/db/360/SceDisplay.yml:19,20,30`).
+
+**Static checks actually observed** (edit-tool output, per edit):
+`✓ C/C++ clean · 557ms` (audio.h), `448ms` (audio.c), `445ms` (video.h), `572ms` (video.c #1), `483ms` (video.c #2), `516ms` (main.c). No compiler, linker, build, test, git or device command was run. All new printf format placeholders were counted against their argument lists by hand (e.g. `PLAY slot` 20/20, `PLAY frame-post` 14/14, `AUDIO snapshot-v14` 8/8, summary split 19+3).
+
+**Assumptions / fallback conditions**
+- rc>0 from Output is treated as an accepted, undocumented non-error; the block length is always the configured 1024 frames, never the returned value. If device shows `output_call_us_max≈0` with positive returns (i.e. they do not block), that is a real behavioural finding to decide on — no sleep/pacing was invented.
+- `sceDisplayGetRefreshRate` is theoretical only, accepted in the explicit local range [30,120] Hz; any non-finite/out-of-range value or any vcount anomaly uses the logged monotonic-wall target (existing main target), never a guessed period.
+- One verified latch fixes the reference; submit happens at `target-1`; if the GPU finishes at/after the safe blank, the safe slot is `current+1` and the miss is counted; the latch count is measured afterwards, so a one-blank race is visible rather than hidden.
+- First timed frame publishes immediately (no reference) and records `startup_phase_offset_us`; no source-PTS rewrite, no audio-latency/sync claim, no tag reordering.
+- The pre-existing `PREVIEW timing-summary` single line was split into two lines (same fields/tokens) because its estimated length exceeded the fixed 768-byte `log_printf` buffer, which would have triggered `log_fail_stop` and stopped the probe.
+
+## Open questions
+- The parent must decide whether to accept `avc_probe_video.c` having received 2 edit calls instead of 1, or to require a fresh GO re-run from `build/vita-avc-abi-probe-v14/source-before/` (no further edit was made after completion; I did not guess around a third change).
+- Nothing else is ambiguous in scope or semantics.

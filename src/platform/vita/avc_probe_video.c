@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -27,6 +28,17 @@
 #define AVC_PREVIEW_PROG_VS_OFFSET 0u
 #define AVC_PREVIEW_PROG_FS_OFFSET 512u
 #define AVC_PREVIEW_WAIT_SLICE_US 2000u
+
+/* v14 timed-present cadence.  sceDisplayGetRefreshRate() is documented as a
+ * theoretical value (display.h:48 note); it is only the source-microsecond to
+ * nominal-vblank conversion, never a measured fps.  This explicit local range
+ * decides whether the value is usable at all; anything else falls back to the
+ * logged wall clock instead of guessing a period. */
+#define AVC_PREVIEW_RATE_MIN_HZ 30.0
+#define AVC_PREVIEW_RATE_MAX_HZ 120.0
+/* Finite vblank slices before the timed slot wait gives up and logs the wall
+ * fallback.  One slice is one real sceDisplayWaitVblankStartMulti(1) period. */
+#define AVC_PREVIEW_SLOT_SLICE_MAX 600u
 
 /* v12 direct-texture path.  A caller frame payload is offered to
  * sceGxmMapMemory only page-aligned and in whole pages: this is this leaf's own
@@ -66,25 +78,78 @@ typedef struct AvcPreviewDirectMap {
     uint32_t bytes;
 } AvcPreviewDirectMap;
 
-/* v12 present segment timing: real wall-clock spans of the four present stages,
- * accumulated per presenter lifetime.  Observations only; they never feed an
- * fps, latency or sync claim.  frames counts presents whose whole measurement
- * had a valid clock. */
+/* v14 present segment timing: real wall-clock spans of the five present
+ * stages, accumulated per presenter lifetime.  slot_wait_us is the measured
+ * vblank-slot (or fallback) wait that happens after the GPU finish.  These are
+ * observations only; they never feed an fps, latency or sync claim.  frames
+ * counts presents whose whole measurement had a valid clock. */
 typedef struct AvcPreviewSegmentTimes {
     uint64_t copy_us;
     uint64_t draw_us;
     uint64_t finish_us;
+    uint64_t slot_wait_us;
     uint64_t latch_us;
     uint64_t total_us;
     uint64_t copy_sum;
     uint64_t draw_sum;
     uint64_t finish_sum;
+    uint64_t slot_wait_sum;
     uint64_t latch_sum;
     uint64_t total_sum;
     uint32_t frames;
     int clock_failed_logged;
     int summary_logged;
 } AvcPreviewSegmentTimes;
+
+/* v14 per-present spans.  start_us is the internal copy start; clock_ok == 0
+ * means at least one monotonic read was invalid, so no duration is invented. */
+typedef struct AvcPreviewFrameTiming {
+    int64_t start_us;
+    uint64_t copy_us;
+    uint64_t draw_us;
+    uint64_t finish_us;
+    uint64_t slot_wait_us;
+    uint64_t latch_us;
+    uint64_t total_us;
+    int clock_ok;
+} AvcPreviewFrameTiming;
+
+/* v14 submit-slot decision.  mode 0 = real vblank count, 1 = wall-clock
+ * fallback (always logged), 2 = first timed frame with no reference yet. */
+typedef struct AvcPreviewSlot {
+    int mode;
+    int have_count;
+    int target_bumped;
+    uint32_t target;
+    uint32_t slot;
+    uint32_t submit;
+    uint32_t missed;
+    uint64_t wait_us;
+} AvcPreviewSlot;
+
+/* v14 cadence reference: the real latch wall clock, the real vblank count and
+ * the source presentation time of that same first verified frame.  No audio
+ * latency, played position or exact A/V sync is inferred from it. */
+typedef struct AvcPreviewCadence {
+    int rate_queried;
+    int rate_valid;
+    int rate_rc;
+    float rate_hz;
+    int ref_valid;
+    uint32_t ref_vcount;
+    uint64_t ref_source_us;
+    uint64_t ref_latch_wall_us;
+    int have_latch;
+    uint32_t last_latch_vcount;
+    uint64_t last_latch_wall_us;
+    uint64_t last_interval_us;
+    int have_target;
+    uint32_t last_target;
+    uint32_t missed_slots;
+    uint32_t timed_frames;
+    uint32_t vcount_unavailable;
+    int fallback_logged;
+} AvcPreviewCadence;
 
 typedef struct AvcPreviewHostAlloc {
     unsigned char *base;
@@ -176,6 +241,7 @@ typedef struct AvcPreviewState {
     int tex_ready;
     int depth_real;
     int depth_mode;
+    AvcPreviewCadence cadence;
 } AvcPreviewState;
 
 static AvcPreviewState g_video;
@@ -1607,20 +1673,22 @@ static int avc_frame_idx_logged(uint32_t frame_no)
     return frame_no <= 8u || (frame_no % 64u) == 0u;
 }
 
-/* v12: one line per present for the first eight frames and for every 64th
+/* v14: one line per present for the first eight frames and for every 64th
  * frame, plus a running summary at each 64-frame boundary.  Real wall-clock
- * spans of copy/draw/finish/latch only; they never feed an fps, latency or sync
- * claim.  g_seg frames/sums only include presents whose clock was valid. */
+ * spans of copy/draw/finish/slot_wait/latch only; they never feed an fps,
+ * latency or sync claim.  g_seg frames/sums only include presents whose clock
+ * was valid. */
 static void avc_seg_log(uint32_t frame_no, const char *path, int clock_ok)
 {
     if (frame_no <= 8u || (frame_no % 64u) == 0u) {
         avc_vlog("PLAY present-segments frame=%u path=%s copy_us=%llu "
-                 "draw_us=%llu finish_us=%llu latch_us=%llu total_us=%llu "
-                 "clock_valid=%d",
+                 "draw_us=%llu finish_us=%llu slot_wait_us=%llu "
+                 "latch_us=%llu total_us=%llu clock_valid=%d",
                  (unsigned int)frame_no, path != NULL ? path : "unknown",
                  (unsigned long long)g_seg.copy_us,
                  (unsigned long long)g_seg.draw_us,
                  (unsigned long long)g_seg.finish_us,
+                 (unsigned long long)g_seg.slot_wait_us,
                  (unsigned long long)g_seg.latch_us,
                  (unsigned long long)g_seg.total_us, clock_ok);
     }
@@ -1628,19 +1696,22 @@ static void avc_seg_log(uint32_t frame_no, const char *path, int clock_ok)
         return;
     }
     avc_vlog("PLAY present-segments-64 frame=%u frames=%u copy_us=%llu "
-             "draw_us=%llu finish_us=%llu latch_us=%llu total_us=%llu "
-             "avg_copy_us=%llu avg_draw_us=%llu avg_finish_us=%llu "
-             "avg_latch_us=%llu avg_total_us=%llu clock_valid=%d "
-             "sync_claim=none fps_claim=none",
+             "draw_us=%llu finish_us=%llu slot_wait_us=%llu latch_us=%llu "
+             "total_us=%llu avg_copy_us=%llu avg_draw_us=%llu "
+             "avg_finish_us=%llu avg_slot_wait_us=%llu avg_latch_us=%llu "
+             "avg_total_us=%llu clock_valid=%d sync_claim=none "
+             "fps_claim=none",
              (unsigned int)frame_no, (unsigned int)g_seg.frames,
              (unsigned long long)g_seg.copy_sum,
              (unsigned long long)g_seg.draw_sum,
              (unsigned long long)g_seg.finish_sum,
+             (unsigned long long)g_seg.slot_wait_sum,
              (unsigned long long)g_seg.latch_sum,
              (unsigned long long)g_seg.total_sum,
              (unsigned long long)(g_seg.copy_sum / g_seg.frames),
              (unsigned long long)(g_seg.draw_sum / g_seg.frames),
              (unsigned long long)(g_seg.finish_sum / g_seg.frames),
+             (unsigned long long)(g_seg.slot_wait_sum / g_seg.frames),
              (unsigned long long)(g_seg.latch_sum / g_seg.frames),
              (unsigned long long)(g_seg.total_sum / g_seg.frames),
              clock_ok);
@@ -1656,26 +1727,36 @@ static void avc_seg_summary(const char *why)
     }
     g_seg.summary_logged = 1;
     avc_vlog("PLAY present-segments-summary why=%s frames=%u presents=%u "
-             "copy_us=%llu draw_us=%llu finish_us=%llu latch_us=%llu "
-             "total_us=%llu avg_copy_us=%llu avg_draw_us=%llu "
-             "avg_finish_us=%llu avg_latch_us=%llu avg_total_us=%llu "
-             "clock_failed=%d sync_claim=none fps_claim=none",
+             "copy_us=%llu draw_us=%llu finish_us=%llu slot_wait_us=%llu "
+             "latch_us=%llu total_us=%llu avg_copy_us=%llu avg_draw_us=%llu "
+             "avg_finish_us=%llu avg_slot_wait_us=%llu avg_latch_us=%llu "
+             "avg_total_us=%llu clock_failed=%d sync_claim=none "
+             "fps_claim=none",
              why != NULL ? why : "unspecified",
              (unsigned int)g_seg.frames, (unsigned int)g_video.frames,
              (unsigned long long)g_seg.copy_sum,
              (unsigned long long)g_seg.draw_sum,
              (unsigned long long)g_seg.finish_sum,
+             (unsigned long long)g_seg.slot_wait_sum,
              (unsigned long long)g_seg.latch_sum,
              (unsigned long long)g_seg.total_sum,
              (unsigned long long)(g_seg.copy_sum / g_seg.frames),
              (unsigned long long)(g_seg.draw_sum / g_seg.frames),
              (unsigned long long)(g_seg.finish_sum / g_seg.frames),
+             (unsigned long long)(g_seg.slot_wait_sum / g_seg.frames),
              (unsigned long long)(g_seg.latch_sum / g_seg.frames),
              (unsigned long long)(g_seg.total_sum / g_seg.frames),
              g_seg.clock_failed_logged);
 }
 
-int avc_probe_video_present(const void *rgba, uint32_t bytes)
+/* Shared frame core for both present entries: choose exactly one payload path,
+ * copy only when needed, run the unchanged ladder/adopted draw (same geometry,
+ * shaders, real depth and ownership), EndScene and sceGxmFinish.  It never
+ * publishes: the publish order is the caller's contract (immediate for the
+ * untimed entry, real vblank slot for the timed entry). */
+static int avc_present_core(const void *rgba, uint32_t bytes, int log_frame,
+                            unsigned int *out_draw, const char **out_path,
+                            AvcPreviewFrameTiming *timing)
 {
     const char *path;
     unsigned int draw;
@@ -1685,20 +1766,16 @@ int avc_probe_video_present(const void *rgba, uint32_t bytes)
     int want_direct;
     int direct_reason = AVC_PREVIEW_DIRECT_ALIGN;
     int direct_rc = 0;
-    int log_frame;
     int clock_ok = 1;
     int64_t t_copy0;
     int64_t t_copy1;
     int64_t t_draw1;
-    int64_t t_latch0;
-    int64_t t_latch1;
     uint64_t copy_us;
     uint64_t draw_us;
     uint64_t finish_us;
-    uint64_t latch_us;
-    uint64_t total_us;
-    uint32_t frame_no;
 
+    memset(timing, 0, sizeof *timing);
+    timing->clock_ok = 1;
     if (!g_video.started || g_video.failed) {
         if (g_video.failed) {
             return g_video.last_rc != 0 ? AVC_PROBE_VIDEO_ERR_SDK
@@ -1715,9 +1792,7 @@ int avc_probe_video_present(const void *rgba, uint32_t bytes)
 
     /* Same first-eight/every-64 gate as avc_seg_log(): one decision for the
      * picture being presented, taken before any per-frame success line is
-     * formatted.  Path selection, Draw, Finish, publish and latch stay as
-     * they are; only the success-line formatting is gated. */
-    log_frame = avc_frame_idx_logged(g_video.frames + 1u);
+     * formatted.  Path selection, Draw and Finish stay as they are. */
 
     /* v12: choose exactly one texture path for this whole frame.  The direct
      * texture is a LINEAR_STRIDED object built on the mapped caller payload;
@@ -1822,6 +1897,343 @@ int avc_probe_video_present(const void *rgba, uint32_t bytes)
         avc_vlog("PLAY gpu-finish scanout=%u before-publish=1 path=%s", draw,
                  path);
     }
+    timing->start_us = t_copy0;
+    timing->copy_us = copy_us;
+    timing->draw_us = draw_us;
+    timing->finish_us = finish_us;
+    timing->clock_ok = clock_ok;
+    *out_draw = draw;
+    *out_path = path;
+    return AVC_PROBE_VIDEO_OK;
+}
+
+/* v14: one place for the per-frame segment bookkeeping so the untimed and the
+ * timed entry report identical copy/draw/finish/slot_wait/latch spans and the
+ * same first8/every64 cadence. */
+static void avc_seg_commit(uint32_t frame_no, const char *path,
+                           const AvcPreviewFrameTiming *timing)
+{
+    if (!timing->clock_ok && !g_seg.clock_failed_logged) {
+        g_seg.clock_failed_logged = 1;
+        avc_vlog("PLAY segment-timing clock-failed clock_valid=0 "
+                 "source=sceKernelGetSystemTimeWide no_invented_duration=1");
+    }
+    g_seg.copy_us = timing->copy_us;
+    g_seg.draw_us = timing->draw_us;
+    g_seg.finish_us = timing->finish_us;
+    g_seg.slot_wait_us = timing->slot_wait_us;
+    g_seg.latch_us = timing->latch_us;
+    g_seg.total_us = timing->total_us;
+    if (timing->clock_ok) {
+        g_seg.frames++;
+        g_seg.copy_sum += timing->copy_us;
+        g_seg.draw_sum += timing->draw_us;
+        g_seg.finish_sum += timing->finish_us;
+        g_seg.slot_wait_sum += timing->slot_wait_us;
+        g_seg.latch_sum += timing->latch_us;
+        g_seg.total_sum += timing->total_us;
+    }
+    avc_seg_log(frame_no, path, timing->clock_ok);
+}
+
+/* Signed modular vblank difference a-b.  The real counter is a 32-bit value
+ * that may wrap; a distance of half the range or more is ambiguous and is
+ * refused (return 0) instead of guessed.  Callers log the fallback then. */
+static int avc_vcount_signed_delta(uint32_t a, uint32_t b, int32_t *out)
+{
+    uint32_t raw;
+
+    if (out == NULL) {
+        return 0;
+    }
+    if (a == b) {
+        *out = 0;
+        return 1;
+    }
+    raw = a - b;
+    if (raw < 0x80000000u) {
+        *out = (int32_t)raw;
+        return 1;
+    }
+    raw = b - a;
+    if (raw < 0x80000000u) {
+        *out = -(int32_t)raw;
+        return 1;
+    }
+    return 0;
+}
+
+/* Theoretical refresh query, called once.  display.h:48 documents the value as
+ * theoretical, so it is never called a measured fps; it only converts source
+ * microseconds into a nominal vblank count.  A non-finite or out-of-range value
+ * is unusable and the caller must use the logged wall clock instead. */
+static int avc_cadence_rate(void)
+{
+    float rate = 0.0f;
+    int rc;
+
+    if (g_video.cadence.rate_queried) {
+        return g_video.cadence.rate_valid;
+    }
+    g_video.cadence.rate_queried = 1;
+    rc = sceDisplayGetRefreshRate(&rate);
+    g_video.cadence.rate_rc = rc;
+    if (rc == 0 && isfinite(rate) &&
+        (double)rate >= AVC_PREVIEW_RATE_MIN_HZ &&
+        (double)rate <= AVC_PREVIEW_RATE_MAX_HZ) {
+        g_video.cadence.rate_valid = 1;
+        g_video.cadence.rate_hz = rate;
+        avc_vlog("PLAY cadence rate rc=0x%08X hz=%.3f "
+                 "api=sceDisplayGetRefreshRate theoretical=1 "
+                 "measured_fps_claim=0 local_safe_range=[%.1f,%.1f]",
+                 (unsigned int)rc, (double)rate,
+                 AVC_PREVIEW_RATE_MIN_HZ, AVC_PREVIEW_RATE_MAX_HZ);
+    } else {
+        avc_vlog("PLAY cadence rate-unusable rc=0x%08X hz=%.3f finite=%d "
+                 "local_safe_range=[%.1f,%.1f] fallback=wall_clock "
+                 "no_period_guess=1",
+                 (unsigned int)rc, (double)rate, isfinite(rate) ? 1 : 0,
+                 AVC_PREVIEW_RATE_MIN_HZ, AVC_PREVIEW_RATE_MAX_HZ);
+    }
+    return g_video.cadence.rate_valid;
+}
+
+/* Nominal target vblank for one source presentation time, derived from the first
+ * verified latch reference.  Source time comes from the caller's sorted-ordinal
+ * presentation table, never from the decoder's returned tag. */
+static int avc_cadence_desired(uint64_t source_us, uint32_t *out_desired)
+{
+    const AvcPreviewCadence *c = &g_video.cadence;
+    double steps;
+    int64_t delta_us;
+
+    if (out_desired == NULL || !c->rate_valid || !c->ref_valid) {
+        return 0;
+    }
+    if (source_us >= c->ref_source_us) {
+        delta_us = (int64_t)(source_us - c->ref_source_us);
+    } else {
+        delta_us = -(int64_t)(c->ref_source_us - source_us);
+    }
+    steps = ((double)delta_us * (double)c->rate_hz) / 1000000.0;
+    if (!(steps >= -2147483000.0 && steps <= 2147483000.0)) {
+        return 0;
+    }
+    if (steps >= 0.0) {
+        *out_desired = c->ref_vcount + (uint32_t)(steps + 0.5);
+    } else {
+        *out_desired = c->ref_vcount - (uint32_t)(-steps + 0.5);
+    }
+    return 1;
+}
+
+/* One real submit slot, chosen after the GPU has already finished.
+ *
+ * With a cadence reference, the frame is submitted while the real counter still
+ * reads target-1, so the NEXTFRAME latch lands on target.  If the GPU finished
+ * at or after that blank, the slot is missed: the first safe slot (current+1,
+ * never one already on screen) is used and the miss is counted; no decoded
+ * frame is skipped, duplicated or reordered.  If refresh/vcount cannot be
+ * used, the same monotonic wall target is waited with finite cancel-polled
+ * slices and the fallback is logged.  No busy spin: every iteration either
+ * waits one vblank, delays a slice or leaves. */
+static int avc_wait_submit_slot(uint64_t source_us, uint64_t target_us,
+                                AvcProbeVideoCancelPoll cancel_poll,
+                                void *cancel_ctx, AvcPreviewSlot *slot)
+{
+    int64_t t0;
+    int64_t t1;
+    uint32_t deadline = 0u;
+    uint32_t slices = 0u;
+    int anomaly = 0;
+    int rc;
+
+    memset(slot, 0, sizeof *slot);
+    t0 = avc_now_us();
+    if (cancel_poll != NULL && cancel_poll(cancel_ctx)) {
+        return AVC_PROBE_VIDEO_CANCELLED;
+    }
+    if (!g_video.cadence.ref_valid && g_video.cadence.timed_frames == 0u) {
+        /* First timed frame: no reference exists yet, so there is no sourced
+         * vblank deadline to convert.  Submit now and read the real counter as
+         * an observation; this frame's verified latch becomes the reference and
+         * the nominal-target offset is recorded, never back-written. */
+        int first_cur = sceDisplayGetVcount();
+
+        slot->mode = 2;
+        if (first_cur >= 0) {
+            slot->have_count = 1;
+            slot->submit = (uint32_t)first_cur;
+        }
+        t1 = avc_now_us();
+        slot->wait_us = avc_span_us(t0, t1, NULL);
+        return AVC_PROBE_VIDEO_OK;
+    }
+    if (avc_cadence_rate() && avc_cadence_desired(source_us, &deadline)) {
+        slot->target = deadline;
+        slot->slot = deadline;
+        for (;;) {
+            int cur = sceDisplayGetVcount();
+            uint32_t current;
+            int32_t ahead = 0;
+            int32_t since_latch = 0;
+            int wait_rc;
+
+            if (cur < 0) {
+                anomaly = 1;
+                avc_vlog("PLAY cadence vcount-unavailable rc=0x%08X "
+                         "fallback=wall_clock no_period_guess=1",
+                         (unsigned int)cur);
+                break;
+            }
+            current = (uint32_t)cur;
+            if (g_video.cadence.have_latch &&
+                avc_vcount_signed_delta(deadline,
+                                        g_video.cadence.last_latch_vcount,
+                                        &since_latch) &&
+                since_latch <= 0) {
+                /* A target at or before the frame already on screen is never
+                 * submitted: the safe slot is at least current+1 and the miss
+                 * is counted. */
+                slot->target_bumped = 1;
+                slot->missed = (uint32_t)(1 - (int64_t)since_latch);
+                deadline = current + 1u;
+                slot->slot = deadline;
+                slot->submit = current;
+                break;
+            }
+            if (!avc_vcount_signed_delta(deadline, current, &ahead)) {
+                anomaly = 1;
+                avc_vlog("PLAY cadence vcount-ambiguous deadline=%u "
+                         "current=%u fallback=wall_clock no_period_guess=1",
+                         (unsigned int)deadline, (unsigned int)current);
+                break;
+            }
+            if (ahead > 1) {
+                if (slices >= AVC_PREVIEW_SLOT_SLICE_MAX) {
+                    anomaly = 1;
+                    avc_vlog("PLAY cadence slot-wait-slices deadline=%u "
+                             "current=%u slices=%u max=%u "
+                             "fallback=wall_clock no_busy_spin=1",
+                             (unsigned int)deadline, (unsigned int)current,
+                             (unsigned int)slices,
+                             (unsigned int)AVC_PREVIEW_SLOT_SLICE_MAX);
+                    break;
+                }
+                wait_rc = sceDisplayWaitVblankStartMulti(1u);
+                slices++;
+                if (wait_rc != 0) {
+                    anomaly = 1;
+                    avc_vlog("PLAY cadence vblank-wait-error rc=0x%08X "
+                             "deadline=%u current=%u fallback=wall_clock",
+                             (unsigned int)wait_rc, (unsigned int)deadline,
+                             (unsigned int)current);
+                    break;
+                }
+                if (cancel_poll != NULL && cancel_poll(cancel_ctx)) {
+                    return AVC_PROBE_VIDEO_CANCELLED;
+                }
+                continue;
+            }
+            if (ahead == 1) {
+                /* Submit one blank before the target so NEXTFRAME latches on
+                 * it; the real latch count is verified after the wait. */
+                slot->submit = current;
+                break;
+            }
+            /* ahead <= 0: the last safe submit blank has already passed. */
+            slot->missed = (uint32_t)(1 - (int64_t)ahead);
+            deadline = current + 1u;
+            slot->slot = deadline;
+            slot->submit = current;
+            break;
+        }
+    } else {
+        anomaly = 1;
+    }
+
+    if (anomaly) {
+        /* Explicit wall-clock fallback.  This is the only path that uses the
+         * caller's nominal wall target directly; it never guesses a vblank
+         * period and never claims the count path succeeded. */
+        slot->mode = 1;
+        for (;;) {
+            int64_t now = avc_now_us();
+            uint64_t remaining;
+            SceUInt slice;
+
+            if (now < 0) {
+                avc_vlog("PLAY cadence wall-clock-failed rc=0x%08X",
+                         (unsigned int)now);
+                g_video.failed = 1;
+                g_video.last_rc = (int)now;
+                return AVC_PROBE_VIDEO_ERR_SDK;
+            }
+            if ((uint64_t)now >= target_us) {
+                break;
+            }
+            remaining = target_us - (uint64_t)now;
+            slice = remaining > (uint64_t)AVC_PREVIEW_WAIT_SLICE_US
+                        ? (SceUInt)AVC_PREVIEW_WAIT_SLICE_US
+                        : (SceUInt)remaining;
+            rc = sceKernelDelayThread(slice);
+            if (rc < 0) {
+                avc_vlog("PLAY cadence wall-delay-failed slice_us=%u "
+                         "rc=0x%08X", (unsigned int)slice,
+                         (unsigned int)rc);
+                g_video.failed = 1;
+                g_video.last_rc = rc;
+                return AVC_PROBE_VIDEO_ERR_SDK;
+            }
+            if (cancel_poll != NULL && cancel_poll(cancel_ctx)) {
+                return AVC_PROBE_VIDEO_CANCELLED;
+            }
+        }
+        {
+            int cur = sceDisplayGetVcount();
+
+            if (cur >= 0) {
+                slot->have_count = 1;
+                slot->submit = (uint32_t)cur;
+            }
+        }
+        if (!g_video.cadence.fallback_logged) {
+            g_video.cadence.fallback_logged = 1;
+            avc_vlog("PLAY cadence fallback mode=wall_clock target_us=%llu "
+                     "rate_valid=%d rate_rc=0x%08X no_period_guess=1 "
+                     "no_fake_vblank_claim=1",
+                     (unsigned long long)target_us,
+                     g_video.cadence.rate_valid,
+                     (unsigned int)g_video.cadence.rate_rc);
+        }
+    } else {
+        slot->mode = 0;
+        slot->have_count = 1;
+    }
+    t1 = avc_now_us();
+    slot->wait_us = avc_span_us(t0, t1, NULL);
+    return AVC_PROBE_VIDEO_OK;
+}
+
+int avc_probe_video_present(const void *rgba, uint32_t bytes)
+{
+    AvcPreviewFrameTiming timing;
+    const char *path = "unknown";
+    unsigned int draw = 0u;
+    int log_frame;
+    int rc;
+    int64_t t_latch0;
+    int64_t t_latch1;
+    uint32_t frame_no;
+
+    /* Untimed compatibility entry: draw -> finish -> publish exactly as v13,
+     * with no slot wait and no cadence state.  main's preview uses the timed
+     * entry below. */
+    log_frame = avc_frame_idx_logged(g_video.frames + 1u);
+    rc = avc_present_core(rgba, bytes, log_frame, &draw, &path, &timing);
+    if (rc != AVC_PROBE_VIDEO_OK) {
+        return rc;
+    }
     t_latch0 = avc_now_us();
     rc = avc_publish(draw);
     if (rc != AVC_PROBE_VIDEO_OK) {
@@ -1829,35 +2241,197 @@ int avc_probe_video_present(const void *rgba, uint32_t bytes)
         return rc;
     }
     t_latch1 = avc_now_us();
-    latch_us = avc_span_us(t_latch0, t_latch1, &clock_ok);
-    total_us = avc_span_us(t_copy0, t_latch1, &clock_ok);
+    timing.latch_us = avc_span_us(t_latch0, t_latch1, &timing.clock_ok);
+    timing.total_us = avc_span_us(timing.start_us, t_latch1, &timing.clock_ok);
+    g_video.front = draw;
+    g_video.front_valid = 1;
+    g_video.frames++;
+    frame_no = g_video.frames;
+    avc_seg_commit(frame_no, path, &timing);
+    if (log_frame) {
+        avc_vlog("PLAY frame=%u scanout=%u shown=1 next_back=%u timed=0",
+                 (unsigned int)g_video.frames, draw, draw ^ 1u);
+    }
+    g_video.frame_direct = 0;
+    return AVC_PROBE_VIDEO_OK;
+}
+
+int avc_probe_video_present_timed(const void *rgba, uint32_t bytes,
+                                  uint64_t source_presentation_us,
+                                  uint64_t nominal_wall_target_us,
+                                  AvcProbeVideoCancelPoll cancel_poll,
+                                  void *cancel_ctx)
+{
+    AvcPreviewFrameTiming timing;
+    AvcPreviewSlot slot;
+    const char *path = "unknown";
+    const char *mode_name;
+    unsigned int draw = 0u;
+    int log_frame;
+    int rate_ok;
+    int latch_count_ok;
+    int64_t t_latch0;
+    int64_t t_latch1;
+    uint32_t latch_vcount = 0u;
+    uint32_t frame_no;
+    uint32_t actual_delta = 0u;
+    uint32_t target_delta = 0u;
+    uint64_t interval_us = 0u;
+    int interval_valid = 0;
+    int64_t startup_offset_us = 0;
+    int rc;
+
+    log_frame = avc_frame_idx_logged(g_video.frames + 1u);
+    rc = avc_present_core(rgba, bytes, log_frame, &draw, &path, &timing);
+    if (rc != AVC_PROBE_VIDEO_OK) {
+        return rc;
+    }
+    /* The GPU work for this frame is finished here.  Only now is the submit
+     * slot chosen, so the wait cannot delay the draw or the finish. */
+    rc = avc_wait_submit_slot(source_presentation_us, nominal_wall_target_us,
+                              cancel_poll, cancel_ctx, &slot);
+    if (rc == AVC_PROBE_VIDEO_CANCELLED) {
+        avc_vlog("PLAY timed-present cancelled stage=after-gpu-finish "
+                 "publish=0 frames=%u unchanged=1 no_fake_frame=1",
+                 (unsigned int)g_video.frames);
+        g_video.frame_direct = 0;
+        return AVC_PROBE_VIDEO_CANCELLED;
+    }
+    if (rc != AVC_PROBE_VIDEO_OK) {
+        g_video.frame_direct = 0;
+        return rc;
+    }
+    timing.slot_wait_us = slot.wait_us;
+    /* Final poll: a START after prepare+finish must never publish. */
+    if (cancel_poll != NULL && cancel_poll(cancel_ctx)) {
+        avc_vlog("PLAY timed-present cancelled stage=before-setframebuf "
+                 "publish=0 frames=%u unchanged=1 no_fake_frame=1",
+                 (unsigned int)g_video.frames);
+        g_video.frame_direct = 0;
+        return AVC_PROBE_VIDEO_CANCELLED;
+    }
+    t_latch0 = avc_now_us();
+    rc = avc_publish(draw);
+    if (rc != AVC_PROBE_VIDEO_OK) {
+        g_video.frame_direct = 0;
+        return rc;
+    }
+    t_latch1 = avc_now_us();
+    timing.latch_us = avc_span_us(t_latch0, t_latch1, &timing.clock_ok);
+    timing.total_us = avc_span_us(timing.start_us, t_latch1, &timing.clock_ok);
+
+    latch_count_ok = 0;
+    {
+        int vc = sceDisplayGetVcount();
+
+        if (vc >= 0) {
+            latch_vcount = (uint32_t)vc;
+            latch_count_ok = 1;
+        }
+    }
+    rate_ok = avc_cadence_rate();
+    if (latch_count_ok && timing.clock_ok) {
+        if (g_video.cadence.have_latch) {
+            int32_t d = 0;
+
+            if (avc_vcount_signed_delta(latch_vcount,
+                                        g_video.cadence.last_latch_vcount,
+                                        &d) &&
+                d > 0) {
+                actual_delta = (uint32_t)d;
+            }
+            if (t_latch1 >= (int64_t)g_video.cadence.last_latch_wall_us) {
+                interval_us = (uint64_t)t_latch1 -
+                              g_video.cadence.last_latch_wall_us;
+                interval_valid = 1;
+            }
+        }
+        if (g_video.cadence.have_target && slot.mode == 0) {
+            int32_t d = 0;
+
+            if (avc_vcount_signed_delta(slot.target,
+                                        g_video.cadence.last_target, &d) &&
+                d > 0) {
+                target_delta = (uint32_t)d;
+            }
+        }
+        if (!g_video.cadence.ref_valid && rate_ok) {
+            g_video.cadence.ref_valid = 1;
+            g_video.cadence.ref_vcount = latch_vcount;
+            g_video.cadence.ref_source_us = source_presentation_us;
+            g_video.cadence.ref_latch_wall_us = (uint64_t)t_latch1;
+            if (t_latch1 >= (int64_t)nominal_wall_target_us) {
+                startup_offset_us =
+                    t_latch1 - (int64_t)nominal_wall_target_us;
+            } else {
+                startup_offset_us =
+                    -(int64_t)(nominal_wall_target_us - (uint64_t)t_latch1);
+            }
+            avc_vlog("PLAY cadence-lock frame=%u rate_hz=%.3f theoretical=1 "
+                     "rate_rc=0x%08X ref_vcount=%u ref_latch_wall_us=%llu "
+                     "first_source_pts_us=%llu startup_phase_offset_us=%lld "
+                     "nominal_target_us=%llu source_pts_rewritten=0 "
+                     "audio_latency_claim=none exact_sync_claim=none",
+                     (unsigned int)(g_video.frames + 1u),
+                     (double)g_video.cadence.rate_hz,
+                     (unsigned int)g_video.cadence.rate_rc,
+                     (unsigned int)g_video.cadence.ref_vcount,
+                     (unsigned long long)g_video.cadence.ref_latch_wall_us,
+                     (unsigned long long)g_video.cadence.ref_source_us,
+                     (long long)startup_offset_us,
+                     (unsigned long long)nominal_wall_target_us);
+        }
+        g_video.cadence.last_latch_vcount = latch_vcount;
+        g_video.cadence.last_latch_wall_us = (uint64_t)t_latch1;
+        g_video.cadence.have_latch = 1;
+        g_video.cadence.last_interval_us = interval_us;
+        if (slot.mode == 0) {
+            g_video.cadence.last_target = slot.target;
+            g_video.cadence.have_target = 1;
+        }
+        g_video.cadence.missed_slots += slot.missed;
+    } else {
+        g_video.cadence.vcount_unavailable++;
+        avc_vlog("PLAY cadence latch-count-unavailable frame=%u "
+                 "latch_count_ok=%d clock_valid=%d ref_kept=%d "
+                 "no_period_guess=1",
+                 (unsigned int)(g_video.frames + 1u), latch_count_ok,
+                 timing.clock_ok, g_video.cadence.ref_valid);
+    }
 
     g_video.front = draw;
     g_video.front_valid = 1;
     g_video.frames++;
     frame_no = g_video.frames;
-
-    if (!clock_ok && !g_seg.clock_failed_logged) {
-        g_seg.clock_failed_logged = 1;
-        avc_vlog("PLAY segment-timing clock-failed clock_valid=0 "
-                 "source=sceKernelGetSystemTimeWide no_invented_duration=1");
-    }
-    g_seg.copy_us = copy_us;
-    g_seg.draw_us = draw_us;
-    g_seg.finish_us = finish_us;
-    g_seg.latch_us = latch_us;
-    g_seg.total_us = total_us;
-    if (clock_ok) {
-        g_seg.frames++;
-        g_seg.copy_sum += copy_us;
-        g_seg.draw_sum += draw_us;
-        g_seg.finish_sum += finish_us;
-        g_seg.latch_sum += latch_us;
-        g_seg.total_sum += total_us;
-    }
-    avc_seg_log(frame_no, path, clock_ok);
+    g_video.cadence.timed_frames++;
+    avc_seg_commit(frame_no, path, &timing);
+    mode_name = slot.mode == 0
+                    ? "vblank_count"
+                    : (slot.mode == 1 ? "wall_clock_fallback"
+                                      : "first_frame_no_reference");
     if (log_frame) {
-        avc_vlog("PLAY frame=%u scanout=%u shown=1 next_back=%u",
+        avc_vlog("PLAY slot frame=%u mode=%s rate_hz=%.3f theoretical_rate=1 "
+                 "target_vcount=%u slot_vcount=%u submit_vcount=%u "
+                 "latch_vcount=%u latch_valid=%d target_bumped=%d "
+                 "deadline_missed=%d missed_vblanks=%u missed_total=%u "
+                 "vcount_actual_delta=%u vcount_target_delta=%u "
+                 "interval_us=%llu interval_valid=%d latch_verified_wall_us=%llu "
+                 "slot_wait_us=%llu source_pts_us=%llu nominal_target_us=%llu "
+                 "fps_claim=none sync_claim=none",
+                 (unsigned int)frame_no, mode_name,
+                 (double)g_video.cadence.rate_hz,
+                 (unsigned int)slot.target, (unsigned int)slot.slot,
+                 (unsigned int)slot.submit, (unsigned int)latch_vcount,
+                 latch_count_ok, slot.target_bumped,
+                 slot.missed > 0u ? 1 : 0, (unsigned int)slot.missed,
+                 (unsigned int)g_video.cadence.missed_slots,
+                 (unsigned int)actual_delta, (unsigned int)target_delta,
+                 (unsigned long long)interval_us, interval_valid,
+                 (unsigned long long)t_latch1,
+                 (unsigned long long)slot.wait_us,
+                 (unsigned long long)source_presentation_us,
+                 (unsigned long long)nominal_wall_target_us);
+        avc_vlog("PLAY frame=%u scanout=%u shown=1 next_back=%u timed=1",
                  (unsigned int)g_video.frames, draw, draw ^ 1u);
     }
     g_video.frame_direct = 0;
@@ -1999,6 +2573,16 @@ int avc_probe_video_finish(void)
     sceGxmFinish(g_video.ctx);
     g_video.finished = 1;
     avc_vlog("PLAY finish gpu_idle=1 frames=%u", (unsigned int)g_video.frames);
+    avc_vlog("PLAY cadence-summary timed_frames=%u missed_slots=%u "
+             "rate_valid=%d rate_hz=%.3f rate_rc=0x%08X ref_valid=%d "
+             "vcount_unavailable=%u theoretical_rate=1 fps_claim=none",
+             (unsigned int)g_video.cadence.timed_frames,
+             (unsigned int)g_video.cadence.missed_slots,
+             g_video.cadence.rate_valid,
+             (double)g_video.cadence.rate_hz,
+             (unsigned int)g_video.cadence.rate_rc,
+             g_video.cadence.ref_valid,
+             (unsigned int)g_video.cadence.vcount_unavailable);
     /* v12: the preview loop's end point, so this is where the present segment
      * summary is reported (the call is idempotent within the lifetime). */
     avc_seg_summary("loop-finish");

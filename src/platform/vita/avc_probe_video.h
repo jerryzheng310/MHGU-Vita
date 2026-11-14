@@ -2,9 +2,10 @@
  *
  * This is the presentation leaf for the standalone AVC log probe.  It is not a
  * game renderer, a menu, a CG player or a production path.  The probe entry
- * keeps its original three measurement cases.  Matrix display may start after
- * case A's native decoder/output allocation; the paced preview loop still
- * follows the safely completed measurement phase.
+ * keeps its original three measurement cases.  v14 phase order is fixed: one
+ * complete sync-loop clip (real timed video presenter plus the real audio
+ * worker) runs first, then A/B/C run as pure measurement with the display
+ * gated off.  The presenter never waits for the ABC gate; ABC never draws.
  *
  * The decoder's own output buffers stay CPU-owned; no CPU decode, colour
  * conversion or scaling happens in this leaf.  v13: avc_probe_video_present()
@@ -81,12 +82,46 @@ int avc_probe_video_start(AvcProbeVideoLogFn log_fn);
 /* Present exactly AVC_PROBE_VIDEO_FRAME_BYTES of the decoder's RGBA bytes,
  * draw/present one frame, and call sceGxmFinish() before returning.  v12 tries
  * the direct GPU-read texture first (the payload is mapped once at page
- * granularity and held until shutdown) and uses the copied-staging texture as
+ * granularity and held until release) and uses the copied-staging texture as
  * the explicit fallback when the map or the texture init fails.  Either way,
  * when this returns the GPU has finished reading the payload, so the caller may
- * rewrite or free it afterwards.  bytes is the real decoder frame size, never a
- * padded or invented size. */
+ * rewrite those bytes for the next decode.  That does NOT authorise freeing the
+ * owner memblock: avc_probe_video_release_payload() must succeed for this exact
+ * payload first.  bytes is the real decoder frame size, never a padded or
+ * invented size. */
 int avc_probe_video_present(const void *rgba, uint32_t bytes);
+
+/* v14 timed entry used by main's sync-loop preview.  The GPU work happens
+ * first: the payload path, Draw, EndScene and sceGxmFinish are exactly the
+ * untimed core's.  Only after the GPU is finished is the submit slot chosen,
+ * so waiting can no longer delay the draw.  source_presentation_us is the
+ * caller's sorted-ordinal source presentation time (never the decoder's
+ * returned tag) and nominal_wall_target_us is the same absolute monotonic
+ * target main already reports.
+ *
+ * Slot rule: one verified latch fixes a cadence reference (actual latch wall,
+ * real sceDisplayGetVcount value, that frame's source presentation time).  The
+ * public sceDisplayGetRefreshRate() value is documented as theoretical and is
+ * used only to convert source microseconds into a nominal vblank count; the
+ * real slot is always read from sceDisplayGetVcount().  A target that is not
+ * after the previous actual latch, or that the GPU finished too late for, is
+ * replaced by the first safe slot (never earlier than current+1), counted as a
+ * miss and logged; no decoded frame is skipped, duplicated or reordered.  A
+ * refresh/vcount anomaly falls back to the logged monotonic wall target and
+ * never invents a vblank period.  The wait is finite vblank slices (or short
+ * delay slices in the fallback), polling cancel_poll, never a busy spin.
+ *
+ * AVC_PROBE_VIDEO_CANCELLED is returned when the poll fires after the GPU
+ * finish but before sceDisplaySetFrameBuf: nothing was published, the front
+ * scanout and the frame counter are unchanged and the caller takes its normal
+ * cleanup path.  Success means the latch was verified; it still does not
+ * authorise freeing rgba before a successful
+ * avc_probe_video_release_payload(). */
+int avc_probe_video_present_timed(const void *rgba, uint32_t bytes,
+                                  uint64_t source_presentation_us,
+                                  uint64_t nominal_wall_target_us,
+                                  AvcProbeVideoCancelPoll cancel_poll,
+                                  void *cancel_ctx);
 
 /* Unmap the exact direct mapping of rgba after finishing the GPU.  This is the
  * only safe point before the caller frees the payload's memblock.  Returns OK
@@ -98,7 +133,10 @@ int avc_probe_video_release_payload(const void *rgba);
 
 /* Wait hold_us of real system time, polling the cancel callback in short
  * slices.  It uses sceKernelGetSystemTimeWide() and sceKernelDelayThread(); it
- * does not busy-wait.  hold_us == 0 is legal and still checks cancellation. */
+ * does not busy-wait.  hold_us == 0 is legal and still checks cancellation.
+ * v14 keeps this helper for callers that need a plain wall wait; the sync-loop
+ * preview no longer waits before the presenter, because that moved to the timed
+ * slot wait after the GPU finish. */
 int avc_probe_video_wait(uint64_t hold_us, AvcProbeVideoCancelPoll cancel_poll,
                          void *cancel_ctx);
 

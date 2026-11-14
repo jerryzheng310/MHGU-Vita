@@ -64,7 +64,12 @@ typedef struct AvcProbeAudio {
     int last_source_pts_valid;
     int64_t last_source_pts_us;
     uint64_t output_call_us;
+    uint64_t output_call_us_max;
     uint32_t output_calls;
+    int last_output_rc;
+    uint32_t positive_output_calls;
+    uint64_t pcm_nonzero_samples;
+    uint32_t pcm_peak_abs;
     /* error_stage is AvcProbeAudioStage.  error_result keeps the original
      * provider/local result (NativeAacResult, MovieStoreResult or module
      * result) and error_native keeps the real negative SDK rc, if any. */
@@ -114,6 +119,43 @@ static void audio_update_written_us_locked(void)
     g_audio.written_us =
         (g_audio.written_samples * 1000000u) /
         (uint64_t)AVC_PROBE_AUDIO_SAMPLE_RATE;
+}
+
+/* Bounded, allocation-free diagnostic scan of one real S16 stereo block that is
+ * actually handed to Output.  Bytes are read little-endian bytewise, so no
+ * alignment is assumed and no unaligned 16-bit load is performed.  The peak is
+ * abs(-32768) == 32768, hence uint32.  Nothing here changes the samples: no
+ * gain, no mute, no synthetic fill. */
+static void audio_pcm_scan(const uint8_t *block, uint32_t bytes,
+                           uint32_t *nonzero, uint32_t *peak)
+{
+    uint32_t i;
+    uint32_t nz = 0u;
+    uint32_t pk = 0u;
+
+    for (i = 0u; i + 1u < bytes; i += 2u) {
+        uint32_t raw = (uint32_t)block[i] |
+                       ((uint32_t)block[i + 1u] << 8);
+        int32_t value = (raw & 0x8000u) != 0u
+                            ? (int32_t)raw - 65536
+                            : (int32_t)raw;
+        uint32_t magnitude;
+
+        if (value == 0) {
+            continue;
+        }
+        nz++;
+        magnitude = value < 0 ? (uint32_t)(-value) : (uint32_t)value;
+        if (magnitude > pk) {
+            pk = magnitude;
+        }
+    }
+    if (nonzero != NULL) {
+        *nonzero = nz;
+    }
+    if (peak != NULL) {
+        *peak = pk;
+    }
 }
 
 /* Main-thread error recorder.  The worker uses audio_worker_error() below; both
@@ -341,6 +383,8 @@ static void *audio_worker_main(void *arg)
                 (size_t)b * (size_t)AVC_PROBE_AUDIO_BLOCK_BYTES;
             uint64_t t0;
             uint64_t t1;
+            uint32_t pcm_nonzero = 0u;
+            uint32_t pcm_peak = 0u;
 
             (void)pthread_mutex_lock(&g_lock);
             stop = g_audio.stop_requested;
@@ -356,12 +400,27 @@ static void *audio_worker_main(void *arg)
             t0 = audio_now_us();
             rc = sceAudioOutOutput(port, block);
             t1 = audio_now_us();
+            /* v14 output-return policy (audioout.h:110): only rc < 0 is an API
+             * error.  The block handed over is still the real configured
+             * 1024-frame S16 stereo block; a positive rc is kept raw and
+             * counted, never used as bytes, samples played or a failure. */
+            audio_pcm_scan(block, AVC_PROBE_AUDIO_BLOCK_BYTES, &pcm_nonzero,
+                           &pcm_peak);
             (void)pthread_mutex_lock(&g_lock);
             g_audio.output_calls++;
+            g_audio.last_output_rc = rc;
             if (t1 >= t0) {
-                g_audio.output_call_us += t1 - t0;
+                uint64_t span = t1 - t0;
+
+                g_audio.output_call_us += span;
+                if (span > g_audio.output_call_us_max) {
+                    g_audio.output_call_us_max = span;
+                }
             }
-            if (rc == 0) {
+            if (rc >= 0) {
+                if (rc > 0) {
+                    g_audio.positive_output_calls++;
+                }
                 if (!g_audio.anchor_valid) {
                     g_audio.anchor_valid = 1;
                     g_audio.anchor_wall_us = (int64_t)t0;
@@ -373,9 +432,13 @@ static void *audio_worker_main(void *arg)
                 audio_update_written_us_locked();
                 g_audio.loop_blocks++;
                 g_audio.total_blocks++;
+                g_audio.pcm_nonzero_samples += (uint64_t)pcm_nonzero;
+                if (pcm_peak > g_audio.pcm_peak_abs) {
+                    g_audio.pcm_peak_abs = pcm_peak;
+                }
             }
             (void)pthread_mutex_unlock(&g_lock);
-            if (rc != 0) {
+            if (rc < 0) {
                 audio_worker_error(AVC_PROBE_AUDIO_STAGE_OUTPUT,
                                    AVC_PROBE_AUDIO_ERR_SDK, rc, 0, NULL);
                 goto worker_done;
@@ -411,11 +474,14 @@ static void *audio_worker_main(void *arg)
             g_audio.drain_attempted = 1;
             g_audio.drain_rc = rc;
             g_audio.drain_elapsed_us = t1 >= t0 ? t1 - t0 : 0u;
-            if (rc == 0) {
+            if (rc >= 0) {
+                /* Same policy as the buffered calls: only rc < 0 is an error.
+                 * A non-negative drain is accepted; its value is never called a
+                 * played-sample count. */
                 g_audio.drained = 1;
             }
             (void)pthread_mutex_unlock(&g_lock);
-            if (rc != 0) {
+            if (rc < 0) {
                 audio_worker_error(AVC_PROBE_AUDIO_STAGE_DRAIN,
                                    AVC_PROBE_AUDIO_ERR_SDK, rc, 0, NULL);
             }
@@ -712,7 +778,12 @@ AvcProbeAudioResult avc_probe_audio_begin_loop(uint32_t loop_index)
     g_audio.anchor_wall_us = 0;
     g_audio.anchor_written_samples = 0u;
     g_audio.output_call_us = 0u;
+    g_audio.output_call_us_max = 0u;
     g_audio.output_calls = 0u;
+    g_audio.last_output_rc = 0;
+    g_audio.positive_output_calls = 0u;
+    g_audio.pcm_nonzero_samples = 0u;
+    g_audio.pcm_peak_abs = 0u;
     g_audio.drain_attempted = 0;
     g_audio.drained = 0;
     g_audio.drain_rc = 0;
@@ -872,6 +943,34 @@ AvcProbeAudioResult avc_probe_audio_finish(AvcProbeAudioCancelPoll cancel_poll,
               (unsigned long long)g_audio.discard_padding_seen,
               (unsigned long long)written_now,
               (unsigned long long)g_audio.written_us);
+    {
+        uint32_t out_calls;
+        uint32_t pos_calls;
+        int last_rc;
+        uint64_t out_us;
+        uint64_t out_max_us;
+        uint64_t nz_samples;
+        uint32_t peak_abs;
+
+        (void)pthread_mutex_lock(&g_lock);
+        out_calls = g_audio.output_calls;
+        pos_calls = g_audio.positive_output_calls;
+        last_rc = g_audio.last_output_rc;
+        out_us = g_audio.output_call_us;
+        out_max_us = g_audio.output_call_us_max;
+        nz_samples = g_audio.pcm_nonzero_samples;
+        peak_abs = g_audio.pcm_peak_abs;
+        (void)pthread_mutex_unlock(&g_lock);
+        audio_log("AUDIO output-v14 calls=%u positive=%u last_rc=%d "
+                  "output_us=%llu output_max_us=%llu pcm_nonzero_samples=%llu "
+                  "pcm_peak_abs=%u output_rc_policy=negative_is_error "
+                  "positive_semantics=undocumented_positive "
+                  "positive_is_playback=0 no_playback_claim=1 pcm_synth=0\n",
+                  (unsigned int)out_calls, (unsigned int)pos_calls, last_rc,
+                  (unsigned long long)out_us,
+                  (unsigned long long)out_max_us,
+                  (unsigned long long)nz_samples, (unsigned int)peak_abs);
+    }
     if (failed) {
         return error_native < 0 ? AVC_PROBE_AUDIO_ERR_SDK
                                 : AVC_PROBE_AUDIO_ERR_LOCAL;
@@ -924,7 +1023,12 @@ AvcProbeAudioResult avc_probe_audio_snapshot(AvcProbeAudioSnapshot *out)
     out->last_source_pts_valid = g_audio.last_source_pts_valid;
     out->last_source_pts_us = g_audio.last_source_pts_us;
     out->output_call_us = g_audio.output_call_us;
+    out->output_call_us_max = g_audio.output_call_us_max;
     out->output_calls = g_audio.output_calls;
+    out->last_output_rc = g_audio.last_output_rc;
+    out->positive_output_calls = g_audio.positive_output_calls;
+    out->pcm_nonzero_samples = g_audio.pcm_nonzero_samples;
+    out->pcm_peak_abs = g_audio.pcm_peak_abs;
     out->drain_rc = g_audio.drain_rc;
     out->drain_elapsed_us = g_audio.drain_elapsed_us;
     out->ctrl_at_create = g_audio.ctrl_at_create;
