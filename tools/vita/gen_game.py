@@ -245,6 +245,7 @@ def native_extra_flags(rel_src: str) -> list[str]:
 RUNTIME_HEADERS = ('src/aot/include/rt.h', 'src/aot/include/kernel.h', 'src/aot/include/platform.h',
                    'src/aot/include/os_mem.h',
                    'src/aot/include/hle.h', 'src/aot/include/ipc.h',
+                   'src/aot/include/nvn_scene.h',
                    'src/aot/include/trace.h',
                    'src/platform/vita/etc1_store.h',
                    'src/platform/vita/native_gxm.h',
