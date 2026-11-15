@@ -64,6 +64,7 @@
 #include <string.h>
 
 #include <psp2/display.h>
+#include <psp2/kernel/threadmgr/eventflag.h>
 
 #include "../../platform/vita/ngr_renderer.h"
 #include "../../runtime/sha256.h"
@@ -119,6 +120,16 @@ void nvn_report(void);
     (((uint32_t)NVN_KIND_QUEUE << NVN_KIND_SHIFT) |                                                  \
      (((gen) & NVN_QUEUE_GENERATION_MASK) << NVN_QUEUE_SLOT_BITS) | (slot))
 typedef char nvn_queue_slot_bits_match[(1u << NVN_QUEUE_SLOT_BITS) == NVN_MAX_QUEUES ? 1 : -1];
+
+// Sync handles use the same top-byte kind, but a 16-bit generation and an 8-bit slot so a stale guest word can
+// never name a later sync after a slot is recycled.  NVN_MAX_SYNCS is 64, so the 8-bit slot holds slot+1.
+#define NVN_SYNC_SLOT_BITS 8u
+#define NVN_SYNC_SLOT_MASK ((1u << NVN_SYNC_SLOT_BITS) - 1u)
+#define NVN_SYNC_GENERATION_MASK 0xFFFFu
+#define NVN_SYNC_HANDLE(slot, gen)                                                                  \
+    (((uint32_t)NVN_KIND_SYNC << NVN_KIND_SHIFT) |                                                 \
+     (((gen) & NVN_SYNC_GENERATION_MASK) << NVN_SYNC_SLOT_BITS) | (((slot) + 1u) & NVN_SYNC_SLOT_MASK))
+typedef char nvn_sync_slot_bits_match[(1u << NVN_SYNC_SLOT_BITS) > NVN_MAX_SYNCS ? 1 : -1];
 #define NVN_MAX_TEXPOOLS 16u
 #define NVN_MAX_TEXREGS 2048u  // the whole registration table; a full table is a failure, never a fake binding
 #define NVN_MAX_PROGRAMS 8192u  // local preload policy, not an SDK limit; fixed BSS, never malloc'd per program
@@ -309,13 +320,32 @@ typedef struct {
     int32_t crop[4];
 } NvnWindow;
 
+#define NVN_SYNC_PHASE_LIVE 1u
+#define NVN_SYNC_PHASE_FINALIZING 2u
+#define NVN_SYNC_PHASE_DELETE_PENDING 3u
+#define NVN_SYNC_PHASE_RELEASED_PENDING_GUEST_CLEAR 4u
+#define NVN_SYNC_SRC_NONE 0u
+#define NVN_SYNC_SRC_QUEUE_GPU 1u
+#define NVN_SYNC_SRC_QUEUE_IDLE 2u
+
 typedef struct {
     bool used;
     uint32_t handle, guest;
     uint64_t id;
-    bool signalled;
-    uint32_t increments;  // nvnSyncIncrement calls; nothing outside this file ever waits on them
-    uint32_t waits;       // nvnSyncWait calls
+    uint32_t generation;
+    uint32_t phase;
+    bool published;      // guest +0 held this exact handle when the write succeeded
+    bool event_owned;    // event_uid is a live SceEventFlag, including UID 0
+    bool event_busy;     // one Set/Clear or Poll owns the native event at a time
+    SceUID event_uid;
+    uint32_t pins;       // HLE calls retaining this record; Finalize never deletes while nonzero
+    uint32_t signal_revision;  // nonzero, never wrapped; rearm/ABA epoch
+    uint32_t source_kind;
+    uint32_t proof_queue_handle;
+    uint32_t proof_queue_guest;
+    uint64_t proof_queue_id;
+    uint64_t proof_seq;
+    uint32_t waits;      // nvnSyncWait/QueueWaitSync diagnostic count
 } NvnSync;
 
 // Host-only queue record.  `handle` is the opaque guest word's full value (kind+generation+slot); `guest` is
@@ -525,7 +555,28 @@ NVN_TABLE(NvnPool, pools, NVN_MAX_POOLS, NVN_KIND_POOL, pool_of, pool_new)
 NVN_TABLE(NvnBuffer, buffers, NVN_MAX_BUFFERS, NVN_KIND_BUFFER, buf_of, buf_new)
 NVN_TABLE(NvnTexture, textures, NVN_MAX_TEXTURES, NVN_KIND_TEXTURE, tex_of, tex_new)
 NVN_TABLE(NvnWindow, windows, NVN_MAX_WINDOWS, NVN_KIND_WINDOW, win_of, win_new)
-NVN_TABLE(NvnSync, syncs, NVN_MAX_SYNCS, NVN_KIND_SYNC, sync_of, sync_new)
+
+// Sync is deliberately not the generic NVN_TABLE: that lookup checks only kind+slot, which would let a stale
+// guest handle name a later sync after the slot was recycled.  This table checks the full generated handle.
+static NvnSync g_syncs[NVN_MAX_SYNCS];
+static uint32_t g_sync_generation = 1u;
+
+static NvnSync *sync_of(uint32_t handle) {
+    uint32_t slot_plus_one = handle & NVN_SYNC_SLOT_MASK;
+    uint32_t slot;
+
+    if ((handle >> NVN_KIND_SHIFT) != NVN_KIND_SYNC || slot_plus_one == 0u) return NULL;
+    slot = slot_plus_one - 1u;
+    if (slot >= NVN_MAX_SYNCS) return NULL;
+    return g_syncs[slot].used && g_syncs[slot].handle == handle ? &g_syncs[slot] : NULL;
+}
+
+static NvnSync *sync_by_guest_locked(uint32_t guest) {
+    for (uint32_t i = 0; i < NVN_MAX_SYNCS; i++)
+        if (g_syncs[i].used && g_syncs[i].guest == guest) return &g_syncs[i];
+    return NULL;
+}
+
 NVN_TABLE(NvnCmdBuf, cmdbufs, NVN_MAX_CMDBUFS, NVN_KIND_CMDBUF, cmd_of, cmd_new)
 
 // Texture-pool identity is kept outside the generic NVN_TABLE macro because Initialize must resolve an
@@ -3857,69 +3908,47 @@ HLE_FUNC("nvnWindowSetNumActiveTextures", nvn_window_set_num_active_textures) {
     RET(0u);
 }
 
-// NVNwindowAcquireTextureResult nvnWindowAcquireTexture(NVNwindow *, NVNsync *, int *): the reference's own
-// behaviour -- the sync the window signals is marked signalled, the slot index goes through the out parameter, the
-// slot advances modulo the active count, and 0 is returned (NVN_WINDOW_ACQUIRE_TEXTURE_RESULT_SUCCESS).  That slot
-// index IS the number the reference hands the game; there is no other.
+// NVNwindowAcquireTextureResult nvnWindowAcquireTexture(NVNwindow *, NVNsync *, int *): the sync is a
+// display-release token, not a GPU completion fence.  This build has no native Window availability / display-copy
+// ownership bridge, so there is no source-backed proof to signal that sync or to hand out a slot.  Returning
+// success first would make the guest wait on a fake signal, so the call is a concrete unsupported FATAL.
 HLE_FUNC("nvnWindowAcquireTexture", nvn_window_acquire_texture) {
     uint32_t guest = ARG(0), sync = ARG(1), out = ARG(2);
-    NvnWindow *w = guest ? win_of(LD32(guest)) : NULL;
-    NvnSync *s = sync ? sync_of(LD32(sync)) : NULL;
-    uint32_t adv, slot;
 
     tally(FAM_WINDOW);
-    if (w == NULL) {
-        if (spend(&g_bad_handle, 8u))
-            LOG("[nvn] nvnWindowAcquireTexture(%08x): no live window handle there; answering 0 without an index\n",
-                (unsigned)guest);
-        RET(0u);
-        return;
-    }
-    if (s != NULL) s->signalled = true;
-    else if (sync != 0u && spend(&g_bad_handle, 8u))
-        LOG("[nvn] nvnWindowAcquireTexture(%08x): sync %08x is not a live sync handle; nothing signalled\n",
-            (unsigned)guest, (unsigned)sync);
-    adv = w->active ? w->active : 1u;
-    slot = w->next;
-    if (out == 0u) {
-        if (NVN_ONCE())
-            LOG("[nvn] nvnWindowAcquireTexture(%08x): null index out parameter; slot %u was not handed over, but "
-                "the slot still advanced\n", (unsigned)guest, (unsigned)slot);
-    } else {
-        ST32(out, slot);
-    }
-    w->next = (slot + 1u) % adv;
-    if (NVN_ONCE())
-        LOG("[nvn] nvnWindowAcquireTexture(%08x): slot %u %s, next %u (active %u of %u)\n", (unsigned)guest,
-            (unsigned)slot, out ? "handed over" : "not handed over", (unsigned)w->next, (unsigned)w->active,
-            (unsigned)w->num);
-    if (w->active > w->num && spend(&g_repeat, 16u))
-        LOG("[nvn] nvnWindowAcquireTexture: %u active texture(s) but only %u exist on this window\n",
-            (unsigned)w->active, (unsigned)w->num);
-    RET(0u);  // NVN_WINDOW_ACQUIRE_TEXTURE_RESULT_SUCCESS
+    LOG("[nvn] nvnWindowAcquireTexture(window=%08x, sync=%08x, out=%08x): native source window/display-copy "
+        "ownership bridge not ready; unsupported FATAL\n", (unsigned)guest, (unsigned)sync, (unsigned)out);
+    FATAL("nvnWindowAcquireTexture: no native window availability proof; refusing fake sync/index success\n");
 }
 
-// void nvnWindowPresentTexture(NVNwindow *, int): not in the reference (it presents through
-// nvnQueuePresentTexture -> backend_present).  No renderer is connected to this HLE in this build, so the call
-// is recorded and counted and NOTHING is claimed to have reached a screen.
+// The reference presents through nvnQueuePresentTexture/backend_present.  This HLE has no original queue-present
+// ownership or display path, so neither this non-reference entry point nor the two queue texture entry points may
+// return a fake presentation/progress value.  They are concrete unsupported FATALs, not the shared RET0 stub.
 HLE_FUNC("nvnWindowPresentTexture", nvn_window_present_texture) {
     uint32_t guest = ARG(0), index = ARG(1);
-    NvnWindow *w = guest ? win_of(LD32(guest)) : NULL;
 
     tally(FAM_WINDOW);
-    if (w == NULL) {
-        if (spend(&g_bad_handle, 8u))
-            LOG("[nvn] nvnWindowPresentTexture(%08x, %u): no live window handle there; nothing presented\n",
-                (unsigned)guest, (unsigned)index);
-        RET(0u);
-        return;
-    }
-    if (NVN_ONCE())
-        LOG("[nvn] nvnWindowPresentTexture(%08x, slot %u): recorded; this build has no display path, so no frame "
-            "reaches a screen from here\n", (unsigned)guest, (unsigned)index);
-    // void in NVN, so nobody is supposed to read r0; it is left holding the slot index that was presented (the same
-    // number nvnWindowAcquireTexture handed over) instead of a 0 that would say nothing either way.
-    RET(index);
+    LOG("[nvn] nvnWindowPresentTexture(%08x, slot %u): no original queue-present/display path; unsupported "
+        "FATAL\n", (unsigned)guest, (unsigned)index);
+    FATAL("nvnWindowPresentTexture: refusing a fake presentation\n");
+}
+
+HLE_FUNC("nvnQueueAcquireTexture", nvn_queue_acquire_texture) {
+    uint32_t queue = ARG(0), window = ARG(1), out = ARG(2);
+
+    tally(FAM_WINDOW);
+    LOG("[nvn] nvnQueueAcquireTexture(queue=%08x, window=%08x, out=%08x): native window availability bridge "
+        "not ready; unsupported FATAL\n", (unsigned)queue, (unsigned)window, (unsigned)out);
+    FATAL("nvnQueueAcquireTexture: no native window availability proof; refusing fake index success\n");
+}
+
+HLE_FUNC("nvnQueuePresentTexture", nvn_queue_present_texture) {
+    uint32_t queue = ARG(0), window = ARG(1), index = ARG(2);
+
+    tally(FAM_WINDOW);
+    LOG("[nvn] nvnQueuePresentTexture(queue=%08x, window=%08x, slot %u): no original display path; unsupported "
+        "FATAL\n", (unsigned)queue, (unsigned)window, (unsigned)index);
+    FATAL("nvnQueuePresentTexture: refusing a fake presentation\n");
 }
 
 // void nvnWindowSetCrop(NVNwindow *, int, int, int, int): kept in the window record and nothing else -- a crop is
@@ -4726,96 +4755,497 @@ HLE_FUNC("nvnQueueGetError", nvn_queue_get_error) {
     RET(0u);
 }
 
-// The reference's queue fence/wait have no source-backed native GPU sync mapping in this slice.  They are concrete
-// unsupported HLE entry points, not the shared RET0 stub and not an invented signal.
+// nvnQueueFenceSync(queue, sync, condition, flags): all four arguments are 32-bit in the source ABI.  This port
+// accepts only the raw condition=0/flags=0 pair; the tree has no condition/flags enum or CPU-cache semantics, so
+// any other value is a concrete FATAL rather than a silent cache-flush claim.  A sync is signalled only after the
+// queue's immutable completion proof is checked and the native event flag Set really returns 0.
 HLE_FUNC("nvnQueueFenceSync", nvn_queue_fence_sync) {
-    LOG("[nvn] nvnQueueFenceSync(queue=%08x, sync=%08x): no native GPU fence mapping; unsupported FATAL\n",
-        (unsigned)ARG(0), (unsigned)ARG(1));
-    FATAL("nvnQueueFenceSync: native GPU fence is not implemented; refusing a fake signal\n");
+    uint32_t qguest = ARG(0), sguest = ARG(1), condition = ARG(2), flags = ARG(3);
+    uint32_t source = NVN_SYNC_SRC_NONE, revision, shandle;
+    uint32_t proof_qhandle = 0u, proof_qguest = 0u;
+    uint64_t proof_qid = 0u, proof_seq = 0u;
+    NvnQueue *q;
+    NvnSync *s;
+    SceUID uid = 0;
+    int rc;
+
+    tally(FAM_SYNC);
+    if (condition != 0u || flags != 0u) {
+        LOG("[nvn] nvnQueueFenceSync(queue=%08x, sync=%08x, condition=%u, flags=%u): only condition 0/flags 0 "
+            "is source-backed in this port; unsupported FATAL\n", (unsigned)qguest, (unsigned)sguest,
+            (unsigned)condition, (unsigned)flags);
+        FATAL("nvnQueueFenceSync: unsupported condition/flags\n");
+    }
+    if (qguest == 0u || sguest == 0u || !guest_span(qguest, 4u, MHGU_AOT_PERM_R) ||
+        !guest_span(sguest, 4u, MHGU_AOT_PERM_R)) {
+        LOG("[nvn] nvnQueueFenceSync(%08x, %08x): queue/sync word is not readable; unsupported FATAL\n",
+            (unsigned)qguest, (unsigned)sguest);
+        FATAL("nvnQueueFenceSync: invalid queue/sync object\n");
+    }
+    nvn_queue_lock_submit();
+    nvn_queue_lock_table();
+    q = queue_of(LD32(qguest));
+    s = sync_of(LD32(sguest));
+    if (q == NULL || q->guest != qguest || q->phase != NVN_QUEUE_PHASE_LIVE || !q->ngr_joined ||
+        s == NULL || s->guest != sguest || s->phase != NVN_SYNC_PHASE_LIVE || !s->published ||
+        !s->event_owned || s->event_busy || s->pins == UINT32_MAX) {
+        nvn_queue_unlock_table();
+        nvn_queue_unlock_submit();
+        LOG("[nvn] nvnQueueFenceSync(%08x, %08x): queue/sync is not live, owned or free of a native event "
+            "operation; unsupported FATAL\n", (unsigned)qguest, (unsigned)sguest);
+        FATAL("nvnQueueFenceSync: queue/sync not signalable\n");
+    }
+    if (q->have_submission && !q->last_submit_empty) {
+        if (!q->last_submit_ok || !q->completed_valid || q->completed_seq == 0u ||
+            q->completed_seq != q->last_submitted_seq) {
+            nvn_queue_unlock_table();
+            nvn_queue_unlock_submit();
+            LOG("[nvn] nvnQueueFenceSync(%08x): last nonempty submit has no proved completion (ok=%u valid=%u "
+                "seq=%llu submitted=%llu); refusing signal\n", (unsigned)qguest,
+                q->last_submit_ok ? 1u : 0u, q->completed_valid ? 1u : 0u,
+                (unsigned long long)q->completed_seq, (unsigned long long)q->last_submitted_seq);
+            FATAL("nvnQueueFenceSync: no proved queue completion\n");
+        }
+        source = NVN_SYNC_SRC_QUEUE_GPU;
+        proof_seq = q->completed_seq;
+    } else {
+        source = NVN_SYNC_SRC_QUEUE_IDLE;
+        proof_seq = 0u;
+    }
+    proof_qhandle = q->handle;
+    proof_qguest = q->guest;
+    proof_qid = q->id;
+    shandle = s->handle;
+    revision = s->signal_revision;
+    if (revision == UINT32_MAX) {
+        nvn_queue_unlock_table();
+        nvn_queue_unlock_submit();
+        LOG("[nvn] nvnQueueFenceSync(%08x): sync %u revision exhaustion; refusing wrap\n", (unsigned)qguest,
+            (unsigned)shandle);
+        FATAL("nvnQueueFenceSync: sync signal revision exhausted\n");
+    }
+    revision++;
+    if (revision == 0u) revision = 1u;
+    s->pins++;
+    s->event_busy = true;
+    uid = s->event_uid;
+    nvn_queue_unlock_table();
+    // This event is private and only bit 1 is used; preserve-mask clear 0 is clear-all here.
+    rc = sceKernelClearEventFlag(uid, 0u);
+    if (rc == 0) rc = sceKernelSetEventFlag(uid, 1u);
+    nvn_queue_lock_table();
+    if (!s->used || s->handle != shandle || s->guest != sguest || s->phase != NVN_SYNC_PHASE_LIVE ||
+        !s->event_owned || s->event_uid != uid || s->pins == 0u) {
+        if (s->used && s->pins > 0u) {
+            s->pins--;
+            s->event_busy = false;
+        }
+        nvn_queue_unlock_table();
+        nvn_queue_unlock_submit();
+        LOG("[nvn] nvnQueueFenceSync(%08x): sync identity/lifetime changed during native set rc=%d; no proof "
+            "committed\n", (unsigned)qguest, rc);
+        FATAL("nvnQueueFenceSync: sync lifetime changed\n");
+    }
+    if (rc != 0) {
+        s->pins--;
+        s->event_busy = false;
+        nvn_queue_unlock_table();
+        nvn_queue_unlock_submit();
+        LOG("[nvn] nvnQueueFenceSync(%08x): native event clear/set failed rc=%d; no proof committed\n",
+            (unsigned)qguest, rc);
+        FATAL("nvnQueueFenceSync: native event flag set failed\n");
+    }
+    s->source_kind = source;
+    s->proof_queue_handle = proof_qhandle;
+    s->proof_queue_guest = proof_qguest;
+    s->proof_queue_id = proof_qid;
+    s->proof_seq = proof_seq;
+    s->signal_revision = revision;
+    s->event_busy = false;
+    s->pins--;
+    nvn_queue_unlock_table();
+    nvn_queue_unlock_submit();
+    LOG("[nvn] nvnQueueFenceSync(%08x, %08x): source=%u queue=%u/%08x id=%llu seq=%llu revision=%u real "
+        "event flag set\n", (unsigned)qguest, (unsigned)sguest, (unsigned)source, (unsigned)proof_qhandle,
+        (unsigned)proof_qguest, (unsigned long long)proof_qid, (unsigned long long)proof_seq, (unsigned)revision);
 }
 
 HLE_FUNC("nvnQueueWaitSync", nvn_queue_wait_sync) {
-    LOG("[nvn] nvnQueueWaitSync(queue=%08x, sync=%08x, r2=%08x, r3=%08x): no native GPU sync mapping; "
-        "unsupported FATAL\n", (unsigned)ARG(0), (unsigned)ARG(1), (unsigned)ARG(2), (unsigned)ARG(3));
-    FATAL("nvnQueueWaitSync: native GPU sync wait is not implemented\n");
+    uint32_t qguest = ARG(0), sguest = ARG(1), shandle, revision, source;
+    NvnQueue *q;
+    NvnSync *s;
+    SceUID uid = 0;
+    unsigned int bits = 0u;
+    int rc;
+
+    tally(FAM_SYNC);
+    if (qguest == 0u || sguest == 0u || !guest_span(qguest, 4u, MHGU_AOT_PERM_R) ||
+        !guest_span(sguest, 4u, MHGU_AOT_PERM_R)) {
+        LOG("[nvn] nvnQueueWaitSync(%08x, %08x): queue/sync word is not readable; unsupported FATAL\n",
+            (unsigned)qguest, (unsigned)sguest);
+        FATAL("nvnQueueWaitSync: invalid queue/sync object\n");
+    }
+    nvn_queue_lock_submit();
+    nvn_queue_lock_table();
+    q = queue_of(LD32(qguest));
+    s = sync_of(LD32(sguest));
+    if (q == NULL || q->guest != qguest || q->phase != NVN_QUEUE_PHASE_LIVE || !q->ngr_joined ||
+        s == NULL || s->guest != sguest || s->phase != NVN_SYNC_PHASE_LIVE || !s->published ||
+        !s->event_owned || s->event_busy || s->pins == UINT32_MAX || s->signal_revision == 0u ||
+        (s->source_kind != NVN_SYNC_SRC_QUEUE_GPU && s->source_kind != NVN_SYNC_SRC_QUEUE_IDLE) ||
+        s->proof_queue_handle == 0u || s->proof_queue_guest == 0u || s->proof_queue_id == 0u ||
+        (s->source_kind == NVN_SYNC_SRC_QUEUE_GPU && s->proof_seq == 0u)) {
+        nvn_queue_unlock_table();
+        nvn_queue_unlock_submit();
+        LOG("[nvn] nvnQueueWaitSync(%08x, %08x): no live signalled proof or native event is busy; unsupported "
+            "FATAL (never a CPU wait under submit mutex)\n", (unsigned)qguest, (unsigned)sguest);
+        FATAL("nvnQueueWaitSync: no real event proof\n");
+    }
+    shandle = s->handle;
+    revision = s->signal_revision;
+    source = s->source_kind;
+    uid = s->event_uid;
+    s->pins++;
+    s->waits++;
+    s->event_busy = true;
+    nvn_queue_unlock_table();
+    nvn_queue_unlock_submit();
+    rc = sceKernelPollEventFlag(uid, 1u, SCE_EVENT_WAITOR, &bits);
+    nvn_queue_lock_table();
+    if (!s->used || s->handle != shandle || s->guest != sguest || s->phase != NVN_SYNC_PHASE_LIVE ||
+        !s->event_owned || s->event_uid != uid || s->signal_revision != revision ||
+        s->source_kind != source || s->pins == 0u) {
+        if (s->used && s->pins > 0u) {
+            s->pins--;
+            s->event_busy = false;
+        }
+        nvn_queue_unlock_table();
+        LOG("[nvn] nvnQueueWaitSync(%08x): sync identity/lifetime changed during native poll rc=%d\n",
+            (unsigned)qguest, rc);
+        FATAL("nvnQueueWaitSync: sync lifetime changed\n");
+    }
+    s->pins--;
+    s->event_busy = false;
+    nvn_queue_unlock_table();
+    if (rc != 0 || (bits & 1u) == 0u) {
+        LOG("[nvn] nvnQueueWaitSync(%08x): native poll rc=%d bits=%#x; refusing a fake true\n",
+            (unsigned)qguest, rc, bits);
+        FATAL("nvnQueueWaitSync: real event flag bit not set\n");
+    }
+    RET(1u);  // reference QueueWaitSync true, now backed by the real event bit
 }
 
 // ---- sync -----------------------------------------------------------------------------------------------
+static NvnSync *sync_new(uint32_t guest) {
+    NvnSync *r = NULL;
+    uint32_t gen;
+
+    pthread_mutex_lock(&g_lock);
+    for (uint32_t i = 0; i < NVN_MAX_SYNCS; i++)
+        if (g_syncs[i].used && g_syncs[i].guest == guest) {
+            pthread_mutex_unlock(&g_lock);
+            return NULL;
+        }
+    for (uint32_t i = 0; i < NVN_MAX_SYNCS; i++)
+        if (!g_syncs[i].used) { r = &g_syncs[i]; break; }
+    if (r == NULL) {
+        pthread_mutex_unlock(&g_lock);
+        return NULL;
+    }
+    if (g_sync_generation == 0u || g_sync_generation > NVN_SYNC_GENERATION_MASK) {
+        pthread_mutex_unlock(&g_lock);
+        FATAL("nvnSyncInitialize: sync handle generation exhausted; refusing to wrap or recycle\n");
+    }
+    gen = g_sync_generation++;
+    memset(r, 0, sizeof *r);
+    r->used = true;
+    r->guest = guest;
+    r->id = g_next_id++;
+    r->generation = gen;
+    r->handle = NVN_SYNC_HANDLE((uint32_t)(r - g_syncs), gen);
+    r->phase = NVN_SYNC_PHASE_LIVE;
+    r->pins = 1u;  // the initializer's pin: Finalize cannot free this unpublished record
+    pthread_mutex_unlock(&g_lock);
+    return r;
+}
+
+static bool sync_publish(uint32_t guest, uint32_t handle) {
+    return queue_publish(guest, handle);
+}
+
 HLE_FUNC("nvnSyncInitialize", nvn_sync_initialize) {
-    uint32_t guest = ARG(0);
+    uint32_t guest = ARG(0), handle;
+    uint64_t id;
     NvnSync *s;
+    SceUID uid;
+    int rc;
 
     tally(FAM_SYNC);
-    if (guest == 0u) {
-        if (NVN_ONCE()) LOG("[nvn] nvnSyncInitialize(NULL): no object to initialize; answering false\n");
+    if (guest == 0u || !guest_span(guest, 4u, MHGU_AOT_PERM_W)) {
+        if (NVN_ONCE()) LOG("[nvn] nvnSyncInitialize(%08x): null or non-writable sync word; answering false\n",
+                            (unsigned)guest);
         RET(0u);
         return;
     }
     s = sync_new(guest);
     if (s == NULL) {
-        if (NVN_ONCE()) LOG("[nvn] nvnSyncInitialize(%08x): all %u sync records are in use; answering false\n",
-                            (unsigned)guest, (unsigned)NVN_MAX_SYNCS);
+        if (NVN_ONCE()) LOG("[nvn] nvnSyncInitialize(%08x): already live/pending or no free slot; answering "
+                            "false\n", (unsigned)guest);
         RET(0u);
         return;
     }
-    publish(guest, s->handle);
+    uid = sceKernelCreateEventFlag("nvn_sync", (int)SCE_EVENT_WAITMULTIPLE, 0, NULL);
+    if (uid < 0) {
+        LOG("[nvn] nvnSyncInitialize(%08x): SceEventFlag create failed rc=%d; answering false\n",
+            (unsigned)guest, uid);
+        nvn_queue_lock_table();
+        memset(s, 0, sizeof *s);
+        nvn_queue_unlock_table();
+        RET(0u);
+        return;
+    }
+    nvn_queue_lock_table();
+    s->event_uid = uid;
+    s->event_owned = true;
+    s->published = true;
+    handle = s->handle;
+    id = s->id;
+    nvn_queue_unlock_table();
+    if (!sync_publish(guest, handle)) {
+        bool cleared;
+
+        rc = sceKernelDeleteEventFlag(uid);
+        if (rc == 0) {
+            cleared = sync_publish(guest, 0u);
+            nvn_queue_lock_table();
+            s->event_owned = false;
+            s->published = false;
+            s->phase = NVN_SYNC_PHASE_RELEASED_PENDING_GUEST_CLEAR;
+            s->pins--;
+            if (s->pins == 0u && cleared) memset(s, 0, sizeof *s);
+            nvn_queue_unlock_table();
+            LOG("[nvn] nvnSyncInitialize(%08x): handle write failed, event deleted, guest clear=%s; %s\n",
+                (unsigned)guest, cleared ? "ok" : "failed", cleared ? "released" :
+                "pending-clear record retained");
+            RET(0u);
+            return;
+        }
+        nvn_queue_lock_table();
+        s->published = false;
+        s->phase = NVN_SYNC_PHASE_DELETE_PENDING;
+        s->pins--;
+        nvn_queue_unlock_table();
+        LOG("[nvn] nvnSyncInitialize(%08x): handle write failed and event delete failed rc=%d; record/UID "
+            "retained DELETE_PENDING\n", (unsigned)guest, rc);
+        RET(0u);
+        return;
+    }
+    nvn_queue_lock_table();
+    s->pins--;
+    nvn_queue_unlock_table();
     if (NVN_ONCE())
-        LOG("[nvn] nvnSyncInitialize(%08x): sync %u (debug id %llu), unsignalled; no GPU submission exists to "
-            "signal it\n", (unsigned)guest, (unsigned)s->handle, (unsigned long long)s->id);
+        LOG("[nvn] nvnSyncInitialize(%08x): sync %u (debug id %llu), event flag %d owned, unsignalled\n",
+            (unsigned)guest, (unsigned)handle, (unsigned long long)id, (int)uid);
     RET(1u);  // NVNboolean true
 }
 
 HLE_FUNC("nvnSyncFinalize", nvn_sync_finalize) {
-    uint32_t guest = ARG(0);
-    NvnSync *s = guest ? sync_of(LD32(guest)) : NULL;
+    uint32_t guest = ARG(0), handle = 0u;
+    uint64_t id = 0u;
+    NvnSync *s = NULL;
+    SceUID uid = 0;
+    bool published = false, event_owned = false;
+    int rc;
 
     tally(FAM_SYNC);
-    if (s == NULL) {
-        if (spend(&g_bad_handle, 8u))
-            LOG("[nvn] nvnSyncFinalize(%08x): no live sync handle there; nothing to release\n", (unsigned)guest);
+    if (guest == 0u) {
+        LOG("[nvn] nvnSyncFinalize(NULL): no object to release; nothing to do\n");
         RET(0u);
         return;
     }
-    pthread_mutex_lock(&g_lock);
-    s->used = false;
-    pthread_mutex_unlock(&g_lock);
-    ST32(guest, 0u);
-    if (NVN_ONCE()) LOG("[nvn] nvnSyncFinalize(%08x): sync %u released after %u increment(s)\n", (unsigned)guest,
-                        (unsigned)s->handle, (unsigned)s->increments);
+    nvn_queue_lock_table();
+    if (guest_span(guest, 4u, MHGU_AOT_PERM_R)) {
+        handle = LD32(guest);
+        s = sync_of(handle);
+        if (s != NULL && s->guest != guest) s = NULL;
+    }
+    if (s == NULL) {
+        NvnSync *candidate = sync_by_guest_locked(guest);
+        if (candidate != NULL && (!candidate->published ||
+                                  candidate->phase == NVN_SYNC_PHASE_DELETE_PENDING ||
+                                  candidate->phase == NVN_SYNC_PHASE_RELEASED_PENDING_GUEST_CLEAR))
+            s = candidate;
+    }
+    if (s == NULL) {
+        nvn_queue_unlock_table();
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnSyncFinalize(%08x): no live/pending sync record; nothing to release\n",
+                (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    handle = s->handle;
+    id = s->id;
+    if (s->pins > 0u) {
+        uint32_t pins = s->pins;
+        nvn_queue_unlock_table();
+        LOG("[nvn] nvnSyncFinalize(%08x): sync %u has %u pinned native operation(s); refusing to delete or "
+            "clear its guest handle\n", (unsigned)guest, (unsigned)handle, (unsigned)pins);
+        RET(0u);
+        return;
+    }
+    if (s->phase == NVN_SYNC_PHASE_DELETE_PENDING && !s->event_owned)
+        s->phase = NVN_SYNC_PHASE_RELEASED_PENDING_GUEST_CLEAR;
+    if (s->phase == NVN_SYNC_PHASE_RELEASED_PENDING_GUEST_CLEAR) {
+        s->pins = 1u;
+        nvn_queue_unlock_table();
+        if (!sync_publish(guest, 0u)) {
+            nvn_queue_lock_table();
+            s->pins = 0u;
+            nvn_queue_unlock_table();
+            LOG("[nvn] nvnSyncFinalize(%08x): sync %u guest +0 clear still fails; pending-clear record retained "
+                "and event flag is already gone\n", (unsigned)guest, (unsigned)handle);
+            RET(0u);
+            return;
+        }
+        nvn_queue_lock_table();
+        memset(s, 0, sizeof *s);
+        nvn_queue_unlock_table();
+        LOG("[nvn] nvnSyncFinalize(%08x): sync %u (id %llu) released after pending guest clear\n",
+            (unsigned)guest, (unsigned)handle, (unsigned long long)id);
+        RET(0u);
+        return;
+    }
+    if (s->phase != NVN_SYNC_PHASE_LIVE && s->phase != NVN_SYNC_PHASE_FINALIZING &&
+        s->phase != NVN_SYNC_PHASE_DELETE_PENDING) {
+        uint32_t phase = s->phase;
+        nvn_queue_unlock_table();
+        LOG("[nvn] nvnSyncFinalize(%08x): sync %u has unrecognized phase %u; refusing to consume a native "
+            "root\n", (unsigned)guest, (unsigned)handle, (unsigned)phase);
+        RET(0u);
+        return;
+    }
+    s->phase = NVN_SYNC_PHASE_FINALIZING;
+    s->pins = 1u;
+    uid = s->event_uid;
+    event_owned = s->event_owned;
+    published = s->published;
+    nvn_queue_unlock_table();
+    if (event_owned) {
+        rc = sceKernelDeleteEventFlag(uid);
+        if (rc < 0) {
+            nvn_queue_lock_table();
+            s->phase = NVN_SYNC_PHASE_DELETE_PENDING;
+            s->pins = 0u;
+            nvn_queue_unlock_table();
+            LOG("[nvn] nvnSyncFinalize(%08x): sync %u event delete failed rc=%d; SceUID and record retained "
+                "for one explicit retry\n", (unsigned)guest, (unsigned)handle, rc);
+            RET(0u);
+            return;
+        }
+    }
+    nvn_queue_lock_table();
+    s->event_owned = false;
+    if (!published) {
+        memset(s, 0, sizeof *s);
+        nvn_queue_unlock_table();
+        LOG("[nvn] nvnSyncFinalize(%08x): unpublished sync %u (id %llu) released after event delete\n",
+            (unsigned)guest, (unsigned)handle, (unsigned long long)id);
+        RET(0u);
+        return;
+    }
+    s->phase = NVN_SYNC_PHASE_RELEASED_PENDING_GUEST_CLEAR;
+    nvn_queue_unlock_table();
+    if (!sync_publish(guest, 0u)) {
+        nvn_queue_lock_table();
+        s->pins = 0u;
+        nvn_queue_unlock_table();
+        LOG("[nvn] nvnSyncFinalize(%08x): sync %u event deleted but guest +0 clear failed; pending-clear "
+            "record retained, no second delete\n", (unsigned)guest, (unsigned)handle);
+        RET(0u);
+        return;
+    }
+    nvn_queue_lock_table();
+    memset(s, 0, sizeof *s);
+    nvn_queue_unlock_table();
+    LOG("[nvn] nvnSyncFinalize(%08x): sync %u (id %llu) finalized; guest +0 cleared\n",
+        (unsigned)guest, (unsigned)handle, (unsigned long long)id);
     RET(0u);
 }
 
-// NVNsyncWaitResult nvnSyncWait(NVNsync *, uint64_t): this build has no source-backed native GPU sync object or
-// timeout/result enum.  Returning ALREADY_SIGNALED without a real fence would be a fake signal, so the call is a
-// concrete fail-closed FATAL; the original guest and timeout are logged for diagnosis.
+// NVNsyncWaitResult nvnSyncWait(NVNsync *, uint64_t): timeout is the AAPCS even/odd r2:r3 pair.  The only
+// source-backed result is 0 = ALREADY_SIGNALED (reference objects.c:131-133); this port returns it only after a
+// live proof is revalidated and the real native event flag bit polls set.  Any unsignalled/unknown-source case,
+// including timeout 0/nonzero/max, remains a concrete FATAL rather than an invented TIMEOUT_EXPIRED/FAILED enum
+// or an infinite CPU wait.
 HLE_FUNC("nvnSyncWait", nvn_sync_wait) {
-    uint32_t guest = ARG(0);
+    uint32_t guest = ARG(0), handle, revision, source;
     uint64_t timeout = ((uint64_t)ARG(3) << 32) | ARG(2);
+    NvnSync *s;
+    SceUID uid = 0;
+    unsigned int bits = 0u;
+    int rc;
 
-    LOG("[nvn] nvnSyncWait(%08x, timeout %llu): no native GPU sync mapping; unsupported FATAL\n",
-        (unsigned)guest, (unsigned long long)timeout);
-    FATAL("nvnSyncWait: refusing ALREADY_SIGNALED without a real native fence\n");
+    tally(FAM_SYNC);
+    if (guest == 0u || !guest_span(guest, 4u, MHGU_AOT_PERM_R)) {
+        LOG("[nvn] nvnSyncWait(%08x, timeout %llu): sync word is not readable; unsupported FATAL\n",
+            (unsigned)guest, (unsigned long long)timeout);
+        FATAL("nvnSyncWait: invalid sync object\n");
+    }
+    nvn_queue_lock_table();
+    handle = LD32(guest);
+    s = sync_of(handle);
+    if (s == NULL || s->guest != guest || s->phase != NVN_SYNC_PHASE_LIVE || !s->published ||
+        !s->event_owned || s->event_busy || s->pins == UINT32_MAX || s->signal_revision == 0u ||
+        (s->source_kind != NVN_SYNC_SRC_QUEUE_GPU && s->source_kind != NVN_SYNC_SRC_QUEUE_IDLE) ||
+        s->proof_queue_handle == 0u || s->proof_queue_guest == 0u || s->proof_queue_id == 0u ||
+        (s->source_kind == NVN_SYNC_SRC_QUEUE_GPU && s->proof_seq == 0u)) {
+        nvn_queue_unlock_table();
+        LOG("[nvn] nvnSyncWait(%08x, timeout %llu): unsignalled/unknown source or native event busy; "
+            "unsupported FATAL\n", (unsigned)guest, (unsigned long long)timeout);
+        FATAL("nvnSyncWait: no real event proof\n");
+    }
+    revision = s->signal_revision;
+    source = s->source_kind;
+    uid = s->event_uid;
+    s->pins++;
+    s->waits++;
+    s->event_busy = true;
+    nvn_queue_unlock_table();
+    rc = sceKernelPollEventFlag(uid, 1u, SCE_EVENT_WAITOR, &bits);
+    nvn_queue_lock_table();
+    if (!s->used || s->handle != handle || s->guest != guest || s->phase != NVN_SYNC_PHASE_LIVE ||
+        !s->event_owned || s->event_uid != uid || s->signal_revision != revision ||
+        s->source_kind != source || s->pins == 0u) {
+        if (s->used && s->pins > 0u) {
+            s->pins--;
+            s->event_busy = false;
+        }
+        nvn_queue_unlock_table();
+        LOG("[nvn] nvnSyncWait(%08x): sync identity/lifetime changed during native poll rc=%d\n",
+            (unsigned)guest, rc);
+        FATAL("nvnSyncWait: sync lifetime changed\n");
+    }
+    s->pins--;
+    s->event_busy = false;
+    nvn_queue_unlock_table();
+    if (rc != 0 || (bits & 1u) == 0u) {
+        LOG("[nvn] nvnSyncWait(%08x, timeout %llu): native poll rc=%d bits=%#x; refusing a fake "
+            "ALREADY_SIGNALED\n", (unsigned)guest, (unsigned long long)timeout, rc, bits);
+        FATAL("nvnSyncWait: real event flag bit not set\n");
+    }
+    RET(0u);  // NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED, the only source-backed result
 }
 
-// void nvnSyncIncrement(NVNsync *): not in the reference (which signals syncs from the queue and from window
-// acquire).  Here it marks the record signalled and counts, which is all a sync can mean without a submission.
+// void nvnSyncIncrement(NVNsync *): not in the reference and no GPU/display proof exists.  It must not mark a
+// sync signalled or count as completion; keep the symbol fail-closed so the shared RET0 stub cannot imply success.
 HLE_FUNC("nvnSyncIncrement", nvn_sync_increment) {
     uint32_t guest = ARG(0);
-    NvnSync *s = guest ? sync_of(LD32(guest)) : NULL;
 
     tally(FAM_SYNC);
-    if (s == NULL) {
-        if (spend(&g_bad_handle, 8u))
-            LOG("[nvn] nvnSyncIncrement(%08x): no live sync handle there; nothing signalled\n", (unsigned)guest);
-        RET(0u);
-        return;
-    }
-    s->increments++;
-    s->signalled = true;
-    if (NVN_ONCE())
-        LOG("[nvn] nvnSyncIncrement(%08x): sync %u marked signalled (increment %u); no submission was involved\n",
-            (unsigned)guest, (unsigned)s->handle, (unsigned)s->increments);
-    RET(0u);
+    LOG("[nvn] nvnSyncIncrement(%08x): no source-backed GPU/display proof; unsupported FATAL\n",
+        (unsigned)guest);
+    FATAL("nvnSyncIncrement: refusing to fake completion\n");
 }
 
 // ---- command buffer and draw capture --------------------------------------------------------------------
