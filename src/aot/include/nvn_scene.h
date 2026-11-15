@@ -103,6 +103,32 @@ typedef struct {
     uint64_t upload_revision;
 } mhgu_nvn_scene_texture;
 
+// The source SamplerBuilder/Sampler value fields, copied verbatim from the reference's NvnSamplerDesc
+// (nvn.h:69-74).  This is 64 bytes: 8 u32 (min/mag/wrap[3]/compare_mode/compare_func/reduction), 4 float
+// (lod_min/lod_max/lod_bias/max_aniso), and 16 raw border bytes.  border is untyped: float/int/uint setters
+// all copy the same 16 bytes and this record keeps them unchanged.  No backend pointer, no 32-byte GPU
+// compiled descriptor, and no enum is rewritten.
+typedef struct {
+    uint32_t min_filter, mag_filter, wrap[3], compare_mode, compare_func, reduction;
+    float lod_min, lod_max, lod_bias, max_aniso;
+    uint32_t border[4];
+} mhgu_nvn_scene_sampler_state;
+
+// One immutable per-Draw sampler profile, aligned with the Draw's active texture entry by the same ordinal.
+// handle is the complete source NVNtextureHandle; pool_guest/pool_id/pool_generation identify the live pool
+// lifetime, entry_id is the 12-bit samplerID and entry_revision is the pool entry's register generation.  state
+// is the 64-byte value copy frozen at submission execution, never a pointer into the guest pool or the host
+// table.  This record is 104 bytes on the 32-bit target: 4 u64 + 2 u32 + 64-byte state.
+typedef struct {
+    uint64_t handle;
+    uint64_t pool_id;
+    uint64_t pool_generation;
+    uint64_t entry_revision;
+    uint32_t pool_guest;
+    uint32_t entry_id;
+    mhgu_nvn_scene_sampler_state state;
+} mhgu_nvn_scene_sampler_profile;
+
 // oldest_seq/newest_seq are 0 only when has_draws is false.  draw_count is always 0..MHGU_NVN_SCENE_DRAW_RING.
 typedef struct {
     bool has_draws;
@@ -249,6 +275,15 @@ mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_draw_source(uint64_t submis
 mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_texture_payload(
     uint64_t submission_seq, uint32_t draw_ordinal, uint32_t texture_ordinal,
     mhgu_nvn_scene_texture_payload_info *info_out, void *dst, uint64_t capacity, uint64_t *required_out);
+
+// Reads the frozen sampler profile paired with one active texture ordinal of a submission Draw.  The ordinal
+// is the same one accepted by mhgu_nvn_scene_read_submission_texture_payload; the profile comes only from the
+// immutable published block, under the same lock and sequence-slot stamp checks.  A missing pool/entry at
+// decode time fails the whole submission, so there is no default-sampler row here.  Unknown source enum/border
+// values are returned raw; this reader does not map them to GXM and does not claim native readiness.
+mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_sampler_profile(
+    uint64_t submission_seq, uint32_t draw_ordinal, uint32_t texture_ordinal,
+    mhgu_nvn_scene_sampler_profile *out);
 
 // ---- ordered scene actions and their execution-time pipeline snapshots -----------------------------------
 // The submission packets above keep the old Draw ABI exactly (28-byte summary, 632-byte vertex state, 56-byte

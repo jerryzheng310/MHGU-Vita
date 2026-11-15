@@ -70,6 +70,8 @@
 #include "hle.h"
 #include "nvn_scene.h"
 
+typedef mhgu_nvn_scene_sampler_state NvnSamplerState;
+
 // Exported for a debug caller elsewhere in the process; no caller exists in this slice by design.
 void nvn_report(void);
 
@@ -81,6 +83,7 @@ void nvn_report(void);
 #define NVN_SLOT_MASK 0x00FFFFFFu
 #define NVN_TEX_ID_MASK 0x000FFFFFu
 #define NVN_TEXPOOL_MAX_COUNT 0x00100000u  // one past the largest id the packed texture handle can carry
+#define NVN_SAMPLERPOOL_MAX_COUNT 4096u    // the 12-bit samplerID range; entries are host value copies
 
 #define NVN_KIND_DEVICE 1u
 #define NVN_KIND_POOL 2u
@@ -92,6 +95,8 @@ void nvn_report(void);
 #define NVN_KIND_TEXPOOL 8u  // descriptor identity: never a GPU address, a host pointer or a descriptor read
 #define NVN_KIND_PROGRAM 9u  // opaque program lifetime; never a host pointer or a shader-code address
 #define NVN_KIND_QUEUE 10u   // queue lifetime; never a host pointer, native UID or queue descriptor
+#define NVN_KIND_SAMPLER 11u       // sampler lifetime; guest +0 is an opaque handle, state is host-side
+#define NVN_KIND_SAMPLERPOOL 12u   // sampler descriptor identity; never a GPU address or descriptor payload
 
 #define NVN_MAX_DEVICES 1u     // NVN has exactly one device, so one record, and a second Initialize is a re-init
 #define NVN_MAX_POOLS 64u
@@ -101,6 +106,9 @@ void nvn_report(void);
 #define NVN_MAX_SYNCS 64u
 #define NVN_MAX_CMDBUFS 8u
 #define NVN_MAX_QUEUES 4u  // local fixed-BSS policy, not an NVN SDK limit
+#define NVN_MAX_SAMPLERS 4096u
+#define NVN_MAX_SAMPLERPOOLS 16u
+#define NVN_MAX_SAMPLERREGS 4096u
 
 // Queue handles carry a generation as well as a slot, so a stale guest word cannot name a later queue that
 // reuses the same slot.  The kind remains in the top byte; the low bits are the slot.
@@ -255,6 +263,41 @@ typedef struct {
     uint32_t view_guest;
 } NvnTexRegistration;
 
+// A sampler object holds only the 64-byte value state; the guest object's +0 word is its opaque handle.
+typedef struct {
+    bool used;
+    uint32_t handle, guest;
+    uint64_t id;
+    NvnSamplerState state;
+} NvnSampler;
+
+// A sampler pool is descriptor identity only.  Its parent/offset/count and descriptor_va are checked and kept
+// for lifetime; no 32-byte guest compiled entry is read or written.  generation changes on Initialize/Finalize/
+// reinit (not on a registration), so a SetSamplerPool record from an older pool lifetime cannot be replayed.
+typedef struct {
+    bool used;
+    uint32_t handle, guest;
+    uint64_t id;
+    uint32_t parent_memory_pool_handle;
+    uint32_t parent_memory_pool_guest;
+    uint64_t parent_memory_pool_id;
+    uint32_t offset, count;
+    uint64_t descriptor_va;
+    uint64_t generation;
+} NvnSamplerPool;
+
+// One (pool, samplerID) registration: a value copy of the source state plus an entry revision.  Replacing an
+// entry only changes the newest value; an already published submission keeps its frozen profile.
+typedef struct {
+    bool used;
+    uint32_t pool_handle;
+    int32_t id;
+    uint32_t sampler_handle;
+    uint32_t sampler_guest;
+    uint64_t entry_revision;
+    NvnSamplerState state;
+} NvnSamplerRegistration;
+
 typedef struct {
     bool used;
     uint32_t handle, guest;
@@ -390,6 +433,8 @@ typedef mhgu_nvn_scene_vertex_state NvnVertexState;
 typedef char nvn_scene_draw_ring_matches[(MHGU_NVN_SCENE_DRAW_RING == NVN_DRAW_RING) ? 1 : -1];
 typedef char nvn_scene_texture_capacity_matches[(MHGU_NVN_SCENE_TEXTURES_PER_DRAW == NVN_TEX_BINDINGS) ? 1 : -1];
 typedef char nvn_scene_texture_size_matches[(sizeof(mhgu_nvn_scene_texture) == 56u) ? 1 : -1];
+typedef char nvn_scene_sampler_state_size[(sizeof(mhgu_nvn_scene_sampler_state) == 64u) ? 1 : -1];
+typedef char nvn_scene_sampler_profile_size[(sizeof(mhgu_nvn_scene_sampler_profile) == 104u) ? 1 : -1];
 typedef char nvn_scene_vertex_capacity_matches[(16u == NVN_MAX_VSTREAMS) ? 1 : -1];
 typedef char nvn_scene_vertex_buffer_size_matches[(sizeof(mhgu_nvn_scene_vertex_buffer) == 24u) ? 1 : -1];
 typedef char nvn_scene_vertex_stream_size_matches[(sizeof(mhgu_nvn_scene_vertex_stream) == 8u) ? 1 : -1];
@@ -478,6 +523,12 @@ static NvnTexPool g_texpools[NVN_MAX_TEXPOOLS];
 static NvnTexRegistration g_texregs[NVN_MAX_TEXREGS];
 static uint32_t g_texreg_refused;
 
+static NvnSampler g_samplers[NVN_MAX_SAMPLERS];
+static NvnSamplerPool g_samplerpools[NVN_MAX_SAMPLERPOOLS];
+static NvnSamplerRegistration g_samplerregs[NVN_MAX_SAMPLERREGS];
+static uint64_t g_sampler_generation;  // 0 means exhausted; incremented on pool init/finalize
+static uint64_t g_sampler_revision;    // 0 means exhausted; incremented on every registration replace
+
 static NvnTexPool *texpool_of(uint32_t handle) {
     uint32_t slot = (handle & NVN_SLOT_MASK) - 1u;
     if ((handle >> NVN_KIND_SHIFT) != NVN_KIND_TEXPOOL || slot >= NVN_MAX_TEXPOOLS) return NULL;
@@ -510,6 +561,111 @@ static NvnTexRegistration *texreg_find_locked(uint32_t pool_handle, int32_t id) 
         if (g_texregs[i].used && g_texregs[i].pool_handle == pool_handle && g_texregs[i].id == id)
             return &g_texregs[i];
     return NULL;
+}
+
+static NvnSampler *sampler_of(uint32_t handle) {
+    uint32_t slot = (handle & NVN_SLOT_MASK) - 1u;
+    if ((handle >> NVN_KIND_SHIFT) != NVN_KIND_SAMPLER || slot >= NVN_MAX_SAMPLERS) return NULL;
+    return g_samplers[slot].used && g_samplers[slot].handle == handle ? &g_samplers[slot] : NULL;
+}
+
+static NvnSamplerPool *samplerpool_of(uint32_t handle) {
+    uint32_t slot = (handle & NVN_SLOT_MASK) - 1u;
+    if ((handle >> NVN_KIND_SHIFT) != NVN_KIND_SAMPLERPOOL || slot >= NVN_MAX_SAMPLERPOOLS) return NULL;
+    return g_samplerpools[slot].used && g_samplerpools[slot].handle == handle ? &g_samplerpools[slot] : NULL;
+}
+
+static NvnSamplerRegistration *samplerreg_find_locked(uint32_t pool_handle, int32_t id) {
+    for (uint32_t i = 0; i < NVN_MAX_SAMPLERREGS; i++)
+        if (g_samplerregs[i].used && g_samplerregs[i].pool_handle == pool_handle && g_samplerregs[i].id == id)
+            return &g_samplerregs[i];
+    return NULL;
+}
+
+static void samplerreg_clear_pool_locked(uint32_t pool_handle) {
+    for (uint32_t i = 0; i < NVN_MAX_SAMPLERREGS; i++)
+        if (g_samplerregs[i].used && g_samplerregs[i].pool_handle == pool_handle)
+            memset(&g_samplerregs[i], 0, sizeof g_samplerregs[i]);
+}
+
+static uint64_t sampler_new_generation_locked(void) {
+    if (g_sampler_generation == UINT64_MAX) return 0u;
+    return ++g_sampler_generation;
+}
+
+static uint64_t sampler_new_revision_locked(void) {
+    if (g_sampler_revision == UINT64_MAX) return 0u;
+    return ++g_sampler_revision;
+}
+
+static NvnSampler *sampler_claim_locked(uint32_t guest) {
+    NvnSampler *free_slot = NULL;
+    for (uint32_t i = 0; i < NVN_MAX_SAMPLERS; i++) {
+        if (g_samplers[i].used) {
+            if (g_samplers[i].guest == guest) return &g_samplers[i];
+        } else if (free_slot == NULL) {
+            free_slot = &g_samplers[i];
+        }
+    }
+    if (free_slot == NULL || g_next_id == UINT64_MAX) return NULL;
+    memset(free_slot, 0, sizeof *free_slot);
+    free_slot->used = true;
+    free_slot->handle = NVN_HANDLE(NVN_KIND_SAMPLER, (uint32_t)(free_slot - g_samplers));
+    free_slot->guest = guest;
+    free_slot->id = g_next_id++;
+    return free_slot;
+}
+
+static NvnSamplerPool *samplerpool_claim_locked(uint32_t guest) {
+    NvnSamplerPool *free_slot = NULL;
+    uint64_t generation = sampler_new_generation_locked();
+    if (generation == 0u) return NULL;
+    for (uint32_t i = 0; i < NVN_MAX_SAMPLERPOOLS; i++) {
+        if (g_samplerpools[i].used) {
+            if (g_samplerpools[i].guest == guest) {
+                g_samplerpools[i].generation = generation;
+                return &g_samplerpools[i];
+            }
+        } else if (free_slot == NULL) {
+            free_slot = &g_samplerpools[i];
+        }
+    }
+    if (free_slot == NULL || g_next_id == UINT64_MAX) return NULL;
+    memset(free_slot, 0, sizeof *free_slot);
+    free_slot->used = true;
+    free_slot->handle = NVN_HANDLE(NVN_KIND_SAMPLERPOOL, (uint32_t)(free_slot - g_samplerpools));
+    free_slot->guest = guest;
+    free_slot->id = g_next_id++;
+    free_slot->generation = generation;
+    return free_slot;
+}
+
+static bool samplerreg_set_locked(NvnSamplerPool *sp, int32_t id, const NvnSamplerState *st,
+                                  uint32_t sampler_handle, uint32_t sampler_guest) {
+    NvnSamplerRegistration *free_slot = NULL, *r;
+    uint64_t revision;
+    if (sp == NULL || !sp->used || id < 0 || (uint32_t)id >= sp->count || st == NULL) return false;
+    revision = sampler_new_revision_locked();
+    if (revision == 0u) return false;
+    for (uint32_t i = 0; i < NVN_MAX_SAMPLERREGS; i++) {
+        NvnSamplerRegistration *c = &g_samplerregs[i];
+        if (c->used) {
+            if (c->pool_handle == sp->handle && c->id == id) { free_slot = c; break; }
+        } else if (free_slot == NULL) {
+            free_slot = c;
+        }
+    }
+    if (free_slot == NULL) return false;
+    r = free_slot;
+    if (!r->used) memset(r, 0, sizeof *r);
+    r->used = true;
+    r->pool_handle = sp->handle;
+    r->id = id;
+    r->sampler_handle = sampler_handle;
+    r->sampler_guest = sampler_guest;
+    r->entry_revision = revision;
+    r->state = *st;
+    return true;
 }
 
 // One (pool handle, descriptor id) key.  Replacing an existing key is the reference's RegisterTexture
@@ -1502,7 +1658,8 @@ HLE_FUNC("nvnMemoryPoolGetBufferAddress", nvn_memory_pool_get_buffer_address) {
 
 HLE_FUNC("nvnMemoryPoolFinalize", nvn_memory_pool_finalize) {
     uint32_t guest = ARG(0), handle = 0u, pool_handle = 0u, child_guest[NVN_MAX_TEXPOOLS];
-    uint32_t child_n = 0u;
+    uint32_t sampler_child_guest[NVN_MAX_SAMPLERPOOLS];
+    uint32_t child_n = 0u, sampler_child_n = 0u;
     uint64_t pool_id = 0u;
     NvnPool *p;
     bool first = NVN_ONCE();
@@ -1560,6 +1717,20 @@ HLE_FUNC("nvnMemoryPoolFinalize", nvn_memory_pool_finalize) {
         if (tp->guest != 0u && tp->guest != guest && child_n < NVN_MAX_TEXPOOLS)
             child_guest[child_n++] = tp->guest;
     }
+    // Baseline nvnMemoryPoolFinalize frees only the memory pool (objects.c:178) and leaves sampler entries
+    // behind.  This port deliberately invalidates child sampler pools and their value registrations as a
+    // conservative lifetime policy; it is not claimed as baseline behavior.
+    for (uint32_t i = 0; i < NVN_MAX_SAMPLERPOOLS; i++) {
+        NvnSamplerPool *sp = &g_samplerpools[i];
+        if (!sp->used || sp->parent_memory_pool_handle != pool_handle ||
+            sp->parent_memory_pool_guest != p->guest || sp->parent_memory_pool_id != pool_id)
+            continue;
+        sp->used = false;
+        samplerreg_clear_pool_locked(sp->handle);
+        sp->generation = sampler_new_generation_locked();
+        if (sp->guest != 0u && sp->guest != guest && sampler_child_n < NVN_MAX_SAMPLERPOOLS)
+            sampler_child_guest[sampler_child_n++] = sp->guest;
+    }
     cmdbufs_clear_all_texture_locked();
     cmdbufs_clear_all_buffer_refs_locked();
     pthread_mutex_unlock(&g_lock);
@@ -1573,10 +1744,20 @@ HLE_FUNC("nvnMemoryPoolFinalize", nvn_memory_pool_finalize) {
                 (unsigned)child_guest[i]);
         }
     }
+    for (uint32_t i = 0; i < sampler_child_n; i++) {
+        if (guest_span(sampler_child_guest[i], 4u, MHGU_AOT_PERM_W)) {
+            ST32(sampler_child_guest[i], 0u);
+        } else if (spend(&g_bad_handle, 8u)) {
+            LOG("[nvn] nvnMemoryPoolFinalize: dependent sampler-pool object %08x is not a writable guest "
+                "4-byte span; its guest handle was not cleared, but the host record is invalid\n",
+                (unsigned)sampler_child_guest[i]);
+        }
+    }
     if (first)
         LOG("[nvn] nvnMemoryPoolFinalize(%08x): pool %u (debug id %llu) released; %u dependent texture "
-            "pool(s) invalidated and every resolved cmdbuffer texture address cleared\n", (unsigned)guest,
-            (unsigned)pool_handle, (unsigned long long)pool_id, (unsigned)child_n);
+            "pool(s) and %u sampler pool(s) invalidated; every resolved cmdbuffer texture address cleared\n",
+            (unsigned)guest, (unsigned)pool_handle, (unsigned long long)pool_id, (unsigned)child_n,
+            (unsigned)sampler_child_n);
     RET(0u);
 }
 
@@ -1760,6 +1941,592 @@ HLE_FUNC("nvnTexturePoolGetSize", nvn_texture_pool_get_size) {
     if (first)
         LOG("[nvn] nvnTexturePoolGetSize(%08x) -> %u descriptor id(s)\n", (unsigned)guest, (unsigned)answer);
     RET(answer);
+}
+
+// ---- samplers (reference objects.c:458-578; source value state, never a GPU compiled descriptor) -------------
+static uint32_t f32_bits(float v) {
+    uint32_t u;
+    memcpy(&u, &v, sizeof u);
+    return u;
+}
+
+static bool builder_state_read(uint32_t builder, NvnSamplerState *st) {
+    if (builder == 0u || builder > UINT32_MAX - 8u || !guest_span(builder + 8u, 64u, MHGU_AOT_PERM_R)) return false;
+    return mhgu_aot_read(builder + 8u, 64u, st).status == MHGU_AOT_OK;
+}
+
+static bool builder_state_write(uint32_t builder, const NvnSamplerState *st) {
+    if (builder == 0u || builder > UINT32_MAX - 8u || !guest_span(builder + 8u, 64u, MHGU_AOT_PERM_W)) return false;
+    return mhgu_aot_write(builder + 8u, 64u, st).status == MHGU_AOT_OK;
+}
+
+static bool sampler_state_get(uint32_t guest, NvnSamplerState *st) {
+    uint32_t handle;
+    NvnSampler *s;
+    bool ok = false;
+    if (!guest_u32(guest, &handle)) return false;
+    pthread_mutex_lock(&g_lock);
+    s = sampler_of(handle);
+    if (s != NULL && s->guest == guest) {
+        *st = s->state;
+        ok = true;
+    }
+    pthread_mutex_unlock(&g_lock);
+    return ok;
+}
+
+// SamplerBuilder: device@0 (u64 guest identity, high word 0) then the 64-byte state@8.  SetDefaults writes only
+// state@8 and preserves the device, exactly as objects.c:462-470 memsets SD (= builder+8).
+HLE_FUNC("nvnSamplerBuilderSetDevice", nvn_sampler_builder_set_device) {
+    uint32_t b = ARG(0), device = ARG(1);
+    if (b == 0u || !guest_span(b, 8u, MHGU_AOT_PERM_W)) {
+        RET(0u);
+        return;
+    }
+    ST32(b, device);
+    ST32(b + 4u, 0u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnSamplerBuilderGetDevice", nvn_sampler_builder_get_device) {
+    uint32_t b = ARG(0);
+    if (b == 0u || !guest_span(b, 8u, MHGU_AOT_PERM_R)) {
+        RET(0u);
+        return;
+    }
+    RET(LD32(b));
+}
+
+HLE_FUNC("nvnSamplerBuilderSetDefaults", nvn_sampler_builder_set_defaults) {
+    NvnSamplerState st;
+    memset(&st, 0, sizeof st);
+    st.wrap[0] = st.wrap[1] = st.wrap[2] = 1u;  // REPEAT
+    st.lod_max = 1000.0f;
+    st.max_aniso = 1.0f;
+    st.compare_func = 4u;
+    (void)builder_state_write(ARG(0), &st);
+    RET(0u);
+}
+
+HLE_FUNC("nvnSamplerBuilderSetMinMagFilter", nvn_sampler_builder_set_min_mag_filter) {
+    NvnSamplerState st;
+    uint32_t b = ARG(0);
+    if (!builder_state_read(b, &st) || !guest_span(b + 8u, 64u, MHGU_AOT_PERM_W)) {
+        RET(0u);
+        return;
+    }
+    st.min_filter = ARG(1);
+    st.mag_filter = ARG(2);
+    (void)builder_state_write(b, &st);
+    RET(0u);
+}
+
+HLE_FUNC("nvnSamplerBuilderSetWrapMode", nvn_sampler_builder_set_wrap_mode) {
+    NvnSamplerState st;
+    uint32_t b = ARG(0);
+    if (!builder_state_read(b, &st) || !guest_span(b + 8u, 64u, MHGU_AOT_PERM_W)) {
+        RET(0u);
+        return;
+    }
+    st.wrap[0] = ARG(1);
+    st.wrap[1] = ARG(2);
+    st.wrap[2] = ARG(3);
+    (void)builder_state_write(b, &st);
+    RET(0u);
+}
+
+HLE_FUNC("nvnSamplerBuilderSetLodClamp", nvn_sampler_builder_set_lod_clamp) {
+    NvnSamplerState st;
+    uint32_t b = ARG(0);
+    if (!builder_state_read(b, &st) || !guest_span(b + 8u, 64u, MHGU_AOT_PERM_W)) {
+        RET(0u);
+        return;
+    }
+    st.lod_min = ARGF(0);
+    st.lod_max = ARGF(1);
+    (void)builder_state_write(b, &st);
+    RET(0u);
+}
+
+HLE_FUNC("nvnSamplerBuilderSetLodBias", nvn_sampler_builder_set_lod_bias) {
+    NvnSamplerState st;
+    uint32_t b = ARG(0);
+    if (!builder_state_read(b, &st) || !guest_span(b + 8u, 64u, MHGU_AOT_PERM_W)) {
+        RET(0u);
+        return;
+    }
+    st.lod_bias = ARGF(0);
+    (void)builder_state_write(b, &st);
+    RET(0u);
+}
+
+HLE_FUNC("nvnSamplerBuilderSetCompare", nvn_sampler_builder_set_compare) {
+    NvnSamplerState st;
+    uint32_t b = ARG(0);
+    if (!builder_state_read(b, &st) || !guest_span(b + 8u, 64u, MHGU_AOT_PERM_W)) {
+        RET(0u);
+        return;
+    }
+    st.compare_mode = ARG(1);
+    st.compare_func = ARG(2);
+    (void)builder_state_write(b, &st);
+    RET(0u);
+}
+
+HLE_FUNC("nvnSamplerBuilderSetBorderColor", nvn_sampler_builder_set_border_color) {
+    NvnSamplerState st;
+    uint32_t b = ARG(0), src = ARG(1);
+    if (!builder_state_read(b, &st) || !guest_span(b + 8u, 64u, MHGU_AOT_PERM_W) ||
+        !guest_span(src, 16u, MHGU_AOT_PERM_R)) {
+        RET(0u);
+        return;
+    }
+    if (mhgu_aot_read(src, 16u, st.border).status != MHGU_AOT_OK) {
+        RET(0u);
+        return;
+    }
+    (void)builder_state_write(b, &st);
+    RET(0u);
+}
+
+HLE_FUNC("nvnSamplerBuilderSetBorderColori", nvn_sampler_builder_set_border_colori) {
+    nvn_sampler_builder_set_border_color(c);
+    RET(0u);
+}
+
+HLE_FUNC("nvnSamplerBuilderSetBorderColorui", nvn_sampler_builder_set_border_colorui) {
+    nvn_sampler_builder_set_border_color(c);
+    RET(0u);
+}
+
+HLE_FUNC("nvnSamplerBuilderSetMaxAnisotropy", nvn_sampler_builder_set_max_anisotropy) {
+    NvnSamplerState st;
+    uint32_t b = ARG(0);
+    if (!builder_state_read(b, &st) || !guest_span(b + 8u, 64u, MHGU_AOT_PERM_W)) {
+        RET(0u);
+        return;
+    }
+    st.max_aniso = ARGF(0);
+    (void)builder_state_write(b, &st);
+    RET(0u);
+}
+
+HLE_FUNC("nvnSamplerBuilderSetReductionFilter", nvn_sampler_builder_set_reduction_filter) {
+    NvnSamplerState st;
+    uint32_t b = ARG(0);
+    if (!builder_state_read(b, &st) || !guest_span(b + 8u, 64u, MHGU_AOT_PERM_W)) {
+        RET(0u);
+        return;
+    }
+    st.reduction = ARG(1);
+    (void)builder_state_write(b, &st);
+    RET(0u);
+}
+
+HLE_FUNC("nvnSamplerBuilderSetLodSnap", nvn_sampler_builder_set_lod_snap) {
+    RET(0u);  // reference no-op (objects.c:480)
+}
+
+HLE_FUNC("nvnSamplerBuilderGetMinMagFilter", nvn_sampler_builder_get_min_mag_filter) {
+    NvnSamplerState st;
+    uint32_t b = ARG(0), a = ARG(1), m = ARG(2);
+    if (!builder_state_read(b, &st) || !guest_span(a, 4u, MHGU_AOT_PERM_W) || !guest_span(m, 4u, MHGU_AOT_PERM_W))
+        RET(0u);
+    else {
+        ST32(a, st.min_filter);
+        ST32(m, st.mag_filter);
+        RET(0u);
+    }
+}
+
+HLE_FUNC("nvnSamplerBuilderGetWrapMode", nvn_sampler_builder_get_wrap_mode) {
+    NvnSamplerState st;
+    uint32_t b = ARG(0), out = ARG(1);
+    if (!builder_state_read(b, &st) || !guest_span(out, 12u, MHGU_AOT_PERM_W)) {
+        RET(0u);
+        return;
+    }
+    for (uint32_t i = 0; i < 3u; i++) ST32(out + 4u * i, st.wrap[i]);
+    RET(0u);
+}
+
+HLE_FUNC("nvnSamplerBuilderGetLodClamp", nvn_sampler_builder_get_lod_clamp) {
+    NvnSamplerState st;
+    uint32_t b = ARG(0), a = ARG(1), m = ARG(2);
+    if (!builder_state_read(b, &st) || !guest_span(a, 4u, MHGU_AOT_PERM_W) || !guest_span(m, 4u, MHGU_AOT_PERM_W)) {
+        RET(0u);
+        return;
+    }
+    ST32(a, f32_bits(st.lod_min));
+    ST32(m, f32_bits(st.lod_max));
+    RET(0u);
+}
+
+HLE_FUNC("nvnSamplerBuilderGetLodBias", nvn_sampler_builder_get_lod_bias) {
+    NvnSamplerState st;
+    if (!builder_state_read(ARG(0), &st)) {
+        RETF(0.0f);
+        return;
+    }
+    RETF(st.lod_bias);
+}
+
+HLE_FUNC("nvnSamplerBuilderGetCompare", nvn_sampler_builder_get_compare) {
+    NvnSamplerState st;
+    uint32_t b = ARG(0), a = ARG(1), m = ARG(2);
+    if (!builder_state_read(b, &st) || !guest_span(a, 4u, MHGU_AOT_PERM_W) || !guest_span(m, 4u, MHGU_AOT_PERM_W)) {
+        RET(0u);
+        return;
+    }
+    ST32(a, st.compare_mode);
+    ST32(m, st.compare_func);
+    RET(0u);
+}
+
+HLE_FUNC("nvnSamplerBuilderGetBorderColor", nvn_sampler_builder_get_border_color) {
+    NvnSamplerState st;
+    uint32_t out = ARG(1);
+    if (!builder_state_read(ARG(0), &st) || !guest_span(out, 16u, MHGU_AOT_PERM_W)) {
+        RET(0u);
+        return;
+    }
+    (void)mhgu_aot_write(out, 16u, st.border);
+    RET(0u);
+}
+
+HLE_FUNC("nvnSamplerBuilderGetBorderColori", nvn_sampler_builder_get_border_colori) {
+    nvn_sampler_builder_get_border_color(c);
+    RET(0u);
+}
+
+HLE_FUNC("nvnSamplerBuilderGetBorderColorui", nvn_sampler_builder_get_border_colorui) {
+    nvn_sampler_builder_get_border_color(c);
+    RET(0u);
+}
+
+HLE_FUNC("nvnSamplerBuilderGetMaxAnisotropy", nvn_sampler_builder_get_max_anisotropy) {
+    NvnSamplerState st;
+    if (!builder_state_read(ARG(0), &st)) {
+        RETF(0.0f);
+        return;
+    }
+    RETF(st.max_aniso);
+}
+
+HLE_FUNC("nvnSamplerBuilderGetReductionFilter", nvn_sampler_builder_get_reduction_filter) {
+    NvnSamplerState st;
+    if (!builder_state_read(ARG(0), &st)) {
+        RET(0u);
+        return;
+    }
+    RET(st.reduction);
+}
+
+HLE_FUNC("nvnSamplerBuilderGetLodSnap", nvn_sampler_builder_get_lod_snap) {
+    RETF(0.0f);
+}
+
+// Sampler objects: Initialize snapshots the builder's 64 value bytes into a host record; the guest object gets
+// only an opaque handle.  Finalize never touches pool registrations, which are independent value copies.
+HLE_FUNC("nvnSamplerInitialize", nvn_sampler_initialize) {
+    uint32_t guest = ARG(0), builder = ARG(1), handle = 0u;
+    NvnSamplerState st;
+    NvnSampler *s;
+    tally(FAM_TEXTURE);
+    if (guest == 0u || !guest_span(guest, 4u, MHGU_AOT_PERM_W) || !builder_state_read(builder, &st)) {
+        RET(0u);
+        return;
+    }
+    pthread_mutex_lock(&g_lock);
+    s = sampler_claim_locked(guest);
+    if (s != NULL) {
+        s->state = st;
+        handle = s->handle;
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (s == NULL) {
+        RET(0u);
+        return;
+    }
+    publish(guest, handle);
+    RET(1u);
+}
+
+HLE_FUNC("nvnSamplerFinalize", nvn_sampler_finalize) {
+    uint32_t guest = ARG(0), handle = 0u;
+    NvnSampler *s;
+    bool live = false;
+    tally(FAM_TEXTURE);
+    if (!guest_u32(guest, &handle) || !guest_span(guest, 4u, MHGU_AOT_PERM_W)) {
+        RET(0u);
+        return;
+    }
+    pthread_mutex_lock(&g_lock);
+    s = sampler_of(handle);
+    if (s != NULL && s->guest == guest) {
+        s->used = false;
+        live = true;
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (live) ST32(guest, 0u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnSamplerSetDebugLabel", nvn_sampler_set_debug_label) { RET(0u); }
+
+HLE_FUNC("nvnSamplerGetMinMagFilter", nvn_sampler_get_min_mag_filter) {
+    NvnSamplerState st;
+    uint32_t a = ARG(1), m = ARG(2);
+    if (!sampler_state_get(ARG(0), &st) || !guest_span(a, 4u, MHGU_AOT_PERM_W) ||
+        !guest_span(m, 4u, MHGU_AOT_PERM_W)) {
+        RET(0u);
+        return;
+    }
+    ST32(a, st.min_filter);
+    ST32(m, st.mag_filter);
+    RET(0u);
+}
+
+HLE_FUNC("nvnSamplerGetWrapMode", nvn_sampler_get_wrap_mode) {
+    NvnSamplerState st;
+    uint32_t out = ARG(1);
+    if (!sampler_state_get(ARG(0), &st) || !guest_span(out, 12u, MHGU_AOT_PERM_W)) {
+        RET(0u);
+        return;
+    }
+    for (uint32_t i = 0; i < 3u; i++) ST32(out + 4u * i, st.wrap[i]);
+    RET(0u);
+}
+
+HLE_FUNC("nvnSamplerGetLodClamp", nvn_sampler_get_lod_clamp) {
+    NvnSamplerState st;
+    uint32_t a = ARG(1), m = ARG(2);
+    if (!sampler_state_get(ARG(0), &st) || !guest_span(a, 4u, MHGU_AOT_PERM_W) ||
+        !guest_span(m, 4u, MHGU_AOT_PERM_W)) {
+        RET(0u);
+        return;
+    }
+    ST32(a, f32_bits(st.lod_min));
+    ST32(m, f32_bits(st.lod_max));
+    RET(0u);
+}
+
+HLE_FUNC("nvnSamplerGetLodBias", nvn_sampler_get_lod_bias) {
+    NvnSamplerState st;
+    if (!sampler_state_get(ARG(0), &st)) {
+        RETF(0.0f);
+        return;
+    }
+    RETF(st.lod_bias);
+}
+
+HLE_FUNC("nvnSamplerGetCompare", nvn_sampler_get_compare) {
+    NvnSamplerState st;
+    uint32_t a = ARG(1), m = ARG(2);
+    if (!sampler_state_get(ARG(0), &st) || !guest_span(a, 4u, MHGU_AOT_PERM_W) ||
+        !guest_span(m, 4u, MHGU_AOT_PERM_W)) {
+        RET(0u);
+        return;
+    }
+    ST32(a, st.compare_mode);
+    ST32(m, st.compare_func);
+    RET(0u);
+}
+
+HLE_FUNC("nvnSamplerGetBorderColor", nvn_sampler_get_border_color) {
+    NvnSamplerState st;
+    uint32_t out = ARG(1);
+    if (!sampler_state_get(ARG(0), &st) || !guest_span(out, 16u, MHGU_AOT_PERM_W)) {
+        RET(0u);
+        return;
+    }
+    (void)mhgu_aot_write(out, 16u, st.border);
+    RET(0u);
+}
+
+HLE_FUNC("nvnSamplerGetBorderColori", nvn_sampler_get_border_colori) {
+    nvn_sampler_get_border_color(c);
+    RET(0u);
+}
+
+HLE_FUNC("nvnSamplerGetBorderColorui", nvn_sampler_get_border_colorui) {
+    nvn_sampler_get_border_color(c);
+    RET(0u);
+}
+
+HLE_FUNC("nvnSamplerGetMaxAnisotropy", nvn_sampler_get_max_anisotropy) {
+    NvnSamplerState st;
+    if (!sampler_state_get(ARG(0), &st)) {
+        RETF(0.0f);
+        return;
+    }
+    RETF(st.max_aniso);
+}
+
+HLE_FUNC("nvnSamplerGetReductionFilter", nvn_sampler_get_reduction_filter) {
+    NvnSamplerState st;
+    if (!sampler_state_get(ARG(0), &st)) {
+        RET(0u);
+        return;
+    }
+    RET(st.reduction);
+}
+
+HLE_FUNC("nvnSamplerCompare", nvn_sampler_compare) {
+    NvnSamplerState a, b;
+    RET(sampler_state_get(ARG(0), &a) && sampler_state_get(ARG(1), &b) &&
+                memcmp(&a, &b, sizeof a) == 0
+            ? 1u
+            : 0u);
+}
+
+HLE_FUNC("nvnSamplerGetDebugID", nvn_sampler_get_debug_id) { RET64(ARG(0)); }
+
+// SamplerPool: source ABI is (pool, mempool, ptrdiff_t offset32, int count) in r0..r3.  The descriptor base is
+// only an identity/range check; count*32 guest bytes are never read or written.  Register copies the 64-byte
+// source value state, not a 32-byte GPU compiled descriptor.
+HLE_FUNC("nvnSamplerPoolInitialize", nvn_sampler_pool_initialize) {
+    uint32_t guest = ARG(0), mem_guest = ARG(1), parent_handle = 0u, handle = 0u;
+    int32_t offset = (int32_t)ARG(2), count = (int32_t)ARG(3);
+    bool ok = false;
+    tally(FAM_TEXTURE);
+    if (guest == 0u || mem_guest == 0u || offset < 0 || count <= 0 ||
+        (uint32_t)count > NVN_SAMPLERPOOL_MAX_COUNT || !guest_span(guest, 4u, MHGU_AOT_PERM_W) ||
+        !guest_u32(mem_guest, &parent_handle)) {
+        RET(0u);
+        return;
+    }
+    pthread_mutex_lock(&g_lock);
+    {
+        NvnPool *mp = pool_of(parent_handle);
+        if (mp != NULL && mp->guest == mem_guest) {
+            uint64_t start = (uint64_t)mp->storage + (uint64_t)(uint32_t)offset;
+            uint64_t bytes = (uint64_t)(uint32_t)count * 32u;
+            uint64_t end = start + bytes;
+            if (mp->storage != 0u && mp->size != 0u && (uint32_t)offset < mp->size &&
+                bytes <= (uint64_t)mp->size - (uint64_t)(uint32_t)offset && end >= start &&
+                end <= MHGU_AOT_GUEST_LIMIT) {
+                NvnSamplerPool *sp = samplerpool_claim_locked(guest);
+                if (sp != NULL) {
+                    handle = sp->handle;
+                    samplerreg_clear_pool_locked(handle);
+                    sp->parent_memory_pool_handle = parent_handle;
+                    sp->parent_memory_pool_guest = mem_guest;
+                    sp->parent_memory_pool_id = mp->id;
+                    sp->offset = (uint32_t)offset;
+                    sp->count = (uint32_t)count;
+                    sp->descriptor_va = start;
+                    ok = true;
+                }
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (!ok) {
+        RET(0u);
+        return;
+    }
+    publish(guest, handle);
+    RET(1u);
+}
+
+// Baseline nvnSamplerPoolFinalize is a no-op (objects.c:560); this port invalidates the pool and clears its
+// value registrations as an explicit conservative lifetime policy.  Reinit likewise gets a new generation.
+HLE_FUNC("nvnSamplerPoolFinalize", nvn_sampler_pool_finalize) {
+    uint32_t guest = ARG(0), handle = 0u;
+    NvnSamplerPool *sp;
+    bool live = false;
+    tally(FAM_TEXTURE);
+    if (!guest_u32(guest, &handle) || !guest_span(guest, 4u, MHGU_AOT_PERM_W)) {
+        RET(0u);
+        return;
+    }
+    pthread_mutex_lock(&g_lock);
+    sp = samplerpool_of(handle);
+    if (sp != NULL && sp->guest == guest) {
+        sp->used = false;
+        samplerreg_clear_pool_locked(sp->handle);
+        sp->generation = sampler_new_generation_locked();
+        live = true;
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (live) ST32(guest, 0u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnSamplerPoolSetDebugLabel", nvn_sampler_pool_set_debug_label) { RET(0u); }
+
+HLE_FUNC("nvnSamplerPoolGetMemoryPool", nvn_sampler_pool_get_memory_pool) {
+    uint32_t guest = ARG(0), handle = 0u, answer = 0u;
+    if (guest_u32(guest, &handle)) {
+        pthread_mutex_lock(&g_lock);
+        NvnSamplerPool *sp = samplerpool_of(handle);
+        if (sp != NULL && sp->guest == guest) answer = sp->parent_memory_pool_guest;
+        pthread_mutex_unlock(&g_lock);
+    }
+    RET(answer);
+}
+
+HLE_FUNC("nvnSamplerPoolGetMemoryOffset", nvn_sampler_pool_get_memory_offset) {
+    uint32_t guest = ARG(0), handle = 0u, answer = 0u;
+    if (guest_u32(guest, &handle)) {
+        pthread_mutex_lock(&g_lock);
+        NvnSamplerPool *sp = samplerpool_of(handle);
+        if (sp != NULL && sp->guest == guest) answer = sp->offset;
+        pthread_mutex_unlock(&g_lock);
+    }
+    RET(answer);
+}
+
+HLE_FUNC("nvnSamplerPoolGetSize", nvn_sampler_pool_get_size) {
+    uint32_t guest = ARG(0), handle = 0u, answer = 0u;
+    if (guest_u32(guest, &handle)) {
+        pthread_mutex_lock(&g_lock);
+        NvnSamplerPool *sp = samplerpool_of(handle);
+        if (sp != NULL && sp->guest == guest) answer = sp->count;
+        pthread_mutex_unlock(&g_lock);
+    }
+    RET(answer);
+}
+
+HLE_FUNC("nvnSamplerPoolRegisterSampler", nvn_sampler_pool_register_sampler) {
+    uint32_t pool_guest = ARG(0), sampler_guest = ARG(2), pool_handle = 0u, sampler_handle = 0u;
+    int32_t id = (int32_t)ARG(1);
+    bool ok = false;
+    tally(FAM_TEXTURE);
+    if (guest_u32(pool_guest, &pool_handle) && guest_u32(sampler_guest, &sampler_handle)) {
+        pthread_mutex_lock(&g_lock);
+        NvnSamplerPool *sp = samplerpool_of(pool_handle);
+        NvnSampler *s = sampler_of(sampler_handle);
+        if (sp != NULL && sp->guest == pool_guest && s != NULL && s->guest == sampler_guest)
+            ok = samplerreg_set_locked(sp, id, &s->state, sampler_handle, sampler_guest);
+        pthread_mutex_unlock(&g_lock);
+    }
+    if (!ok && spend(&g_bad_handle, 8u))
+        LOG("[nvn] nvnSamplerPoolRegisterSampler(%08x, id %d, %08x): pool/sampler not live or id outside "
+            "0..%u; no entry changed\n", (unsigned)pool_guest, (int)id, (unsigned)sampler_guest,
+            (unsigned)NVN_SAMPLERPOOL_MAX_COUNT);
+    RET(0u);
+}
+
+HLE_FUNC("nvnSamplerPoolRegisterSamplerBuilder", nvn_sampler_pool_register_sampler_builder) {
+    uint32_t pool_guest = ARG(0), builder = ARG(2), pool_handle = 0u;
+    int32_t id = (int32_t)ARG(1);
+    NvnSamplerState st;
+    bool ok = false;
+    tally(FAM_TEXTURE);
+    if (guest_u32(pool_guest, &pool_handle) && builder_state_read(builder, &st)) {
+        pthread_mutex_lock(&g_lock);
+        NvnSamplerPool *sp = samplerpool_of(pool_handle);
+        if (sp != NULL && sp->guest == pool_guest)
+            ok = samplerreg_set_locked(sp, id, &st, 0u, builder);
+        pthread_mutex_unlock(&g_lock);
+    }
+    if (!ok && spend(&g_bad_handle, 8u))
+        LOG("[nvn] nvnSamplerPoolRegisterSamplerBuilder(%08x, id %d, %08x): builder/pool invalid or id "
+            "outside 0..%u; no entry changed\n", (unsigned)pool_guest, (int)id, (unsigned)builder,
+            (unsigned)NVN_SAMPLERPOOL_MAX_COUNT);
+    RET(0u);
 }
 
 // ---- programs -------------------------------------------------------------------------------------------
@@ -5030,6 +5797,48 @@ HLE_FUNC("nvnCommandBufferSetTexturePool", nvn_command_buffer_set_texture_pool) 
     RET(0u);
 }
 
+// void nvnCommandBufferSetSamplerPool(NVNcommandBuffer *, const NVNsamplerPool *): record the guest identity,
+// opaque handle, lifetime id and pool generation at call time.  No host pointer enters the CmdRec and no entry
+// revision is frozen here: submit execution resolves the live pool and the latest registration.  A reinit or
+// finalize changes generation, so that later decode fails instead of replaying a stale pool.
+HLE_FUNC("nvnCommandBufferSetSamplerPool", nvn_command_buffer_set_sampler_pool) {
+    uint32_t guest = ARG(0), pool_guest = ARG(1), pool_handle = 0u, cmd_handle = 0u;
+    uint64_t pool_id = 0u, generation = 0u;
+    bool readable = pool_guest == 0u || guest_u32(pool_guest, &pool_handle);
+    uint32_t stored_pool = (pool_guest != 0u && readable) ? pool_handle : 0u;
+    uint32_t stored_guest = (pool_guest != 0u && readable) ? pool_guest : 0u;
+    bool cmd_read, live = false;
+    tally(FAM_CMDBUF);
+    cmd_read = guest_u32(guest, &cmd_handle);
+    pthread_mutex_lock(&g_lock);
+    {
+        NvnCmdBuf *cb = cmd_read ? cmd_of(cmd_handle) : NULL;
+        if (cb != NULL && cb->used && cb->guest == guest) {
+            NvnSamplerPool *sp = stored_pool ? samplerpool_of(stored_pool) : NULL;
+            if (sp != NULL && sp->used && sp->guest == stored_guest) {
+                pool_id = sp->id;
+                generation = sp->generation;
+            }
+            live = true;
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (!live) {
+        RET(0u);
+        return;
+    }
+    if (pool_guest != 0u && !readable) {
+        cmd_mark_failed_guest(guest);
+        RET(0u);
+        return;
+    }
+    {
+        uint64_t x[7] = {stored_guest, stored_pool, pool_id, generation, 0u, 0u, 0u};
+        (void)cmd_record(c, guest, cmd_handle, CMD_SET_SAMPLER_POOL, x, NULL, NULL, 0u, 0u);
+    }
+    RET(0u);
+}
+
 // void nvnCommandBufferSetRenderTargets(NVNcommandBuffer *, int n, const NVNtexture *const *colors,
 // const NVNtextureView *const *views, const NVNtexture *depth, const NVNtextureView *depthView): all six
 // arguments are 32-bit, so depth is stack word 0 and depthView stack word 1 (cmdbuf.c:175).  This port supports
@@ -5529,12 +6338,12 @@ typedef struct {
 
 typedef struct {
     mhgu_nvn_scene_submission_info info;  // exactly the old 56-byte public ABI
-    uint32_t draws_offset, textures_offset;
+    uint32_t draws_offset, textures_offset, samplers_offset;
     uint32_t actions_offset, actions_count;
     uint32_t rts_offset, rt_count;
     uint32_t ubos_offset, ubo_count;
     uint32_t ubo_bytes_offset, programs_offset;
-    uint32_t programs_count, reserved0;
+    uint32_t programs_count, sampler_count, reserved0;
 } NvnSubHeader;
 
 typedef struct {
@@ -5549,6 +6358,8 @@ typedef struct {
     uint32_t draw_cap, draw_used;
     uint8_t *texs;
     uint32_t tex_cap, tex_used;
+    uint8_t *samplers;
+    uint32_t sampler_cap, sampler_used;
     uint8_t *actions;
     uint32_t action_cap, action_used;
     uint8_t *rts;
@@ -5559,7 +6370,7 @@ typedef struct {
     uint32_t ubo_bytes_cap, ubo_bytes_used;
     uint8_t *programs;
     uint32_t program_cap, program_used, program_count;
-    uint32_t draw_count, tex_count, action_count, rt_count, ubo_count;
+    uint32_t draw_count, tex_count, sampler_count, action_count, rt_count, ubo_count;
     uint32_t handle_bytes;
 } NvnSubBuilder;
 
@@ -5575,6 +6386,8 @@ typedef struct {
     uint64_t program_id[NVN_PROG_STAGES];      // lifetime id; reinit invalidates, SetShaders does not
     uint32_t pool_handle, pool_guest;
     uint64_t pool_id;
+    uint32_t sampler_pool_handle, sampler_pool_guest;
+    uint64_t sampler_pool_id, sampler_pool_generation;
     uint64_t tex[NVN_TEX_STAGES][NVN_TEX_SLOTS];
     NvnUboRange ubuf[NVN_UBO_STAGES][NVN_UBO_SLOTS];
     uint32_t rt_color[NVN_RT_COLORS];
@@ -5596,6 +6409,7 @@ static uint64_t g_sub_next_seq = 1u;
 static uint64_t g_sub_retained_bytes;
 static NvnReplayState g_replay;
 static mhgu_nvn_scene_texture g_decode_tex[NVN_TEX_BINDINGS];  // decode scratch, guarded by g_lock
+static mhgu_nvn_scene_sampler_profile g_decode_sampler[NVN_TEX_BINDINGS];  // same ordinal as g_decode_tex
 
 typedef char nvn_sub_draw_size_matches[(sizeof(NvnSubDraw) % 8u) == 0u ? 1 : -1];
 typedef char nvn_sub_header_size_matches[(sizeof(NvnSubHeader) % 8u) == 0u ? 1 : -1];
@@ -5605,9 +6419,9 @@ typedef char nvn_sub_program_size_matches[(sizeof(mhgu_nvn_scene_program_stage) 
 typedef char nvn_sub_program_exact_size[(sizeof(mhgu_nvn_scene_program_stage) == 80u) ? 1 : -1];
 
 static uint64_t sub_temp_bytes_locked(const NvnSubBuilder *b) {
-    return (uint64_t)b->draw_cap + (uint64_t)b->tex_cap + (uint64_t)b->action_cap +
-           (uint64_t)b->rt_cap + (uint64_t)b->ubo_cap + (uint64_t)b->ubo_bytes_cap +
-           (uint64_t)b->program_cap;
+    return (uint64_t)b->draw_cap + (uint64_t)b->tex_cap + (uint64_t)b->sampler_cap +
+           (uint64_t)b->action_cap + (uint64_t)b->rt_cap + (uint64_t)b->ubo_cap +
+           (uint64_t)b->ubo_bytes_cap + (uint64_t)b->program_cap;
 }
 
 static bool sub_budget_ok_locked(uint64_t temp_bytes, uint64_t handle_bytes) {
@@ -5695,16 +6509,25 @@ static bool sub_reserve_programs_locked(NvnSubBuilder *b, uint32_t add) {
     return sub_reserve_bytes_locked(b, &b->programs, &b->program_cap, b->program_used, add);
 }
 
+static bool sub_reserve_samplers_locked(NvnSubBuilder *b, uint32_t add) {
+    return sub_reserve_bytes_locked(b, &b->samplers, &b->sampler_cap, b->sampler_used, add);
+}
+
 static bool sub_append_draw_locked(NvnSubBuilder *b, const NvnSubDraw *d,
-                                   const mhgu_nvn_scene_texture *texs, uint32_t n) {
+                                   const mhgu_nvn_scene_texture *texs,
+                                   const mhgu_nvn_scene_sampler_profile *samplers, uint32_t n) {
     NvnSubDraw copy;
     if (b->draw_count >= MHGU_NVN_SCENE_SUBMISSION_MAX_DRAWS) return false;
     if (!sub_reserve_draws_locked(b, (uint32_t)sizeof *d)) return false;
     if (n != 0u) {
         uint32_t bytes = n * (uint32_t)sizeof(mhgu_nvn_scene_texture);
+        uint32_t sbytes = n * (uint32_t)sizeof(mhgu_nvn_scene_sampler_profile);
         if (!sub_reserve_texs_locked(b, bytes)) return false;
+        if (!sub_reserve_samplers_locked(b, sbytes)) return false;
         memcpy(b->texs + b->tex_used, texs, (size_t)bytes);
+        memcpy(b->samplers + b->sampler_used, samplers, (size_t)sbytes);
         b->tex_used += bytes;
+        b->sampler_used += sbytes;
     }
     copy = *d;
     copy.tex_first = b->tex_count;
@@ -5713,6 +6536,7 @@ static bool sub_append_draw_locked(NvnSubBuilder *b, const NvnSubDraw *d,
     b->draw_used += (uint32_t)sizeof copy;
     b->draw_count++;
     b->tex_count += n;
+    b->sampler_count += n;
     return true;
 }
 
@@ -5760,6 +6584,39 @@ typedef struct {
     uint32_t record_address;  // guest address of the CmdRec being executed
     uint32_t record_depth;    // CALL depth of that record
 } NvnDecodeCtx;
+
+// Resolve the complete 64-bit source handle against the CURRENT live sampler pool and the latest registration.
+// This is a conservative all-active rule: any active texture handle without a live pool/entry fails the whole
+// submission.  A zero handle is a true unbind and is skipped by decode_draw, not looked up as samplerID 0.
+static bool sampler_profile_from_handle_locked(const NvnDecodeCtx *ctx, uint64_t handle,
+                                               mhgu_nvn_scene_sampler_profile *out) {
+    // pool + entry + parent memory pool must all be live at submit execution; no default sampler row.
+    uint32_t sid = (uint32_t)((handle >> 20) & 0x00000FFFu);
+    NvnSamplerPool *sp;
+    NvnSamplerRegistration *r;
+    NvnPool *parent;
+    if (ctx->state->sampler_pool_handle == 0u) return false;
+    sp = samplerpool_of(ctx->state->sampler_pool_handle);
+    if (sp == NULL || !sp->used || sp->guest != ctx->state->sampler_pool_guest ||
+        sp->id != ctx->state->sampler_pool_id || sp->generation != ctx->state->sampler_pool_generation)
+        return false;
+    parent = sp->parent_memory_pool_handle ? pool_of(sp->parent_memory_pool_handle) : NULL;
+    if (parent == NULL || parent->guest != sp->parent_memory_pool_guest ||
+        parent->id != sp->parent_memory_pool_id)
+        return false;
+    if (sid >= sp->count) return false;
+    r = samplerreg_find_locked(sp->handle, (int32_t)sid);
+    if (r == NULL) return false;
+    memset(out, 0, sizeof *out);
+    out->handle = handle;
+    out->pool_id = sp->id;
+    out->pool_generation = sp->generation;
+    out->entry_revision = r->entry_revision;
+    out->pool_guest = sp->guest;
+    out->entry_id = sid;
+    out->state = r->state;
+    return true;
+}
 
 static bool decode_read_u64(uint32_t at, uint64_t *out) {
     return mhgu_aot_read(at, 8u, out).status == MHGU_AOT_OK;
@@ -5975,6 +6832,7 @@ static bool decode_draw(NvnDecodeCtx *ctx, bool indexed, const NvnCmdRec *rec) {
             b.handle = handle;
             tex_binding_resolve_locked(ctx->state->pool_handle, ctx->state->pool_guest,
                                        ctx->state->pool_id, handle, &b);
+            if (!sampler_profile_from_handle_locked(ctx, handle, &g_decode_sampler[texn])) return false;
             s = &g_decode_tex[texn++];
             memset(s, 0, sizeof *s);
             s->handle = handle;
@@ -6001,7 +6859,7 @@ static bool decode_draw(NvnDecodeCtx *ctx, bool indexed, const NvnCmdRec *rec) {
     d.source_handle = ctx->top_handle;
     d.source_index = ctx->top_index;
     ordinal = ctx->builder->draw_count;
-    if (!sub_append_draw_locked(ctx->builder, &d, g_decode_tex, texn)) return false;
+    if (!sub_append_draw_locked(ctx->builder, &d, g_decode_tex, g_decode_sampler, texn)) return false;
     return decode_draw_action(ctx, ordinal);
 }
 
@@ -6081,6 +6939,25 @@ static bool decode_exec(NvnDecodeCtx *ctx, uint64_t list, uint32_t depth) {
                 tp = texpool_of(handle);
                 ctx->state->pool_handle = handle;
                 if (tp != NULL && tp->used && tp->guest == pool_guest) ctx->state->pool_id = tp->id;
+            }
+            break;
+        }
+        case CMD_SET_SAMPLER_POOL: {
+            uint32_t pool_guest = (uint32_t)rec.x[0], handle = (uint32_t)rec.x[1];
+            uint64_t id = rec.x[2], generation = rec.x[3];
+            if (rec.size != NVN_CMD_HEADER) return false;
+            ctx->state->sampler_pool_guest = pool_guest;
+            ctx->state->sampler_pool_handle = 0u;
+            ctx->state->sampler_pool_id = 0u;
+            ctx->state->sampler_pool_generation = 0u;
+            if (pool_guest != 0u) {
+                NvnSamplerPool *sp = samplerpool_of(handle);
+                if (sp != NULL && sp->used && sp->guest == pool_guest && sp->id == id &&
+                    sp->generation == generation) {
+                    ctx->state->sampler_pool_handle = handle;
+                    ctx->state->sampler_pool_id = id;
+                    ctx->state->sampler_pool_generation = generation;
+                }
             }
             break;
         }
@@ -6231,6 +7108,7 @@ static bool decode_exec(NvnDecodeCtx *ctx, uint64_t list, uint32_t depth) {
 static void sub_builder_free(NvnSubBuilder *b) {
     free(b->draws);
     free(b->texs);
+    free(b->samplers);
     free(b->actions);
     free(b->rts);
     free(b->ubos);
@@ -6305,13 +7183,14 @@ mhgu_nvn_scene_status mhgu_nvn_scene_decode_submission(uint32_t queue_guest, uin
     seq = g_sub_next_seq ? g_sub_next_seq : 1u;
     if (seq == UINT64_MAX) goto fail;
     {
-        uint64_t draws_offset, textures_offset, actions_offset, rts_offset, ubos_offset, ubo_bytes_offset;
-        uint64_t programs_offset, budget_total;
+        uint64_t draws_offset, textures_offset, samplers_offset, actions_offset, rts_offset, ubos_offset;
+        uint64_t ubo_bytes_offset, programs_offset, budget_total;
         NvnSubHeader *h;
 
         if (!sub_align8_u64((uint64_t)sizeof(NvnSubHeader), &draws_offset)) goto fail;
         if (!sub_next_offset(draws_offset, b.draw_used, &textures_offset)) goto fail;
-        if (!sub_next_offset(textures_offset, b.tex_used, &actions_offset)) goto fail;
+        if (!sub_next_offset(textures_offset, b.tex_used, &samplers_offset)) goto fail;
+        if (!sub_next_offset(samplers_offset, b.sampler_used, &actions_offset)) goto fail;
         if (!sub_next_offset(actions_offset, b.action_used, &rts_offset)) goto fail;
         if (!sub_next_offset(rts_offset, b.rt_used, &ubos_offset)) goto fail;
         if (!sub_next_offset(ubos_offset, b.ubo_used, &ubo_bytes_offset)) goto fail;
@@ -6335,6 +7214,7 @@ mhgu_nvn_scene_status mhgu_nvn_scene_decode_submission(uint32_t queue_guest, uin
         h->info.complete = 1u;
         h->draws_offset = (uint32_t)draws_offset;
         h->textures_offset = (uint32_t)textures_offset;
+        h->samplers_offset = (uint32_t)samplers_offset;
         h->actions_offset = (uint32_t)actions_offset;
         h->actions_count = b.action_count;
         h->rts_offset = (uint32_t)rts_offset;
@@ -6344,9 +7224,11 @@ mhgu_nvn_scene_status mhgu_nvn_scene_decode_submission(uint32_t queue_guest, uin
         h->ubo_bytes_offset = (uint32_t)ubo_bytes_offset;
         h->programs_offset = (uint32_t)programs_offset;
         h->programs_count = b.program_count;
+        h->sampler_count = b.sampler_count;
         h->reserved0 = 0u;
         if (b.draw_used != 0u) memcpy(block + draws_offset, b.draws, b.draw_used);
         if (b.tex_used != 0u) memcpy(block + textures_offset, b.texs, b.tex_used);
+        if (b.sampler_used != 0u) memcpy(block + samplers_offset, b.samplers, b.sampler_used);
         if (b.action_used != 0u) memcpy(block + actions_offset, b.actions, b.action_used);
         if (b.rt_used != 0u) memcpy(block + rts_offset, b.rts, b.rt_used);
         if (b.ubo_used != 0u) memcpy(block + ubos_offset, b.ubos, b.ubo_used);
@@ -6523,6 +7405,10 @@ static bool sub_action_layout_ok_locked(const NvnSubSlot *s, const NvnSubHeader 
         return false;
     if (!sub_offset_in_block(bytes, h->textures_offset,
                              (uint64_t)h->info.texture_count * sizeof(mhgu_nvn_scene_texture)))
+        return false;
+    if (h->sampler_count != h->info.texture_count) return false;
+    if (!sub_offset_in_block(bytes, h->samplers_offset,
+                             (uint64_t)h->sampler_count * sizeof(mhgu_nvn_scene_sampler_profile)))
         return false;
     if (!sub_offset_in_block(bytes, h->actions_offset,
                              (uint64_t)h->actions_count * sizeof(NvnSubAction)))
@@ -6995,6 +7881,49 @@ mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_texture_payload(
     status = texture_snapshot_payload_locked(snap, info_out, dst, capacity, required_out);
     pthread_mutex_unlock(&g_lock);
     return status;
+}
+
+mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_sampler_profile(
+    uint64_t submission_seq, uint32_t draw_ordinal, uint32_t texture_ordinal,
+    mhgu_nvn_scene_sampler_profile *out) {
+    mhgu_nvn_scene_status status;
+    NvnSubSlot *s;
+    NvnSubHeader *h;
+    NvnSubDraw *d;
+    const mhgu_nvn_scene_sampler_profile *snap;
+
+    if (out == NULL) return MHGU_NVN_SCENE_INVALID;
+    pthread_mutex_lock(&g_lock);
+    if (!sub_seq_status_locked(submission_seq, &status)) {
+        pthread_mutex_unlock(&g_lock);
+        return status;
+    }
+    s = sub_slot_locked(submission_seq);
+    if (s == NULL) {
+        pthread_mutex_unlock(&g_lock);
+        return MHGU_NVN_SCENE_INVALID;
+    }
+    h = (NvnSubHeader *)s->block;
+    if (draw_ordinal >= h->info.draw_count || h->sampler_count != h->info.texture_count ||
+        !sub_offset_in_block(s->bytes, h->samplers_offset,
+                             (uint64_t)h->sampler_count * sizeof(mhgu_nvn_scene_sampler_profile)) ||
+        !sub_offset_in_block(s->bytes, h->draws_offset,
+                             (uint64_t)h->info.draw_count * sizeof(NvnSubDraw))) {
+        pthread_mutex_unlock(&g_lock);
+        return MHGU_NVN_SCENE_INVALID;
+    }
+    d = (NvnSubDraw *)(s->block + h->draws_offset) + draw_ordinal;
+    if (d->tex_first > h->info.texture_count ||
+        d->tex_count > h->info.texture_count - d->tex_first ||
+        texture_ordinal >= d->tex_count) {
+        pthread_mutex_unlock(&g_lock);
+        return MHGU_NVN_SCENE_INVALID;
+    }
+    snap = (const mhgu_nvn_scene_sampler_profile *)(s->block + h->samplers_offset) +
+           d->tex_first + texture_ordinal;
+    *out = *snap;
+    pthread_mutex_unlock(&g_lock);
+    return MHGU_NVN_SCENE_OK;
 }
 
 // ---- the report -----------------------------------------------------------------------------------------
