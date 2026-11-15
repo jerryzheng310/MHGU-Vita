@@ -9,6 +9,13 @@
 // 64-bit NVNtextureHandle, resolved texture handle, guest source identity, descriptor id, data VA identity, view
 // identity and the unapplied flag.
 //
+// TWO READERS.  The 64-slot history API below is DIAGNOSTIC and RECORDING-PERIOD state: the HLE handlers
+// fill it while the game calls them, so it is useful for logs and tests but it is NOT the authority for a
+// submitted command list and it is never used by the decoder.  The production reader is the recorded
+// command-stream API at the end of this header: it decodes the real guest CmdRec stream at submission time,
+// preserves CALL order, and commits an immutable packet set.  It does not execute GPU work, signal a fence,
+// or present anything.
+//
 // WHAT THEY ARE NOT.  The Draw record still carries no width/height/format/block layout or sampleable pointer:
 // texture_va is an identity, not a claim that the bytes can be sampled with the current layout, and view_guest
 // is recorded as unapplied.  A separate read-only payload API below exposes ONLY the linear source bytes
@@ -19,6 +26,16 @@
 // SEQUENCES.  Each original Draw gets a process-local, nonzero, strictly monotonic uint64 sequence; the first is
 // 1 and the producer fails closed rather than wrap.  The ring keeps the newest MHGU_NVN_SCENE_DRAW_RING draws.
 // A requested sequence older than bounds.oldest_seq has been overwritten, not silently replaced by a newer draw.
+//
+// VERTEX STATE.  A separate read-only record per Draw carries the authoritative vertex state the original
+// command buffer held: up to 16 raw 4-byte attribute words, up to 16 raw {stride, divisor} stream words, and
+// all 16 64-bit vertex-buffer address/size records.  The words are copied verbatim; no format, stride, divisor
+// or index conversion is invented here.  `resolved` means only that the recorded 64-bit address fits a readable
+// 32-bit guest span at capture; an unsupported address keeps its full value and is never truncated to a VA.
+//
+// BUDGET.  One vertex record is 632 bytes on the 32-bit target, so the 64-slot vertex ring is 64 * 632 = 40,448
+// resident bytes.  The whole draw capture ring is 731,136 bytes: 1,792 draw summaries + 688,128 texture
+// snapshots + 256 texture counts + 512 sequence stamps + 40,448 vertex records.  Nothing is allocated per draw.
 #pragma once
 
 #include <stdbool.h>
@@ -34,6 +51,39 @@ typedef struct {
     uint32_t ib_addr, ib_format;
     uint32_t vb_addr, streams;
 } mhgu_nvn_scene_draw;
+
+// One vertex-buffer range as the original command buffer recorded it.  address and size are the complete 64-bit
+// values, never the low word of a truncated VA.  resolved is 1 only when address is nonzero and the whole
+// [address, address+size) range was a readable 32-bit guest span at capture; when it is 0 the raw values are
+// unsupported metadata, not a VA the native side may dereference.  reserved is always 0.
+typedef struct {
+    uint64_t address, size;
+    uint32_t resolved, reserved;
+} mhgu_nvn_scene_vertex_buffer;
+
+// One raw NVNvertexStreamState word pair: stride at +0, divisor at +4.  Divisor 0/1 is not interpreted here.
+typedef struct {
+    uint32_t stride, divisor;
+} mhgu_nvn_scene_vertex_stream;
+
+// The complete vertex state committed with one Draw.  attrib[] holds the raw packed 4-byte NVNvertexAttribState
+// words: format in bits 0:7, stream index in bits 8:12, and relative offset in bits 13:31 (that field has signed
+// meaning but every raw bit is preserved).  stream[] holds stride/divisor verbatim.  Index fields are raw too:
+// indexed is 1 only for DrawElements, index_type is the original type id (no CPU reorder and no 1-byte-to-U16
+// promotion), index_count is the original element count, and index_address is the full 64-bit address even
+// though mhgu_nvn_scene_draw keeps only its low 32 bits.  index_resolved is 1 only when the full type/count
+// span is a readable 32-bit guest span; it never rewrites the raw type or address.  Counts are 0..16; vb_count
+// is the command buffer's high-water mark, not a validity mask, and vb[] always carries all 16 records.
+typedef struct {
+    uint32_t mode, count, first, indexed;
+    uint32_t index_type, index_count, index_resolved, reserved;
+    uint64_t index_address;
+    uint32_t attrib_count, attrib[16];
+    uint32_t stream_count;
+    mhgu_nvn_scene_vertex_stream stream[16];
+    uint32_t vb_count, vb_reserved;
+    mhgu_nvn_scene_vertex_buffer vb[16];
+} mhgu_nvn_scene_vertex_state;
 
 // One active texture binding as that Draw saw it.  stage/index are 0..5 / 0..31.  texture_va is 0 whenever
 // resolved is false.  texture_guest and texture_live_id are the guest source identity and descriptor id the
@@ -70,6 +120,7 @@ typedef int32_t mhgu_nvn_scene_status;
 #define MHGU_NVN_SCENE_INVALID 4      // a native argument is invalid, or the producer's slot stamp is inconsistent
 #define MHGU_NVN_SCENE_STALE_TEXTURE 5 // the Draw snapshot's texture epoch/revision no longer matches a live payload
 #define MHGU_NVN_SCENE_UNSUPPORTED 6  // the texture, view or payload is outside the captured WriteTexels subset
+#define MHGU_NVN_SCENE_INCOMPLETE 7   // decode failed; nothing was published and no partial Draw exists
 
 // Returns OK unless out is NULL.  With no draws, has_draws is false and oldest/newest are 0.
 mhgu_nvn_scene_status mhgu_nvn_scene_get_bounds(mhgu_nvn_scene_bounds *out);
@@ -86,6 +137,16 @@ mhgu_nvn_scene_status mhgu_nvn_scene_read_draw(uint64_t requested_seq,
                                                mhgu_nvn_scene_texture *textures_out,
                                                uint32_t capacity,
                                                uint32_t *required_out);
+
+// Reads the vertex state committed with one Draw.  out is required; NULL is INVALID.  The sequence rules are
+// exactly those of mhgu_nvn_scene_read_draw: NOT_READY when there are no draws or requested_seq is newer than
+// newest_seq, OVERWRITTEN when requested_seq is older than oldest_seq, and INVALID when the slot stamp does not
+// match.  On those statuses no field of *out is written.  On OK the whole plain record is copied under the same
+// lock as the producer; no pointer into the mutable ring escapes.  This is transport metadata only: it does not
+// claim that a GPU consumed the buffers, that the format/stride/divisor combination is renderable, or that an
+// unresolved address may be used as a 32-bit VA.
+mhgu_nvn_scene_status mhgu_nvn_scene_read_vertex_state(uint64_t requested_seq,
+                                                       mhgu_nvn_scene_vertex_state *out);
 
 // Metadata for one captured linear texture payload.  format is the original NVNformat id (never rewritten to a
 // UNORM stand-in); row_stride is width * bytes/block (the supported source has no padding); bytes is the exact
@@ -109,3 +170,82 @@ typedef struct {
 mhgu_nvn_scene_status mhgu_nvn_scene_read_texture_payload(
     uint64_t requested_seq, uint32_t texture_index, mhgu_nvn_scene_texture_payload_info *info_out,
     void *dst, uint64_t capacity, uint64_t *required_out);
+
+// ---- recorded command-stream submissions (production reader) --------------------------------------------
+// The 64-slot Draw ring above is DIAGNOSTIC and RECORDING-PERIOD state: it is filled by the HLE handlers when
+// the game calls them and is useful for logs/tests, but it is not the authority for a submitted command list.
+// The API below is the real reader of the guest CmdRec stream the command-buffer HLE writes (80-byte header +
+// 8-aligned extra, op values from references/MHGURecomp/runtime/nvn/nvn.h).  It decodes the guest 8-byte
+// handle array at submit time and commits a bounded, immutable scene packet set.  It does not execute GPU
+// work, signal a fence, or present anything.
+//
+// TRANSPORT LIMITS (local policy, not NVN SDK limits): 65536 executed records, CALL depth 8, 1024 draws,
+// 8 MiB of real owned staging plus retained submission blocks, and at most 2 published submissions.  The
+// oldest published sequence is OVERWRITTEN by the next success; sequences never wrap.  A decode that hits a
+// malformed record, an unsupported opcode, a bad/zero handle, a cycle/budget overrun, or an allocation or
+// budget failure publishes NOTHING and returns MHGU_NVN_SCENE_INCOMPLETE.  No partial Draw is published.
+#define MHGU_NVN_SCENE_SUBMISSION_MAX_RECORDS 65536u
+#define MHGU_NVN_SCENE_SUBMISSION_CALL_DEPTH 8u
+#define MHGU_NVN_SCENE_SUBMISSION_MAX_DRAWS 1024u
+#define MHGU_NVN_SCENE_SUBMISSION_MAX_BYTES (8u * 1024u * 1024u)
+#define MHGU_NVN_SCENE_SUBMISSION_SLOTS 2u
+
+// Bounds of the published submission slots.  submission_count is 0..MHGU_NVN_SCENE_SUBMISSION_SLOTS, not a
+// Draw count; oldest/newest are the retained sequence range and are 0 only when has_submissions is false.
+typedef struct {
+    bool has_submissions;
+    uint64_t oldest_seq;
+    uint64_t newest_seq;
+    uint32_t submission_count;
+} mhgu_nvn_scene_submission_bounds;
+
+typedef struct {
+    uint64_t seq;
+    uint64_t guest_handles;   // VA of the guest 8-byte handle array (identity; 0 when handle_count is 0)
+    uint64_t retained_bytes;  // exact malloc size still owned by this published submission
+    uint32_t queue_guest;     // the queue object identity passed to the decoder (never dereferenced here)
+    uint32_t handle_count;
+    uint32_t draw_count;      // 0..MHGU_NVN_SCENE_SUBMISSION_MAX_DRAWS
+    uint32_t record_count;    // executed CmdRec records, including END/JUMP/BARRIER
+    uint32_t texture_count;   // total active texture entries over all draws
+    uint32_t complete;        // 1: every top-level list ended in CMD_END; 0 is reserved for a receipt
+    uint32_t reserved;        // 0
+} mhgu_nvn_scene_submission_info;
+
+// Decodes one real queue submission.  queue_guest is an identity only.  count is the number of 8-byte
+// NVNcommandHandle entries in the guest array at handles_guest (handles_guest may be 0 only when count is 0).
+// The decoder
+// executes the recorded state changes in CALL order, so a callee's bind affects a caller's later Draw even
+// when the callee draws nothing.  It reads live texture/pool/parent identity at this moment and snapshots the
+// epoch/upload revision into each packet; it never reads the diagnostic 64-slot ring.  On OK *submission_seq
+// is the new nonzero, strictly increasing sequence and one atomic commit published the info/draw/vertex/texture
+// packet set.  On INCOMPLETE *submission_seq is 0 and no previously published submission was changed.
+mhgu_nvn_scene_status mhgu_nvn_scene_decode_submission(uint32_t queue_guest, uint32_t count,
+                                                       uint32_t handles_guest,
+                                                       uint64_t *submission_seq);
+
+mhgu_nvn_scene_status mhgu_nvn_scene_get_submission_bounds(mhgu_nvn_scene_submission_bounds *out);
+
+mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_info(uint64_t submission_seq,
+                                                          mhgu_nvn_scene_submission_info *out);
+
+// Reads one Draw packet (28-byte summary, 632-byte vertex state) and its active texture entries.  required_out
+// receives the exact texture count; on CAPACITY neither summary/vertex nor textures is written.  On
+// NOT_READY/OVERWRITTEN/INVALID/INCOMPLETE nothing is written.  The copy is made under the decoder lock.
+mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_draw(
+    uint64_t submission_seq, uint32_t draw_ordinal, mhgu_nvn_scene_draw *summary_out,
+    mhgu_nvn_scene_vertex_state *vertex_out, mhgu_nvn_scene_texture *textures_out, uint32_t capacity,
+    uint32_t *required_out);
+
+// The top-level guest handle and its index in the submitted 8-byte array that produced this Draw, including
+// when the Draw came from a CALL callee.  This is the source relationship; it is not list ownership.
+mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_draw_source(uint64_t submission_seq,
+                                                                 uint32_t draw_ordinal,
+                                                                 uint64_t *handle_out,
+                                                                 uint32_t *index_out);
+
+// Reads one captured linear texture payload of a submission Draw by texture ordinal in that Draw's active
+// entry array.  It uses that packet's texture_epoch/upload_revision, never the newest texture bytes.
+mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_texture_payload(
+    uint64_t submission_seq, uint32_t draw_ordinal, uint32_t texture_ordinal,
+    mhgu_nvn_scene_texture_payload_info *info_out, void *dst, uint64_t capacity, uint64_t *required_out);

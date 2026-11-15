@@ -7,9 +7,9 @@
 // Every call is counted, and the first call of each name is logged with its arguments, so the log states what
 // the game asked for rather than what this slice wishes it asked for.
 //
-// WHAT THIS IS NOT.  There is no NVN renderer here.  No command is encoded, no shader is compiled and no pixel
-// is produced; recording is captured host-side (see the command-buffer section).  Everything that needs a GPU
-// to exist is reported as missing once and then counted, never dressed up as working.
+// WHAT THIS IS NOT.  There is no NVN renderer here.  No shader is compiled and no pixel is produced; the
+// command-buffer HLE records the reference's CmdRec stream into the game's own command memory, and the native
+// decode_submission reader below is transport metadata only.  No GPU submission, fence or present is claimed.
 //
 // WHY NO HOST POINTER IS EVER WRITTEN INTO GUEST MEMORY.  references/MHGURecomp/runtime/nvn/objects.c keeps
 // its host object inside the guest blob (SET_HOST / HOST) and finds it again with G2H.  That is right there: it
@@ -102,6 +102,40 @@ void nvn_report(void);
 #define NVN_TEX_SLOTS 32u
 #define NVN_TEX_BINDINGS (NVN_TEX_STAGES * NVN_TEX_SLOTS)  // all 192 (stage, slot) bindings, never 16/32-truncated
 #define NVN_DRAW_RING 64u  // the last draws kept for the record; the log prints 1 and every 1000th instead
+
+// ---- recorded command stream (references/MHGURecomp/runtime/nvn/nvn.h CmdRec, cmdbuf.c) ------------------
+// The guest's command memory holds these records exactly as the reference encodes them: an 80-byte header
+// followed by at most `size - 80` copied argument bytes, size rounded up to 8.  Opcode values are the
+// reference's enum, not a private numbering.  Every byte is touched through the memory bridge.
+#define NVN_CMD_HEADER 80u
+#define NVN_CMD_JUMP_RESERVE (NVN_CMD_HEADER + 8u)
+#define NVN_CMD_MAX_EXTRA (1024u * 1024u)  // local bound on one record's copied arguments
+typedef struct {
+    uint32_t op, size;
+    uint64_t x[7];
+    float f[4];
+} NvnCmdRec;
+typedef char nvn_cmd_rec_size_matches[(sizeof(NvnCmdRec) == NVN_CMD_HEADER) ? 1 : -1];
+typedef char nvn_cmd_rec_align_matches[(sizeof(NvnCmdRec) % 8u) == 0u ? 1 : -1];
+
+enum {
+    CMD_END = 0, CMD_JUMP, CMD_CALL,
+    CMD_BIND_PROGRAM, CMD_BIND_BLEND, CMD_BIND_CHANNEL_MASK, CMD_BIND_COLOR, CMD_BIND_DEPTH_STENCIL,
+    CMD_BIND_MULTISAMPLE, CMD_BIND_POLYGON, CMD_BIND_VERTEX_ATTRIB, CMD_BIND_VERTEX_STREAM,
+    CMD_BIND_VERTEX_BUFFERS, CMD_BIND_UNIFORM_BUFFERS, CMD_BIND_STORAGE_BUFFERS, CMD_BIND_TEXTURES,
+    CMD_BIND_IMAGES, CMD_SET_TEXTURE_POOL, CMD_SET_SAMPLER_POOL, CMD_SET_RENDER_TARGETS,
+    CMD_SET_VIEWPORTS, CMD_SET_SCISSORS, CMD_SET_DEPTH_RANGES, CMD_SET_BLEND_COLOR, CMD_SET_STENCIL,
+    CMD_SET_PRIMITIVE_RESTART, CMD_SET_ALPHA_REF, CMD_SET_DEPTH_BOUNDS, CMD_SET_POLYGON_OFFSET,
+    CMD_SET_LINE_WIDTH, CMD_SET_POINT_SIZE, CMD_SET_SAMPLE_MASK, CMD_SET_RENDER_ENABLE, CMD_SET_DEPTH_CLAMP,
+    CMD_CLEAR_COLOR, CMD_CLEAR_DEPTH_STENCIL, CMD_CLEAR_TEXTURE, CMD_CLEAR_BUFFER,
+    CMD_DRAW_ARRAYS, CMD_DRAW_ELEMENTS, CMD_DRAW_ARRAYS_INDIRECT, CMD_DRAW_ELEMENTS_INDIRECT,
+    CMD_DISPATCH, CMD_DISPATCH_INDIRECT,
+    CMD_COPY_BUFFER_TO_BUFFER, CMD_COPY_BUFFER_TO_TEXTURE, CMD_COPY_TEXTURE_TO_BUFFER,
+    CMD_COPY_TEXTURE_TO_TEXTURE, CMD_DOWNSAMPLE, CMD_UPDATE_UNIFORM_BUFFER, CMD_FENCE_SYNC, CMD_WAIT_SYNC,
+    CMD_BARRIER, CMD_SIGNAL_EVENT, CMD_WAIT_EVENT, CMD_REPORT_COUNTER, CMD_DISCARD_COLOR,
+    CMD_DISCARD_DEPTH_STENCIL, CMD_SET_COPY_STRIDES, CMD_DRAW_TEXTURE, CMD_RESOLVE_DEPTH,
+    CMD_COUNT
+};
 
 #define NVN_NAME_MAX 64u  // a proc name buffer: the longest NVN name this title asks for is well under this
 #define NVN_PROC_MAX 256u  // the seen table: one entry per distinct proc name, no strdup
@@ -219,12 +253,17 @@ typedef struct {
     bool used;
     uint32_t handle, guest;
     uint64_t id;
-    uint64_t cmd_mem;  // guest address of the command memory the game lent us (recorded, never written)
-    uint32_t cmd_mem_size;
+    uint64_t mem;       // current command-memory chunk (guest address)
+    uint64_t mem_size;  // chunk size in bytes
+    uint64_t mem_used;  // bytes actually written in this chunk
+    uint64_t start;     // first record of the recording; EndRecording returns it as the command handle
     uint64_t ctrl_mem;
     uint32_t ctrl_mem_size;
-    uint32_t callback, callback_data;  // the out-of-memory callback: recorded, never called (nothing is written)
+    uint32_t callback, callback_data;  // out-of-memory callback, called outside g_lock with a full Cpu save
     bool recording;
+    bool recording_failed;  // an unsupported/malformed/write-failed command poisoned this recording
+    bool finalize_pending;  // Finalize asked while a memory callback pinned this record
+    uint32_t pins;          // callback pins; a pinned record is never cleared or reused
     uint32_t program;           // last bound program, as a handle
     // Texture bindings: one authoritative record per (stage, slot), replacing the single last-bound texture.
     // Each record keeps the complete opaque handle plus only the identity its registration could prove.  A zero
@@ -233,10 +272,18 @@ typedef struct {
     uint32_t texture_pool, texture_pool_guest;  // current pool handle and the guest object it named
     uint64_t texture_pool_id;                   // that pool's host lifetime id when selected
     NvnTextureBinding bindings[NVN_TEX_STAGES][NVN_TEX_SLOTS];
-    uint32_t attribs;           // attribute count declared by the last BindVertexAttrib*
-    uint64_t vb[NVN_MAX_VSTREAMS];
-    uint32_t streams;  // how many vertex stream slots this buffer has bound
+    // Authoritative vertex state.  BindVertexAttribState and BindVertexStreamState replace the whole
+    // [0,count) range and clear the historical slots above count; BindVertexBuffer(s) keep the complete
+    // 64-bit address and size per stream.  The raw words are never decoded into a guessed layout.
+    uint32_t attribs;                         // active count from the last BindVertexAttribState, 0..16
+    uint32_t attrib_state[NVN_MAX_VSTREAMS];  // raw packed NVNvertexAttribState words
+    uint32_t stream_count;                    // active count from the last BindVertexStreamState, 0..16
+    mhgu_nvn_scene_vertex_stream stream[NVN_MAX_VSTREAMS];  // raw stride/divisor
+    mhgu_nvn_scene_vertex_buffer vb[NVN_MAX_VSTREAMS];      // complete 64-bit address/size
+    uint32_t streams;  // high-water mark of vertex stream slots this buffer has bound
     uint32_t ib_addr, ib_format;
+    uint64_t ib_addr64;    // full BindElementBuffer address; recorded only, no consumer in this build
+    uint32_t ib_resolved;  // whether that recorded address is a readable 32-bit guest span
     int32_t viewport[4], scissor[4];
     bool viewport_set, scissor_set;
 } NvnCmdBuf;
@@ -246,10 +293,15 @@ typedef struct {
 // is 56 bytes on the 32-bit target, and the 64 * 192 * 56 = 688,128-byte ring budget is unchanged.
 typedef mhgu_nvn_scene_draw NvnDraw;
 typedef mhgu_nvn_scene_texture NvnTexSnapshot;
+typedef mhgu_nvn_scene_vertex_state NvnVertexState;
 
 typedef char nvn_scene_draw_ring_matches[(MHGU_NVN_SCENE_DRAW_RING == NVN_DRAW_RING) ? 1 : -1];
 typedef char nvn_scene_texture_capacity_matches[(MHGU_NVN_SCENE_TEXTURES_PER_DRAW == NVN_TEX_BINDINGS) ? 1 : -1];
 typedef char nvn_scene_texture_size_matches[(sizeof(mhgu_nvn_scene_texture) == 56u) ? 1 : -1];
+typedef char nvn_scene_vertex_capacity_matches[(16u == NVN_MAX_VSTREAMS) ? 1 : -1];
+typedef char nvn_scene_vertex_buffer_size_matches[(sizeof(mhgu_nvn_scene_vertex_buffer) == 24u) ? 1 : -1];
+typedef char nvn_scene_vertex_stream_size_matches[(sizeof(mhgu_nvn_scene_vertex_stream) == 8u) ? 1 : -1];
+typedef char nvn_scene_vertex_size_matches[(sizeof(mhgu_nvn_scene_vertex_state) == 632u) ? 1 : -1];
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t g_next_id = 1;  // the monotonically increasing debug id every record gets (1-based)
@@ -438,7 +490,10 @@ static void cmdbuf_clear_texture_resolution_locked(NvnCmdBuf *cb) {
 // id 0.  A stale pool/registration/texture/parent (guest or host lifetime mismatch) leaves the opaque handle
 // untouched but clears every resolved field and leaves VA 0: there is no fallback to a previously bound texture.
 // Called only with g_lock held; no guest access is made.
-static void cmdbuf_resolve_binding_locked(NvnCmdBuf *cb, NvnTextureBinding *b) {
+// Resolve one opaque texture handle against a pool identity.  Both the recording-period draw capture and the
+// submission decoder use this one helper, so a packet and the diagnostic ring cannot drift into two rules.
+static void tex_binding_resolve_locked(uint32_t pool_handle, uint32_t pool_guest, uint64_t pool_id,
+                                       uint64_t handle, NvnTextureBinding *b) {
     uint32_t id;
     NvnTexPool *pool;
     NvnTexRegistration *reg;
@@ -447,12 +502,10 @@ static void cmdbuf_resolve_binding_locked(NvnCmdBuf *cb, NvnTextureBinding *b) {
     uint64_t start = 0u;
 
     binding_clear_resolution_locked(b);
-    if (b->handle == 0u) return;
-    id = (uint32_t)b->handle & NVN_TEX_ID_MASK;
-    pool = cb->texture_pool ? texpool_of(cb->texture_pool) : NULL;
-    if (pool == NULL || cb->texture_pool_guest == 0u || pool->guest != cb->texture_pool_guest ||
-        pool->id != cb->texture_pool_id)
-        return;
+    if (handle == 0u) return;
+    id = (uint32_t)handle & NVN_TEX_ID_MASK;
+    pool = pool_handle ? texpool_of(pool_handle) : NULL;
+    if (pool == NULL || pool_guest == 0u || pool->guest != pool_guest || pool->id != pool_id) return;
     descriptor_parent =
         pool->parent_memory_pool_handle ? pool_of(pool->parent_memory_pool_handle) : NULL;
     if (descriptor_parent == NULL || descriptor_parent->guest != pool->parent_memory_pool_guest ||
@@ -463,6 +516,7 @@ static void cmdbuf_resolve_binding_locked(NvnCmdBuf *cb, NvnTextureBinding *b) {
     texture = tex_of(reg->texture_handle);
     if (texture == NULL || texture->guest != reg->texture_guest) return;
     if (!texture_parent_live_locked(texture, &start)) return;
+    b->handle = handle;
     b->texture_tex = texture->handle;
     b->texture_guest = reg->texture_guest;
     b->texture_live_id = id;
@@ -470,6 +524,10 @@ static void cmdbuf_resolve_binding_locked(NvnCmdBuf *cb, NvnTextureBinding *b) {
     b->texture_va = start;
     b->resolved = true;
     b->view_unapplied = reg->view_present;
+}
+
+static void cmdbuf_resolve_binding_locked(NvnCmdBuf *cb, NvnTextureBinding *b) {
+    tex_binding_resolve_locked(cb->texture_pool, cb->texture_pool_guest, cb->texture_pool_id, b->handle, b);
 }
 
 static void cmdbufs_clear_texture_pool_locked(uint32_t pool_handle) {
@@ -512,9 +570,16 @@ static void cmdbufs_clear_all_buffer_refs_locked(void) {
     for (uint32_t i = 0; i < NVN_MAX_CMDBUFS; i++) {
         NvnCmdBuf *cb = &g_cmdbufs[i];
         if (!cb->used) continue;
-        for (uint32_t j = 0; j < NVN_MAX_VSTREAMS; j++) cb->vb[j] = 0u;
+        for (uint32_t j = 0; j < NVN_MAX_VSTREAMS; j++) {
+            cb->vb[j].address = 0u;
+            cb->vb[j].size = 0u;
+            cb->vb[j].resolved = 0u;
+            cb->vb[j].reserved = 0u;
+        }
         cb->streams = 0u;
         cb->ib_addr = 0u;
+        cb->ib_addr64 = 0u;
+        cb->ib_resolved = 0u;
     }
 }
 
@@ -635,13 +700,38 @@ static void note_log_only(void) {
     pthread_mutex_unlock(&g_lock);
 }
 
-// A GPU address arriving as a 64-bit argument: this guest's addresses are 32-bit, so the high word must be 0.
-// When it is not, the value is reported once instead of being silently truncated in the draw record.
+// A GPU address arriving as a 64-bit argument: the existing 7u32 draw summary is a 32-bit-GPU-address record,
+// so it can carry only the low word.  The full value is kept by the public vertex-state record, which marks a
+// non-zero high word unresolved rather than presenting a truncated VA.
 static uint32_t gpu_addr(uint64_t addr, const char *what) {
     if (addr != (uint64_t)(uint32_t)addr && spend(&g_repeat, 16u))
-        LOG("[nvn] %s: address %016llx has a non-zero high word; this port's GPU addresses are 32-bit guest "
-            "addresses, so only the low word is recorded\n", what, (unsigned long long)addr);
+        LOG("[nvn] %s: address %016llx has a non-zero high word; the 7u32 draw summary keeps only the low "
+            "word, while the vertex-state record keeps the full value marked unresolved\n", what,
+            (unsigned long long)addr);
     return (uint32_t)addr;
+}
+
+// A recorded 64-bit GPU address is a usable 32-bit guest span only if the whole range is mapped readable.  The
+// raw address/size are never rewritten: this predicate only fills the public `resolved` flag.  A high word or a
+// short/unmapped range leaves the raw value in place and resolved false (unsupported, not a truncated VA).
+static bool vertex_span_resolved(uint64_t address, uint64_t bytes) {
+    uint64_t end;
+    if (address == 0u || bytes == 0u || address > (uint64_t)UINT32_MAX || bytes > (uint64_t)UINT32_MAX)
+        return false;
+    end = address + bytes;
+    if (end > MHGU_AOT_GUEST_LIMIT || end < address) return false;
+    return guest_span((uint32_t)address, (uint32_t)bytes, MHGU_AOT_PERM_R);
+}
+
+// Index type is kept raw.  This only sizes the span for the resolved flag; no index byte is read or converted.
+static bool vertex_index_span_resolved(uint64_t address, uint32_t type, uint32_t count) {
+    uint64_t element;
+    if (count == 0u) return false;
+    if (type == 0u) element = 1u;
+    else if (type == 1u) element = 2u;
+    else if (type == 2u) element = 4u;
+    else return false;
+    return vertex_span_resolved(address, (uint64_t)count * element);
 }
 
 // ---- the NVNformat table --------------------------------------------------------------------------------
@@ -767,6 +857,80 @@ static NvnProc *proc_find_locked(const char *name) {
     return NULL;
 }
 
+// Names cmdbuf.c itself implements as no-ops.  A missing name that starts with "nvnCommandBuffer" is a command
+// this port cannot represent; if ARG0 is a live command buffer the recording is poisoned so EndRecording can
+// never publish a silently shortened list.  The list is source-proven, not a guess at unknown API semantics.
+static bool nvn_cb_source_noop_name(const char *name) {
+    static const char *const names[] = {
+        "nvnCommandBufferSetDebugLabel",
+        "nvnCommandBufferSetCommandMemoryCallbackEnabled",
+        "nvnCommandBufferBindSeparateSamplers",
+        "nvnCommandBufferBindSeparateSampler",
+        "nvnCommandBufferBindTransformFeedbackBuffers",
+        "nvnCommandBufferBindTransformFeedbackBuffer",
+        "nvnCommandBufferBindCoverageModulationTable",
+        "nvnCommandBufferSetRenderEnableConditional",
+        "nvnCommandBufferSetRasterizerDiscard",
+        "nvnCommandBufferSetConservativeRasterEnable",
+        "nvnCommandBufferSetConservativeRasterDilate",
+        "nvnCommandBufferSetSubpixelPrecisionBias",
+        "nvnCommandBufferSetViewportSwizzles",
+        "nvnCommandBufferSetStencilCullCriteria",
+        "nvnCommandBufferSetColorReductionEnable",
+        "nvnCommandBufferSetColorReductionThresholds",
+        "nvnCommandBufferSetTiledCacheAction",
+        "nvnCommandBufferSetTiledCacheTileSize",
+        "nvnCommandBufferSetShaderScratchMemory",
+        "nvnCommandBufferSetPatchSize",
+        "nvnCommandBufferSetInnerTessellationLevels",
+        "nvnCommandBufferSetOuterTessellationLevels",
+        "nvnCommandBufferSetProgramSubroutines",
+        "nvnCommandBufferSaveZCullData",
+        "nvnCommandBufferRestoreZCullData",
+        "nvnCommandBufferDiscardDepthStencil",
+        "nvnCommandBufferMultiDrawArraysIndirectCount",
+        "nvnCommandBufferMultiDrawElementsIndirectCount",
+        "nvnCommandBufferDrawTransformFeedback",
+        "nvnCommandBufferDrawTexture",
+        "nvnCommandBufferBeginTransformFeedback",
+        "nvnCommandBufferEndTransformFeedback",
+        "nvnCommandBufferPauseTransformFeedback",
+        "nvnCommandBufferResumeTransformFeedback",
+        "nvnCommandBufferTiledDownsample",
+        "nvnCommandBufferTiledDownsampleTextureView",
+        "nvnCommandBufferResolveDepthBuffer",
+        "nvnCommandBufferReportValue",
+        "nvnCommandBufferResetCounter",
+        "nvnCommandBufferInsertDebugMarker",
+        "nvnCommandBufferInsertDebugMarkerDynamic",
+        "nvnCommandBufferInsertDebugMarkerStatic",
+        "nvnCommandBufferPushDebugGroup",
+        "nvnCommandBufferPushDebugGroupDynamic",
+        "nvnCommandBufferPushDebugGroupStatic",
+        "nvnCommandBufferPopDebugGroup",
+        "nvnCommandBufferPopDebugGroupId",
+        "nvnCommandBufferGetCopyRowStride",
+        "nvnCommandBufferGetCopyImageStride",
+        NULL
+    };
+    for (uint32_t i = 0u; names[i] != NULL; i++)
+        if (strcmp(names[i], name) == 0) return true;
+    return false;
+}
+
+// Called by the shared stub after it resolved the name.  Reading ARG0 is safe: guest_u32 validates the span
+// first, and only a live command buffer with this exact guest identity is marked.
+static void cmd_mark_failed_guest(uint32_t guest) {
+    uint32_t handle;
+    if (guest == 0u || !guest_u32(guest, &handle)) return;
+    pthread_mutex_lock(&g_lock);
+    {
+        NvnCmdBuf *cb = cmd_of(handle);
+        if (cb != NULL && cb->used && cb->guest == guest) cb->recording_failed = true;
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
 // The one shared stub every name without an implementation is bound to.  It learns WHICH name it was called for
 // from c->pc: the dispatcher (runtime/dispatch.c) reads the slot at HLE_BASE + 16 * i and tail-calls the handler
 // with pc untouched, so the fake address is still this call's identity here.  Logged once per name, out of the
@@ -796,6 +960,8 @@ static void nvn_unimplemented(Cpu *c) {
     else if (!known && spend(&g_unimpl_unknown, 8u))
         LOG("[nvn] unimplemented stub reached at %08x (%s), which is not a name nvn_proc bound; answering 0\n",
             (unsigned)c->pc, name);
+    if (strncmp(name, "nvnCommandBuffer", 16u) == 0 && !nvn_cb_source_noop_name(name))
+        cmd_mark_failed_guest(c->r[0]);
     RET(0);
 }
 
@@ -2244,9 +2410,8 @@ HLE_FUNC("nvnWindowAcquireTexture", nvn_window_acquire_texture) {
 }
 
 // void nvnWindowPresentTexture(NVNwindow *, int): not in the reference (it presents through
-// nvnQueuePresentTexture -> backend_present).  There is no display path in this file: the renderer submits
-// through src/platform/vita/native_gxm, not through here, so the call is recorded and counted and NOTHING is
-// claimed to have reached a screen.
+// nvnQueuePresentTexture -> backend_present).  No renderer is connected to this HLE in this build, so the call
+// is recorded and counted and NOTHING is claimed to have reached a screen.
 HLE_FUNC("nvnWindowPresentTexture", nvn_window_present_texture) {
     uint32_t guest = ARG(0), index = ARG(1);
     NvnWindow *w = guest ? win_of(LD32(guest)) : NULL;
@@ -2271,6 +2436,7 @@ HLE_FUNC("nvnWindowPresentTexture", nvn_window_present_texture) {
 // applied by the display pipeline, which this build does not have.
 HLE_FUNC("nvnWindowSetCrop", nvn_window_set_crop) {
     uint32_t guest = ARG(0);
+    int32_t h = (int32_t)STK(0);  // baseline signature iiiii: 5th crop arg is stack word 0
     NvnWindow *w = guest ? win_of(LD32(guest)) : NULL;
 
     tally(FAM_WINDOW);
@@ -2283,7 +2449,7 @@ HLE_FUNC("nvnWindowSetCrop", nvn_window_set_crop) {
     w->crop[0] = (int32_t)ARG(1);
     w->crop[1] = (int32_t)ARG(2);
     w->crop[2] = (int32_t)ARG(3);
-    w->crop[3] = (int32_t)ARG(4);
+    w->crop[3] = h;
     if (NVN_ONCE())
         LOG("[nvn] nvnWindowSetCrop(%08x, %d, %d, %d, %d)\n", (unsigned)guest, w->crop[0], w->crop[1], w->crop[2],
             w->crop[3]);
@@ -2403,13 +2569,151 @@ HLE_FUNC("nvnSyncIncrement", nvn_sync_increment) {
 }
 
 // ---- command buffer and draw capture --------------------------------------------------------------------
-// RECORDING IS CAPTURED HOST-SIDE, AND NOTHING IS ENCODED INTO THE GUEST'S COMMAND MEMORY.  The reference writes
-// CmdRec records into the memory the game lends it, because it replays that stream through a real backend.  This
-// build has no NVN backend to replay into: the renderer submits through src/platform/vita/native_gxm.h, which
-// owns its own GXM context and command lists.  So the command memory is only LOOKED AT -- its address and size
-// are recorded, no byte of it is read or written -- and the state that matters for the log (bindings, the draws)
-// is kept here.  A guest that inspects its own command memory after EndRecording sees it untouched, which is
-// honest: nothing was recorded into it.
+// The reference (references/MHGURecomp/runtime/nvn/cmdbuf.c) writes an 80-byte CmdRec header followed by the
+// call's copied arguments into the memory the game loaned the command buffer.  This port does the same through
+// the memory bridge; the guest's command memory really holds the stream, and EndRecording returns its first
+// record address.  No GPU consumer is connected in this build: the native decode_submission reader is the only
+// production reader, and it publishes transport metadata, not a GPU submission or present.  The old 64-slot
+// draw ring is diagnostic only.
+static NvnCmdBuf *cmd_live_locked(uint32_t handle, uint32_t guest) {
+    NvnCmdBuf *cb = cmd_of(handle);
+    if (cb == NULL || !cb->used || cb->guest != guest || cb->finalize_pending) return NULL;
+    return cb;
+}
+
+static bool cmd_write_zero(uint32_t at, uint32_t bytes) {
+    uint8_t zero[64];
+    memset(zero, 0, sizeof zero);
+    while (bytes != 0u) {
+        uint32_t n = bytes > (uint32_t)sizeof zero ? (uint32_t)sizeof zero : bytes;
+        if (mhgu_aot_write(at, n, zero).status != MHGU_AOT_OK) return false;
+        at += n;
+        bytes -= n;
+    }
+    return true;
+}
+
+// Copy through the bridge in bounded pieces: neither side is a host pointer, and the caller validated both spans.
+static bool cmd_copy_guest(uint32_t dst, uint32_t src, uint32_t bytes) {
+    uint8_t tmp[64];
+    while (bytes != 0u) {
+        uint32_t n = bytes > (uint32_t)sizeof tmp ? (uint32_t)sizeof tmp : bytes;
+        if (mhgu_aot_read(src, n, tmp).status != MHGU_AOT_OK) return false;
+        if (mhgu_aot_write(dst, n, tmp).status != MHGU_AOT_OK) return false;
+        dst += n;
+        src += n;
+        bytes -= n;
+    }
+    return true;
+}
+
+// Emit one record at the current chunk tail.  The caller holds g_lock and checked that the 8-aligned span fits.
+// Padding is explicitly zeroed, so no old guest byte is published as record data; `extra` is a host snapshot
+// already read from the guest, `extra_guest` the alternative guest source pointer.
+static bool cmd_emit_locked(NvnCmdBuf *cb, uint32_t op, const uint64_t x[7], const float f[4],
+                            const void *extra, uint32_t extra_len, uint32_t extra_guest, uint32_t size) {
+    NvnCmdRec rec;
+    uint32_t at, pad;
+    uint64_t at64;
+
+    if (cb == NULL || !cb->used || cb->finalize_pending || cb->recording_failed) return false;
+    if (size < NVN_CMD_HEADER || (size & 7u) != 0u || extra_len > size - NVN_CMD_HEADER) return false;
+    at64 = cb->mem + cb->mem_used;
+    if (at64 < cb->mem || at64 > (uint64_t)UINT32_MAX || size > UINT32_MAX) return false;
+    if (cb->mem_size < (uint64_t)size || cb->mem_used > cb->mem_size - (uint64_t)size) return false;
+    at = (uint32_t)at64;
+    if (!guest_span(at, size, MHGU_AOT_PERM_W)) return false;
+    if (extra_len != 0u) {
+        if (extra != NULL) {
+            if (mhgu_aot_write(at + NVN_CMD_HEADER, extra_len, extra).status != MHGU_AOT_OK) return false;
+        } else {
+            if (extra_guest == 0u || !guest_span(extra_guest, extra_len, MHGU_AOT_PERM_R)) return false;
+            if (!cmd_copy_guest(at + NVN_CMD_HEADER, extra_guest, extra_len)) return false;
+        }
+    }
+    pad = size - NVN_CMD_HEADER - extra_len;
+    if (pad != 0u && !cmd_write_zero(at + NVN_CMD_HEADER + extra_len, pad)) return false;
+    memset(&rec, 0, sizeof rec);
+    rec.op = op;
+    rec.size = size;
+    if (x != NULL) memcpy(rec.x, x, sizeof rec.x);
+    if (f != NULL) memcpy(rec.f, f, sizeof rec.f);
+    if (mhgu_aot_write(at, NVN_CMD_HEADER, &rec).status != MHGU_AOT_OK) return false;
+    cb->mem_used += size;
+    return true;
+}
+
+// Port of cmdbuf.c's rec()/record_copy(): at most two callbacks, each outside g_lock with the original
+// (cmd, OUT_OF_COMMAND_MEMORY, size + JUMP_RESERVE, data) arguments and a full Cpu save/restore.  A callback that
+// does not make room fails the recording; it is never retried without bound.  The host cb is pinned across the
+// callback so Finalize cannot clear or reuse it; the last unpin completes a pending finalize.
+static bool cmd_record(Cpu *c, uint32_t cb_guest, uint32_t cb_handle, uint32_t op, const uint64_t x[7],
+                       const float f[4], const void *extra, uint32_t extra_len, uint32_t extra_guest) {
+    uint32_t size, tries = 0u;
+
+    if (extra_len > UINT32_MAX - NVN_CMD_HEADER) return false;
+    size = (NVN_CMD_HEADER + extra_len + 7u) & ~7u;
+    if (size > UINT32_MAX - NVN_CMD_JUMP_RESERVE) return false;
+    for (;;) {
+        NvnCmdBuf *cb;
+        uint32_t callback, callback_data, min_size;
+        bool ok;
+
+        pthread_mutex_lock(&g_lock);
+        cb = cmd_live_locked(cb_handle, cb_guest);
+        if (cb == NULL || cb->recording_failed) {
+            if (cb != NULL) cb->recording_failed = true;
+            pthread_mutex_unlock(&g_lock);
+            return false;
+        }
+        if (cb->mem != 0u && cb->mem_size >= (uint64_t)size + NVN_CMD_JUMP_RESERVE &&
+            cb->mem_used <= cb->mem_size - (uint64_t)size - NVN_CMD_JUMP_RESERVE) {
+            ok = cmd_emit_locked(cb, op, x, f, extra, extra_len, extra_guest, size);
+            if (!ok) cb->recording_failed = true;
+            pthread_mutex_unlock(&g_lock);
+            return ok;
+        }
+        if (cb->callback == 0u || tries >= 2u) {
+            cb->recording_failed = true;
+            pthread_mutex_unlock(&g_lock);
+            return false;
+        }
+        cb->pins++;
+        callback = cb->callback;
+        callback_data = cb->callback_data;
+        min_size = size + NVN_CMD_JUMP_RESERVE;
+        pthread_mutex_unlock(&g_lock);
+        {
+            Cpu saved = *c;
+            c->r[0] = cb_guest;
+            c->r[1] = 0u;  // NVN_COMMAND_BUFFER_MEMORY_EVENT_OUT_OF_COMMAND_MEMORY
+            c->r[2] = min_size;
+            c->r[3] = callback_data;
+            guest_call(c, callback);
+            *c = saved;  // the callback's result never replaces the original call's return
+        }
+        pthread_mutex_lock(&g_lock);
+        cb = cmd_of(cb_handle);
+        if (cb == NULL || !cb->used || cb->guest != cb_guest) {
+            pthread_mutex_unlock(&g_lock);
+            return false;
+        }
+        if (cb->pins != 0u) {
+            cb->pins--;
+            if (cb->pins == 0u && cb->finalize_pending) {
+                memset(cb, 0, sizeof *cb);
+                pthread_mutex_unlock(&g_lock);
+                return false;
+            }
+        }
+        if (cb->recording_failed) {
+            pthread_mutex_unlock(&g_lock);
+            return false;
+        }
+        pthread_mutex_unlock(&g_lock);
+        tries++;
+    }
+}
 HLE_FUNC("nvnCommandBufferInitialize", nvn_command_buffer_initialize) {
     uint32_t guest = ARG(0);
     NvnCmdBuf *cb;
@@ -2430,30 +2734,43 @@ HLE_FUNC("nvnCommandBufferInitialize", nvn_command_buffer_initialize) {
     }
     publish(guest, cb->handle);
     if (NVN_ONCE())
-        LOG("[nvn] nvnCommandBufferInitialize(%08x): command buffer %u (debug id %llu); recording is captured "
-            "host-side\n", (unsigned)guest, (unsigned)cb->handle, (unsigned long long)cb->id);
+        LOG("[nvn] nvnCommandBufferInitialize(%08x): command buffer %u (debug id %llu); commands are recorded "
+            "as guest CmdRec bytes\n", (unsigned)guest, (unsigned)cb->handle, (unsigned long long)cb->id);
     RET(1u);  // NVNboolean true
 }
 
 HLE_FUNC("nvnCommandBufferFinalize", nvn_command_buffer_finalize) {
-    uint32_t guest = ARG(0);
-    NvnCmdBuf *cb = guest ? cmd_of(LD32(guest)) : NULL;
+    uint32_t guest = ARG(0), cmd_handle = 0u;
+    bool released = false, pending = false;
 
     tally(FAM_CMDBUF);
-    if (cb == NULL) {
+    if (!guest_u32(guest, &cmd_handle)) {
         if (spend(&g_bad_handle, 8u))
-            LOG("[nvn] nvnCommandBufferFinalize(%08x): no live command buffer handle there; nothing to release\n",
+            LOG("[nvn] nvnCommandBufferFinalize(%08x): no readable command-buffer object; nothing to release\n",
                 (unsigned)guest);
         RET(0u);
         return;
     }
     pthread_mutex_lock(&g_lock);
-    cb->used = false;
+    {
+        NvnCmdBuf *cb = cmd_of(cmd_handle);
+        if (cb != NULL && cb->used && cb->guest == guest) {
+            if (cb->pins != 0u) {
+                cb->finalize_pending = true;
+                cb->recording_failed = true;
+                pending = true;
+            } else {
+                memset(cb, 0, sizeof *cb);
+                released = true;
+            }
+        }
+    }
     pthread_mutex_unlock(&g_lock);
-    ST32(guest, 0u);
+    if (guest_span(guest, 4u, MHGU_AOT_PERM_W)) ST32(guest, 0u);
     if (NVN_ONCE())
-        LOG("[nvn] nvnCommandBufferFinalize(%08x): command buffer %u (debug id %llu) released\n", (unsigned)guest,
-            (unsigned)cb->handle, (unsigned long long)cb->id);
+        LOG("[nvn] nvnCommandBufferFinalize(%08x): host command-buffer record %s; guest command bytes are not "
+            "cleared and no handle token is invalidated\n", (unsigned)guest,
+            released ? "released" : (pending ? "pinned; finalize deferred to the callback unpin" : "absent"));
     RET(0u);
 }
 
@@ -2461,129 +2778,377 @@ HLE_FUNC("nvnCommandBufferFinalize", nvn_command_buffer_finalize) {
 // where the game's command memory is.  Its address is the pool's storage plus the offset, the same rule the
 // reference uses, so a later reader of this record sees the same address the reference would have written into.
 HLE_FUNC("nvnCommandBufferAddCommandMemory", nvn_command_buffer_add_command_memory) {
-    uint32_t guest = ARG(0), pool = ARG(1), offset = ARG(2), size = ARG(3);
-    NvnCmdBuf *cb = guest ? cmd_of(LD32(guest)) : NULL;
+    uint32_t guest = ARG(0), pool = ARG(1), offset = ARG(2), size = ARG(3), cmd_handle = 0u;
+    int32_t soffset = (int32_t)offset;
+    uint32_t new_mem = 0u, pool_handle = 0u;
+    bool ok = false, pool_read = false, jumped = false;
 
     tally(FAM_CMDBUF);
-    if (cb == NULL) {
+    if (!guest_u32(guest, &cmd_handle) || size == 0u) {
+        cmd_mark_failed_guest(guest);
         if (spend(&g_bad_handle, 8u))
-            LOG("[nvn] nvnCommandBufferAddCommandMemory(%08x): no live command buffer handle there; nothing "
-                "recorded\n", (unsigned)guest);
+            LOG("[nvn] nvnCommandBufferAddCommandMemory(%08x, pool %08x, offset %d, size %u): no readable "
+                "command buffer or zero size; recording failed\n", (unsigned)guest, (unsigned)pool, (int)soffset,
+                (unsigned)size);
         RET(0u);
         return;
     }
+    pthread_mutex_lock(&g_lock);
     {
-        NvnPool *p = pool ? pool_of(pool) : NULL;
-        cb->cmd_mem = p != NULL ? p->storage + offset : 0u;
-        cb->cmd_mem_size = size;
+        NvnCmdBuf *cb = cmd_live_locked(cmd_handle, guest);
+        NvnPool *p;
+        uint64_t mem = 0u;
+        pool_read = pool != 0u && guest_u32(pool, &pool_handle);
+        p = pool_read ? pool_of(pool_handle) : NULL;
+        if (p != NULL && (!p->used || p->guest != pool)) p = NULL;
+        if (cb == NULL) {
+            pthread_mutex_unlock(&g_lock);
+            if (spend(&g_bad_handle, 8u))
+                LOG("[nvn] nvnCommandBufferAddCommandMemory(%08x): no live command buffer handle; recording "
+                    "failed\n", (unsigned)guest);
+            RET(0u);
+            return;
+        }
+        if (p != NULL && p->used && soffset >= 0 && p->storage != 0u && p->storage <= UINT32_MAX) {
+            uint64_t off = (uint64_t)(uint32_t)soffset;
+            if (off <= p->size && (uint64_t)size <= p->size - off && off <= UINT32_MAX &&
+                p->storage + off <= UINT32_MAX &&
+                (uint64_t)size <= MHGU_AOT_GUEST_LIMIT - p->storage - off) {
+                mem = p->storage + off;
+                ok = guest_span((uint32_t)mem, size, MHGU_AOT_PERM_W);
+            }
+        }
+        if (!ok) {
+            cb->recording_failed = true;
+            pthread_mutex_unlock(&g_lock);
+            if (spend(&g_bad_handle, 8u))
+                LOG("[nvn] nvnCommandBufferAddCommandMemory(%08x, pool %08x, offset %d, size %u): the pool "
+                    "storage/offset/size is not a writable bounded guest span; recording failed\n",
+                    (unsigned)guest, (unsigned)pool, (int)soffset, (unsigned)size);
+            RET(0u);
+            return;
+        }
+        if (cb->recording && cb->mem != 0u) {
+            uint64_t jump[7] = {mem, 0u, 0u, 0u, 0u, 0u, 0u};
+            if (!cmd_emit_locked(cb, CMD_JUMP, jump, NULL, NULL, 0u, 0u, NVN_CMD_HEADER)) {
+                cb->recording_failed = true;
+                pthread_mutex_unlock(&g_lock);
+                if (spend(&g_bad_handle, 8u))
+                    LOG("[nvn] nvnCommandBufferAddCommandMemory(%08x): the old chunk tail cannot hold a real "
+                        "CMD_JUMP; recording failed\n", (unsigned)guest);
+                RET(0u);
+                return;
+            }
+            jumped = true;
+        }
+        cb->mem = mem;
+        cb->mem_size = size;
+        cb->mem_used = 0u;
+        new_mem = (uint32_t)mem;
     }
+    pthread_mutex_unlock(&g_lock);
     if (NVN_ONCE())
         LOG("[nvn] nvnCommandBufferAddCommandMemory(%08x, pool %08x, offset %u, size %u) -> command memory at "
-            "%08x; not one byte of it is written\n", (unsigned)guest, (unsigned)pool, (unsigned)offset,
-            (unsigned)size, (unsigned)cb->cmd_mem);
+            "%08x; %s and old handles stay valid\n", (unsigned)guest, (unsigned)pool, (unsigned)offset,
+            (unsigned)size, (unsigned)new_mem,
+            jumped ? "the old chunk tail got a real CMD_JUMP" : "no active recording; no JUMP was written");
     RET(0u);
 }
 
 // void nvnCommandBufferAddControlMemory(NVNcommandBuffer *, void *, size_t): recorded only (the reference ignores
 // it as well: its control memory is the game's, and it encodes nothing into it).
 HLE_FUNC("nvnCommandBufferAddControlMemory", nvn_command_buffer_add_control_memory) {
-    uint32_t guest = ARG(0), memory = ARG(1), size = ARG(2);
-    NvnCmdBuf *cb = guest ? cmd_of(LD32(guest)) : NULL;
+    uint32_t guest = ARG(0), memory = ARG(1), size = ARG(2), cmd_handle = 0u;
 
     tally(FAM_CMDBUF);
-    if (cb == NULL) {
+    if (!guest_u32(guest, &cmd_handle)) {
         if (spend(&g_bad_handle, 8u))
-            LOG("[nvn] nvnCommandBufferAddControlMemory(%08x): no live command buffer handle there; nothing "
-                "recorded\n", (unsigned)guest);
+            LOG("[nvn] nvnCommandBufferAddControlMemory(%08x): no readable command buffer\n", (unsigned)guest);
         RET(0u);
         return;
     }
-    cb->ctrl_mem = memory;
-    cb->ctrl_mem_size = size;
+    pthread_mutex_lock(&g_lock);
+    {
+        NvnCmdBuf *live = cmd_live_locked(cmd_handle, guest);
+        if (live != NULL) {
+            live->ctrl_mem = memory;
+            live->ctrl_mem_size = size;
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
     if (NVN_ONCE())
         LOG("[nvn] nvnCommandBufferAddControlMemory(%08x, %08x, %u): recorded; this build writes no control "
             "stream\n", (unsigned)guest, (unsigned)memory, (unsigned)size);
     RET(0u);
 }
 
-// void nvnCommandBufferSetMemoryCallback(NVNcommandBuffer *, NVNcommandBufferMemoryCallback): recorded and NEVER
-// called, because this file never runs out of command memory -- it writes nothing into it in the first place.  A
-// callback that is stored but never invoked is stated here rather than left to be discovered.
+// void nvnCommandBufferSetMemoryCallback(NVNcommandBuffer *, NVNcommandBufferMemoryCallback): the reference
+// calls it from rec() when the current chunk cannot hold the next record.  This port does the same, outside
+// g_lock and with a full Cpu save/restore; the callback can re-enter AddCommandMemory for the same command buffer.
 HLE_FUNC("nvnCommandBufferSetMemoryCallback", nvn_command_buffer_set_memory_callback) {
-    uint32_t guest = ARG(0), callback = ARG(1);
-    NvnCmdBuf *cb = guest ? cmd_of(LD32(guest)) : NULL;
+    uint32_t guest = ARG(0), callback = ARG(1), cmd_handle = 0u;
 
     tally(FAM_CMDBUF);
-    if (cb == NULL) {
+    if (!guest_u32(guest, &cmd_handle)) {
         if (spend(&g_bad_handle, 8u))
-            LOG("[nvn] nvnCommandBufferSetMemoryCallback(%08x): no live command buffer handle there; nothing "
-                "recorded\n", (unsigned)guest);
+            LOG("[nvn] nvnCommandBufferSetMemoryCallback(%08x): no readable command buffer\n", (unsigned)guest);
         RET(0u);
         return;
     }
-    cb->callback = callback;
+    pthread_mutex_lock(&g_lock);
+    {
+        NvnCmdBuf *cb = cmd_live_locked(cmd_handle, guest);
+        if (cb != NULL) cb->callback = callback;
+    }
+    pthread_mutex_unlock(&g_lock);
     if (NVN_ONCE())
-        LOG("[nvn] nvnCommandBufferSetMemoryCallback(%08x, %08x): stored; it will never be called, because this "
-            "build consumes no command memory\n", (unsigned)guest, (unsigned)callback);
+        LOG("[nvn] nvnCommandBufferSetMemoryCallback(%08x, %08x): stored; called outside g_lock with full Cpu "
+            "save/restore when a record does not fit\n", (unsigned)guest, (unsigned)callback);
     RET(0u);
 }
 
 HLE_FUNC("nvnCommandBufferSetMemoryCallbackData", nvn_command_buffer_set_memory_callback_data) {
-    uint32_t guest = ARG(0), data = ARG(1);
-    NvnCmdBuf *cb = guest ? cmd_of(LD32(guest)) : NULL;
+    uint32_t guest = ARG(0), data = ARG(1), cmd_handle = 0u;
 
     tally(FAM_CMDBUF);
-    if (cb == NULL) {
+    if (!guest_u32(guest, &cmd_handle)) {
         if (spend(&g_bad_handle, 8u))
-            LOG("[nvn] nvnCommandBufferSetMemoryCallbackData(%08x): no live command buffer handle there; nothing "
-                "recorded\n", (unsigned)guest);
+            LOG("[nvn] nvnCommandBufferSetMemoryCallbackData(%08x): no readable command buffer\n",
+                (unsigned)guest);
         RET(0u);
         return;
     }
-    cb->callback_data = data;
+    pthread_mutex_lock(&g_lock);
+    {
+        NvnCmdBuf *cb = cmd_live_locked(cmd_handle, guest);
+        if (cb != NULL) cb->callback_data = data;
+    }
+    pthread_mutex_unlock(&g_lock);
     if (NVN_ONCE())
-        LOG("[nvn] nvnCommandBufferSetMemoryCallbackData(%08x, %08x)\n", (unsigned)guest, (unsigned)data);
+        LOG("[nvn] nvnCommandBufferSetMemoryCallbackData(%08x, %08x): stored as the callback's fourth argument\n",
+            (unsigned)guest, (unsigned)data);
     RET(0u);
 }
 
 HLE_FUNC("nvnCommandBufferBeginRecording", nvn_command_buffer_begin_recording) {
-    uint32_t guest = ARG(0);
-    NvnCmdBuf *cb = guest ? cmd_of(LD32(guest)) : NULL;
+    uint32_t guest = ARG(0), cmd_handle = 0u;
+    uint64_t x[7] = {0u, 0u, 0u, 0u, 0u, 0u, 0u};
 
     tally(FAM_CMDBUF);
-    if (cb == NULL) {
+    if (!guest_u32(guest, &cmd_handle)) {
         if (spend(&g_bad_handle, 8u))
-            LOG("[nvn] nvnCommandBufferBeginRecording(%08x): no live command buffer handle there\n", (unsigned)guest);
+            LOG("[nvn] nvnCommandBufferBeginRecording(%08x): no readable command buffer\n", (unsigned)guest);
         RET(0u);
         return;
     }
-    cb->recording = true;
+    pthread_mutex_lock(&g_lock);
+    {
+        NvnCmdBuf *cb = cmd_live_locked(cmd_handle, guest);
+        if (cb == NULL || cb->recording) {
+            if (cb != NULL) cb->recording_failed = true;
+            pthread_mutex_unlock(&g_lock);
+            if (spend(&g_bad_handle, 8u))
+                LOG("[nvn] nvnCommandBufferBeginRecording(%08x): nested/duplicate Begin; recording failed\n",
+                    (unsigned)guest);
+            RET(0u);
+            return;
+        }
+        cb->recording = true;
+        cb->recording_failed = false;
+        cb->start = 0u;
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (!cmd_record(c, guest, cmd_handle, CMD_BARRIER, x, NULL, NULL, 0u, 0u)) {
+        cmd_mark_failed_guest(guest);
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnCommandBufferBeginRecording(%08x): cannot reserve the first CmdRec; recording failed\n",
+                (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    pthread_mutex_lock(&g_lock);
+    {
+        NvnCmdBuf *cb = cmd_live_locked(cmd_handle, guest);
+        if (cb != NULL && !cb->recording_failed && cb->mem_used >= NVN_CMD_HEADER)
+            cb->start = cb->mem + cb->mem_used - NVN_CMD_HEADER;
+        else if (cb != NULL)
+            cb->recording_failed = true;
+    }
+    pthread_mutex_unlock(&g_lock);
     if (NVN_ONCE())
-        LOG("[nvn] nvnCommandBufferBeginRecording(%08x): recording is captured host-side; bindings are kept across "
-            "recordings, as NVN keeps its state on the command buffer, not on the recording\n", (unsigned)guest);
+        LOG("[nvn] nvnCommandBufferBeginRecording(%08x): appended CMD_BARRIER at the used tail; bindings are "
+            "kept across recordings\n", (unsigned)guest);
     RET(0u);
 }
 
-// NVNcommandHandle nvnCommandBufferEndRecording(NVNcommandBuffer *): the reference returns the guest address of
-// the list it recorded.  Nothing was recorded into guest memory here, so there is no list and the handle is 0 --
-// stated in the log rather than filled with a plausible address that would replay as garbage.
+// NVNcommandHandle nvnCommandBufferEndRecording(NVNcommandBuffer *): the reference appends CMD_END and returns
+// the guest address of the first record.  On any failure this returns 0 instead of a valid-looking half list.
 HLE_FUNC("nvnCommandBufferEndRecording", nvn_command_buffer_end_recording) {
-    uint32_t guest = ARG(0);
-    NvnCmdBuf *cb = guest ? cmd_of(LD32(guest)) : NULL;
+    uint32_t guest = ARG(0), cmd_handle = 0u;
+    uint64_t x[7] = {0u, 0u, 0u, 0u, 0u, 0u, 0u}, start = 0u;
+    bool ok = false;
 
     tally(FAM_CMDBUF);
-    if (cb == NULL) {
+    if (!guest_u32(guest, &cmd_handle)) {
         if (spend(&g_bad_handle, 8u))
-            LOG("[nvn] nvnCommandBufferEndRecording(%08x): no live command buffer handle there; answering a null "
-                "command handle\n", (unsigned)guest);
+            LOG("[nvn] nvnCommandBufferEndRecording(%08x): no readable command buffer; answering 0\n",
+                (unsigned)guest);
         RET64(0u);
         return;
     }
-    cb->recording = false;
+    pthread_mutex_lock(&g_lock);
+    {
+        NvnCmdBuf *cb = cmd_live_locked(cmd_handle, guest);
+        if (cb == NULL || !cb->recording) {
+            if (cb != NULL) cb->recording_failed = true;
+            pthread_mutex_unlock(&g_lock);
+            RET64(0u);
+            return;
+        }
+        if (cb->recording_failed) {
+            cb->recording = false;
+            pthread_mutex_unlock(&g_lock);
+            RET64(0u);
+            return;
+        }
+        start = cb->start;
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (!cmd_record(c, guest, cmd_handle, CMD_END, x, NULL, NULL, 0u, 0u)) {
+        cmd_mark_failed_guest(guest);
+        pthread_mutex_lock(&g_lock);
+        {
+            NvnCmdBuf *cb = cmd_live_locked(cmd_handle, guest);
+            if (cb != NULL) cb->recording = false;
+        }
+        pthread_mutex_unlock(&g_lock);
+        RET64(0u);
+        return;
+    }
+    pthread_mutex_lock(&g_lock);
+    {
+        NvnCmdBuf *cb = cmd_live_locked(cmd_handle, guest);
+        if (cb != NULL && cb->recording && !cb->recording_failed && cb->start == start && start != 0u)
+            ok = true;
+        if (cb != NULL) cb->recording = false;
+    }
+    pthread_mutex_unlock(&g_lock);
     if (NVN_ONCE())
-        LOG("[nvn] nvnCommandBufferEndRecording(%08x): command handle 0 -- no command list exists in guest memory, "
-            "so there is nothing a renderer could replay\n", (unsigned)guest);
-    RET64(0u);
+        LOG("[nvn] nvnCommandBufferEndRecording(%08x): command handle %s%08x; %s\n", (unsigned)guest,
+            ok ? "" : "0 (recording failed); would have been ", ok ? (unsigned)(uint32_t)start : 0u,
+            ok ? "real CMD_END in guest memory" : "no valid half list is published");
+    RET64(ok ? start : 0u);
+}
+
+HLE_FUNC("nvnCommandBufferGetCommandMemorySize", nvn_command_buffer_get_command_memory_size) {
+    uint32_t guest = ARG(0), cmd_handle = 0u, out = 0u;
+    tally(FAM_CMDBUF);
+    if (guest_u32(guest, &cmd_handle)) {
+        pthread_mutex_lock(&g_lock);
+        {
+            NvnCmdBuf *cb = cmd_live_locked(cmd_handle, guest);
+            if (cb != NULL) out = (uint32_t)cb->mem_size;
+        }
+        pthread_mutex_unlock(&g_lock);
+    }
+    RET(out);
+}
+
+HLE_FUNC("nvnCommandBufferGetCommandMemoryUsed", nvn_command_buffer_get_command_memory_used) {
+    uint32_t guest = ARG(0), cmd_handle = 0u, out = 0u;
+    tally(FAM_CMDBUF);
+    if (guest_u32(guest, &cmd_handle)) {
+        pthread_mutex_lock(&g_lock);
+        {
+            NvnCmdBuf *cb = cmd_live_locked(cmd_handle, guest);
+            if (cb != NULL) out = (uint32_t)cb->mem_used;
+        }
+        pthread_mutex_unlock(&g_lock);
+    }
+    RET(out);
+}
+
+HLE_FUNC("nvnCommandBufferGetCommandMemoryFree", nvn_command_buffer_get_command_memory_free) {
+    uint32_t guest = ARG(0), cmd_handle = 0u, out = 0u;
+    tally(FAM_CMDBUF);
+    if (guest_u32(guest, &cmd_handle)) {
+        pthread_mutex_lock(&g_lock);
+        {
+            NvnCmdBuf *cb = cmd_live_locked(cmd_handle, guest);
+            if (cb != NULL && cb->mem_size > cb->mem_used + NVN_CMD_JUMP_RESERVE)
+                out = (uint32_t)(cb->mem_size - cb->mem_used - NVN_CMD_JUMP_RESERVE);
+        }
+        pthread_mutex_unlock(&g_lock);
+    }
+    RET(out);
+}
+
+HLE_FUNC("nvnCommandBufferGetControlMemorySize", nvn_command_buffer_get_control_memory_size) {
+    tally(FAM_CMDBUF);
+    RET(0x10000u);
+}
+HLE_FUNC("nvnCommandBufferGetControlMemoryUsed", nvn_command_buffer_get_control_memory_used) {
+    tally(FAM_CMDBUF);
+    RET(0u);
+}
+HLE_FUNC("nvnCommandBufferGetControlMemoryFree", nvn_command_buffer_get_control_memory_free) {
+    tally(FAM_CMDBUF);
+    RET(0x10000u);
+}
+HLE_FUNC("nvnCommandBufferIsRecording", nvn_command_buffer_is_recording) {
+    uint32_t guest = ARG(0), cmd_handle = 0u, out = 0u;
+    tally(FAM_CMDBUF);
+    if (guest_u32(guest, &cmd_handle)) {
+        pthread_mutex_lock(&g_lock);
+        {
+            NvnCmdBuf *cb = cmd_live_locked(cmd_handle, guest);
+            if (cb != NULL) out = cb->recording ? 1u : 0u;
+        }
+        pthread_mutex_unlock(&g_lock);
+    }
+    RET(out);
+}
+HLE_FUNC("nvnCommandBufferGetMemoryCallback", nvn_command_buffer_get_memory_callback) {
+    uint32_t guest = ARG(0), cmd_handle = 0u, out = 0u;
+    tally(FAM_CMDBUF);
+    if (guest_u32(guest, &cmd_handle)) {
+        pthread_mutex_lock(&g_lock);
+        {
+            NvnCmdBuf *cb = cmd_live_locked(cmd_handle, guest);
+            if (cb != NULL) out = cb->callback;
+        }
+        pthread_mutex_unlock(&g_lock);
+    }
+    RET(out);
+}
+HLE_FUNC("nvnCommandBufferGetMemoryCallbackData", nvn_command_buffer_get_memory_callback_data) {
+    uint32_t guest = ARG(0), cmd_handle = 0u, out = 0u;
+    tally(FAM_CMDBUF);
+    if (guest_u32(guest, &cmd_handle)) {
+        pthread_mutex_lock(&g_lock);
+        {
+            NvnCmdBuf *cb = cmd_live_locked(cmd_handle, guest);
+            if (cb != NULL) out = cb->callback_data;
+        }
+        pthread_mutex_unlock(&g_lock);
+    }
+    RET(out);
+}
+HLE_FUNC("nvnCommandBufferSetCommandMemoryCallbackEnabled", nvn_command_buffer_set_memory_callback_enabled) {
+    tally(FAM_CMDBUF);
+    RET(0u);
+}
+HLE_FUNC("nvnCommandBufferSetDebugLabel", nvn_command_buffer_set_debug_label) {
+    tally(FAM_CMDBUF);
+    RET(0u);
+}
+HLE_FUNC("nvnCommandBufferGetCopyRowStride", nvn_command_buffer_get_copy_row_stride) {
+    tally(FAM_CMDBUF);
+    RET(0u);
+}
+HLE_FUNC("nvnCommandBufferGetCopyImageStride", nvn_command_buffer_get_copy_image_stride) {
+    tally(FAM_CMDBUF);
+    RET(0u);
 }
 
 // void nvnCommandBufferClearColor(NVNcommandBuffer *, int, const float *, int): the four floats are read out of
@@ -2608,6 +3173,7 @@ HLE_FUNC("nvnCommandBufferClearColor", nvn_command_buffer_clear_color) {
             (unsigned)index, (unsigned)mask, (double)r, (double)g, (double)b, (double)a,
             color ? "" : " (null colour array: read as zero)");
     }
+    cmd_mark_failed_guest(guest);  // source records CMD_CLEAR_COLOR; this port does not represent it yet
     RET(0u);
 }
 
@@ -2629,11 +3195,13 @@ HLE_FUNC("nvnCommandBufferClearDepthStencil", nvn_command_buffer_clear_depth_ste
     if (NVN_ONCE())
         LOG("[nvn] nvnCommandBufferClearDepthStencil(%08x): depth %g, depth mask %d, stencil %d, stencil mask "
             "%#x\n", (unsigned)guest, (double)ARGF(0), (int32_t)depth_mask, (int32_t)stencil, (unsigned)mask);
+    cmd_mark_failed_guest(guest);  // source records CMD_CLEAR_DEPTH_STENCIL; not represented yet
     RET(0u);
 }
 
 HLE_FUNC("nvnCommandBufferSetViewport", nvn_command_buffer_set_viewport) {
     uint32_t guest = ARG(0);
+    int32_t h = (int32_t)STK(0);  // 5th arg is stack word 0 under AAPCS; read before any callback
     NvnCmdBuf *cb = guest ? cmd_of(LD32(guest)) : NULL;
 
     tally(FAM_CMDBUF);
@@ -2647,16 +3215,27 @@ HLE_FUNC("nvnCommandBufferSetViewport", nvn_command_buffer_set_viewport) {
     cb->viewport[0] = (int32_t)ARG(1);
     cb->viewport[1] = (int32_t)ARG(2);
     cb->viewport[2] = (int32_t)ARG(3);
-    cb->viewport[3] = (int32_t)ARG(4);
+    cb->viewport[3] = h;
     cb->viewport_set = true;
     if (NVN_ONCE())
         LOG("[nvn] nvnCommandBufferSetViewport(%08x, %d, %d, %d, %d)\n", (unsigned)guest, cb->viewport[0],
             cb->viewport[1], cb->viewport[2], cb->viewport[3]);
+    {
+        uint32_t cmd_handle = 0u;
+        uint64_t x[7] = {0u, 1u, 0u, 0u, 0u, 0u, 0u};
+        float v[4] = {(float)(int32_t)ARG(1), (float)(int32_t)ARG(2), (float)(int32_t)ARG(3),
+                      (float)h};
+        if (guest_u32(guest, &cmd_handle))
+            (void)cmd_record(c, guest, cmd_handle, CMD_SET_VIEWPORTS, x, NULL, v, 16u, 0u);
+        else
+            cmd_mark_failed_guest(guest);
+    }
     RET(0u);
 }
 
 HLE_FUNC("nvnCommandBufferSetScissor", nvn_command_buffer_set_scissor) {
     uint32_t guest = ARG(0);
+    int32_t h = (int32_t)STK(0);  // 5th arg is stack word 0 under AAPCS; read before any callback
     NvnCmdBuf *cb = guest ? cmd_of(LD32(guest)) : NULL;
 
     tally(FAM_CMDBUF);
@@ -2670,153 +3249,333 @@ HLE_FUNC("nvnCommandBufferSetScissor", nvn_command_buffer_set_scissor) {
     cb->scissor[0] = (int32_t)ARG(1);
     cb->scissor[1] = (int32_t)ARG(2);
     cb->scissor[2] = (int32_t)ARG(3);
-    cb->scissor[3] = (int32_t)ARG(4);
+    cb->scissor[3] = h;
     cb->scissor_set = true;
     if (NVN_ONCE())
         LOG("[nvn] nvnCommandBufferSetScissor(%08x, %d, %d, %d, %d)\n", (unsigned)guest, cb->scissor[0],
             cb->scissor[1], cb->scissor[2], cb->scissor[3]);
+    {
+        uint32_t cmd_handle = 0u;
+        uint64_t x[7] = {0u, 1u, 0u, 0u, 0u, 0u, 0u};
+        int32_t v[4] = {(int32_t)ARG(1), (int32_t)ARG(2), (int32_t)ARG(3), h};
+        if (guest_u32(guest, &cmd_handle))
+            (void)cmd_record(c, guest, cmd_handle, CMD_SET_SCISSORS, x, NULL, v, 16u, 0u);
+        else
+            cmd_mark_failed_guest(guest);
+    }
     RET(0u);
 }
 
-// void nvnCommandBufferBindVertexBuffer(NVNcommandBuffer *, int, NVNbufferAddress, size_t): the 64-bit address is
-// the third argument, so AAPCS puts it in the even/odd pair r2:r3; the fourth argument then has no register left
-// (AAPCS32 has only r0-r3) and is the first stack word.
+// void nvnCommandBufferBindVertexBuffer(NVNcommandBuffer *, int, NVNbufferAddress, size_t): the reference
+// signature is "iili", so r0 is the command buffer, r1 the index, the 64-bit address is the even/odd pair
+// r2:r3, and size_t (32-bit in the guest ABI) is stack word 0 only.  The address and size are stored complete;
+// a zero address keeps the raw size and is marked unresolved, leaving every other stream untouched.
 HLE_FUNC("nvnCommandBufferBindVertexBuffer", nvn_command_buffer_bind_vertex_buffer) {
-    uint32_t guest = ARG(0), index = ARG(1);
+    uint32_t guest = ARG(0), index = ARG(1), cmd_handle = 0u, resolved;
     uint64_t address = ARG64(2);
-    uint32_t size = STK(0);
-    NvnCmdBuf *cb = guest ? cmd_of(LD32(guest)) : NULL;
+    uint64_t size = (uint64_t)STK(0);
+    bool cmd_read, live = false, first_call = NVN_ONCE();
 
     tally(FAM_CMDBUF);
-    if (cb == NULL) {
+    if (index >= NVN_MAX_VSTREAMS) {
+        cmd_mark_failed_guest(guest);
         if (spend(&g_bad_handle, 8u))
-            LOG("[nvn] nvnCommandBufferBindVertexBuffer(%08x): no live command buffer handle there; nothing "
+            LOG("[nvn] nvnCommandBufferBindVertexBuffer: stream %u is past NVN's %u-stream bound; recording "
+                "failed\n", (unsigned)index, (unsigned)NVN_MAX_VSTREAMS);
+        RET(0u);
+        return;
+    }
+    resolved = vertex_span_resolved(address, size) ? 1u : 0u;
+    cmd_read = guest_u32(guest, &cmd_handle);
+    pthread_mutex_lock(&g_lock);
+    {
+        NvnCmdBuf *cb = cmd_read ? cmd_of(cmd_handle) : NULL;
+        if (cb != NULL && cb->used && cb->guest == guest) {
+            cb->vb[index].address = address;
+            cb->vb[index].size = size;
+            cb->vb[index].resolved = resolved;
+            cb->vb[index].reserved = 0u;
+            if (index + 1u > cb->streams) cb->streams = index + 1u;
+            live = true;
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (!live) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnCommandBufferBindVertexBuffer(%08x): the command buffer changed/finalized; nothing "
                 "recorded\n", (unsigned)guest);
         RET(0u);
         return;
     }
-    if (index >= NVN_MAX_VSTREAMS) {
-        if (spend(&g_bad_handle, 8u))
-            LOG("[nvn] nvnCommandBufferBindVertexBuffer: stream %u is past NVN's %u-stream bound; not recorded\n",
-                (unsigned)index, (unsigned)NVN_MAX_VSTREAMS);
-        RET(0u);
-        return;
+    if (first_call)
+        LOG("[nvn] nvnCommandBufferBindVertexBuffer(%08x, stream %u, address %016llx, size %llu, resolved "
+            "%u)\n", (unsigned)guest, (unsigned)index, (unsigned long long)address,
+            (unsigned long long)size, (unsigned)resolved);
+    {
+        uint64_t x[7] = {index, 1u, 0u, 0u, 0u, 0u, 0u};
+        uint64_t range[2] = {address, size};
+        x[2] = size;
+        (void)cmd_record(c, guest, cmd_handle, CMD_BIND_VERTEX_BUFFERS, x, NULL, range, 16u, 0u);
     }
-    cb->vb[index] = gpu_addr(address, "nvnCommandBufferBindVertexBuffer");
-    if (index + 1u > cb->streams) cb->streams = index + 1u;
-    if (NVN_ONCE())
-        LOG("[nvn] nvnCommandBufferBindVertexBuffer(%08x, stream %u, address %08x, size %u)\n", (unsigned)guest,
-            (unsigned)index, (unsigned)cb->vb[index], (unsigned)size);
     RET(0u);
 }
 
 // void nvnCommandBufferBindVertexBuffers(NVNcommandBuffer *, int, int, const NVNbufferRange *): NVNbufferRange is
-// {u64 address, u64 size}, 16 bytes per stream, read out of the guest array with LD64.
+// {u64 address, u64 size}, 16 bytes per stream.  The whole guest array is copied into one bounded local array
+// before the lock; a short/unreadable array or an out-of-range first/count rejects the whole call and changes no
+// slot.  A successful call commits exactly [first, first+count) under one lock, with each full address and size.
 HLE_FUNC("nvnCommandBufferBindVertexBuffers", nvn_command_buffer_bind_vertex_buffers) {
-    uint32_t guest = ARG(0), first = ARG(1), count = ARG(2), ranges = ARG(3);
-    NvnCmdBuf *cb = guest ? cmd_of(LD32(guest)) : NULL;
+    uint32_t guest = ARG(0), ranges = ARG(3), cmd_handle = 0u, bytes = 0u, high_water = 0u;
+    int32_t first_index = (int32_t)ARG(1), count = (int32_t)ARG(2);
+    mhgu_nvn_scene_vertex_buffer local[NVN_MAX_VSTREAMS];
+    uint64_t raw_ranges[NVN_MAX_VSTREAMS * 2u];  // guest NVNbufferRange is exactly {u64 address, u64 size}
+    bool cmd_read, live = false, first_call = NVN_ONCE();
 
+    memset(local, 0, sizeof local);
+    memset(raw_ranges, 0, sizeof raw_ranges);
     tally(FAM_CMDBUF);
-    if (cb == NULL) {
+    if (first_index < 0 || count < 0 || count > (int32_t)NVN_MAX_VSTREAMS ||
+        (uint64_t)(uint32_t)first_index + (uint64_t)(uint32_t)count > (uint64_t)NVN_MAX_VSTREAMS) {
+        cmd_mark_failed_guest(guest);
+        if (first_call || spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnCommandBufferBindVertexBuffers(%08x, first %d, count %d): [first, first+count) must lie "
+                "in 0..%u; recording failed\n", (unsigned)guest, (int)first_index, (int)count,
+                (unsigned)NVN_MAX_VSTREAMS);
+        RET(0u);
+        return;
+    }
+    if (count != 0) {
+        bytes = (uint32_t)count * 16u;
+        if (ranges == 0u || !guest_span(ranges, bytes, MHGU_AOT_PERM_R) ||
+            mhgu_aot_read(ranges, bytes, raw_ranges).status != MHGU_AOT_OK) {
+            cmd_mark_failed_guest(guest);
+            if (first_call || spend(&g_bad_handle, 8u))
+                LOG("[nvn] nvnCommandBufferBindVertexBuffers(%08x, first %d, count %d, ranges %08x): the whole "
+                    "%u-byte range array is not readable through the bridge; recording failed\n", (unsigned)guest,
+                    (int)first_index, (int)count, (unsigned)ranges, (unsigned)bytes);
+            RET(0u);
+            return;
+        }
+        for (uint32_t i = 0; i < (uint32_t)count; i++) {
+            local[i].address = raw_ranges[2u * i];
+            local[i].size = raw_ranges[2u * i + 1u];
+            local[i].resolved = vertex_span_resolved(local[i].address, local[i].size) ? 1u : 0u;
+            local[i].reserved = 0u;
+        }
+    }
+    cmd_read = guest_u32(guest, &cmd_handle);
+    pthread_mutex_lock(&g_lock);
+    {
+        NvnCmdBuf *cb = cmd_read ? cmd_of(cmd_handle) : NULL;
+        if (cb != NULL && cb->used && cb->guest == guest) {
+            for (uint32_t i = 0; i < (uint32_t)count; i++) cb->vb[(uint32_t)first_index + i] = local[i];
+            if (count != 0 && (uint32_t)(first_index + count) > cb->streams)
+                cb->streams = (uint32_t)(first_index + count);
+            high_water = cb->streams;
+            live = true;
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (!live) {
         if (spend(&g_bad_handle, 8u))
-            LOG("[nvn] nvnCommandBufferBindVertexBuffers(%08x): no live command buffer handle there; nothing "
+            LOG("[nvn] nvnCommandBufferBindVertexBuffers(%08x): the command buffer changed/finalized; nothing "
                 "recorded\n", (unsigned)guest);
         RET(0u);
         return;
     }
-    if (first >= NVN_MAX_VSTREAMS) {
-        if (spend(&g_bad_handle, 8u))
-            LOG("[nvn] nvnCommandBufferBindVertexBuffers: first stream %u is past NVN's %u-stream bound; not "
-                "recorded\n", (unsigned)first, (unsigned)NVN_MAX_VSTREAMS);
-        RET(0u);
-        return;
+    if (first_call)
+        LOG("[nvn] nvnCommandBufferBindVertexBuffers(%08x, first %d, count %d, ranges %08x): committed %d "
+            "stream range(s) with full address/size; high-water mark %u\n", (unsigned)guest, (int)first_index,
+            (int)count, (unsigned)ranges, (int)count, (unsigned)high_water);
+    {
+        uint64_t x[7] = {(uint32_t)first_index, (uint32_t)count, ranges, 0u, 0u, 0u, 0u};
+        (void)cmd_record(c, guest, cmd_handle, CMD_BIND_VERTEX_BUFFERS, x, NULL, raw_ranges, bytes, 0u);
     }
-    for (uint32_t i = 0; i < count && first + i < NVN_MAX_VSTREAMS; i++) {
-        uint64_t addr = ranges ? LD64(ranges + 16u * i) : 0u;
-        cb->vb[first + i] = gpu_addr(addr, "nvnCommandBufferBindVertexBuffers");
-    }
-    if (first + count > cb->streams) cb->streams = first + count > NVN_MAX_VSTREAMS ? NVN_MAX_VSTREAMS : first + count;
-    if (NVN_ONCE())
-        LOG("[nvn] nvnCommandBufferBindVertexBuffers(%08x, first %u, count %u, ranges %08x): %u of %u stream(s) "
-            "recorded\n", (unsigned)guest, (unsigned)first, (unsigned)count, (unsigned)ranges, (unsigned)cb->streams,
-            (unsigned)count);
     RET(0u);
 }
 
 // void nvnCommandBufferBindVertexAttribFormat(NVNcommandBuffer *, int, const NVNvertexAttribFormat *): NOT in the
-// reference -- this title's NVN passes per-attribute state through nvnCommandBufferBindVertexAttribState instead
-// -- so the size of one NVNvertexAttribFormat is not something this file can read, and the array is not touched.
-// What is recorded is the count, which is what the draw log reports as the declared attribute count.
+// reference, and no NVNvertexAttribFormat layout is available.  Recording a count without its 4-byte words would
+// pair a new count with old state, so this non-authoritative entry point changes nothing rather than guessing.
+// The title's real path is nvnCommandBufferBindVertexAttribState below.
 HLE_FUNC("nvnCommandBufferBindVertexAttribFormat", nvn_command_buffer_bind_vertex_attrib_format) {
-    uint32_t guest = ARG(0), count = ARG(1);
-    NvnCmdBuf *cb = guest ? cmd_of(LD32(guest)) : NULL;
+    uint32_t guest = ARG(0), count = ARG(1), state = ARG(2);
 
     tally(FAM_CMDBUF);
-    if (cb == NULL) {
-        if (spend(&g_bad_handle, 8u))
-            LOG("[nvn] nvnCommandBufferBindVertexAttribFormat(%08x): no live command buffer handle there; nothing "
-                "recorded\n", (unsigned)guest);
-        RET(0u);
-        return;
-    }
-    cb->attribs = count;
     if (NVN_ONCE())
-        LOG("[nvn] nvnCommandBufferBindVertexAttribFormat(%08x, %u attribute(s), %08x): the count is recorded; the "
-            "reference has no such name, so NVNvertexAttribFormat's layout is not read here\n", (unsigned)guest,
-            (unsigned)count, (unsigned)ARG(2));
+        LOG("[nvn] nvnCommandBufferBindVertexAttribFormat(%08x, %u attribute(s), %08x): layout unavailable; "
+            "recording failed rather than pairing a count with unknown state\n", (unsigned)guest, (unsigned)count,
+            (unsigned)state);
+    cmd_mark_failed_guest(guest);
     RET(0u);
 }
 
 // void nvnCommandBufferBindVertexAttribState(NVNcommandBuffer *, int, const NVNvertexAttribState *): the
-// reference's name for the same job; its records are 4 bytes each (it copies count * 4 bytes), so the count is
-// what this build records and the array is left in guest memory.
+// reference copies count * 4 raw bytes of packed attribute state.  The whole guest array is read into a bounded
+// local buffer before the lock; a bad count or a short/unreadable array rejects the whole call.  On success one
+// lock commits [0,count) and clears the historical slots above count.  count 0 is the reference's replacement
+// form, not a no-op: it clears the active count and every raw slot.
 HLE_FUNC("nvnCommandBufferBindVertexAttribState", nvn_command_buffer_bind_vertex_attrib_state) {
-    uint32_t guest = ARG(0), count = ARG(1), state = ARG(2);
-    NvnCmdBuf *cb = guest ? cmd_of(LD32(guest)) : NULL;
+    uint32_t guest = ARG(0), state = ARG(2), cmd_handle = 0u;
+    int32_t count = (int32_t)ARG(1);
+    uint32_t raw[NVN_MAX_VSTREAMS];
+    bool cmd_read, live = false, first_call = NVN_ONCE();
 
+    memset(raw, 0, sizeof raw);
     tally(FAM_CMDBUF);
-    if (cb == NULL) {
-        if (spend(&g_bad_handle, 8u))
-            LOG("[nvn] nvnCommandBufferBindVertexAttribState(%08x): no live command buffer handle there; nothing "
-                "recorded\n", (unsigned)guest);
+    if (count < 0 || count > (int32_t)NVN_MAX_VSTREAMS) {
+        cmd_mark_failed_guest(guest);
+        if (first_call || spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnCommandBufferBindVertexAttribState(%08x, count %d): count must be 0..%u; recording "
+                "failed\n", (unsigned)guest, (int)count, (unsigned)NVN_MAX_VSTREAMS);
         RET(0u);
         return;
     }
-    cb->attribs = count;
-    if (NVN_ONCE())
-        LOG("[nvn] nvnCommandBufferBindVertexAttribState(%08x, %u attribute(s), %08x): count recorded (the "
-            "reference copies %u byte(s) of state per call)\n", (unsigned)guest, (unsigned)count, (unsigned)state,
-            (unsigned)(count * 4u));
+    if (count != 0 &&
+        (state == 0u || !guest_span(state, (uint32_t)count * 4u, MHGU_AOT_PERM_R) ||
+         mhgu_aot_read(state, (uint32_t)count * 4u, raw).status != MHGU_AOT_OK)) {
+        cmd_mark_failed_guest(guest);
+        if (first_call || spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnCommandBufferBindVertexAttribState(%08x, count %d, state %08x): the whole %u-byte "
+                "state array is not readable through the bridge; recording failed\n", (unsigned)guest,
+                (int)count, (unsigned)state, (unsigned)((uint32_t)count * 4u));
+        RET(0u);
+        return;
+    }
+    cmd_read = guest_u32(guest, &cmd_handle);
+    pthread_mutex_lock(&g_lock);
+    {
+        NvnCmdBuf *cb = cmd_read ? cmd_of(cmd_handle) : NULL;
+        if (cb != NULL && cb->used && cb->guest == guest) {
+            for (uint32_t i = 0; i < (uint32_t)count; i++) cb->attrib_state[i] = raw[i];
+            for (uint32_t i = (uint32_t)count; i < NVN_MAX_VSTREAMS; i++) cb->attrib_state[i] = 0u;
+            cb->attribs = (uint32_t)count;
+            live = true;
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (!live) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnCommandBufferBindVertexAttribState(%08x): the command buffer changed/finalized; "
+                "nothing recorded\n", (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    if (first_call)
+        LOG("[nvn] nvnCommandBufferBindVertexAttribState(%08x, count %d, state %08x): committed raw packed "
+            "word(s); slots >= count cleared\n", (unsigned)guest, (int)count, (unsigned)state);
+    {
+        uint64_t x[7] = {(uint32_t)count, state, 0u, 0u, 0u, 0u, 0u};
+        (void)cmd_record(c, guest, cmd_handle, CMD_BIND_VERTEX_ATTRIB, x, NULL, raw, (uint32_t)count * 4u, 0u);
+    }
+    RET(0u);
+}
+
+// void nvnCommandBufferBindVertexStreamState(NVNcommandBuffer *, int, const NVNvertexStreamState *): the
+// reference copies count * 8 bytes, {stride u32, divisor u32}.  The same whole-array, one-lock commit rule as
+// the attribute bind applies; count 0 clears the active count and all 16 raw stream slots.
+HLE_FUNC("nvnCommandBufferBindVertexStreamState", nvn_command_buffer_bind_vertex_stream_state) {
+    uint32_t guest = ARG(0), state = ARG(2), cmd_handle = 0u;
+    int32_t count = (int32_t)ARG(1);
+    mhgu_nvn_scene_vertex_stream raw[NVN_MAX_VSTREAMS];
+    bool cmd_read, live = false, first_call = NVN_ONCE();
+
+    memset(raw, 0, sizeof raw);
+    tally(FAM_CMDBUF);
+    if (count < 0 || count > (int32_t)NVN_MAX_VSTREAMS) {
+        cmd_mark_failed_guest(guest);
+        if (first_call || spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnCommandBufferBindVertexStreamState(%08x, count %d): count must be 0..%u; recording "
+                "failed\n", (unsigned)guest, (int)count, (unsigned)NVN_MAX_VSTREAMS);
+        RET(0u);
+        return;
+    }
+    if (count != 0 &&
+        (state == 0u || !guest_span(state, (uint32_t)count * 8u, MHGU_AOT_PERM_R) ||
+         mhgu_aot_read(state, (uint32_t)count * 8u, raw).status != MHGU_AOT_OK)) {
+        cmd_mark_failed_guest(guest);
+        if (first_call || spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnCommandBufferBindVertexStreamState(%08x, count %d, state %08x): the whole %u-byte "
+                "stream array is not readable through the bridge; recording failed\n", (unsigned)guest,
+                (int)count, (unsigned)state, (unsigned)((uint32_t)count * 8u));
+        RET(0u);
+        return;
+    }
+    cmd_read = guest_u32(guest, &cmd_handle);
+    pthread_mutex_lock(&g_lock);
+    {
+        NvnCmdBuf *cb = cmd_read ? cmd_of(cmd_handle) : NULL;
+        if (cb != NULL && cb->used && cb->guest == guest) {
+            for (uint32_t i = 0; i < (uint32_t)count; i++) cb->stream[i] = raw[i];
+            for (uint32_t i = (uint32_t)count; i < NVN_MAX_VSTREAMS; i++) {
+                cb->stream[i].stride = 0u;
+                cb->stream[i].divisor = 0u;
+            }
+            cb->stream_count = (uint32_t)count;
+            live = true;
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (!live) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnCommandBufferBindVertexStreamState(%08x): the command buffer changed/finalized; "
+                "nothing recorded\n", (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    if (first_call)
+        LOG("[nvn] nvnCommandBufferBindVertexStreamState(%08x, count %d, state %08x): committed raw "
+            "stride/divisor word(s); slots >= count cleared\n", (unsigned)guest, (int)count, (unsigned)state);
+    {
+        uint64_t x[7] = {(uint32_t)count, state, 0u, 0u, 0u, 0u, 0u};
+        (void)cmd_record(c, guest, cmd_handle, CMD_BIND_VERTEX_STREAM, x, NULL, raw, (uint32_t)count * 8u, 0u);
+    }
     RET(0u);
 }
 
 // void nvnCommandBufferBindElementBuffer(NVNcommandBuffer *, NVNbufferAddress): not in the reference, which passes
-// the index buffer per draw (DrawElements' fifth argument).  It is taken as one 64-bit address, which AAPCS puts
-// in the even/odd pair r2:r3 after the command-buffer pointer (r1 padding), and recorded for the draw log.
+// the index buffer per draw (DrawElements' fifth argument).  It is one 64-bit address in the even/odd pair r2:r3
+// after the command-buffer pointer (r1 padding).  The full value is recorded but has no consumer in this build;
+// the old 7u32 draw summary still gets its low word, and a non-zero high word is marked unresolved rather than
+// truncated.  It is never substituted for a missing DrawElements index argument.
 HLE_FUNC("nvnCommandBufferBindElementBuffer", nvn_command_buffer_bind_element_buffer) {
-    uint32_t guest = ARG(0);
+    uint32_t guest = ARG(0), cmd_handle = 0u;
     uint64_t address = ARG64(2);
-    NvnCmdBuf *cb = guest ? cmd_of(LD32(guest)) : NULL;
+    uint32_t resolved = vertex_span_resolved(address, 1u) ? 1u : 0u;
+    bool cmd_read, live = false, first_call = NVN_ONCE();
 
     tally(FAM_CMDBUF);
-    if (cb == NULL) {
+    cmd_read = guest_u32(guest, &cmd_handle);
+    pthread_mutex_lock(&g_lock);
+    {
+        NvnCmdBuf *cb = cmd_read ? cmd_of(cmd_handle) : NULL;
+        if (cb != NULL && cb->used && cb->guest == guest) {
+            cb->ib_addr = gpu_addr(address, "nvnCommandBufferBindElementBuffer");
+            cb->ib_addr64 = address;
+            cb->ib_resolved = resolved;
+            live = true;
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (!live) {
         if (spend(&g_bad_handle, 8u))
-            LOG("[nvn] nvnCommandBufferBindElementBuffer(%08x): no live command buffer handle there; nothing "
+            LOG("[nvn] nvnCommandBufferBindElementBuffer(%08x): the command buffer changed/finalized; nothing "
                 "recorded\n", (unsigned)guest);
         RET(0u);
         return;
     }
-    cb->ib_addr = gpu_addr(address, "nvnCommandBufferBindElementBuffer");
-    if (NVN_ONCE())
-        LOG("[nvn] nvnCommandBufferBindElementBuffer(%08x, %08x): recorded; the reference's DrawElements names its "
-            "index buffer per draw, so this is the fallback for a draw that names none\n", (unsigned)guest,
-            (unsigned)cb->ib_addr);
+    if (first_call)
+        LOG("[nvn] nvnCommandBufferBindElementBuffer(%08x, address %016llx, summary %08x, resolved %u): "
+            "not in the reference; recording failed\n", (unsigned)guest, (unsigned long long)address,
+            (unsigned)(uint32_t)address, (unsigned)resolved);
+    cmd_mark_failed_guest(guest);
     RET(0u);
 }
 
 // void nvnCommandBufferBindProgram(NVNcommandBuffer *, NVNshaderStageBits, NVNprogram *): the program pointer is
-// the third argument (the reference records x[1] = stage mask, x[2] = program) and is kept as the guest pointer it
-// is; nothing here compiles or validates it.
+// the third argument.  The reference overwrites its x[0] with a host NvnProgram*; this port stores the guest
+// program identity in x[0] and the stage mask in x[1], so no host pointer enters guest memory.  Nothing compiles
+// or validates the program.
 HLE_FUNC("nvnCommandBufferBindProgram", nvn_command_buffer_bind_program) {
     uint32_t guest = ARG(0), stage_mask = ARG(1), program = ARG(2);
     NvnCmdBuf *cb = guest ? cmd_of(LD32(guest)) : NULL;
@@ -2831,8 +3590,16 @@ HLE_FUNC("nvnCommandBufferBindProgram", nvn_command_buffer_bind_program) {
     }
     cb->program = program;
     if (NVN_ONCE())
-        LOG("[nvn] nvnCommandBufferBindProgram(%08x, stage mask %#x, program %08x): recorded, not compiled\n",
-            (unsigned)guest, (unsigned)stage_mask, (unsigned)program);
+        LOG("[nvn] nvnCommandBufferBindProgram(%08x, stage mask %#x, program %08x): recorded as guest identity, "
+            "not compiled\n", (unsigned)guest, (unsigned)stage_mask, (unsigned)program);
+    {
+        uint32_t cmd_handle = 0u;
+        uint64_t x[7] = {program, stage_mask, 0u, 0u, 0u, 0u, 0u};
+        if (guest_u32(guest, &cmd_handle))
+            (void)cmd_record(c, guest, cmd_handle, CMD_BIND_PROGRAM, x, NULL, NULL, 0u, 0u);
+        else
+            cmd_mark_failed_guest(guest);
+    }
     RET(0u);
 }
 
@@ -2879,6 +3646,13 @@ HLE_FUNC("nvnCommandBufferSetTexturePool", nvn_command_buffer_set_texture_pool) 
             (unsigned)guest, (unsigned)pool_guest, (unsigned)stored_pool,
             readable ? "read from the object's +0 word" : "object word unreadable", (unsigned)stored_guest,
             (unsigned long long)pool_id);
+    {
+        uint64_t x[7] = {pool_guest, 0u, 0u, 0u, 0u, 0u, 0u};
+        if (readable)
+            (void)cmd_record(c, guest, cmd_handle, CMD_SET_TEXTURE_POOL, x, NULL, NULL, 0u, 0u);
+        else
+            cmd_mark_failed_guest(guest);
+    }
     RET(0u);
 }
 
@@ -2898,9 +3672,10 @@ HLE_FUNC("nvnCommandBufferBindTexture", nvn_command_buffer_bind_texture) {
 
     tally(FAM_CMDBUF);
     if (stage >= NVN_TEX_STAGES || index < 0 || index >= (int32_t)NVN_TEX_SLOTS) {
+        cmd_mark_failed_guest(guest);
         if (first || spend(&g_bad_handle, 8u))
             LOG("[nvn] nvnCommandBufferBindTexture(%08x, stage %u, index %d, handle %016llx): stage must be "
-                "0..%u and index 0..%u; nothing recorded\n", (unsigned)guest, (unsigned)stage, (int)index,
+                "0..%u and index 0..%u; recording failed\n", (unsigned)guest, (unsigned)stage, (int)index,
                 (unsigned long long)handle, (unsigned)(NVN_TEX_STAGES - 1u), (unsigned)(NVN_TEX_SLOTS - 1u));
         RET(0u);
         return;
@@ -2944,6 +3719,10 @@ HLE_FUNC("nvnCommandBufferBindTexture", nvn_command_buffer_bind_texture) {
                 "zero or no live registration/texture/parent; this slot's resolved fields cleared, VA 0\n",
                 (unsigned)guest, (unsigned)stage, (unsigned)index, (unsigned long long)handle);
     }
+    {
+        uint64_t x[7] = {stage, (uint32_t)index, 1u, 0u, 0u, 0u, 0u};
+        (void)cmd_record(c, guest, cmd_handle, CMD_BIND_TEXTURES, x, NULL, &handle, 8u, 0u);
+    }
     RET(0u);
 }
 
@@ -2965,9 +3744,10 @@ HLE_FUNC("nvnCommandBufferBindTextures", nvn_command_buffer_bind_textures) {
     tally(FAM_CMDBUF);
     if (stage >= NVN_TEX_STAGES || first_index < 0 || count < 0 ||
         (uint64_t)(uint32_t)first_index + (uint64_t)(uint32_t)count > (uint64_t)NVN_TEX_SLOTS) {
+        cmd_mark_failed_guest(guest);
         if (first_call || spend(&g_bad_handle, 8u))
             LOG("[nvn] nvnCommandBufferBindTextures(%08x, stage %u, first %d, count %d): stage must be 0..%u "
-                "and [first, first+count) must lie in 0..%u; nothing recorded\n", (unsigned)guest,
+                "and [first, first+count) must lie in 0..%u; recording failed\n", (unsigned)guest,
                 (unsigned)stage, (int)first_index, (int)count, (unsigned)(NVN_TEX_STAGES - 1u),
                 (unsigned)NVN_TEX_SLOTS);
         RET(0u);
@@ -2978,6 +3758,7 @@ HLE_FUNC("nvnCommandBufferBindTextures", nvn_command_buffer_bind_textures) {
         handles_guest = STK(0);  // the pointer is the first stacked argument
         if (handles_guest == 0u || !guest_span(handles_guest, bytes, MHGU_AOT_PERM_R) ||
             mhgu_aot_read(handles_guest, bytes, handles).status != MHGU_AOT_OK) {
+            cmd_mark_failed_guest(guest);
             if (first_call || spend(&g_bad_handle, 8u))
                 LOG("[nvn] nvnCommandBufferBindTextures(%08x, stage %u, first %d, count %d, handles %08x): the "
                     "whole %u-byte handle array is not readable through the bridge; no slot changed\n",
@@ -3017,18 +3798,74 @@ HLE_FUNC("nvnCommandBufferBindTextures", nvn_command_buffer_bind_textures) {
     else if (first_call)
         LOG("[nvn] nvnCommandBufferBindTextures(%08x, stage %u, first %d, count 0): valid no-op; no handle "
             "read, no slot changed\n", (unsigned)guest, (unsigned)stage, (int)first_index);
+    {
+        uint64_t x[7] = {stage, (uint32_t)first_index, (uint32_t)count, handles_guest, 0u, 0u, 0u};
+        (void)cmd_record(c, guest, cmd_handle, CMD_BIND_TEXTURES, x, NULL, handles, (uint32_t)count * 8u, 0u);
+    }
+    RET(0u);
+}
+
+// CallCommands and CopyCommands have the same reference encoding: CMD_CALL with x[0]=count and the complete
+// 8-byte guest handle array copied into extra.  The whole array is snapshotted before the record is reserved, so
+// a memory callback cannot change the argument bytes under the copy.  The handles are copies, not deep lists.
+static void nvn_command_buffer_call_common(Cpu *c, uint32_t guest, uint32_t count, uint32_t handles_guest) {
+    uint64_t *handles = NULL;
+    uint32_t bytes = 0u, cmd_handle = 0u;
+    uint64_t x[7] = {0u, 0u, 0u, 0u, 0u, 0u, 0u};
+
+    if (count != 0u) {
+        if (count > NVN_CMD_MAX_EXTRA / 8u || handles_guest == 0u) {
+            cmd_mark_failed_guest(guest);
+            return;
+        }
+        bytes = count * 8u;
+        if (!guest_span(handles_guest, bytes, MHGU_AOT_PERM_R)) {
+            cmd_mark_failed_guest(guest);
+            return;
+        }
+        handles = malloc(bytes);
+        if (handles == NULL) {
+            cmd_mark_failed_guest(guest);
+            return;
+        }
+        if (mhgu_aot_read(handles_guest, bytes, handles).status != MHGU_AOT_OK) {
+            free(handles);
+            cmd_mark_failed_guest(guest);
+            return;
+        }
+    }
+    x[0] = count;
+    x[1] = handles_guest;
+    if (guest_u32(guest, &cmd_handle))
+        (void)cmd_record(c, guest, cmd_handle, CMD_CALL, x, NULL, handles, bytes, 0u);
+    else
+        cmd_mark_failed_guest(guest);
+    free(handles);
+}
+
+HLE_FUNC("nvnCommandBufferCallCommands", nvn_command_buffer_call_commands) {
+    tally(FAM_CMDBUF);
+    nvn_command_buffer_call_common(c, ARG(0), ARG(1), ARG(2));
+    RET(0u);
+}
+
+HLE_FUNC("nvnCommandBufferCopyCommands", nvn_command_buffer_copy_commands) {
+    tally(FAM_CMDBUF);
+    nvn_command_buffer_call_common(c, ARG(0), ARG(1), ARG(2));
     RET(0u);
 }
 
 // ---- draws ----------------------------------------------------------------------------------------------
 static NvnDraw g_draw_ring[NVN_DRAW_RING];
-// Per-draw texture identities, one bounded array per ring slot and a count written in the same critical
-// section.  A draw keeps only its non-zero active bindings, but each slot is sized for all 192, so there is no
-// 16/32 truncation.  Resident bytes: 64 * 192 * sizeof(NvnTexSnapshot=56) = 688,128, plus 256 for counts and
-// 512 for the sequence stamps; the ring overwrites the oldest draw as a whole.  Nothing is malloc'd per draw and
+// Per-draw texture and vertex snapshots, one bounded record per ring slot and counts written in the same
+// critical section.  A draw keeps only its non-zero active texture bindings, but each slot is sized for all 192,
+// so there is no 16/32 truncation.  Resident bytes: texture 64 * 192 * sizeof(NvnTexSnapshot=56) = 688,128;
+// texture counts 256; sequence stamps 512; draw summaries 64 * 28 = 1,792; vertex records 64 * 632 = 40,448
+// (sizeof(NvnVertexState) is asserted above).  Whole draw ring: 731,136 bytes.  Nothing is malloc'd per draw and
 // no historical frame accumulates.
 static NvnTexSnapshot g_draw_tex_ring[NVN_DRAW_RING][NVN_TEX_BINDINGS];
 static uint32_t g_draw_tex_count[NVN_DRAW_RING];
+static NvnVertexState g_draw_vertex_ring[NVN_DRAW_RING];
 static uint64_t g_draw_seq_ring[NVN_DRAW_RING];  // committed sequence stamped into this slot
 static uint64_t g_draw_seq_newest;               // 0 before the first draw; sequences start at 1, never wrap
 static uint32_t g_draw_next;  // ring cursor; the ring keeps the last NVN_DRAW_RING draws
@@ -3038,13 +3875,15 @@ static uint32_t g_draw_next;  // ring cursor; the ring keeps the last NVN_DRAW_R
 // g_lock, never from a stale pointer captured outside it.  All per-draw snapshot data and its count are written
 // under that one lock; only the log runs outside.  Changing the pool or re-registering later never rewrites a
 // stored snapshot.
-static void draw_note(const char *what, uint32_t cb_guest, bool use_bound_ib, NvnDraw *d) {
+static void draw_note(const char *what, uint32_t cb_guest, uint64_t index_address,
+                      bool index_resolved, bool indexed, NvnDraw *d) {
     uint32_t n = tally(FAM_DRAW);  // 1 for the first draw of the run
-    uint32_t program = 0u, attribs = 0u, cb_streams = 0u, cb_ib = 0u, cb_vb0 = 0u;
+    uint32_t program = 0u, attribs = 0u, cb_streams = 0u, cb_vb0 = 0u;
     uint32_t snap_n = 0u, first_stage = 0u, first_slot = 0u, first_tex = 0u, first_guest = 0u;
     uint32_t first_live_id = 0u, first_view_guest = 0u, vb_n = 0u;
     uint64_t first_handle = 0u, first_va = 0u, first_epoch = 0u, first_upload = 0u;
     uint64_t vb_copy[NVN_MAX_VSTREAMS];
+    NvnVertexState vertex;
     int32_t vp_copy[4], sc_copy[4];
     bool first_resolved = false, first_view_unapplied = false, first_payload = false;
     bool vp_set = false, sc_set = false;
@@ -3052,6 +3891,7 @@ static void draw_note(const char *what, uint32_t cb_guest, bool use_bound_ib, Nv
     uint32_t cmd_handle = 0u;
 
     memset(vb_copy, 0, sizeof vb_copy);
+    memset(&vertex, 0, sizeof vertex);
     memset(vp_copy, 0, sizeof vp_copy);
     memset(sc_copy, 0, sizeof sc_copy);
     if (cb_guest != 0u) cmd_read = guest_u32(cb_guest, &cmd_handle);
@@ -3065,11 +3905,23 @@ static void draw_note(const char *what, uint32_t cb_guest, bool use_bound_ib, Nv
             program = cb->program;
             attribs = cb->attribs;
             cb_streams = cb->streams;
-            cb_ib = cb->ib_addr;
-            if (cb_streams != 0u) cb_vb0 = (uint32_t)cb->vb[0];
-            if (use_bound_ib && d->ib_addr == 0u) d->ib_addr = cb_ib;
+            if (cb_streams != 0u) cb_vb0 = (uint32_t)cb->vb[0].address;
             d->vb_addr = cb_vb0;
             d->streams = cb_streams;
+            vertex.mode = d->mode;
+            vertex.count = d->count;
+            vertex.first = d->first;
+            vertex.indexed = indexed ? 1u : 0u;
+            vertex.index_type = d->ib_format;
+            vertex.index_count = indexed ? d->count : 0u;
+            vertex.index_address = index_address;
+            vertex.index_resolved = index_resolved ? 1u : 0u;
+            vertex.attrib_count = cb->attribs;
+            memcpy(vertex.attrib, cb->attrib_state, sizeof vertex.attrib);
+            vertex.stream_count = cb->stream_count;
+            memcpy(vertex.stream, cb->stream, sizeof vertex.stream);
+            vertex.vb_count = cb_streams;
+            memcpy(vertex.vb, cb->vb, sizeof vertex.vb);
             for (uint32_t stage = 0; stage < NVN_TEX_STAGES; stage++) {
                 for (uint32_t slot = 0; slot < NVN_TEX_SLOTS; slot++) {
                     NvnTextureBinding *b = &cb->bindings[stage][slot];
@@ -3118,7 +3970,7 @@ static void draw_note(const char *what, uint32_t cb_guest, bool use_bound_ib, Nv
             snap_n = k;
             if (n == 1u) {
                 for (vb_n = 0; vb_n < NVN_MAX_VSTREAMS && vb_n < cb_streams; vb_n++)
-                    vb_copy[vb_n] = cb->vb[vb_n];
+                    vb_copy[vb_n] = cb->vb[vb_n].address;
                 for (uint32_t i = 0; i < 4u; i++) {
                     vp_copy[i] = cb->viewport[i];
                     sc_copy[i] = cb->scissor[i];
@@ -3131,6 +3983,7 @@ static void draw_note(const char *what, uint32_t cb_guest, bool use_bound_ib, Nv
             FATAL("nvn: draw sequence exhausted; refusing to wrap\n");
         seq = g_draw_seq_newest + 1u;
         g_draw_ring[g_draw_next] = *d;
+        g_draw_vertex_ring[g_draw_next] = vertex;
         g_draw_tex_count[g_draw_next] = snap_n;
         g_draw_seq_ring[g_draw_next] = seq;
         g_draw_seq_newest = seq;
@@ -3159,8 +4012,8 @@ static void draw_note(const char *what, uint32_t cb_guest, bool use_bound_ib, Nv
         LOG("[nvn]   draw 1 viewport %d,%d %dx%d (%s), scissor %d,%d %dx%d (%s)\n", vp_copy[0], vp_copy[1],
             vp_copy[2], vp_copy[3], vp_set ? "set" : "never set", sc_copy[0], sc_copy[1], sc_copy[2], sc_copy[3],
             sc_set ? "set" : "never set");
-        LOG("[nvn]   draw 1 is captured host-side only: nothing is encoded into the guest's command memory, and the "
-            "renderer submits through src/platform/vita/native_gxm rather than replaying this stream\n");
+        LOG("[nvn]   draw 1 is diagnostic only: the real CmdRec stream is in guest memory and is read by "
+            "mhgu_nvn_scene_decode_submission; no GPU submission or present is connected\n");
     }
 }
 
@@ -3175,7 +4028,15 @@ HLE_FUNC("nvnCommandBufferDrawArrays", nvn_command_buffer_draw_arrays) {
     d.count = ARG(3);
     d.ib_format = 0u;  // no index buffer: this is the arrays form
     d.ib_addr = 0u;
-    draw_note("DrawArrays", guest, false, &d);
+    draw_note("DrawArrays", guest, 0u, false, false, &d);
+    {
+        uint32_t cmd_handle = 0u;
+        uint64_t x[7] = {ARG(1), ARG(2), ARG(3), 0u, 1u, 0u, 0u};
+        if (guest_u32(guest, &cmd_handle))
+            (void)cmd_record(c, guest, cmd_handle, CMD_DRAW_ARRAYS, x, NULL, NULL, 0u, 0u);
+        else
+            cmd_mark_failed_guest(guest);
+    }
     RET(0u);
 }
 
@@ -3193,15 +4054,634 @@ HLE_FUNC("nvnCommandBufferDrawElements", nvn_command_buffer_draw_elements) {
     d.first = 0u;  // DrawElements has no first-vertex argument; the index buffer carries the offsets
     d.ib_format = type;
     d.ib_addr = gpu_addr(index_buffer, "nvnCommandBufferDrawElements");
-    draw_note("DrawElements", guest, true, &d);
+    draw_note("DrawElements", guest, index_buffer,
+              vertex_index_span_resolved(index_buffer, type, d.count), true, &d);
+    {
+        uint32_t cmd_handle = 0u;
+        uint64_t x[7] = {ARG(1), ARG(2), ARG(3), index_buffer, 0u, 0u, 1u};
+        if (guest_u32(guest, &cmd_handle))
+            (void)cmd_record(c, guest, cmd_handle, CMD_DRAW_ELEMENTS, x, NULL, NULL, 0u, 0u);
+        else
+            cmd_mark_failed_guest(guest);
+    }
     RET(0u);
+}
+
+// ---- recorded command-stream decoder (production scene transport) --------------------------------------
+// The 64-slot ring above is diagnostic.  This decoder reads the real guest CmdRec stream and builds immutable
+// submission packets.  It never uses cb->bindings or the draw ring: replay state is advanced only by the
+// records it executes, so a callee's bind is visible to a caller's later Draw.  No guest call is made and
+// g_lock is held for the whole decode.
+typedef struct {
+    mhgu_nvn_scene_draw summary;
+    mhgu_nvn_scene_vertex_state vertex;
+    uint64_t source_handle;
+    uint32_t source_index;
+    uint32_t tex_first;
+    uint32_t tex_count;
+    uint32_t reserved;
+} NvnSubDraw;
+
+typedef struct {
+    mhgu_nvn_scene_submission_info info;
+    uint32_t draws_offset, textures_offset, reserved0, reserved1;
+} NvnSubHeader;
+
+typedef struct {
+    bool used;
+    uint64_t seq;
+    uint8_t *block;
+    uint64_t bytes;
+} NvnSubSlot;
+
+typedef struct {
+    uint8_t *draws;
+    uint32_t draw_cap, draw_used;
+    uint8_t *texs;
+    uint32_t tex_cap, tex_used;
+    uint32_t draw_count, tex_count;
+    uint32_t handle_bytes;
+} NvnSubBuilder;
+
+typedef struct {
+    bool valid;
+    uint32_t program, stage_mask;
+    uint32_t pool_handle, pool_guest;
+    uint64_t pool_id;
+    uint64_t tex[NVN_TEX_STAGES][NVN_TEX_SLOTS];
+    uint32_t attribs, attrib[NVN_MAX_VSTREAMS];
+    uint32_t stream_count;
+    mhgu_nvn_scene_vertex_stream stream[NVN_MAX_VSTREAMS];
+    mhgu_nvn_scene_vertex_buffer vb[NVN_MAX_VSTREAMS];
+    uint32_t streams;
+    float viewport[16][4];
+    int32_t scissor[16][4];
+} NvnReplayState;
+
+static NvnSubSlot g_sub_slots[MHGU_NVN_SCENE_SUBMISSION_SLOTS];
+static uint64_t g_sub_newest;
+static uint64_t g_sub_next_seq = 1u;
+static uint64_t g_sub_retained_bytes;
+static NvnReplayState g_replay;
+static mhgu_nvn_scene_texture g_decode_tex[NVN_TEX_BINDINGS];  // decode scratch, guarded by g_lock
+
+typedef char nvn_sub_draw_size_matches[(sizeof(NvnSubDraw) % 8u) == 0u ? 1 : -1];
+typedef char nvn_sub_header_size_matches[(sizeof(NvnSubHeader) % 8u) == 0u ? 1 : -1];
+
+static bool sub_budget_ok_locked(uint64_t draw_cap, uint64_t tex_cap, uint64_t handle_bytes) {
+    uint64_t total = draw_cap + tex_cap + handle_bytes;
+    if (total < draw_cap || total > MHGU_NVN_SCENE_SUBMISSION_MAX_BYTES) return false;
+    if (g_sub_retained_bytes > MHGU_NVN_SCENE_SUBMISSION_MAX_BYTES) return false;
+    return g_sub_retained_bytes <= MHGU_NVN_SCENE_SUBMISSION_MAX_BYTES - total;
+}
+
+static bool sub_reserve_draws_locked(NvnSubBuilder *b, uint32_t add) {
+    uint64_t need = (uint64_t)b->draw_used + add, cap;
+    uint8_t *p;
+    if (need > UINT32_MAX) return false;
+    if (need <= b->draw_cap) return true;
+    cap = b->draw_cap ? b->draw_cap : 4096u;
+    while (cap < need) {
+        if (cap >= (uint64_t)MHGU_NVN_SCENE_SUBMISSION_MAX_BYTES) {
+            cap = need;
+            break;
+        }
+        cap *= 2u;
+    }
+    if (cap > UINT32_MAX || !sub_budget_ok_locked(cap, b->tex_cap, b->handle_bytes)) return false;
+    p = realloc(b->draws, (size_t)cap);
+    if (p == NULL) return false;
+    b->draws = p;
+    b->draw_cap = (uint32_t)cap;
+    return true;
+}
+
+static bool sub_reserve_texs_locked(NvnSubBuilder *b, uint32_t add) {
+    uint64_t need = (uint64_t)b->tex_used + add, cap;
+    uint8_t *p;
+    if (need > UINT32_MAX) return false;
+    if (need <= b->tex_cap) return true;
+    cap = b->tex_cap ? b->tex_cap : 4096u;
+    while (cap < need) {
+        if (cap >= (uint64_t)MHGU_NVN_SCENE_SUBMISSION_MAX_BYTES) {
+            cap = need;
+            break;
+        }
+        cap *= 2u;
+    }
+    if (cap > UINT32_MAX || !sub_budget_ok_locked(b->draw_cap, cap, b->handle_bytes)) return false;
+    p = realloc(b->texs, (size_t)cap);
+    if (p == NULL) return false;
+    b->texs = p;
+    b->tex_cap = (uint32_t)cap;
+    return true;
+}
+
+static bool sub_append_draw_locked(NvnSubBuilder *b, const NvnSubDraw *d,
+                                   const mhgu_nvn_scene_texture *texs, uint32_t n) {
+    NvnSubDraw copy;
+    if (b->draw_count >= MHGU_NVN_SCENE_SUBMISSION_MAX_DRAWS) return false;
+    if (!sub_reserve_draws_locked(b, (uint32_t)sizeof *d)) return false;
+    if (n != 0u) {
+        uint32_t bytes = n * (uint32_t)sizeof(mhgu_nvn_scene_texture);
+        if (!sub_reserve_texs_locked(b, bytes)) return false;
+        memcpy(b->texs + b->tex_used, texs, (size_t)bytes);
+        b->tex_used += bytes;
+    }
+    copy = *d;
+    copy.tex_first = b->tex_count;
+    copy.tex_count = n;
+    memcpy(b->draws + b->draw_used, &copy, sizeof copy);
+    b->draw_used += (uint32_t)sizeof copy;
+    b->draw_count++;
+    b->tex_count += n;
+    return true;
+}
+
+typedef struct {
+    NvnReplayState *state;
+    NvnSubBuilder *builder;
+    uint32_t records;
+    uint64_t top_handle;
+    uint32_t top_index;
+} NvnDecodeCtx;
+
+static bool decode_read_u64(uint32_t at, uint64_t *out) {
+    return mhgu_aot_read(at, 8u, out).status == MHGU_AOT_OK;
+}
+
+static bool decode_draw(NvnDecodeCtx *ctx, bool indexed, const NvnCmdRec *rec) {
+    NvnSubDraw d;
+    mhgu_nvn_scene_vertex_state v;
+    uint64_t index_address = indexed ? rec->x[3] : 0u;
+    uint32_t index_type = indexed ? (uint32_t)rec->x[1] : 0u;
+    uint32_t texn = 0u;
+
+    memset(&d, 0, sizeof d);
+    memset(&v, 0, sizeof v);
+    d.summary.mode = (uint32_t)rec->x[0];
+    d.summary.count = (uint32_t)rec->x[2];
+    d.summary.first = indexed ? 0u : (uint32_t)rec->x[1];
+    d.summary.ib_format = index_type;
+    d.summary.ib_addr = indexed ? (uint32_t)index_address : 0u;
+    d.summary.vb_addr = (uint32_t)ctx->state->vb[0].address;
+    d.summary.streams = ctx->state->streams;
+    v.mode = d.summary.mode;
+    v.count = d.summary.count;
+    v.first = d.summary.first;
+    v.indexed = indexed ? 1u : 0u;
+    v.index_type = index_type;
+    v.index_count = indexed ? d.summary.count : 0u;
+    v.index_address = index_address;
+    v.index_resolved = vertex_index_span_resolved(index_address, index_type, v.index_count) ? 1u : 0u;
+    v.attrib_count = ctx->state->attribs;
+    memcpy(v.attrib, ctx->state->attrib, sizeof v.attrib);
+    v.stream_count = ctx->state->stream_count;
+    memcpy(v.stream, ctx->state->stream, sizeof v.stream);
+    v.vb_count = ctx->state->streams;
+    memcpy(v.vb, ctx->state->vb, sizeof v.vb);
+    for (uint32_t stage = 0; stage < NVN_TEX_STAGES; stage++) {
+        for (uint32_t slot = 0; slot < NVN_TEX_SLOTS; slot++) {
+            uint64_t handle = ctx->state->tex[stage][slot];
+            NvnTextureBinding b;
+            mhgu_nvn_scene_texture *s;
+            if (handle == 0u) continue;
+            if (texn >= NVN_TEX_BINDINGS) return false;
+            memset(&b, 0, sizeof b);
+            b.handle = handle;
+            tex_binding_resolve_locked(ctx->state->pool_handle, ctx->state->pool_guest,
+                                       ctx->state->pool_id, handle, &b);
+            s = &g_decode_tex[texn++];
+            memset(s, 0, sizeof *s);
+            s->handle = handle;
+            s->texture_tex = b.texture_tex;
+            s->texture_guest = b.texture_guest;
+            s->texture_live_id = b.texture_live_id;
+            s->view_guest = b.view_guest;
+            s->texture_va = b.texture_va;
+            s->stage = (uint8_t)stage;
+            s->index = (uint8_t)slot;
+            s->resolved = b.resolved;
+            s->view_unapplied = b.view_unapplied;
+            if (b.resolved) {
+                NvnTexture *lt = tex_of(b.texture_tex);
+                if (lt != NULL && lt->used && lt->guest == b.texture_guest) {
+                    s->texture_epoch = lt->id;
+                    s->payload_valid = lt->payload_valid && !lt->payload_write_active;
+                    s->upload_revision = s->payload_valid ? lt->upload_revision : 0u;
+                }
+            }
+        }
+    }
+    d.vertex = v;
+    d.source_handle = ctx->top_handle;
+    d.source_index = ctx->top_index;
+    return sub_append_draw_locked(ctx->builder, &d, g_decode_tex, texn);
+}
+
+static bool decode_exec(NvnDecodeCtx *ctx, uint64_t list, uint32_t depth) {
+    uint64_t p = list;
+    for (;;) {
+        NvnCmdRec rec;
+        uint64_t next;
+        if (p == 0u || p > (uint64_t)UINT32_MAX) return false;
+        if (ctx->records >= MHGU_NVN_SCENE_SUBMISSION_MAX_RECORDS) return false;
+        if (mhgu_aot_read((uint32_t)p, NVN_CMD_HEADER, &rec).status != MHGU_AOT_OK) return false;
+        if (rec.size < NVN_CMD_HEADER || (rec.size & 7u) != 0u) return false;
+        if (!guest_span((uint32_t)p, rec.size, MHGU_AOT_PERM_R)) return false;
+        next = p + rec.size;
+        if (next < p || next > (uint64_t)UINT32_MAX) return false;
+        ctx->records++;
+        switch (rec.op) {
+        case CMD_END:
+            if (rec.size != NVN_CMD_HEADER) return false;
+            return true;
+        case CMD_JUMP:
+            if (rec.size != NVN_CMD_HEADER || rec.x[0] == 0u || rec.x[0] > (uint64_t)UINT32_MAX) return false;
+            p = rec.x[0];
+            continue;
+        case CMD_CALL: {
+            uint64_t n = rec.x[0];
+            if (depth >= MHGU_NVN_SCENE_SUBMISSION_CALL_DEPTH) return false;
+            if (n > (UINT32_MAX - NVN_CMD_HEADER) / 8u) return false;
+            if (rec.size != NVN_CMD_HEADER + n * 8u) return false;
+            for (uint64_t i = 0; i < n; i++) {
+                uint64_t h;
+                if (!decode_read_u64((uint32_t)(p + NVN_CMD_HEADER + i * 8u), &h)) return false;
+                if (h == 0u || !decode_exec(ctx, h, depth + 1u)) return false;
+            }
+            break;
+        }
+        case CMD_BARRIER:
+            if (rec.size != NVN_CMD_HEADER) return false;
+            break;
+        case CMD_BIND_PROGRAM:
+            if (rec.size != NVN_CMD_HEADER) return false;
+            ctx->state->program = (uint32_t)rec.x[0];
+            ctx->state->stage_mask = (uint32_t)rec.x[1];
+            break;
+        case CMD_SET_TEXTURE_POOL: {
+            uint32_t pool_guest = (uint32_t)rec.x[0];
+            if (rec.size != NVN_CMD_HEADER) return false;
+            ctx->state->pool_guest = pool_guest;
+            ctx->state->pool_handle = 0u;
+            ctx->state->pool_id = 0u;
+            if (pool_guest != 0u) {
+                uint32_t handle;
+                NvnTexPool *tp;
+                if (!guest_u32(pool_guest, &handle)) return false;
+                tp = texpool_of(handle);
+                ctx->state->pool_handle = handle;
+                if (tp != NULL && tp->used && tp->guest == pool_guest) ctx->state->pool_id = tp->id;
+            }
+            break;
+        }
+        case CMD_BIND_TEXTURES: {
+            uint32_t stage = (uint32_t)rec.x[0], first = (uint32_t)rec.x[1], n = (uint32_t)rec.x[2];
+            if (stage >= NVN_TEX_STAGES || n > NVN_TEX_SLOTS || first > NVN_TEX_SLOTS - n) return false;
+            if (rec.size != NVN_CMD_HEADER + (uint64_t)n * 8u) return false;
+            for (uint32_t i = 0; i < n; i++) {
+                uint64_t h;
+                if (!decode_read_u64((uint32_t)(p + NVN_CMD_HEADER + i * 8u), &h)) return false;
+                ctx->state->tex[stage][first + i] = h;
+            }
+            break;
+        }
+        case CMD_BIND_VERTEX_BUFFERS: {
+            uint32_t first = (uint32_t)rec.x[0], n = (uint32_t)rec.x[1];
+            uint64_t raw[2u * NVN_MAX_VSTREAMS];
+            if (n > NVN_MAX_VSTREAMS || first > NVN_MAX_VSTREAMS - n) return false;
+            if (rec.size != NVN_CMD_HEADER + (uint64_t)n * 16u) return false;
+            if (n != 0u && mhgu_aot_read((uint32_t)p + NVN_CMD_HEADER, n * 16u, raw).status != MHGU_AOT_OK)
+                return false;
+            for (uint32_t i = 0; i < n; i++) {
+                mhgu_nvn_scene_vertex_buffer *vb = &ctx->state->vb[first + i];
+                vb->address = raw[2u * i];
+                vb->size = raw[2u * i + 1u];
+                vb->resolved = vertex_span_resolved(vb->address, vb->size) ? 1u : 0u;
+                vb->reserved = 0u;
+            }
+            if (n != 0u && first + n > ctx->state->streams) ctx->state->streams = first + n;
+            break;
+        }
+        case CMD_BIND_VERTEX_ATTRIB: {
+            uint32_t n = (uint32_t)rec.x[0];
+            uint32_t expected;
+            if (n > NVN_MAX_VSTREAMS) return false;
+            expected = NVN_CMD_HEADER + ((n * 4u + 7u) & ~7u);
+            if (rec.size != expected) return false;
+            if (n != 0u && mhgu_aot_read((uint32_t)p + NVN_CMD_HEADER, n * 4u, ctx->state->attrib).status !=
+                               MHGU_AOT_OK)
+                return false;
+            for (uint32_t i = n; i < NVN_MAX_VSTREAMS; i++) ctx->state->attrib[i] = 0u;
+            ctx->state->attribs = n;
+            break;
+        }
+        case CMD_BIND_VERTEX_STREAM: {
+            uint32_t n = (uint32_t)rec.x[0];
+            if (n > NVN_MAX_VSTREAMS || rec.size != NVN_CMD_HEADER + (uint64_t)n * 8u) return false;
+            if (n != 0u && mhgu_aot_read((uint32_t)p + NVN_CMD_HEADER, n * 8u, ctx->state->stream).status !=
+                               MHGU_AOT_OK)
+                return false;
+            for (uint32_t i = n; i < NVN_MAX_VSTREAMS; i++) {
+                ctx->state->stream[i].stride = 0u;
+                ctx->state->stream[i].divisor = 0u;
+            }
+            ctx->state->stream_count = n;
+            break;
+        }
+        case CMD_SET_VIEWPORTS: {
+            uint32_t first = (uint32_t)rec.x[0], n = (uint32_t)rec.x[1];
+            if (n > 16u || first > 16u - n) return false;
+            if (rec.size != NVN_CMD_HEADER + (uint64_t)n * 16u) return false;
+            if (n != 0u && mhgu_aot_read((uint32_t)p + NVN_CMD_HEADER, n * 16u,
+                                         &ctx->state->viewport[first][0]).status != MHGU_AOT_OK)
+                return false;
+            break;
+        }
+        case CMD_SET_SCISSORS: {
+            uint32_t first = (uint32_t)rec.x[0], n = (uint32_t)rec.x[1];
+            if (n > 16u || first > 16u - n) return false;
+            if (rec.size != NVN_CMD_HEADER + (uint64_t)n * 16u) return false;
+            if (n != 0u && mhgu_aot_read((uint32_t)p + NVN_CMD_HEADER, n * 16u,
+                                         &ctx->state->scissor[first][0]).status != MHGU_AOT_OK)
+                return false;
+            break;
+        }
+        case CMD_DRAW_ARRAYS:
+            // The 28-byte scene summary has no base-instance/instance-count fields.  This port records the
+            // non-instanced form only; anything else is unsupported and fails the whole submission.
+            if (rec.size != NVN_CMD_HEADER || rec.x[3] != 0u || rec.x[4] != 1u ||
+                !decode_draw(ctx, false, &rec))
+                return false;
+            break;
+        case CMD_DRAW_ELEMENTS:
+            // Same rule for base vertex / base instance / instance count.
+            if (rec.size != NVN_CMD_HEADER || rec.x[4] != 0u || rec.x[5] != 0u || rec.x[6] != 1u ||
+                !decode_draw(ctx, true, &rec))
+                return false;
+            break;
+        default:
+            return false;  // source-defined but not represented here: the whole submission is INCOMPLETE
+        }
+        p = next;
+    }
+}
+
+static void sub_builder_free(NvnSubBuilder *b) {
+    free(b->draws);
+    free(b->texs);
+    memset(b, 0, sizeof *b);
+}
+
+static bool sub_seq_status_locked(uint64_t seq, mhgu_nvn_scene_status *status) {
+    uint64_t newest = g_sub_newest, oldest;
+    if (newest == 0u) {
+        *status = MHGU_NVN_SCENE_NOT_READY;
+        return false;
+    }
+    oldest = newest >= MHGU_NVN_SCENE_SUBMISSION_SLOTS
+                 ? newest - (MHGU_NVN_SCENE_SUBMISSION_SLOTS - 1u)
+                 : 1u;
+    if (seq < oldest) {
+        *status = MHGU_NVN_SCENE_OVERWRITTEN;
+        return false;
+    }
+    if (seq > newest) {
+        *status = MHGU_NVN_SCENE_NOT_READY;
+        return false;
+    }
+    return true;
+}
+
+static NvnSubSlot *sub_slot_locked(uint64_t seq) {
+    for (uint32_t i = 0; i < MHGU_NVN_SCENE_SUBMISSION_SLOTS; i++)
+        if (g_sub_slots[i].used && g_sub_slots[i].seq == seq) return &g_sub_slots[i];
+    return NULL;
+}
+
+mhgu_nvn_scene_status mhgu_nvn_scene_decode_submission(uint32_t queue_guest, uint32_t count,
+                                                       uint32_t handles_guest,
+                                                       uint64_t *submission_seq) {
+    NvnSubBuilder b;
+    NvnReplayState work;
+    NvnDecodeCtx ctx;
+    uint64_t *handles = NULL;
+    uint8_t *block = NULL;
+    uint64_t seq, final_bytes;
+    uint32_t i;
+    mhgu_nvn_scene_status status = MHGU_NVN_SCENE_INCOMPLETE;
+
+    if (submission_seq == NULL) return MHGU_NVN_SCENE_INVALID;
+    *submission_seq = 0u;
+    if (count != 0u && handles_guest == 0u) return MHGU_NVN_SCENE_INVALID;
+    if (count > MHGU_NVN_SCENE_SUBMISSION_MAX_BYTES / 8u) return MHGU_NVN_SCENE_INCOMPLETE;
+    memset(&b, 0, sizeof b);
+    pthread_mutex_lock(&g_lock);
+    if (count != 0u) {
+        b.handle_bytes = count * 8u;
+        if (!sub_budget_ok_locked(0u, 0u, b.handle_bytes)) goto fail;
+        handles = malloc(b.handle_bytes);
+        if (handles == NULL) goto fail;
+        if (mhgu_aot_read(handles_guest, b.handle_bytes, handles).status != MHGU_AOT_OK) goto fail;
+    }
+    work = g_replay;
+    ctx.state = &work;
+    ctx.builder = &b;
+    ctx.records = 0u;
+    for (i = 0; i < count; i++) {
+        if (handles[i] == 0u) goto fail;
+        ctx.top_handle = handles[i];
+        ctx.top_index = i;
+        if (!decode_exec(&ctx, handles[i], 0u)) goto fail;
+    }
+    seq = g_sub_next_seq ? g_sub_next_seq : 1u;
+    if (seq == UINT64_MAX) goto fail;
+    {
+        uint32_t header_size = (uint32_t)sizeof(NvnSubHeader);
+        uint32_t draws_offset = (header_size + 7u) & ~7u;
+        uint32_t textures_offset = draws_offset + b.draw_used;
+        NvnSubHeader *h;
+        final_bytes = (uint64_t)textures_offset + b.tex_used;
+        if (final_bytes > MHGU_NVN_SCENE_SUBMISSION_MAX_BYTES || final_bytes > UINT32_MAX) goto fail;
+        if (!sub_budget_ok_locked((uint64_t)b.draw_cap + b.tex_cap + final_bytes, 0u, b.handle_bytes))
+            goto fail;
+        block = malloc((size_t)final_bytes);
+        if (block == NULL) goto fail;
+        memset(block, 0, (size_t)final_bytes);
+        h = (NvnSubHeader *)block;
+        h->info.seq = seq;
+        h->info.guest_handles = count ? handles_guest : 0u;
+        h->info.retained_bytes = final_bytes;
+        h->info.queue_guest = queue_guest;
+        h->info.handle_count = count;
+        h->info.draw_count = b.draw_count;
+        h->info.record_count = ctx.records;
+        h->info.texture_count = b.tex_count;
+        h->info.complete = 1u;
+        h->draws_offset = draws_offset;
+        h->textures_offset = textures_offset;
+        if (b.draw_used != 0u) memcpy(block + draws_offset, b.draws, b.draw_used);
+        if (b.tex_used != 0u) memcpy(block + textures_offset, b.texs, b.tex_used);
+    }
+    {
+        uint32_t slot = (uint32_t)((seq - 1u) % MHGU_NVN_SCENE_SUBMISSION_SLOTS);
+        NvnSubSlot *s = &g_sub_slots[slot];
+        if (s->used) {
+            if (g_sub_retained_bytes >= s->bytes)
+                g_sub_retained_bytes -= s->bytes;
+            else
+                g_sub_retained_bytes = 0u;
+            free(s->block);
+            s->used = false;
+            s->seq = 0u;
+            s->block = NULL;
+            s->bytes = 0u;
+        }
+        s->used = true;
+        s->seq = seq;
+        s->block = block;
+        s->bytes = final_bytes;
+        g_sub_retained_bytes += final_bytes;
+        g_sub_newest = seq;
+        g_sub_next_seq = seq + 1u;
+        *submission_seq = seq;
+    }
+    g_replay = work;
+    free(handles);
+    sub_builder_free(&b);
+    pthread_mutex_unlock(&g_lock);
+    return MHGU_NVN_SCENE_OK;
+
+fail:
+    free(block);
+    free(handles);
+    sub_builder_free(&b);
+    pthread_mutex_unlock(&g_lock);
+    *submission_seq = 0u;
+    return status;
+}
+
+mhgu_nvn_scene_status mhgu_nvn_scene_get_submission_bounds(mhgu_nvn_scene_submission_bounds *out) {
+    uint64_t newest, oldest;
+    uint32_t count;
+    if (out == NULL) return MHGU_NVN_SCENE_INVALID;
+    pthread_mutex_lock(&g_lock);
+    newest = g_sub_newest;
+    if (newest == 0u) {
+        oldest = 0u;
+        count = 0u;
+    } else {
+        count = newest >= MHGU_NVN_SCENE_SUBMISSION_SLOTS ? MHGU_NVN_SCENE_SUBMISSION_SLOTS : (uint32_t)newest;
+        oldest = newest - (count - 1u);
+    }
+    pthread_mutex_unlock(&g_lock);
+    out->has_submissions = newest != 0u;
+    out->oldest_seq = oldest;
+    out->newest_seq = newest;
+    out->submission_count = count;
+    return MHGU_NVN_SCENE_OK;
+}
+
+mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_info(uint64_t submission_seq,
+                                                          mhgu_nvn_scene_submission_info *out) {
+    mhgu_nvn_scene_status status;
+    NvnSubSlot *s;
+    if (out == NULL) return MHGU_NVN_SCENE_INVALID;
+    pthread_mutex_lock(&g_lock);
+    if (!sub_seq_status_locked(submission_seq, &status)) {
+        pthread_mutex_unlock(&g_lock);
+        return status;
+    }
+    s = sub_slot_locked(submission_seq);
+    if (s == NULL) {
+        pthread_mutex_unlock(&g_lock);
+        return MHGU_NVN_SCENE_INVALID;
+    }
+    *out = ((NvnSubHeader *)s->block)->info;
+    pthread_mutex_unlock(&g_lock);
+    return MHGU_NVN_SCENE_OK;
+}
+
+mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_draw(
+    uint64_t submission_seq, uint32_t draw_ordinal, mhgu_nvn_scene_draw *summary_out,
+    mhgu_nvn_scene_vertex_state *vertex_out, mhgu_nvn_scene_texture *textures_out, uint32_t capacity,
+    uint32_t *required_out) {
+    mhgu_nvn_scene_status status;
+    NvnSubSlot *s;
+    NvnSubHeader *h;
+    NvnSubDraw *d;
+    if (required_out == NULL) return MHGU_NVN_SCENE_INVALID;
+    *required_out = 0u;
+    if (summary_out == NULL || vertex_out == NULL || (capacity != 0u && textures_out == NULL))
+        return MHGU_NVN_SCENE_INVALID;
+    pthread_mutex_lock(&g_lock);
+    if (!sub_seq_status_locked(submission_seq, &status)) {
+        pthread_mutex_unlock(&g_lock);
+        return status;
+    }
+    s = sub_slot_locked(submission_seq);
+    if (s == NULL) {
+        pthread_mutex_unlock(&g_lock);
+        return MHGU_NVN_SCENE_INVALID;
+    }
+    h = (NvnSubHeader *)s->block;
+    if (draw_ordinal >= h->info.draw_count) {
+        pthread_mutex_unlock(&g_lock);
+        return MHGU_NVN_SCENE_INVALID;
+    }
+    d = (NvnSubDraw *)(s->block + h->draws_offset) + draw_ordinal;
+    *required_out = d->tex_count;
+    if (capacity < d->tex_count) {
+        pthread_mutex_unlock(&g_lock);
+        return MHGU_NVN_SCENE_CAPACITY;
+    }
+    *summary_out = d->summary;
+    *vertex_out = d->vertex;
+    if (d->tex_count != 0u)
+        memcpy(textures_out,
+               s->block + h->textures_offset + (size_t)d->tex_first * sizeof(mhgu_nvn_scene_texture),
+               (size_t)d->tex_count * sizeof(mhgu_nvn_scene_texture));
+    pthread_mutex_unlock(&g_lock);
+    return MHGU_NVN_SCENE_OK;
+}
+
+mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_draw_source(uint64_t submission_seq,
+                                                                 uint32_t draw_ordinal,
+                                                                 uint64_t *handle_out,
+                                                                 uint32_t *index_out) {
+    mhgu_nvn_scene_status status;
+    NvnSubSlot *s;
+    NvnSubHeader *h;
+    NvnSubDraw *d;
+    if (handle_out == NULL || index_out == NULL) return MHGU_NVN_SCENE_INVALID;
+    pthread_mutex_lock(&g_lock);
+    if (!sub_seq_status_locked(submission_seq, &status)) {
+        pthread_mutex_unlock(&g_lock);
+        return status;
+    }
+    s = sub_slot_locked(submission_seq);
+    if (s == NULL) {
+        pthread_mutex_unlock(&g_lock);
+        return MHGU_NVN_SCENE_INVALID;
+    }
+    h = (NvnSubHeader *)s->block;
+    if (draw_ordinal >= h->info.draw_count) {
+        pthread_mutex_unlock(&g_lock);
+        return MHGU_NVN_SCENE_INVALID;
+    }
+    d = (NvnSubDraw *)(s->block + h->draws_offset) + draw_ordinal;
+    *handle_out = d->source_handle;
+    *index_out = d->source_index;
+    pthread_mutex_unlock(&g_lock);
+    return MHGU_NVN_SCENE_OK;
 }
 
 // ---- native scene capture API -------------------------------------------------------------------------
 // Exported for the future native renderer and declared in nvn_scene.h.  These are the real readers of the
 // draw ring, so the ring arrays are live read/write state in a non-LTO whole-archive build; this is not a
-// static getter and it relies on no LOG/volatile/used-attribute crutch.  Both functions copy under g_lock and
-// never hand out a pointer into the mutable ring.  No blocking wait, timer or thread is introduced.
+// static getter and it relies on no LOG/volatile/used-attribute crutch.  Every reader copies under g_lock and
+// never hands out a pointer into the mutable ring.  No blocking wait, timer or thread is introduced.
 mhgu_nvn_scene_status mhgu_nvn_scene_get_bounds(mhgu_nvn_scene_bounds *out) {
     uint64_t newest, oldest;
     uint32_t count;
@@ -3267,6 +4747,74 @@ mhgu_nvn_scene_status mhgu_nvn_scene_read_draw(uint64_t requested_seq,
     return status;
 }
 
+// Reads the vertex state committed with this sequence.  The slot is selected and its stamp checked under the
+// same lock as the producer; no field of *out is touched unless the whole record is copied.
+mhgu_nvn_scene_status mhgu_nvn_scene_read_vertex_state(uint64_t requested_seq,
+                                                       mhgu_nvn_scene_vertex_state *out) {
+    uint64_t newest, oldest, slot;
+    mhgu_nvn_scene_status status;
+
+    if (out == NULL) return MHGU_NVN_SCENE_INVALID;
+    pthread_mutex_lock(&g_lock);
+    newest = g_draw_seq_newest;
+    if (newest == 0u) {
+        status = MHGU_NVN_SCENE_NOT_READY;
+    } else {
+        oldest = newest >= (uint64_t)NVN_DRAW_RING ? newest - (uint64_t)(NVN_DRAW_RING - 1u) : 1u;
+        if (requested_seq < oldest) {
+            status = MHGU_NVN_SCENE_OVERWRITTEN;
+        } else if (requested_seq > newest) {
+            status = MHGU_NVN_SCENE_NOT_READY;
+        } else {
+            slot = (requested_seq - 1u) % (uint64_t)NVN_DRAW_RING;
+            if (g_draw_seq_ring[slot] != requested_seq) {
+                status = MHGU_NVN_SCENE_INVALID;
+            } else {
+                *out = g_draw_vertex_ring[slot];
+                status = MHGU_NVN_SCENE_OK;
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    return status;
+}
+
+// The one validated payload helper both readers use.  It checks this snapshot's epoch/revision against the
+// live texture and copies under the caller's g_lock; a newer payload is never substituted.  On CAPACITY only
+// required_out is written; on success the full payload and metadata are written together.
+static mhgu_nvn_scene_status texture_snapshot_payload_locked(
+    const mhgu_nvn_scene_texture *snap, mhgu_nvn_scene_texture_payload_info *info_out, void *dst,
+    uint64_t capacity, uint64_t *required_out) {
+    NvnTexture *t;
+    mhgu_nvn_scene_texture_payload_info info;
+    *required_out = 0u;
+    if (!snap->resolved || snap->view_unapplied || snap->view_guest != 0u)
+        return MHGU_NVN_SCENE_UNSUPPORTED;
+    if (!snap->payload_valid || snap->upload_revision == 0u || snap->texture_epoch == 0u)
+        return MHGU_NVN_SCENE_STALE_TEXTURE;
+    t = tex_of(snap->texture_tex);
+    if (t == NULL || !t->used || t->guest != snap->texture_guest || t->id != snap->texture_epoch ||
+        !texture_parent_live_locked(t, NULL) || !t->payload_valid || t->payload_write_active ||
+        t->upload_revision != snap->upload_revision || t->payload == NULL || t->payload_bytes == 0u)
+        return MHGU_NVN_SCENE_STALE_TEXTURE;
+    info.format = t->format;
+    info.width = t->width;
+    info.height = t->height;
+    info.row_stride = t->payload_rowstride;
+    info.bytes = t->payload_bytes;
+    info.texture_epoch = t->id;
+    info.upload_revision = t->upload_revision;
+    *required_out = t->payload_bytes;
+    if (capacity < t->payload_bytes) return MHGU_NVN_SCENE_CAPACITY;
+    if (dst == NULL) {
+        *required_out = 0u;
+        return MHGU_NVN_SCENE_INVALID;
+    }
+    memcpy(dst, t->payload, (size_t)t->payload_bytes);
+    *info_out = info;
+    return MHGU_NVN_SCENE_OK;
+}
+
 // Reads one captured linear WriteTexels payload.  The snapshot's epoch/revision and the live texture's parent
 // lifetime are checked under the same lock as the byte copy; a mismatch is STALE_TEXTURE, never a fallback to
 // the newest bytes.  A view-bearing or unresolved binding is UNSUPPORTED.  On CAPACITY only required_out is
@@ -3276,9 +4824,7 @@ mhgu_nvn_scene_status mhgu_nvn_scene_read_texture_payload(
     void *dst, uint64_t capacity, uint64_t *required_out) {
     uint64_t newest, oldest, slot;
     mhgu_nvn_scene_status status;
-    mhgu_nvn_scene_texture_payload_info info;
     const mhgu_nvn_scene_texture *snap;
-    NvnTexture *t;
 
     if (info_out == NULL || required_out == NULL) return MHGU_NVN_SCENE_INVALID;
     *required_out = 0u;
@@ -3298,43 +4844,47 @@ mhgu_nvn_scene_status mhgu_nvn_scene_read_texture_payload(
                 status = MHGU_NVN_SCENE_INVALID;
             } else {
                 snap = &g_draw_tex_ring[slot][texture_index];
-                if (!snap->resolved || snap->view_unapplied || snap->view_guest != 0u) {
-                    status = MHGU_NVN_SCENE_UNSUPPORTED;
-                } else if (!snap->payload_valid || snap->upload_revision == 0u ||
-                           snap->texture_epoch == 0u) {
-                    status = MHGU_NVN_SCENE_STALE_TEXTURE;
-                } else {
-                    t = tex_of(snap->texture_tex);
-                    if (t == NULL || !t->used || t->guest != snap->texture_guest ||
-                        t->id != snap->texture_epoch || !texture_parent_live_locked(t, NULL) ||
-                        !t->payload_valid || t->payload_write_active ||
-                        t->upload_revision != snap->upload_revision || t->payload == NULL ||
-                        t->payload_bytes == 0u) {
-                        status = MHGU_NVN_SCENE_STALE_TEXTURE;
-                    } else {
-                        info.format = t->format;
-                        info.width = t->width;
-                        info.height = t->height;
-                        info.row_stride = t->payload_rowstride;
-                        info.bytes = t->payload_bytes;
-                        info.texture_epoch = t->id;
-                        info.upload_revision = t->upload_revision;
-                        *required_out = t->payload_bytes;
-                        if (capacity < t->payload_bytes) {
-                            status = MHGU_NVN_SCENE_CAPACITY;
-                        } else if (dst == NULL) {
-                            *required_out = 0u;
-                            status = MHGU_NVN_SCENE_INVALID;
-                        } else {
-                            memcpy(dst, t->payload, (size_t)t->payload_bytes);
-                            *info_out = info;
-                            status = MHGU_NVN_SCENE_OK;
-                        }
-                    }
-                }
+                status = texture_snapshot_payload_locked(snap, info_out, dst, capacity, required_out);
             }
         }
     }
+    pthread_mutex_unlock(&g_lock);
+    return status;
+}
+
+mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_texture_payload(
+    uint64_t submission_seq, uint32_t draw_ordinal, uint32_t texture_ordinal,
+    mhgu_nvn_scene_texture_payload_info *info_out, void *dst, uint64_t capacity, uint64_t *required_out) {
+    mhgu_nvn_scene_status status;
+    NvnSubSlot *s;
+    NvnSubHeader *h;
+    NvnSubDraw *d;
+    const mhgu_nvn_scene_texture *snap;
+
+    if (info_out == NULL || required_out == NULL) return MHGU_NVN_SCENE_INVALID;
+    *required_out = 0u;
+    pthread_mutex_lock(&g_lock);
+    if (!sub_seq_status_locked(submission_seq, &status)) {
+        pthread_mutex_unlock(&g_lock);
+        return status;
+    }
+    s = sub_slot_locked(submission_seq);
+    if (s == NULL) {
+        pthread_mutex_unlock(&g_lock);
+        return MHGU_NVN_SCENE_INVALID;
+    }
+    h = (NvnSubHeader *)s->block;
+    if (draw_ordinal >= h->info.draw_count) {
+        pthread_mutex_unlock(&g_lock);
+        return MHGU_NVN_SCENE_INVALID;
+    }
+    d = (NvnSubDraw *)(s->block + h->draws_offset) + draw_ordinal;
+    if (texture_ordinal >= d->tex_count) {
+        pthread_mutex_unlock(&g_lock);
+        return MHGU_NVN_SCENE_INVALID;
+    }
+    snap = (const mhgu_nvn_scene_texture *)(s->block + h->textures_offset) + d->tex_first + texture_ordinal;
+    status = texture_snapshot_payload_locked(snap, info_out, dst, capacity, required_out);
     pthread_mutex_unlock(&g_lock);
     return status;
 }
