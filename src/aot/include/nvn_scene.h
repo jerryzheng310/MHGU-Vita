@@ -249,3 +249,110 @@ mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_draw_source(uint64_t submis
 mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_texture_payload(
     uint64_t submission_seq, uint32_t draw_ordinal, uint32_t texture_ordinal,
     mhgu_nvn_scene_texture_payload_info *info_out, void *dst, uint64_t capacity, uint64_t *required_out);
+
+// ---- ordered scene actions and their execution-time pipeline snapshots -----------------------------------
+// The submission packets above keep the old Draw ABI exactly (28-byte summary, 632-byte vertex state, 56-byte
+// texture entry, 56-byte submission info).  This section is additive: every executed Draw, ColorClear and
+// DepthStencilClear record gets one action in the real order the decoder executed it, and a Draw action carries
+// the ordinal of the matching mhgu_nvn_scene_read_submission_draw packet.  Clear actions create no vertex state
+// and no UBO copy; they carry only the one render target they actually touched and the raw clear words.  Neither
+// order, target identity, nor uniform bytes are inferred from a backbuffer, a movie frame or the diagnostic
+// 64-slot ring.
+//
+// A render-target entry exists only for a non-NULL source target (colors 0..7, depth index 8), so an action
+// never carries a fabricated zero target.  `guest` is the source NVNtexture* identity; `texture`/`texture_epoch`
+// are the live host table handle and lifetime id proved at execution, and `format/width/height/depth/levels/
+// samples` are copied from that live host record only.  When the object cannot be proved live at execution,
+// `resolved` is 0 and `texture`/`texture_epoch` are 0: a native consumer must treat `guest` as the captured
+// source identity and must not bind a slot that has since been reused.  No guest private padding and no 28-byte
+// host NvnTextureView layout is read; a non-NULL view is refused at record time instead.
+//
+// A uniform entry exists only for a (stage 0..5, slot 0..17) range that was active at that Draw.  The bytes are
+// copied from the guest range while the Draw record is decoded into the same owned submission block, with the
+// exact source address/size kept; a zero range is unbound and is not replaced by zero-filled data.  A range
+// that vanished, cannot be read, or would exceed the 8 MiB real owned-byte budget fails the whole submission
+// with MHGU_NVN_SCENE_INCOMPLETE rather than being truncated.  The payload reader below copies from that frozen
+// per-action copy, never from later guest memory and never through a native pointer.
+//
+// The 2048-action cap is a local transport policy, not an NVN SDK limit.  The existing 65536-record/1024-draw/
+// 2-submission/8 MiB caps are unchanged, and every action, target, uniform descriptor and uniform byte is part
+// of the same real malloc accounting and the same atomic publish.
+#define MHGU_NVN_SCENE_SUBMISSION_MAX_ACTIONS 2048u
+#define MHGU_NVN_SCENE_PIPELINE_STAGES 6u   // reference objects.c stage_mask: 1u << stage, stages 0..5
+#define MHGU_NVN_SCENE_UNIFORM_STAGES 6u    // reference exec.c:694 ubuf[6][18]
+#define MHGU_NVN_SCENE_UNIFORM_SLOTS 18u
+#define MHGU_NVN_SCENE_RT_COLORS 8u
+
+#define MHGU_NVN_SCENE_ACTION_DRAW 0u
+#define MHGU_NVN_SCENE_ACTION_CLEAR_COLOR 1u
+#define MHGU_NVN_SCENE_ACTION_CLEAR_DEPTH_STENCIL 2u
+
+// One compact non-NULL render target as it stood when the action executed.  `index` is 0..7 for a colour
+// attachment and 8 for depth.  `texture`/`texture_epoch` are a captured host identity, not a promise that the
+// object is still live; compare both against the live table before binding, and never bind on identity alone.
+typedef struct {
+    uint32_t index, guest;
+    uint32_t texture;
+    uint32_t format, width, height, depth, levels, samples;
+    uint32_t resolved, reserved;
+    uint64_t texture_epoch;
+} mhgu_nvn_scene_render_target;
+
+// One active uniform range and the exact byte count frozen with this action.  `bytes_valid` is 1 for an entry
+// this reader can copy; `address`/`size` are the raw source NVNbufferRange (64-bit, never truncated), and
+// `bytes` equals `size`.  Unbound slots are absent, not zero-filled.
+typedef struct {
+    uint32_t stage, slot;
+    uint32_t bytes_valid, reserved;
+    uint64_t address, size;
+    uint64_t bytes;
+} mhgu_nvn_scene_uniform;
+
+// One executed scene action.  `draw_ordinal` is meaningful only for MHGU_NVN_SCENE_ACTION_DRAW and indexes
+// mhgu_nvn_scene_read_submission_draw.  `target_count`/`uniform_count` size the compact arrays returned by the
+// readers below.  `source_handle`/`source_index` are the top-level submitted 8-byte handle and its index (also
+// for callee actions); `source_address` is the guest address of the actual CmdRec and `source_depth` is its CALL
+// depth.  Program refs are the raw guest program identities (0 = no binding for that stage) and program_mask is
+// the mask the guest passed to BindProgram; no host program lifetime or monotonic id is invented.
+// viewport/scissor are index 0 with their "set" flags.  Clear actions use clear_index/clear_mask/clear_mode
+// (0 float, 1 int, 2 uint), the four raw colour words, and the raw float depth bits plus its masks; a Draw
+// action leaves those fields zero and carries a draw ordinal instead.
+typedef struct {
+    uint32_t kind, draw_ordinal, target_count, uniform_count;
+    uint64_t source_handle;
+    uint32_t source_index, source_depth, source_address, reserved;
+    uint32_t program_ref[MHGU_NVN_SCENE_PIPELINE_STAGES];
+    uint32_t program_mask[MHGU_NVN_SCENE_PIPELINE_STAGES];
+    float viewport[4];
+    int32_t scissor[4];
+    uint32_t viewport_set, scissor_set;
+    uint32_t clear_index, clear_mask, clear_mode;
+    uint32_t color[4];
+    uint32_t depth_bits, depth_mask, stencil, stencil_mask;
+    uint32_t reserved2[4];
+} mhgu_nvn_scene_action;
+
+// Returns the exact action count of one published submission.  The old 56-byte submission info is unchanged.
+mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_action_count(uint64_t submission_seq,
+                                                                  uint32_t *action_count_out);
+
+// Reads one action's fixed snapshot and its compact non-NULL render targets.  On CAPACITY only required_out
+// (the target count) is written and neither action nor targets is touched; on any other failure nothing is
+// written.  capacity is the number of mhgu_nvn_scene_render_target entries writable at targets_out; targets_out
+// may be NULL only when capacity is 0.  All copies happen under the decoder lock and no pointer escapes.
+mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_action(
+    uint64_t submission_seq, uint32_t action_ordinal, mhgu_nvn_scene_action *out,
+    mhgu_nvn_scene_render_target *targets_out, uint32_t capacity, uint32_t *required_out);
+
+// Reads the action's compact active uniform descriptors.  On CAPACITY only required_out is written; on success
+// the descriptors are copied.  Membership is exactly the (stage,slot) set the Draw saw.
+mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_action_uniforms(
+    uint64_t submission_seq, uint32_t action_ordinal, mhgu_nvn_scene_uniform *out, uint32_t capacity,
+    uint32_t *required_out);
+
+// Copies one frozen uniform payload by the action's (stage,slot).  An action without that active binding is
+// MHGU_NVN_SCENE_UNSUPPORTED.  required_out is the exact byte count; on CAPACITY it is the only field written,
+// and no partial copy is made.  dst is a native host buffer, never a guest or native-object pointer.
+mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_uniform_payload(
+    uint64_t submission_seq, uint32_t action_ordinal, uint32_t stage, uint32_t slot,
+    void *dst, uint64_t capacity, uint64_t *required_out);
