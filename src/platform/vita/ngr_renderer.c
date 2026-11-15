@@ -1,10 +1,13 @@
-/* Native-only GXM colour-clear consumer; see ngr_renderer.h for the contract.
+/* Native-only GXM colour-clear + frozen XYUV Draw consumer; see ngr_renderer.h.
  *
  * This file intentionally consumes the public decoded-submission reader rather
  * than the diagnostic ring.  It creates its own GXM objects; it never copies the
  * debug-ui/calibration/AVC GXP or fixed scene resources, never presents, never
  * transfers pixels back, and never claims an original program is native-ready.
+ * The XYUV VS/FS GXP are this project's own read-only ngr_xyuv_{v,f}.cg build
+ * products; no shader is compiled on the device.
  */
+#include <math.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -24,6 +27,7 @@
  * contract is the two aligned byte arrays plus their real sizes; no GXP bytes
  * are authored here.  The parent creates this header before the SDK compile. */
 #include "shaders/ngr_clear_gxp.h"
+#include "shaders/ngr_xyuv_gxp.h"
 
 extern void mhgu_aot_log_line(const char *line);
 
@@ -33,6 +37,10 @@ extern void mhgu_aot_log_line(const char *line);
 #define NGR_INDEX_OFFSET 64u
 #define NGR_CDRAM_GRAN 0x40000u
 #define NGR_TARGET_LIMIT 4096u
+#define NGR_U16_INDEX_LIMIT 64000u /* gxm.h:931: INDEX_16BIT values must be lower than 64000 */
+
+#define NGR_PLAN_CLEAR 0u
+#define NGR_PLAN_DRAW 1u
 
 typedef struct NgrBlock {
     void *base;
@@ -52,7 +60,7 @@ typedef struct NgrRtSlot {
     bool ready;
     bool uncertain; /* an SDK create/destroy output is not safe to touch again */
     bool surface_ready;
-    bool cleared; /* true only after a whole-submission Finish of a real clear */
+    bool cleared; /* true only after a whole-submission Finish of a real clear/draw write */
     uint32_t texture;
     uint64_t epoch;
     uint32_t format, width, height, depth, levels, samples;
@@ -63,6 +71,7 @@ typedef struct NgrRtSlot {
 } NgrRtSlot;
 
 typedef struct NgrPlan {
+    uint32_t kind; /* NGR_PLAN_CLEAR or NGR_PLAN_DRAW */
     uint32_t clear_index;
     uint32_t format, width, height, depth, levels, samples;
     uint32_t color[4];
@@ -70,6 +79,21 @@ typedef struct NgrPlan {
     uint64_t epoch;
     uint64_t source_handle;
     uint32_t source_index, source_address;
+
+    /* Draw-only fields.  Every value is copied from the immutable published
+     * packet before the GPU; no live guest global or later packet is read. */
+    uint32_t draw_ordinal, draw_first;
+    uint32_t geom_bytes, index_bytes, tex_bytes;
+    uint32_t geom_stride, geom_off, geom_count, geom_mode;
+    uint32_t tex_width, tex_height, tex_row_stride;
+    uint32_t window_origin_mode, depth_mode;
+    uint64_t geom_span_off, index_span_off, tex_span_off;
+    mhgu_nvn_scene_texture tex;
+    mhgu_nvn_scene_sampler_profile sampler;
+    mhgu_nvn_scene_texture_layout layout;
+    SceGxmTexture tex_desc;
+    SceGxmVertexProgram *vp;
+    void *geom_dst, *index_dst, *tex_dst;
 } NgrPlan;
 
 typedef struct NgrState {
@@ -109,7 +133,28 @@ typedef struct NgrState {
     bool fp_uncertain;
     const SceGxmProgramParameter *color_param;
 
+    bool xyuv_attempted;
+    bool xyuv_ready;
+    bool xyuv_uncertain;
+    SceGxmShaderPatcherId xyuv_vs_id, xyuv_fs_id;
+    bool xyuv_vs_registered, xyuv_fs_registered;
+    bool xyuv_vs_id_known, xyuv_fs_id_known;
+    bool xyuv_vs_unregister_uncertain, xyuv_fs_unregister_uncertain;
+    SceGxmVertexProgram *xyuv_vp[NGR_XYUV_VP_VARIANTS];
+    uint32_t xyuv_vp_stride[NGR_XYUV_VP_VARIANTS];
+    uint32_t xyuv_vp_offset[NGR_XYUV_VP_VARIANTS];
+    uint32_t xyuv_vp_reg[NGR_XYUV_VP_VARIANTS];
+    uint32_t xyuv_vp_used;
+    bool xyuv_vp_uncertain[NGR_XYUV_VP_VARIANTS];
+    SceGxmFragmentProgram *xyuv_fp;
+    bool xyuv_fp_uncertain;
+    bool xyuv_fp_create_uncertain;
+    bool xyuv_vp_create_uncertain;
+    uint32_t xyuv_reg_index;
+
     NgrBlock aux, vus, fus, vert;
+    NgrBlock draw_mem;
+    bool draw_mem_uncertain;
     NgrRtSlot rts[NGR_MAX_RT_SLOTS];
     uint32_t rt_used;
     uint32_t rt_bytes_owned;
@@ -125,7 +170,9 @@ typedef struct NgrState {
 
     uint32_t last_action_count;
     uint32_t last_clear_count;
+    uint32_t last_draw_count;
     uint32_t clear_draws;
+    uint32_t draw_draws;
     uint32_t finish_count;
     uint32_t last_clear_index;
     uint32_t last_format, last_width, last_height, last_stride, last_samples;
@@ -248,6 +295,7 @@ static NgrStatus ngr_begin_submit(uint32_t queue_guest, uint64_t submission_seq)
     g.last_queue = queue_guest;
     g.last_action_count = 0u;
     g.last_clear_count = 0u;
+    g.last_draw_count = 0u;
     g.attempt_diagnostics_valid = false;
     g.origin_handle = 0u;
     g.origin_index = 0u;
@@ -547,7 +595,67 @@ static int ngr_end_scene(void) {
 
 static NgrStatus ngr_core_destroy(void) {
     bool clean = true;
+    bool xyuv_create_unknown = g.xyuv_fp_create_uncertain || g.xyuv_vp_create_uncertain;
     int rc;
+
+    /* Release the XYUV fragment program before the vertex programs it was linked
+     * against, then every variant, and only then unregister the four programs.
+     * A nonzero release rc, or an rc==0/NULL create, keeps the real root and is
+     * reported as partial; nothing is replayed. */
+    if (g.xyuv_fp != NULL) {
+        if (!g.xyuv_fp_uncertain) {
+            rc = sceGxmShaderPatcherReleaseFragmentProgram(g.patcher, g.xyuv_fp);
+            if (rc == 0) {
+                g.xyuv_fp = NULL;
+                g.xyuv_ready = false; /* released: never claim ready while variants/patcher remain */
+            } else {
+                g.xyuv_fp_uncertain = true;
+                g.last_raw = rc;
+                g.last_step = NGR_STEP_RELEASE_FP;
+                clean = false;
+            }
+        } else {
+            clean = false;
+        }
+    }
+    if (g.xyuv_fp == NULL || g.xyuv_fp_uncertain || xyuv_create_unknown)
+        g.xyuv_ready = false;
+    if (g.xyuv_fp == NULL && !g.xyuv_fp_uncertain) {
+        uint32_t i;
+        bool variants_clean = true;
+
+        for (i = 0u; i < g.xyuv_vp_used; i++) {
+            if (g.xyuv_vp[i] == NULL) {
+                if (g.xyuv_vp_uncertain[i]) variants_clean = false;
+                continue;
+            }
+            if (g.xyuv_vp_uncertain[i]) {
+                variants_clean = false;
+                continue;
+            }
+            rc = sceGxmShaderPatcherReleaseVertexProgram(g.patcher, g.xyuv_vp[i]);
+            if (rc == 0) {
+                g.xyuv_vp[i] = NULL;
+            } else {
+                g.xyuv_vp_uncertain[i] = true;
+                g.last_raw = rc;
+                g.last_step = NGR_STEP_RELEASE_VP;
+                variants_clean = false;
+            }
+        }
+        if (variants_clean) {
+            memset(g.xyuv_vp, 0, sizeof g.xyuv_vp);
+            memset(g.xyuv_vp_stride, 0, sizeof g.xyuv_vp_stride);
+            memset(g.xyuv_vp_offset, 0, sizeof g.xyuv_vp_offset);
+            memset(g.xyuv_vp_reg, 0, sizeof g.xyuv_vp_reg);
+            memset(g.xyuv_vp_uncertain, 0, sizeof g.xyuv_vp_uncertain);
+            g.xyuv_vp_used = 0u;
+        } else {
+            clean = false;
+        }
+    } else {
+        clean = false;
+    }
 
     if (g.fp != NULL) {
         if (!g.fp_uncertain) {
@@ -578,6 +686,14 @@ static NgrStatus ngr_core_destroy(void) {
         } else {
             clean = false;
         }
+    }
+    if (xyuv_create_unknown) {
+        /* An rc0/NULL or rc!=0/NULL XYUV creation may have SDK-side effects even
+         * without a returned object.  Keep the patcher, its registered programs
+         * and aux/USSE backings dependent; only independent known objects above
+         * may have been released.  No unregister/destroy/replay here. */
+        g.patcher_uncertain = true;
+        clean = false;
     }
     if (g.patcher_uncertain) {
         clean = false;
@@ -614,19 +730,59 @@ static NgrStatus ngr_core_destroy(void) {
         } else if (g.fs_registered) {
             clean = false;
         }
-        if (g.vs_unregister_uncertain || g.fs_unregister_uncertain) {
+        if (clean && g.xyuv_vs_registered && !g.xyuv_vs_unregister_uncertain) {
+            rc = sceGxmShaderPatcherUnregisterProgram(g.patcher, g.xyuv_vs_id);
+            if (rc == 0) {
+                g.xyuv_vs_registered = false;
+                g.xyuv_vs_id_known = false;
+                g.xyuv_vs_id = NULL;
+            } else {
+                g.xyuv_vs_unregister_uncertain = true;
+                g.uncertain = true;
+                g.last_raw = rc;
+                g.last_step = NGR_STEP_PROGRAM_UNREGISTER;
+                clean = false;
+            }
+        } else if (g.xyuv_vs_registered) {
             clean = false;
         }
-        if (clean && !g.vs_registered && !g.fs_registered) {
+        if (clean && g.xyuv_fs_registered && !g.xyuv_fs_unregister_uncertain) {
+            rc = sceGxmShaderPatcherUnregisterProgram(g.patcher, g.xyuv_fs_id);
+            if (rc == 0) {
+                g.xyuv_fs_registered = false;
+                g.xyuv_fs_id_known = false;
+                g.xyuv_fs_id = NULL;
+            } else {
+                g.xyuv_fs_unregister_uncertain = true;
+                g.uncertain = true;
+                g.last_raw = rc;
+                g.last_step = NGR_STEP_PROGRAM_UNREGISTER;
+                clean = false;
+            }
+        } else if (g.xyuv_fs_registered) {
+            clean = false;
+        }
+        if (g.vs_unregister_uncertain || g.fs_unregister_uncertain ||
+            g.xyuv_vs_unregister_uncertain || g.xyuv_fs_unregister_uncertain) {
+            clean = false;
+        }
+        if (clean && !g.vs_registered && !g.fs_registered && !g.xyuv_vs_registered &&
+            !g.xyuv_fs_registered) {
             rc = sceGxmShaderPatcherDestroy(g.patcher);
             if (rc == 0) {
                 g.patcher = NULL;
                 g.vs_id = NULL;
                 g.fs_id = NULL;
+                g.xyuv_vs_id = NULL;
+                g.xyuv_fs_id = NULL;
                 g.vs_registered = false;
                 g.fs_registered = false;
+                g.xyuv_vs_registered = false;
+                g.xyuv_fs_registered = false;
                 g.vs_id_known = false;
                 g.fs_id_known = false;
+                g.xyuv_vs_id_known = false;
+                g.xyuv_fs_id_known = false;
                 g.core_ready = false;
             } else {
                 g.patcher_uncertain = true;
@@ -637,13 +793,21 @@ static NgrStatus ngr_core_destroy(void) {
         } else {
             clean = false;
         }
-    } else if (g.vs_registered || g.fs_registered) {
+    } else if (g.vs_registered || g.fs_registered || g.xyuv_vs_registered ||
+               g.xyuv_fs_registered) {
         g.patcher_uncertain = true; /* no patcher pointer; retain dependent storage */
         clean = false;
     }
     if (clean) {
         g.core_ready = false;
         g.color_param = NULL;
+        g.xyuv_ready = false;
+    } else {
+        if (g.fp == NULL || g.vp == NULL || g.patcher_uncertain) {
+            g.core_ready = false;
+            g.color_param = NULL;
+        }
+        g.uncertain = true; /* actual retained/unknown root: never clear history */
     }
     return clean ? NGR_OK : NGR_STATE;
 }
@@ -852,6 +1016,190 @@ static NgrStatus ngr_core_init(void) {
     return NGR_OK;
 }
 
+static bool ngr_xyuv_sizes_ok(void) {
+    return ngr_xyuv_v_gxp_size != 0u && ngr_xyuv_f_gxp_size != 0u;
+}
+
+/* One bounded vertex-program variant cache, keyed by the source stream stride,
+ * the source attribute offset and the linked resource index.  None of these is
+ * mutable after creation, so the light clear VP (stride 16, offset 0) is never
+ * reused for a source Draw. */
+static NgrStatus ngr_xyuv_vp_get(uint32_t stride, uint32_t offset, uint32_t reg,
+                                 SceGxmVertexProgram **out) {
+    SceGxmVertexAttribute attr;
+    SceGxmVertexStream stream;
+    SceGxmVertexProgram *vp = NULL;
+    uint32_t i;
+    int rc;
+
+    if (out == NULL) return NGR_INVALID;
+    *out = NULL;
+    if (g.xyuv_fp_create_uncertain || g.xyuv_vp_create_uncertain || g.xyuv_fp_uncertain)
+        return NGR_STATE; /* a prior create/FP root is unknown: no new create or slot overwrite */
+    if (g.patcher == NULL || !g.xyuv_vs_id_known) return NGR_STATE;
+    for (i = 0u; i < g.xyuv_vp_used; i++) {
+        if (g.xyuv_vp[i] != NULL && !g.xyuv_vp_uncertain[i] &&
+            g.xyuv_vp_stride[i] == stride && g.xyuv_vp_offset[i] == offset &&
+            g.xyuv_vp_reg[i] == reg) {
+            *out = g.xyuv_vp[i];
+            return NGR_OK;
+        }
+    }
+    if (g.xyuv_vp_used >= NGR_XYUV_VP_VARIANTS) return NGR_CAPACITY;
+    memset(&attr, 0, sizeof attr);
+    attr.streamIndex = 0u;
+    attr.offset = (uint16_t)offset;
+    attr.format = SCE_GXM_ATTRIBUTE_FORMAT_F32;
+    attr.componentCount = 4u;
+    attr.regIndex = (uint16_t)reg;
+    memset(&stream, 0, sizeof stream);
+    stream.stride = (uint16_t)stride;
+    stream.indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
+    g.last_step = NGR_STEP_VP_VARIANT;
+    rc = sceGxmShaderPatcherCreateVertexProgram(g.patcher, g.xyuv_vs_id, &attr, 1u, &stream, 1u,
+                                                &vp);
+    if (rc != 0 || vp == NULL) {
+        /* A failed create, including rc==0/NULL, is an uncertain owner.  A
+         * returned pointer is retained; no retry and no replay is attempted.
+         * rc==0/NULL has no slot/root, so the private create-uncertain flag is
+         * what keeps the patcher/programs/backings dependent and unreleased. */
+        g.xyuv_uncertain = true;
+        g.xyuv_vp_create_uncertain = true;
+        g.xyuv_ready = false;
+        g.uncertain = true;
+        g.last_raw = rc;
+        g.last_step = NGR_STEP_VP_VARIANT;
+        if (vp != NULL && g.xyuv_vp_used < NGR_XYUV_VP_VARIANTS) {
+            i = g.xyuv_vp_used++;
+            g.xyuv_vp[i] = vp;
+            g.xyuv_vp_stride[i] = stride;
+            g.xyuv_vp_offset[i] = offset;
+            g.xyuv_vp_reg[i] = reg;
+            g.xyuv_vp_uncertain[i] = true;
+        }
+        return (rc == 0 && vp == NULL) ? NGR_STORAGE : NGR_SDK_ERROR;
+    }
+    i = g.xyuv_vp_used++;
+    g.xyuv_vp[i] = vp;
+    g.xyuv_vp_stride[i] = stride;
+    g.xyuv_vp_offset[i] = offset;
+    g.xyuv_vp_reg[i] = reg;
+    g.xyuv_vp_uncertain[i] = false;
+    *out = vp;
+    return NGR_OK;
+}
+
+/* Registers the frozen own GXP pair and creates the first VP variant plus the
+ * linked FP.  It runs only for a packet that actually contains a Draw, so the
+ * accepted clear-only path never depends on the XYUV programs. */
+static NgrStatus ngr_xyuv_init(uint32_t stride, uint32_t offset) {
+    const SceGxmProgram *vprog;
+    const SceGxmProgram *fprog;
+    const SceGxmProgramParameter *p;
+    SceGxmVertexProgram *base = NULL;
+    SceGxmBlendInfo blend;
+    uint32_t reg;
+    NgrStatus st;
+    int rc;
+
+    if (g.xyuv_fp_create_uncertain || g.xyuv_vp_create_uncertain)
+        return NGR_STATE; /* unknown create root outranks any ready flag */
+    if (g.xyuv_ready) return NGR_OK;
+    if (g.xyuv_attempted) return NGR_STATE;
+    if (g.patcher == NULL || !g.core_ready) return NGR_STATE;
+    g.xyuv_attempted = true;
+    g.xyuv_uncertain = true; /* no retry unless release proves a clean root */
+
+    if (!ngr_xyuv_sizes_ok()) {
+        g.last_raw = 0;
+        g.last_step = NGR_STEP_PROGRAM_CHECK;
+        return NGR_STORAGE;
+    }
+    vprog = (const SceGxmProgram *)(const void *)ngr_xyuv_v_gxp;
+    fprog = (const SceGxmProgram *)(const void *)ngr_xyuv_f_gxp;
+    rc = sceGxmProgramCheck(vprog);
+    if (rc != 0) {
+        g.last_raw = rc;
+        g.last_step = NGR_STEP_PROGRAM_CHECK;
+        return NGR_SDK_ERROR;
+    }
+    rc = sceGxmShaderPatcherRegisterProgram(g.patcher, vprog, &g.xyuv_vs_id);
+    if (rc != 0) {
+        g.last_raw = rc;
+        g.last_step = NGR_STEP_PROGRAM_REGISTER;
+        return NGR_SDK_ERROR;
+    }
+    g.xyuv_vs_registered = true;
+    g.xyuv_vs_id_known = true;
+    rc = sceGxmProgramCheck(fprog);
+    if (rc != 0) {
+        g.last_raw = rc;
+        g.last_step = NGR_STEP_PROGRAM_CHECK;
+        return NGR_SDK_ERROR;
+    }
+    rc = sceGxmShaderPatcherRegisterProgram(g.patcher, fprog, &g.xyuv_fs_id);
+    if (rc != 0) {
+        g.last_raw = rc;
+        g.last_step = NGR_STEP_PROGRAM_REGISTER;
+        return NGR_SDK_ERROR;
+    }
+    g.xyuv_fs_registered = true;
+    g.xyuv_fs_id_known = true;
+
+    p = sceGxmProgramFindParameterByName(vprog, "in_xyuv");
+    if (p == NULL || sceGxmProgramParameterGetCategory(p) != SCE_GXM_PARAMETER_CATEGORY_ATTRIBUTE ||
+        sceGxmProgramParameterGetType(p) != SCE_GXM_PARAMETER_TYPE_F32 ||
+        sceGxmProgramParameterGetComponentCount(p) != 4u) {
+        g.last_raw = 0;
+        g.last_step = NGR_STEP_PROGRAM_PARAM;
+        return NGR_INVALID;
+    }
+    reg = sceGxmProgramParameterGetResourceIndex(p);
+    if (reg > 0xFFFFu) {
+        g.last_raw = 0;
+        g.last_step = NGR_STEP_PROGRAM_PARAM;
+        return NGR_INVALID;
+    }
+    g.xyuv_reg_index = reg;
+    st = ngr_xyuv_vp_get(stride, offset, reg, &base);
+    if (st != NGR_OK || base == NULL) return (st != NGR_OK) ? st : NGR_STORAGE;
+
+    p = sceGxmProgramFindParameterByName(fprog, "source_texture");
+    if (p == NULL || sceGxmProgramParameterGetCategory(p) != SCE_GXM_PARAMETER_CATEGORY_SAMPLER ||
+        sceGxmProgramParameterGetResourceIndex(p) != 0u ||
+        sceGxmProgramParameterIsSamplerCube(p) != 0u) {
+        g.last_raw = 0;
+        g.last_step = NGR_STEP_PROGRAM_PARAM;
+        return NGR_INVALID;
+    }
+
+    memset(&blend, 0, sizeof blend);
+    blend.colorMask = SCE_GXM_COLOR_MASK_ALL;
+    blend.colorFunc = SCE_GXM_BLEND_FUNC_NONE;
+    blend.alphaFunc = SCE_GXM_BLEND_FUNC_NONE;
+    blend.colorSrc = SCE_GXM_BLEND_FACTOR_ZERO;
+    blend.colorDst = SCE_GXM_BLEND_FACTOR_ZERO;
+    blend.alphaSrc = SCE_GXM_BLEND_FACTOR_ZERO;
+    blend.alphaDst = SCE_GXM_BLEND_FACTOR_ZERO;
+    rc = sceGxmShaderPatcherCreateFragmentProgram(
+        g.patcher, g.xyuv_fs_id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, SCE_GXM_MULTISAMPLE_NONE,
+        &blend, sceGxmVertexProgramGetProgram(base), &g.xyuv_fp);
+    if (rc != 0 || g.xyuv_fp == NULL) {
+        if (rc != 0 && g.xyuv_fp != NULL) g.xyuv_fp_uncertain = true;
+        g.xyuv_fp_create_uncertain = true;
+        g.xyuv_ready = false;
+        g.uncertain = true;
+        g.last_raw = rc;
+        g.last_step = NGR_STEP_FP_CREATE;
+        return (rc == 0 && g.xyuv_fp == NULL) ? NGR_STORAGE : NGR_SDK_ERROR;
+    }
+    g.xyuv_ready = true;
+    g.xyuv_uncertain = false;
+    g.last_raw = 0;
+    g.last_step = NGR_STEP_NONE;
+    return NGR_OK;
+}
+
 static NgrStatus ngr_surface_init(NgrRtSlot *s, const NgrPlan *p) {
     SceGxmColorFormat fmt;
     unsigned int x0 = 0u, y0 = 0u, x1 = 0u, y1 = 0u;
@@ -954,6 +1302,7 @@ static NgrStatus ngr_create_rt(NgrRtSlot *s, const NgrPlan *p) {
     rc = sceGxmCreateRenderTarget(&params, &s->rt);
     if (rc != 0 || s->rt == NULL) {
         s->uncertain = true;
+        g.uncertain = true;
         g.last_raw = rc;
         g.last_step = NGR_STEP_RT_CREATE;
         return (rc == 0 && s->rt == NULL) ? NGR_STORAGE : NGR_SDK_ERROR;
@@ -976,6 +1325,11 @@ static NgrStatus ngr_prepare_rts(const NgrPlan *plans, uint32_t count) {
                 return NGR_STATE;
             }
             continue;
+        }
+        if (plans[i].kind == NGR_PLAN_DRAW) {
+            g.last_raw = 0;
+            g.last_step = NGR_STEP_PRECHECK;
+            return NGR_STATE; /* the earlier clear must have created it */
         }
         s = ngr_free_slot();
         if (s == NULL) {
@@ -1000,6 +1354,7 @@ static NgrStatus ngr_rt_destroy(NgrRtSlot *s) {
             s->rt = NULL;
         } else {
             s->uncertain = true;
+            g.uncertain = true;
             g.last_raw = rc;
             g.last_step = NGR_STEP_RT_DESTROY;
             return NGR_STATE;
@@ -1054,6 +1409,264 @@ static NgrStatus ngr_rt_blocks_release(void) {
         memset(s, 0, sizeof *s);
     }
     return result;
+}
+
+static uint32_t ngr_rd32(const uint8_t *p) {
+    uint32_t v;
+    memcpy(&v, p, sizeof v);
+    return v;
+}
+
+static float ngr_f32(uint32_t bits) {
+    float v;
+    memcpy(&v, &bits, sizeof v);
+    return v;
+}
+
+/* The source predicate is explicit, not a default.  It covers exactly the six
+ * fixed-function objects the Draw reader froze plus blend target 0.  Byte 0xD
+ * (alpha-to-coverage dither) and every padding byte are ignored, and the source
+ * initial enable=1 / samples=0 / raster=0 / a2c=0 / dither=1 values are accepted
+ * as the real single-sample state. */
+static bool ngr_state_ok(const mhgu_nvn_scene_draw_state *s) {
+    const uint32_t need = MHGU_NVN_SCENE_STATE_BLEND_TARGET(0) | MHGU_NVN_SCENE_STATE_COLOR |
+                          MHGU_NVN_SCENE_STATE_CHANNEL_MASK |
+                          MHGU_NVN_SCENE_STATE_DEPTH_STENCIL |
+                          MHGU_NVN_SCENE_STATE_MULTISAMPLE | MHGU_NVN_SCENE_STATE_POLYGON |
+                          MHGU_NVN_SCENE_STATE_DEPTH_RANGE0;
+    float near, far;
+    uint32_t samples, raster;
+
+    if ((s->valid_mask & need) != need) return false;
+    if ((s->color[0] & 1u) != 0u) return false; /* blend target 0 off */
+    if (s->color[1] != 3u) return false;        /* NVN logic op COPY, not a no-op guess */
+    if (s->color[2] != 8u) return false;        /* NVN alpha test disabled; do not guess 0 */
+    if ((s->channel_mask & 0xFu) != 0xFu) return false;
+    if (s->depth_stencil[0] != 0u || s->depth_stencil[1] != 0u || s->depth_stencil[3] != 0u)
+        return false;
+    if (s->multisample[0] > 1u) return false;
+    samples = ngr_rd32(s->multisample + 4u);
+    raster = ngr_rd32(s->multisample + 8u);
+    /* Byte 0xD is the alpha-to-coverage dither; its source default is 1 and it is
+     * inert while a2c is off, so it is deliberately not inspected.  Only the a2c
+     * byte at 0xC and the two 16-bit coverage fields at 0xE/0x10 are checked. */
+    if (samples > 1u || raster > 1u || s->multisample[12] != 0u ||
+        s->multisample[14] != 0u || s->multisample[16] != 0u)
+        return false;
+    if (s->polygon[0] != 0u || s->polygon[2] != 2u || s->polygon[3] != 0u) return false;
+    near = ngr_f32(s->depth_range0[0]);
+    far = ngr_f32(s->depth_range0[1]);
+    if (!(near >= 0.0f && near <= 1.0f && far >= 0.0f && far <= 1.0f && near <= far))
+        return false;
+    return true;
+}
+
+static bool ngr_viewport_ok(const mhgu_nvn_scene_action *a, uint32_t width, uint32_t height) {
+    float x = a->viewport[0], y = a->viewport[1], w = a->viewport[2], h = a->viewport[3];
+
+    if (!isfinite(x) || !isfinite(y) || !isfinite(w) || !isfinite(h)) return false;
+    if (w <= 0.0f || h <= 0.0f) return false;
+    if (x != 0.0f || y != 0.0f) return false;
+    return w == (float)width && h == (float)height;
+}
+
+static bool ngr_scissor_ok(const mhgu_nvn_scene_action *a, uint32_t width, uint32_t height) {
+    if (width == 0u || height == 0u) return false;
+    if (a->scissor[0] != 0 || a->scissor[1] != 0) return false;
+    return a->scissor[2] == (int32_t)width && a->scissor[3] == (int32_t)height;
+}
+
+static bool ngr_sampler_ok(const mhgu_nvn_scene_sampler_state *s) {
+    if (s->min_filter > 1u || s->mag_filter != s->min_filter) return false;
+    if (s->wrap[0] != 0u && s->wrap[0] != 1u && s->wrap[0] != 7u) return false;
+    if (s->wrap[1] != 0u && s->wrap[1] != 1u && s->wrap[1] != 7u) return false;
+    if (s->compare_mode != 0u || s->reduction != 0u) return false;
+    if (s->lod_bias != 0.0f || s->max_aniso != 1.0f) return false;
+    if (!isfinite(s->lod_min) || !isfinite(s->lod_max)) return false;
+    return s->lod_min <= 0.0f && 0.0f <= s->lod_max;
+}
+
+static NgrStatus ngr_draw_target(const mhgu_nvn_scene_render_target *t, NgrPlan *p) {
+    SceGxmColorFormat fmt;
+
+    if (t->index != 0u || t->resolved != 1u) return NGR_UNSUPPORTED;
+    if (t->texture == 0u || t->texture_epoch == 0u) return NGR_UNSUPPORTED;
+    if (!ngr_gxm_format(t->format, &fmt)) return NGR_UNSUPPORTED;
+    if (t->width == 0u || t->height == 0u || t->width > NGR_TARGET_LIMIT ||
+        t->height > NGR_TARGET_LIMIT)
+        return NGR_UNSUPPORTED;
+    if (t->depth != 1u || t->levels != 1u || t->samples > 1u) return NGR_UNSUPPORTED;
+    p->format = t->format;
+    p->width = t->width;
+    p->height = t->height;
+    p->depth = t->depth;
+    p->levels = t->levels;
+    p->samples = t->samples;
+    p->texture = t->texture;
+    p->epoch = t->texture_epoch;
+    return NGR_OK;
+}
+
+/* A Draw may use a target only after a real full clear of the same immutable
+ * identity finished in an earlier packet, or after an EARLIER full clear of that
+ * identity in this packet.  A later clear is deliberately not an initialiser. */
+static NgrStatus ngr_draw_initialized(const NgrPlan *plans, uint32_t index) {
+    const NgrPlan *p = &plans[index];
+    NgrRtSlot *s = ngr_find_slot_identity(p);
+    uint32_t j;
+
+    if (s != NULL) {
+        if (!ngr_slot_key_eq(s, p) || !s->ready) return NGR_STATE;
+        if (s->cleared) return NGR_OK;
+    }
+    for (j = 0u; j < index; j++) {
+        if (plans[j].kind != NGR_PLAN_CLEAR || !ngr_plan_identity_eq(&plans[j], p)) continue;
+        if (!ngr_plan_key_eq(&plans[j], p)) return NGR_STATE;
+        return NGR_OK;
+    }
+    return NGR_UNSUPPORTED;
+}
+
+static bool ngr_plan_staging_off(NgrPlan *p, uint64_t *cursor) {
+    uint64_t off, c = *cursor;
+
+    if (c > UINT64_MAX - 15u) return false;
+    off = (c + 15u) & ~(uint64_t)15u;
+    p->geom_span_off = off;
+    if (off > UINT64_MAX - (uint64_t)p->geom_bytes) return false;
+    c = off + (uint64_t)p->geom_bytes;
+    if (c > UINT64_MAX - 15u) return false;
+    off = (c + 15u) & ~(uint64_t)15u;
+    p->index_span_off = off;
+    if (off > UINT64_MAX - (uint64_t)p->index_bytes) return false;
+    c = off + (uint64_t)p->index_bytes;
+    if (c > UINT64_MAX - 15u) return false;
+    off = (c + 15u) & ~(uint64_t)15u;
+    p->tex_span_off = off;
+    if (off > UINT64_MAX - (uint64_t)p->tex_bytes) return false;
+    *cursor = off + (uint64_t)p->tex_bytes;
+    return true;
+}
+
+static NgrStatus ngr_validate_draw(uint64_t submission_seq, uint32_t action_ordinal,
+                                   const mhgu_nvn_scene_action *a,
+                                   const mhgu_nvn_scene_render_target *t, NgrPlan *p,
+                                   uint32_t window_origin_mode, uint32_t depth_mode) {
+    mhgu_nvn_scene_draw d;
+    mhgu_nvn_scene_vertex_state v;
+    mhgu_nvn_scene_texture texs[1];
+    mhgu_nvn_scene_draw_state st;
+    mhgu_nvn_scene_program_stage vs, fs;
+    mhgu_nvn_scene_sampler_profile sp;
+    mhgu_nvn_scene_texture_layout layout;
+    mhgu_nvn_scene_texture_payload_info pi;
+    mhgu_nvn_scene_draw_geometry_info gi;
+    mhgu_nvn_scene_status sst;
+    uint32_t required = 0u, word, format, stream;
+    int32_t offset;
+    uint64_t geo_bytes = 0u, tex_bytes = 0u, index_bytes;
+    NgrStatus result;
+
+    memset(p, 0, sizeof *p);
+    memset(&d, 0, sizeof d);
+    memset(&v, 0, sizeof v);
+    memset(texs, 0, sizeof texs);
+    memset(&st, 0, sizeof st);
+    memset(&pi, 0, sizeof pi);
+    memset(&gi, 0, sizeof gi);
+    p->kind = NGR_PLAN_DRAW;
+    p->window_origin_mode = window_origin_mode;
+    p->depth_mode = depth_mode;
+    p->source_handle = a->source_handle;
+    p->source_index = a->source_index;
+    p->source_address = a->source_address;
+    p->draw_ordinal = a->draw_ordinal;
+
+    if (a->target_count != 1u || a->viewport_set != 1u || a->scissor_set != 1u)
+        return NGR_UNSUPPORTED;
+    result = ngr_draw_target(t, p);
+    if (result != NGR_OK) return result;
+    if (!ngr_viewport_ok(a, p->width, p->height) || !ngr_scissor_ok(a, p->width, p->height))
+        return NGR_UNSUPPORTED;
+
+    sst = mhgu_nvn_scene_read_submission_draw(submission_seq, a->draw_ordinal, &d, &v, texs, 1u,
+                                              &required);
+    if (sst == MHGU_NVN_SCENE_CAPACITY) return NGR_UNSUPPORTED; /* more than one active entry */
+    if (sst != MHGU_NVN_SCENE_OK) return ngr_from_scene(sst);
+    if (required != 1u || d.count == 0u || d.count > 65535u) return NGR_UNSUPPORTED;
+    if (d.mode != 4u && d.mode != 5u) return NGR_UNSUPPORTED;
+    if (d.count > NGR_U16_INDEX_LIMIT) return NGR_UNSUPPORTED;
+    if (d.mode == 4u) {
+        if ((d.count % 3u) != 0u) return NGR_UNSUPPORTED;
+    } else if (d.count < 3u) {
+        return NGR_UNSUPPORTED;
+    }
+    if (d.ib_addr != 0u || v.indexed != 0u || v.index_count != 0u || v.index_address != 0u ||
+        v.index_resolved != 0u)
+        return NGR_UNSUPPORTED; /* DrawArrays only: no source index buffer fallback */
+    if (v.attrib_count == 0u || v.stream_count == 0u) return NGR_UNSUPPORTED;
+    word = v.attrib[0];
+    format = word & 0xFFu;
+    stream = (word >> 8u) & 0x1Fu;
+    offset = (int32_t)word >> 13;
+    if (format != 0x2Eu || stream != 0u || offset < 0 || offset > 65535) return NGR_UNSUPPORTED;
+    if (v.stream[0].stride == 0u || v.stream[0].stride > 65535u || v.stream[0].divisor != 0u)
+        return NGR_UNSUPPORTED;
+    if (v.stream[0].stride < (uint32_t)offset + 16u) return NGR_UNSUPPORTED;
+    p->geom_stride = v.stream[0].stride;
+    p->geom_off = (uint32_t)offset;
+    p->geom_count = d.count;
+    p->geom_mode = d.mode;
+    p->draw_first = d.first;
+
+    sst = mhgu_nvn_scene_read_submission_draw_geometry(submission_seq, a->draw_ordinal, &gi, NULL,
+                                                       0u, &geo_bytes);
+    if (sst != MHGU_NVN_SCENE_CAPACITY || geo_bytes == 0u || geo_bytes > UINT32_MAX)
+        return (sst == MHGU_NVN_SCENE_OK || sst == MHGU_NVN_SCENE_CAPACITY) ? NGR_UNSUPPORTED
+                                                                            : ngr_from_scene(sst);
+
+    sst = mhgu_nvn_scene_read_submission_draw_state(submission_seq, a->draw_ordinal, &st);
+    if (sst != MHGU_NVN_SCENE_OK) return ngr_from_scene(sst);
+    if (!ngr_state_ok(&st)) return NGR_UNSUPPORTED;
+
+    sst = mhgu_nvn_scene_read_submission_action_program(submission_seq, action_ordinal, 0u, &vs);
+    if (sst != MHGU_NVN_SCENE_OK) return ngr_from_scene(sst);
+    sst = mhgu_nvn_scene_read_submission_action_program(submission_seq, action_ordinal, 1u, &fs);
+    if (sst != MHGU_NVN_SCENE_OK) return ngr_from_scene(sst);
+    if (vs.stage != 0u || fs.stage != 1u || vs.header_bytes != MHGU_NVN_SCENE_PROGRAM_HEADER_BYTES ||
+        fs.header_bytes != MHGU_NVN_SCENE_PROGRAM_HEADER_BYTES)
+        return NGR_UNSUPPORTED;
+    if ((vs.flags & MHGU_NVN_SCENE_PROGRAM_SOURCE_XYUV) == 0u ||
+        (fs.flags & MHGU_NVN_SCENE_PROGRAM_SOURCE_XYUV) == 0u)
+        return NGR_UNSUPPORTED;
+
+    if (texs[0].stage != 1u || texs[0].index != 0u || !texs[0].resolved ||
+        texs[0].view_unapplied || texs[0].view_guest != 0u || !texs[0].payload_valid ||
+        texs[0].texture_epoch == 0u || texs[0].upload_revision == 0u)
+        return NGR_UNSUPPORTED;
+    sst = mhgu_nvn_scene_read_submission_sampler_profile(submission_seq, a->draw_ordinal, 0u, &sp);
+    if (sst != MHGU_NVN_SCENE_OK) return ngr_from_scene(sst);
+    if (sp.handle != texs[0].handle || !ngr_sampler_ok(&sp.state)) return NGR_UNSUPPORTED;
+    sst = mhgu_nvn_scene_read_submission_texture_layout(submission_seq, a->draw_ordinal, 0u, &layout);
+    if (sst != MHGU_NVN_SCENE_OK) return ngr_from_scene(sst);
+    if (layout.swizzle[0] != 2u || layout.swizzle[1] != 3u || layout.swizzle[2] != 4u ||
+        layout.swizzle[3] != 5u || layout.depth_stencil_mode != 0u)
+        return NGR_UNSUPPORTED;
+
+    sst = mhgu_nvn_scene_read_submission_texture_payload(submission_seq, a->draw_ordinal, 0u, &pi,
+                                                         NULL, 0u, &tex_bytes);
+    if (sst != MHGU_NVN_SCENE_CAPACITY || tex_bytes == 0u || tex_bytes > UINT32_MAX)
+        return (sst == MHGU_NVN_SCENE_OK || sst == MHGU_NVN_SCENE_CAPACITY) ? NGR_UNSUPPORTED
+                                                                            : ngr_from_scene(sst);
+    index_bytes = (uint64_t)d.count * 2u;
+    if (index_bytes == 0u || index_bytes > UINT32_MAX) return NGR_CAPACITY;
+    p->geom_bytes = (uint32_t)geo_bytes;
+    p->index_bytes = (uint32_t)index_bytes;
+    p->tex_bytes = (uint32_t)tex_bytes;
+    p->tex = texs[0];
+    p->sampler = sp;
+    p->layout = layout;
+    return NGR_OK;
 }
 
 static NgrStatus ngr_validate_action(const mhgu_nvn_scene_action *a,
@@ -1120,44 +1733,55 @@ static NgrStatus ngr_validate_action(const mhgu_nvn_scene_action *a,
     return NGR_OK;
 }
 
-static NgrStatus ngr_preflight(uint32_t queue_guest, uint64_t submission_seq, NgrPlan *plans,
-                               uint32_t *plan_count, uint32_t *action_count) {
+static NgrStatus ngr_preflight(uint32_t queue_guest, uint64_t submission_seq, bool allow_draws,
+                               NgrPlan **plans_out, uint32_t *plan_count, uint32_t *action_count,
+                               uint32_t *draw_count, uint32_t *clear_count, uint64_t *staging_bytes) {
     mhgu_nvn_scene_submission_info info;
+    mhgu_nvn_scene_submission_device_state device;
     mhgu_nvn_scene_status sst;
-    uint32_t count = 0u, n = 0u, i;
+    NgrPlan *plans = NULL;
+    NgrStatus result = NGR_OK;
+    uint32_t count = 0u, i, draws = 0u, clears = 0u, variants = 0u;
+    uint64_t cursor = 0u;
+
+    *plans_out = NULL;
+    *plan_count = 0u;
+    *action_count = 0u;
+    *draw_count = 0u;
+    *clear_count = 0u;
+    *staging_bytes = 0u;
 
     sst = mhgu_nvn_scene_read_submission_info(submission_seq, &info);
     if (sst != MHGU_NVN_SCENE_OK) {
         g.last_step = NGR_STEP_PRECHECK;
         return ngr_from_scene(sst);
     }
-    if (info.seq != submission_seq || info.queue_guest != queue_guest) {
-        return NGR_STATE;
-    }
-    if (info.complete != 1u) {
-        return NGR_INCOMPLETE;
-    }
-    if (info.draw_count != 0u) {
-        return NGR_UNSUPPORTED; /* every Draw is rejected before any GPU work */
-    }
+    if (info.seq != submission_seq || info.queue_guest != queue_guest) return NGR_STATE;
+    if (info.complete != 1u) return NGR_INCOMPLETE;
+    if (!allow_draws && info.draw_count != 0u) return NGR_UNSUPPORTED;
     sst = mhgu_nvn_scene_read_submission_action_count(submission_seq, &count);
     if (sst != MHGU_NVN_SCENE_OK) {
         g.last_step = NGR_STEP_PRECHECK;
         return ngr_from_scene(sst);
     }
     *action_count = count;
-    if (count == 0u) {
-        return NGR_NOT_READY;
+    if (count == 0u) return NGR_NOT_READY;
+    if (count > NGR_MAX_ACTIONS_PER_SUBMIT) return NGR_CAPACITY;
+    sst = mhgu_nvn_scene_read_submission_device_state(submission_seq, &device);
+    if (sst != MHGU_NVN_SCENE_OK) {
+        g.last_step = NGR_STEP_PRECHECK;
+        return ngr_from_scene(sst);
     }
-    if (count > MHGU_NVN_SCENE_SUBMISSION_MAX_ACTIONS) {
-        return NGR_CAPACITY;
-    }
+    if (device.queue_guest != queue_guest || device.valid_mask != 3u) return NGR_STATE;
+    if (device.window_origin_mode > 1u || device.depth_mode > 1u) return NGR_UNSUPPORTED;
+
+    plans = calloc((size_t)count, sizeof *plans);
+    if (plans == NULL) return NGR_STORAGE;
 
     for (i = 0u; i < count; i++) {
         mhgu_nvn_scene_action a;
         mhgu_nvn_scene_render_target targets[NGR_MAX_TARGETS_PER_ACTION];
         uint32_t required = 0u;
-        NgrStatus st;
 
         memset(&a, 0, sizeof a);
         memset(targets, 0, sizeof targets);
@@ -1165,41 +1789,125 @@ static NgrStatus ngr_preflight(uint32_t queue_guest, uint64_t submission_seq, Ng
                                                     NGR_MAX_TARGETS_PER_ACTION, &required);
         if (sst != MHGU_NVN_SCENE_OK) {
             g.last_step = NGR_STEP_PRECHECK;
-            return ngr_from_scene(sst);
+            result = ngr_from_scene(sst);
+            goto out;
         }
         if (required != a.target_count || required > NGR_MAX_TARGETS_PER_ACTION) {
-            return NGR_INVALID;
+            result = NGR_INVALID;
+            goto out;
         }
-        if (a.kind == MHGU_NVN_SCENE_ACTION_DRAW ||
-            a.kind == MHGU_NVN_SCENE_ACTION_CLEAR_DEPTH_STENCIL) {
-            return NGR_UNSUPPORTED;
+        if (a.kind == MHGU_NVN_SCENE_ACTION_CLEAR_COLOR) {
+            if (a.target_count != 1u || required != 1u) {
+                result = NGR_UNSUPPORTED;
+                goto out;
+            }
+            if (clears >= NGR_MAX_CLEARS_PER_SUBMIT) {
+                result = NGR_CAPACITY;
+                goto out;
+            }
+            result = ngr_validate_action(&a, &targets[0], &plans[i]);
+            if (result != NGR_OK) goto out;
+            clears++;
+        } else if (a.kind == MHGU_NVN_SCENE_ACTION_DRAW) {
+            if (!allow_draws) {
+                result = NGR_UNSUPPORTED;
+                goto out;
+            }
+            if (draws >= NGR_MAX_DRAWS_PER_SUBMIT) {
+                result = NGR_CAPACITY;
+                goto out;
+            }
+            result = ngr_validate_draw(submission_seq, i, &a, &targets[0], &plans[i],
+                                       device.window_origin_mode, device.depth_mode);
+            if (result != NGR_OK) goto out;
+            draws++;
+        } else {
+            result = NGR_UNSUPPORTED;
+            goto out;
         }
-        if (a.kind != MHGU_NVN_SCENE_ACTION_CLEAR_COLOR) {
-            return NGR_UNSUPPORTED;
-        }
-        if (a.target_count != 1u || required != 1u) {
-            return NGR_UNSUPPORTED;
-        }
-        if (n >= NGR_MAX_CLEARS_PER_SUBMIT) {
-            return NGR_CAPACITY;
-        }
-        st = ngr_validate_action(&a, &targets[0], &plans[n]);
-        if (st != NGR_OK) {
-            return st;
-        }
-        n++;
+    }
+    if (draws != info.draw_count) {
+        result = NGR_INVALID;
+        goto out;
     }
 
-    /* No GPU call has happened.  Re-read the header and action count so a
-     * submission that was overwritten during preflight fails as a whole. */
+    /* Feedback: a sampled (host handle, epoch) may not equal ANY render target
+     * identity of this packet, including a later clear/draw, nor a render target
+     * this library already GPU-wrote.  This is checked before any preparation. */
+    for (i = 0u; i < count; i++) {
+        uint32_t j;
+
+        if (plans[i].kind != NGR_PLAN_DRAW) continue;
+        for (j = 0u; j < count; j++) {
+            if (plans[j].kind != NGR_PLAN_CLEAR && plans[j].kind != NGR_PLAN_DRAW) continue;
+            if (plans[i].tex.texture_tex == plans[j].texture &&
+                plans[i].tex.texture_epoch == plans[j].epoch) {
+                result = NGR_UNSUPPORTED;
+                goto out;
+            }
+        }
+        for (j = 0u; j < NGR_MAX_RT_SLOTS; j++) {
+            if (g.rts[j].used && g.rts[j].ready && g.rts[j].cleared &&
+                g.rts[j].texture == plans[i].tex.texture_tex &&
+                g.rts[j].epoch == plans[i].tex.texture_epoch) {
+                result = NGR_UNSUPPORTED;
+                goto out;
+            }
+        }
+    }
+
+    /* Target initialisation: an earlier finished full clear, or an earlier full
+     * clear of the same identity in THIS packet; a later clear never counts. */
+    for (i = 0u; i < count; i++) {
+        if (plans[i].kind != NGR_PLAN_DRAW) continue;
+        result = ngr_draw_initialized(plans, i);
+        if (result != NGR_OK) goto out;
+    }
+
+    /* One VP variant per distinct (stride, offset) layout, bounded by the cache. */
+    for (i = 0u; i < count; i++) {
+        uint32_t j;
+        bool seen = false;
+
+        if (plans[i].kind != NGR_PLAN_DRAW) continue;
+        for (j = 0u; j < i; j++) {
+            if (plans[j].kind == NGR_PLAN_DRAW && plans[j].geom_stride == plans[i].geom_stride &&
+                plans[j].geom_off == plans[i].geom_off) {
+                seen = true;
+                break;
+            }
+        }
+        if (!seen) variants++;
+    }
+    if (variants > NGR_XYUV_VP_VARIANTS) {
+        result = NGR_CAPACITY;
+        goto out;
+    }
+
+    for (i = 0u; i < count; i++) {
+        if (plans[i].kind != NGR_PLAN_DRAW) continue;
+        if (!ngr_plan_staging_off(&plans[i], &cursor)) {
+            result = NGR_CAPACITY;
+            goto out;
+        }
+    }
+    if (cursor > (uint64_t)NGR_DRAW_STAGING_BYTES_CAP || cursor > UINT32_MAX) {
+        result = NGR_CAPACITY;
+        goto out;
+    }
+
+    /* No GPU call has happened.  Re-read the header/count so a submission
+     * overwritten during preflight fails as a whole. */
     sst = mhgu_nvn_scene_read_submission_info(submission_seq, &info);
     if (sst != MHGU_NVN_SCENE_OK) {
         g.last_step = NGR_STEP_PRECHECK;
-        return ngr_from_scene(sst);
+        result = ngr_from_scene(sst);
+        goto out;
     }
-    if (info.seq != submission_seq || info.queue_guest != queue_guest ||
-        info.complete != 1u || info.draw_count != 0u) {
-        return NGR_STATE;
+    if (info.seq != submission_seq || info.queue_guest != queue_guest || info.complete != 1u ||
+        (!allow_draws && info.draw_count != 0u)) {
+        result = NGR_STATE;
+        goto out;
     }
     {
         uint32_t count2 = 0u;
@@ -1207,17 +1915,29 @@ static NgrStatus ngr_preflight(uint32_t queue_guest, uint64_t submission_seq, Ng
         sst = mhgu_nvn_scene_read_submission_action_count(submission_seq, &count2);
         if (sst != MHGU_NVN_SCENE_OK) {
             g.last_step = NGR_STEP_PRECHECK;
-            return ngr_from_scene(sst);
+            result = ngr_from_scene(sst);
+            goto out;
         }
         if (count2 != count) {
-            return NGR_STATE;
+            result = NGR_STATE;
+            goto out;
         }
     }
-    *plan_count = n;
+
+    *plans_out = plans;
+    *plan_count = count;
+    *draw_count = draws;
+    *clear_count = clears;
+    *staging_bytes = cursor;
     return NGR_OK;
+
+out:
+    free(plans);
+    return result;
 }
 
-static NgrStatus ngr_recheck(uint32_t queue_guest, uint64_t submission_seq, uint32_t actions) {
+static NgrStatus ngr_recheck(uint32_t queue_guest, uint64_t submission_seq, uint32_t actions,
+                             bool allow_draws) {
     mhgu_nvn_scene_submission_info info;
     mhgu_nvn_scene_status sst;
     uint32_t count = 0u;
@@ -1228,7 +1948,7 @@ static NgrStatus ngr_recheck(uint32_t queue_guest, uint64_t submission_seq, uint
         return ngr_from_scene(sst);
     }
     if (info.seq != submission_seq || info.queue_guest != queue_guest ||
-        info.complete != 1u || info.draw_count != 0u) {
+        info.complete != 1u || (!allow_draws && info.draw_count != 0u)) {
         return NGR_STATE;
     }
     sst = mhgu_nvn_scene_read_submission_action_count(submission_seq, &count);
@@ -1298,6 +2018,136 @@ static NgrStatus ngr_budget(const NgrPlan *plans, uint32_t count) {
     return NGR_OK;
 }
 
+static NgrStatus ngr_draw_mem_release(void) {
+    if (g.draw_mem.base == NULL && !g.draw_mem.uid_owned && !g.draw_mem.map_attempted &&
+        !g.draw_mem.mapped) {
+        g.draw_mem_uncertain = false;
+        return NGR_OK;
+    }
+    if (!ngr_block_release(&g.draw_mem)) {
+        g.draw_mem_uncertain = true;
+        g.uncertain = true;
+        return NGR_STATE;
+    }
+    g.draw_mem_uncertain = false;
+    return NGR_OK;
+}
+
+static NgrStatus ngr_prepare_draw_programs(NgrPlan *plans, uint32_t count) {
+    uint32_t i;
+
+    for (i = 0u; i < count; i++) {
+        NgrStatus st;
+
+        if (plans[i].kind != NGR_PLAN_DRAW) continue;
+        st = ngr_xyuv_vp_get(plans[i].geom_stride, plans[i].geom_off, g.xyuv_reg_index,
+                             &plans[i].vp);
+        if (st != NGR_OK) return st;
+    }
+    return NGR_OK;
+}
+
+/* All per-packet native bytes live in one combined mapped block: the exact owned
+ * source vertex span, the generated U16 0..count-1 list and the captured RGBA
+ * payload of each Draw.  The 16 MiB cap was checked before this allocation. */
+static NgrStatus ngr_prepare_staging(uint64_t submission_seq, NgrPlan *plans, uint32_t count,
+                                     uint64_t staging_bytes) {
+    uint8_t *base;
+    uint32_t i;
+
+    if (staging_bytes == 0u) return NGR_OK;
+    if (g.draw_mem.base != NULL || g.draw_mem.uid_owned || g.draw_mem.map_attempted ||
+        g.draw_mem.mapped) {
+        g.last_raw = 0;
+        g.last_step = NGR_STEP_STAGING;
+        return NGR_STATE; /* a previous owner is still retained */
+    }
+    if (!ngr_block_alloc(&g.draw_mem, "ngr_draw", (SceSize)staging_bytes,
+                         SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE))
+        return ngr_block_alloc_status(&g.draw_mem);
+    if (!ngr_block_map(&g.draw_mem, SCE_GXM_MEMORY_ATTRIB_READ)) return NGR_SDK_ERROR;
+    base = (uint8_t *)g.draw_mem.base;
+
+    for (i = 0u; i < count; i++) {
+        NgrPlan *p = &plans[i];
+        mhgu_nvn_scene_draw_geometry_info gi;
+        mhgu_nvn_scene_texture_payload_info pi;
+        mhgu_nvn_scene_status sst;
+        uint64_t required = 0u;
+        uint32_t j;
+        SceGxmTextureAddrMode uaddr, vaddr;
+        SceGxmTextureFilter filter;
+        int rc;
+
+        if (p->kind != NGR_PLAN_DRAW) continue;
+        p->geom_dst = base + (size_t)p->geom_span_off;
+        p->index_dst = base + (size_t)p->index_span_off;
+        p->tex_dst = base + (size_t)p->tex_span_off;
+        memset(&gi, 0, sizeof gi);
+        memset(&pi, 0, sizeof pi);
+        g.last_step = NGR_STEP_STAGING;
+        sst = mhgu_nvn_scene_read_submission_draw_geometry(submission_seq, p->draw_ordinal, &gi,
+                                                           p->geom_dst, p->geom_bytes, &required);
+        if (sst != MHGU_NVN_SCENE_OK || required != p->geom_bytes || gi.owned != 1u ||
+            gi.bytes != p->geom_bytes || gi.stride != p->geom_stride ||
+            gi.offset != p->geom_off || gi.count != p->geom_count || gi.mode != p->geom_mode ||
+            gi.first != p->draw_first || gi.format != 0x2Eu)
+            return NGR_UNSUPPORTED;
+        {
+            uint16_t *idx = (uint16_t *)p->index_dst;
+
+            for (j = 0u; j < p->geom_count; j++) idx[j] = (uint16_t)j;
+        }
+        sst = mhgu_nvn_scene_read_submission_texture_payload(submission_seq, p->draw_ordinal, 0u,
+                                                             &pi, p->tex_dst, p->tex_bytes,
+                                                             &required);
+        if (sst != MHGU_NVN_SCENE_OK || required != p->tex_bytes)
+            return (sst == MHGU_NVN_SCENE_OK || sst == MHGU_NVN_SCENE_CAPACITY)
+                       ? NGR_UNSUPPORTED
+                       : ngr_from_scene(sst);
+        if (pi.format != 0x25u || pi.width == 0u || pi.height == 0u ||
+            pi.texture_epoch != p->tex.texture_epoch ||
+            pi.upload_revision != p->tex.upload_revision || pi.bytes != p->tex_bytes)
+            return NGR_UNSUPPORTED;
+        if ((uint64_t)pi.width > UINT32_MAX / 4u || pi.row_stride != pi.width * 4u ||
+            (uint64_t)pi.row_stride > UINT64_MAX / (uint64_t)pi.height ||
+            pi.bytes != (uint64_t)pi.row_stride * (uint64_t)pi.height)
+            return NGR_UNSUPPORTED;
+        p->tex_width = pi.width;
+        p->tex_height = pi.height;
+        p->tex_row_stride = pi.row_stride;
+        memset(&p->tex_desc, 0, sizeof p->tex_desc);
+        g.last_step = NGR_STEP_TEXTURE_INIT;
+        rc = sceGxmTextureInitLinearStrided(&p->tex_desc, p->tex_dst,
+                                            SCE_GXM_TEXTURE_FORMAT_A8B8G8R8, pi.width, pi.height,
+                                            pi.row_stride);
+        if (rc != 0) {
+            g.last_raw = rc;
+            return NGR_UNSUPPORTED;
+        }
+        /* LINEAR_STRIDED has exactly one level and no representable mip-filter or
+         * lod-bias field; its mag filter controls min+mag, and stride_low aliases
+         * the min field (gxm.h:1135,1150).  Only owned fields are written. */
+        if (p->sampler.state.min_filter == 0u) filter = SCE_GXM_TEXTURE_FILTER_POINT;
+        else filter = SCE_GXM_TEXTURE_FILTER_LINEAR;
+        if (p->sampler.state.wrap[0] == 1u) uaddr = SCE_GXM_TEXTURE_ADDR_REPEAT;
+        else uaddr = SCE_GXM_TEXTURE_ADDR_CLAMP;
+        if (p->sampler.state.wrap[1] == 1u) vaddr = SCE_GXM_TEXTURE_ADDR_REPEAT;
+        else vaddr = SCE_GXM_TEXTURE_ADDR_CLAMP;
+        rc = sceGxmTextureSetMagFilter(&p->tex_desc, filter);
+        if (rc != 0) { g.last_raw = rc; return NGR_UNSUPPORTED; }
+        rc = sceGxmTextureSetUAddrMode(&p->tex_desc, uaddr);
+        if (rc != 0) { g.last_raw = rc; return NGR_UNSUPPORTED; }
+        rc = sceGxmTextureSetVAddrMode(&p->tex_desc, vaddr);
+        if (rc != 0) { g.last_raw = rc; return NGR_UNSUPPORTED; }
+        rc = sceGxmTextureSetGammaMode(&p->tex_desc, SCE_GXM_TEXTURE_GAMMA_NONE);
+        if (rc != 0) { g.last_raw = rc; return NGR_UNSUPPORTED; }
+        rc = sceGxmTextureValidate(&p->tex_desc);
+        if (rc != 0) { g.last_raw = rc; return NGR_UNSUPPORTED; }
+    }
+    return NGR_OK;
+}
+
 static NgrStatus ngr_scene_fail(NgrStatus status, int raw, NgrStep step) {
     int end_rc = ngr_end_scene();
 
@@ -1317,15 +2167,24 @@ static NgrStatus ngr_execute(const NgrPlan *plans, uint32_t count) {
     uint32_t i;
 
     for (i = 0u; i < count; i++) {
-        NgrRtSlot *s = ngr_find_slot_ready(&plans[i]);
-        void *fbuf = NULL;
-        float color[4];
+        const NgrPlan *p = &plans[i];
+        NgrRtSlot *s = ngr_find_slot_ready(p);
         int rc;
 
-        if (s == NULL || g.ctx == NULL || g.vp == NULL || g.fp == NULL ||
-            g.color_param == NULL || g.vert.base == NULL || !g.depth_disabled_ready) {
+        if (s == NULL || g.ctx == NULL) {
             g.last_raw = 0;
             g.last_step = NGR_STEP_PRECHECK;
+            return NGR_STATE;
+        }
+        if (p->kind == NGR_PLAN_CLEAR) {
+            if (g.vp == NULL || g.fp == NULL || g.color_param == NULL || g.vert.base == NULL ||
+                !g.depth_disabled_ready)
+                return NGR_STATE;
+        } else if (p->kind == NGR_PLAN_DRAW) {
+            if (!g.xyuv_ready || g.xyuv_fp == NULL || p->vp == NULL || p->geom_dst == NULL ||
+                p->index_dst == NULL || p->tex_dst == NULL || !g.depth_disabled_ready)
+                return NGR_STATE;
+        } else {
             return NGR_STATE;
         }
         s->cleared = false; /* actual GPU write starts here; only whole Finish re-validates */
@@ -1345,53 +2204,106 @@ static NgrStatus ngr_execute(const NgrPlan *plans, uint32_t count) {
         g.attempt_had_gpu_work = true;
         g.had_gpu_work = true;
 
-        sceGxmSetVertexProgram(g.ctx, g.vp);
-        sceGxmSetFragmentProgram(g.ctx, g.fp);
-        sceGxmSetCullMode(g.ctx, SCE_GXM_CULL_NONE);
-        sceGxmSetViewport(g.ctx, (float)plans[i].width * 0.5f, (float)plans[i].width * 0.5f,
-                          (float)plans[i].height * 0.5f, (float)plans[i].height * 0.5f,
-                          0.5f, 0.5f);
+        if (p->kind == NGR_PLAN_CLEAR) {
+            void *fbuf = NULL;
+            float color[4];
 
-        rc = sceGxmSetVertexStream(g.ctx, 0u, g.vert.base);
-        if (rc != 0) {
-            return ngr_scene_fail(NGR_SDK_ERROR, rc, NGR_STEP_SET_STREAM);
-        }
-        rc = sceGxmReserveFragmentDefaultUniformBuffer(g.ctx, &fbuf);
-        if (rc != 0) {
-            return ngr_scene_fail(NGR_SDK_ERROR, rc, NGR_STEP_RESERVE_FRAG_UBO);
-        }
-        if (fbuf == NULL) {
-            return ngr_scene_fail(NGR_STORAGE, 0, NGR_STEP_RESERVE_FRAG_UBO);
-        }
-        memcpy(&color[0], &plans[i].color[0], sizeof color[0]);
-        memcpy(&color[1], &plans[i].color[1], sizeof color[1]);
-        memcpy(&color[2], &plans[i].color[2], sizeof color[2]);
-        memcpy(&color[3], &plans[i].color[3], sizeof color[3]);
-        rc = sceGxmSetUniformDataF(fbuf, g.color_param, 0u, 4u, color);
-        if (rc != 0) {
-            return ngr_scene_fail(NGR_SDK_ERROR, rc, NGR_STEP_SET_UNIFORM);
-        }
-        rc = sceGxmSetFragmentDefaultUniformBuffer(g.ctx, fbuf);
-        if (rc != 0) {
-            return ngr_scene_fail(NGR_SDK_ERROR, rc, NGR_STEP_SET_FRAG_UBO);
-        }
-        rc = sceGxmDraw(g.ctx, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
-                        (const void *)((const unsigned char *)g.vert.base + NGR_INDEX_OFFSET),
-                        3u);
-        if (rc != 0) {
-            return ngr_scene_fail(NGR_SDK_ERROR, rc, NGR_STEP_DRAW);
+            sceGxmSetVertexProgram(g.ctx, g.vp);
+            sceGxmSetFragmentProgram(g.ctx, g.fp);
+            sceGxmSetCullMode(g.ctx, SCE_GXM_CULL_NONE);
+            sceGxmSetViewport(g.ctx, (float)p->width * 0.5f, (float)p->width * 0.5f,
+                              (float)p->height * 0.5f, (float)p->height * 0.5f, 0.5f, 0.5f);
+            /* A preceding Draw may have narrowed the context region clip.  Put it
+             * back to this target's full surface before the fullscreen clear
+             * triangle, so a mixed packet never truncates a later full clear. */
+            sceGxmSetRegionClip(g.ctx, SCE_GXM_REGION_CLIP_ALL, 0u, 0u, p->width - 1u,
+                                p->height - 1u);
+            rc = sceGxmSetVertexStream(g.ctx, 0u, g.vert.base);
+            if (rc != 0) {
+                return ngr_scene_fail(NGR_SDK_ERROR, rc, NGR_STEP_SET_STREAM);
+            }
+            rc = sceGxmReserveFragmentDefaultUniformBuffer(g.ctx, &fbuf);
+            if (rc != 0) {
+                return ngr_scene_fail(NGR_SDK_ERROR, rc, NGR_STEP_RESERVE_FRAG_UBO);
+            }
+            if (fbuf == NULL) {
+                return ngr_scene_fail(NGR_STORAGE, 0, NGR_STEP_RESERVE_FRAG_UBO);
+            }
+            memcpy(&color[0], &p->color[0], sizeof color[0]);
+            memcpy(&color[1], &p->color[1], sizeof color[1]);
+            memcpy(&color[2], &p->color[2], sizeof color[2]);
+            memcpy(&color[3], &p->color[3], sizeof color[3]);
+            rc = sceGxmSetUniformDataF(fbuf, g.color_param, 0u, 4u, color);
+            if (rc != 0) {
+                return ngr_scene_fail(NGR_SDK_ERROR, rc, NGR_STEP_SET_UNIFORM);
+            }
+            rc = sceGxmSetFragmentDefaultUniformBuffer(g.ctx, fbuf);
+            if (rc != 0) {
+                return ngr_scene_fail(NGR_SDK_ERROR, rc, NGR_STEP_SET_FRAG_UBO);
+            }
+            rc = sceGxmDraw(g.ctx, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
+                            (const void *)((const unsigned char *)g.vert.base + NGR_INDEX_OFFSET),
+                            3u);
+            if (rc != 0) {
+                return ngr_scene_fail(NGR_SDK_ERROR, rc, NGR_STEP_DRAW);
+            }
+        } else {
+            float w = (float)p->width, h = (float)p->height;
+            /* Source viewport {x,y,w,h} with exec.c:1849's {x,y+h,w,-h} and the
+             * extra shader Y flip for window-origin 0: GXM xOff=x+w/2, xScale=w/2,
+             * yOff=y+h/2, yScale=origin0?+h/2:-h/2.  z=0 maps to window 0.5 as the
+             * own VS emits z=0; depth/stencil are disabled and the FS does not
+             * read fragZ, so depth_mode stays raw/validated 0/1 and is not used to
+             * invent a different colour path.  Scissor is independent of origin and
+             * uses the inclusive sx+sw-1/sy+sh-1 end. */
+            float yscale = (p->window_origin_mode == 0u) ? h * 0.5f : -h * 0.5f;
+            unsigned int x1 = p->width - 1u, y1 = p->height - 1u;
+
+            sceGxmSetVertexProgram(g.ctx, p->vp);
+            sceGxmSetFragmentProgram(g.ctx, g.xyuv_fp);
+            sceGxmSetCullMode(g.ctx, SCE_GXM_CULL_NONE);
+            sceGxmSetTwoSidedEnable(g.ctx, SCE_GXM_TWO_SIDED_DISABLED);
+            sceGxmSetFrontDepthFunc(g.ctx, SCE_GXM_DEPTH_FUNC_ALWAYS);
+            sceGxmSetBackDepthFunc(g.ctx, SCE_GXM_DEPTH_FUNC_ALWAYS);
+            sceGxmSetFrontDepthWriteEnable(g.ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
+            sceGxmSetBackDepthWriteEnable(g.ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
+            sceGxmSetFrontStencilFunc(g.ctx, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP,
+                                      SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0u, 0u);
+            sceGxmSetBackStencilFunc(g.ctx, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP,
+                                     SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0u, 0u);
+            sceGxmSetFrontPolygonMode(g.ctx, SCE_GXM_POLYGON_MODE_TRIANGLE_FILL);
+            sceGxmSetBackPolygonMode(g.ctx, SCE_GXM_POLYGON_MODE_TRIANGLE_FILL);
+            sceGxmSetViewportEnable(g.ctx, SCE_GXM_VIEWPORT_ENABLED);
+            sceGxmSetViewport(g.ctx, w * 0.5f, w * 0.5f, h * 0.5f, yscale, 0.5f, 0.5f);
+            sceGxmSetRegionClip(g.ctx, SCE_GXM_REGION_CLIP_ALL, 0u, 0u, x1, y1);
+            rc = sceGxmSetFragmentTexture(g.ctx, 0u, &p->tex_desc);
+            if (rc != 0) {
+                return ngr_scene_fail(NGR_SDK_ERROR, rc, NGR_STEP_SET_FRAG_TEXTURE);
+            }
+            rc = sceGxmSetVertexStream(g.ctx, 0u, p->geom_dst);
+            if (rc != 0) {
+                return ngr_scene_fail(NGR_SDK_ERROR, rc, NGR_STEP_SET_STREAM);
+            }
+            rc = sceGxmDraw(g.ctx,
+                            p->geom_mode == 4u ? SCE_GXM_PRIMITIVE_TRIANGLES
+                                               : SCE_GXM_PRIMITIVE_TRIANGLE_STRIP,
+                            SCE_GXM_INDEX_FORMAT_U16, p->index_dst, p->geom_count);
+            if (rc != 0) {
+                return ngr_scene_fail(NGR_SDK_ERROR, rc, NGR_STEP_DRAW);
+            }
+            g.draw_draws++;
         }
         rc = ngr_end_scene();
         if (rc != 0) {
             return NGR_SDK_ERROR;
         }
-        g.clear_draws++;
-        g.last_clear_index = plans[i].clear_index;
-        g.last_format = plans[i].format;
-        g.last_width = plans[i].width;
-        g.last_height = plans[i].height;
-        g.last_stride = ngr_stride_for(plans[i].width);
-        g.last_samples = plans[i].samples;
+        if (p->kind == NGR_PLAN_CLEAR) g.clear_draws++;
+        g.last_clear_index = p->clear_index;
+        g.last_format = p->format;
+        g.last_width = p->width;
+        g.last_height = p->height;
+        g.last_stride = ngr_stride_for(p->width);
+        g.last_samples = p->samples;
     }
 
     sceGxmFinish(g.ctx); /* void in the SDK; no invented rc */
@@ -1407,7 +2319,11 @@ static NgrStatus ngr_execute(const NgrPlan *plans, uint32_t count) {
     g.last_raw = 0;
     g.last_step = NGR_STEP_FINISH;
     g.completed = true;
-    g.uncertain = false;
+    if (ngr_draw_mem_release() != NGR_OK) {
+        return NGR_OK; /* finished packet, but the retained staging root is reported */
+    }
+    /* GPU Finish does not clear retained/unknown owner facts: keep an already-true
+     * g.uncertain; a normal attempt that never set it stays false. */
     return NGR_OK;
 }
 
@@ -1509,23 +2425,31 @@ static NgrStatus ngr_start_impl(const NgxConfig *realcfg) {
     return NGR_OK;
 }
 
-static NgrStatus ngr_submit_impl(uint32_t queue_guest, uint64_t submission_seq) {
-    NgrPlan plans[NGR_MAX_CLEARS_PER_SUBMIT];
-    uint32_t plan_count = 0u, action_count = 0u;
+static NgrStatus ngr_submit_impl(uint32_t queue_guest, uint64_t submission_seq, bool allow_draws) {
+    NgrPlan *plans = NULL;
+    uint32_t plan_count = 0u, action_count = 0u, draw_count = 0u, clear_count = 0u;
+    uint64_t staging_bytes = 0u;
+    uint32_t i;
     NgrStatus st;
 
-    memset(plans, 0, sizeof plans);
     if (submission_seq == 0u) {
         ngr_set_err(NGR_INVALID, 0, NGR_STEP_PRECHECK);
         return NGR_INVALID;
     }
-    st = ngr_preflight(queue_guest, submission_seq, plans, &plan_count, &action_count);
+    if (g.xyuv_fp_create_uncertain || g.xyuv_vp_create_uncertain) {
+        g.phase = NGR_PHASE_FAILED;
+        g.uncertain = true;
+        return NGR_STATE; /* unknown created-object root: no new submit/create/retry */
+    }
+    st = ngr_preflight(queue_guest, submission_seq, allow_draws, &plans, &plan_count, &action_count,
+                       &draw_count, &clear_count, &staging_bytes);
     g.last_action_count = action_count;
     if (st != NGR_OK) {
         ngr_set_err(st, 0, NGR_STEP_PRECHECK);
         return st;
     }
-    g.last_clear_count = plan_count;
+    g.last_clear_count = clear_count;
+    g.last_draw_count = draw_count;
     g.origin_handle = plans[0].source_handle;
     g.origin_index = plans[0].source_index;
     g.origin_address = plans[0].source_address;
@@ -1540,25 +2464,65 @@ static NgrStatus ngr_submit_impl(uint32_t queue_guest, uint64_t submission_seq) 
     st = ngr_budget(plans, plan_count);
     if (st != NGR_OK) {
         ngr_set_err(st, 0, NGR_STEP_PRECHECK);
+        free(plans);
         return st;
     }
     st = ngr_core_init();
     if (st != NGR_OK) {
         g.phase = NGR_PHASE_FAILED;
+        g.uncertain = true; /* core_attempted/patcher root may be partially created */
+        free(plans);
         return st;
+    }
+    if (draw_count != 0u) {
+        uint32_t first = 0u;
+
+        for (i = 0u; i < plan_count; i++) {
+            if (plans[i].kind == NGR_PLAN_DRAW) {
+                first = i;
+                break;
+            }
+        }
+        st = ngr_xyuv_init(plans[first].geom_stride, plans[first].geom_off);
+        if (st != NGR_OK) {
+            g.phase = NGR_PHASE_FAILED;
+            g.uncertain = true; /* xyuv_uncertain/create uncertainty remains */
+            free(plans);
+            return st;
+        }
     }
     st = ngr_prepare_rts(plans, plan_count);
     if (st != NGR_OK) {
         g.phase = NGR_PHASE_FAILED;
+        free(plans);
         return st;
     }
-    st = ngr_recheck(queue_guest, submission_seq, action_count);
+    st = ngr_prepare_draw_programs(plans, plan_count);
+    if (st != NGR_OK) {
+        g.phase = NGR_PHASE_FAILED;
+        free(plans);
+        return st;
+    }
+    st = ngr_prepare_staging(submission_seq, plans, plan_count, staging_bytes);
+    if (st != NGR_OK) {
+        (void)ngr_draw_mem_release();
+        g.phase = NGR_PHASE_FAILED;
+        free(plans);
+        return st;
+    }
+    st = ngr_recheck(queue_guest, submission_seq, action_count, allow_draws);
     if (st != NGR_OK) {
         ngr_set_err(st, 0, NGR_STEP_PRECHECK);
+        (void)ngr_draw_mem_release();
+        free(plans);
         return st; /* resources may exist; no GPU command was issued */
     }
     g.prepared = true;
     st = ngr_execute(plans, plan_count);
+    if (st != NGR_OK && !g.attempt_had_gpu_work) {
+        (void)ngr_draw_mem_release(); /* prepared-only refusal: safe owned block */
+    }
+    free(plans);
     if (st != NGR_OK) {
         g.phase = NGR_PHASE_FAILED;
         g.completed = false;
@@ -1569,7 +2533,7 @@ static NgrStatus ngr_submit_impl(uint32_t queue_guest, uint64_t submission_seq) 
     g.completed = true;
     g.last_completed_seq = submission_seq;
     g.last_completed_queue = queue_guest;
-    g.last_completed_clears = plan_count;
+    g.last_completed_clears = clear_count;
     return NGR_OK;
 }
 
@@ -1582,7 +2546,9 @@ static NgrStatus ngr_release_impl(void) {
         return NGR_STATE;
     }
     if (!g.borrowed && !g.provider_owned_by_us && g.rt_used == 0u &&
-        !g.core_attempted && !g.core_ready && g.patcher == NULL && !g.scene_open) {
+        !g.core_attempted && !g.core_ready && g.patcher == NULL && !g.scene_open &&
+        g.draw_mem.base == NULL && !g.draw_mem.uid_owned && !g.draw_mem.map_attempted &&
+        !g.draw_mem.mapped) {
         if (g.phase != NGR_PHASE_UNSTARTED) {
             g.phase = NGR_PHASE_RELEASED;
         }
@@ -1629,6 +2595,9 @@ static NgrStatus ngr_release_impl(void) {
         if (ngr_rt_blocks_release() != NGR_OK) {
             clean = false;
         }
+        if (ngr_draw_mem_release() != NGR_OK) {
+            clean = false;
+        }
     }
 
     if (clean && g.borrowed) {
@@ -1664,6 +2633,7 @@ static NgrStatus ngr_release_impl(void) {
         g.uncertain = false;
         g.attempt_had_gpu_work = false;
         g.attempt_gpu_started = false;
+        g.draw_mem_uncertain = false;
         ngr_set_err(NGR_OK, 0, NGR_STEP_NONE);
     } else {
         g.phase = NGR_PHASE_RELEASE_PARTIAL;
@@ -1698,15 +2668,40 @@ NgrStatus ngr_submit_color_clear(uint32_t queue_guest, uint64_t submission_seq) 
     if (st != NGR_OK) {
         return st;
     }
-    st = ngr_submit_impl(queue_guest, submission_seq);
+    st = ngr_submit_impl(queue_guest, submission_seq, false);
     if (st != NGR_OK) {
-        ngr_log("[ngr] submit seq=%llu queue=%08x status=%d step=%d raw=0x%x clears=%u",
+        ngr_log("[ngr] clear-only submit seq=%llu queue=%08x status=%d step=%d raw=0x%x clears=%u",
                 (unsigned long long)submission_seq, (unsigned)queue_guest, (int)st,
                 (int)g.last_step, (unsigned)g.last_raw, (unsigned)g.last_clear_count);
     } else {
-        ngr_log("[ngr] submit seq=%llu queue=%08x clears=%u finish=void completed=1",
+        ngr_log("[ngr] clear-only submit seq=%llu queue=%08x clears=%u finish=void completed=1",
                 (unsigned long long)submission_seq, (unsigned)queue_guest,
                 (unsigned)g.last_completed_clears);
+    }
+    fin = ngr_finish_op(st);
+    return (st == NGR_OK) ? fin : st;
+}
+
+NgrStatus ngr_submit(uint32_t queue_guest, uint64_t submission_seq) {
+    NgrStatus st = ngr_begin_submit(queue_guest, submission_seq);
+    NgrStatus fin;
+
+    if (st != NGR_OK) {
+        return st;
+    }
+    st = ngr_submit_impl(queue_guest, submission_seq, true);
+    if (st != NGR_OK) {
+        ngr_log("[ngr] submit seq=%llu queue=%08x status=%d step=%d raw=0x%x actions=%u draws=%u "
+                "clears=%u",
+                (unsigned long long)submission_seq, (unsigned)queue_guest, (int)st,
+                (int)g.last_step, (unsigned)g.last_raw, (unsigned)g.last_action_count,
+                (unsigned)g.last_draw_count, (unsigned)g.last_clear_count);
+    } else {
+        ngr_log("[ngr] submit seq=%llu queue=%08x actions=%u draws=%u clears=%u finish=void "
+                "completed=1",
+                (unsigned long long)submission_seq, (unsigned)queue_guest,
+                (unsigned)g.last_action_count, (unsigned)g.last_draw_count,
+                (unsigned)g.last_clear_count);
     }
     fin = ngr_finish_op(st);
     return (st == NGR_OK) ? fin : st;
@@ -1757,7 +2752,10 @@ NgrStatus ngr_query(NgrInfo *out) {
     out->last_raw = g.last_raw;
     out->last_action_count = g.last_action_count;
     out->last_clear_count = g.last_clear_count;
+    out->last_draw_count = g.last_draw_count;
     out->clear_draws = g.clear_draws;
+    out->draw_draws = g.draw_draws;
+    out->xyuv_ready = g.xyuv_ready;
     out->finish_count = g.finish_count;
     out->last_clear_index = g.last_clear_index;
     out->last_format = g.last_format;

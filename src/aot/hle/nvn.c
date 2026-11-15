@@ -450,6 +450,12 @@ typedef char nvn_scene_vertex_size_matches[(sizeof(mhgu_nvn_scene_vertex_state) 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t g_next_id = 1;  // the monotonically increasing debug id every record gets (1-based)
 
+// Process-lifetime raw source device modes, guarded by g_lock.  references/MHGURecomp/runtime/nvn/objects.c:57-63
+// has two plain static uint32_t values: C initializes both to 0, Set stores the raw r1 word, Get returns it, and
+// device Initialize/Finalize do not reset it.  The reference has no per-device copy, so neither does this port.
+static uint32_t g_window_origin_mode;
+static uint32_t g_depth_mode;
+
 // Local capture policy, not an SDK limit: one texture may own at most 16 MiB of linear payload, and all live
 // payloads plus writers' staging copies may own at most 64 MiB.  The budget is reserved under g_lock before a
 // malloc and released exactly when the allocation is freed, so concurrent writers cannot overshoot the cap.
@@ -1519,6 +1525,48 @@ HLE_FUNC("nvnDeviceFinalize", nvn_device_finalize) {
         LOG("[nvn] nvnDeviceFinalize(%08x): device %u (debug id %llu) released\n", (unsigned)guest,
             (unsigned)d->handle, (unsigned long long)d->id);
     RET(0u);
+}
+
+// void nvnDeviceSetWindowOriginMode(NVNdevice *, NVNwindowOriginMode): the reference stores the raw r1 word in
+// one process-lifetime static and ignores the device argument, so that is exactly what happens here.  Device
+// Initialize/Finalize do not reset it, and an out-of-range value is kept raw for the native consumer to reject.
+HLE_FUNC("nvnDeviceSetWindowOriginMode", nvn_device_set_window_origin_mode) {
+    uint32_t mode = ARG(1);
+    tally(FAM_DEVICE);
+    pthread_mutex_lock(&g_lock);
+    g_window_origin_mode = mode;
+    pthread_mutex_unlock(&g_lock);
+    if (NVN_ONCE()) LOG("[nvn] window origin mode %u (raw, process lifetime)\n", (unsigned)mode);
+    RET(0u);  // void in NVN; r0 would still hold the device argument, so it is cleared
+}
+
+HLE_FUNC("nvnDeviceGetWindowOriginMode", nvn_device_get_window_origin_mode) {
+    uint32_t mode;
+    tally(FAM_DEVICE);
+    pthread_mutex_lock(&g_lock);
+    mode = g_window_origin_mode;
+    pthread_mutex_unlock(&g_lock);
+    RET(mode);
+}
+
+// void nvnDeviceSetDepthMode(NVNdevice *, NVNdepthMode): same two-static reference shape as the window origin.
+HLE_FUNC("nvnDeviceSetDepthMode", nvn_device_set_depth_mode) {
+    uint32_t mode = ARG(1);
+    tally(FAM_DEVICE);
+    pthread_mutex_lock(&g_lock);
+    g_depth_mode = mode;
+    pthread_mutex_unlock(&g_lock);
+    if (NVN_ONCE()) LOG("[nvn] depth mode %u (raw, process lifetime)\n", (unsigned)mode);
+    RET(0u);  // void in NVN
+}
+
+HLE_FUNC("nvnDeviceGetDepthMode", nvn_device_get_depth_mode) {
+    uint32_t mode;
+    tally(FAM_DEVICE);
+    pthread_mutex_lock(&g_lock);
+    mode = g_depth_mode;
+    pthread_mutex_unlock(&g_lock);
+    RET(mode);
 }
 
 // void nvnDeviceGetInteger(NVNdevice *, NVNdeviceInfo, int *): answered from the fixed driver table above.  The
@@ -4394,7 +4442,7 @@ HLE_FUNC("nvnQueueSubmitCommands", nvn_queue_submit_commands) {
         RET(0u);
         return;
     }
-    nst = ngr_submit_color_clear(guest, seq);
+    nst = ngr_submit(guest, seq);
     if (nst != NGR_OK) {
         memset(&info, 0, sizeof info);
         (void)ngr_query(&info);
@@ -4427,7 +4475,7 @@ HLE_FUNC("nvnQueueSubmitCommands", nvn_queue_submit_commands) {
     q->last_ngr_raw = info.last_raw;
     nvn_queue_unlock_table();
     nvn_queue_unlock_submit();
-    LOG("[nvn] nvnQueueSubmitCommands(%08x): seq=%llu real NGR clear finished; queue completion recorded\n",
+    LOG("[nvn] nvnQueueSubmitCommands(%08x): seq=%llu real NGR packet finished; queue completion recorded\n",
         (unsigned)guest, (unsigned long long)seq);
     RET(0u);
 }
@@ -7207,6 +7255,10 @@ typedef char nvn_sub_sampled_binding_size[(sizeof(NvnSubSampledBinding) == 112u)
 
 typedef struct {
     mhgu_nvn_scene_submission_info info;  // exactly the old 56-byte public ABI
+    // Frozen per-submission device modes.  This grows the private header from 120 to 136 bytes; every array
+    // offset is derived from sizeof(NvnSubHeader) below, so the budget/span/layout checks move with it, and the
+    // public info/draw/vertex/texture/action records are untouched.
+    mhgu_nvn_scene_submission_device_state device;
     uint32_t draws_offset, textures_offset, samplers_offset;
     uint32_t actions_offset, actions_count;
     uint32_t rts_offset, rt_count;
@@ -7298,6 +7350,8 @@ typedef char nvn_scene_draw_geometry_info_size_matches[(sizeof(mhgu_nvn_scene_dr
 typedef char nvn_sub_draw_size_matches[(sizeof(NvnSubDraw) % 8u) == 0u ? 1 : -1];
 typedef char nvn_sub_draw_exact_size_matches[(sizeof(NvnSubDraw) == 872u) ? 1 : -1];
 typedef char nvn_sub_header_size_matches[(sizeof(NvnSubHeader) % 8u) == 0u ? 1 : -1];
+typedef char nvn_sub_header_exact_size[(sizeof(NvnSubHeader) == 136u) ? 1 : -1];
+typedef char nvn_sub_device_state_size[(sizeof(mhgu_nvn_scene_submission_device_state) == 16u) ? 1 : -1];
 
 // Copy the current replay source state into the fixed per-Draw packet.  This is a value snapshot only: it does
 // not interpret source enums, reject a Draw, or turn any valid bit into a GXM pipeline claim.
@@ -8313,6 +8367,12 @@ mhgu_nvn_scene_status mhgu_nvn_scene_decode_submission(uint32_t queue_guest, uin
         h->info.record_count = ctx.records;
         h->info.texture_count = b.tex_count;
         h->info.complete = 1u;
+        // g_lock is held for the whole decode, so this is one consistent snapshot of the two process-lifetime
+        // raw words.  Both are known (source static initial 0 plus every later Set), hence valid_mask 3.
+        h->device.queue_guest = queue_guest;
+        h->device.window_origin_mode = g_window_origin_mode;
+        h->device.depth_mode = g_depth_mode;
+        h->device.valid_mask = 3u;
         h->draws_offset = (uint32_t)draws_offset;
         h->textures_offset = (uint32_t)textures_offset;
         h->samplers_offset = (uint32_t)samplers_offset;
@@ -8531,6 +8591,37 @@ mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_draw_source(uint64_t submis
 // made under g_lock from the immutable published block; only plain copies leave this file.
 static bool sub_offset_in_block(uint64_t block_bytes, uint32_t offset, uint64_t need) {
     return (uint64_t)offset <= block_bytes && need <= block_bytes - (uint64_t)offset;
+}
+
+// Reads the 16-byte device-state snapshot of one published submission.  The sequence/slot stamp, published
+// block size and the producer's own valid_mask are checked under the same lock as the copy; no live global is
+// read here and the old 56-byte info record is not touched.
+mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_device_state(
+    uint64_t submission_seq, mhgu_nvn_scene_submission_device_state *out) {
+    mhgu_nvn_scene_status status;
+    NvnSubSlot *s;
+    NvnSubHeader *h;
+
+    if (out == NULL) return MHGU_NVN_SCENE_INVALID;
+    pthread_mutex_lock(&g_lock);
+    if (!sub_seq_status_locked(submission_seq, &status)) {
+        pthread_mutex_unlock(&g_lock);
+        return status;
+    }
+    s = sub_slot_locked(submission_seq);
+    if (s == NULL || !sub_offset_in_block(s->bytes, 0u, (uint64_t)sizeof(NvnSubHeader))) {
+        pthread_mutex_unlock(&g_lock);
+        return MHGU_NVN_SCENE_INVALID;
+    }
+    h = (NvnSubHeader *)s->block;
+    if (h->info.seq != submission_seq || h->device.queue_guest != h->info.queue_guest ||
+        h->device.valid_mask != 3u) {
+        pthread_mutex_unlock(&g_lock);
+        return MHGU_NVN_SCENE_INVALID;
+    }
+    *out = h->device;
+    pthread_mutex_unlock(&g_lock);
+    return MHGU_NVN_SCENE_OK;
 }
 
 static bool sub_action_layout_ok_locked(const NvnSubSlot *s, const NvnSubHeader *h,

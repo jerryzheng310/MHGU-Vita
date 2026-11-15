@@ -290,6 +290,22 @@ typedef struct {
     uint32_t reserved;        // 0
 } mhgu_nvn_scene_submission_info;
 
+// One immutable 16-byte snapshot of the two process-lifetime source device mode words, taken under the
+// decoder lock at submission time together with the queue identity.  The reference keeps two static uint32_t
+// values (references/MHGURecomp/runtime/nvn/objects.c:57-63): C initializes both to 0, the Set handlers store
+// the raw r1 value without validating it, the Get handlers return that raw value, and device Initialize /
+// Finalize do not reset them.  This port keeps the same process-lifetime semantics; it does not invent a
+// per-device copy or a reset.  valid_mask bit 0 is window_origin_mode and bit 1 is depth_mode; both bits are
+// known from that source initial 0, so this producer writes 3.  The values are returned raw: a native consumer
+// must accept only 0/1 and reject every other value instead of guessing a mode.  The old 56-byte
+// mhgu_nvn_scene_submission_info is unchanged.
+typedef struct {
+    uint32_t queue_guest;
+    uint32_t window_origin_mode;
+    uint32_t depth_mode;
+    uint32_t valid_mask;
+} mhgu_nvn_scene_submission_device_state;
+
 // Decodes one real queue submission.  queue_guest is an identity only.  count is the number of 8-byte
 // NVNcommandHandle entries in the guest array at handles_guest (handles_guest may be 0 only when count is 0).
 // The decoder
@@ -306,6 +322,12 @@ mhgu_nvn_scene_status mhgu_nvn_scene_get_submission_bounds(mhgu_nvn_scene_submis
 
 mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_info(uint64_t submission_seq,
                                                           mhgu_nvn_scene_submission_info *out);
+
+// Reads the 16-byte device-state snapshot of one published submission.  The sequence/slot stamp and the
+// published block size are checked under the same decoder lock as the copy.  On failure no field of *out is
+// written.  This reader does not alter or extend mhgu_nvn_scene_submission_info.
+mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_device_state(
+    uint64_t submission_seq, mhgu_nvn_scene_submission_device_state *out);
 
 // Reads one Draw packet (28-byte summary, 632-byte vertex state) and its active texture entries.  required_out
 // receives the exact texture count; on CAPACITY neither summary/vertex nor textures is written.  On

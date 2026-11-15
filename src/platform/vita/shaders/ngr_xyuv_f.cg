@@ -1,0 +1,22 @@
+// MHGU-Vita original consumer candidate v1: pre-transformed textured quad, fragment stage.
+// Manual GXM semantic rewrite of the original Switch Maxwell/SASS fragment program
+// (source 184 B, sha256 37d02106458b40cd14ec3098a87988da1ab36612756c865d087daa56b61d1cb0).
+// The proven original math is carried over by hand: no Nvidia runtime translation,
+// no original binary copy, and no claim of automatic SASS-to-Cg translation.
+// Decoded math: exactly one implicit-LOD TEXTYPE_2D sample on original TEXS index 8,
+// out_color = tex2D(source_texture, uv), all four channels written to RT0, no depth
+// write, no tint, no alpha test and no constant bias.
+// native TEXUNIT0 explicitly maps to that source slot: TEXS index 8 * 4 =
+// cbuf2 + 20, slot = (20 - 20) / 8 = 0, NVN fragment stage 1 (not PMF Vulkan 4).
+// Sampler filter/wrap state and LOD bias stay undeclared: the actual sampler profile
+// is still missing, so no defaults may be assumed here.
+// The purpose of the original draw is still unproven (minimum-bytes heuristic
+// candidate), so GUI/Movie use is not established.
+// Boundary: no native draw wiring and no functional acceptance yet; that is a runtime
+// status, not a claim that the formula came from somewhere else.
+void main(float2 in_uv : TEXCOORD0,
+          uniform sampler2D source_texture : TEXUNIT0,
+          out float4 out_color : COLOR)
+{
+    out_color = tex2D(source_texture, in_uv);
+}

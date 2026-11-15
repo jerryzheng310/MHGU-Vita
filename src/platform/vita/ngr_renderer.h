@@ -1,16 +1,54 @@
-/* Native-only GXM colour-clear consumer (first slice); no Guest ABI.
+/* Native-only GXM colour-clear + frozen XYUV Draw consumer; no Guest ABI.
  *
  * WHAT THIS LIBRARY DOES
  *   It consumes one already-decoded NVN submission through the public
- *   mhgu_nvn_scene_* reader API and executes ONLY source COLOR_CLEAR actions on
- *   the real GXM GPU.  It does not read the live guest ring, a "latest" texture,
- *   a global movie frame or original RomFS bytes.  Every Draw action is rejected
- *   by the preflight (the original NVN programs have no native GXP mapping yet),
- *   as are depth/stencil clears, integer/unsigned clears, partial masks, partial
- *   scissor/viewport, non-fullscreen scissor, non-NULL views (the decoder already
- *   refuses those), non-2D/mipmapped/multisampled targets, and every format except
- *   NVN 0x25 (RGBA8_UNORM) and 0x99 (BGRA8_UNORM).  A rejected submission reaches
- *   no BeginScene: the whole queue metadata is checked before the first GPU call.
+ *   mhgu_nvn_scene_* reader API and executes the strict subset below on the real
+ *   GXM GPU.  The old ngr_submit_color_clear entry point still accepts ONLY
+ *   source COLOR_CLEAR actions (draw_count == 0, <=64 clears).  The additive
+ *   ngr_submit entry point accepts a mixed packet of COLOR_CLEAR and frozen XYUV
+ *   Draw actions in original action order.  It does not read the live guest ring,
+ *   a "latest" texture, a global movie frame or original RomFS bytes.
+ *
+ * XYUV DRAW SUBSET (local policy, not an SDK limit)
+ *   At most 128 actions, 64 Draws and 64 COLOR_CLEARs per packet.  A Draw is
+ *   accepted only for target colour index 0, resolved 2D, depth 1, levels 1,
+ *   samples 0 or 1, no depth/stencil attachment, NVN format 0x25 or 0x99 and
+ *   full-surface viewport/scissor.  It needs a completed full clear from an
+ *   earlier finished packet, or an earlier full clear of the same immutable
+ *   identity in THIS packet; a later clear never initialises it.  Its source
+ *   pair must be the exact frozen XYUV VS stage 0 + FS stage 1 profile, its
+ *   source fixed-function state must be explicitly valid and equal to the
+ *   no-blend / no-depth / no-stencil / single-sample predicate, its owned
+ *   DrawArrays geometry must be mode 4 or 5 with a complete triangle count, and
+ *   it must have exactly one active fragment-stage texture at stage 1 slot 0 with
+ *   a frozen sampler profile and a captured linear RGBA8 level-0 payload.  A
+ *   sampled texture whose (host handle, epoch) equals any render target of the
+ *   packet (including a later one) or an already GPU-written render target is
+ *   rejected before resources are prepared, even when its CPU payload is valid.
+ *   Any unknown or unsupported action fails the WHOLE packet before BeginScene;
+ *   an unsupported Draw after a Clear never becomes a partial clear-then-fail.
+ *   Depth/stencil clears, integer/unsigned clears, partial masks, partial
+ *   viewport/scissor, non-NULL views, multisampled/3D/mipmapped targets and every
+ *   other source format remain rejected.  The source purpose (GUI/Movie) is not
+ *   claimed; the frozen pair was selected by a minimum-bytes audit.
+ *
+ * NATIVE DRAW REPRESENTATION
+ *   The XYUV GXP are this project's own ngr_xyuv_v.cg / ngr_xyuv_f.cg compiled by
+ *   the parent into shaders/ngr_xyuv_gxp.h; no GXP bytes are authored here and no
+ *   shader is compiled on the device.  The vertex program is created per
+ *   (stride, attribute offset, resource index) variant, bounded to 8 variants;
+ *   the fragment program uses an explicit all-channel/no-blend SceGxmBlendInfo.
+ *   Each Draw copies its owned source vertex span, a generated U16 0..count-1
+ *   index list and its captured RGBA payload as-is into ONE mapped staging block
+ *   (16 MiB combined local cap, 64-bit arithmetic and alignment before alloc),
+ *   retains that block through the single whole-packet sceGxmFinish, and uses one
+ *   independent SceGxmTexture descriptor per Draw.  There is no CPU colour-space
+ *   conversion, no colour flip, no synthetic white texel, no source-index-buffer
+ *   fallback and no quad construction.  Every Draw sets its own viewport, region
+ *   clip, cull/depth/stencil/polygon/two-sided state and binds its own VP, FP,
+ *   texture unit 0, stream 0 and U16 index list.  A count of zero has no owned
+ *   geometry span and is rejected before the GPU; a zero-index GXM draw is never
+ *   emitted.  The old clear shader never substitutes for a Draw.
  *
  * NATIVE REPRESENTATION
  *   One renderer-owned SceGxmRenderTarget + SceGxmColorSurface + linear CDRAM
@@ -58,11 +96,14 @@
  *   a finished submission (slot.cleared); it is not game/Shader/Window ready and
  *   says nothing about any original program, queue or GameRoot.
  *
- * The generated header `shaders/ngr_clear_gxp.h` must provide
+ * The generated headers `shaders/ngr_clear_gxp.h` and `shaders/ngr_xyuv_gxp.h`
+ * must provide
  *   ngr_clear_v_gxp / ngr_clear_f_gxp  (const unsigned char, aligned 16)
  *   ngr_clear_v_gxp_size / ngr_clear_f_gxp_size
- * from this project's own ngr_clear_v.cg / ngr_clear_f.cg.  No placeholder GXP
- * bytes belong in this tree.
+ *   ngr_xyuv_v_gxp / ngr_xyuv_f_gxp    (const unsigned char, aligned 16)
+ *   ngr_xyuv_v_gxp_size / ngr_xyuv_f_gxp_size
+ * from this project's own ngr_clear_{v,f}.cg / ngr_xyuv_{v,f}.cg.  No placeholder
+ * GXP bytes belong in this tree and no shader is compiled on the device.
  */
 #ifndef MHGU_NGR_RENDERER_H
 #define MHGU_NGR_RENDERER_H
@@ -75,6 +116,10 @@
 #define NGR_MAX_RT_SLOTS 8u
 #define NGR_RT_BYTES_CAP (32u * 1024u * 1024u)
 #define NGR_MAX_CLEARS_PER_SUBMIT 64u
+#define NGR_MAX_DRAWS_PER_SUBMIT 64u
+#define NGR_MAX_ACTIONS_PER_SUBMIT 128u
+#define NGR_DRAW_STAGING_BYTES_CAP (16u * 1024u * 1024u)
+#define NGR_XYUV_VP_VARIANTS 8u
 #define NGR_MAX_TARGETS_PER_ACTION 9u /* 8 colour targets + depth, as the decoder emits */
 
 /* int32_t status/phase/step values keep the public ABI stable under -fshort-enums. */
@@ -143,6 +188,10 @@ typedef int32_t NgrStep;
 #define NGR_STEP_BORROW_END 33
 #define NGR_STEP_PROVIDER_RELEASE 34
 #define NGR_STEP_PROGRAM_UNREGISTER 35
+#define NGR_STEP_TEXTURE_INIT 36
+#define NGR_STEP_VP_VARIANT 37
+#define NGR_STEP_STAGING 38
+#define NGR_STEP_SET_FRAG_TEXTURE 39
 
 typedef struct NgrInfo {
     bool snapshot_valid;
@@ -176,7 +225,9 @@ typedef struct NgrInfo {
 
     uint32_t last_action_count;
     uint32_t last_clear_count;
+    uint32_t last_draw_count;
     uint32_t clear_draws;
+    uint32_t draw_draws;
     uint32_t finish_count;
     uint32_t last_clear_index;
     uint32_t last_format;
@@ -184,7 +235,7 @@ typedef struct NgrInfo {
     uint32_t last_height;
     uint32_t last_stride;
     uint32_t last_samples;
-    uint64_t origin_handle; /* first accepted clear action's source record */
+    uint64_t origin_handle; /* first accepted action's source record in this packet */
     uint32_t origin_index;
     uint32_t origin_address;
 
@@ -203,6 +254,7 @@ typedef struct NgrInfo {
     bool provider_borrowed;
     bool provider_global_init_owned;
     bool provider_context_owned;
+    bool xyuv_ready; /* own XYUV programs/FP are registered and the base VP exists */
 } NgrInfo;
 
 /* Real caller configuration; passed unchanged to ngx_start when the provider is
@@ -215,6 +267,13 @@ NgrStatus ngr_start(const NgxConfig *realcfg);
  * queue_guest is an identity only.  On NGR_OK the one finishing sceGxmFinish
  * returned and last_completed_seq/queue/origin describe this submission. */
 NgrStatus ngr_submit_color_clear(uint32_t queue_guest, uint64_t submission_seq);
+
+/* Executes the strict mixed COLOR_CLEAR + frozen XYUV Draw subset of one already
+ * decoded submission, in original action order, under one whole-packet Finish.
+ * The old ngr_submit_color_clear contract is not widened.  Unknown/unsupported
+ * actions fail before BeginScene; the returned status and last_step describe the
+ * first refusing check. */
+NgrStatus ngr_submit(uint32_t queue_guest, uint64_t submission_seq);
 
 /* Copies progress/ownership metadata, never a pointer or UID.  While another
  * operation is busy this returns NGR_BUSY with snapshot_valid=false. */
