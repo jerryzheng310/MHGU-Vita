@@ -3148,6 +3148,79 @@ HLE_FUNC("nvnBufferInitialize", nvn_buffer_initialize) {
     RET(1u);  // NVNboolean true
 }
 
+// void *nvnBufferMap(const NVNbuffer *): the CPU address of the buffer's storage.  The reference answers the
+// buffer object's address word (objects.c:213), and on this port that word is the guest VA recorded at
+// Initialize -- not a host pointer and not a SceUID, so the result is a 32-bit R0.  The handle is read through
+// guest_u32, then the buffer's guest identity and its parent pool's handle/guest/lifetime id are matched under
+// g_lock: a recycled buffer slot, a copied buffer object or a dead/re-initialized parent pool answers NULL
+// rather than a storage range this call did not own.  The reference applies no CPU-access flag test to Map
+// (nvnMemoryPoolMap and nvnBufferMap only return the storage address) and no NVN CPU-access enum value is
+// proven in this tree, so no flag bit is guessed here; the range must merely be a mapped guest RW span.  No
+// buffer/pool/cmd state is modified.  The pointer is valid under the original NVN resource lifetime rules: a
+// concurrent Finalize after return is the caller's synchronization contract, not retained here.
+HLE_FUNC("nvnBufferMap", nvn_buffer_map) {
+    uint32_t guest = ARG(0), handle = 0u, size = 0u;
+    uint64_t address = 0u, end;
+    bool ok = false;
+
+    tally(FAM_BUFFER);
+    if (!guest_u32(guest, &handle)) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnBufferMap(%08x): the object's handle word is not a readable guest 4-byte span; "
+                "answering NULL\n", (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    pthread_mutex_lock(&g_lock);
+    {
+        NvnBuffer *buf = buf_of(handle);
+        NvnPool *p = NULL;
+        uint64_t pool_end = 0u;
+        if (buf != NULL && buf->used && buf->guest == guest && buf->pool != 0u) p = pool_of(buf->pool);
+        if (p != NULL && p->used && p->guest == buf->pool_guest && p->id == buf->pool_id &&
+            p->storage != 0u && p->size != 0u && p->storage <= MHGU_AOT_GUEST_LIMIT) {
+            pool_end = (uint64_t)p->storage + (uint64_t)p->size;
+            if (pool_end <= MHGU_AOT_GUEST_LIMIT && buf->offset <= p->size &&
+                buf->size <= p->size - buf->offset) {
+                uint64_t start = (uint64_t)p->storage + (uint64_t)buf->offset;
+                uint64_t stop = start + (uint64_t)buf->size;
+                if (start == buf->address && stop >= start && stop <= pool_end) {
+                    address = start;
+                    size = buf->size;
+                    ok = true;
+                }
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (!ok) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnBufferMap(%08x): handle %08x is not a live buffer of this guest object, or its parent "
+                "pool lifetime/storage no longer matches; answering NULL\n", (unsigned)guest, (unsigned)handle);
+        RET(0u);
+        return;
+    }
+    end = address + (uint64_t)size;
+    if (address == 0u || address > (uint64_t)UINT32_MAX || end < address || end > MHGU_AOT_GUEST_LIMIT) {
+        if (NVN_ONCE())
+            LOG("[nvn] nvnBufferMap(%08x): storage %08llx size %u is not representable as a 32-bit guest span; "
+                "answering NULL\n", (unsigned)guest, (unsigned long long)address, (unsigned)size);
+        RET(0u);
+        return;
+    }
+    if (size != 0u && !guest_span((uint32_t)address, size, MHGU_AOT_PERM_R | MHGU_AOT_PERM_W)) {
+        if (NVN_ONCE())
+            LOG("[nvn] nvnBufferMap(%08x): storage %08x size %u is not a mapped guest RW span; answering NULL\n",
+                (unsigned)guest, (unsigned)address, (unsigned)size);
+        RET(0u);
+        return;
+    }
+    if (NVN_ONCE())
+        LOG("[nvn] nvnBufferMap(%08x): buffer handle %08x -> guest address %08x size %u\n", (unsigned)guest,
+            (unsigned)handle, (unsigned)address, (unsigned)size);
+    RET((uint32_t)address);
+}
+
 // NVNbufferAddress nvnBufferGetAddress(const NVNbuffer *): the 64-bit GPU address recorded at Initialize.
 HLE_FUNC("nvnBufferGetAddress", nvn_buffer_get_address) {
     uint32_t guest = ARG(0);
