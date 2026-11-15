@@ -349,11 +349,19 @@ typedef struct {
 // is an identity hint, not a full shader-code hash and not the PMF per-shader hash.  `flags` keeps source
 // acceptance separate from native readiness: MHGU_NVN_SCENE_PROGRAM_NATIVE_PIPELINE_READY is never set by this
 // slice, and SetShaders returning true means only that the source metadata was accepted.
+//
+// MHGU_NVN_SCENE_PROGRAM_SOURCE_XYUV is set only on an exact full-content match of the fixed 248-byte VS or
+// 184-byte FS extent at code_addr+0x30 (SPH50 included, the 0x30 marker excluded) against the known
+// handwritten-math source profile.  A VS hit and an FS hit are independent; neither alone proves a pair.  This
+// flag is source identity only: it does not compile/register a native GXP, does not make a Draw ready, and
+// never sets NATIVE_PIPELINE_READY.  NGR still rejects every Draw until geometry, texture, sampler and graphic
+// state are separately complete.  header_sha256 keeps its original 0x80-byte-header meaning.
 #define MHGU_NVN_SCENE_PROGRAM_HEADER_BYTES 0x80u
 #define MHGU_NVN_SCENE_PROGRAM_SOURCE_ACCEPTED 0x1u
 #define MHGU_NVN_SCENE_PROGRAM_NATIVE_GXP_REQUIRED 0x2u
 #define MHGU_NVN_SCENE_PROGRAM_NATIVE_PIPELINE_READY 0x4u  /* never set in this slice */
 #define MHGU_NVN_SCENE_PROGRAM_CONSTANT_SPAN_VALID 0x8u    /* capture-time readability only, no byte copied */
+#define MHGU_NVN_SCENE_PROGRAM_SOURCE_XYUV 0x10u           /* exact 248B VS / 184B FS content; not Draw-ready */
 
 typedef struct {
     uint64_t code_addr;

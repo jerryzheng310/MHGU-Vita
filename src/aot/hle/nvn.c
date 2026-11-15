@@ -348,6 +348,9 @@ typedef struct {
 // control_va is the complete 32-bit guest VA.  header_sha256 covers exactly NVN_PROGRAM_HEADER_BYTES bytes and
 // is an identity hint only, never a claim about the remaining shader code.  constant_span_valid records only
 // whether the raw constant range was readable at SetShaders; no constant byte is copied here.
+// known_xyuv_profile is private and starts false: it becomes true only when the opaque bytes at
+// code_addr+0x30 over the one fixed 248-byte VS or 184-byte FS extent hash to the known handwritten-math
+// source profile.  It is not a GPU compile/register/Draw-ready result and is copied atomically with stages.
 typedef struct {
     uint64_t code_addr;
     uint32_t control_va;
@@ -355,6 +358,7 @@ typedef struct {
     uint32_t stage;
     uint32_t header_bytes;
     uint32_t constant_span_valid;
+    bool known_xyuv_profile;
     uint8_t header_sha256[GR_SHA256_BYTES];
 } NvnProgramStage;
 
@@ -2563,6 +2567,55 @@ static NvnProgram *program_claim_locked(uint32_t guest) {
     return p;
 }
 
+// The one known source-content profile pair.  Only the SHA-256 digest and fixed extent are constants here;
+// no source-code bytes or GPU payload are embedded.  The runtime path below reads opaque guest bytes and
+// compares a checksum: it never decodes an opcode, scans for BRA/EXIT, infers a length, translates
+// Maxwell/SASS, or executes anything.
+#define NVN_XYUV_SOURCE_OFFSET 0x30u
+#define NVN_XYUV_VS_SOURCE_BYTES 248u
+#define NVN_XYUV_FS_SOURCE_BYTES 184u
+
+static const uint8_t nvn_xyuv_vs_sha256[GR_SHA256_BYTES] = {
+    0x99, 0x32, 0x93, 0x8d, 0x13, 0x1d, 0x1b, 0x24, 0xd6, 0x18, 0x5f, 0xee, 0xa2, 0x8b, 0x95, 0xff,
+    0x86, 0xc7, 0xe1, 0x4c, 0x4a, 0xef, 0x9d, 0x65, 0x3c, 0x3d, 0xc0, 0xf1, 0x7a, 0x03, 0x13, 0x53,
+};
+
+static const uint8_t nvn_xyuv_fs_sha256[GR_SHA256_BYTES] = {
+    0x37, 0xd0, 0x21, 0x06, 0x45, 0x8b, 0x40, 0xcd, 0x14, 0xec, 0x30, 0x98, 0xa8, 0x79, 0x88, 0xda,
+    0x1a, 0xb3, 0x66, 0x12, 0x75, 0x6c, 0x86, 0x5d, 0x08, 0x7d, 0xaa, 0x56, 0xb6, 0x1d, 0x1c, 0xb0,
+};
+
+// True only for an exact full-content match of NVN stage 0 (VS, 248 bytes) or stage 1 (FS, 184 bytes).  A
+// failed read or mismatch returns false without rejecting the generalized source metadata already accepted.
+static bool program_read_xyuv_profile(const NvnProgramStage *st) {
+    uint8_t src[NVN_XYUV_VS_SOURCE_BYTES];  // max extent, small stack only; no block or malloc
+    uint8_t got[GR_SHA256_BYTES];
+    const uint8_t *want;
+    gr_sha256_ctx sha;
+    mhgu_aot_result rr;
+    uint32_t start, len;
+
+    if (st->stage == 0u) {
+        len = NVN_XYUV_VS_SOURCE_BYTES;
+        want = nvn_xyuv_vs_sha256;
+    } else if (st->stage == 1u) {
+        len = NVN_XYUV_FS_SOURCE_BYTES;
+        want = nvn_xyuv_fs_sha256;
+    } else {
+        return false;  // only the proven NVN VS/FS pair; PMF stage 0/4 is a different namespace
+    }
+    if (st->code_addr > (uint64_t)UINT32_MAX - NVN_XYUV_SOURCE_OFFSET) return false;
+    start = (uint32_t)st->code_addr + NVN_XYUV_SOURCE_OFFSET;
+    if ((uint64_t)start + (uint64_t)len > (uint64_t)UINT32_MAX + 1u) return false;
+    if (!guest_span(start, len, MHGU_AOT_PERM_R)) return false;
+    rr = mhgu_aot_read(start, len, src);
+    if (rr.status != MHGU_AOT_OK) return false;
+    gr_sha256_init(&sha);
+    gr_sha256_update(&sha, src, len);
+    gr_sha256_final(&sha, got);
+    return memcmp(got, want, sizeof got) == 0;
+}
+
 // Read and validate one source stage from the guest descriptor/header/control.  Only the baseline-proven
 // subset is accepted: marker 0x12345678, SPH0 at +0x30, the baseline stage codes, and control fields at
 // +0x6FC/+0x700.  No opcode is scanned, no code length is inferred, and no Nvidia code is decoded.
@@ -2615,6 +2668,7 @@ static bool program_read_stage(uint64_t code_addr, uint32_t control, NvnProgramS
         gr_sha256_update(&sha, header, sizeof header);
         gr_sha256_final(&sha, st.header_sha256);
     }
+    st.known_xyuv_profile = program_read_xyuv_profile(&st);
     *out = st;
     return true;
 }
@@ -6699,6 +6753,7 @@ static bool decode_program_snapshot(NvnDecodeCtx *ctx, NvnSubAction *a) {
         dst->header_bytes = src->header_bytes;
         dst->flags = MHGU_NVN_SCENE_PROGRAM_SOURCE_ACCEPTED | MHGU_NVN_SCENE_PROGRAM_NATIVE_GXP_REQUIRED;
         if (src->constant_span_valid != 0u) dst->flags |= MHGU_NVN_SCENE_PROGRAM_CONSTANT_SPAN_VALID;
+        if (src->known_xyuv_profile) dst->flags |= MHGU_NVN_SCENE_PROGRAM_SOURCE_XYUV;
         memcpy(dst->header_sha256, src->header_sha256, sizeof dst->header_sha256);
         ctx->builder->program_used += (uint32_t)sizeof *dst;
         ctx->builder->program_count++;
