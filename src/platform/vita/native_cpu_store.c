@@ -1,0 +1,797 @@
+/* Real sceIo MRSC/native-CPU member provider (see header). */
+#include <psp2/io/fcntl.h>
+#include <psp2/io/stat.h>
+#include <psp2/types.h>
+
+#include <pthread.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "native_cpu_store.h"
+#include "../../runtime/sha256.h"
+
+#define NATIVE_CPU_STORE_ROOT "ux0:/data/mhxx/data/native/cpu"
+#define NATIVE_CPU_STORE_PATH_MAX 160u
+#define NATIVE_CPU_STORE_HEADER_BYTES 16u
+#define NATIVE_CPU_STORE_ROW_BYTES 128u
+#define NATIVE_CPU_STORE_LMT_TYPE_HASH 0x76820d81u
+#define NATIVE_CPU_STORE_KIND_LMT 1u
+#define NATIVE_CPU_STORE_CATALOG_FLAGS 1u
+#define NATIVE_CPU_STORE_DECLARED_MASK 0x1fffffffu
+#define NATIVE_CPU_STORE_CATALOG_NAME "/catalog.mrsc"
+#define NATIVE_CPU_STORE_MEMBER_DIR "/members/"
+#define NATIVE_CPU_STORE_MEMBER_EXT ".cpu"
+
+struct NativeCpuStore {
+    bool used;
+    bool busy;
+    bool snapshot_valid;
+    bool verified;
+    bool hash_finalized;
+    bool catalog_owned;
+    bool member_owned;
+    NativeCpuStoreState state;
+    NativeCpuStoreStatus terminal_status;
+    NativeCpuStoreStep step;
+    int32_t last_native_rc;
+    SceUID catalog_fd;
+    SceUID member_fd;
+    uint8_t source_key[NATIVE_CPU_STORE_KEY_BYTES];
+    uint8_t expected_sha256[NATIVE_CPU_STORE_SHA256_BYTES];
+    uint64_t expected_bytes;
+    uint64_t current_bytes;
+    uint32_t catalog_rows;
+    uint32_t catalog_flags;
+    uint32_t type_hash;
+    uint32_t declared_size;
+    uint32_t kind;
+    uint32_t row_flags;
+    gr_sha256_ctx hash;
+};
+
+static NativeCpuStore g_roots[NATIVE_CPU_STORE_ROOT_SLOTS];
+static pthread_mutex_t g_roots_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static _Noreturn void store_fatal(const char *what, int rc)
+{
+    fprintf(stderr, "FATAL: native_cpu_store: %s failed (%d)\n", what, rc);
+    abort();
+}
+
+static void roots_lock(void)
+{
+    int rc = pthread_mutex_lock(&g_roots_lock);
+    if (rc != 0) {
+        store_fatal("mutex lock", rc);
+    }
+}
+
+static void roots_unlock(void)
+{
+    int rc = pthread_mutex_unlock(&g_roots_lock);
+    if (rc != 0) {
+        store_fatal("mutex unlock", rc);
+    }
+}
+
+static NativeCpuStore *root_lookup_locked(NativeCpuStore *candidate)
+{
+    size_t i;
+
+    for (i = 0u; i < NATIVE_CPU_STORE_ROOT_SLOTS; i++) {
+        if (candidate == &g_roots[i]) {
+            return g_roots[i].used ? &g_roots[i] : NULL;
+        }
+    }
+    return NULL;
+}
+
+static bool path_append(char *dst, size_t cap, size_t *used, const char *src)
+{
+    size_t length = strlen(src);
+
+    if (*used >= cap || length >= cap - *used) {
+        return false;
+    }
+    memcpy(dst + *used, src, length);
+    *used += length;
+    dst[*used] = '\0';
+    return true;
+}
+
+static bool build_catalog_path(char out[NATIVE_CPU_STORE_PATH_MAX])
+{
+    size_t used = 0u;
+
+    out[0] = '\0';
+    return path_append(out, NATIVE_CPU_STORE_PATH_MAX, &used,
+                       NATIVE_CPU_STORE_ROOT) &&
+           path_append(out, NATIVE_CPU_STORE_PATH_MAX, &used,
+                       NATIVE_CPU_STORE_CATALOG_NAME);
+}
+
+static bool build_member_path(
+    char out[NATIVE_CPU_STORE_PATH_MAX],
+    const uint8_t digest[NATIVE_CPU_STORE_SHA256_BYTES])
+{
+    static const char hex[] = "0123456789abcdef";
+    char pair[3];
+    size_t used = 0u;
+    size_t i;
+
+    out[0] = '\0';
+    if (!path_append(out, NATIVE_CPU_STORE_PATH_MAX, &used,
+                     NATIVE_CPU_STORE_ROOT)) {
+        return false;
+    }
+    if (!path_append(out, NATIVE_CPU_STORE_PATH_MAX, &used,
+                     NATIVE_CPU_STORE_MEMBER_DIR)) {
+        return false;
+    }
+    for (i = 0u; i < NATIVE_CPU_STORE_SHA256_BYTES; i++) {
+        pair[0] = hex[(digest[i] >> 4) & 0x0fu];
+        pair[1] = hex[digest[i] & 0x0fu];
+        pair[2] = '\0';
+        if (!path_append(out, NATIVE_CPU_STORE_PATH_MAX, &used, pair)) {
+            return false;
+        }
+    }
+    return path_append(out, NATIVE_CPU_STORE_PATH_MAX, &used,
+                       NATIVE_CPU_STORE_MEMBER_EXT);
+}
+
+static uint16_t rd_u16(const uint8_t *p)
+{
+    return (uint16_t)((uint32_t)p[0] | ((uint32_t)p[1] << 8));
+}
+
+static uint32_t rd_u32(const uint8_t *p)
+{
+    return (uint32_t)p[0] |
+           ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) |
+           ((uint32_t)p[3] << 24);
+}
+
+static uint64_t rd_u64(const uint8_t *p)
+{
+    return (uint64_t)rd_u32(p) | ((uint64_t)rd_u32(p + 4u) << 32);
+}
+
+static NativeCpuStoreStatus read_exact_at(NativeCpuStore *store, SceUID fd,
+                                          void *dst, uint32_t size,
+                                          uint64_t offset,
+                                          NativeCpuStoreStep step)
+{
+    uint8_t *out = (uint8_t *)dst;
+    uint32_t done = 0u;
+
+    store->step = step;
+    while (done < size) {
+        uint64_t at;
+        int rc;
+
+        if (offset > UINT64_MAX - (uint64_t)done) {
+            return NATIVE_CPU_STORE_STATUS_FORMAT;
+        }
+        at = offset + (uint64_t)done;
+        if (at > (uint64_t)INT64_MAX) {
+            return NATIVE_CPU_STORE_STATUS_FORMAT;
+        }
+        rc = sceIoPread(fd, out + done, (SceSize)(size - done), (SceOff)at);
+        store->last_native_rc = rc;
+        if (rc < 0) {
+            return NATIVE_CPU_STORE_STATUS_IO;
+        }
+        if (rc == 0) {
+            return NATIVE_CPU_STORE_STATUS_TRUNCATED;
+        }
+        if ((uint32_t)rc > size - done) {
+            return NATIVE_CPU_STORE_STATUS_FORMAT;
+        }
+        done += (uint32_t)rc;
+    }
+    return NATIVE_CPU_STORE_STATUS_OK;
+}
+
+static NativeCpuStoreStatus validate_row(
+    const uint8_t row[NATIVE_CPU_STORE_ROW_BYTES],
+    uint8_t digest[NATIVE_CPU_STORE_SHA256_BYTES], uint64_t *native_bytes)
+{
+    uint64_t bytes = rd_u64(row + 112u);
+    uint32_t kind = rd_u32(row + 120u);
+    uint32_t row_flags = rd_u32(row + 124u);
+    uint32_t type_hash = rd_u32(row + 64u);
+    uint32_t size_flags = rd_u32(row + 72u);
+    uint32_t declared_size = size_flags & NATIVE_CPU_STORE_DECLARED_MASK;
+
+    if (kind != NATIVE_CPU_STORE_KIND_LMT || row_flags != 0u) {
+        return NATIVE_CPU_STORE_STATUS_FORMAT;
+    }
+    if (bytes == 0u ||
+        bytes > (uint64_t)NATIVE_CPU_STORE_MAX_MEMBER_BYTES) {
+        return NATIVE_CPU_STORE_STATUS_FORMAT;
+    }
+    if (type_hash != NATIVE_CPU_STORE_LMT_TYPE_HASH) {
+        return NATIVE_CPU_STORE_STATUS_FORMAT;
+    }
+    if ((uint64_t)declared_size != bytes) {
+        return NATIVE_CPU_STORE_STATUS_FORMAT;
+    }
+    if (digest != NULL) {
+        memcpy(digest, row + 80u, NATIVE_CPU_STORE_SHA256_BYTES);
+    }
+    if (native_bytes != NULL) {
+        *native_bytes = bytes;
+    }
+    return NATIVE_CPU_STORE_STATUS_OK;
+}
+
+static NativeCpuStoreStatus scan_catalog(NativeCpuStore *store)
+{
+    uint8_t previous[NATIVE_CPU_STORE_ROW_BYTES];
+    uint8_t row[NATIVE_CPU_STORE_ROW_BYTES];
+    bool have_previous = false;
+    uint32_t i;
+
+    for (i = 0u; i < store->catalog_rows; i++) {
+        uint64_t offset = NATIVE_CPU_STORE_HEADER_BYTES +
+                          (uint64_t)i * (uint64_t)NATIVE_CPU_STORE_ROW_BYTES;
+        NativeCpuStoreStatus r = read_exact_at(
+            store, store->catalog_fd, row, NATIVE_CPU_STORE_ROW_BYTES, offset,
+            NATIVE_CPU_STORE_STEP_CATALOG_ROW);
+
+        if (r != NATIVE_CPU_STORE_STATUS_OK) {
+            return r;
+        }
+        r = validate_row(row, NULL, NULL);
+        if (r != NATIVE_CPU_STORE_STATUS_OK) {
+            return r;
+        }
+        if (have_previous &&
+            memcmp(previous, row, NATIVE_CPU_STORE_KEY_BYTES) >= 0) {
+            return NATIVE_CPU_STORE_STATUS_FORMAT;
+        }
+        memcpy(previous, row, NATIVE_CPU_STORE_KEY_BYTES);
+        have_previous = true;
+    }
+    return NATIVE_CPU_STORE_STATUS_OK;
+}
+
+static NativeCpuStoreStatus find_key(
+    NativeCpuStore *store, const uint8_t key[NATIVE_CPU_STORE_KEY_BYTES])
+{
+    uint32_t low = 0u;
+    uint32_t high = store->catalog_rows;
+
+    while (low < high) {
+        uint32_t mid = low + (high - low) / 2u;
+        uint64_t offset = NATIVE_CPU_STORE_HEADER_BYTES +
+                          (uint64_t)mid * (uint64_t)NATIVE_CPU_STORE_ROW_BYTES;
+        uint8_t row[NATIVE_CPU_STORE_ROW_BYTES];
+        NativeCpuStoreStatus r = read_exact_at(
+            store, store->catalog_fd, row, NATIVE_CPU_STORE_ROW_BYTES, offset,
+            NATIVE_CPU_STORE_STEP_KEY_SEARCH);
+        int comparison;
+
+        if (r != NATIVE_CPU_STORE_STATUS_OK) {
+            return r;
+        }
+        comparison = memcmp(key, row, NATIVE_CPU_STORE_KEY_BYTES);
+        if (comparison == 0) {
+            r = validate_row(row, store->expected_sha256,
+                             &store->expected_bytes);
+            if (r != NATIVE_CPU_STORE_STATUS_OK) {
+                return r;
+            }
+            store->type_hash = rd_u32(row + 64u);
+            store->declared_size =
+                rd_u32(row + 72u) & NATIVE_CPU_STORE_DECLARED_MASK;
+            store->kind = NATIVE_CPU_STORE_KIND_LMT;
+            store->row_flags = 0u;
+            return NATIVE_CPU_STORE_STATUS_OK;
+        }
+        if (comparison < 0) {
+            high = mid;
+        } else {
+            low = mid + 1u;
+        }
+    }
+    return NATIVE_CPU_STORE_STATUS_NOT_FOUND;
+}
+
+static NativeCpuStoreStatus open_catalog_and_find(
+    NativeCpuStore *store, const uint8_t key[NATIVE_CPU_STORE_KEY_BYTES])
+{
+    char path[NATIVE_CPU_STORE_PATH_MAX];
+    SceIoStat st;
+    uint8_t header[NATIVE_CPU_STORE_HEADER_BYTES];
+    uint64_t file_bytes;
+    uint64_t expected_file_bytes;
+    uint16_t version;
+    uint16_t record_bytes;
+    uint32_t count;
+    uint32_t flags;
+    NativeCpuStoreStatus r;
+    SceUID fd;
+    int rc;
+
+    if (!build_catalog_path(path)) {
+        return NATIVE_CPU_STORE_STATUS_FORMAT;
+    }
+    memset(&st, 0, sizeof st);
+    store->step = NATIVE_CPU_STORE_STEP_CATALOG_STAT;
+    rc = sceIoGetstat(path, &st);
+    store->last_native_rc = rc;
+    if (rc < 0) {
+        return NATIVE_CPU_STORE_STATUS_IO;
+    }
+    if (!SCE_S_ISREG(st.st_mode) || st.st_size < 0) {
+        return NATIVE_CPU_STORE_STATUS_FORMAT;
+    }
+    file_bytes = (uint64_t)st.st_size;
+
+    store->step = NATIVE_CPU_STORE_STEP_CATALOG_OPEN;
+    fd = sceIoOpen(path, SCE_O_RDONLY, 0);
+    store->last_native_rc = fd;
+    if (fd < 0) {
+        return NATIVE_CPU_STORE_STATUS_IO;
+    }
+    store->catalog_fd = fd;
+    store->catalog_owned = true;
+
+    r = read_exact_at(store, fd, header, NATIVE_CPU_STORE_HEADER_BYTES, 0u,
+                      NATIVE_CPU_STORE_STEP_CATALOG_HEADER);
+    if (r != NATIVE_CPU_STORE_STATUS_OK) {
+        return r;
+    }
+    if (memcmp(header, "MRSC", 4u) != 0) {
+        return NATIVE_CPU_STORE_STATUS_FORMAT;
+    }
+    version = rd_u16(header + 4u);
+    record_bytes = rd_u16(header + 6u);
+    count = rd_u32(header + 8u);
+    flags = rd_u32(header + 12u);
+    if (version != 1u || record_bytes != NATIVE_CPU_STORE_ROW_BYTES ||
+        flags != NATIVE_CPU_STORE_CATALOG_FLAGS) {
+        return NATIVE_CPU_STORE_STATUS_FORMAT;
+    }
+    if (count > NATIVE_CPU_STORE_MAX_ROWS) {
+        return NATIVE_CPU_STORE_STATUS_FORMAT;
+    }
+    expected_file_bytes =
+        NATIVE_CPU_STORE_HEADER_BYTES +
+        (uint64_t)record_bytes * (uint64_t)count;
+    if (expected_file_bytes != file_bytes) {
+        return NATIVE_CPU_STORE_STATUS_FORMAT;
+    }
+    store->catalog_rows = count;
+    store->catalog_flags = flags;
+
+    r = scan_catalog(store);
+    if (r != NATIVE_CPU_STORE_STATUS_OK) {
+        return r;
+    }
+    return find_key(store, key);
+}
+
+static NativeCpuStoreStatus open_member(NativeCpuStore *store)
+{
+    char path[NATIVE_CPU_STORE_PATH_MAX];
+    SceIoStat st;
+    SceUID fd;
+    int rc;
+
+    if (!build_member_path(path, store->expected_sha256)) {
+        return NATIVE_CPU_STORE_STATUS_FORMAT;
+    }
+    memset(&st, 0, sizeof st);
+    store->step = NATIVE_CPU_STORE_STEP_MEMBER_STAT;
+    rc = sceIoGetstat(path, &st);
+    store->last_native_rc = rc;
+    if (rc < 0) {
+        /* The requested member is not present. The caller still really closes
+         * the catalog; only a failing catalog close turns this into IO. */
+        return NATIVE_CPU_STORE_STATUS_NOT_FOUND;
+    }
+    if (!SCE_S_ISREG(st.st_mode) || st.st_size < 0) {
+        return NATIVE_CPU_STORE_STATUS_FORMAT;
+    }
+    if ((uint64_t)st.st_size != store->expected_bytes) {
+        return NATIVE_CPU_STORE_STATUS_FORMAT;
+    }
+
+    store->step = NATIVE_CPU_STORE_STEP_MEMBER_OPEN;
+    fd = sceIoOpen(path, SCE_O_RDONLY, 0);
+    store->last_native_rc = fd;
+    if (fd < 0) {
+        return NATIVE_CPU_STORE_STATUS_IO;
+    }
+    store->member_fd = fd;
+    store->member_owned = true;
+    return NATIVE_CPU_STORE_STATUS_OK;
+}
+
+static NativeCpuStoreStatus finalize_locked(NativeCpuStore *store)
+{
+    uint8_t digest[NATIVE_CPU_STORE_SHA256_BYTES];
+
+    if (store->hash_finalized) {
+        return store->terminal_status;
+    }
+    if (store->current_bytes != store->expected_bytes) {
+        return NATIVE_CPU_STORE_STATUS_STATE;
+    }
+    store->step = NATIVE_CPU_STORE_STEP_HASH_FINAL;
+    gr_sha256_final(&store->hash, digest);
+    store->hash_finalized = true;
+    if (memcmp(digest, store->expected_sha256,
+               NATIVE_CPU_STORE_SHA256_BYTES) == 0) {
+        store->verified = true;
+        store->state = NATIVE_CPU_STORE_STATE_VERIFIED;
+        store->terminal_status = NATIVE_CPU_STORE_STATUS_OK;
+        return NATIVE_CPU_STORE_STATUS_OK;
+    }
+    store->verified = false;
+    store->state = NATIVE_CPU_STORE_STATE_FAILED;
+    store->terminal_status = NATIVE_CPU_STORE_STATUS_HASH_MISMATCH;
+    return NATIVE_CPU_STORE_STATUS_HASH_MISMATCH;
+}
+
+/* Only called with store->busy set and no table lock held: native IO must not
+ * run under g_roots_lock. A negative close keeps that owned flag and UID. */
+static int close_owned_fds(NativeCpuStore *store)
+{
+    int first_error = 0;
+
+    if (store->member_owned) {
+        int rc;
+        store->step = NATIVE_CPU_STORE_STEP_MEMBER_CLOSE;
+        rc = sceIoClose(store->member_fd);
+        store->last_native_rc = rc;
+        if (rc >= 0) {
+            store->member_owned = false;
+            store->member_fd = -1;
+        } else {
+            first_error = rc;
+        }
+    }
+    if (store->catalog_owned) {
+        int rc;
+        store->step = NATIVE_CPU_STORE_STEP_CATALOG_CLOSE;
+        rc = sceIoClose(store->catalog_fd);
+        store->last_native_rc = rc;
+        if (rc >= 0) {
+            store->catalog_owned = false;
+            store->catalog_fd = -1;
+        } else if (first_error == 0) {
+            first_error = rc;
+        }
+    }
+    return first_error;
+}
+
+/* The table is static, so clearing a slot never frees a pointer a caller may
+ * still hold. Only call this after every owned UID closed with rc >= 0. */
+static void release_slot_locked(NativeCpuStore *store)
+{
+    memset(store, 0, sizeof *store);
+    store->catalog_fd = -1;
+    store->member_fd = -1;
+    store->state = NATIVE_CPU_STORE_STATE_EMPTY;
+    store->terminal_status = NATIVE_CPU_STORE_STATUS_NOT_STARTED;
+    store->step = NATIVE_CPU_STORE_STEP_NONE;
+}
+
+NativeCpuStoreStatus native_cpu_store_open_key(
+    const uint8_t key[NATIVE_CPU_STORE_KEY_BYTES], NativeCpuStore **out_store)
+{
+    NativeCpuStore *store = NULL;
+    NativeCpuStoreStatus r;
+    int close_rc;
+    size_t i;
+
+    if (out_store == NULL) {
+        return NATIVE_CPU_STORE_STATUS_INVALID;
+    }
+    *out_store = NULL;
+    if (key == NULL) {
+        return NATIVE_CPU_STORE_STATUS_INVALID;
+    }
+
+    roots_lock();
+    for (i = 0u; i < NATIVE_CPU_STORE_ROOT_SLOTS; i++) {
+        if (!g_roots[i].used) {
+            store = &g_roots[i];
+            break;
+        }
+    }
+    if (store == NULL) {
+        roots_unlock();
+        return NATIVE_CPU_STORE_STATUS_EXHAUSTED;
+    }
+    memset(store, 0, sizeof *store);
+    store->catalog_fd = -1;
+    store->member_fd = -1;
+    store->used = true;
+    store->busy = true;
+    store->state = NATIVE_CPU_STORE_STATE_OPENING;
+    store->terminal_status = NATIVE_CPU_STORE_STATUS_NOT_STARTED;
+    store->step = NATIVE_CPU_STORE_STEP_NONE;
+    memcpy(store->source_key, key, NATIVE_CPU_STORE_KEY_BYTES);
+    gr_sha256_init(&store->hash);
+    roots_unlock();
+
+    r = open_catalog_and_find(store, key);
+    if (r == NATIVE_CPU_STORE_STATUS_OK) {
+        r = open_member(store);
+    }
+    if (r == NATIVE_CPU_STORE_STATUS_OK) {
+        roots_lock();
+        store->snapshot_valid = true;
+        store->state = NATIVE_CPU_STORE_STATE_READY;
+        store->terminal_status = NATIVE_CPU_STORE_STATUS_OK;
+        store->busy = false;
+        *out_store = store;
+        roots_unlock();
+        return NATIVE_CPU_STORE_STATUS_OK;
+    }
+
+    store->snapshot_valid = false;
+    close_rc = close_owned_fds(store);
+    roots_lock();
+    if (close_rc < 0) {
+        store->state = NATIVE_CPU_STORE_STATE_PENDING_CLOSE;
+        store->terminal_status = NATIVE_CPU_STORE_STATUS_IO;
+        store->busy = false;
+        *out_store = store;
+        roots_unlock();
+        return NATIVE_CPU_STORE_STATUS_IO;
+    }
+    release_slot_locked(store);
+    *out_store = NULL;
+    roots_unlock();
+    return r;
+}
+
+NativeCpuStoreStatus native_cpu_store_get_info(NativeCpuStore *store,
+                                               NativeCpuStoreInfo *out_info)
+{
+    NativeCpuStore *s;
+
+    if (out_info == NULL) {
+        return NATIVE_CPU_STORE_STATUS_INVALID;
+    }
+    memset(out_info, 0, sizeof *out_info);
+    out_info->status = NATIVE_CPU_STORE_STATUS_NOT_STARTED;
+    out_info->state = NATIVE_CPU_STORE_STATE_EMPTY;
+    out_info->step = NATIVE_CPU_STORE_STEP_NONE;
+    if (store == NULL) {
+        out_info->status = NATIVE_CPU_STORE_STATUS_INVALID;
+        return NATIVE_CPU_STORE_STATUS_INVALID;
+    }
+
+    roots_lock();
+    s = root_lookup_locked(store);
+    if (s == NULL) {
+        roots_unlock();
+        out_info->status = NATIVE_CPU_STORE_STATUS_INVALID;
+        return NATIVE_CPU_STORE_STATUS_INVALID;
+    }
+    if (s->busy) {
+        out_info->status = NATIVE_CPU_STORE_STATUS_BUSY;
+        out_info->state = NATIVE_CPU_STORE_STATE_BUSY;
+        out_info->busy = true;
+        roots_unlock();
+        return NATIVE_CPU_STORE_STATUS_BUSY;
+    }
+    out_info->status = s->terminal_status;
+    out_info->state = s->state;
+    out_info->step = s->step;
+    memcpy(out_info->source_key, s->source_key,
+           NATIVE_CPU_STORE_KEY_BYTES);
+    memcpy(out_info->expected_sha256, s->expected_sha256,
+           NATIVE_CPU_STORE_SHA256_BYTES);
+    out_info->expected_bytes = s->expected_bytes;
+    out_info->current_bytes = s->current_bytes;
+    out_info->catalog_rows = s->catalog_rows;
+    out_info->catalog_flags = s->catalog_flags;
+    out_info->kind = s->kind;
+    out_info->row_flags = s->row_flags;
+    out_info->type_hash = s->type_hash;
+    out_info->declared_size = s->declared_size;
+    out_info->last_native_rc = s->last_native_rc < 0 ? s->last_native_rc : 0;
+    out_info->snapshot_valid = s->snapshot_valid;
+    out_info->busy = false;
+    out_info->verified = s->verified;
+    out_info->hash_finalized = s->hash_finalized;
+    roots_unlock();
+    return NATIVE_CPU_STORE_STATUS_OK;
+}
+
+NativeCpuStoreStatus native_cpu_store_read_chunk(NativeCpuStore *store,
+                                                 void *dst, uint32_t capacity,
+                                                 uint32_t *out_bytes)
+{
+    NativeCpuStore *s;
+    uint64_t remaining;
+    uint64_t start;
+    uint32_t want;
+    uint32_t done;
+    uint8_t *out;
+    NativeCpuStoreStatus terminal;
+    SceUID fd;
+    int last_rc;
+
+    if (out_bytes == NULL) {
+        return NATIVE_CPU_STORE_STATUS_INVALID;
+    }
+    *out_bytes = 0u;
+    if (store == NULL || dst == NULL || capacity == 0u) {
+        return NATIVE_CPU_STORE_STATUS_INVALID;
+    }
+
+    roots_lock();
+    s = root_lookup_locked(store);
+    if (s == NULL) {
+        roots_unlock();
+        return NATIVE_CPU_STORE_STATUS_INVALID;
+    }
+    if (s->busy) {
+        roots_unlock();
+        return NATIVE_CPU_STORE_STATUS_BUSY;
+    }
+    if (!s->snapshot_valid || !s->member_owned) {
+        roots_unlock();
+        return NATIVE_CPU_STORE_STATUS_STATE;
+    }
+    if (s->state == NATIVE_CPU_STORE_STATE_FAILED) {
+        NativeCpuStoreStatus failed = s->terminal_status;
+        roots_unlock();
+        return failed;
+    }
+    if (s->state == NATIVE_CPU_STORE_STATE_PENDING_CLOSE) {
+        roots_unlock();
+        return NATIVE_CPU_STORE_STATUS_IO;
+    }
+    if (s->state != NATIVE_CPU_STORE_STATE_READY &&
+        s->state != NATIVE_CPU_STORE_STATE_VERIFIED) {
+        roots_unlock();
+        return NATIVE_CPU_STORE_STATUS_STATE;
+    }
+    if (s->verified) {
+        roots_unlock();
+        return NATIVE_CPU_STORE_STATUS_OK;
+    }
+    if (s->current_bytes >= s->expected_bytes) {
+        NativeCpuStoreStatus r;
+        if (!s->hash_finalized &&
+            s->current_bytes == s->expected_bytes) {
+            r = finalize_locked(s);
+        } else if (s->hash_finalized) {
+            r = s->terminal_status;
+        } else {
+            r = NATIVE_CPU_STORE_STATUS_STATE;
+        }
+        roots_unlock();
+        return r;
+    }
+
+    remaining = s->expected_bytes - s->current_bytes;
+    want = capacity;
+    if ((uint64_t)want > remaining) {
+        want = (uint32_t)remaining;
+    }
+    if (want == 0u) {
+        roots_unlock();
+        return NATIVE_CPU_STORE_STATUS_OK;
+    }
+    start = s->current_bytes;
+    if (start > (uint64_t)INT64_MAX) {
+        roots_unlock();
+        return NATIVE_CPU_STORE_STATUS_FORMAT;
+    }
+    fd = s->member_fd;
+    s->busy = true;
+    s->step = NATIVE_CPU_STORE_STEP_MEMBER_READ;
+    roots_unlock();
+
+    out = (uint8_t *)dst;
+    done = 0u;
+    last_rc = 0;
+    terminal = NATIVE_CPU_STORE_STATUS_OK;
+    while (done < want) {
+        uint64_t at;
+        int rc;
+
+        if (start > UINT64_MAX - (uint64_t)done) {
+            terminal = NATIVE_CPU_STORE_STATUS_FORMAT;
+            break;
+        }
+        at = start + (uint64_t)done;
+        if (at > (uint64_t)INT64_MAX) {
+            terminal = NATIVE_CPU_STORE_STATUS_FORMAT;
+            break;
+        }
+        rc = sceIoPread(fd, out + done, (SceSize)(want - done), (SceOff)at);
+        last_rc = rc;
+        if (rc < 0) {
+            terminal = NATIVE_CPU_STORE_STATUS_IO;
+            break;
+        }
+        if (rc == 0) {
+            terminal = NATIVE_CPU_STORE_STATUS_TRUNCATED;
+            break;
+        }
+        if ((uint32_t)rc > want - done) {
+            terminal = NATIVE_CPU_STORE_STATUS_FORMAT;
+            break;
+        }
+        gr_sha256_update(&s->hash, out + done, (size_t)rc);
+        done += (uint32_t)rc;
+    }
+
+    roots_lock();
+    s->current_bytes += (uint64_t)done;
+    s->last_native_rc = last_rc;
+    if (terminal != NATIVE_CPU_STORE_STATUS_OK) {
+        s->state = NATIVE_CPU_STORE_STATE_FAILED;
+        s->terminal_status = terminal;
+        s->busy = false;
+        *out_bytes = done;
+        roots_unlock();
+        return terminal;
+    }
+    if (s->current_bytes == s->expected_bytes) {
+        NativeCpuStoreStatus r = finalize_locked(s);
+        s->busy = false;
+        *out_bytes = done;
+        roots_unlock();
+        return r;
+    }
+    s->busy = false;
+    *out_bytes = done;
+    roots_unlock();
+    return NATIVE_CPU_STORE_STATUS_OK;
+}
+
+NativeCpuStoreStatus native_cpu_store_close(NativeCpuStore **store)
+{
+    NativeCpuStore *s;
+    int close_rc;
+
+    if (store == NULL || *store == NULL) {
+        return NATIVE_CPU_STORE_STATUS_INVALID;
+    }
+    roots_lock();
+    s = root_lookup_locked(*store);
+    if (s == NULL) {
+        roots_unlock();
+        return NATIVE_CPU_STORE_STATUS_INVALID;
+    }
+    if (s->busy) {
+        roots_unlock();
+        return NATIVE_CPU_STORE_STATUS_BUSY;
+    }
+    s->busy = true;
+    roots_unlock();
+
+    close_rc = close_owned_fds(s);
+
+    roots_lock();
+    if (close_rc < 0) {
+        s->state = NATIVE_CPU_STORE_STATE_PENDING_CLOSE;
+        s->terminal_status = NATIVE_CPU_STORE_STATUS_IO;
+        s->busy = false;
+        roots_unlock();
+        return NATIVE_CPU_STORE_STATUS_IO;
+    }
+    release_slot_locked(s);
+    *store = NULL;
+    roots_unlock();
+    return NATIVE_CPU_STORE_STATUS_OK;
+}
