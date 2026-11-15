@@ -2,9 +2,21 @@
 
 ## 当前停点
 
-独立 movie05 CG 音画播放已获用户确认，技术基线见 [原片 CG 播放](native-movie-playback.md)。v153 已在原 AVC／AAC HLE 接入显式 EOS flags4 和四个 guest EventType 通知，全量交叉编译／双链接通过，并生成 [主线集成候选 VPK](evidence/vita-mainline-movie-v1/mainline-integration-v153.md)。**候选包未就绪、未实机，不是原 CG→菜单可玩版**；原 game Draw／Present、音频消费者与资源入口仍缺。Scene64 仍是已验收图形基线。
+独立 movie05 CG 音画播放已获用户确认，技术基线见 [原片 CG 播放](native-movie-playback.md)。v153 已在原 AVC／AAC HLE 接入显式 EOS flags4 和四个 guest EventType 通知，全量交叉编译／双链接通过，并生成 [主线集成候选 VPK](evidence/vita-mainline-movie-v1/mainline-integration-v153.md)。**候选包未就绪、未实机，不是原 CG→菜单可玩版**；原 game Draw／Present 现仅有 v181 源码检查点（未实机／未接成原版流程）。audout:u／IAudioOut→真实 AudioOut 已有源码与交叉编译检查；菜单 BGM／音效、其它音频协议及原流程未闭合、未实机。原 LMT 已源接，其它必需类型／完整资源根未闭合。Scene64 仍是已验收图形基线。
 
 主线仍使用 `references/MHGURecomp` 的静态 AOT、Switch 语义、直接转换文件与原生 GXM。不恢复 RomFS，不把独立播放器或自制菜单当作原游戏流程。
+
+## 当前源码检查点：v181（仅源码／交叉编译）
+
+源码检查点 v181（提交 `72c8fe0…`）：425 对象、0 编译警告；生产／诊断双 VitaSDK 链接 rc0、strong undefined 0。**这是源码与交叉编译检查，不是 PSV 运行、功能或原版流程验收**；v153 后无新 SELF／VPK，候选包未闭合且已被用户否定，不推荐安装。Scene64 与 v16 独立 CG 保留各自原验收，不替代 OriginalGame；“源码存在 CG 接口”不等于原游戏开场已接通。下一正常实机节点仍是原版开场 CG→可操作原版菜单（含 BGM／音效）→选档／建角／进村，整体 0/5。
+
+绘图侧：逐 Draw 用不可变 program；按既定长度校验原着色器内容标识，仅支持已静态审核的 XYUV 顶点／片元组合，未证明其为 GUI 或 Movie，不是全游戏 shader。几何取提交时冻结的原始 F32×4 顶点字节，状态取源固定状态，纹理用实际 payload＋sampler＋swizzle；原 QueueSubmit 走整包预检与真实 GXMDraw／wholeFinish。CmdRec 是基准 HLE 记录格式，不是 NVN 硬件命令；固定范围 opaqueSHA 仅作标识校验，不运行时取指／解码／扫描／编译 shader。Device origin／depth 取源已知默认 0／APIs／frozen16，不靠全零猜默认。
+
+Window／Sync：指定原 RT→GPU 复制到 2 个独立 960×544 显示缓冲→Finish／SetFrameBufNEXT／Wait；1280×720 按比例 960×540 居中 y2，非 CPU resize／自制 UI。源窗口 CopyFinished 与物理 front held 分离，后者保留到下一 latch；无法证明脱离显示时保留资源，release 仅 PARTIAL。Sync 用私有事件／UID0／generation／pins／真实 queue 完成证明；已 signalWait0／QueueWait1，未知 timeout／unsignaled 仍 FATAL。Present 仅支持 crop 0 或 full／interval1；生命周期被 WriteTexels 触碰的 RT 源暂不支持呈现（明确 FATAL），不伪造 CPU／GPU 一致；普通已支持 CPU 上传采样纹理不受此限制。
+
+资源仍硬阻断：cpu-stage-v1 6 LMT／591 source entries／0 complete CPU units／rootReady false／full inactive index，无 active 原 ARC 路径，不新建空 cpu 根假 ready。LMT 已源接，但其它必需类型与完整资源根未闭合；统一存储根目录是静态启动前置条件，设备上该目录是否存在尚未知，暂无部署证据不等于已发生目录缺失或首次 open 失败；root.arc 仅候选，首个 open 未证。PSV 只读 converted 直接文件，不能 RomFS 镜像／读取原 RomFS／压缩 ARC 假 converted。
+
+证据：[v169](evidence/vita-original-consumers-v1/nvn-draw-state-source-commit-v169/summary.json)、[v171](evidence/vita-original-consumers-v1/nvn-xyuv-geometry-source-commit-v171/summary.json)、[v173](evidence/vita-original-consumers-v1/nvn-texture-layout-source-commit-v173/summary.json)、[v177](evidence/vita-original-consumers-v1/ngr-xyuv-draw-source-commit-v177/summary.json)、[v179](evidence/vita-original-consumers-v1/nvn-gpu-sync-source-commit-v179/summary.json)、[v181](evidence/vita-original-consumers-v1/ngr-window-present-source-commit-v181/summary.json)、[present proof](evidence/vita-original-consumers-v1/ngr-window-present-build-inspect-v181/present-source-and-boundary-proof.json)、[边界 audit](evidence/vita-original-consumers-v1/window-present-boundary-audit-v1/summary.json)。v181 Present 首稿 49918：最初 10 次编辑均成功、共 34 hunks；其中 7 次追加编辑无 fresh GO，无工具 partial／reject。后续独立 review／fresh GO 修正普通 memset 误 lint、Window ABA／Validate／unknown Display deps 与 cpuStale，但不追认为合规，也不等于历史消除。文档代理 85b16 另有 9 次被禁的只读 shell／Python／Git 调用，已审计，记录不改判。见[文档边界审计](evidence/vita-original-consumers-v1/v181-docs-boundary-audit-v1/summary.json)。
 
 ## 已落地：v153 EOS／事件通知与集成产物
 
@@ -35,11 +47,11 @@ v153：420 对象、零编译警告，生产／诊断链接 rc0，strong undefin
 - decoded NV12 MIME 独立 `video/raw`（0x130）；encoded 仍 `video/avc`；8 keys 规范化真实数据；slot 17 格式成功才 GetBuf。PCM decode 算法／样本未改，GetOutputBuffer 目的地语义按原库 copy 修正；GetOutputBufferSize 对 audio 8192／channel-count<<12、video 777600，second 值 1 不宣称 buffer-count。
 - v153 已支持四个 guest EventType 的非 NULL 注册／NULL 解除与原 guest Signal／Clear，非完整通用异步 SDK 等价。AAC Flush 在 SDK reset 前把 held output 置 STATE，空输出仍真实 reset；video Flush 置 STATE。既有 19 槽 AAPCS、guest span、真实 `_Znwj/_ZdlPv`、Buffer 字段与 pending-owner 清理继续复用；GXM 显示提交与 AudioOut 仍需另接，不把独立播放器线程当 guest API。
 
-限制：仅 flags0 数据／flags4 零字节 EOS 与 startup rank0；flags2／codec-config、seek、video Flush、原 game GXM 消费者、AudioOut 服务、BGM 菜单资源仍未接。NV12／EOS／事件 HLE 均无本项目实机验收；公开 FFmpeg client 布局非本项目 hardware 证明。
+v153 时点限制：仅 flags0 数据／flags4 零字节 EOS 与 startup rank0；flags2／codec-config、seek、video Flush、原 game GXM 消费者、AudioOut 服务、BGM 菜单资源仍未接；GXM 消费者现仅有 v181 源码检查点，未实机。NV12／EOS／事件 HLE 均无本项目实机验收；公开 FFmpeg client 布局非本项目 hardware 证明。
 
 ## 下一项：原游戏真实消费者与资源入口
 
-补原 Draw／Present 的场景提取与原生 GXM、原音频服务及真实资源 factory／菜单转换。不把窗口 RGBA backbuffer 未证关联时强行替换为最近 NV12 帧；不建空 cpu 根假 ready。现有 VPK 仅应用户要求保留的集成产物，不推荐当可玩版安装，也不因此逐 bug 请用户测。下一正常实机节点仍为原版开场 CG→可操作原版菜单（含音效）。
+把 v181 已有源码检查点的原 Draw／Present 消费路径接入真实原版流程并做设备验证；补原音频服务剩余链路与真实资源 factory／菜单转换：audout:u／IAudioOut→真实 AudioOut 已有源码与交叉编译检查（[消费源提交](evidence/vita-original-consumers-v1/consumer-source-commits-v154-v2/summary.json)），但菜单 BGM／音效、其它音频协议及原流程未闭合、未实机；原 LMT 已源接，其它必需类型／完整资源根未闭合。不把窗口 RGBA backbuffer 未证关联时强行替换为最近 NV12 帧；不建空 cpu 根假 ready，也不把暂无部署证据写成已发生目录缺失或首次 open 失败。现有 VPK 仅应用户要求保留的集成产物，不推荐当可玩版安装，也不因此逐 bug 请用户测。下一正常实机节点仍为原版开场 CG→可操作原版菜单（含音效），整体 0/5。
 
 ## 正常交付节点
 
@@ -47,4 +59,4 @@ v153：420 对象、零编译警告，生产／诊断链接 rc0，strong undefin
 
 运行日志每次启动先删除上次文件，再新建本次日志；一次启动只初始化一次，不能每行重复删除。当前修正覆盖 CG 参考入口与 AOT／trace，宿主构建记录保持独立运行目录。
 
-本轮旧 AVC 包／中间产物／审查日志在结论提交后按父会话精确清单清理；保留当前可用包、纯资源、最小验收原始日志与摘要、公开 ABI 依据、Scene64、用户原件和现存 WIP。历史只在工作树退出，不改写 Git。
+既往 CG 清理已按授权精确清单完成；不自动删除后续失败／旧包／审查记录。继续保留当前 CG 包与资源、v16 最小依据、Scene64、用户原件／WIP；原始清理记录见 [cg-cleanup-result-v1](evidence/vita-first-native-release-v1/cg-cleanup-result-v1/summary.json) 与 [cg-cleanup-verify-v1](evidence/vita-first-native-release-v1/cg-cleanup-verify-v1/summary.json)。

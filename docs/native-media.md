@@ -2,8 +2,8 @@
 
 已完成原生压缩流／时间索引／真实文件读取，以及原 Extractor／AAC／AVC data HLE；v153 新接显式 flags4 EOS 与四个真实 guest EventType 通知。
 **独立 v16 播放器已在 PSV 播放实际 movie05，用户确认 CG 音画符合预期**：1535 帧完整呈现、2403 音频块完成排空；该验收只覆盖独立播放器，不等于新 HLE／NV12 已实机。
-主线游戏的 Decoder 视频分支已接真实 NV12（未实机），原版开场 CG→菜单及完整音频服务仍待接入，不以独立包替代原游戏流程验收。
-关键修复、真实帧队列和主线复用约束见 [CG 播放技术基线](native-movie-playback.md)，下一接缝见 [主线续接](mainline-resume.md)。
+主线游戏的 Decoder 视频分支已接真实 NV12（未实机）；原版开场 CG→菜单、菜单 BGM／音效、其它音频协议及原流程仍未闭合、未实机。audout:u／IAudioOut→真实 AudioOut 已有源码与交叉编译检查，见[消费源提交](evidence/vita-original-consumers-v1/consumer-source-commits-v154-v2/summary.json)；不以独立包替代原游戏流程验收。
+关键修复、真实帧队列和主线复用约束见 [CG 播放技术基线](native-movie-playback.md)，下一接缝见 [主线续接](mainline-resume.md)。v181 源码提交 `72c8fe0…` 的 Window／Present 源码检查点（425 对象、0 warning、双链接、strong undefined 0）仅为源／交叉编译检查，不表示原版开场 CG、菜单或 movie／GUI 已接通或已实机；独立 v16 与 Scene64 各保留原验收，不替代 OriginalGame，整体仍 0/5。见[源码检查点](evidence/vita-original-consumers-v1/ngr-window-present-build-inspect-v181/summary.json)。
 
 ## 已核实产物
 
@@ -110,7 +110,7 @@ v144 起加入下述 Decoder HLE 调用路径；native AAC/AudioOut 已在 v16 �
 - Delete／Term／guest free 任一步失败都保留剩余 owner 为 PENDING；销毁先检查进行中的 Configure／Stop，fail closed，不清 slot 后双删。
 
 **该 Decoder HLE 子集尚不支持**：flags2／codec-config、seek、video Flush、完整通用 async 协议、游戏 SceAudioOut 消费、GXM 呈现及音画／skip／discard／clipEnd 调度。flags0 数据、flags4 EOS／真实视频 drain、四个 guest events 已编入候选包，但无本项目实机验收。
-这些主线缺口与独立播放器的已验证后端必须区分，不能将 probe 的 native 指针直接塞入 guest Buffer。
+这些主线缺口与独立播放器的已验证后端必须区分，不能将 probe 的 native 指针直接塞入 guest Buffer。audout:u／IAudioOut→真实 AudioOut 已有源码与交叉编译检查（[消费源提交](evidence/vita-original-consumers-v1/consumer-source-commits-v154-v2/summary.json)）；菜单 BGM／音效、其它音频协议及原流程仍未闭合、未实机，不因该源接改写上述 Decoder 子集限制。
 GetOutputBufferSize 对 audio 8192／channel-count<<12、video 777600，second 值 1 不宣称 buffer-count；GetBuffer 未就绪仍 fail closed／不改 caller，而非完整复现原 0x80000000＋清空行为；
 未实现原 mode2 无 lease 的格式委派。GetLastError 只保留实际 native error，不把 local 状态编成 SceError。
 因此该子集不代表 SDK 完全等价，也不能据此发可玩包。
