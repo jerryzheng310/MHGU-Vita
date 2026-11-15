@@ -177,6 +177,7 @@ NATIVE_SRCS = ('src/platform/vita/aot_memory.c', 'src/platform/vita/native_mutex
                'src/aot/hle/am.c', 'src/aot/hle/misc.c',
                'src/aot/hle/set.c',
                'src/aot/hle/os_mem.c',
+               'src/aot/hle/native_resources.c',
                'src/aot/runtime/boot.c')
 # This project's own bridge/loader/static-binder/kernel/dispatch C gets no warning suppression at all:
 # -Wall -Wextra -Werror, no -Wno-*, no NDEBUG.  platform_vita.c and native_mutex.c keep the plain flags
@@ -219,6 +220,7 @@ NATIVE_STRICT = ('src/platform/vita/aot_memory.c', 'src/platform/vita/native_gxm
                  'src/aot/hle/lm.c',
                  'src/aot/hle/am.c', 'src/aot/hle/misc.c',
                  'src/aot/hle/set.c',
+                 'src/aot/hle/native_resources.c',
                  'src/aot/runtime/boot.c')
 GAMELIB_STATIC = 'src/aot/runtime/gamelib_static.c'
 # The SDK's real bits/posix_opt.h, pre-included before the first header of every native TU.  The SDK
@@ -268,7 +270,8 @@ RUNTIME_HEADERS = ('src/aot/include/rt.h', 'src/aot/include/kernel.h', 'src/aot/
                    'src/platform/vita/gxm_menu.h',
                    'src/platform/vita/render_config.h',
                    'src/platform/vita/debug_ui_gxp.h',
-                   'src/aot/include/boot.h')
+                   'src/aot/include/boot.h',
+                   'src/aot/include/native_resources.h')
 
 # The link stage is not part of the archive/GID source set: it binds the accepted archive to the
 # separate production Native entry and the real VitaSDK CRT/libs.  These are the real SDK start/end
@@ -816,7 +819,7 @@ def stage_archive(a: argparse.Namespace) -> None:
                               'kernel.c': 1, 'boot.c': 1, 'dispatch.c': 1, 'simd_int.c': 1, 'neon.c': 1,
                               'ipc.c': 1, 'time.c': 1, 'fs.c': 1, 'etc1_store.c': 1, 'libc.c': 1,
                               'abort.c': 1, 'input.c': 1, 'audio.c': 1, 'movie.c': 1, 'lm.c': 1, 'am.c': 1, 'misc.c': 1, 'trace.c': 1,
-                              'native_cpu_store.c': 1, 'sha256.c': 1},
+                              'native_cpu_store.c': 1, 'sha256.c': 1, 'native_resources.c': 1},
         'native_sources': list(NATIVE_SRCS),
         'native_source_sha256': {rel_src: sha256_file(native_path(rel_src)) for rel_src in NATIVE_SRCS},
         'native_strict_sources': list(NATIVE_STRICT),

@@ -10,6 +10,7 @@
 
 #include "gamelib.h"
 #include "kernel.h"
+#include "native_resources.h"
 #include "rt.h"
 
 #define RT_BOOT_PATH_MAX 1024u
@@ -207,6 +208,10 @@ mhgu_aot_result rt_boot_start(const RtBootPaths *paths) {
     loader_load(g_boot.exefs);
     kernel_init();
     dispatch_init();
+    /* One-shot installation on the boot thread, before any game main thread: the original factory
+     * entry hook is either fully preflighted and installed, or boot fails closed. */
+    if (!native_resources_install())
+        return boot_fail_result(boot_result(MHGU_AOT_ERR_PRECONDITION, 0, 0u));
     // Targeted trace of the constructor this title reaches with a null `this` (device log: guest 0xa87810, entered
     // after 0x9bc00c).  It logs the caller's return address and the first argument for the first 200 calls, then
     // stops itself.  Declared here rather than in rt.h so the generator's header hash stays untouched; the profiler
