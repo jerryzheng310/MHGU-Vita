@@ -7,9 +7,9 @@
 // Every call is counted, and the first call of each name is logged with its arguments, so the log states what
 // the game asked for rather than what this slice wishes it asked for.
 //
-// WHAT THIS IS NOT.  There is no NVN renderer here.  No shader is compiled and no pixel is produced; the
-// command-buffer HLE records the reference's CmdRec stream into the game's own command memory, and the native
-// decode_submission reader below is transport metadata only.  No GPU submission, fence or present is claimed.
+// WHAT THIS IS NOT.  There is no general NVN renderer here.  The command-buffer HLE records the reference's
+// CmdRec stream into the game's own command memory; the queue HLE below binds only a clear-only decoded
+// submission to the native NGR GXM consumer.  No Draw, fence or present is claimed.
 //
 // WHY NO HOST POINTER IS EVER WRITTEN INTO GUEST MEMORY.  references/MHGURecomp/runtime/nvn/objects.c keeps
 // its host object inside the guest blob (SET_HOST / HOST) and finds it again with G2H.  That is right there: it
@@ -63,6 +63,9 @@
 #include <pthread.h>
 #include <string.h>
 
+#include <psp2/display.h>
+
+#include "../../platform/vita/ngr_renderer.h"
 #include "../../runtime/sha256.h"
 #include "hle.h"
 #include "nvn_scene.h"
@@ -88,6 +91,7 @@ void nvn_report(void);
 #define NVN_KIND_CMDBUF 7u
 #define NVN_KIND_TEXPOOL 8u  // descriptor identity: never a GPU address, a host pointer or a descriptor read
 #define NVN_KIND_PROGRAM 9u  // opaque program lifetime; never a host pointer or a shader-code address
+#define NVN_KIND_QUEUE 10u   // queue lifetime; never a host pointer, native UID or queue descriptor
 
 #define NVN_MAX_DEVICES 1u     // NVN has exactly one device, so one record, and a second Initialize is a re-init
 #define NVN_MAX_POOLS 64u
@@ -96,6 +100,17 @@ void nvn_report(void);
 #define NVN_MAX_WINDOWS 4u
 #define NVN_MAX_SYNCS 64u
 #define NVN_MAX_CMDBUFS 8u
+#define NVN_MAX_QUEUES 4u  // local fixed-BSS policy, not an NVN SDK limit
+
+// Queue handles carry a generation as well as a slot, so a stale guest word cannot name a later queue that
+// reuses the same slot.  The kind remains in the top byte; the low bits are the slot.
+#define NVN_QUEUE_SLOT_BITS 2u
+#define NVN_QUEUE_SLOT_MASK ((1u << NVN_QUEUE_SLOT_BITS) - 1u)
+#define NVN_QUEUE_GENERATION_MASK 0x3FFFFFu
+#define NVN_QUEUE_HANDLE(slot, gen)                                                                     \
+    (((uint32_t)NVN_KIND_QUEUE << NVN_KIND_SHIFT) |                                                  \
+     (((gen) & NVN_QUEUE_GENERATION_MASK) << NVN_QUEUE_SLOT_BITS) | (slot))
+typedef char nvn_queue_slot_bits_match[(1u << NVN_QUEUE_SLOT_BITS) == NVN_MAX_QUEUES ? 1 : -1];
 #define NVN_MAX_TEXPOOLS 16u
 #define NVN_MAX_TEXREGS 2048u  // the whole registration table; a full table is a failure, never a fake binding
 #define NVN_MAX_PROGRAMS 8192u  // local preload policy, not an SDK limit; fixed BSS, never malloc'd per program
@@ -257,6 +272,34 @@ typedef struct {
     uint32_t increments;  // nvnSyncIncrement calls; nothing outside this file ever waits on them
     uint32_t waits;       // nvnSyncWait calls
 } NvnSync;
+
+// Host-only queue record.  `handle` is the opaque guest word's full value (kind+generation+slot); `guest` is
+// the guest object's identity only.  No native pointer, SceUID or guest private offset is kept in the guest
+// blob.  completed_seq is immutable evidence of the last submission this queue actually completed on NGR.
+typedef struct {
+    bool used;
+    uint32_t handle, guest;
+    uint64_t id;
+    uint32_t generation;
+    uint32_t phase;
+    bool published;  // guest +0 actually holds this handle; false while unpublished/pending
+    uint64_t device_id;  // live device lifetime at claim; a retry must match it
+    uint32_t device_guest;
+    uint32_t flags;
+    uint32_t cmd_size, compute_size, control_size;
+    uint64_t queue_mem, queue_mem_size;
+    uint32_t flush_threshold, priority;
+    bool ngr_joined;
+    bool have_submission;
+    bool last_submit_ok;
+    bool last_submit_empty;
+    bool completed_valid;
+    uint64_t last_submitted_seq;
+    uint64_t completed_seq;
+    uint32_t submit_count, completed_count;
+    uint32_t last_ngr_status, last_ngr_step;
+    int last_ngr_raw;
+} NvnQueue;
 
 // One source-stage record in a host NvnProgram.  code_addr is the complete 64-bit address from NVNshaderData;
 // control_va is the complete 32-bit guest VA.  header_sha256 covers exactly NVN_PROGRAM_HEADER_BYTES bytes and
@@ -741,6 +784,158 @@ static bool guest_u32(uint32_t guest, uint32_t *out) {
     if (!guest_span(guest, 4u, MHGU_AOT_PERM_R)) return false;
     *out = LD32(guest);
     return true;
+}
+
+// ---- queue records, opaque handles and the one serialized native NGR consumer ------------------------------
+// Queue callers are serialized by g_queue_submit_mutex across Initialize/Finalize/decode/NGR/query.  g_lock only
+// protects the short table accesses; no native SDK call, GPU wait or decoder call is made while it is held.
+#define NVN_QUEUE_PHASE_RESERVED 1u
+#define NVN_QUEUE_PHASE_LIVE 2u
+#define NVN_QUEUE_PHASE_PUBLISH_PENDING 3u
+#define NVN_QUEUE_PHASE_FINALIZING 4u
+#define NVN_QUEUE_PHASE_RELEASED_PENDING_CLEAR 5u
+
+static NvnQueue g_queues[NVN_MAX_QUEUES];
+static uint32_t g_queue_generation = 1u;
+static uint32_t g_queue_owners;       // live records that joined NGR; guarded by g_lock
+static bool g_ngr_queue_active;       // some queue has joined NGR; guarded by g_lock
+static bool g_ngr_queue_owned;        // this queue path started NGR, not an external ALREADY owner; g_lock
+static pthread_mutex_t g_queue_submit_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+static void nvn_queue_lock_submit(void) {
+    int rc = pthread_mutex_lock(&g_queue_submit_mutex);
+    if (rc != 0) FATAL("nvn queue submit mutex lock failed (%d)\n", rc);
+}
+
+static void nvn_queue_unlock_submit(void) {
+    int rc = pthread_mutex_unlock(&g_queue_submit_mutex);
+    if (rc != 0) FATAL("nvn queue submit mutex unlock failed (%d)\n", rc);
+}
+
+static void nvn_queue_lock_table(void) {
+    int rc = pthread_mutex_lock(&g_lock);
+    if (rc != 0) FATAL("nvn queue table mutex lock failed (%d)\n", rc);
+}
+
+static void nvn_queue_unlock_table(void) {
+    int rc = pthread_mutex_unlock(&g_lock);
+    if (rc != 0) FATAL("nvn queue table mutex unlock failed (%d)\n", rc);
+}
+
+// The handle's low bits name the slot and the full value includes the generation; the identity check therefore
+// rejects a stale handle even after that slot is reused.  Caller holds g_lock for a stable table read.
+static NvnQueue *queue_of(uint32_t handle) {
+    uint32_t slot = handle & NVN_QUEUE_SLOT_MASK;
+
+    if ((handle >> NVN_KIND_SHIFT) != NVN_KIND_QUEUE || slot >= NVN_MAX_QUEUES) return NULL;
+    return g_queues[slot].used && g_queues[slot].handle == handle ? &g_queues[slot] : NULL;
+}
+
+static NvnQueue *queue_by_guest_locked(uint32_t guest) {
+    for (uint32_t i = 0; i < NVN_MAX_QUEUES; i++)
+        if (g_queues[i].used && g_queues[i].guest == guest) return &g_queues[i];
+    return NULL;
+}
+
+// Caller holds g_lock.  A guest object can own at most one live/pending record; a new slot gets a new generation
+// and a new opaque handle.  Generation exhaustion fails closed instead of wrapping.
+static NvnQueue *queue_claim_locked(uint32_t guest) {
+    NvnQueue *free_slot = NULL;
+    uint32_t slot, gen;
+
+    for (uint32_t i = 0; i < NVN_MAX_QUEUES; i++) {
+        if (g_queues[i].used) {
+            if (g_queues[i].guest == guest) return NULL;
+        } else if (free_slot == NULL) {
+            free_slot = &g_queues[i];
+        }
+    }
+    if (free_slot == NULL || g_queue_generation == 0u ||
+        g_queue_generation > NVN_QUEUE_GENERATION_MASK)
+        return NULL;
+    slot = (uint32_t)(free_slot - g_queues);
+    gen = g_queue_generation++;
+    memset(free_slot, 0, sizeof *free_slot);
+    free_slot->used = true;
+    free_slot->guest = guest;
+    free_slot->id = g_next_id++;
+    free_slot->generation = gen;
+    free_slot->handle = NVN_QUEUE_HANDLE(slot, gen);
+    free_slot->phase = NVN_QUEUE_PHASE_RESERVED;
+    return free_slot;
+}
+
+// The only guest write a queue object gets: its opaque handle, or zero on successful Finalize.  A failure is a
+// real refusal, never a fallback to a host pointer or a partially published descriptor.
+static bool queue_publish(uint32_t guest, uint32_t handle) {
+    if (!guest_span(guest, 4u, MHGU_AOT_PERM_W)) return false;
+    return mhgu_aot_write(guest, 4u, &handle).status == MHGU_AOT_OK;
+}
+
+// The resident display callback consumes GXM's own copy of a native SceDisplayFrameBuf.  This slice never
+// enqueues a display entry, so it is not invoked; the code is complete for a future real present and never falls
+// back to an empty callback.  It takes no g_lock, touches no guest memory and points at no stack object.
+static void nvn_queue_display_callback(const void *data) {
+    const SceDisplayFrameBuf *fb = (const SceDisplayFrameBuf *)data;
+    int rc;
+
+    if (fb == NULL || fb->size != (SceSize)sizeof(SceDisplayFrameBuf) || fb->base == NULL ||
+        fb->width == 0u || fb->height == 0u || fb->width > 4096u || fb->height > 4096u ||
+        fb->pitch < fb->width || fb->pitch > 4096u ||
+        fb->pixelformat != SCE_DISPLAY_PIXELFORMAT_A8B8G8R8) {
+        LOG("[nvn] queue display callback: invalid native SceDisplayFrameBuf data=%p\n", data);
+        FATAL("nvn queue display callback: invalid SceDisplayFrameBuf\n");
+    }
+    rc = sceDisplaySetFrameBuf(fb, SCE_DISPLAY_SETBUF_NEXTFRAME);
+    if (rc != 0) {
+        LOG("[nvn] queue display callback: SetFrameBuf rc=0x%x base=%p %ux%u pitch=%u\n", (unsigned)rc,
+            fb->base, (unsigned)fb->width, (unsigned)fb->height, (unsigned)fb->pitch);
+        FATAL("nvn queue display callback: sceDisplaySetFrameBuf failed\n");
+    }
+    rc = sceDisplayWaitSetFrameBuf();
+    if (rc != 0) {
+        LOG("[nvn] queue display callback: WaitSetFrameBuf rc=0x%x\n", (unsigned)rc);
+        FATAL("nvn queue display callback: sceDisplayWaitSetFrameBuf failed\n");
+    }
+}
+
+// Numeric values are the project-proven gxm_menu/provider configuration, not invented SDK values.  When the
+// provider already owns a context, NGR borrows it and this config is not used to initialize it again.
+static void nvn_queue_fill_ngx_config(NgxConfig *cfg) {
+    memset(cfg, 0, sizeof *cfg);
+    cfg->init.flags = (unsigned int)SCE_GXM_INITIALIZE_FLAG_DEFAULT;
+    cfg->init.displayQueueMaxPendingCount = 2u;
+    cfg->init.displayQueueCallback = nvn_queue_display_callback;
+    cfg->init.displayQueueCallbackDataSize = (unsigned int)sizeof(SceDisplayFrameBuf);
+    cfg->init.parameterBufferSize = 0x100000u;
+    cfg->blocks[NGX_BLOCK_HOST].bytes = 0x1000u;
+    cfg->blocks[NGX_BLOCK_HOST].type = SCE_KERNEL_MEMBLOCK_TYPE_USER_RW;
+    cfg->blocks[NGX_BLOCK_VDM].bytes = SCE_GXM_DEFAULT_VDM_RING_BUFFER_SIZE;
+    cfg->blocks[NGX_BLOCK_VDM].type = SCE_KERNEL_MEMBLOCK_TYPE_USER_RW;
+    cfg->blocks[NGX_BLOCK_VERTEX].bytes = SCE_GXM_DEFAULT_VERTEX_RING_BUFFER_SIZE;
+    cfg->blocks[NGX_BLOCK_VERTEX].type = SCE_KERNEL_MEMBLOCK_TYPE_USER_RW;
+    cfg->blocks[NGX_BLOCK_FRAGMENT].bytes = SCE_GXM_DEFAULT_FRAGMENT_RING_BUFFER_SIZE;
+    cfg->blocks[NGX_BLOCK_FRAGMENT].type = SCE_KERNEL_MEMBLOCK_TYPE_USER_RW;
+    cfg->blocks[NGX_BLOCK_USSE].bytes = SCE_GXM_DEFAULT_FRAGMENT_USSE_RING_BUFFER_SIZE;
+    cfg->blocks[NGX_BLOCK_USSE].type = SCE_KERNEL_MEMBLOCK_TYPE_USER_RW;
+    cfg->attrs[0] = (SceGxmMemoryAttribFlags)(SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE);
+    cfg->attrs[1] = (SceGxmMemoryAttribFlags)(SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE);
+    cfg->attrs[2] = (SceGxmMemoryAttribFlags)(SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE);
+}
+
+static bool nvn_queue_ngr_ready(void) {
+    NgrInfo info;
+    NgrStatus st;
+
+    memset(&info, 0, sizeof info);
+    st = ngr_query(&info);
+    return st == NGR_OK && info.snapshot_valid &&
+           (info.phase == NGR_PHASE_STARTED || info.phase == NGR_PHASE_READY);
+}
+
+static bool nvn_queue_builder_span(uint32_t b, uint32_t off, uint32_t bytes, uint32_t perm) {
+    if (b == 0u || off > 0x30u || bytes > 0x30u - off || b > UINT32_MAX - off) return false;
+    return guest_span(b + off, bytes, perm);
 }
 
 // A call this file could only record in words (the log), never in a field.  Counted under the lock so the report's
@@ -2756,6 +2951,778 @@ HLE_FUNC("nvnWindowFinalize", nvn_window_finalize) {
     RET(0u);
 }
 
+// ---- queue builder and lifecycle -------------------------------------------------------------------------
+// The reference (objects.c:74-101) uses NVN(NULL sig) for every queue entry point, so every argument is a 32-bit
+// guest value.  The 0x30-byte builder holds device@0, flags@8, cmd@0xC, compute@0x10, control@0x14, mem@0x18,
+// memsize@0x20, flush@0x28 and priority@0x2C.  mem/device are guest VAs with a real zero high word; no host
+// pointer is ever written to the guest.  flags is metadata only and is never interpreted as a hardware feature.
+HLE_FUNC("nvnQueueBuilderSetDefaults", nvn_queue_builder_set_defaults) {
+    uint32_t b = ARG(0);
+
+    if (!nvn_queue_builder_span(b, 0u, 0x30u, MHGU_AOT_PERM_W)) { RET(0u); return; }
+    guest_zero(b, 0x30u);
+    ST32(b + 0x0Cu, 0x10000u);
+    ST32(b + 0x10u, 0x40000u);
+    ST32(b + 0x14u, 0x4000u);
+    ST32(b + 0x28u, 0x8000u);
+    ST32(b + 0x2Cu, 1u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnQueueBuilderSetDevice", nvn_queue_builder_set_device) {
+    uint32_t b = ARG(0);
+
+    if (!nvn_queue_builder_span(b, 0u, 8u, MHGU_AOT_PERM_W)) { RET(0u); return; }
+    ST32(b, ARG(1));
+    ST32(b + 4u, 0u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnQueueBuilderSetFlags", nvn_queue_builder_set_flags) {
+    uint32_t b = ARG(0);
+
+    if (!nvn_queue_builder_span(b, 8u, 4u, MHGU_AOT_PERM_W)) { RET(0u); return; }
+    ST32(b + 8u, ARG(1));  // metadata only; no NVIDIA flag semantics are invented here
+    RET(0u);
+}
+
+HLE_FUNC("nvnQueueBuilderSetCommandMemorySize", nvn_queue_builder_set_command_memory_size) {
+    uint32_t b = ARG(0);
+
+    if (!nvn_queue_builder_span(b, 0x0Cu, 4u, MHGU_AOT_PERM_W)) { RET(0u); return; }
+    ST32(b + 0x0Cu, ARG(1));
+    RET(0u);
+}
+
+HLE_FUNC("nvnQueueBuilderSetComputeMemorySize", nvn_queue_builder_set_compute_memory_size) {
+    uint32_t b = ARG(0);
+
+    if (!nvn_queue_builder_span(b, 0x10u, 4u, MHGU_AOT_PERM_W)) { RET(0u); return; }
+    ST32(b + 0x10u, ARG(1));
+    RET(0u);
+}
+
+HLE_FUNC("nvnQueueBuilderSetControlMemorySize", nvn_queue_builder_set_control_memory_size) {
+    uint32_t b = ARG(0);
+
+    if (!nvn_queue_builder_span(b, 0x14u, 4u, MHGU_AOT_PERM_W)) { RET(0u); return; }
+    ST32(b + 0x14u, ARG(1));
+    RET(0u);
+}
+
+HLE_FUNC("nvnQueueBuilderSetQueueMemory", nvn_queue_builder_set_queue_memory) {
+    uint32_t b = ARG(0);
+
+    if (!nvn_queue_builder_span(b, 0x18u, 16u, MHGU_AOT_PERM_W)) { RET(0u); return; }
+    ST32(b + 0x18u, ARG(1));
+    ST32(b + 0x1Cu, 0u);
+    ST32(b + 0x20u, ARG(2));
+    ST32(b + 0x24u, 0u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnQueueBuilderSetCommandFlushThreshold", nvn_queue_builder_set_command_flush_threshold) {
+    uint32_t b = ARG(0);
+
+    if (!nvn_queue_builder_span(b, 0x28u, 4u, MHGU_AOT_PERM_W)) { RET(0u); return; }
+    ST32(b + 0x28u, ARG(1));
+    RET(0u);
+}
+
+HLE_FUNC("nvnQueueBuilderSetQueuePriority", nvn_queue_builder_set_queue_priority) {
+    uint32_t b = ARG(0);
+
+    if (!nvn_queue_builder_span(b, 0x2Cu, 4u, MHGU_AOT_PERM_W)) { RET(0u); return; }
+    ST32(b + 0x2Cu, ARG(1));
+    RET(0u);
+}
+
+HLE_FUNC("nvnQueueBuilderGetDevice", nvn_queue_builder_get_device) {
+    uint32_t b = ARG(0);
+
+    if (!nvn_queue_builder_span(b, 0u, 8u, MHGU_AOT_PERM_R)) { RET(0u); return; }
+    RET(LD32(b));  // the reference's 64-bit read is truncated by its RET; the high word is zero here
+}
+
+HLE_FUNC("nvnQueueBuilderGetFlags", nvn_queue_builder_get_flags) {
+    uint32_t b = ARG(0);
+
+    if (!nvn_queue_builder_span(b, 8u, 4u, MHGU_AOT_PERM_R)) { RET(0u); return; }
+    RET(LD32(b + 8u));
+}
+
+HLE_FUNC("nvnQueueBuilderGetCommandMemorySize", nvn_queue_builder_get_command_memory_size) {
+    uint32_t b = ARG(0), out = ARG(1);
+
+    if (!nvn_queue_builder_span(b, 0x0Cu, 4u, MHGU_AOT_PERM_R) || out == 0u ||
+        !guest_span(out, 4u, MHGU_AOT_PERM_W)) { RET(0u); return; }
+    ST32(out, LD32(b + 0x0Cu));
+    RET(1u);
+}
+
+HLE_FUNC("nvnQueueBuilderGetComputeMemorySize", nvn_queue_builder_get_compute_memory_size) {
+    uint32_t b = ARG(0), out = ARG(1);
+
+    if (!nvn_queue_builder_span(b, 0x10u, 4u, MHGU_AOT_PERM_R) || out == 0u ||
+        !guest_span(out, 4u, MHGU_AOT_PERM_W)) { RET(0u); return; }
+    ST32(out, LD32(b + 0x10u));
+    RET(1u);
+}
+
+HLE_FUNC("nvnQueueBuilderGetControlMemorySize", nvn_queue_builder_get_control_memory_size) {
+    uint32_t b = ARG(0), out = ARG(1);
+
+    if (!nvn_queue_builder_span(b, 0x14u, 4u, MHGU_AOT_PERM_R) || out == 0u ||
+        !guest_span(out, 4u, MHGU_AOT_PERM_W)) { RET(0u); return; }
+    ST32(out, LD32(b + 0x14u));
+    RET(1u);
+}
+
+HLE_FUNC("nvnQueueBuilderGetCommandFlushThreshold", nvn_queue_builder_get_command_flush_threshold) {
+    uint32_t b = ARG(0), out = ARG(1);
+
+    if (!nvn_queue_builder_span(b, 0x28u, 4u, MHGU_AOT_PERM_R) || out == 0u ||
+        !guest_span(out, 4u, MHGU_AOT_PERM_W)) { RET(0u); return; }
+    ST32(out, LD32(b + 0x28u));
+    RET(1u);
+}
+
+HLE_FUNC("nvnQueueBuilderGetQueuePriority", nvn_queue_builder_get_queue_priority) {
+    uint32_t b = ARG(0);
+
+    if (!nvn_queue_builder_span(b, 0x2Cu, 4u, MHGU_AOT_PERM_R)) { RET(0u); return; }
+    RET(LD32(b + 0x2Cu));
+}
+
+HLE_FUNC("nvnQueueBuilderGetMemorySize", nvn_queue_builder_get_memory_size) {
+    RET(0x10000u);  // the reference's required-queue-memory constant; not an NGR budget or a guest allocation
+}
+
+HLE_FUNC("nvnQueueBuilderGetQueueMemorySize", nvn_queue_builder_get_queue_memory_size) {
+    uint32_t b = ARG(0);
+
+    if (!nvn_queue_builder_span(b, 0x20u, 8u, MHGU_AOT_PERM_R)) { RET(0u); return; }
+    RET(LD32(b + 0x20u));  // reference RET truncates the 64-bit field; high word is always zero here
+}
+
+HLE_FUNC("nvnQueueBuilderGetMemory", nvn_queue_builder_get_memory) {
+    uint32_t b = ARG(0);
+
+    if (!nvn_queue_builder_span(b, 0x18u, 8u, MHGU_AOT_PERM_R)) { RET(0u); return; }
+    RET(LD32(b + 0x18u));
+}
+
+// NVNboolean nvnQueueInitialize(NVNqueue *, const NVNqueueBuilder *).  A successful Initialize means the NGR
+// provider was actually started or borrowed and the opaque handle was written; a borrowed context is success even
+// before any surface has been cleared.  If NGR started but the guest word cannot be written, the host record and
+// owner count are retained in PUBLISH_PENDING (never a fake handle result) for explicit retry/Finalize cleanup.
+HLE_FUNC("nvnQueueInitialize", nvn_queue_initialize) {
+    uint32_t guest = ARG(0), builder = ARG(1);
+    uint32_t device_guest, flags, cmd_size, compute_size, control_size;
+    uint64_t queue_mem, queue_mem_size;
+    uint32_t flush_threshold, priority;
+    NvnQueue *q;
+    NgxConfig cfg;
+    NgrStatus nst;
+    NgrInfo info;
+    uint64_t device_id = 0u;
+    bool active, owned, builder_matches;
+
+    if (guest == 0u || builder == 0u) {
+        LOG("[nvn] nvnQueueInitialize(%08x, %08x): null object or builder; answering false\n", (unsigned)guest,
+            (unsigned)builder);
+        RET(0u);
+        return;
+    }
+    if (!guest_span(guest, 4u, MHGU_AOT_PERM_W) || !guest_span(builder, 0x30u, MHGU_AOT_PERM_R)) {
+        LOG("[nvn] nvnQueueInitialize(%08x, %08x): queue word or whole builder is not accessible; answering false\n",
+            (unsigned)guest, (unsigned)builder);
+        RET(0u);
+        return;
+    }
+    if (LD32(builder + 4u) != 0u || LD32(builder + 0x1Cu) != 0u || LD32(builder + 0x24u) != 0u) {
+        LOG("[nvn] nvnQueueInitialize(%08x): builder has a nonzero high word in device/memory; this port cannot "
+            "represent a 64-bit guest address, answering false\n", (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    device_guest = LD32(builder);
+    flags = LD32(builder + 8u);
+    cmd_size = LD32(builder + 0x0Cu);
+    compute_size = LD32(builder + 0x10u);
+    control_size = LD32(builder + 0x14u);
+    queue_mem = LD32(builder + 0x18u);
+    queue_mem_size = LD32(builder + 0x20u);
+    flush_threshold = LD32(builder + 0x28u);
+    priority = LD32(builder + 0x2Cu);
+
+    nvn_queue_lock_submit();
+    nvn_queue_lock_table();
+    if (device_guest != 0u) {
+        NvnDevice *d;
+
+        if (!guest_span(device_guest, 4u, MHGU_AOT_PERM_R)) {
+            nvn_queue_unlock_table();
+            nvn_queue_unlock_submit();
+            LOG("[nvn] nvnQueueInitialize(%08x): builder device %08x is not readable; answering false\n",
+                (unsigned)guest, (unsigned)device_guest);
+            RET(0u);
+            return;
+        }
+        d = dev_of(LD32(device_guest));
+        if (d == NULL || d->guest != device_guest) {
+            nvn_queue_unlock_table();
+            nvn_queue_unlock_submit();
+            LOG("[nvn] nvnQueueInitialize(%08x): builder device %08x is not a live device owner; answering false\n",
+                (unsigned)guest, (unsigned)device_guest);
+            RET(0u);
+            return;
+        }
+        device_id = d->id;
+    }
+    q = queue_by_guest_locked(guest);
+    if (q != NULL) {
+        if (q->phase == NVN_QUEUE_PHASE_PUBLISH_PENDING) {
+            uint32_t handle = q->handle;
+
+            builder_matches = q->device_guest == device_guest && q->device_id == device_id &&
+                              q->flags == flags && q->cmd_size == cmd_size &&
+                              q->compute_size == compute_size && q->control_size == control_size &&
+                              q->queue_mem == queue_mem && q->queue_mem_size == queue_mem_size &&
+                              q->flush_threshold == flush_threshold && q->priority == priority;
+            if (!builder_matches) {
+                nvn_queue_unlock_table();
+                nvn_queue_unlock_submit();
+                LOG("[nvn] nvnQueueInitialize(%08x): retained PUBLISH_PENDING builder/device differs from the "
+                    "reserved record; refusing reconfiguration, Finalize is required\n", (unsigned)guest);
+                RET(0u);
+                return;
+            }
+            nvn_queue_unlock_table();
+            if (queue_publish(guest, handle)) {
+                nvn_queue_lock_table();
+                q->phase = NVN_QUEUE_PHASE_LIVE;
+                q->published = true;
+                nvn_queue_unlock_table();
+                nvn_queue_unlock_submit();
+                LOG("[nvn] nvnQueueInitialize(%08x): retained unpublished queue handle %u was published; no "
+                    "second NGR start was made\n", (unsigned)guest, (unsigned)handle);
+                RET(1u);
+                return;
+            }
+            nvn_queue_unlock_submit();
+            LOG("[nvn] nvnQueueInitialize(%08x): retained queue handle still cannot be written to guest word; "
+                "answering false\n", (unsigned)guest);
+            RET(0u);
+            return;
+        }
+        nvn_queue_unlock_table();
+        nvn_queue_unlock_submit();
+        LOG("[nvn] nvnQueueInitialize(%08x): this guest already owns queue phase %u; Finalize it before a new "
+            "Initialize; answering false\n", (unsigned)guest, (unsigned)q->phase);
+        RET(0u);
+        return;
+    }
+    q = queue_claim_locked(guest);
+    if (q == NULL) {
+        nvn_queue_unlock_table();
+        nvn_queue_unlock_submit();
+        LOG("[nvn] nvnQueueInitialize(%08x): no free queue record or handle generation exhausted; answering false\n",
+            (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    q->device_guest = device_guest;
+    q->device_id = device_id;
+    q->flags = flags;
+    q->cmd_size = cmd_size;
+    q->compute_size = compute_size;
+    q->control_size = control_size;
+    q->queue_mem = queue_mem;
+    q->queue_mem_size = queue_mem_size;
+    q->flush_threshold = flush_threshold;
+    q->priority = priority;
+    nvn_queue_unlock_table();
+
+    nvn_queue_lock_table();
+    active = g_ngr_queue_active;
+    owned = g_ngr_queue_owned;
+    nvn_queue_unlock_table();
+    if (!active) {
+        nvn_queue_fill_ngx_config(&cfg);
+        nst = ngr_start(&cfg);
+        if (nst == NGR_OK) {
+            active = true;
+            owned = true;
+        } else if (nst == NGR_ALREADY) {
+            if (!nvn_queue_ngr_ready()) {
+                nvn_queue_lock_table();
+                memset(q, 0, sizeof *q);
+                nvn_queue_unlock_table();
+                nvn_queue_unlock_submit();
+                LOG("[nvn] nvnQueueInitialize(%08x): NGR reported ALREADY but no STARTED/READY snapshot; not "
+                    "claiming that external owner; answering false\n", (unsigned)guest);
+                RET(0u);
+                return;
+            }
+            active = true;
+            owned = false;
+        } else {
+            bool keep = false;
+
+            memset(&info, 0, sizeof info);
+            if (nst != NGR_BUSY) {
+                if (ngr_query(&info) != NGR_OK || !info.snapshot_valid) {
+                    keep = true;  // query uncertainty is never evidence that this attempt left no root
+                } else {
+                    bool maybe_roots = info.provider_owned_by_us || info.borrowed || info.uncertain ||
+                                       info.phase == NGR_PHASE_FAILED ||
+                                       info.phase == NGR_PHASE_RELEASE_PARTIAL;
+
+                    if (maybe_roots && ngr_release() != NGR_OK) keep = true;
+                }
+            }
+            if (keep) {
+                nvn_queue_lock_table();
+                q->ngr_joined = true;
+                q->published = false;
+                q->phase = NVN_QUEUE_PHASE_FINALIZING;
+                g_queue_owners++;
+                g_ngr_queue_active = true;
+                if (info.provider_owned_by_us) g_ngr_queue_owned = true;
+                nvn_queue_unlock_table();
+                nvn_queue_unlock_submit();
+                LOG("[nvn] nvnQueueInitialize(%08x): ngr_start status=%d left a retained/uncertain NGR root; "
+                    "record kept unpublished FINALIZING for same-guest Finalize cleanup\n", (unsigned)guest,
+                    (int)nst);
+                RET(0u);
+                return;
+            }
+            nvn_queue_lock_table();
+            memset(q, 0, sizeof *q);
+            nvn_queue_unlock_table();
+            nvn_queue_unlock_submit();
+            LOG("[nvn] nvnQueueInitialize(%08x): ngr_start status=%d; no retained root, reservation cleared, "
+                "answering false\n", (unsigned)guest, (int)nst);
+            RET(0u);
+            return;
+        }
+    } else if (!nvn_queue_ngr_ready()) {
+        nvn_queue_lock_table();
+        memset(q, 0, sizeof *q);
+        nvn_queue_unlock_table();
+        nvn_queue_unlock_submit();
+        LOG("[nvn] nvnQueueInitialize(%08x): NGR is active but not STARTED/READY; answering false\n",
+            (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    nvn_queue_lock_table();
+    q->ngr_joined = true;
+    q->phase = NVN_QUEUE_PHASE_PUBLISH_PENDING;
+    g_queue_owners++;
+    g_ngr_queue_active = true;
+    if (owned) g_ngr_queue_owned = true;
+    nvn_queue_unlock_table();
+
+    if (!queue_publish(guest, q->handle)) {
+        nvn_queue_unlock_submit();
+        LOG("[nvn] nvnQueueInitialize(%08x): NGR started but guest handle write failed; retained host owner "
+            "phase=%u handle=%u for explicit Finalize retry\n", (unsigned)guest,
+            (unsigned)NVN_QUEUE_PHASE_PUBLISH_PENDING, (unsigned)q->handle);
+        RET(0u);
+        return;
+    }
+    nvn_queue_lock_table();
+    q->phase = NVN_QUEUE_PHASE_LIVE;
+    q->published = true;
+    nvn_queue_unlock_table();
+    nvn_queue_unlock_submit();
+    LOG("[nvn] nvnQueueInitialize(%08x): queue %u (debug id %llu) live; device=%08x flags=%#x cmd=%u "
+        "compute=%u control=%u mem=%08x size=%u flush=%u priority=%u; no Draw/Present claimed\n",
+        (unsigned)guest, (unsigned)q->handle, (unsigned long long)q->id, (unsigned)device_guest, (unsigned)flags,
+        (unsigned)cmd_size, (unsigned)compute_size, (unsigned)control_size, (unsigned)queue_mem,
+        (unsigned)queue_mem_size, (unsigned)flush_threshold, (unsigned)priority);
+    RET(1u);
+}
+
+// void nvnQueueSubmitCommands(NVNqueue *, int, const NVNcommandHandle *): the whole 32-bit count and the whole
+// 8-byte handle array are validated before the decoder runs.  A zero count is a genuine no-op; malformed input
+// does no native work.  decode success is not GPU completion: only NGR_OK plus an exact query match records a
+// completed sequence for this queue.
+HLE_FUNC("nvnQueueSubmitCommands", nvn_queue_submit_commands) {
+    uint32_t guest = ARG(0), handles_guest = ARG(2);
+    int32_t count = (int32_t)ARG(1);
+    NvnQueue *q;
+    uint64_t seq = 0u, bytes;
+    uint32_t action_count = 0u;
+    mhgu_nvn_scene_status sst;
+    NgrStatus nst;
+    NgrInfo info;
+
+    if (guest == 0u || !guest_span(guest, 4u, MHGU_AOT_PERM_R)) {
+        LOG("[nvn] nvnQueueSubmitCommands(%08x): no readable queue object; FATAL\n", (unsigned)guest);
+        FATAL("nvnQueueSubmitCommands: invalid queue object\n");
+    }
+    nvn_queue_lock_submit();
+    nvn_queue_lock_table();
+    q = queue_of(LD32(guest));
+    if (q == NULL || q->guest != guest || q->phase != NVN_QUEUE_PHASE_LIVE || !q->ngr_joined) {
+        nvn_queue_unlock_table();
+        nvn_queue_unlock_submit();
+        LOG("[nvn] nvnQueueSubmitCommands(%08x): no live NGR-backed queue; FATAL\n", (unsigned)guest);
+        FATAL("nvnQueueSubmitCommands: queue is not live\n");
+    }
+    q->submit_count++;
+    nvn_queue_unlock_table();
+
+    if (count < 0) {
+        nvn_queue_unlock_submit();
+        LOG("[nvn] nvnQueueSubmitCommands(%08x): negative count %d; no decoder or native work; FATAL\n",
+            (unsigned)guest, (int)count);
+        FATAL("nvnQueueSubmitCommands: negative command count\n");
+    }
+    if (count == 0) {
+        nvn_queue_unlock_submit();
+        LOG("[nvn] nvnQueueSubmitCommands(%08x): zero commands, no new sequence or completion\n",
+            (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    bytes = (uint64_t)(uint32_t)count * 8u;
+    if (handles_guest == 0u || bytes > (uint64_t)MHGU_NVN_SCENE_SUBMISSION_MAX_BYTES ||
+        !guest_span(handles_guest, (uint32_t)bytes, MHGU_AOT_PERM_R)) {
+        nvn_queue_unlock_submit();
+        LOG("[nvn] nvnQueueSubmitCommands(%08x): count %d and handle array %08x/%llu are not a readable full "
+            "submission; no native work; FATAL\n", (unsigned)guest, (int)count, (unsigned)handles_guest,
+            (unsigned long long)bytes);
+        FATAL("nvnQueueSubmitCommands: malformed handle array\n");
+    }
+    sst = mhgu_nvn_scene_decode_submission(guest, (uint32_t)count, handles_guest, &seq);
+    if (sst != MHGU_NVN_SCENE_OK || seq == 0u) {
+        nvn_queue_unlock_submit();
+        LOG("[nvn] nvnQueueSubmitCommands(%08x): decode status=%d seq=%llu; no NGR submit; FATAL\n",
+            (unsigned)guest, (int)sst, (unsigned long long)seq);
+        FATAL("nvnQueueSubmitCommands: decode failed\n");
+    }
+    sst = mhgu_nvn_scene_read_submission_action_count(seq, &action_count);
+    if (sst != MHGU_NVN_SCENE_OK) {
+        nvn_queue_unlock_submit();
+        LOG("[nvn] nvnQueueSubmitCommands(%08x): decoded seq=%llu action-count read status=%d; FATAL\n",
+            (unsigned)guest, (unsigned long long)seq, (int)sst);
+        FATAL("nvnQueueSubmitCommands: decoded action count unreadable\n");
+    }
+    if (action_count == 0u) {
+        nvn_queue_lock_table();
+        q->have_submission = true;
+        q->last_submit_empty = true;
+        q->last_submit_ok = false;
+        q->last_submitted_seq = seq;
+        nvn_queue_unlock_table();
+        nvn_queue_unlock_submit();
+        LOG("[nvn] nvnQueueSubmitCommands(%08x): decoded seq=%llu has no actions; no GPU work or completion\n",
+            (unsigned)guest, (unsigned long long)seq);
+        RET(0u);
+        return;
+    }
+    nst = ngr_submit_color_clear(guest, seq);
+    if (nst != NGR_OK) {
+        memset(&info, 0, sizeof info);
+        (void)ngr_query(&info);
+        nvn_queue_unlock_submit();
+        LOG("[nvn] nvnQueueSubmitCommands(%08x): NGR seq=%llu status=%d step=%d raw=0x%x; refusing to return "
+            "a fake completion; FATAL\n", (unsigned)guest, (unsigned long long)seq, (int)nst,
+            (int)info.last_step, (unsigned)info.last_raw);
+        FATAL("nvnQueueSubmitCommands: NGR rejected the submission\n");
+    }
+    memset(&info, 0, sizeof info);
+    if (ngr_query(&info) != NGR_OK || !info.snapshot_valid || !info.completed ||
+        info.last_completed_seq != seq || info.last_completed_queue != guest) {
+        nvn_queue_unlock_submit();
+        LOG("[nvn] nvnQueueSubmitCommands(%08x): NGR seq=%llu returned OK but query did not prove this queue's "
+            "completion (snapshot=%u completed=%u seq=%llu queue=%08x); FATAL\n", (unsigned)guest,
+            (unsigned long long)seq, info.snapshot_valid ? 1u : 0u, info.completed ? 1u : 0u,
+            (unsigned long long)info.last_completed_seq, (unsigned)info.last_completed_queue);
+        FATAL("nvnQueueSubmitCommands: NGR completion evidence mismatch\n");
+    }
+    nvn_queue_lock_table();
+    q->have_submission = true;
+    q->last_submit_empty = false;
+    q->last_submit_ok = true;
+    q->completed_valid = true;
+    q->last_submitted_seq = seq;
+    q->completed_seq = seq;
+    q->completed_count++;
+    q->last_ngr_status = (uint32_t)info.last_status;
+    q->last_ngr_step = (uint32_t)info.last_step;
+    q->last_ngr_raw = info.last_raw;
+    nvn_queue_unlock_table();
+    nvn_queue_unlock_submit();
+    LOG("[nvn] nvnQueueSubmitCommands(%08x): seq=%llu real NGR clear finished; queue completion recorded\n",
+        (unsigned)guest, (unsigned long long)seq);
+    RET(0u);
+}
+
+// void nvnQueueFinalize(NVNqueue *): submitMutex pins the record against Submit; g_lock is only held for table
+// lookups/updates, never across ngr_query/ngr_release.  A non-last owner only retires its own record; the last
+// owner consumes NGR only after a real successful release.  Failures retain the host record, the guest handle and
+// the owner count for a later explicit Finalize; a guest +0 clear failure keeps RELEASED_PENDING_CLEAR and never
+// consumes the native owner twice.
+HLE_FUNC("nvnQueueFinalize", nvn_queue_finalize) {
+    uint32_t guest = ARG(0), handle = 0u, qhandle;
+    uint64_t qid;
+    NvnQueue *q;
+    bool joined, last;
+    NgrInfo pre;
+
+    if (guest == 0u) {
+        LOG("[nvn] nvnQueueFinalize(NULL): no queue object; nothing to release\n");
+        RET(0u);
+        return;
+    }
+    nvn_queue_lock_submit();
+    nvn_queue_lock_table();
+    if (guest_span(guest, 4u, MHGU_AOT_PERM_R)) {
+        handle = LD32(guest);
+        q = queue_of(handle);
+        if (q != NULL && q->guest != guest) q = NULL;  // never finalize another guest's queue by a stale word
+    } else {
+        q = NULL;
+    }
+    if (q == NULL) {
+        NvnQueue *candidate = queue_by_guest_locked(guest);
+
+        // A guest association is only a cleanup path for an unpublished record or a released record
+        // awaiting guest+0 clear.  A LIVE/published FINALIZING record must be named by its current handle.
+        if (candidate != NULL && (!candidate->published ||
+                                  candidate->phase == NVN_QUEUE_PHASE_RELEASED_PENDING_CLEAR))
+            q = candidate;
+    }
+    if (q == NULL) {
+        nvn_queue_unlock_table();
+        nvn_queue_unlock_submit();
+        LOG("[nvn] nvnQueueFinalize(%08x): no queue record for this guest; nothing to release\n",
+            (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    qhandle = q->handle;
+    qid = q->id;
+    if (q->phase == NVN_QUEUE_PHASE_RELEASED_PENDING_CLEAR) {
+        nvn_queue_unlock_table();
+        if (queue_publish(guest, 0u)) {
+            nvn_queue_lock_table();
+            memset(q, 0, sizeof *q);
+            nvn_queue_unlock_table();
+            nvn_queue_unlock_submit();
+            LOG("[nvn] nvnQueueFinalize(%08x): retained released queue %u (id %llu) guest word cleared\n",
+                (unsigned)guest, (unsigned)qhandle, (unsigned long long)qid);
+        } else {
+            nvn_queue_unlock_submit();
+            LOG("[nvn] nvnQueueFinalize(%08x): released queue %u (id %llu) still cannot clear guest word; "
+                "record retained, native owner not consumed again\n", (unsigned)guest, (unsigned)qhandle,
+                (unsigned long long)qid);
+        }
+        RET(0u);
+        return;
+    }
+    if (q->phase == NVN_QUEUE_PHASE_RESERVED) {
+        nvn_queue_unlock_table();
+        nvn_queue_unlock_submit();
+        LOG("[nvn] nvnQueueFinalize(%08x): queue %u is still RESERVED; no native root or handle to release\n",
+            (unsigned)guest, (unsigned)qhandle);
+        RET(0u);
+        return;
+    }
+    if (!guest_span(guest, 4u, MHGU_AOT_PERM_W)) {
+        nvn_queue_unlock_table();
+        nvn_queue_unlock_submit();
+        LOG("[nvn] nvnQueueFinalize(%08x): guest +0 is not writable; retaining queue %u and native owner\n",
+            (unsigned)guest, (unsigned)qhandle);
+        RET(0u);
+        return;
+    }
+    joined = q->ngr_joined;
+    last = joined && (g_queue_owners == 1u);
+    if (last) {
+        q->phase = NVN_QUEUE_PHASE_FINALIZING;
+        nvn_queue_unlock_table();
+        memset(&pre, 0, sizeof pre);
+        if (ngr_query(&pre) != NGR_OK || !pre.snapshot_valid || pre.busy_op != NGR_BUSY_NONE) {
+            nvn_queue_lock_table();
+            q->phase = NVN_QUEUE_PHASE_FINALIZING;
+            nvn_queue_unlock_table();
+            nvn_queue_unlock_submit();
+            LOG("[nvn] nvnQueueFinalize(%08x): NGR query is busy/not a stable snapshot; queue %u retained for "
+                "later retry\n", (unsigned)guest, (unsigned)qhandle);
+            RET(0u);
+            return;
+        }
+        if (ngr_release() != NGR_OK) {
+            nvn_queue_lock_table();
+            q->phase = NVN_QUEUE_PHASE_FINALIZING;
+            nvn_queue_unlock_table();
+            nvn_queue_unlock_submit();
+            LOG("[nvn] nvnQueueFinalize(%08x): NGR release failed; queue %u, guest handle and owner count "
+                "retained for later explicit Finalize\n", (unsigned)guest, (unsigned)qhandle);
+            RET(0u);
+            return;
+        }
+        nvn_queue_lock_table();
+        q->ngr_joined = false;
+        if (g_queue_owners > 0u) g_queue_owners--;
+        g_ngr_queue_active = (g_queue_owners != 0u);
+        g_ngr_queue_owned = false;
+        q->phase = NVN_QUEUE_PHASE_RELEASED_PENDING_CLEAR;
+        nvn_queue_unlock_table();
+    } else {
+        nvn_queue_lock_table();
+        if (joined) {
+            q->ngr_joined = false;
+            if (g_queue_owners > 0u) g_queue_owners--;
+        }
+        if (g_queue_owners == 0u) {
+            g_ngr_queue_active = false;
+            g_ngr_queue_owned = false;
+        }
+        q->phase = NVN_QUEUE_PHASE_RELEASED_PENDING_CLEAR;
+        nvn_queue_unlock_table();
+    }
+    if (!queue_publish(guest, 0u)) {
+        nvn_queue_unlock_submit();
+        LOG("[nvn] nvnQueueFinalize(%08x): queue %u guest +0 clear failed; record retained in "
+            "RELEASED_PENDING_CLEAR and native owner not consumed again\n", (unsigned)guest,
+            (unsigned)qhandle);
+        RET(0u);
+        return;
+    }
+    nvn_queue_lock_table();
+    memset(q, 0, sizeof *q);
+    nvn_queue_unlock_table();
+    nvn_queue_unlock_submit();
+    LOG("[nvn] nvnQueueFinalize(%08x): queue %u (id %llu) finalized; guest +0 cleared\n", (unsigned)guest,
+        (unsigned)qhandle, (unsigned long long)qid);
+    RET(0u);
+}
+
+// void nvnQueueFlush(NVNqueue *): Submit is synchronous under g_queue_submit_mutex, so Flush only waits for a
+// real in-flight operation and never creates a fence, event or completion of its own.
+HLE_FUNC("nvnQueueFlush", nvn_queue_flush) {
+    uint32_t guest = ARG(0);
+    NvnQueue *q;
+
+    if (guest == 0u || !guest_span(guest, 4u, MHGU_AOT_PERM_R)) {
+        LOG("[nvn] nvnQueueFlush(%08x): no readable queue object; FATAL\n", (unsigned)guest);
+        FATAL("nvnQueueFlush: invalid queue object\n");
+    }
+    nvn_queue_lock_submit();
+    nvn_queue_lock_table();
+    q = queue_of(LD32(guest));
+    if (q == NULL || q->guest != guest || q->phase != NVN_QUEUE_PHASE_LIVE || !q->ngr_joined) {
+        nvn_queue_unlock_table();
+        nvn_queue_unlock_submit();
+        LOG("[nvn] nvnQueueFlush(%08x): no live queue; FATAL\n", (unsigned)guest);
+        FATAL("nvnQueueFlush: queue is not live\n");
+    }
+    nvn_queue_unlock_table();
+    nvn_queue_unlock_submit();
+    LOG("[nvn] nvnQueueFlush(%08x): all submissions are synchronous; no pending native work\n",
+        (unsigned)guest);
+    RET(0u);
+}
+
+// void nvnQueueFinish(NVNqueue *): only the per-queue immutable completion evidence is consulted.  A later queue's
+// NGR latest sequence cannot deny an earlier queue's completed work.  No new sequence, fence or event is made.
+HLE_FUNC("nvnQueueFinish", nvn_queue_finish) {
+    uint32_t guest = ARG(0);
+    NvnQueue *q;
+    bool have, ok, empty, completed;
+    uint64_t seq;
+
+    if (guest == 0u || !guest_span(guest, 4u, MHGU_AOT_PERM_R)) {
+        LOG("[nvn] nvnQueueFinish(%08x): no readable queue object; FATAL\n", (unsigned)guest);
+        FATAL("nvnQueueFinish: invalid queue object\n");
+    }
+    nvn_queue_lock_submit();
+    nvn_queue_lock_table();
+    q = queue_of(LD32(guest));
+    if (q == NULL || q->guest != guest || q->phase != NVN_QUEUE_PHASE_LIVE || !q->ngr_joined) {
+        nvn_queue_unlock_table();
+        nvn_queue_unlock_submit();
+        LOG("[nvn] nvnQueueFinish(%08x): no live queue; FATAL\n", (unsigned)guest);
+        FATAL("nvnQueueFinish: queue is not live\n");
+    }
+    have = q->have_submission;
+    ok = q->last_submit_ok;
+    empty = q->last_submit_empty;
+    completed = q->completed_valid;
+    seq = q->completed_seq;
+    nvn_queue_unlock_table();
+    if (have && !empty && (!ok || !completed)) {
+        nvn_queue_unlock_submit();
+        LOG("[nvn] nvnQueueFinish(%08x): submission has no proved NGR completion; FATAL\n",
+            (unsigned)guest);
+        FATAL("nvnQueueFinish: no proved NGR completion\n");
+    }
+    nvn_queue_unlock_submit();
+    if (have && !empty)
+        LOG("[nvn] nvnQueueFinish(%08x): seq=%llu was already finished synchronously; no new Finish fabricated\n",
+            (unsigned)guest, (unsigned long long)seq);
+    else
+        LOG("[nvn] nvnQueueFinish(%08x): no GPU work to finish; no fence/event fabricated\n",
+            (unsigned)guest);
+    RET(0u);
+}
+
+// NVNerror nvnQueueGetError(NVNqueue *): only a valid queue with no submission, a decoded empty submission, or a
+// proved completed submission may return the baseline 0 (NONE).  No NVNerror enum or output struct has an
+// independent source in this tree, so a failed/pending/uncertain state is FATAL rather than a fabricated value.
+HLE_FUNC("nvnQueueGetError", nvn_queue_get_error) {
+    uint32_t guest = ARG(0);
+    NvnQueue *q;
+    bool normal;
+
+    if (guest == 0u || !guest_span(guest, 4u, MHGU_AOT_PERM_R)) {
+        LOG("[nvn] nvnQueueGetError(%08x): no readable queue object; FATAL\n", (unsigned)guest);
+        FATAL("nvnQueueGetError: invalid queue object\n");
+    }
+    nvn_queue_lock_submit();
+    nvn_queue_lock_table();
+    q = queue_of(LD32(guest));
+    if (q == NULL || q->guest != guest || q->phase != NVN_QUEUE_PHASE_LIVE || !q->ngr_joined) {
+        nvn_queue_unlock_table();
+        nvn_queue_unlock_submit();
+        LOG("[nvn] nvnQueueGetError(%08x): no live queue; FATAL\n", (unsigned)guest);
+        FATAL("nvnQueueGetError: queue is not live\n");
+    }
+    normal = !q->have_submission || q->last_submit_empty ||
+             (q->last_submit_ok && q->completed_valid);
+    if (!normal) {
+        nvn_queue_unlock_table();
+        nvn_queue_unlock_submit();
+        LOG("[nvn] nvnQueueGetError(%08x): pending/failed/uncertain state has no source-backed NVNerror; FATAL\n",
+            (unsigned)guest);
+        FATAL("nvnQueueGetError: refusing a fabricated NVNerror\n");
+    }
+    nvn_queue_unlock_table();
+    nvn_queue_unlock_submit();
+    RET(0u);
+}
+
+// The reference's queue fence/wait have no source-backed native GPU sync mapping in this slice.  They are concrete
+// unsupported HLE entry points, not the shared RET0 stub and not an invented signal.
+HLE_FUNC("nvnQueueFenceSync", nvn_queue_fence_sync) {
+    LOG("[nvn] nvnQueueFenceSync(queue=%08x, sync=%08x): no native GPU fence mapping; unsupported FATAL\n",
+        (unsigned)ARG(0), (unsigned)ARG(1));
+    FATAL("nvnQueueFenceSync: native GPU fence is not implemented; refusing a fake signal\n");
+}
+
+HLE_FUNC("nvnQueueWaitSync", nvn_queue_wait_sync) {
+    LOG("[nvn] nvnQueueWaitSync(queue=%08x, sync=%08x, r2=%08x, r3=%08x): no native GPU sync mapping; "
+        "unsupported FATAL\n", (unsigned)ARG(0), (unsigned)ARG(1), (unsigned)ARG(2), (unsigned)ARG(3));
+    FATAL("nvnQueueWaitSync: native GPU sync wait is not implemented\n");
+}
+
 // ---- sync -----------------------------------------------------------------------------------------------
 HLE_FUNC("nvnSyncInitialize", nvn_sync_initialize) {
     uint32_t guest = ARG(0);
@@ -2801,28 +3768,16 @@ HLE_FUNC("nvnSyncFinalize", nvn_sync_finalize) {
     RET(0u);
 }
 
-// NVNsyncWaitResult nvnSyncWait(NVNsync *, uint64_t): never blocks, and 0 -- what the reference returns -- says
-// the wait was already signalled.  The 64-bit timeout is the second argument, so AAPCS puts it in the even/odd
-// pair r2:r3 (r1 is padding); only the log uses it, because nothing here can time out: there is no GPU fence to
-// wait for.
+// NVNsyncWaitResult nvnSyncWait(NVNsync *, uint64_t): this build has no source-backed native GPU sync object or
+// timeout/result enum.  Returning ALREADY_SIGNALED without a real fence would be a fake signal, so the call is a
+// concrete fail-closed FATAL; the original guest and timeout are logged for diagnosis.
 HLE_FUNC("nvnSyncWait", nvn_sync_wait) {
     uint32_t guest = ARG(0);
     uint64_t timeout = ((uint64_t)ARG(3) << 32) | ARG(2);
-    NvnSync *s = guest ? sync_of(LD32(guest)) : NULL;
 
-    tally(FAM_SYNC);
-    if (s == NULL) {
-        if (spend(&g_bad_handle, 8u))
-            LOG("[nvn] nvnSyncWait(%08x): no live sync handle there; answering 0 (already signalled) anyway, since "
-                "this call never blocks\n", (unsigned)guest);
-        RET(0u);
-        return;
-    }
-    s->waits++;
-    if (NVN_ONCE())
-        LOG("[nvn] nvnSyncWait(%08x, timeout %llu): answered 0 (already signalled) without waiting; no fence "
-            "exists here to wait on\n", (unsigned)guest, (unsigned long long)timeout);
-    RET(0u);  // NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED, as the reference answers
+    LOG("[nvn] nvnSyncWait(%08x, timeout %llu): no native GPU sync mapping; unsupported FATAL\n",
+        (unsigned)guest, (unsigned long long)timeout);
+    FATAL("nvnSyncWait: refusing ALREADY_SIGNALED without a real native fence\n");
 }
 
 // void nvnSyncIncrement(NVNsync *): not in the reference (which signals syncs from the queue and from window
