@@ -247,6 +247,7 @@ typedef struct {
     uint32_t payload_rowstride;  // width * bytes/block of the captured linear source
     bool payload_valid;
     bool payload_write_active;
+    bool cpu_touched;            // sticky for this id: set once WriteTexels finds this live target, even if it fails
     uint64_t upload_revision;    // 0 while invalid; assigned from a monotonic counter at each publish
 } NvnTexture;
 
@@ -313,12 +314,27 @@ typedef struct {
 
 typedef struct {
     bool used;
+    bool pending_clear;  // Finalize intent: checked guest +0 clear failed/partial; retry only by guest identity
     uint32_t handle, guest;
     uint64_t id;
     uint32_t num, active, interval, next;
+    uint32_t native_window;  // builder+8 opaque guest value, never a SceUID
     uint32_t textures[NVN_MAX_WINDOW_TEX];  // the guest texture pointers the builder's array held, verbatim
+    uint32_t tex_handle[NVN_MAX_WINDOW_TEX];
+    uint64_t tex_id[NVN_MAX_WINDOW_TEX];
+    uint32_t tex_format[NVN_MAX_WINDOW_TEX], tex_width[NVN_MAX_WINDOW_TEX], tex_height[NVN_MAX_WINDOW_TEX];
+    uint32_t tex_depth[NVN_MAX_WINDOW_TEX], tex_levels[NVN_MAX_WINDOW_TEX], tex_samples[NVN_MAX_WINDOW_TEX];
+    uint32_t slot_state[NVN_MAX_WINDOW_TEX];
+    bool ever_copy[NVN_MAX_WINDOW_TEX];
+    uint64_t last_copy_seq[NVN_MAX_WINDOW_TEX];
+    uint32_t last_source_write_queue[NVN_MAX_WINDOW_TEX];
+    uint64_t last_source_write_seq[NVN_MAX_WINDOW_TEX];
     int32_t crop[4];
 } NvnWindow;
+
+#define NVN_WINDOW_SLOT_FREE 0u
+#define NVN_WINDOW_SLOT_ACQUIRED 1u
+#define NVN_WINDOW_SLOT_COPY_PENDING 2u
 
 #define NVN_SYNC_PHASE_LIVE 1u
 #define NVN_SYNC_PHASE_FINALIZING 2u
@@ -327,6 +343,8 @@ typedef struct {
 #define NVN_SYNC_SRC_NONE 0u
 #define NVN_SYNC_SRC_QUEUE_GPU 1u
 #define NVN_SYNC_SRC_QUEUE_IDLE 2u
+#define NVN_SYNC_SRC_WINDOW_COPY_IDLE 3u
+#define NVN_SYNC_SRC_WINDOW_COPY_FINISHED 4u
 
 typedef struct {
     bool used;
@@ -345,6 +363,13 @@ typedef struct {
     uint32_t proof_queue_guest;
     uint64_t proof_queue_id;
     uint64_t proof_seq;
+    uint32_t proof_window_handle, proof_window_guest;
+    uint64_t proof_window_id;
+    uint32_t proof_texture_handle, proof_texture_guest;
+    uint64_t proof_texture_id;
+    uint64_t proof_copy_seq;
+    uint32_t proof_source_write_queue;
+    uint64_t proof_source_write_seq;
     uint32_t waits;      // nvnSyncWait/QueueWaitSync diagnostic count
 } NvnSync;
 
@@ -3643,18 +3668,24 @@ HLE_FUNC("nvnTextureWriteTexels", nvn_texture_write_texels) {
         RET(0u);
         return;
     }
+    // Take the queue-submit serialization before g_lock: Present checks the same sticky flag under this pair,
+    // so a CPU payload cannot change between its check and the GPU copy.  Never wait for submit under g_lock.
+    nvn_queue_lock_submit();
     pthread_mutex_lock(&g_lock);
     t = tex_of(texture_handle);
     if (t == NULL || !t->used || t->guest != texture_guest) {
         pthread_mutex_unlock(&g_lock);
+        nvn_queue_unlock_submit();
         if (first || spend(&g_bad_handle, 8u))
             LOG("[nvn] nvnTextureWriteTexels(%08x): no live texture handle there; no texture touched\n",
                 (unsigned)texture_guest);
         RET(0u);
         return;
     }
+    t->cpu_touched = true;  // sticky for this id: set before invalidation/param reads; a later failure keeps it
     if (t->payload_write_active) {
         pthread_mutex_unlock(&g_lock);
+        nvn_queue_unlock_submit();
         if (first || spend(&g_tex_write_refused, 8u))
             LOG("[nvn] nvnTextureWriteTexels(%08x): another write is still staging for texture %u (debug id "
                 "%llu); refusing this one, payload stays invalid\n", (unsigned)texture_guest, (unsigned)t->handle,
@@ -3771,6 +3802,7 @@ HLE_FUNC("nvnTextureWriteTexels", nvn_texture_write_texels) {
     }
     pthread_mutex_unlock(&g_lock);
     if (!ok) goto fail;
+    nvn_queue_unlock_submit();
     if (first)
         LOG("[nvn] nvnTextureWriteTexels(%08x, view NULL, region %08x, data %08x): captured texture %u (debug "
             "id %llu) fmt %#x %ux%u linear, row stride %llu, %llu bytes, upload revision %llu; transport copy "
@@ -3797,6 +3829,7 @@ fail:
         texture_payload_budget_release_locked(total_bytes);
         pthread_mutex_unlock(&g_lock);
     }
+    nvn_queue_unlock_submit();
     if (first || spend(&g_tex_write_refused, 8u))
         LOG("[nvn] nvnTextureWriteTexels(%08x, view %08x, region %08x, data %08x): refused (%s); texture %u "
             "(debug id %llu) payload is invalid until a supported write succeeds\n", (unsigned)texture_guest,
@@ -3819,9 +3852,77 @@ HLE_FUNC("nvnWindowBuilderSetDefaults", nvn_window_builder_set_defaults) {
 HLE_FUNC("nvnWindowBuilderSetDevice", nvn_window_builder_set_device) {
     uint32_t b = ARG(0), device = ARG(1);
     tally(FAM_WINDOW);
+    if (!guest_span(b, 0x28u, MHGU_AOT_PERM_W)) { LOG("[nvn] nvnWindowBuilderSetDevice: invalid builder\n"); FATAL("nvnWindowBuilderSetDevice: invalid builder"); }
     ST32(b, device);
+    ST32(b + 4u, 0u);  // builder device field is u64; low word is the 32-bit guest pointer
     if (NVN_ONCE()) LOG("[nvn] nvnWindowBuilderSetDevice(%08x, device %08x)\n", (unsigned)b, (unsigned)device);
     RET(0u);
+}
+
+HLE_FUNC("nvnWindowBuilderSetNativeWindow", nvn_window_builder_set_native_window) {
+    uint32_t b = ARG(0), native = ARG(1);
+    tally(FAM_WINDOW);
+    if (!guest_span(b, 0x10u, MHGU_AOT_PERM_W)) { LOG("[nvn] nvnWindowBuilderSetNativeWindow: invalid builder\n"); FATAL("nvnWindowBuilderSetNativeWindow: invalid builder"); }
+    ST32(b + 8u, native);
+    ST32(b + 0x0Cu, 0u);  // the builder field is u64; its high word is a real zero, not a SceUID/pointer
+    if (NVN_ONCE()) LOG("[nvn] nvnWindowBuilderSetNativeWindow(%08x, native %08x)\n", (unsigned)b, (unsigned)native);
+    RET(0u);
+}
+
+HLE_FUNC("nvnWindowBuilderSetPresentInterval", nvn_window_builder_set_present_interval) {
+    uint32_t b = ARG(0), interval = ARG(1);
+    tally(FAM_WINDOW);
+    if (!guest_span(b, 0x24u, MHGU_AOT_PERM_W)) { LOG("[nvn] nvnWindowBuilderSetPresentInterval: invalid builder\n"); FATAL("nvnWindowBuilderSetPresentInterval: invalid builder"); }
+    ST32(b + 0x20u, interval);
+    RET(0u);
+}
+
+HLE_FUNC("nvnWindowBuilderSetNumActiveTextures", nvn_window_builder_set_num_active_textures) {
+    uint32_t b = ARG(0), active = ARG(1);
+    tally(FAM_WINDOW);
+    if (!guest_span(b, 0x28u, MHGU_AOT_PERM_W)) { LOG("[nvn] nvnWindowBuilderSetNumActiveTextures: invalid builder\n"); FATAL("nvnWindowBuilderSetNumActiveTextures: invalid builder"); }
+    ST32(b + 0x24u, active);
+    RET(0u);
+}
+
+HLE_FUNC("nvnWindowBuilderGetDevice", nvn_window_builder_get_device) {
+    uint32_t b = ARG(0);
+    if (!guest_span(b, 0x28u, MHGU_AOT_PERM_R)) { LOG("[nvn] nvnWindowBuilderGetDevice: invalid builder\n"); FATAL("nvnWindowBuilderGetDevice: invalid builder"); }
+    RET(LD32(b));
+}
+
+HLE_FUNC("nvnWindowBuilderGetNativeWindow", nvn_window_builder_get_native_window) {
+    uint32_t b = ARG(0);
+    if (!guest_span(b, 0x28u, MHGU_AOT_PERM_R)) { LOG("[nvn] nvnWindowBuilderGetNativeWindow: invalid builder\n"); FATAL("nvnWindowBuilderGetNativeWindow: invalid builder"); }
+    RET(LD32(b + 8u));
+}
+
+HLE_FUNC("nvnWindowBuilderGetNumTextures", nvn_window_builder_get_num_textures) {
+    uint32_t b = ARG(0);
+    if (!guest_span(b, 0x28u, MHGU_AOT_PERM_R)) { LOG("[nvn] nvnWindowBuilderGetNumTextures: invalid builder\n"); FATAL("nvnWindowBuilderGetNumTextures: invalid builder"); }
+    RET(LD32(b + 0x10u));
+}
+
+HLE_FUNC("nvnWindowBuilderGetTexture", nvn_window_builder_get_texture) {
+    uint32_t b = ARG(0), index = ARG(1), num, arr;
+    if (!guest_span(b, 0x28u, MHGU_AOT_PERM_R)) { LOG("[nvn] nvnWindowBuilderGetTexture: invalid builder\n"); FATAL("nvnWindowBuilderGetTexture: invalid builder"); }
+    num = LD32(b + 0x10u);
+    arr = LD32(b + 0x18u);
+    if (num > NVN_MAX_WINDOW_TEX || index >= num || arr == 0u ||
+        !guest_span(arr, 4u * num, MHGU_AOT_PERM_R)) { RET(0u); return; }
+    RET(LD32(arr + 4u * index));
+}
+
+HLE_FUNC("nvnWindowBuilderGetPresentInterval", nvn_window_builder_get_present_interval) {
+    uint32_t b = ARG(0);
+    if (!guest_span(b, 0x24u, MHGU_AOT_PERM_R)) { LOG("[nvn] nvnWindowBuilderGetPresentInterval: invalid builder\n"); FATAL("nvnWindowBuilderGetPresentInterval: invalid builder"); }
+    RET(LD32(b + 0x20u));
+}
+
+HLE_FUNC("nvnWindowBuilderGetNumActiveTextures", nvn_window_builder_get_num_active_textures) {
+    uint32_t b = ARG(0);
+    if (!guest_span(b, 0x28u, MHGU_AOT_PERM_R)) { LOG("[nvn] nvnWindowBuilderGetNumActiveTextures: invalid builder\n"); FATAL("nvnWindowBuilderGetNumActiveTextures: invalid builder"); }
+    RET(LD32(b + 0x24u));
 }
 
 // void nvnWindowBuilderSetNumBuffers(NVNwindowBuilder *, int): not in the reference; it writes the count field the
@@ -3838,8 +3939,10 @@ HLE_FUNC("nvnWindowBuilderSetNumBuffers", nvn_window_builder_set_num_buffers) {
 HLE_FUNC("nvnWindowBuilderSetTextures", nvn_window_builder_set_textures) {
     uint32_t b = ARG(0), num = ARG(1), textures = ARG(2);
     tally(FAM_WINDOW);
+    if (!guest_span(b, 0x20u, MHGU_AOT_PERM_W)) { LOG("[nvn] nvnWindowBuilderSetTextures: invalid builder\n"); FATAL("nvnWindowBuilderSetTextures: invalid builder"); }
     ST32(b + 0x10u, num);
     ST32(b + 0x18u, textures);
+    ST32(b + 0x1Cu, 0u);  // u64 field high word: a 32-bit guest pointer never extends upward
     if (NVN_ONCE())
         LOG("[nvn] nvnWindowBuilderSetTextures(%08x, %u, %08x): the array holds 32-bit guest texture pointers\n",
             (unsigned)b, (unsigned)num, (unsigned)textures);
@@ -3854,146 +3957,643 @@ HLE_FUNC("nvnWindowBuilderCreate", nvn_window_builder_create) {
     RET(0u);
 }
 
-// NVNboolean nvnWindowInitialize(NVNwindow *, const NVNwindowBuilder *): the texture list is copied out of the
-// guest array with LD32, one 32-bit guest pointer per slot, bounded to NVN_MAX_WINDOW_TEX (the reference's bound).
+// Caller holds g_lock.  A window texture slot is an exact lifetime identity, not just a guest address: a
+// finalized texture that reused the address must never become the original backbuffer.
+static bool nvn_window_texture_locked(uint32_t guest_ptr, uint32_t *handle, uint64_t *id,
+                                      uint32_t *format, uint32_t *width, uint32_t *height,
+                                      uint32_t *depth, uint32_t *levels, uint32_t *samples) {
+    NvnTexture *t;
+    uint32_t h;
+
+    if (guest_ptr == 0u || !guest_u32(guest_ptr, &h)) return false;
+    t = tex_of(h);
+    if (t == NULL || !t->used || t->guest != guest_ptr || !texture_parent_live_locked(t, NULL)) return false;
+    if (t->format != 0x25u && t->format != 0x99u) return false;
+    if (t->width == 0u || t->height == 0u || t->width > 4096u || t->height > 4096u) return false;
+    if (t->depth != 1u || t->levels != 1u || t->samples > 1u) return false;
+    *handle = t->handle;
+    *id = t->id;
+    *format = t->format;
+    *width = t->width;
+    *height = t->height;
+    *depth = t->depth;
+    *levels = t->levels;
+    *samples = t->samples;
+    return true;
+}
+
+// The one guest word a window publishes.  Handle publication and the zero clear are checked writes; a partial
+// failure keeps the record and its identity instead of discarding a possibly published owner.
+static mhgu_aot_result nvn_window_guest_word(uint32_t guest, uint32_t value) {
+    mhgu_aot_result r;
+
+    if (guest == 0u || !guest_span(guest, 4u, MHGU_AOT_PERM_W)) {
+        r.status = MHGU_AOT_ERR_PRECONDITION;
+        r.platform_error = 0;
+        r.bytes_completed = 0u;
+        r.detail = 0u;
+        return r;
+    }
+    return mhgu_aot_write(guest, 4u, &value);
+}
+
+// Caller holds g_lock and the submit mutex.  Only a record the Finalizer already marked pending_clear may be
+// found by guest identity after a partial guest clear made the published handle unreadable; LIVE records are
+// never resolved this way, so a newly published window cannot be deleted by a stale guest fallback.
+static NvnWindow *nvn_window_pending_clear_locked(uint32_t guest) {
+    for (uint32_t i = 0u; i < NVN_MAX_WINDOWS; i++)
+        if (g_windows[i].used && g_windows[i].pending_clear && g_windows[i].guest == guest)
+            return &g_windows[i];
+    return NULL;
+}
+
+// NVNboolean nvnWindowInitialize(NVNwindow *, const NVNwindowBuilder *): the builder and its 32-bit guest
+// texture-pointer array are fully validated before a record is claimed; nothing is published on failure.
 HLE_FUNC("nvnWindowInitialize", nvn_window_initialize) {
     uint32_t guest = ARG(0), builder = ARG(1);
+    uint32_t num = 0u, active = 0u, arr = 0u, native = 0u, interval = 0u;
+    uint32_t tg[NVN_MAX_WINDOW_TEX], th[NVN_MAX_WINDOW_TEX], tf[NVN_MAX_WINDOW_TEX];
+    uint32_t tw[NVN_MAX_WINDOW_TEX], thh[NVN_MAX_WINDOW_TEX], td[NVN_MAX_WINDOW_TEX];
+    uint32_t tl[NVN_MAX_WINDOW_TEX], ts[NVN_MAX_WINDOW_TEX];
+    uint64_t ti[NVN_MAX_WINDOW_TEX];
     NvnWindow *w;
-    uint32_t i;
+    uint32_t i, handle = 0u;
+    uint64_t id = 0u;
+    bool ok = true;
+    mhgu_aot_result pub;
 
     tally(FAM_WINDOW);
-    if (guest == 0u || builder == 0u) {
-        if (NVN_ONCE()) LOG("[nvn] nvnWindowInitialize(%08x, %08x): null object or builder; answering false\n",
-                            (unsigned)guest, (unsigned)builder);
-        RET(0u);
-        return;
+    if (guest == 0u || builder == 0u || !guest_span(guest, 4u, MHGU_AOT_PERM_W) ||
+        !guest_span(builder, 0x28u, MHGU_AOT_PERM_R)) {
+        RET(0u); return;
     }
+    num = LD32(builder + 0x10u);
+    active = LD32(builder + 0x24u);
+    arr = LD32(builder + 0x18u);
+    native = LD32(builder + 8u);
+    interval = LD32(builder + 0x20u);
+    if (active == 0u) active = num;
+    if (num == 0u || num > NVN_MAX_WINDOW_TEX || active == 0u || active > num ||
+        arr == 0u || LD32(builder + 0x1Cu) != 0u || !guest_span(arr, 4u * num, MHGU_AOT_PERM_R)) {
+        RET(0u); return;
+    }
+
+    nvn_queue_lock_submit();  // allocate -> fill -> publish -> guest clear is one serialized window lifetime
+    pthread_mutex_lock(&g_lock);
+    if (g_next_id == UINT64_MAX) ok = false;
+    for (i = 0u; ok && i < num; i++) {
+        if (!guest_u32(arr + 4u * i, &tg[i]) ||
+            !nvn_window_texture_locked(tg[i], &th[i], &ti[i], &tf[i], &tw[i], &thh[i], &td[i], &tl[i], &ts[i]))
+            ok = false;
+    }
+    for (i = 0u; ok && i < NVN_MAX_WINDOWS; i++)
+        if (g_windows[i].used && g_windows[i].guest == guest) ok = false;
+    pthread_mutex_unlock(&g_lock);
+    if (!ok) { nvn_queue_unlock_submit(); RET(0u); return; }
+
     w = win_new(guest);
-    if (w == NULL) {
-        if (NVN_ONCE()) LOG("[nvn] nvnWindowInitialize(%08x): all %u window records are in use; answering false\n",
-                            (unsigned)guest, (unsigned)NVN_MAX_WINDOWS);
-        RET(0u);
-        return;
+    if (w == NULL) { nvn_queue_unlock_submit(); RET(0u); return; }
+
+    pthread_mutex_lock(&g_lock);
+    for (i = 0u; ok && i < num; i++) {
+        NvnTexture *t = tex_of(th[i]);
+        if (t == NULL || !t->used || t->guest != tg[i] || t->handle != th[i] || t->id != ti[i] ||
+            !texture_parent_live_locked(t, NULL)) ok = false;
     }
-    w->num = LD32(builder + 0x10u);
-    if (w->num > NVN_MAX_WINDOW_TEX) w->num = NVN_MAX_WINDOW_TEX;
-    w->interval = LD32(builder + 0x20u);
-    w->active = LD32(builder + 0x24u) ? LD32(builder + 0x24u) : w->num;
-    {
-        uint32_t arr = LD32(builder + 0x18u);
-        for (i = 0; i < w->num; i++) w->textures[i] = arr ? LD32(arr + 4u * i) : 0u;
+    for (i = 0u; ok && i < NVN_MAX_WINDOWS; i++)
+        if (&g_windows[i] != w && g_windows[i].used && g_windows[i].guest == guest) ok = false;
+    if (!ok) {
+        memset(w, 0, sizeof *w);
+        pthread_mutex_unlock(&g_lock);
+        nvn_queue_unlock_submit();
+        RET(0u); return;
     }
-    publish(guest, w->handle);
+    w->num = num;
+    w->active = active;
+    w->interval = interval;
+    w->native_window = native;
+    for (i = 0u; i < num; i++) {
+        w->textures[i] = tg[i];
+        w->tex_handle[i] = th[i];
+        w->tex_id[i] = ti[i];
+        w->tex_format[i] = tf[i];
+        w->tex_width[i] = tw[i];
+        w->tex_height[i] = thh[i];
+        w->tex_depth[i] = td[i];
+        w->tex_levels[i] = tl[i];
+        w->tex_samples[i] = ts[i];
+        w->slot_state[i] = NVN_WINDOW_SLOT_FREE;
+    }
+    handle = w->handle;
+    id = w->id;
+    pthread_mutex_unlock(&g_lock);
+
+    pub = nvn_window_guest_word(guest, handle);
+    if (pub.status != MHGU_AOT_OK || pub.bytes_completed != 4u) {
+        mhgu_aot_result clear = nvn_window_guest_word(guest, 0u);
+        bool cleared = clear.status == MHGU_AOT_OK && clear.bytes_completed == 4u;
+
+        pthread_mutex_lock(&g_lock);
+        if (!w->used || w->handle != handle || w->guest != guest) {
+            pthread_mutex_unlock(&g_lock);
+            nvn_queue_unlock_submit();
+            FATAL("nvnWindowInitialize: window record changed during publish");
+            RET(0u); return;
+        }
+        if (cleared)
+            memset(w, 0, sizeof *w);
+        else
+            w->pending_clear = true;
+        pthread_mutex_unlock(&g_lock);
+        nvn_queue_unlock_submit();
+        LOG("[nvn] nvnWindowInitialize(%08x): checked guest +0 publish failed status=%d platform=%d "
+            "copied=%u; window %u id %llu %s\n", (unsigned)guest, (int)pub.status, pub.platform_error,
+            (unsigned)pub.bytes_completed, (unsigned)handle, (unsigned long long)id,
+            cleared ? "freed" : "retained pending_clear");
+        FATAL("nvnWindowInitialize: checked guest +0 publish failed");
+        RET(0u); return;
+    }
+    nvn_queue_unlock_submit();
     if (NVN_ONCE())
-        LOG("[nvn] nvnWindowInitialize(%08x): window %u (debug id %llu) with %u texture(s), %u active, present "
-            "interval %u; nothing is ever scanned out from here\n", (unsigned)guest, (unsigned)w->handle,
-            (unsigned long long)w->id, (unsigned)w->num, (unsigned)w->active, (unsigned)w->interval);
+        LOG("[nvn] nvnWindowInitialize(%08x): window %u (debug id %llu) %u texture(s), %u active, interval %u\n",
+            (unsigned)guest, (unsigned)handle, (unsigned long long)id, (unsigned)num, (unsigned)active,
+            (unsigned)interval);
     RET(1u);  // NVNboolean true
 }
 
 HLE_FUNC("nvnWindowSetNumActiveTextures", nvn_window_set_num_active_textures) {
-    uint32_t guest = ARG(0), n = ARG(1);
-    NvnWindow *w = guest ? win_of(LD32(guest)) : NULL;
+    uint32_t guest = ARG(0), n = ARG(1), wh = 0u;
+    NvnWindow *w;
 
     tally(FAM_WINDOW);
-    if (w == NULL) {
-        if (spend(&g_bad_handle, 8u))
-            LOG("[nvn] nvnWindowSetNumActiveTextures(%08x, %u): no live window handle there; nothing changed\n",
-                (unsigned)guest, (unsigned)n);
-        RET(0u);
-        return;
+    nvn_queue_lock_submit();
+    nvn_queue_lock_table();
+    w = (guest != 0u && guest_u32(guest, &wh)) ? win_of(wh) : NULL;
+    if (w == NULL || !w->used || w->guest != guest || w->pending_clear || n == 0u || n > w->num) {
+        nvn_queue_unlock_table(); nvn_queue_unlock_submit();
+        LOG("[nvn] nvnWindowSetNumActiveTextures(%08x, %u): invalid window/count; unsupported FATAL\n",
+            (unsigned)guest, (unsigned)n);
+        FATAL("nvnWindowSetNumActiveTextures: invalid count");
     }
+    for (uint32_t i = 0u; i < w->num; i++)
+        if (w->slot_state[i] != NVN_WINDOW_SLOT_FREE) {
+            nvn_queue_unlock_table(); nvn_queue_unlock_submit();
+            FATAL("nvnWindowSetNumActiveTextures: slot still owned");
+        }
     w->active = n;
-    if (NVN_ONCE()) LOG("[nvn] nvnWindowSetNumActiveTextures(%08x, %u)\n", (unsigned)guest, (unsigned)n);
+    nvn_queue_unlock_table(); nvn_queue_unlock_submit();
     RET(0u);
 }
 
-// NVNwindowAcquireTextureResult nvnWindowAcquireTexture(NVNwindow *, NVNsync *, int *): the sync is a
-// display-release token, not a GPU completion fence.  This build has no native Window availability / display-copy
-// ownership bridge, so there is no source-backed proof to signal that sync or to hand out a slot.  Returning
-// success first would make the guest wait on a fake signal, so the call is a concrete unsupported FATAL.
+// NVNwindowAcquireTextureResult nvnWindowAcquireTexture(window, sync, int *out): only source result 0=SUCCESS.
+// The real native event flag is set under the v179 event rules before the slot is committed ACQUIRED.
 HLE_FUNC("nvnWindowAcquireTexture", nvn_window_acquire_texture) {
     uint32_t guest = ARG(0), sync = ARG(1), out = ARG(2);
+    NvnWindow *w;
+    NvnSync *s = NULL;
+    SceUID uid = 0;
+    uint32_t slot = 0u, i, shandle = 0u, revision = 0u, active;
+    bool signal = false;
+    int rc = 0;
 
     tally(FAM_WINDOW);
-    LOG("[nvn] nvnWindowAcquireTexture(window=%08x, sync=%08x, out=%08x): native source window/display-copy "
-        "ownership bridge not ready; unsupported FATAL\n", (unsigned)guest, (unsigned)sync, (unsigned)out);
-    FATAL("nvnWindowAcquireTexture: no native window availability proof; refusing fake sync/index success\n");
+    if (guest == 0u || out == 0u || !guest_span(guest, 4u, MHGU_AOT_PERM_R) ||
+        !guest_span(out, 4u, MHGU_AOT_PERM_W) || (sync != 0u && !guest_span(sync, 4u, MHGU_AOT_PERM_R))) {
+        LOG("[nvn] nvnWindowAcquireTexture(%08x,%08x,%08x): invalid guest span; unsupported FATAL\n",
+            (unsigned)guest, (unsigned)sync, (unsigned)out);
+        FATAL("nvnWindowAcquireTexture: invalid guest span");
+    }
+    nvn_queue_lock_submit();
+    nvn_queue_lock_table();
+    w = win_of(LD32(guest));
+    if (w == NULL || !w->used || w->guest != guest || w->pending_clear || w->active == 0u ||
+        w->active > w->num) goto fail;
+    active = w->active;
+    for (i = 0u; i < active; i++) {
+        uint32_t candidate = (w->next + i) % active;
+        if (candidate < w->num && w->slot_state[candidate] == NVN_WINDOW_SLOT_FREE) { slot = candidate; break; }
+    }
+    if (i == active) goto fail;
+    if (sync != 0u) {
+        s = sync_of(LD32(sync));
+        if (s == NULL || !s->used || s->guest != sync || s->phase != NVN_SYNC_PHASE_LIVE || !s->published ||
+            !s->event_owned || s->event_busy || s->pins == UINT32_MAX || s->signal_revision == UINT32_MAX)
+            goto fail;
+        shandle = s->handle;
+        revision = s->signal_revision + 1u;
+        if (revision == 0u) revision = 1u;
+        s->pins++;
+        s->event_busy = true;
+        uid = s->event_uid;
+        signal = true;
+    }
+    nvn_queue_unlock_table();
+    if (signal) {
+        rc = sceKernelClearEventFlag(uid, 0u);
+        if (rc == 0) rc = sceKernelSetEventFlag(uid, 1u);
+        nvn_queue_lock_table();
+        if (!s->used || s->handle != shandle || s->guest != sync || s->phase != NVN_SYNC_PHASE_LIVE ||
+            !s->event_owned || s->event_uid != uid || s->pins == 0u || rc != 0) {
+            if (s->used && s->pins > 0u) { s->pins--; s->event_busy = false; }
+            nvn_queue_unlock_table(); nvn_queue_unlock_submit();
+            LOG("[nvn] nvnWindowAcquireTexture(%08x): native event set failed/changed rc=%d; no slot handed\n",
+                (unsigned)guest, rc);
+            FATAL("nvnWindowAcquireTexture: no real window availability event");
+        }
+    } else {
+        nvn_queue_lock_table();
+    }
+    if (!w->used || w->handle == 0u || w->guest != guest || w->pending_clear ||
+        w->slot_state[slot] != NVN_WINDOW_SLOT_FREE) {
+        if (signal) { s->pins--; s->event_busy = false; }
+        nvn_queue_unlock_table(); nvn_queue_unlock_submit();
+        FATAL("nvnWindowAcquireTexture: window changed during event");
+    }
+    if (signal) {
+        s->source_kind = w->ever_copy[slot] ? NVN_SYNC_SRC_WINDOW_COPY_FINISHED : NVN_SYNC_SRC_WINDOW_COPY_IDLE;
+        s->proof_window_handle = w->handle;
+        s->proof_window_guest = guest;
+        s->proof_window_id = w->id;
+        s->proof_texture_handle = w->tex_handle[slot];
+        s->proof_texture_guest = w->textures[slot];
+        s->proof_texture_id = w->tex_id[slot];
+        s->proof_copy_seq = w->ever_copy[slot] ? w->last_copy_seq[slot] : 0u;
+        s->proof_source_write_queue = w->last_source_write_queue[slot];
+        s->proof_source_write_seq = w->last_source_write_seq[slot];
+        s->proof_queue_handle = 0u;
+        s->proof_queue_guest = 0u;
+        s->proof_queue_id = 0u;
+        s->proof_seq = 0u;
+        s->signal_revision = revision;
+        s->event_busy = false;
+        s->pins--;
+    }
+    w->slot_state[slot] = NVN_WINDOW_SLOT_ACQUIRED;
+    w->next = (slot + 1u) % active;
+    ST32(out, slot);
+    nvn_queue_unlock_table();
+    nvn_queue_unlock_submit();
+    RET(0u);  // NVN_WINDOW_ACQUIRE_TEXTURE_RESULT_SUCCESS, the only source-backed result
+    return;
+
+fail:
+    nvn_queue_unlock_table();
+    nvn_queue_unlock_submit();
+    LOG("[nvn] nvnWindowAcquireTexture(%08x,%08x,%08x): no free/valid slot; unsupported FATAL\n",
+        (unsigned)guest, (unsigned)sync, (unsigned)out);
+    FATAL("nvnWindowAcquireTexture: no source-backed free slot");
 }
 
-// The reference presents through nvnQueuePresentTexture/backend_present.  This HLE has no original queue-present
-// ownership or display path, so neither this non-reference entry point nor the two queue texture entry points may
-// return a fake presentation/progress value.  They are concrete unsupported FATALs, not the shared RET0 stub.
-HLE_FUNC("nvnWindowPresentTexture", nvn_window_present_texture) {
-    uint32_t guest = ARG(0), index = ARG(1);
-
-    tally(FAM_WINDOW);
-    LOG("[nvn] nvnWindowPresentTexture(%08x, slot %u): no original queue-present/display path; unsupported "
-        "FATAL\n", (unsigned)guest, (unsigned)index);
-    FATAL("nvnWindowPresentTexture: refusing a fake presentation\n");
-}
-
+// nvnQueueAcquireTexture is void in the reference (no RET).  It hands the same free source slot but has no sync
+// argument; r0 is left untouched, exactly as the source body leaves it.
 HLE_FUNC("nvnQueueAcquireTexture", nvn_queue_acquire_texture) {
     uint32_t queue = ARG(0), window = ARG(1), out = ARG(2);
+    NvnQueue *q;
+    NvnWindow *w;
+    uint32_t slot = 0u, i, active;
 
     tally(FAM_WINDOW);
-    LOG("[nvn] nvnQueueAcquireTexture(queue=%08x, window=%08x, out=%08x): native window availability bridge "
-        "not ready; unsupported FATAL\n", (unsigned)queue, (unsigned)window, (unsigned)out);
-    FATAL("nvnQueueAcquireTexture: no native window availability proof; refusing fake index success\n");
+    if (queue == 0u || window == 0u || out == 0u || !guest_span(queue, 4u, MHGU_AOT_PERM_R) ||
+        !guest_span(window, 4u, MHGU_AOT_PERM_R) || !guest_span(out, 4u, MHGU_AOT_PERM_W)) {
+        LOG("[nvn] nvnQueueAcquireTexture(%08x,%08x,%08x): invalid guest span; unsupported FATAL\n",
+            (unsigned)queue, (unsigned)window, (unsigned)out);
+        FATAL("nvnQueueAcquireTexture: invalid guest span");
+    }
+    nvn_queue_lock_submit();
+    nvn_queue_lock_table();
+    q = queue_of(LD32(queue));
+    w = win_of(LD32(window));
+    if (q == NULL || q->guest != queue || q->phase != NVN_QUEUE_PHASE_LIVE || !q->ngr_joined ||
+        w == NULL || !w->used || w->guest != window || w->pending_clear || w->active == 0u ||
+        w->active > w->num) goto fail;
+    active = w->active;
+    for (i = 0u; i < active; i++) {
+        uint32_t candidate = (w->next + i) % active;
+        if (candidate < w->num && w->slot_state[candidate] == NVN_WINDOW_SLOT_FREE) { slot = candidate; break; }
+    }
+    if (i == active) goto fail;
+    w->slot_state[slot] = NVN_WINDOW_SLOT_ACQUIRED;
+    w->next = (slot + 1u) % active;
+    ST32(out, slot);
+    nvn_queue_unlock_table();
+    nvn_queue_unlock_submit();
+    return;
+
+fail:
+    nvn_queue_unlock_table();
+    nvn_queue_unlock_submit();
+    LOG("[nvn] nvnQueueAcquireTexture(%08x,%08x,%08x): no free/valid slot; unsupported FATAL\n",
+        (unsigned)queue, (unsigned)window, (unsigned)out);
+    FATAL("nvnQueueAcquireTexture: no source-backed free slot");
 }
 
+// Reference nvnQueuePresentTexture is void: exact source RT -> exact NGR copy -> native SetFrameBuf/Wait.  Any
+// unsupported/error path is a real log plus FATAL; the slot stays COPY_PENDING, never a fake FREE/RET0.
 HLE_FUNC("nvnQueuePresentTexture", nvn_queue_present_texture) {
     uint32_t queue = ARG(0), window = ARG(1), index = ARG(2);
+    NvnQueue *q;
+    NvnWindow *w;
+    NvnTexture *t;
+    mhgu_nvn_scene_render_target key;
+    NgrPresentInfo info;
+    NgrStatus st;
+    uint32_t th, cw, ch;
+    bool full;
+    int64_t c0, c1, c2, c3;
 
     tally(FAM_WINDOW);
-    LOG("[nvn] nvnQueuePresentTexture(queue=%08x, window=%08x, slot %u): no original display path; unsupported "
-        "FATAL\n", (unsigned)queue, (unsigned)window, (unsigned)index);
-    FATAL("nvnQueuePresentTexture: refusing a fake presentation\n");
-}
-
-// void nvnWindowSetCrop(NVNwindow *, int, int, int, int): kept in the window record and nothing else -- a crop is
-// applied by the display pipeline, which this build does not have.
-HLE_FUNC("nvnWindowSetCrop", nvn_window_set_crop) {
-    uint32_t guest = ARG(0);
-    int32_t h = (int32_t)STK(0);  // baseline signature iiiii: 5th crop arg is stack word 0
-    NvnWindow *w = guest ? win_of(LD32(guest)) : NULL;
-
-    tally(FAM_WINDOW);
-    if (w == NULL) {
-        if (spend(&g_bad_handle, 8u))
-            LOG("[nvn] nvnWindowSetCrop(%08x): no live window handle there; nothing stored\n", (unsigned)guest);
-        RET(0u);
+    if (queue == 0u || window == 0u || !guest_span(queue, 4u, MHGU_AOT_PERM_R) ||
+        !guest_span(window, 4u, MHGU_AOT_PERM_R)) {
+        LOG("[nvn] nvnQueuePresentTexture(%08x,%08x,%u): invalid guest span; unsupported FATAL\n",
+            (unsigned)queue, (unsigned)window, (unsigned)index);
+        FATAL("nvnQueuePresentTexture: invalid guest span");
+    }
+    nvn_queue_lock_submit();
+    nvn_queue_lock_table();
+    q = queue_of(LD32(queue));
+    w = win_of(LD32(window));
+    if (q == NULL || q->guest != queue || q->phase != NVN_QUEUE_PHASE_LIVE || !q->ngr_joined ||
+        w == NULL || !w->used || w->guest != window || w->pending_clear || index >= w->active ||
+        index >= w->num || w->slot_state[index] != NVN_WINDOW_SLOT_ACQUIRED || w->interval != 1u) goto fail;
+    cw = w->tex_width[index]; ch = w->tex_height[index];
+    full = (w->crop[0] == 0 && w->crop[1] == 0 && w->crop[2] == 0 && w->crop[3] == 0);
+    if (!full) {
+        c0 = w->crop[0]; c1 = w->crop[1]; c2 = w->crop[2]; c3 = w->crop[3];
+        full = (c0 == 0 && c1 == 0 &&
+                ((c2 == (int64_t)cw && c3 == (int64_t)ch) ||
+                 (c2 == (int64_t)cw - 1 && c3 == (int64_t)ch - 1)));
+    }
+    if (!full) goto fail;  // port policy: zero/full-source crop only; no rotation/second crop
+    if (!guest_u32(w->textures[index], &th)) goto fail;
+    t = tex_of(th);
+    if (t == NULL || !t->used || t->guest != w->textures[index] || t->handle != w->tex_handle[index] ||
+        t->id != w->tex_id[index] || !texture_parent_live_locked(t, NULL)) goto fail;
+    if (t->format != w->tex_format[index] || t->width != cw || t->height != ch ||
+        t->depth != w->tex_depth[index] || t->levels != w->tex_levels[index] ||
+        t->samples != w->tex_samples[index]) goto fail;
+    memset(&key, 0, sizeof key);
+    key.index = 0u; key.guest = w->textures[index]; key.texture = t->handle;
+    key.format = t->format; key.width = t->width; key.height = t->height;
+    key.depth = t->depth; key.levels = t->levels; key.samples = t->samples;
+    key.texture_epoch = t->id; key.resolved = 1u;
+    if (t->cpu_touched) {
+        nvn_queue_unlock_table();
+        nvn_queue_unlock_submit();
+        LOG("[nvn] nvnQueuePresentTexture(%08x,%08x,%u): GPU-only present subset does not synchronize CPU-touched "
+            "render target (texture %u debug id %llu); no CPU readback/copy and no fake GPU upload; FATAL\n",
+            (unsigned)queue, (unsigned)window, (unsigned)index, (unsigned)key.texture,
+            (unsigned long long)key.texture_epoch);
+        FATAL("nvnQueuePresentTexture: GPU-only present subset does not synchronize CPU-touched render target");
         return;
     }
-    w->crop[0] = (int32_t)ARG(1);
-    w->crop[1] = (int32_t)ARG(2);
-    w->crop[2] = (int32_t)ARG(3);
-    w->crop[3] = h;
+    w->slot_state[index] = NVN_WINDOW_SLOT_COPY_PENDING;
+    nvn_queue_unlock_table();
+    memset(&info, 0, sizeof info);
+    st = ngr_present_copy_exact(&key, &info);
+    nvn_queue_lock_table();
+    if (!w->used || w->handle == 0u || w->guest != window || w->pending_clear ||
+        w->slot_state[index] != NVN_WINDOW_SLOT_COPY_PENDING ||
+        st != NGR_OK || !info.copy_finished || !info.latched || info.copy_seq == 0u || info.display_uncertain) {
+        nvn_queue_unlock_table(); nvn_queue_unlock_submit();
+        LOG("[nvn] nvnQueuePresentTexture(%08x,%08x,%u): st=%d copy=%u latched=%u seq=%llu front=%u; source "
+            "slot remains COPY_PENDING\n", (unsigned)queue, (unsigned)window, (unsigned)index, (int)st,
+            info.copy_finished ? 1u : 0u, info.latched ? 1u : 0u, (unsigned long long)info.copy_seq,
+            info.display_front_held ? 1u : 0u);
+        FATAL("nvnQueuePresentTexture: exact source copy/latch failed");
+    }
+    w->slot_state[index] = NVN_WINDOW_SLOT_FREE;
+    w->ever_copy[index] = true;
+    w->last_copy_seq[index] = info.copy_seq;
+    w->last_source_write_queue[index] = info.source_writer_queue;
+    w->last_source_write_seq[index] = info.source_write_seq;
+    nvn_queue_unlock_table();
+    nvn_queue_unlock_submit();
+    LOG("[nvn] nvnQueuePresentTexture(%08x,%08x,%u): exact RT copied+finished+latch, copySeq=%llu source "
+        "write queue=%08x seq=%llu\n", (unsigned)queue, (unsigned)window, (unsigned)index,
+        (unsigned long long)info.copy_seq, (unsigned)info.source_writer_queue,
+        (unsigned long long)info.source_write_seq);
+    return;
+
+fail:
+    nvn_queue_unlock_table();
+    nvn_queue_unlock_submit();
+    LOG("[nvn] nvnQueuePresentTexture(%08x,%08x,%u): invalid queue/window/slot/identity/crop/interval; "
+        "unsupported FATAL\n", (unsigned)queue, (unsigned)window, (unsigned)index);
+    FATAL("nvnQueuePresentTexture: invalid exact source present");
+}
+
+// Non-reference alias: keeping it fail-closed is safer than inventing a second source entry point.
+HLE_FUNC("nvnWindowPresentTexture", nvn_window_present_texture) {
+    uint32_t guest = ARG(0), index = ARG(1);
+    tally(FAM_WINDOW);
+    LOG("[nvn] nvnWindowPresentTexture(%08x, slot %u): non-reference alias; unsupported FATAL\n",
+        (unsigned)guest, (unsigned)index);
+    FATAL("nvnWindowPresentTexture: non-reference alias");
+}
+
+// void nvnWindowSetCrop(window, int, int, int, int): the 5th integer is stack word 0.  The display policy
+// accepts zero (full/no crop, port policy) or an exact full-source rect only; SetCrop itself only records.
+HLE_FUNC("nvnWindowSetCrop", nvn_window_set_crop) {
+    uint32_t guest = ARG(0), wh = 0u;
+    int32_t crop[4];
+    NvnWindow *w;
+
+    tally(FAM_WINDOW);
+    crop[0] = (int32_t)ARG(1);
+    crop[1] = (int32_t)ARG(2);
+    crop[2] = (int32_t)ARG(3);
+    crop[3] = (int32_t)STK(0);
+    nvn_queue_lock_submit();
+    nvn_queue_lock_table();
+    w = (guest != 0u && guest_u32(guest, &wh)) ? win_of(wh) : NULL;
+    if (w == NULL || !w->used || w->guest != guest || w->pending_clear) {
+        nvn_queue_unlock_table();
+        nvn_queue_unlock_submit();
+        LOG("[nvn] nvnWindowSetCrop(%08x): no live window; unsupported FATAL\n", (unsigned)guest);
+        FATAL("nvnWindowSetCrop: invalid window");
+        RET(0u); return;
+    }
+    w->crop[0] = crop[0];
+    w->crop[1] = crop[1];
+    w->crop[2] = crop[2];
+    w->crop[3] = crop[3];
+    nvn_queue_unlock_table();
+    nvn_queue_unlock_submit();
     if (NVN_ONCE())
-        LOG("[nvn] nvnWindowSetCrop(%08x, %d, %d, %d, %d)\n", (unsigned)guest, w->crop[0], w->crop[1], w->crop[2],
-            w->crop[3]);
+        LOG("[nvn] nvnWindowSetCrop(%08x, %d, %d, %d, %d): only zero/full-source crop is display-supported\n",
+            (unsigned)guest, crop[0], crop[1], crop[2], crop[3]);
+    RET(0u);
+}
+
+HLE_FUNC("nvnWindowGetCrop", nvn_window_get_crop) {
+    uint32_t guest = ARG(0), out = ARG(1), wh = 0u;
+    int32_t crop[4];
+    NvnWindow *w;
+    mhgu_aot_result wr;
+
+    if (out == 0u || !guest_span(out, 16u, MHGU_AOT_PERM_W)) {
+        LOG("[nvn] nvnWindowGetCrop: invalid output; unsupported FATAL\n");
+        FATAL("nvnWindowGetCrop: invalid output");
+        RET(0u); return;
+    }
+    nvn_queue_lock_submit();
+    nvn_queue_lock_table();
+    w = (guest != 0u && guest_u32(guest, &wh)) ? win_of(wh) : NULL;
+    if (w == NULL || !w->used || w->guest != guest || w->pending_clear) {
+        nvn_queue_unlock_table();
+        nvn_queue_unlock_submit();
+        LOG("[nvn] nvnWindowGetCrop: invalid window; unsupported FATAL\n");
+        FATAL("nvnWindowGetCrop: invalid window");
+        RET(0u); return;
+    }
+    memcpy(crop, w->crop, sizeof crop);
+    nvn_queue_unlock_table();
+    nvn_queue_unlock_submit();
+    wr = mhgu_aot_write(out, 16u, crop);
+    if (wr.status != MHGU_AOT_OK || wr.bytes_completed != 16u) {
+        LOG("[nvn] nvnWindowGetCrop: output write failed status=%d copied=%u; unsupported FATAL\n",
+            (int)wr.status, (unsigned)wr.bytes_completed);
+        FATAL("nvnWindowGetCrop: output write failed");
+    }
+    RET(0u);
+}
+
+HLE_FUNC("nvnWindowGetNativeWindow", nvn_window_get_native_window) {
+    uint32_t guest = ARG(0), wh = 0u, value = 0u;
+    NvnWindow *w;
+
+    nvn_queue_lock_submit();
+    nvn_queue_lock_table();
+    w = (guest != 0u && guest_u32(guest, &wh)) ? win_of(wh) : NULL;
+    if (w != NULL && w->used && w->guest == guest && !w->pending_clear) value = w->native_window;
+    nvn_queue_unlock_table();
+    nvn_queue_unlock_submit();
+    RET(value);
+}
+
+HLE_FUNC("nvnWindowGetNumTextures", nvn_window_get_num_textures) {
+    uint32_t guest = ARG(0), wh = 0u, value = 0u;
+    NvnWindow *w;
+
+    nvn_queue_lock_submit();
+    nvn_queue_lock_table();
+    w = (guest != 0u && guest_u32(guest, &wh)) ? win_of(wh) : NULL;
+    if (w != NULL && w->used && w->guest == guest && !w->pending_clear) value = w->num;
+    nvn_queue_unlock_table();
+    nvn_queue_unlock_submit();
+    RET(value);
+}
+
+HLE_FUNC("nvnWindowGetNumActiveTextures", nvn_window_get_num_active_textures) {
+    uint32_t guest = ARG(0), wh = 0u, value = 0u;
+    NvnWindow *w;
+
+    nvn_queue_lock_submit();
+    nvn_queue_lock_table();
+    w = (guest != 0u && guest_u32(guest, &wh)) ? win_of(wh) : NULL;
+    if (w != NULL && w->used && w->guest == guest && !w->pending_clear) value = w->active;
+    nvn_queue_unlock_table();
+    nvn_queue_unlock_submit();
+    RET(value);
+}
+
+HLE_FUNC("nvnWindowGetPresentInterval", nvn_window_get_present_interval) {
+    uint32_t guest = ARG(0), wh = 0u, value = 0u;
+    NvnWindow *w;
+
+    nvn_queue_lock_submit();
+    nvn_queue_lock_table();
+    w = (guest != 0u && guest_u32(guest, &wh)) ? win_of(wh) : NULL;
+    if (w != NULL && w->used && w->guest == guest && !w->pending_clear) value = (uint32_t)w->interval;
+    nvn_queue_unlock_table();
+    nvn_queue_unlock_submit();
+    RET(value);
+}
+
+HLE_FUNC("nvnWindowSetPresentInterval", nvn_window_set_present_interval) {
+    uint32_t guest = ARG(0), interval = ARG(1), wh = 0u;
+    NvnWindow *w;
+
+    nvn_queue_lock_submit();
+    nvn_queue_lock_table();
+    w = (guest != 0u && guest_u32(guest, &wh)) ? win_of(wh) : NULL;
+    if (w == NULL || !w->used || w->guest != guest || w->pending_clear) {
+        nvn_queue_unlock_table();
+        nvn_queue_unlock_submit();
+        RET(0u); return;
+    }
+    w->interval = (int32_t)interval;
+    nvn_queue_unlock_table();
+    nvn_queue_unlock_submit();
+    if (interval != 1u)
+        LOG("[nvn] nvnWindowSetPresentInterval(%08x, %u): display supports interval 1 only\n",
+            (unsigned)guest, (unsigned)interval);
     RET(0u);
 }
 
 HLE_FUNC("nvnWindowFinalize", nvn_window_finalize) {
-    uint32_t guest = ARG(0);
-    NvnWindow *w = guest ? win_of(LD32(guest)) : NULL;
+    uint32_t guest = ARG(0), wh = 0u, handle = 0u;
+    NvnWindow *w = NULL;
+    uint32_t i;
+    uint64_t id = 0u;
+    mhgu_aot_result clear;
 
     tally(FAM_WINDOW);
+    if (guest == 0u || !guest_span(guest, 4u, MHGU_AOT_PERM_W)) { RET(0u); return; }
+    nvn_queue_lock_submit();
+    nvn_queue_lock_table();
+    if (guest_u32(guest, &wh)) w = win_of(wh);
+    if (w != NULL && (!w->used || w->guest != guest)) w = NULL;
+    if (w == NULL) w = nvn_window_pending_clear_locked(guest);
     if (w == NULL) {
-        if (spend(&g_bad_handle, 8u))
-            LOG("[nvn] nvnWindowFinalize(%08x): no live window handle there; nothing to release\n",
-                (unsigned)guest);
-        RET(0u);
-        return;
+        nvn_queue_unlock_table();
+        nvn_queue_unlock_submit();
+        RET(0u); return;
     }
-    pthread_mutex_lock(&g_lock);
-    w->used = false;
-    pthread_mutex_unlock(&g_lock);
-    ST32(guest, 0u);
+    for (i = 0u; i < w->num; i++)
+        if (w->slot_state[i] != NVN_WINDOW_SLOT_FREE) {
+            nvn_queue_unlock_table();
+            nvn_queue_unlock_submit();
+            LOG("[nvn] nvnWindowFinalize(%08x): slot %u still owned/pending; refusing to discard\n",
+                (unsigned)guest, (unsigned)i);
+            FATAL("nvnWindowFinalize: pending source slot");
+            RET(0u); return;
+        }
+    w->pending_clear = true;  // private deletion intent; guest fallback may only find this state
+    handle = w->handle;
+    id = w->id;
+    nvn_queue_unlock_table();
+    clear = nvn_window_guest_word(guest, 0u);
+    if (clear.status != MHGU_AOT_OK || clear.bytes_completed != 4u) {
+        nvn_queue_lock_table();
+        if (!w->used || w->handle != handle || w->guest != guest || !w->pending_clear) {
+            nvn_queue_unlock_table();
+            nvn_queue_unlock_submit();
+            FATAL("nvnWindowFinalize: window record changed during guest clear");
+            RET(0u); return;
+        }
+        nvn_queue_unlock_table();
+        nvn_queue_unlock_submit();
+        LOG("[nvn] nvnWindowFinalize(%08x): guest +0 clear failed status=%d platform=%d copied=%u; "
+            "window %u (id %llu) retained pending_clear, guest object/root not reused\n", (unsigned)guest,
+            (int)clear.status, clear.platform_error, (unsigned)clear.bytes_completed, (unsigned)handle,
+            (unsigned long long)id);
+        FATAL("nvnWindowFinalize: checked guest +0 clear failed");
+        RET(0u); return;
+    }
+    nvn_queue_lock_table();
+    if (!w->used || w->handle != handle || w->guest != guest || !w->pending_clear) {
+        nvn_queue_unlock_table();
+        nvn_queue_unlock_submit();
+        FATAL("nvnWindowFinalize: window record changed before free");
+        RET(0u); return;
+    }
+    memset(w, 0, sizeof *w);
+    nvn_queue_unlock_table();
+    nvn_queue_unlock_submit();
     if (NVN_ONCE())
-        LOG("[nvn] nvnWindowFinalize(%08x): window %u (debug id %llu) released\n", (unsigned)guest,
-            (unsigned)w->handle, (unsigned long long)w->id);
+        LOG("[nvn] nvnWindowFinalize(%08x): window %u (id %llu) released\n", (unsigned)guest,
+            (unsigned)handle, (unsigned long long)id);
     RET(0u);
 }
 
@@ -4876,6 +5476,7 @@ HLE_FUNC("nvnQueueWaitSync", nvn_queue_wait_sync) {
     NvnSync *s;
     SceUID uid = 0;
     unsigned int bits = 0u;
+    bool qsrc, wsrc;
     int rc;
 
     tally(FAM_SYNC);
@@ -4889,12 +5490,17 @@ HLE_FUNC("nvnQueueWaitSync", nvn_queue_wait_sync) {
     nvn_queue_lock_table();
     q = queue_of(LD32(qguest));
     s = sync_of(LD32(sguest));
+    qsrc = (s != NULL && (s->source_kind == NVN_SYNC_SRC_QUEUE_GPU || s->source_kind == NVN_SYNC_SRC_QUEUE_IDLE));
+    wsrc = (s != NULL && (s->source_kind == NVN_SYNC_SRC_WINDOW_COPY_IDLE || s->source_kind == NVN_SYNC_SRC_WINDOW_COPY_FINISHED));
     if (q == NULL || q->guest != qguest || q->phase != NVN_QUEUE_PHASE_LIVE || !q->ngr_joined ||
         s == NULL || s->guest != sguest || s->phase != NVN_SYNC_PHASE_LIVE || !s->published ||
         !s->event_owned || s->event_busy || s->pins == UINT32_MAX || s->signal_revision == 0u ||
-        (s->source_kind != NVN_SYNC_SRC_QUEUE_GPU && s->source_kind != NVN_SYNC_SRC_QUEUE_IDLE) ||
-        s->proof_queue_handle == 0u || s->proof_queue_guest == 0u || s->proof_queue_id == 0u ||
-        (s->source_kind == NVN_SYNC_SRC_QUEUE_GPU && s->proof_seq == 0u)) {
+        (!qsrc && !wsrc) ||
+        (qsrc && (s->proof_queue_handle == 0u || s->proof_queue_guest == 0u || s->proof_queue_id == 0u ||
+                  (s->source_kind == NVN_SYNC_SRC_QUEUE_GPU && s->proof_seq == 0u))) ||
+        (wsrc && (s->proof_window_handle == 0u || s->proof_window_guest == 0u || s->proof_window_id == 0u ||
+                  s->proof_texture_handle == 0u || s->proof_texture_guest == 0u || s->proof_texture_id == 0u ||
+                  (s->source_kind == NVN_SYNC_SRC_WINDOW_COPY_FINISHED && s->proof_copy_seq == 0u)))) {
         nvn_queue_unlock_table();
         nvn_queue_unlock_submit();
         LOG("[nvn] nvnQueueWaitSync(%08x, %08x): no live signalled proof or native event is busy; unsupported "
@@ -5184,6 +5790,7 @@ HLE_FUNC("nvnSyncWait", nvn_sync_wait) {
     NvnSync *s;
     SceUID uid = 0;
     unsigned int bits = 0u;
+    bool qsrc, wsrc;
     int rc;
 
     tally(FAM_SYNC);
@@ -5195,11 +5802,16 @@ HLE_FUNC("nvnSyncWait", nvn_sync_wait) {
     nvn_queue_lock_table();
     handle = LD32(guest);
     s = sync_of(handle);
+    qsrc = (s != NULL && (s->source_kind == NVN_SYNC_SRC_QUEUE_GPU || s->source_kind == NVN_SYNC_SRC_QUEUE_IDLE));
+    wsrc = (s != NULL && (s->source_kind == NVN_SYNC_SRC_WINDOW_COPY_IDLE || s->source_kind == NVN_SYNC_SRC_WINDOW_COPY_FINISHED));
     if (s == NULL || s->guest != guest || s->phase != NVN_SYNC_PHASE_LIVE || !s->published ||
         !s->event_owned || s->event_busy || s->pins == UINT32_MAX || s->signal_revision == 0u ||
-        (s->source_kind != NVN_SYNC_SRC_QUEUE_GPU && s->source_kind != NVN_SYNC_SRC_QUEUE_IDLE) ||
-        s->proof_queue_handle == 0u || s->proof_queue_guest == 0u || s->proof_queue_id == 0u ||
-        (s->source_kind == NVN_SYNC_SRC_QUEUE_GPU && s->proof_seq == 0u)) {
+        (!qsrc && !wsrc) ||
+        (qsrc && (s->proof_queue_handle == 0u || s->proof_queue_guest == 0u || s->proof_queue_id == 0u ||
+                  (s->source_kind == NVN_SYNC_SRC_QUEUE_GPU && s->proof_seq == 0u))) ||
+        (wsrc && (s->proof_window_handle == 0u || s->proof_window_guest == 0u || s->proof_window_id == 0u ||
+                  s->proof_texture_handle == 0u || s->proof_texture_guest == 0u || s->proof_texture_id == 0u ||
+                  (s->source_kind == NVN_SYNC_SRC_WINDOW_COPY_FINISHED && s->proof_copy_seq == 0u)))) {
         nvn_queue_unlock_table();
         LOG("[nvn] nvnSyncWait(%08x, timeout %llu): unsignalled/unknown source or native event busy; "
             "unsupported FATAL\n", (unsigned)guest, (unsigned long long)timeout);

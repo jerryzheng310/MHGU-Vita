@@ -112,6 +112,7 @@
 #include <stdint.h>
 
 #include "native_gxm.h"
+#include "nvn_scene.h"
 
 #define NGR_MAX_RT_SLOTS 8u
 #define NGR_RT_BYTES_CAP (32u * 1024u * 1024u)
@@ -150,6 +151,7 @@ typedef int32_t NgrBusyOp;
 #define NGR_BUSY_START 1
 #define NGR_BUSY_SUBMIT 2
 #define NGR_BUSY_RELEASE 3
+#define NGR_BUSY_PRESENT 4
 
 typedef int32_t NgrStep;
 #define NGR_STEP_NONE 0
@@ -255,7 +257,28 @@ typedef struct NgrInfo {
     bool provider_global_init_owned;
     bool provider_context_owned;
     bool xyuv_ready; /* own XYUV programs/FP are registered and the base VP exists */
+
+    uint32_t present_copy_count;
+    uint64_t last_present_copy_seq;
+    uint32_t last_present_source_queue;
+    uint64_t last_present_source_seq;
+    bool present_copy_finished;
+    bool present_latched;
+    bool display_front_held;
+    uint32_t display_front_index; /* 0/1, or 0xFFFFFFFF when no front */
+    bool display_uncertain;
 } NgrInfo;
+
+typedef struct NgrPresentInfo {
+    uint64_t copy_seq;            /* nonzero only after the exact RT copy reached sceGxmFinish */
+    uint32_t source_writer_queue; /* the real submit queue that last wrote this exact RT */
+    uint64_t source_write_seq;    /* that submit's NGR sequence; never "latest" substituted */
+    bool copy_finished;
+    bool latched;                 /* SetFrameBuf(NEXTFRAME)+WaitSetFrameBuf both rc0 */
+    bool display_front_held;
+    uint32_t display_front_index;
+    bool display_uncertain;
+} NgrPresentInfo;
 
 /* Real caller configuration; passed unchanged to ngx_start when the provider is
  * UNSTARTED.  When the provider already owns a context this library borrows it
@@ -274,6 +297,14 @@ NgrStatus ngr_submit_color_clear(uint32_t queue_guest, uint64_t submission_seq);
  * actions fail before BeginScene; the returned status and last_step describe the
  * first refusing check. */
 NgrStatus ngr_submit(uint32_t queue_guest, uint64_t submission_seq);
+
+/* Exact-source presentation copy.  key is the full immutable NGR RT identity captured by the window slot:
+ * texture handle + texture epoch + format/width/height/depth/levels/samples.  It finds only that slot, requires
+ * a real whole-submit Finish write (lastWriteValid), copies its native linear colour RAM into the held native
+ * 960x544 back buffer, Finish, SetFrameBuf(NEXTFRAME), WaitSetFrameBuf.  No latest frame, guest readback or
+ * DisplayQueue.  On NGR_OK both copy_finished and latched are true.  A copy/latch partial result leaves the
+ * native roots retained for release. */
+NgrStatus ngr_present_copy_exact(const mhgu_nvn_scene_render_target *key, NgrPresentInfo *out);
 
 /* Copies progress/ownership metadata, never a pointer or UID.  While another
  * operation is busy this returns NGR_BUSY with snapshot_valid=false. */

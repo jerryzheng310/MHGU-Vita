@@ -16,6 +16,7 @@
 #include <string.h>
 
 #include <pthread.h>
+#include <psp2/display.h>
 #include <psp2/gxm.h>
 #include <psp2/kernel/clib.h>
 #include <psp2/kernel/sysmem.h>
@@ -38,6 +39,9 @@ extern void mhgu_aot_log_line(const char *line);
 #define NGR_CDRAM_GRAN 0x40000u
 #define NGR_TARGET_LIMIT 4096u
 #define NGR_U16_INDEX_LIMIT 64000u /* gxm.h:931: INDEX_16BIT values must be lower than 64000 */
+#define NGR_DISPLAY_W 960u
+#define NGR_DISPLAY_H 544u
+#define NGR_DISPLAY_BYTES 0x200000u /* 960*544*4 rounded to the 0x40000 CDRAM granule */
 
 #define NGR_PLAN_CLEAR 0u
 #define NGR_PLAN_DRAW 1u
@@ -61,6 +65,9 @@ typedef struct NgrRtSlot {
     bool uncertain; /* an SDK create/destroy output is not safe to touch again */
     bool surface_ready;
     bool cleared; /* true only after a whole-submission Finish of a real clear/draw write */
+    bool last_write_valid; /* a real whole-submit Finish actually wrote this exact slot */
+    uint32_t last_write_queue;
+    uint64_t last_write_seq;
     uint32_t texture;
     uint64_t epoch;
     uint32_t format, width, height, depth, levels, samples;
@@ -155,6 +162,18 @@ typedef struct NgrState {
     NgrBlock aux, vus, fus, vert;
     NgrBlock draw_mem;
     bool draw_mem_uncertain;
+    NgrBlock disp_block[2];
+    SceGxmColorSurface disp_surface[2];
+    bool disp_surface_ready[2];
+    SceGxmRenderTarget *disp_rt;
+    bool disp_attempted, disp_ready, disp_rt_uncertain;
+    bool disp_surface_unknown[2];  // ColorSurfaceInit rc/disabled: that surface's dependency is unknown
+    bool disp_bind_unknown;         // BeginScene received disp_rt/surface then failed: the bind is unknown
+    int32_t disp_front, disp_back;
+    bool disp_front_held, disp_latch_uncertain;
+    uint64_t present_seq, last_present_copy_seq, last_present_source_seq;
+    uint32_t present_count, last_present_source_queue;
+    bool present_copy_finished, present_latched;
     NgrRtSlot rts[NGR_MAX_RT_SLOTS];
     uint32_t rt_used;
     uint32_t rt_bytes_owned;
@@ -260,6 +279,7 @@ static NgrStatus ngr_begin_start(void) {
         return NGR_STATE;
     }
     memset(&g, 0, sizeof g);
+    g.disp_front = -1; /* no owned front index has been latched yet */
     g.busy_op = NGR_BUSY_START;
     if (!ngr_unlock()) {
         return NGR_STATE;
@@ -306,6 +326,34 @@ static NgrStatus ngr_begin_submit(uint32_t queue_guest, uint64_t submission_seq)
     g.last_height = 0u;
     g.last_stride = 0u;
     g.last_samples = 0u;
+    if (!ngr_unlock()) {
+        return NGR_STATE;
+    }
+    return NGR_OK;
+}
+
+static NgrStatus ngr_begin_present(void) {
+    if (!ngr_lock()) {
+        return NGR_STATE;
+    }
+    if (g.busy_op != NGR_BUSY_NONE) {
+        (void)ngr_unlock();
+        return NGR_BUSY;
+    }
+    if (g.phase != NGR_PHASE_STARTED && g.phase != NGR_PHASE_READY) {
+        (void)ngr_unlock();
+        return NGR_STATE;
+    }
+    if (!g.borrowed || g.ctx == NULL || g.uncertain || g.disp_latch_uncertain) {
+        (void)ngr_unlock();
+        return NGR_STATE;
+    }
+    g.busy_op = NGR_BUSY_PRESENT;
+    g.last_status = NGR_OK;
+    g.last_step = NGR_STEP_NONE;
+    g.last_raw = 0;
+    g.attempt_gpu_started = false;
+    g.attempt_had_gpu_work = false;
     if (!ngr_unlock()) {
         return NGR_STATE;
     }
@@ -2314,6 +2362,9 @@ static NgrStatus ngr_execute(const NgrPlan *plans, uint32_t count) {
 
         if (cleared != NULL) {
             cleared->cleared = true; /* whole submission reached the real Finish */
+            cleared->last_write_queue = g.last_queue;
+            cleared->last_write_seq = g.last_submission_seq;
+            cleared->last_write_valid = (g.last_submission_seq != 0u);
         }
     }
     g.last_raw = 0;
@@ -2537,6 +2588,45 @@ static NgrStatus ngr_submit_impl(uint32_t queue_guest, uint64_t submission_seq, 
     return NGR_OK;
 }
 
+static NgrStatus ngr_display_destroy(void) {
+    bool clean = true;
+    uint32_t i;
+
+    if (g.disp_front_held || g.disp_latch_uncertain) {
+        return NGR_STATE; /* the caller must retain the provider/root */
+    }
+    if (g.disp_rt_uncertain || g.disp_bind_unknown ||
+        g.disp_surface_unknown[0] || g.disp_surface_unknown[1]) {
+        return NGR_STATE; /* unknown display surface/bind/RT root: retain every dependency */
+    }
+    if (g.disp_rt != NULL) {
+        int rc = sceGxmDestroyRenderTarget(g.disp_rt);
+        if (rc == 0) {
+            g.disp_rt = NULL;
+        } else {
+            g.disp_rt_uncertain = true;
+            g.uncertain = true;
+            g.last_raw = rc;
+            g.last_step = NGR_STEP_RT_DESTROY;
+            clean = false;
+        }
+    }
+    if (g.disp_rt != NULL || g.disp_rt_uncertain) {
+        return NGR_STATE;
+    }
+    for (i = 0u; i < 2u; i++) {
+        if (!ngr_block_release(&g.disp_block[i])) clean = false;
+        g.disp_surface_ready[i] = false;
+    }
+    if (clean) {
+        g.disp_attempted = false;
+        g.disp_ready = false;
+        g.disp_front = -1;
+        g.disp_back = 0;
+    }
+    return clean ? NGR_OK : NGR_STATE;
+}
+
 static NgrStatus ngr_release_impl(void) {
     bool clean = true;
 
@@ -2545,10 +2635,30 @@ static NgrStatus ngr_release_impl(void) {
         g.uncertain = true;
         return NGR_STATE;
     }
+    if (g.disp_rt_uncertain || g.disp_bind_unknown ||
+        g.disp_surface_unknown[0] || g.disp_surface_unknown[1]) {
+        /* An unknown display bind/surface/RT still owns both CDRAM buffers and the dependent native roots.
+         * Stop before Finish or any teardown; unknown is retained, never treated as absent. */
+        g.phase = NGR_PHASE_RELEASE_PARTIAL;
+        g.uncertain = true;
+        return NGR_STATE;
+    }
+    if (g.disp_front_held || g.disp_latch_uncertain) {
+        /* The SDK only documents NULL as a blackout, not as proof that the front CDRAM is no longer scanned. */
+        if (g.ctx != NULL && g.borrowed) {
+            sceGxmFinish(g.ctx);
+            g.finish_count++;
+            if (g.gpu_started) g.finish_after_gpu = true;
+        }
+        g.phase = NGR_PHASE_RELEASE_PARTIAL;
+        g.uncertain = true;
+        return NGR_STATE;
+    }
     if (!g.borrowed && !g.provider_owned_by_us && g.rt_used == 0u &&
         !g.core_attempted && !g.core_ready && g.patcher == NULL && !g.scene_open &&
         g.draw_mem.base == NULL && !g.draw_mem.uid_owned && !g.draw_mem.map_attempted &&
-        !g.draw_mem.mapped) {
+        !g.draw_mem.mapped && !g.disp_attempted && g.disp_rt == NULL &&
+        !g.disp_block[0].uid_owned && !g.disp_block[1].uid_owned) {
         if (g.phase != NGR_PHASE_UNSTARTED) {
             g.phase = NGR_PHASE_RELEASED;
         }
@@ -2581,6 +2691,12 @@ static NgrStatus ngr_release_impl(void) {
     } else {
         /* Required order: programs/patcher/RT destroy first, then unmap/free.
          * A core teardown failure stops the dependent layers here. */
+        if (ngr_display_destroy() != NGR_OK) {
+            /* Keep source RTs, core objects and CDRAM backings while the display root is unknown. */
+            g.phase = NGR_PHASE_RELEASE_PARTIAL;
+            g.uncertain = true;
+            return NGR_STATE;
+        }
         if (ngr_core_destroy() != NGR_OK) {
             g.phase = NGR_PHASE_RELEASE_PARTIAL;
             g.uncertain = true;
@@ -2707,6 +2823,318 @@ NgrStatus ngr_submit(uint32_t queue_guest, uint64_t submission_seq) {
     return (st == NGR_OK) ? fin : st;
 }
 
+static bool ngr_display_texture_format(uint32_t nvn_format, SceGxmTextureFormat *out) {
+    if (nvn_format == 0x25u) {
+        *out = SCE_GXM_TEXTURE_FORMAT_A8B8G8R8; /* same ABGR channel order as the colour surface */
+        return true;
+    }
+    if (nvn_format == 0x99u) {
+        *out = SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ARGB; /* same ARGB channel order as the colour surface */
+        return true;
+    }
+    return false;
+}
+
+static NgrStatus ngr_display_init(void) {
+    SceGxmRenderTargetParams params;
+    uint32_t i;
+    int rc;
+
+    if (g.disp_ready) return NGR_OK;
+    if (g.disp_attempted || g.disp_rt_uncertain) return NGR_STATE;
+    g.disp_attempted = true;
+    g.uncertain = true; /* no retry unless release proves the native roots */
+
+    for (i = 0u; i < 2u; i++) {
+        if (!ngr_block_alloc(&g.disp_block[i], i == 0u ? "ngr_disp0" : "ngr_disp1",
+                             NGR_DISPLAY_BYTES, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW))
+            return ngr_block_alloc_status(&g.disp_block[i]);
+        if (!ngr_block_map(&g.disp_block[i], (SceGxmMemoryAttribFlags)(SCE_GXM_MEMORY_ATTRIB_READ |
+                                                                        SCE_GXM_MEMORY_ATTRIB_WRITE)))
+            return NGR_SDK_ERROR;
+        rc = sceGxmColorSurfaceInit(&g.disp_surface[i], SCE_GXM_COLOR_FORMAT_A8B8G8R8,
+                                    SCE_GXM_COLOR_SURFACE_LINEAR, SCE_GXM_COLOR_SURFACE_SCALE_NONE,
+                                    SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, NGR_DISPLAY_W, NGR_DISPLAY_H,
+                                    NGR_DISPLAY_W, g.disp_block[i].base);
+        if (rc != 0 || sceGxmColorSurfaceIsEnabled(&g.disp_surface[i]) == 0) {
+            g.disp_surface_unknown[i] = true;
+            g.uncertain = true;
+            g.last_raw = rc;
+            g.last_step = NGR_STEP_SURFACE_INIT;
+            return (rc == 0) ? NGR_STORAGE : NGR_SDK_ERROR;
+        }
+        g.disp_surface_ready[i] = true;
+    }
+
+    memset(&params, 0, sizeof params);
+    params.flags = 0u;
+    params.width = (uint16_t)NGR_DISPLAY_W;
+    params.height = (uint16_t)NGR_DISPLAY_H;
+    params.scenesPerFrame = 1u;
+    params.multisampleMode = (uint16_t)SCE_GXM_MULTISAMPLE_NONE;
+    params.multisampleLocations = 0u;
+    params.driverMemBlock = (SceUID)-1;
+    rc = sceGxmCreateRenderTarget(&params, &g.disp_rt);
+    if (rc != 0 || g.disp_rt == NULL) {
+        g.disp_rt_uncertain = true;
+        g.uncertain = true;
+        g.last_raw = rc;
+        g.last_step = NGR_STEP_RT_CREATE;
+        return (rc == 0 && g.disp_rt == NULL) ? NGR_STORAGE : NGR_SDK_ERROR;
+    }
+    g.disp_front = -1;
+    g.disp_back = 0;
+    g.disp_ready = true;
+    g.uncertain = false;
+    g.last_raw = 0;
+    g.last_step = NGR_STEP_NONE;
+    return NGR_OK;
+}
+
+static NgrStatus ngr_present_impl(const mhgu_nvn_scene_render_target *key, NgrPresentInfo *out) {
+    NgrRtSlot *s = NULL;
+    SceGxmTexture tex;
+    SceGxmTextureFormat tfmt;
+    SceGxmVertexProgram *vp = NULL;
+    uint32_t i, dw, dh, dx, dy;
+    float *q;
+    uint16_t *idx;
+    float black[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    int rc;
+    NgrStatus st;
+    uint64_t rhs;
+
+    if (key == NULL || out == NULL || key->resolved == 0u || g.disp_latch_uncertain || g.uncertain) {
+        return NGR_STATE;
+    }
+    if (g.present_seq == UINT64_MAX) {
+        return NGR_STATE; /* no wrapped copy generation */
+    }
+    for (i = 0u; i < NGR_MAX_RT_SLOTS; i++) {
+        if (g.rts[i].used && g.rts[i].texture == key->texture && g.rts[i].epoch == key->texture_epoch &&
+            g.rts[i].format == key->format && g.rts[i].width == key->width &&
+            g.rts[i].height == key->height && g.rts[i].depth == key->depth &&
+            g.rts[i].levels == key->levels && g.rts[i].samples == key->samples) {
+            s = &g.rts[i];
+            break;
+        }
+    }
+    if (s == NULL || !s->ready || !s->surface_ready || !s->cleared || s->uncertain ||
+        !s->last_write_valid || s->rt == NULL || s->block.base == NULL) {
+        g.last_step = NGR_STEP_PRECHECK;
+        return NGR_NOT_READY;
+    }
+    if (!ngr_display_texture_format(key->format, &tfmt)) {
+        g.last_step = NGR_STEP_TEXTURE_INIT;
+        return NGR_UNSUPPORTED;
+    }
+    st = ngr_core_init();
+    if (st != NGR_OK) return st;
+    st = ngr_xyuv_init(16u, 0u);
+    if (st != NGR_OK) return st;
+    st = ngr_xyuv_vp_get(16u, 0u, g.xyuv_reg_index, &vp);
+    if (st != NGR_OK || vp == NULL || g.xyuv_fp == NULL) return NGR_STATE;
+    st = ngr_display_init();
+    if (st != NGR_OK) return st;
+    if (g.disp_front < -1 || g.disp_back < 0 || g.disp_back > 1 || g.vert.base == NULL ||
+        !g.depth_disabled_ready || g.ctx == NULL)
+        return NGR_STATE;
+
+    rc = sceGxmTextureInitLinearStrided(&tex, s->block.base, tfmt, s->width, s->height,
+                                        s->stride_px * 4u);
+    if (rc != 0) {
+        g.last_raw = rc;
+        g.last_step = NGR_STEP_TEXTURE_INIT;
+        return NGR_UNSUPPORTED; /* no CPU colour conversion/relabel fallback */
+    }
+    rc = sceGxmTextureSetMinFilter(&tex, SCE_GXM_TEXTURE_FILTER_LINEAR);
+    if (rc == 0) rc = sceGxmTextureSetMagFilter(&tex, SCE_GXM_TEXTURE_FILTER_LINEAR);
+    if (rc == 0) rc = sceGxmTextureSetUAddrMode(&tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    if (rc == 0) rc = sceGxmTextureSetVAddrMode(&tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    if (rc != 0) {
+        g.last_raw = rc;
+        g.last_step = NGR_STEP_TEXTURE_INIT;
+        return NGR_UNSUPPORTED;
+    }
+    rc = sceGxmTextureSetGammaMode(&tex, SCE_GXM_TEXTURE_GAMMA_NONE);
+    if (rc != 0) {
+        g.last_raw = rc;
+        g.last_step = NGR_STEP_TEXTURE_INIT;
+        return NGR_UNSUPPORTED;
+    }
+    rc = sceGxmTextureValidate(&tex);
+    if (rc != 0) {
+        g.last_raw = rc;
+        g.last_step = NGR_STEP_TEXTURE_INIT;
+        return NGR_UNSUPPORTED; /* no GPU clear/copy and no fake copy_finished */
+    }
+
+    /* Integer aspect fit, no CPU image resize: width-limited or height-limited. */
+    rhs = (uint64_t)s->height * (uint64_t)NGR_DISPLAY_W;
+    if ((uint64_t)s->width * (uint64_t)NGR_DISPLAY_H <= rhs) {
+        dh = NGR_DISPLAY_H;
+        dw = (uint32_t)(((uint64_t)s->width * (uint64_t)NGR_DISPLAY_H) / (uint64_t)s->height);
+    } else {
+        dw = NGR_DISPLAY_W;
+        dh = (uint32_t)(((uint64_t)s->height * (uint64_t)NGR_DISPLAY_W) / (uint64_t)s->width);
+    }
+    if (dw == 0u || dh == 0u || dw > NGR_DISPLAY_W || dh > NGR_DISPLAY_H) return NGR_UNSUPPORTED;
+    dx = (NGR_DISPLAY_W - dw) / 2u;
+    dy = (NGR_DISPLAY_H - dh) / 2u;
+
+    q = (float *)((uint8_t *)g.vert.base + 512u);
+    idx = (uint16_t *)((uint8_t *)g.vert.base + 512u + 64u);
+    {
+        float x0 = -1.0f + 2.0f * (float)dx / (float)NGR_DISPLAY_W;
+        float x1 = -1.0f + 2.0f * (float)(dx + dw) / (float)NGR_DISPLAY_W;
+        float y0 = 1.0f - 2.0f * (float)dy / (float)NGR_DISPLAY_H;
+        float y1 = 1.0f - 2.0f * (float)(dy + dh) / (float)NGR_DISPLAY_H;
+        q[0] = x0; q[1] = y0; q[2] = 0.0f; q[3] = 0.0f;
+        q[4] = x1; q[5] = y0; q[6] = 1.0f; q[7] = 0.0f;
+        q[8] = x0; q[9] = y1; q[10] = 0.0f; q[11] = 1.0f;
+        q[12] = x1; q[13] = y1; q[14] = 1.0f; q[15] = 1.0f;
+        idx[0] = 0u; idx[1] = 1u; idx[2] = 2u; idx[3] = 3u;
+    }
+
+    rc = sceGxmBeginScene(g.ctx, 0u, g.disp_rt, NULL, NULL, NULL, &g.disp_surface[g.disp_back],
+                          &g.depth_disabled);
+    if (rc != 0) {
+        g.disp_bind_unknown = true; /* display surface/RT may now be a live dependency */
+        g.attempt_had_gpu_work = true;
+        g.had_gpu_work = true;
+        g.uncertain = true;
+        g.last_raw = rc;
+        g.last_step = NGR_STEP_BEGIN_SCENE;
+        return NGR_SDK_ERROR;
+    }
+    g.scene_open = true;
+    g.gpu_started = true;
+    g.attempt_gpu_started = true;
+    g.attempt_had_gpu_work = true;
+    g.had_gpu_work = true;
+
+    sceGxmSetVertexProgram(g.ctx, g.vp);
+    sceGxmSetFragmentProgram(g.ctx, g.fp);
+    sceGxmSetCullMode(g.ctx, SCE_GXM_CULL_NONE);
+    sceGxmSetViewport(g.ctx, (float)NGR_DISPLAY_W * 0.5f, (float)NGR_DISPLAY_W * 0.5f,
+                      (float)NGR_DISPLAY_H * 0.5f, (float)NGR_DISPLAY_H * 0.5f, 0.5f, 0.5f);
+    sceGxmSetRegionClip(g.ctx, SCE_GXM_REGION_CLIP_ALL, 0u, 0u, NGR_DISPLAY_W - 1u, NGR_DISPLAY_H - 1u);
+    rc = sceGxmSetVertexStream(g.ctx, 0u, g.vert.base);
+    if (rc != 0) return ngr_scene_fail(NGR_SDK_ERROR, rc, NGR_STEP_SET_STREAM);
+    {
+        void *fbuf = NULL;
+        rc = sceGxmReserveFragmentDefaultUniformBuffer(g.ctx, &fbuf);
+        if (rc != 0) return ngr_scene_fail(NGR_SDK_ERROR, rc, NGR_STEP_RESERVE_FRAG_UBO);
+        if (fbuf == NULL) return ngr_scene_fail(NGR_STORAGE, 0, NGR_STEP_RESERVE_FRAG_UBO);
+        rc = sceGxmSetUniformDataF(fbuf, g.color_param, 0u, 4u, black);
+        if (rc != 0) return ngr_scene_fail(NGR_SDK_ERROR, rc, NGR_STEP_SET_UNIFORM);
+        rc = sceGxmSetFragmentDefaultUniformBuffer(g.ctx, fbuf);
+        if (rc != 0) return ngr_scene_fail(NGR_SDK_ERROR, rc, NGR_STEP_SET_FRAG_UBO);
+    }
+    rc = sceGxmDraw(g.ctx, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
+                    (const void *)((const uint8_t *)g.vert.base + NGR_INDEX_OFFSET), 3u);
+    if (rc != 0) return ngr_scene_fail(NGR_SDK_ERROR, rc, NGR_STEP_DRAW);
+
+    sceGxmSetVertexProgram(g.ctx, vp);
+    sceGxmSetFragmentProgram(g.ctx, g.xyuv_fp);
+    sceGxmSetCullMode(g.ctx, SCE_GXM_CULL_NONE);
+    sceGxmSetTwoSidedEnable(g.ctx, SCE_GXM_TWO_SIDED_DISABLED);
+    sceGxmSetFrontDepthFunc(g.ctx, SCE_GXM_DEPTH_FUNC_ALWAYS);
+    sceGxmSetBackDepthFunc(g.ctx, SCE_GXM_DEPTH_FUNC_ALWAYS);
+    sceGxmSetFrontDepthWriteEnable(g.ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
+    sceGxmSetBackDepthWriteEnable(g.ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
+    sceGxmSetFrontStencilFunc(g.ctx, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP,
+                              SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0u, 0u);
+    sceGxmSetBackStencilFunc(g.ctx, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP,
+                             SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0u, 0u);
+    sceGxmSetFrontPolygonMode(g.ctx, SCE_GXM_POLYGON_MODE_TRIANGLE_FILL);
+    sceGxmSetBackPolygonMode(g.ctx, SCE_GXM_POLYGON_MODE_TRIANGLE_FILL);
+    sceGxmSetViewportEnable(g.ctx, SCE_GXM_VIEWPORT_ENABLED);
+    /* nativeTopLeft: source row 0 -> destination top row.  No second source-origin Y flip. */
+    sceGxmSetViewport(g.ctx, (float)NGR_DISPLAY_W * 0.5f, (float)NGR_DISPLAY_W * 0.5f,
+                      (float)NGR_DISPLAY_H * 0.5f, -(float)NGR_DISPLAY_H * 0.5f, 0.5f, 0.5f);
+    sceGxmSetRegionClip(g.ctx, SCE_GXM_REGION_CLIP_ALL, 0u, 0u, NGR_DISPLAY_W - 1u, NGR_DISPLAY_H - 1u);
+    rc = sceGxmSetFragmentTexture(g.ctx, 0u, &tex);
+    if (rc != 0) return ngr_scene_fail(NGR_SDK_ERROR, rc, NGR_STEP_SET_FRAG_TEXTURE);
+    rc = sceGxmSetVertexStream(g.ctx, 0u, q);
+    if (rc != 0) return ngr_scene_fail(NGR_SDK_ERROR, rc, NGR_STEP_SET_STREAM);
+    rc = sceGxmDraw(g.ctx, SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, SCE_GXM_INDEX_FORMAT_U16, idx, 4u);
+    if (rc != 0) return ngr_scene_fail(NGR_SDK_ERROR, rc, NGR_STEP_DRAW);
+    rc = ngr_end_scene();
+    if (rc != 0) return NGR_SDK_ERROR;
+
+    sceGxmFinish(g.ctx); /* void in the SDK; no invented rc */
+    g.finish_after_gpu = true;
+    g.present_seq++;
+    g.present_count++;
+    g.present_copy_finished = true;
+    g.last_present_copy_seq = g.present_seq;
+    g.last_present_source_queue = s->last_write_queue;
+    g.last_present_source_seq = s->last_write_seq;
+    out->copy_seq = g.present_seq;
+    out->source_writer_queue = s->last_write_queue;
+    out->source_write_seq = s->last_write_seq;
+    out->copy_finished = true;
+
+    {
+        SceDisplayFrameBuf fb;
+        memset(&fb, 0, sizeof fb);
+        fb.size = sizeof fb;
+        fb.base = g.disp_block[g.disp_back].base;
+        fb.pitch = NGR_DISPLAY_W;
+        fb.pixelformat = SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;
+        fb.width = NGR_DISPLAY_W;
+        fb.height = NGR_DISPLAY_H;
+        rc = sceDisplaySetFrameBuf(&fb, SCE_DISPLAY_SETBUF_NEXTFRAME);
+        if (rc == 0) rc = sceDisplayWaitSetFrameBuf();
+    }
+    if (rc != 0) {
+        g.disp_latch_uncertain = true;
+        g.disp_front_held = true; /* the Set may have latched; retain both native buffers conservatively */
+        g.present_latched = false;
+        g.uncertain = true;
+        g.last_raw = rc;
+        g.last_step = NGR_STEP_FINISH;
+        out->latched = false;
+        out->display_uncertain = true;
+        out->display_front_held = true;
+        out->display_front_index = (g.disp_front >= 0) ? (uint32_t)g.disp_front : 0xFFFFFFFFu;
+        return NGR_STATE;
+    }
+    g.disp_front = g.disp_back;
+    g.disp_back = 1 - g.disp_front;
+    g.disp_front_held = true;
+    g.present_latched = true;
+    out->latched = true;
+    out->display_front_held = true;
+    out->display_front_index = (uint32_t)g.disp_front;
+    g.last_raw = 0;
+    g.last_step = NGR_STEP_NONE;
+    return NGR_OK;
+}
+
+NgrStatus ngr_present_copy_exact(const mhgu_nvn_scene_render_target *key, NgrPresentInfo *out) {
+    NgrStatus st, fin;
+
+    if (key == NULL || out == NULL) return NGR_INVALID;
+    *out = (NgrPresentInfo){0};
+    st = ngr_begin_present();
+    if (st != NGR_OK) return st;
+    st = ngr_present_impl(key, out);
+    if (st != NGR_OK) {
+        ngr_log("[ngr] present exact st=%d step=%d raw=0x%x copy=0x%llx latched=%u front=%u",
+                (int)st, (int)g.last_step, (unsigned)g.last_raw,
+                (unsigned long long)out->copy_seq, out->latched ? 1u : 0u,
+                out->display_front_held ? 1u : 0u);
+    } else {
+        ngr_log("[ngr] present exact copySeq=%llu source=%08x/%llu latched=1 front=%u",
+                (unsigned long long)out->copy_seq, (unsigned)out->source_writer_queue,
+                (unsigned long long)out->source_write_seq, out->display_front_index);
+    }
+    fin = ngr_finish_op(st);
+    return (st == NGR_OK) ? fin : st;
+}
+
 NgrStatus ngr_query(NgrInfo *out) {
     NgxInfo q;
     mhgu_aot_result r;
@@ -2757,6 +3185,16 @@ NgrStatus ngr_query(NgrInfo *out) {
     out->draw_draws = g.draw_draws;
     out->xyuv_ready = g.xyuv_ready;
     out->finish_count = g.finish_count;
+    out->present_copy_count = g.present_count;
+    out->last_present_copy_seq = g.last_present_copy_seq;
+    out->last_present_source_queue = g.last_present_source_queue;
+    out->last_present_source_seq = g.last_present_source_seq;
+    out->present_copy_finished = g.present_copy_finished;
+    out->present_latched = g.present_latched;
+    out->display_front_held = g.disp_front_held;
+    out->display_front_index = (g.disp_front >= 0) ? (uint32_t)g.disp_front : 0xFFFFFFFFu;
+    out->display_uncertain = g.disp_latch_uncertain || g.disp_rt_uncertain || g.disp_bind_unknown ||
+                             g.disp_surface_unknown[0] || g.disp_surface_unknown[1] || g.uncertain;
     out->last_clear_index = g.last_clear_index;
     out->last_format = g.last_format;
     out->last_width = g.last_width;
