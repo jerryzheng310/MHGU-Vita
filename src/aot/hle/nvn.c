@@ -7027,6 +7027,12 @@ typedef struct {
     uint32_t tex_count;
     mhgu_nvn_scene_draw_state state;
     uint32_t reserved;
+    uint64_t geom_offset, geom_bytes;  // owned geometry region offset within the header's geometry area, exact bytes
+    uint64_t geom_source_start;        // complete source VA copied for this Draw; trace identity only
+    uint32_t geom_stride, geom_off;
+    uint32_t geom_count, geom_first;
+    uint32_t geom_format, geom_mode;
+    uint32_t geom_owned;               // 1 only after the full source span copied; 0 means UNSUPPORTED
 } NvnSubDraw;
 
 // One executed scene action.  The fixed public snapshot is copied verbatim by the reader; rt_first/ubo_first
@@ -7050,7 +7056,9 @@ typedef struct {
     uint32_t rts_offset, rt_count;
     uint32_t ubos_offset, ubo_count;
     uint32_t ubo_bytes_offset, programs_offset;
-    uint32_t programs_count, sampler_count, reserved0;
+    uint32_t programs_count, sampler_count;
+    uint32_t geometry_offset, geometry_size;
+    uint32_t reserved0;
 } NvnSubHeader;
 
 typedef struct {
@@ -7077,6 +7085,8 @@ typedef struct {
     uint32_t ubo_bytes_cap, ubo_bytes_used;
     uint8_t *programs;
     uint32_t program_cap, program_used, program_count;
+    uint8_t *geom;
+    uint32_t geom_cap, geom_used;
     uint32_t draw_count, tex_count, sampler_count, action_count, rt_count, ubo_count;
     uint32_t handle_bytes;
 } NvnSubBuilder;
@@ -7128,8 +7138,9 @@ static mhgu_nvn_scene_texture g_decode_tex[NVN_TEX_BINDINGS];  // decode scratch
 static mhgu_nvn_scene_sampler_profile g_decode_sampler[NVN_TEX_BINDINGS];  // same ordinal as g_decode_tex
 
 typedef char nvn_scene_draw_state_size_matches[(sizeof(mhgu_nvn_scene_draw_state) == 124u) ? 1 : -1];
+typedef char nvn_scene_draw_geometry_info_size_matches[(sizeof(mhgu_nvn_scene_draw_geometry_info) == 48u) ? 1 : -1];
 typedef char nvn_sub_draw_size_matches[(sizeof(NvnSubDraw) % 8u) == 0u ? 1 : -1];
-typedef char nvn_sub_draw_exact_size_matches[(sizeof(NvnSubDraw) == 816u) ? 1 : -1];
+typedef char nvn_sub_draw_exact_size_matches[(sizeof(NvnSubDraw) == 872u) ? 1 : -1];
 typedef char nvn_sub_header_size_matches[(sizeof(NvnSubHeader) % 8u) == 0u ? 1 : -1];
 
 // Copy the current replay source state into the fixed per-Draw packet.  This is a value snapshot only: it does
@@ -7154,7 +7165,7 @@ typedef char nvn_sub_program_exact_size[(sizeof(mhgu_nvn_scene_program_stage) ==
 static uint64_t sub_temp_bytes_locked(const NvnSubBuilder *b) {
     return (uint64_t)b->draw_cap + (uint64_t)b->tex_cap + (uint64_t)b->sampler_cap +
            (uint64_t)b->action_cap + (uint64_t)b->rt_cap + (uint64_t)b->ubo_cap +
-           (uint64_t)b->ubo_bytes_cap + (uint64_t)b->program_cap;
+           (uint64_t)b->ubo_bytes_cap + (uint64_t)b->program_cap + (uint64_t)b->geom_cap;
 }
 
 static bool sub_budget_ok_locked(uint64_t temp_bytes, uint64_t handle_bytes) {
@@ -7240,6 +7251,10 @@ static bool sub_reserve_ubo_bytes_locked(NvnSubBuilder *b, uint32_t add) {
 
 static bool sub_reserve_programs_locked(NvnSubBuilder *b, uint32_t add) {
     return sub_reserve_bytes_locked(b, &b->programs, &b->program_cap, b->program_used, add);
+}
+
+static bool sub_reserve_geom_locked(NvnSubBuilder *b, uint32_t add) {
+    return sub_reserve_bytes_locked(b, &b->geom, &b->geom_cap, b->geom_used, add);
 }
 
 static bool sub_reserve_samplers_locked(NvnSubBuilder *b, uint32_t add) {
@@ -7525,6 +7540,117 @@ static bool decode_clear_action(NvnDecodeCtx *ctx, uint32_t kind, uint32_t index
     return sub_append_action_locked(ctx->builder, &a, &rt, 1u, NULL, 0u);
 }
 
+typedef enum {
+    NVN_GEOM_COPY_UNSUPPORTED = 0,
+    NVN_GEOM_COPY_OK = 1,
+    NVN_GEOM_COPY_FAIL = 2
+} NvnGeomCopyResult;
+
+static bool decode_geom_u64_add(uint64_t a, uint64_t b, uint64_t *out) {
+    if (a > UINT64_MAX - b) return false;
+    *out = a + b;
+    return true;
+}
+
+static bool decode_geom_u64_mul(uint64_t a, uint64_t b, uint64_t *out) {
+    if (a != 0u && b > UINT64_MAX / a) return false;
+    *out = a * b;
+    return true;
+}
+
+// The frozen geometry subset needs exactly the execution-time VS/FS pair and nothing else.  This is the same
+// source profile flag the action snapshot publishes; it is source identity only and carries no native readiness.
+static bool decode_geom_stage_is_xyuv(const NvnReplayState *s, uint32_t stage) {
+    uint32_t ref = s->program[stage];
+    uint32_t handle = s->program_handle[stage];
+    uint64_t id = s->program_id[stage];
+    NvnProgram *p;
+    const NvnProgramStage *src;
+
+    if (ref == 0u || handle == 0u || id == 0u) return false;
+    p = prog_of(handle);
+    if (p == NULL || !p->used || p->guest != ref || p->id != id) return false;
+    if (p->source_metadata_accepted == 0u) return false;
+    if ((p->stage_mask & (1u << stage)) == 0u) return false;
+    src = &p->stages[stage];
+    if (src->stage != stage || src->header_bytes != NVN_PROGRAM_HEADER_BYTES) return false;
+    return src->known_xyuv_profile;
+}
+
+static bool decode_geom_profile_is_xyuv_pair(const NvnReplayState *s) {
+    if (!decode_geom_stage_is_xyuv(s, 0u) || !decode_geom_stage_is_xyuv(s, 1u)) return false;
+    for (uint32_t stage = 2u; stage < NVN_PROG_STAGES; stage++)
+        if (s->program[stage] != 0u) return false;
+    return true;
+}
+
+// Freeze only the source bytes the Draw actually addresses.  A profile/format/index/stride/mode outside the
+// subset is UNSUPPORTED and keeps the generic Draw metadata without an owned span.  Once the subset is proven,
+// any overflow, out-of-VB range, unreadable span, oversized span or allocator failure fails the whole submission.
+static NvnGeomCopyResult decode_draw_geometry_locked(NvnDecodeCtx *ctx, bool indexed, const NvnCmdRec *rec,
+                                                     NvnSubDraw *d) {
+    const NvnReplayState *s = ctx->state;
+    uint32_t mode, count, first, word, format, stream;
+    int32_t offset;
+    uint64_t stride, source_start, source_end, vb_end, first_bytes, tail, bytes;
+    mhgu_aot_result rr;
+    uint32_t geom_at;
+
+    if (indexed) return NVN_GEOM_COPY_UNSUPPORTED;
+    mode = (uint32_t)rec->x[0];
+    count = (uint32_t)rec->x[2];
+    first = (uint32_t)rec->x[1];
+    if ((mode != 4u && mode != 5u) || count == 0u || count > 65535u)
+        return NVN_GEOM_COPY_UNSUPPORTED;
+    if (!decode_geom_profile_is_xyuv_pair(s)) return NVN_GEOM_COPY_UNSUPPORTED;
+    if (s->attribs == 0u || s->stream_count == 0u || s->streams == 0u)
+        return NVN_GEOM_COPY_UNSUPPORTED;
+    word = s->attrib[0];
+    format = word & 0xffu;
+    stream = (word >> 8) & 0x1fu;
+    offset = ((int32_t)word) >> 13;
+    if (format != 0x2Eu || stream != 0u || offset < 0 || offset > 65535)
+        return NVN_GEOM_COPY_UNSUPPORTED;
+    stride = s->stream[0].stride;
+    if (stride == 0u || stride > 65535u || s->stream[0].divisor != 0u ||
+        stride < (uint64_t)offset + 16u)
+        return NVN_GEOM_COPY_UNSUPPORTED;
+    if (!s->vb[0].resolved || s->vb[0].address == 0u || s->vb[0].size == 0u ||
+        s->vb[0].address > UINT32_MAX || s->vb[0].size > UINT32_MAX)
+        return NVN_GEOM_COPY_UNSUPPORTED;
+    if (!decode_geom_u64_mul((uint64_t)first, stride, &first_bytes) ||
+        !decode_geom_u64_add(s->vb[0].address, first_bytes, &source_start) ||
+        !decode_geom_u64_mul((uint64_t)(count - 1u), stride, &tail) ||
+        !decode_geom_u64_add(tail, (uint64_t)offset + 16u, &bytes) ||
+        !decode_geom_u64_add(source_start, bytes, &source_end) ||
+        !decode_geom_u64_add(s->vb[0].address, s->vb[0].size, &vb_end))
+        return NVN_GEOM_COPY_FAIL;
+    if (bytes == 0u || bytes > MHGU_NVN_SCENE_SUBMISSION_MAX_BYTES || bytes > UINT32_MAX)
+        return NVN_GEOM_COPY_FAIL;
+    if (source_start < s->vb[0].address || source_end < source_start || source_end > vb_end ||
+        source_start > UINT32_MAX || source_end > MHGU_AOT_GUEST_LIMIT)
+        return NVN_GEOM_COPY_FAIL;
+    if (!guest_span((uint32_t)source_start, (uint32_t)bytes, MHGU_AOT_PERM_R))
+        return NVN_GEOM_COPY_FAIL;
+    geom_at = ctx->builder->geom_used;
+    if (!sub_reserve_geom_locked(ctx->builder, (uint32_t)bytes)) return NVN_GEOM_COPY_FAIL;
+    rr = mhgu_aot_read((uint32_t)source_start, (uint32_t)bytes, ctx->builder->geom + geom_at);
+    if (rr.status != MHGU_AOT_OK || rr.bytes_completed != (uint32_t)bytes)
+        return NVN_GEOM_COPY_FAIL;
+    ctx->builder->geom_used += (uint32_t)bytes;
+    d->geom_offset = geom_at;
+    d->geom_bytes = (uint32_t)bytes;
+    d->geom_source_start = source_start;
+    d->geom_stride = (uint32_t)stride;
+    d->geom_off = (uint32_t)offset;
+    d->geom_count = count;
+    d->geom_first = first;
+    d->geom_format = format;
+    d->geom_mode = mode;
+    d->geom_owned = 1u;
+    return NVN_GEOM_COPY_OK;
+}
+
 static bool decode_draw(NvnDecodeCtx *ctx, bool indexed, const NvnCmdRec *rec) {
     NvnSubDraw d;
     mhgu_nvn_scene_vertex_state v;
@@ -7593,6 +7719,10 @@ static bool decode_draw(NvnDecodeCtx *ctx, bool indexed, const NvnCmdRec *rec) {
     state_snapshot(ctx->state, &d.state);
     d.source_handle = ctx->top_handle;
     d.source_index = ctx->top_index;
+    {
+        NvnGeomCopyResult geom = decode_draw_geometry_locked(ctx, indexed, rec, &d);
+        if (geom == NVN_GEOM_COPY_FAIL) return false;
+    }
     ordinal = ctx->builder->draw_count;
     if (!sub_append_draw_locked(ctx->builder, &d, g_decode_tex, g_decode_sampler, texn)) return false;
     return decode_draw_action(ctx, ordinal);
@@ -7921,6 +8051,7 @@ static void sub_builder_free(NvnSubBuilder *b) {
     free(b->ubos);
     free(b->ubo_bytes);
     free(b->programs);
+    free(b->geom);
     memset(b, 0, sizeof *b);
 }
 
@@ -7991,7 +8122,7 @@ mhgu_nvn_scene_status mhgu_nvn_scene_decode_submission(uint32_t queue_guest, uin
     if (seq == UINT64_MAX) goto fail;
     {
         uint64_t draws_offset, textures_offset, samplers_offset, actions_offset, rts_offset, ubos_offset;
-        uint64_t ubo_bytes_offset, programs_offset, budget_total;
+        uint64_t ubo_bytes_offset, programs_offset, geometry_offset, budget_total;
         NvnSubHeader *h;
 
         if (!sub_align8_u64((uint64_t)sizeof(NvnSubHeader), &draws_offset)) goto fail;
@@ -8002,7 +8133,8 @@ mhgu_nvn_scene_status mhgu_nvn_scene_decode_submission(uint32_t queue_guest, uin
         if (!sub_next_offset(rts_offset, b.rt_used, &ubos_offset)) goto fail;
         if (!sub_next_offset(ubos_offset, b.ubo_used, &ubo_bytes_offset)) goto fail;
         if (!sub_next_offset(ubo_bytes_offset, b.ubo_bytes_used, &programs_offset)) goto fail;
-        if (!sub_add_u64(programs_offset, b.program_used, &final_bytes)) goto fail;
+        if (!sub_next_offset(programs_offset, b.program_used, &geometry_offset)) goto fail;
+        if (!sub_add_u64(geometry_offset, b.geom_used, &final_bytes)) goto fail;
         if (final_bytes > MHGU_NVN_SCENE_SUBMISSION_MAX_BYTES || final_bytes > UINT32_MAX) goto fail;
         if (!sub_add_u64(sub_temp_bytes_locked(&b), final_bytes, &budget_total)) goto fail;
         if (!sub_budget_ok_locked(budget_total, b.handle_bytes)) goto fail;
@@ -8032,6 +8164,8 @@ mhgu_nvn_scene_status mhgu_nvn_scene_decode_submission(uint32_t queue_guest, uin
         h->programs_offset = (uint32_t)programs_offset;
         h->programs_count = b.program_count;
         h->sampler_count = b.sampler_count;
+        h->geometry_offset = (uint32_t)geometry_offset;
+        h->geometry_size = b.geom_used;
         h->reserved0 = 0u;
         if (b.draw_used != 0u) memcpy(block + draws_offset, b.draws, b.draw_used);
         if (b.tex_used != 0u) memcpy(block + textures_offset, b.texs, b.tex_used);
@@ -8041,6 +8175,7 @@ mhgu_nvn_scene_status mhgu_nvn_scene_decode_submission(uint32_t queue_guest, uin
         if (b.ubo_used != 0u) memcpy(block + ubos_offset, b.ubos, b.ubo_used);
         if (b.ubo_bytes_used != 0u) memcpy(block + ubo_bytes_offset, b.ubo_bytes, b.ubo_bytes_used);
         if (b.program_used != 0u) memcpy(block + programs_offset, b.programs, b.program_used);
+        if (b.geom_used != 0u) memcpy(block + geometry_offset, b.geom, b.geom_used);
     }
     {
         uint32_t slot = (uint32_t)((seq - 1u) % MHGU_NVN_SCENE_SUBMISSION_SLOTS);
@@ -8242,6 +8377,8 @@ static bool sub_action_layout_ok_locked(const NvnSubSlot *s, const NvnSubHeader 
 
     if (!sub_offset_in_block(bytes, h->draws_offset, (uint64_t)h->info.draw_count * sizeof(NvnSubDraw)))
         return false;
+    if (!sub_offset_in_block(bytes, h->geometry_offset, (uint64_t)h->geometry_size))
+        return false;
     if (!sub_offset_in_block(bytes, h->textures_offset,
                              (uint64_t)h->info.texture_count * sizeof(mhgu_nvn_scene_texture)))
         return false;
@@ -8272,6 +8409,88 @@ static bool sub_action_layout_ok_locked(const NvnSubSlot *s, const NvnSubHeader 
         return false;
     if (a->program_count != 0u && a->pub.kind != NVN_ACTION_DRAW) return false;
     return true;
+}
+
+mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_draw_geometry(
+    uint64_t submission_seq, uint32_t draw_ordinal, mhgu_nvn_scene_draw_geometry_info *info_out,
+    void *dst, uint64_t capacity, uint64_t *required_out) {
+    mhgu_nvn_scene_status status;
+    NvnSubSlot *s;
+    NvnSubHeader *h;
+    NvnSubDraw *d;
+    mhgu_nvn_scene_draw_geometry_info info;
+    uint64_t source_end, expected, tail;
+    const uint8_t *geom;
+
+    if (info_out == NULL || required_out == NULL) return MHGU_NVN_SCENE_INVALID;
+    *required_out = 0u;
+    pthread_mutex_lock(&g_lock);
+    if (!sub_seq_status_locked(submission_seq, &status)) {
+        pthread_mutex_unlock(&g_lock);
+        return status;
+    }
+    s = sub_slot_locked(submission_seq);
+    if (s == NULL) {
+        pthread_mutex_unlock(&g_lock);
+        return MHGU_NVN_SCENE_INVALID;
+    }
+    h = (NvnSubHeader *)s->block;
+    if (draw_ordinal >= h->info.draw_count ||
+        !sub_offset_in_block(s->bytes, h->draws_offset,
+                             (uint64_t)h->info.draw_count * sizeof(NvnSubDraw)) ||
+        !sub_offset_in_block(s->bytes, h->geometry_offset, h->geometry_size)) {
+        pthread_mutex_unlock(&g_lock);
+        return MHGU_NVN_SCENE_INVALID;
+    }
+    d = (NvnSubDraw *)(s->block + h->draws_offset) + draw_ordinal;
+    if (d->geom_owned == 0u) {
+        pthread_mutex_unlock(&g_lock);
+        return MHGU_NVN_SCENE_UNSUPPORTED;
+    }
+    if (d->geom_owned != 1u || d->geom_count == 0u || d->geom_count > 65535u ||
+        d->geom_stride == 0u || d->geom_stride > 65535u || d->geom_off > 65535u ||
+        d->geom_stride < (uint64_t)d->geom_off + 16u || d->geom_format != 0x2Eu ||
+        (d->geom_mode != 4u && d->geom_mode != 5u) ||
+        d->geom_offset > h->geometry_size ||
+        d->geom_bytes > h->geometry_size - d->geom_offset ||
+        d->geom_bytes == 0u || d->geom_bytes > MHGU_NVN_SCENE_SUBMISSION_MAX_BYTES ||
+        d->geom_source_start == 0u || d->geom_source_start > UINT32_MAX) {
+        pthread_mutex_unlock(&g_lock);
+        return MHGU_NVN_SCENE_INVALID;
+    }
+    if (!decode_geom_u64_mul((uint64_t)(d->geom_count - 1u), (uint64_t)d->geom_stride, &tail) ||
+        !decode_geom_u64_add(tail, (uint64_t)d->geom_off + 16u, &expected) ||
+        expected != d->geom_bytes ||
+        !decode_geom_u64_add(d->geom_source_start, d->geom_bytes, &source_end) ||
+        source_end > MHGU_AOT_GUEST_LIMIT) {
+        pthread_mutex_unlock(&g_lock);
+        return MHGU_NVN_SCENE_INVALID;
+    }
+    *required_out = d->geom_bytes;
+    if (capacity < d->geom_bytes) {
+        pthread_mutex_unlock(&g_lock);
+        return MHGU_NVN_SCENE_CAPACITY;
+    }
+    if (dst == NULL) {
+        *required_out = 0u;
+        pthread_mutex_unlock(&g_lock);
+        return MHGU_NVN_SCENE_INVALID;
+    }
+    info.source_start = d->geom_source_start;
+    info.bytes = d->geom_bytes;
+    info.stride = d->geom_stride;
+    info.offset = d->geom_off;
+    info.count = d->geom_count;
+    info.first = d->geom_first;
+    info.format = d->geom_format;
+    info.mode = d->geom_mode;
+    info.owned = d->geom_owned;
+    info.reserved = 0u;
+    geom = s->block + h->geometry_offset + d->geom_offset;
+    memcpy(dst, geom, (size_t)d->geom_bytes);
+    *info_out = info;
+    pthread_mutex_unlock(&g_lock);
+    return MHGU_NVN_SCENE_OK;
 }
 
 mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_action_count(uint64_t submission_seq,

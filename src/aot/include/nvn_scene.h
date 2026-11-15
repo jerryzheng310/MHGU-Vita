@@ -85,6 +85,21 @@ typedef struct {
     mhgu_nvn_scene_vertex_buffer vb[16];
 } mhgu_nvn_scene_vertex_state;
 
+// One source-vertex geometry span frozen at submission execution for the supported XYUV DrawArrays subset.  Only
+// the bytes the Draw actually addresses are owned: [source_start, source_start+bytes), including any interleaved
+// stride padding; this is not the whole vertex buffer and no byte is transformed.  source_start is a complete
+// 64-bit source VA kept as trace identity only and must not be dereferenced.  `owned` is 1 only when the full
+// span was copied with bytes_completed == bytes; a Draw outside the subset has no owned span and its reader
+// returns MHGU_NVN_SCENE_UNSUPPORTED rather than an empty success.  This record is 48 bytes on the 32-bit target.
+typedef struct {
+    uint64_t source_start;
+    uint64_t bytes;
+    uint32_t stride, offset;
+    uint32_t count, first;
+    uint32_t format, mode;
+    uint32_t owned, reserved;
+} mhgu_nvn_scene_draw_geometry_info;
+
 // One fixed, execution-time snapshot of the six source fixed-function state objects bound to a Draw.  The bytes
 // are copied verbatim at decode time; no enum, blend factor, compare function or GXM mapping is normalized here.
 // valid_mask records only state that an actual Bind*/SetDepthRange(s) command executed: bits 0..7 are the eight
@@ -290,6 +305,16 @@ mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_draw(
     uint64_t submission_seq, uint32_t draw_ordinal, mhgu_nvn_scene_draw *summary_out,
     mhgu_nvn_scene_vertex_state *vertex_out, mhgu_nvn_scene_texture *textures_out, uint32_t capacity,
     uint32_t *required_out);
+
+// Copies the owned source-vertex span of one submission Draw.  info_out and required_out are required; dst may
+// be NULL only when capacity is 0 (query).  The sequence/slot stamp, Draw ordinal and every stored offset are
+// checked under the same lock as the copy, from the immutable published block only; no guest memory is read.
+// On CAPACITY only required_out (the exact byte count) is written.  A Draw whose profile/index/format/stride/
+// mode/count was outside the frozen subset is UNSUPPORTED with required_out 0 and no info/bytes written; it is
+// never reported as an empty OK.  On other failures nothing but required_out=0 is written.
+mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_draw_geometry(
+    uint64_t submission_seq, uint32_t draw_ordinal, mhgu_nvn_scene_draw_geometry_info *info_out,
+    void *dst, uint64_t capacity, uint64_t *required_out);
 
 // Reads the fixed source-state snapshot of one submission Draw.  OK with valid_mask 0 is an honest "no explicit
 // state bound"; it is not a disabled/default claim and does not enable a native Draw.  The sequence/lock rules
