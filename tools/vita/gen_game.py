@@ -169,6 +169,7 @@ NATIVE_SRCS = ('src/platform/vita/aot_memory.c', 'src/platform/vita/native_mutex
                'src/aot/hle/fs_mount.c',
                'src/aot/hle/libc.c', 'src/aot/hle/abort.c', 'src/aot/hle/input.c',
                'src/aot/hle/movie.c',
+               'src/aot/hle/audio.c',
                'src/aot/hle/nvn.c',
                'src/aot/hle/lm.c',
                'src/aot/hle/am.c', 'src/aot/hle/misc.c',
@@ -209,6 +210,7 @@ NATIVE_STRICT = ('src/platform/vita/aot_memory.c', 'src/platform/vita/native_gxm
                  'src/aot/hle/fs_mount.c',
                  'src/aot/hle/libc.c', 'src/aot/hle/abort.c', 'src/aot/hle/input.c',
                  'src/aot/hle/movie.c',
+                 'src/aot/hle/audio.c',
                  'src/aot/hle/nvn.c',
                  'src/aot/hle/lm.c',
                  'src/aot/hle/am.c', 'src/aot/hle/misc.c',
@@ -283,7 +285,7 @@ LINK_EXPLICIT_STUBS = ('libSceSysmem_stub.a', 'libSceLibKernel_stub.a', 'libSceG
                        'libSceKernelThreadMgr_stub.a', 'libSceIofilemgr_stub.a',
                        'libSceRtc_stub.a', 'libSceAppUtil_stub.a', 'libSceCtrl_stub.a',
                        'libSceVideodec_stub.a',
-                       'libSceDisplay_stub.a', 'libSceAudiodec_stub.a')
+                       'libSceDisplay_stub.a', 'libSceAudiodec_stub.a', 'libSceAudio_stub.a')
 LINK_AUTO_STUBS = ('libSceRtc_stub.a', 'libSceSysmem_stub.a', 'libSceKernelThreadMgr_stub.a',
                    'libSceKernelModulemgr_stub.a', 'libSceIofilemgr_stub.a',
                    'libSceProcessmgr_stub.a', 'libSceLibKernel_stub.a', 'libSceNet_stub.a',
@@ -806,7 +808,7 @@ def stage_archive(a: argparse.Namespace) -> None:
                               'loader.c': 1, 'gamelib_static.c': 1, 'platform_vita.c': 1,
                               'kernel.c': 1, 'boot.c': 1, 'dispatch.c': 1, 'simd_int.c': 1, 'neon.c': 1,
                               'ipc.c': 1, 'time.c': 1, 'fs.c': 1, 'etc1_store.c': 1, 'libc.c': 1,
-                              'abort.c': 1, 'input.c': 1, 'movie.c': 1, 'lm.c': 1, 'am.c': 1, 'misc.c': 1, 'trace.c': 1},
+                              'abort.c': 1, 'input.c': 1, 'audio.c': 1, 'movie.c': 1, 'lm.c': 1, 'am.c': 1, 'misc.c': 1, 'trace.c': 1},
         'native_sources': list(NATIVE_SRCS),
         'native_source_sha256': {rel_src: sha256_file(native_path(rel_src)) for rel_src in NATIVE_SRCS},
         'native_strict_sources': list(NATIVE_STRICT),
