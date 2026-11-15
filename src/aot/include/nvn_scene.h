@@ -308,13 +308,39 @@ typedef struct {
     uint64_t bytes;
 } mhgu_nvn_scene_uniform;
 
+// One frozen source-stage snapshot carried by an action.  `code_addr` is the complete 64-bit source GPU
+// address and `control_va` is the complete 32-bit guest VA; neither is dereferenceable by the reader and
+// neither is a copy of shader code.  `header_sha256` covers exactly the 0x80-byte marker+SPH header only.  It
+// is an identity hint, not a full shader-code hash and not the PMF per-shader hash.  `flags` keeps source
+// acceptance separate from native readiness: MHGU_NVN_SCENE_PROGRAM_NATIVE_PIPELINE_READY is never set by this
+// slice, and SetShaders returning true means only that the source metadata was accepted.
+#define MHGU_NVN_SCENE_PROGRAM_HEADER_BYTES 0x80u
+#define MHGU_NVN_SCENE_PROGRAM_SOURCE_ACCEPTED 0x1u
+#define MHGU_NVN_SCENE_PROGRAM_NATIVE_GXP_REQUIRED 0x2u
+#define MHGU_NVN_SCENE_PROGRAM_NATIVE_PIPELINE_READY 0x4u  /* never set in this slice */
+#define MHGU_NVN_SCENE_PROGRAM_CONSTANT_SPAN_VALID 0x8u    /* capture-time readability only, no byte copied */
+
+typedef struct {
+    uint64_t code_addr;
+    uint64_t program_id;
+    uint64_t source_epoch;
+    uint32_t control_va;
+    uint32_t const_offset;
+    uint32_t const_size;
+    uint32_t stage;
+    uint32_t header_bytes;
+    uint32_t flags;
+    uint8_t header_sha256[32];
+} mhgu_nvn_scene_program_stage;
+
 // One executed scene action.  `draw_ordinal` is meaningful only for MHGU_NVN_SCENE_ACTION_DRAW and indexes
 // mhgu_nvn_scene_read_submission_draw.  `target_count`/`uniform_count` size the compact arrays returned by the
 // readers below.  `source_handle`/`source_index` are the top-level submitted 8-byte handle and its index (also
 // for callee actions); `source_address` is the guest address of the actual CmdRec and `source_depth` is its CALL
 // depth.  Program refs are the raw guest program identities (0 = no binding for that stage) and program_mask is
-// the mask the guest passed to BindProgram; no host program lifetime or monotonic id is invented.
-// viewport/scissor are index 0 with their "set" flags.  Clear actions use clear_index/clear_mask/clear_mode
+// the mask the guest passed to BindProgram; this struct does not carry host lifetime.  The additive program
+// reader below returns the frozen lifetime/source snapshot without changing these fields or making them
+// dereferenceable.  viewport/scissor are index 0 with their "set" flags.  Clear actions use clear_index/clear_mask/clear_mode
 // (0 float, 1 int, 2 uint), the four raw colour words, and the raw float depth bits plus its masks; a Draw
 // action leaves those fields zero and carries a draw ordinal instead.
 typedef struct {
@@ -343,6 +369,15 @@ mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_action_count(uint64_t submi
 mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_action(
     uint64_t submission_seq, uint32_t action_ordinal, mhgu_nvn_scene_action *out,
     mhgu_nvn_scene_render_target *targets_out, uint32_t capacity, uint32_t *required_out);
+
+// Reads one active source stage frozen with a Draw action.  The copy comes only from the owned submission
+// block: code_addr/control_va are identities, not pointers, and no guest memory is read.  A stage with no bound
+// source program returns MHGU_NVN_SCENE_UNSUPPORTED; no other stage's snapshot is substituted.  The returned
+// flags never claim native readiness; a native GXM consumer that cannot prove native GXP must reject the whole
+// submission and must not signal a fence or present.
+mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_action_program(
+    uint64_t submission_seq, uint32_t action_ordinal, uint32_t stage,
+    mhgu_nvn_scene_program_stage *out);
 
 // Reads the action's compact active uniform descriptors.  On CAPACITY only required_out is written; on success
 // the descriptors are copied.  Membership is exactly the (stage,slot) set the Draw saw.

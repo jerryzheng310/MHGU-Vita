@@ -23,7 +23,7 @@
 //     guest's object this file ever touches.
 //   * The state lives in the fixed static tables below, one per kind, never grown and never malloc'd:
 //     device 1, memory pool 64, buffer 256, texture 1024, texture pool 16 with 2048 registrations, window 4,
-//     sync 64, command buffer 8.  A full table is
+//     sync 64, command buffer 8, program 8192.  A full table is
 //     a logged failure and an honest 0 for the NVNboolean-returning Initialize, not an overrun.
 //   * A handle that does not validate (kind mismatch, slot past the table, slot not in use, or a value that is
 //     not the handle that slot was given) is a logged failure: the call is counted, nothing is dereferenced,
@@ -63,6 +63,7 @@
 #include <pthread.h>
 #include <string.h>
 
+#include "../../runtime/sha256.h"
 #include "hle.h"
 #include "nvn_scene.h"
 
@@ -86,6 +87,7 @@ void nvn_report(void);
 #define NVN_KIND_SYNC 6u
 #define NVN_KIND_CMDBUF 7u
 #define NVN_KIND_TEXPOOL 8u  // descriptor identity: never a GPU address, a host pointer or a descriptor read
+#define NVN_KIND_PROGRAM 9u  // opaque program lifetime; never a host pointer or a shader-code address
 
 #define NVN_MAX_DEVICES 1u     // NVN has exactly one device, so one record, and a second Initialize is a re-init
 #define NVN_MAX_POOLS 64u
@@ -96,6 +98,7 @@ void nvn_report(void);
 #define NVN_MAX_CMDBUFS 8u
 #define NVN_MAX_TEXPOOLS 16u
 #define NVN_MAX_TEXREGS 2048u  // the whole registration table; a full table is a failure, never a fake binding
+#define NVN_MAX_PROGRAMS 8192u  // local preload policy, not an SDK limit; fixed BSS, never malloc'd per program
 #define NVN_MAX_VSTREAMS 16u  // NVN's vertex stream bound; a bind past it is refused and logged
 #define NVN_MAX_WINDOW_TEX 8u
 #define NVN_TEX_STAGES 6u  // reference exec.c:695 tex[6][32]; this is the array's first index, not a stage mask
@@ -103,6 +106,7 @@ void nvn_report(void);
 #define NVN_TEX_BINDINGS (NVN_TEX_STAGES * NVN_TEX_SLOTS)  // all 192 (stage, slot) bindings, never 16/32-truncated
 #define NVN_DRAW_RING 64u  // the last draws kept for the record; the log prints 1 and every 1000th instead
 #define NVN_PROG_STAGES MHGU_NVN_SCENE_PIPELINE_STAGES  // per-stage program refs; a mask is 1u << stage
+#define NVN_PROGRAM_HEADER_BYTES 0x80u  // 0x30 marker + 0x50 SPH, the only source header bytes read here
 #define NVN_UBO_STAGES MHGU_NVN_SCENE_UNIFORM_STAGES    // reference exec.c:694 ubuf[6][18]
 #define NVN_UBO_SLOTS MHGU_NVN_SCENE_UNIFORM_SLOTS      // slot 0..17, not a program stage mask
 #define NVN_RT_COLORS MHGU_NVN_SCENE_RT_COLORS
@@ -253,6 +257,31 @@ typedef struct {
     uint32_t increments;  // nvnSyncIncrement calls; nothing outside this file ever waits on them
     uint32_t waits;       // nvnSyncWait calls
 } NvnSync;
+
+// One source-stage record in a host NvnProgram.  code_addr is the complete 64-bit address from NVNshaderData;
+// control_va is the complete 32-bit guest VA.  header_sha256 covers exactly NVN_PROGRAM_HEADER_BYTES bytes and
+// is an identity hint only, never a claim about the remaining shader code.  constant_span_valid records only
+// whether the raw constant range was readable at SetShaders; no constant byte is copied here.
+typedef struct {
+    uint64_t code_addr;
+    uint32_t control_va;
+    uint32_t const_offset, const_size;
+    uint32_t stage;
+    uint32_t header_bytes;
+    uint32_t constant_span_valid;
+    uint8_t header_sha256[GR_SHA256_BYTES];
+} NvnProgramStage;
+
+typedef struct {
+    bool used;
+    uint32_t handle, guest;
+    uint64_t id;
+    uint64_t source_epoch;  // content generation; lifetime id above distinguishes reinit
+    NvnProgramStage stages[NVN_PROG_STAGES];
+    uint32_t stage_mask;
+    uint32_t stage_count;
+    uint32_t source_metadata_accepted;
+} NvnProgram;
 
 // One slot of the reference's tex[6][32].  `handle` is the complete opaque 64-bit NVNtextureHandle exactly as
 // bound; 0 means only this slot is unbound.  The fields below it are derived from the CURRENT texture pool and
@@ -613,12 +642,14 @@ typedef enum {
     FAM_WINDOW,
     FAM_SYNC,
     FAM_CMDBUF,
+    FAM_PROGRAM,
     FAM_DRAW,
     FAM_COUNT
 } NvnFamily;
 
 static const char *const g_family_name[FAM_COUNT] = {
-    "bind", "device", "memory pool", "buffer", "texture", "window", "sync", "command buffer", "draw",
+    "bind", "device", "memory pool", "buffer", "texture", "window", "sync", "command buffer", "program",
+    "draw",
 };
 static uint32_t g_family_calls[FAM_COUNT];
 static uint32_t g_unimpl_calls;    // calls that landed on the shared stub (exact)
@@ -1534,6 +1565,233 @@ HLE_FUNC("nvnTexturePoolGetSize", nvn_texture_pool_get_size) {
     if (first)
         LOG("[nvn] nvnTexturePoolGetSize(%08x) -> %u descriptor id(s)\n", (unsigned)guest, (unsigned)answer);
     RET(answer);
+}
+
+// ---- programs -------------------------------------------------------------------------------------------
+// The host program is a fixed BSS record; the guest NVNprogram holds only its opaque handle at +0.  The id is a
+// lifetime identity, while source_epoch advances only when SetShaders replaces the source array.  A command
+// record stores handle+id, so a later reinit cannot revive an old binding; it stores no source_epoch, because
+// the execution-time decoder must freeze the source content current when the draw is submitted.
+static NvnProgram g_programs[NVN_MAX_PROGRAMS];
+
+static NvnProgram *prog_of(uint32_t handle) {
+    uint32_t slot = (handle & NVN_SLOT_MASK) - 1u;
+    if ((handle >> NVN_KIND_SHIFT) != NVN_KIND_PROGRAM || slot >= NVN_MAX_PROGRAMS) return NULL;
+    return g_programs[slot].used && g_programs[slot].handle == handle ? &g_programs[slot] : NULL;
+}
+
+// Claim the slot already owned by this guest object, else a free slot.  A new lifetime gets a fresh monotonic
+// id and zero source state.  Called only with g_lock held.
+static NvnProgram *program_claim_locked(uint32_t guest) {
+    NvnProgram *p = NULL;
+    if (g_next_id == UINT64_MAX) return NULL;  // never wrap a lifetime id
+    for (uint32_t i = 0; i < NVN_MAX_PROGRAMS; i++) {
+        if (g_programs[i].used && g_programs[i].guest == guest) {
+            p = &g_programs[i];
+            break;
+        }
+        if (p == NULL && !g_programs[i].used) p = &g_programs[i];
+    }
+    if (p == NULL) return NULL;
+    memset(p, 0, sizeof *p);
+    p->used = true;
+    p->handle = NVN_HANDLE(NVN_KIND_PROGRAM, (uint32_t)(p - g_programs));
+    p->guest = guest;
+    p->id = g_next_id++;
+    return p;
+}
+
+// Read and validate one source stage from the guest descriptor/header/control.  Only the baseline-proven
+// subset is accepted: marker 0x12345678, SPH0 at +0x30, the baseline stage codes, and control fields at
+// +0x6FC/+0x700.  No opcode is scanned, no code length is inferred, and no Nvidia code is decoded.
+static bool program_read_stage(uint64_t code_addr, uint32_t control, NvnProgramStage *out,
+                               uint32_t *stage_out) {
+    uint8_t header[NVN_PROGRAM_HEADER_BYTES];
+    uint32_t marker, sph0, code, stage_code, ctl[2];
+    NvnProgramStage st;
+    uint64_t cstart, cend;
+    mhgu_aot_result rr;
+
+    if (code_addr == 0u || code_addr > (uint64_t)UINT32_MAX || control == 0u) return false;
+    code = (uint32_t)code_addr;
+    if (!guest_span(code, (uint32_t)sizeof header, MHGU_AOT_PERM_R)) return false;
+    rr = mhgu_aot_read(code, (uint32_t)sizeof header, header);
+    if (rr.status != MHGU_AOT_OK) return false;
+    memcpy(&marker, header, sizeof marker);
+    if (marker != 0x12345678u) return false;
+    memcpy(&sph0, header + 0x30u, sizeof sph0);
+    stage_code = (sph0 >> 10) & 0xfu;
+    switch (stage_code) {
+    case 1u: *stage_out = 0u; break;  // vertex
+    case 5u: *stage_out = 1u; break;  // fragment
+    case 4u: *stage_out = 2u; break;  // geometry
+    case 2u: *stage_out = 3u; break;  // tess control
+    case 3u: *stage_out = 4u; break;  // tess eval
+    default: return false;             // no unproven compute/default fallback
+    }
+    if (control > UINT32_MAX - 0x704u || !guest_span(control, 0x704u, MHGU_AOT_PERM_R)) return false;
+    rr = mhgu_aot_read(control + 0x6FCu, 8u, ctl);
+    if (rr.status != MHGU_AOT_OK) return false;
+    memset(&st, 0, sizeof st);
+    st.code_addr = code_addr;
+    st.control_va = control;
+    st.const_size = ctl[0];
+    st.const_offset = ctl[1];
+    st.stage = *stage_out;
+    st.header_bytes = NVN_PROGRAM_HEADER_BYTES;
+    st.constant_span_valid = st.const_size == 0u ? 1u : 0u;
+    if (st.const_size != 0u) {
+        cstart = (uint64_t)code + (uint64_t)st.const_offset;
+        cend = cstart + (uint64_t)st.const_size;
+        if (cend < cstart) return false;
+        if (cstart <= (uint64_t)UINT32_MAX && guest_span((uint32_t)cstart, st.const_size, MHGU_AOT_PERM_R))
+            st.constant_span_valid = 1u;
+    }
+    {
+        gr_sha256_ctx sha;
+        gr_sha256_init(&sha);
+        gr_sha256_update(&sha, header, sizeof header);
+        gr_sha256_final(&sha, st.header_sha256);
+    }
+    *out = st;
+    return true;
+}
+
+// Read the complete descriptor array before touching the program.  The base stride is 16 for NVNshaderData and
+// 24 for NVNshaderDataExt; only +0 (u64 data) and +8 (u32 control) are consumed.  The Ext +16 debug field is not
+// read and is not a flag.  A bad descriptor leaves every old stage untouched.
+static void program_set_shaders_common(Cpu *c, uint32_t stride) {
+    uint32_t guest = ARG(0), data = ARG(2), handle = 0u;
+    int32_t n = (int32_t)ARG(1);
+    NvnProgramStage tmp[NVN_PROG_STAGES];
+    uint32_t stage_count = 0u, seen = 0u;
+    uint64_t program_id = 0u;
+    NvnProgram *p;
+    bool ok = false;
+    bool first = NVN_ONCE();
+
+    memset(tmp, 0, sizeof tmp);
+    if (guest == 0u || n < 0 || n > (int32_t)NVN_PROG_STAGES) goto done;
+    if (n != 0) {
+        uint64_t bytes = (uint64_t)(uint32_t)n * (uint64_t)stride;
+        if (data == 0u || bytes > (uint64_t)UINT32_MAX ||
+            !guest_span(data, (uint32_t)bytes, MHGU_AOT_PERM_R))
+            goto done;
+    }
+    if (!guest_u32(guest, &handle)) goto done;
+    pthread_mutex_lock(&g_lock);
+    p = prog_of(handle);
+    if (p == NULL || !p->used || p->guest != guest) {
+        pthread_mutex_unlock(&g_lock);
+        goto done;
+    }
+    program_id = p->id;
+    pthread_mutex_unlock(&g_lock);
+    for (int32_t i = 0; i < n; i++) {
+        uint32_t off = (uint32_t)i * stride;
+        uint64_t code = LD64(data + off);
+        uint32_t control = LD32(data + off + 8u);
+        NvnProgramStage st;
+        uint32_t stage;
+        if (!program_read_stage(code, control, &st, &stage) || (seen & (1u << stage)) != 0u) goto done;
+        seen |= 1u << stage;
+        tmp[stage] = st;
+        stage_count++;
+    }
+    pthread_mutex_lock(&g_lock);
+    p = prog_of(handle);
+    if (p == NULL || !p->used || p->guest != guest || p->id != program_id ||
+        p->source_epoch == UINT64_MAX) {
+        pthread_mutex_unlock(&g_lock);
+        goto done;
+    }
+    p->source_epoch++;
+    memcpy(p->stages, tmp, sizeof tmp);
+    p->stage_mask = seen;
+    p->stage_count = stage_count;
+    p->source_metadata_accepted = 1u;
+    pthread_mutex_unlock(&g_lock);
+    ok = true;
+done:
+    if (first)
+        LOG("[nvn] %s(%08x, %d, %08x): %s; source metadata only, no shader is compiled and no native pipeline "
+            "is ready\n", stride == 16u ? "nvnProgramSetShaders" : "nvnProgramSetShadersExt", (unsigned)guest,
+            (int)n, (unsigned)data, ok ? "array accepted atomically" : "failed closed, old stages kept");
+    RET(ok ? 1u : 0u);
+}
+
+HLE_FUNC("nvnProgramInitialize", nvn_program_initialize) {
+    uint32_t guest = ARG(0), handle = 0u;
+    uint64_t id = 0u;
+    NvnProgram *p;
+    bool first = NVN_ONCE();
+
+    tally(FAM_PROGRAM);
+    if (guest == 0u || !guest_span(guest, 4u, MHGU_AOT_PERM_W)) {
+        if (first) LOG("[nvn] nvnProgramInitialize(%08x): not a writable guest object; answering false\n",
+                       (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    pthread_mutex_lock(&g_lock);
+    p = program_claim_locked(guest);
+    if (p != NULL) {
+        handle = p->handle;
+        id = p->id;
+        publish(guest, handle);
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (p == NULL) {
+        if (first) LOG("[nvn] nvnProgramInitialize(%08x): program table full or id exhausted; answering false\n",
+                       (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    if (first)
+        LOG("[nvn] nvnProgramInitialize(%08x): program %u (debug id %llu), opaque guest handle only; no host "
+            "pointer and no shader compiled\n", (unsigned)guest, (unsigned)handle, (unsigned long long)id);
+    RET(1u);
+}
+
+HLE_FUNC("nvnProgramFinalize", nvn_program_finalize) {
+    uint32_t guest = ARG(0), handle = 0u, old_handle = 0u;
+    uint64_t old_id = 0u;
+    NvnProgram *p;
+    bool first = NVN_ONCE();
+
+    tally(FAM_PROGRAM);
+    if (guest == 0u || !guest_span(guest, 4u, MHGU_AOT_PERM_R | MHGU_AOT_PERM_W)) {
+        if (first || spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnProgramFinalize(%08x): not a readable/writable guest object; nothing released\n",
+                (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    pthread_mutex_lock(&g_lock);
+    if (guest_u32(guest, &handle)) {
+        p = prog_of(handle);
+        if (p != NULL && p->used && p->guest == guest) {
+            old_handle = p->handle;
+            old_id = p->id;
+            memset(p, 0, sizeof *p);
+        }
+    }
+    ST32(guest, 0u);
+    pthread_mutex_unlock(&g_lock);
+    if (first)
+        LOG("[nvn] nvnProgramFinalize(%08x): old handle %u id %llu invalidated; guest +0 is 0\n",
+            (unsigned)guest, (unsigned)old_handle, (unsigned long long)old_id);
+    RET(0u);
+}
+
+HLE_FUNC("nvnProgramSetShaders", nvn_program_set_shaders) {
+    tally(FAM_PROGRAM);
+    program_set_shaders_common(c, 16u);
+}
+
+HLE_FUNC("nvnProgramSetShadersExt", nvn_program_set_shaders_ext) {
+    tally(FAM_PROGRAM);
+    program_set_shaders_common(c, 24u);
 }
 
 // RegisterTexture and RegisterImage are the same reference path (both call register_texture), so both are
@@ -3631,32 +3889,49 @@ HLE_FUNC("nvnCommandBufferBindElementBuffer", nvn_command_buffer_bind_element_bu
 }
 
 // void nvnCommandBufferBindProgram(NVNcommandBuffer *, NVNshaderStageBits, NVNprogram *): the program pointer is
-// the third argument.  The reference overwrites its x[0] with a host NvnProgram*; this port stores the guest
-// program identity in x[0] and the stage mask in x[1], so no host pointer enters guest memory.  Nothing compiles
-// or validates the program.
+// the third argument.  The reference overwrites its x[0] with a host NvnProgram*; this port records the guest
+// program identity in x[0], the stage mask in x[1], and the opaque host handle+id in x[2]/x[3].  No host pointer
+// enters guest memory.  No source_epoch is recorded: the decoder must snapshot the source content current when
+// the draw executes, while handle+id rejects a reinitialized lifetime.
 HLE_FUNC("nvnCommandBufferBindProgram", nvn_command_buffer_bind_program) {
     uint32_t guest = ARG(0), stage_mask = ARG(1), program = ARG(2);
-    NvnCmdBuf *cb = guest ? cmd_of(LD32(guest)) : NULL;
+    uint32_t cmd_handle = 0u, program_handle = 0u;
+    uint64_t program_id = 0u;
+    NvnCmdBuf *cb = NULL;
+    bool valid = (stage_mask & ~((1u << NVN_PROG_STAGES) - 1u)) == 0u;
 
     tally(FAM_CMDBUF);
-    if (cb == NULL) {
+    if (valid && program != 0u && !guest_u32(program, &program_handle)) valid = false;
+    pthread_mutex_lock(&g_lock);
+    if (valid) {
+        if (guest_u32(guest, &cmd_handle)) cb = cmd_of(cmd_handle);
+        if (cb == NULL || !cb->used || cb->guest != guest) {
+            valid = false;
+        } else if (program != 0u) {
+            NvnProgram *p = prog_of(program_handle);
+            if (p == NULL || !p->used || p->guest != program)
+                valid = false;
+            else
+                program_id = p->id;
+        }
+        if (valid) cb->program = program;
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (!valid) {
+        cmd_mark_failed_guest(guest);
         if (spend(&g_bad_handle, 8u))
-            LOG("[nvn] nvnCommandBufferBindProgram(%08x): no live command buffer handle there; nothing recorded\n",
-                (unsigned)guest);
+            LOG("[nvn] nvnCommandBufferBindProgram(%08x, mask %#x, program %08x): invalid mask or no live "
+                "program/cmdbuf; recording poisoned\n", (unsigned)guest, (unsigned)stage_mask, (unsigned)program);
         RET(0u);
         return;
     }
-    cb->program = program;
     if (NVN_ONCE())
-        LOG("[nvn] nvnCommandBufferBindProgram(%08x, stage mask %#x, program %08x): recorded as guest identity, "
-            "not compiled\n", (unsigned)guest, (unsigned)stage_mask, (unsigned)program);
+        LOG("[nvn] nvnCommandBufferBindProgram(%08x, stage mask %#x, program %08x): recorded guest identity, "
+            "handle %u, id %llu; not compiled\n", (unsigned)guest, (unsigned)stage_mask, (unsigned)program,
+            (unsigned)program_handle, (unsigned long long)program_id);
     {
-        uint32_t cmd_handle = 0u;
-        uint64_t x[7] = {program, stage_mask, 0u, 0u, 0u, 0u, 0u};
-        if (guest_u32(guest, &cmd_handle))
-            (void)cmd_record(c, guest, cmd_handle, CMD_BIND_PROGRAM, x, NULL, NULL, 0u, 0u);
-        else
-            cmd_mark_failed_guest(guest);
+        uint64_t x[7] = {program, stage_mask, program_handle, program_id, 0u, 0u, 0u};
+        (void)cmd_record(c, guest, cmd_handle, CMD_BIND_PROGRAM, x, NULL, NULL, 0u, 0u);
     }
     RET(0u);
 }
@@ -4289,7 +4564,7 @@ typedef struct {
 typedef struct {
     mhgu_nvn_scene_action pub;
     uint32_t rt_first, ubo_first;
-    uint32_t reserved0, reserved1;
+    uint32_t program_first, program_count;  // compact active source-stage range in the owned block
 } NvnSubAction;
 
 typedef struct {
@@ -4303,7 +4578,8 @@ typedef struct {
     uint32_t actions_offset, actions_count;
     uint32_t rts_offset, rt_count;
     uint32_t ubos_offset, ubo_count;
-    uint32_t ubo_bytes_offset, reserved0;
+    uint32_t ubo_bytes_offset, programs_offset;
+    uint32_t programs_count, reserved0;
 } NvnSubHeader;
 
 typedef struct {
@@ -4326,6 +4602,8 @@ typedef struct {
     uint32_t ubo_cap, ubo_used;
     uint8_t *ubo_bytes;
     uint32_t ubo_bytes_cap, ubo_bytes_used;
+    uint8_t *programs;
+    uint32_t program_cap, program_used, program_count;
     uint32_t draw_count, tex_count, action_count, rt_count, ubo_count;
     uint32_t handle_bytes;
 } NvnSubBuilder;
@@ -4338,6 +4616,8 @@ typedef struct {
     bool valid;
     uint32_t program[NVN_PROG_STAGES];
     uint32_t program_mask[NVN_PROG_STAGES];
+    uint32_t program_handle[NVN_PROG_STAGES];  // lifetime handle captured at BindProgram
+    uint64_t program_id[NVN_PROG_STAGES];      // lifetime id; reinit invalidates, SetShaders does not
     uint32_t pool_handle, pool_guest;
     uint64_t pool_id;
     uint64_t tex[NVN_TEX_STAGES][NVN_TEX_SLOTS];
@@ -4366,10 +4646,13 @@ typedef char nvn_sub_draw_size_matches[(sizeof(NvnSubDraw) % 8u) == 0u ? 1 : -1]
 typedef char nvn_sub_header_size_matches[(sizeof(NvnSubHeader) % 8u) == 0u ? 1 : -1];
 typedef char nvn_sub_action_size_matches[(sizeof(NvnSubAction) % 8u) == 0u ? 1 : -1];
 typedef char nvn_sub_uniform_size_matches[(sizeof(NvnSubUniform) % 8u) == 0u ? 1 : -1];
+typedef char nvn_sub_program_size_matches[(sizeof(mhgu_nvn_scene_program_stage) % 8u) == 0u ? 1 : -1];
+typedef char nvn_sub_program_exact_size[(sizeof(mhgu_nvn_scene_program_stage) == 80u) ? 1 : -1];
 
 static uint64_t sub_temp_bytes_locked(const NvnSubBuilder *b) {
     return (uint64_t)b->draw_cap + (uint64_t)b->tex_cap + (uint64_t)b->action_cap +
-           (uint64_t)b->rt_cap + (uint64_t)b->ubo_cap + (uint64_t)b->ubo_bytes_cap;
+           (uint64_t)b->rt_cap + (uint64_t)b->ubo_cap + (uint64_t)b->ubo_bytes_cap +
+           (uint64_t)b->program_cap;
 }
 
 static bool sub_budget_ok_locked(uint64_t temp_bytes, uint64_t handle_bytes) {
@@ -4451,6 +4734,10 @@ static bool sub_reserve_ubos_locked(NvnSubBuilder *b, uint32_t add) {
 
 static bool sub_reserve_ubo_bytes_locked(NvnSubBuilder *b, uint32_t add) {
     return sub_reserve_bytes_locked(b, &b->ubo_bytes, &b->ubo_bytes_cap, b->ubo_bytes_used, add);
+}
+
+static bool sub_reserve_programs_locked(NvnSubBuilder *b, uint32_t add) {
+    return sub_reserve_bytes_locked(b, &b->programs, &b->program_cap, b->program_used, add);
 }
 
 static bool sub_append_draw_locked(NvnSubBuilder *b, const NvnSubDraw *d,
@@ -4564,6 +4851,51 @@ static void decode_action_common(NvnDecodeCtx *ctx, NvnSubAction *a, uint32_t ki
     a->pub.scissor_set = (ctx->state->scissor_set_mask & 1u) != 0u ? 1u : 0u;
 }
 
+// Freeze exactly the active source stages a Draw action names.  This is execution-time state: a BindProgram
+// recorded earlier stores no source_epoch, so a SetShaders before submission is reflected here; a SetShaders
+// after this block is published cannot change it.  A reinitialized program fails the whole submission through
+// the handle+id check.  Clear actions call no snapshot and copy no program metadata.
+static bool decode_program_snapshot(NvnDecodeCtx *ctx, NvnSubAction *a) {
+    uint32_t first = ctx->builder->program_count;
+
+    for (uint32_t stage = 0u; stage < NVN_PROG_STAGES; stage++) {
+        uint32_t ref = ctx->state->program[stage];
+        uint32_t handle = ctx->state->program_handle[stage];
+        uint64_t id = ctx->state->program_id[stage];
+        NvnProgram *p;
+        NvnProgramStage *src;
+        mhgu_nvn_scene_program_stage *dst;
+
+        if (ref == 0u) continue;
+        if (handle == 0u || id == 0u) return false;
+        p = prog_of(handle);
+        if (p == NULL || !p->used || p->guest != ref || p->id != id) return false;
+        if (p->source_metadata_accepted == 0u) return false;
+        if ((p->stage_mask & (1u << stage)) == 0u) continue;
+        src = &p->stages[stage];
+        if (src->header_bytes != NVN_PROGRAM_HEADER_BYTES) return false;
+        if (!sub_reserve_programs_locked(ctx->builder, (uint32_t)sizeof *dst)) return false;
+        dst = (mhgu_nvn_scene_program_stage *)(ctx->builder->programs + ctx->builder->program_used);
+        memset(dst, 0, sizeof *dst);
+        dst->code_addr = src->code_addr;
+        dst->program_id = p->id;
+        dst->source_epoch = p->source_epoch;
+        dst->control_va = src->control_va;
+        dst->const_offset = src->const_offset;
+        dst->const_size = src->const_size;
+        dst->stage = src->stage;
+        dst->header_bytes = src->header_bytes;
+        dst->flags = MHGU_NVN_SCENE_PROGRAM_SOURCE_ACCEPTED | MHGU_NVN_SCENE_PROGRAM_NATIVE_GXP_REQUIRED;
+        if (src->constant_span_valid != 0u) dst->flags |= MHGU_NVN_SCENE_PROGRAM_CONSTANT_SPAN_VALID;
+        memcpy(dst->header_sha256, src->header_sha256, sizeof dst->header_sha256);
+        ctx->builder->program_used += (uint32_t)sizeof *dst;
+        ctx->builder->program_count++;
+    }
+    a->program_first = first;
+    a->program_count = ctx->builder->program_count - first;
+    return true;
+}
+
 // Append the Draw action and the actual bytes of every active uniform range.  The copy happens here, while the
 // Draw record is decoded, and is owned by this submission; nothing is read at record time or from a later
 // "latest" buffer.  An active range that cannot be read, or any byte that would exceed the 8 MiB real budget,
@@ -4578,6 +4910,7 @@ static bool decode_draw_action(NvnDecodeCtx *ctx, uint32_t draw_ordinal) {
     memset(us, 0, sizeof us);
     decode_action_common(ctx, &a, NVN_ACTION_DRAW);
     a.pub.draw_ordinal = draw_ordinal;
+    if (!decode_program_snapshot(ctx, &a)) return false;
     for (i = 0u; i < ctx->state->rt_n && i < NVN_RT_COLORS; i++) {
         if (ctx->state->rt_color[i] == 0u) continue;
         decode_rt_snapshot(i, ctx->state->rt_color[i], &rts[rt_n++]);
@@ -4757,14 +5090,26 @@ static bool decode_exec(NvnDecodeCtx *ctx, uint64_t list, uint32_t depth) {
             break;
         case CMD_BIND_PROGRAM: {
             uint32_t program = (uint32_t)rec.x[0], mask = (uint32_t)rec.x[1];
-            if (rec.size != NVN_CMD_HEADER) return false;
-            // The reference keeps one pointer and ignores the mask; the mask is 1u << stage (objects.c), so a
-            // later bind for another stage must not erase an earlier stage's program.  Apply exactly the stages
-            // the guest named; no host program object or lifetime is invented.
+            uint32_t handle = (uint32_t)rec.x[2];
+            uint64_t id = rec.x[3];
+            if (rec.size != NVN_CMD_HEADER || (mask & ~((1u << NVN_PROG_STAGES) - 1u)) != 0u) return false;
+            if (mask == 0u) break;  // baseline BindProgram with no named stage changes nothing
+            if (program == 0u) {
+                if (handle != 0u || id != 0u) return false;
+            } else {
+                NvnProgram *p;
+                if (handle == 0u || id == 0u) return false;
+                p = prog_of(handle);
+                if (p == NULL || !p->used || p->guest != program || p->id != id) return false;
+            }
+            // Apply exactly the stages the guest named.  A zero program clears those stages alone; it never
+            // falls back to another stage or to a latest program.  No source_epoch is checked here.
             for (uint32_t stage = 0u; stage < NVN_PROG_STAGES; stage++) {
                 if ((mask & (1u << stage)) == 0u) continue;
                 ctx->state->program[stage] = program;
                 ctx->state->program_mask[stage] = mask;
+                ctx->state->program_handle[stage] = program ? handle : 0u;
+                ctx->state->program_id[stage] = program ? id : 0u;
             }
             break;
         }
@@ -4935,6 +5280,7 @@ static void sub_builder_free(NvnSubBuilder *b) {
     free(b->rts);
     free(b->ubos);
     free(b->ubo_bytes);
+    free(b->programs);
     memset(b, 0, sizeof *b);
 }
 
@@ -5005,7 +5351,7 @@ mhgu_nvn_scene_status mhgu_nvn_scene_decode_submission(uint32_t queue_guest, uin
     if (seq == UINT64_MAX) goto fail;
     {
         uint64_t draws_offset, textures_offset, actions_offset, rts_offset, ubos_offset, ubo_bytes_offset;
-        uint64_t budget_total;
+        uint64_t programs_offset, budget_total;
         NvnSubHeader *h;
 
         if (!sub_align8_u64((uint64_t)sizeof(NvnSubHeader), &draws_offset)) goto fail;
@@ -5014,7 +5360,8 @@ mhgu_nvn_scene_status mhgu_nvn_scene_decode_submission(uint32_t queue_guest, uin
         if (!sub_next_offset(actions_offset, b.action_used, &rts_offset)) goto fail;
         if (!sub_next_offset(rts_offset, b.rt_used, &ubos_offset)) goto fail;
         if (!sub_next_offset(ubos_offset, b.ubo_used, &ubo_bytes_offset)) goto fail;
-        if (!sub_add_u64(ubo_bytes_offset, b.ubo_bytes_used, &final_bytes)) goto fail;
+        if (!sub_next_offset(ubo_bytes_offset, b.ubo_bytes_used, &programs_offset)) goto fail;
+        if (!sub_add_u64(programs_offset, b.program_used, &final_bytes)) goto fail;
         if (final_bytes > MHGU_NVN_SCENE_SUBMISSION_MAX_BYTES || final_bytes > UINT32_MAX) goto fail;
         if (!sub_add_u64(sub_temp_bytes_locked(&b), final_bytes, &budget_total)) goto fail;
         if (!sub_budget_ok_locked(budget_total, b.handle_bytes)) goto fail;
@@ -5040,6 +5387,8 @@ mhgu_nvn_scene_status mhgu_nvn_scene_decode_submission(uint32_t queue_guest, uin
         h->ubos_offset = (uint32_t)ubos_offset;
         h->ubo_count = b.ubo_count;
         h->ubo_bytes_offset = (uint32_t)ubo_bytes_offset;
+        h->programs_offset = (uint32_t)programs_offset;
+        h->programs_count = b.program_count;
         h->reserved0 = 0u;
         if (b.draw_used != 0u) memcpy(block + draws_offset, b.draws, b.draw_used);
         if (b.tex_used != 0u) memcpy(block + textures_offset, b.texs, b.tex_used);
@@ -5047,6 +5396,7 @@ mhgu_nvn_scene_status mhgu_nvn_scene_decode_submission(uint32_t queue_guest, uin
         if (b.rt_used != 0u) memcpy(block + rts_offset, b.rts, b.rt_used);
         if (b.ubo_used != 0u) memcpy(block + ubos_offset, b.ubos, b.ubo_used);
         if (b.ubo_bytes_used != 0u) memcpy(block + ubo_bytes_offset, b.ubo_bytes, b.ubo_bytes_used);
+        if (b.program_used != 0u) memcpy(block + programs_offset, b.programs, b.program_used);
     }
     {
         uint32_t slot = (uint32_t)((seq - 1u) % MHGU_NVN_SCENE_SUBMISSION_SLOTS);
@@ -5227,6 +5577,9 @@ static bool sub_action_layout_ok_locked(const NvnSubSlot *s, const NvnSubHeader 
         return false;
     if (!sub_offset_in_block(bytes, h->ubos_offset, (uint64_t)h->ubo_count * sizeof(NvnSubUniform)))
         return false;
+    if (!sub_offset_in_block(bytes, h->programs_offset,
+                             (uint64_t)h->programs_count * sizeof(mhgu_nvn_scene_program_stage)))
+        return false;
     if (h->ubo_bytes_offset > bytes) return false;
     if (a->pub.kind > NVN_ACTION_CLEAR_DEPTH_STENCIL) return false;
     if (a->pub.kind == NVN_ACTION_DRAW && a->pub.draw_ordinal >= h->info.draw_count) return false;
@@ -5234,6 +5587,10 @@ static bool sub_action_layout_ok_locked(const NvnSubSlot *s, const NvnSubHeader 
     if (a->pub.uniform_count > h->ubo_count ||
         a->ubo_first > h->ubo_count - a->pub.uniform_count)
         return false;
+    if (a->program_first > h->programs_count ||
+        a->program_count > h->programs_count - a->program_first)
+        return false;
+    if (a->program_count != 0u && a->pub.kind != NVN_ACTION_DRAW) return false;
     return true;
 }
 
@@ -5310,6 +5667,54 @@ mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_action(
     *out = a->pub;
     pthread_mutex_unlock(&g_lock);
     return MHGU_NVN_SCENE_OK;
+}
+
+mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_action_program(
+    uint64_t submission_seq, uint32_t action_ordinal, uint32_t stage,
+    mhgu_nvn_scene_program_stage *out) {
+    mhgu_nvn_scene_status status;
+    NvnSubSlot *s;
+    NvnSubHeader *h;
+    NvnSubAction *a;
+
+    if (out == NULL || stage >= MHGU_NVN_SCENE_PIPELINE_STAGES) return MHGU_NVN_SCENE_INVALID;
+    pthread_mutex_lock(&g_lock);
+    if (!sub_seq_status_locked(submission_seq, &status)) {
+        pthread_mutex_unlock(&g_lock);
+        return status;
+    }
+    s = sub_slot_locked(submission_seq);
+    if (s == NULL) {
+        pthread_mutex_unlock(&g_lock);
+        return MHGU_NVN_SCENE_INVALID;
+    }
+    h = (NvnSubHeader *)s->block;
+    if (action_ordinal >= h->actions_count ||
+        !sub_offset_in_block(s->bytes, h->actions_offset,
+                             (uint64_t)h->actions_count * sizeof(NvnSubAction))) {
+        pthread_mutex_unlock(&g_lock);
+        return MHGU_NVN_SCENE_INVALID;
+    }
+    a = (NvnSubAction *)(s->block + h->actions_offset) + action_ordinal;
+    if (!sub_action_layout_ok_locked(s, h, a)) {
+        pthread_mutex_unlock(&g_lock);
+        return MHGU_NVN_SCENE_INVALID;
+    }
+    if (a->pub.kind != NVN_ACTION_DRAW) {
+        pthread_mutex_unlock(&g_lock);
+        return MHGU_NVN_SCENE_UNSUPPORTED;
+    }
+    for (uint32_t i = 0u; i < a->program_count; i++) {
+        const mhgu_nvn_scene_program_stage *p =
+            (const mhgu_nvn_scene_program_stage *)(s->block + h->programs_offset) + a->program_first + i;
+        if (p->stage == stage) {
+            *out = *p;
+            pthread_mutex_unlock(&g_lock);
+            return MHGU_NVN_SCENE_OK;
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    return MHGU_NVN_SCENE_UNSUPPORTED;
 }
 
 mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_action_uniforms(
