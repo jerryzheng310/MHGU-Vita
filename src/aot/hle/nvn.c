@@ -22,7 +22,8 @@
 //     It is written with one checked ST32 and read back with one checked LD32, and it is the only byte of the
 //     guest's object this file ever touches.
 //   * The state lives in the fixed static tables below, one per kind, never grown and never malloc'd:
-//     device 1, memory pool 64, buffer 256, texture 1024, window 4, sync 64, command buffer 8.  A full table is
+//     device 1, memory pool 64, buffer 256, texture 1024, texture pool 16 with 2048 registrations, window 4,
+//     sync 64, command buffer 8.  A full table is
 //     a logged failure and an honest 0 for the NVNboolean-returning Initialize, not an overrun.
 //   * A handle that does not validate (kind mismatch, slot past the table, slot not in use, or a value that is
 //     not the handle that slot was given) is a logged failure: the call is counted, nothing is dereferenced,
@@ -73,6 +74,8 @@ void nvn_report(void);
 #define NVN_HANDLE(kind, slot) (((uint32_t)(kind) << NVN_KIND_SHIFT) | ((uint32_t)(slot) + 1u))
 #define NVN_KIND_SHIFT 24u
 #define NVN_SLOT_MASK 0x00FFFFFFu
+#define NVN_TEX_ID_MASK 0x000FFFFFu
+#define NVN_TEXPOOL_MAX_COUNT 0x00100000u  // one past the largest id the packed texture handle can carry
 
 #define NVN_KIND_DEVICE 1u
 #define NVN_KIND_POOL 2u
@@ -81,6 +84,7 @@ void nvn_report(void);
 #define NVN_KIND_WINDOW 5u
 #define NVN_KIND_SYNC 6u
 #define NVN_KIND_CMDBUF 7u
+#define NVN_KIND_TEXPOOL 8u  // descriptor identity: never a GPU address, a host pointer or a descriptor read
 
 #define NVN_MAX_DEVICES 1u     // NVN has exactly one device, so one record, and a second Initialize is a re-init
 #define NVN_MAX_POOLS 64u
@@ -89,6 +93,8 @@ void nvn_report(void);
 #define NVN_MAX_WINDOWS 4u
 #define NVN_MAX_SYNCS 64u
 #define NVN_MAX_CMDBUFS 8u
+#define NVN_MAX_TEXPOOLS 16u
+#define NVN_MAX_TEXREGS 2048u  // the whole registration table; a full table is a failure, never a fake binding
 #define NVN_MAX_VSTREAMS 16u  // NVN's vertex stream bound; a bind past it is refused and logged
 #define NVN_MAX_WINDOW_TEX 8u
 #define NVN_DRAW_RING 64u  // the last draws kept for the record; the log prints 1 and every 1000th instead
@@ -120,7 +126,8 @@ typedef struct {
     bool used;
     uint32_t handle, guest;
     uint64_t id;
-    uint32_t pool;  // the pool handle the builder named, as a handle (validated here, not at use)
+    uint32_t pool, pool_guest;  // the memory-pool handle and its guest object identity
+    uint64_t pool_id;           // the parent memory pool's host lifetime id at Initialize
     uint32_t offset, size;
     uint64_t address;  // GPU address == the pool's storage + offset (the reference's rule: GPU == guest address)
 } NvnBuffer;
@@ -130,9 +137,37 @@ typedef struct {
     uint32_t handle, guest;
     uint64_t id;
     uint32_t target, format, flags, width, height, depth, levels, samples;
-    uint32_t pool, offset;
+    uint32_t pool, pool_guest;  // the memory-pool handle and its guest object identity
+    uint64_t pool_id;           // the parent memory pool's host lifetime id at Initialize
+    uint32_t offset;
     uint64_t address;
 } NvnTexture;
+
+// A texture pool is descriptor identity only.  The parent memory pool, offset and count are kept so a later
+// texture registration can be range-checked and a BindTexture can prove it still belongs to a live object;
+// descriptor_va is the parent storage + offset and is NEVER read (no 32-byte entry layout is assumed here).
+typedef struct {
+    bool used;
+    uint32_t handle, guest;
+    uint64_t id;
+    uint32_t parent_memory_pool_handle;
+    uint32_t parent_memory_pool_guest;
+    uint64_t parent_memory_pool_id;
+    uint32_t offset, count;
+    uint64_t descriptor_va;
+} NvnTexPool;
+
+// One (pool handle, descriptor id) registration.  texture_guest and view_guest are identities, not pointers
+// this file dereferences: they make a reused host slot distinguishable from the object originally registered.
+typedef struct {
+    bool used;
+    uint32_t pool_handle;
+    int32_t id;
+    uint32_t texture_handle;
+    uint32_t texture_guest;
+    bool view_present;
+    uint32_t view_guest;
+} NvnTexRegistration;
 
 typedef struct {
     bool used;
@@ -162,7 +197,16 @@ typedef struct {
     uint32_t ctrl_mem_size;
     uint32_t callback, callback_data;  // the out-of-memory callback: recorded, never called (nothing is written)
     bool recording;
-    uint32_t program, texture;  // last bound, as handles
+    uint32_t program;           // last bound program, as a handle
+    // Texture binding: the opaque 64-bit NVNtextureHandle exactly as bound, plus only the identity the
+    // registration table could prove (a live texture, its descriptor id and its real data address).  The
+    // view, if any, is recorded as unapplied: this file does not read a view or claim a shader can sample it.
+    uint32_t texture_pool, texture_pool_guest;  // current pool handle and the guest object it named
+    uint32_t texture_stage, texture_index;
+    uint64_t texture;
+    uint32_t texture_tex, texture_live_id;
+    uint64_t texture_va;
+    bool texture_resolved, texture_view_unapplied;
     uint32_t attribs;           // attribute count declared by the last BindVertexAttrib*
     uint64_t vb[NVN_MAX_VSTREAMS];
     uint32_t streams;  // how many vertex stream slots this buffer has bound
@@ -215,6 +259,174 @@ NVN_TABLE(NvnTexture, textures, NVN_MAX_TEXTURES, NVN_KIND_TEXTURE, tex_of, tex_
 NVN_TABLE(NvnWindow, windows, NVN_MAX_WINDOWS, NVN_KIND_WINDOW, win_of, win_new)
 NVN_TABLE(NvnSync, syncs, NVN_MAX_SYNCS, NVN_KIND_SYNC, sync_of, sync_new)
 NVN_TABLE(NvnCmdBuf, cmdbufs, NVN_MAX_CMDBUFS, NVN_KIND_CMDBUF, cmd_of, cmd_new)
+
+// Texture-pool identity is kept outside the generic NVN_TABLE macro because Initialize must resolve an
+// existing pool by its GUEST identity before taking a free slot: re-initializing the same guest object must
+// not leave the old registrations under a second handle.  The lookup below never locks; every caller holds
+// g_lock, and so every read and write of this new state is under that one lock.
+static NvnTexPool g_texpools[NVN_MAX_TEXPOOLS];
+static NvnTexRegistration g_texregs[NVN_MAX_TEXREGS];
+static uint32_t g_texreg_refused;
+
+static NvnTexPool *texpool_of(uint32_t handle) {
+    uint32_t slot = (handle & NVN_SLOT_MASK) - 1u;
+    if ((handle >> NVN_KIND_SHIFT) != NVN_KIND_TEXPOOL || slot >= NVN_MAX_TEXPOOLS) return NULL;
+    return g_texpools[slot].used && g_texpools[slot].handle == handle ? &g_texpools[slot] : NULL;
+}
+
+// Reuse the record already owned by this guest object, else a free slot.  A new slot gets a fresh handle and
+// zero state; an existing record keeps its handle/guest/id until Initialize has finished all validation and
+// commits the new fields.  Called only with g_lock held.
+static NvnTexPool *texpool_claim_locked(uint32_t guest) {
+    NvnTexPool *free_slot = NULL;
+    for (uint32_t i = 0; i < NVN_MAX_TEXPOOLS; i++) {
+        if (g_texpools[i].used) {
+            if (g_texpools[i].guest == guest) return &g_texpools[i];
+        } else if (free_slot == NULL) {
+            free_slot = &g_texpools[i];
+        }
+    }
+    if (free_slot == NULL) return NULL;
+    memset(free_slot, 0, sizeof *free_slot);
+    free_slot->used = true;
+    free_slot->handle = NVN_HANDLE(NVN_KIND_TEXPOOL, (uint32_t)(free_slot - g_texpools));
+    free_slot->guest = guest;
+    free_slot->id = g_next_id++;
+    return free_slot;
+}
+
+static NvnTexRegistration *texreg_find_locked(uint32_t pool_handle, int32_t id) {
+    for (uint32_t i = 0; i < NVN_MAX_TEXREGS; i++)
+        if (g_texregs[i].used && g_texregs[i].pool_handle == pool_handle && g_texregs[i].id == id)
+            return &g_texregs[i];
+    return NULL;
+}
+
+// One (pool handle, descriptor id) key.  Replacing an existing key is the reference's RegisterTexture
+// semantics; a new key takes a free slot, and a full table returns NULL so the caller can refuse it instead
+// of overwriting another pool's registration.
+static NvnTexRegistration *texreg_claim_locked(uint32_t pool_handle, int32_t id) {
+    NvnTexRegistration *free_slot = NULL;
+    for (uint32_t i = 0; i < NVN_MAX_TEXREGS; i++) {
+        NvnTexRegistration *r = &g_texregs[i];
+        if (r->used) {
+            if (r->pool_handle == pool_handle && r->id == id) return r;
+        } else if (free_slot == NULL) {
+            free_slot = r;
+        }
+    }
+    if (free_slot == NULL) return NULL;
+    memset(free_slot, 0, sizeof *free_slot);
+    free_slot->used = true;
+    free_slot->pool_handle = pool_handle;
+    free_slot->id = id;
+    return free_slot;
+}
+
+static void texreg_clear_pool_locked(uint32_t pool_handle) {
+    for (uint32_t i = 0; i < NVN_MAX_TEXREGS; i++)
+        if (g_texregs[i].used && g_texregs[i].pool_handle == pool_handle)
+            memset(&g_texregs[i], 0, sizeof g_texregs[i]);
+}
+
+static void texreg_clear_texture_locked(uint32_t texture_handle) {
+    for (uint32_t i = 0; i < NVN_MAX_TEXREGS; i++)
+        if (g_texregs[i].used && g_texregs[i].texture_handle == texture_handle)
+            memset(&g_texregs[i], 0, sizeof g_texregs[i]);
+}
+
+// The texture's own storage parent must be the same live memory-pool object recorded at Initialize, not just
+// a record that reused its handle.  Called under g_lock; it computes the real data address from live fields.
+static bool texture_parent_live_locked(const NvnTexture *t, uint64_t *start_out) {
+    NvnPool *p;
+
+    if (t->pool == 0u || t->pool_guest == 0u) return false;
+    p = pool_of(t->pool);
+    if (p == NULL || p->guest != t->pool_guest || p->id != t->pool_id) return false;
+    if (p->storage == 0u || p->size == 0u || t->offset >= p->size) return false;
+    if ((uint64_t)p->storage + (uint64_t)p->size > MHGU_AOT_GUEST_LIMIT) return false;
+    if (start_out != NULL) *start_out = (uint64_t)p->storage + (uint64_t)t->offset;
+    return true;
+}
+
+// The resolved part of a command buffer's texture binding is derived state.  Every object finalize and every
+// texture-pool change clears it, so a recorded data address can never outlive the pool/texture it came from.
+static void cmdbuf_clear_texture_resolution_locked(NvnCmdBuf *cb) {
+    cb->texture_tex = 0u;
+    cb->texture_live_id = 0u;
+    cb->texture_va = 0u;
+    cb->texture_resolved = false;
+    cb->texture_view_unapplied = false;
+}
+
+// Recompute the derived texture identity from the current pool and the opaque handle.  A zero handle never
+// names descriptor id 0; a stale pool/texture/parent (guest or host lifetime mismatch) leaves the opaque
+// handle untouched but clears every resolved field.  Called only with g_lock held; no guest access is made.
+static void cmdbuf_resolve_texture_locked(NvnCmdBuf *cb) {
+    uint32_t id;
+    NvnTexPool *pool;
+    NvnTexRegistration *reg;
+    NvnTexture *texture;
+    NvnPool *descriptor_parent;
+    uint64_t start = 0u;
+
+    cmdbuf_clear_texture_resolution_locked(cb);
+    if (cb->texture == 0u) return;
+    id = (uint32_t)cb->texture & NVN_TEX_ID_MASK;
+    pool = cb->texture_pool ? texpool_of(cb->texture_pool) : NULL;
+    if (pool == NULL || cb->texture_pool_guest == 0u || pool->guest != cb->texture_pool_guest) return;
+    descriptor_parent =
+        pool->parent_memory_pool_handle ? pool_of(pool->parent_memory_pool_handle) : NULL;
+    if (descriptor_parent == NULL || descriptor_parent->guest != pool->parent_memory_pool_guest ||
+        descriptor_parent->id != pool->parent_memory_pool_id)
+        return;
+    reg = texreg_find_locked(pool->handle, (int32_t)id);
+    if (reg == NULL || reg->texture_guest == 0u) return;
+    texture = tex_of(reg->texture_handle);
+    if (texture == NULL || texture->guest != reg->texture_guest) return;
+    if (!texture_parent_live_locked(texture, &start)) return;
+    cb->texture_tex = texture->handle;
+    cb->texture_live_id = id;
+    cb->texture_va = start;
+    cb->texture_resolved = true;
+    cb->texture_view_unapplied = reg->view_present;
+}
+
+static void cmdbufs_clear_texture_pool_locked(uint32_t pool_handle) {
+    for (uint32_t i = 0; i < NVN_MAX_CMDBUFS; i++)
+        if (g_cmdbufs[i].used && g_cmdbufs[i].texture_pool == pool_handle)
+            cmdbuf_clear_texture_resolution_locked(&g_cmdbufs[i]);
+}
+
+static void cmdbufs_clear_texture_locked(uint32_t texture_handle) {
+    for (uint32_t i = 0; i < NVN_MAX_CMDBUFS; i++)
+        if (g_cmdbufs[i].used && g_cmdbufs[i].texture_tex == texture_handle)
+            cmdbuf_clear_texture_resolution_locked(&g_cmdbufs[i]);
+}
+
+static void cmdbufs_clear_all_texture_locked(void) {
+    for (uint32_t i = 0; i < NVN_MAX_CMDBUFS; i++)
+        if (g_cmdbufs[i].used) cmdbuf_clear_texture_resolution_locked(&g_cmdbufs[i]);
+}
+
+static void cmdbufs_clear_texture_slot_locked(uint32_t pool_handle, uint32_t id) {
+    for (uint32_t i = 0; i < NVN_MAX_CMDBUFS; i++) {
+        NvnCmdBuf *cb = &g_cmdbufs[i];
+        if (!cb->used || cb->texture_pool != pool_handle || cb->texture == 0u) continue;
+        if (((uint32_t)cb->texture & NVN_TEX_ID_MASK) == id)
+            cmdbuf_clear_texture_resolution_locked(cb);
+    }
+}
+
+static void cmdbufs_clear_all_buffer_refs_locked(void) {
+    for (uint32_t i = 0; i < NVN_MAX_CMDBUFS; i++) {
+        NvnCmdBuf *cb = &g_cmdbufs[i];
+        if (!cb->used) continue;
+        for (uint32_t j = 0; j < NVN_MAX_VSTREAMS; j++) cb->vb[j] = 0u;
+        cb->streams = 0u;
+        cb->ib_addr = 0u;
+    }
+}
 
 // ---- counters and the once-per-name logging rule --------------------------------------------------------
 typedef enum {
@@ -301,6 +513,29 @@ static void guest_zero(uint32_t addr, uint32_t bytes) {
 // The one guest write an Initialize makes: the handle into the object blob's first word.  A 0 blob address is
 // refused up front in every Initialize below, so this never turns a bad pointer into a fatal bridge fault.
 static void publish(uint32_t guest, uint32_t handle) { ST32(guest, handle); }
+
+// A guest span is usable only if every live view it crosses grants the required permission.  Computed in
+// 64-bit, walked view by view, and no byte is dereferenced before this check: an invalid pointer becomes a
+// logged refusal instead of a bridge abort.  (The same convention as input.c's event_span_writable.)
+static bool guest_span(uint32_t guest, uint32_t size, uint32_t perm) {
+    uint64_t need = (uint64_t)guest + (uint64_t)size;
+    uint64_t cur = guest;
+    if (guest == 0u || size == 0u || need > MHGU_AOT_GUEST_LIMIT) return false;
+    while (cur < need) {
+        mhgu_aot_region_info info;
+        if (mhgu_aot_query((uint32_t)cur, &info).status != MHGU_AOT_OK) return false;
+        if ((info.perm & perm) != perm) return false;
+        if ((uint64_t)info.guest + (uint64_t)info.size <= cur) return false;  // no progress: refuse
+        cur = (uint64_t)info.guest + (uint64_t)info.size;
+    }
+    return true;
+}
+
+static bool guest_u32(uint32_t guest, uint32_t *out) {
+    if (!guest_span(guest, 4u, MHGU_AOT_PERM_R)) return false;
+    *out = LD32(guest);
+    return true;
+}
 
 // A call this file could only record in words (the log), never in a field.  Counted under the lock so the report's
 // figure is exact.
@@ -637,6 +872,22 @@ HLE_FUNC("nvnDeviceGetInteger", nvn_device_get_integer) {
     RET(0u);  // void in NVN
 }
 
+// uint64_t nvnDeviceGetTextureHandle(const NVNdevice *, int textureID, int samplerID): the reference packs
+// (textureID & 0xfffff) | ((samplerID & 0xfff) << 20) into a 64-bit value.  It is copied exactly, returned
+// with RET64, and never interpreted as a GPU address or as this port's opaque object handle.
+HLE_FUNC("nvnDeviceGetTextureHandle", nvn_device_get_texture_handle) {
+    uint32_t texture_id = ARG(1), sampler_id = ARG(2);
+    uint64_t handle;
+
+    tally(FAM_DEVICE);
+    handle = (uint64_t)(texture_id & NVN_TEX_ID_MASK) |
+             ((uint64_t)(sampler_id & 0x00000FFFu) << 20);
+    if (NVN_ONCE())
+        LOG("[nvn] nvnDeviceGetTextureHandle(textureID %u, samplerID %u) -> %016llx (reference mask/pack, "
+            "opaque handle)\n", (unsigned)texture_id, (unsigned)sampler_id, (unsigned long long)handle);
+    RET64(handle);
+}
+
 // ---- memory pools ---------------------------------------------------------------------------------------
 // Builder layout, from the reference: device@0 flags@8 storage@0x10 size@0x18 (0x20 bytes).  Only the low words
 // are written, because every address and size on this guest is 32 bits; SetDefaults zeroes both halves.
@@ -739,26 +990,330 @@ HLE_FUNC("nvnMemoryPoolGetBufferAddress", nvn_memory_pool_get_buffer_address) {
 }
 
 HLE_FUNC("nvnMemoryPoolFinalize", nvn_memory_pool_finalize) {
-    uint32_t guest = ARG(0);
-    NvnPool *p = guest ? pool_of(LD32(guest)) : NULL;
+    uint32_t guest = ARG(0), handle = 0u, pool_handle = 0u, child_guest[NVN_MAX_TEXPOOLS];
+    uint32_t child_n = 0u;
+    uint64_t pool_id = 0u;
+    NvnPool *p;
+    bool first = NVN_ONCE();
 
     tally(FAM_POOL);
+    if (!guest_u32(guest, &handle) || !guest_span(guest, 4u, MHGU_AOT_PERM_W)) {
+        if (first || spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnMemoryPoolFinalize(%08x): the object's handle word is not a readable/writable guest "
+                "4-byte span; nothing released\n", (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    pthread_mutex_lock(&g_lock);
+    p = pool_of(handle);
     if (p == NULL) {
+        pthread_mutex_unlock(&g_lock);
         if (spend(&g_bad_handle, 8u))
             LOG("[nvn] nvnMemoryPoolFinalize(%08x): no live pool handle there; nothing to release\n",
                 (unsigned)guest);
         RET(0u);
         return;
     }
-    pthread_mutex_lock(&g_lock);
+    pool_handle = p->handle;
+    pool_id = p->id;
     p->used = false;
+    for (uint32_t i = 0; i < NVN_MAX_TEXTURES; i++) {
+        NvnTexture *t = &g_textures[i];
+        if (!t->used || t->pool != pool_handle || t->pool_guest != p->guest || t->pool_id != pool_id)
+            continue;
+        t->pool = 0u;
+        t->pool_guest = 0u;
+        t->pool_id = 0u;
+        t->address = 0u;
+        texreg_clear_texture_locked(t->handle);
+    }
+    for (uint32_t i = 0; i < NVN_MAX_BUFFERS; i++) {
+        NvnBuffer *b = &g_buffers[i];
+        if (!b->used || b->pool != pool_handle || b->pool_guest != p->guest || b->pool_id != pool_id)
+            continue;
+        b->pool = 0u;
+        b->pool_guest = 0u;
+        b->pool_id = 0u;
+        b->address = 0u;
+    }
+    for (uint32_t i = 0; i < NVN_MAX_TEXPOOLS; i++) {
+        NvnTexPool *tp = &g_texpools[i];
+        if (!tp->used || tp->parent_memory_pool_handle != pool_handle ||
+            tp->parent_memory_pool_guest != p->guest || tp->parent_memory_pool_id != pool_id)
+            continue;
+        tp->used = false;
+        texreg_clear_pool_locked(tp->handle);
+        if (tp->guest != 0u && tp->guest != guest && child_n < NVN_MAX_TEXPOOLS)
+            child_guest[child_n++] = tp->guest;
+    }
+    cmdbufs_clear_all_texture_locked();
+    cmdbufs_clear_all_buffer_refs_locked();
     pthread_mutex_unlock(&g_lock);
     ST32(guest, 0u);
-    if (NVN_ONCE())
-        LOG("[nvn] nvnMemoryPoolFinalize(%08x): pool %u (debug id %llu) released\n", (unsigned)guest,
-            (unsigned)p->handle, (unsigned long long)p->id);
+    for (uint32_t i = 0; i < child_n; i++) {
+        if (guest_span(child_guest[i], 4u, MHGU_AOT_PERM_W)) {
+            ST32(child_guest[i], 0u);
+        } else if (spend(&g_bad_handle, 8u)) {
+            LOG("[nvn] nvnMemoryPoolFinalize: dependent texture-pool object %08x is not a writable guest "
+                "4-byte span; its guest handle was not cleared, but the host record is invalid\n",
+                (unsigned)child_guest[i]);
+        }
+    }
+    if (first)
+        LOG("[nvn] nvnMemoryPoolFinalize(%08x): pool %u (debug id %llu) released; %u dependent texture "
+            "pool(s) invalidated and every resolved cmdbuffer texture address cleared\n", (unsigned)guest,
+            (unsigned)pool_handle, (unsigned long long)pool_id, (unsigned)child_n);
     RET(0u);
 }
+
+// ---- texture pools (descriptor identity, not descriptor contents) -----------------------------------------
+// nvnTexturePoolInitialize(pool, const NVNmemoryPool *, ptrdiff_t offset, int count): the reference keeps its
+// private 32-byte descriptor entries host-side and writes pool@8, offset@16, count@24 into the guest object.
+// This port writes ONLY the opaque handle at +0, as every other object here does.  The descriptor base
+// (parent storage + offset) is kept as an identity only: it is range-checked against the live memory pool,
+// never read, and no 32-byte entry layout is assumed.  A failed Initialize leaves an existing pool of the
+// same guest object untouched; only after every check does it clear that pool's old registrations.
+HLE_FUNC("nvnTexturePoolInitialize", nvn_texture_pool_initialize) {
+    uint32_t guest = ARG(0), mem_guest = ARG(1);
+    int32_t offset = (int32_t)ARG(2);
+    int32_t count = (int32_t)ARG(3);
+    uint32_t parent_handle = 0u, handle = 0u;
+    uint32_t parent_storage = 0u, parent_size = 0u;
+    uint64_t descriptor_va = 0u;
+    bool first = NVN_ONCE();
+    bool ok = false;
+
+    tally(FAM_TEXTURE);
+    if (guest == 0u || mem_guest == 0u || offset < 0 || count <= 0 ||
+        (uint32_t)count > NVN_TEXPOOL_MAX_COUNT ||
+        !guest_span(guest, 4u, MHGU_AOT_PERM_W) || !guest_u32(mem_guest, &parent_handle)) {
+        if (first)
+            LOG("[nvn] nvnTexturePoolInitialize(%08x, %08x, %d, %d): null object/parent, negative offset, "
+                "count outside 1..%u, or an invalid guest span; answering false, no state changed\n",
+                (unsigned)guest, (unsigned)mem_guest, (int)offset, (int)count,
+                (unsigned)NVN_TEXPOOL_MAX_COUNT);
+        RET(0u);
+        return;
+    }
+    pthread_mutex_lock(&g_lock);
+    {
+        NvnPool *mp = pool_of(parent_handle);
+        if (mp != NULL && mp->guest == mem_guest) {
+            uint64_t start = (uint64_t)mp->storage + (uint64_t)(uint32_t)offset;
+            uint64_t end = (uint64_t)mp->storage + (uint64_t)mp->size;
+            if (mp->storage != 0u && mp->size != 0u && (uint32_t)offset < mp->size && start < end &&
+                end <= MHGU_AOT_GUEST_LIMIT) {
+                NvnTexPool *tp = texpool_claim_locked(guest);
+                if (tp != NULL) {
+                    handle = tp->handle;
+                    texreg_clear_pool_locked(handle);
+                    cmdbufs_clear_texture_pool_locked(handle);
+                    tp->parent_memory_pool_handle = parent_handle;
+                    tp->parent_memory_pool_guest = mem_guest;
+                    tp->parent_memory_pool_id = mp->id;
+                    tp->offset = (uint32_t)offset;
+                    tp->count = (uint32_t)count;
+                    tp->descriptor_va = start;
+                    parent_storage = mp->storage;
+                    parent_size = mp->size;
+                    descriptor_va = start;
+                    ok = true;
+                }
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (!ok) {
+        if (first)
+            LOG("[nvn] nvnTexturePoolInitialize(%08x): the parent memory pool is not live, the descriptor base "
+                "is outside it/overflows 32 bits, or all %u texture-pool records are in use; answering false, "
+                "old pool state kept\n", (unsigned)guest, (unsigned)NVN_MAX_TEXPOOLS);
+        RET(0u);
+        return;
+    }
+    publish(guest, handle);
+    if (first)
+        LOG("[nvn] nvnTexturePoolInitialize(%08x): texture pool %u, parent memory pool %08x storage %08x "
+            "size %u, offset %u, count %u, descriptor base %016llx; base is an identity only and no descriptor "
+            "entry is read\n", (unsigned)guest, (unsigned)handle, (unsigned)parent_handle,
+            (unsigned)parent_storage, (unsigned)parent_size, (unsigned)offset, (unsigned)count,
+            (unsigned long long)descriptor_va);
+    RET(1u);
+}
+
+HLE_FUNC("nvnTexturePoolFinalize", nvn_texture_pool_finalize) {
+    uint32_t guest = ARG(0), handle = 0u, pool_handle = 0u;
+    uint64_t pool_id = 0u;
+    NvnTexPool *tp;
+    bool first = NVN_ONCE();
+
+    tally(FAM_TEXTURE);
+    if (!guest_u32(guest, &handle) || !guest_span(guest, 4u, MHGU_AOT_PERM_W)) {
+        if (first || spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnTexturePoolFinalize(%08x): the object's handle word is not a readable/writable guest "
+                "4-byte span; nothing released\n", (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    pthread_mutex_lock(&g_lock);
+    tp = texpool_of(handle);
+    if (tp == NULL) {
+        pthread_mutex_unlock(&g_lock);
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnTexturePoolFinalize(%08x): no live texture-pool handle there; nothing to release\n",
+                (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    pool_handle = tp->handle;
+    pool_id = tp->id;
+    tp->used = false;
+    texreg_clear_pool_locked(pool_handle);
+    cmdbufs_clear_texture_pool_locked(pool_handle);
+    pthread_mutex_unlock(&g_lock);
+    ST32(guest, 0u);
+    if (first)
+        LOG("[nvn] nvnTexturePoolFinalize(%08x): texture pool %u (debug id %llu) released; its registrations "
+            "and resolved cmdbuffer texture addresses were cleared\n", (unsigned)guest, (unsigned)pool_handle,
+            (unsigned long long)pool_id);
+    RET(0u);
+}
+
+// The getters answer the ORIGINAL guest object, offset and count, never a host pointer and never descriptor
+// contents.  The guest object's +0 word is read only after a real 4-byte span check; the lookup is under g_lock.
+HLE_FUNC("nvnTexturePoolGetMemoryPool", nvn_texture_pool_get_memory_pool) {
+    uint32_t guest = ARG(0), handle = 0u, answer = 0u;
+    bool found = false, first = NVN_ONCE();
+
+    tally(FAM_TEXTURE);
+    if (guest_u32(guest, &handle)) {
+        pthread_mutex_lock(&g_lock);
+        NvnTexPool *tp = texpool_of(handle);
+        if (tp != NULL) {
+            answer = tp->parent_memory_pool_guest;
+            found = true;
+        }
+        pthread_mutex_unlock(&g_lock);
+    }
+    if (!found && spend(&g_bad_handle, 8u))
+        LOG("[nvn] nvnTexturePoolGetMemoryPool(%08x): no live texture-pool handle there; answering 0\n",
+            (unsigned)guest);
+    if (first)
+        LOG("[nvn] nvnTexturePoolGetMemoryPool(%08x) -> %08x (the original guest memory-pool object, not a "
+            "host pointer)\n", (unsigned)guest, (unsigned)answer);
+    RET(answer);
+}
+
+HLE_FUNC("nvnTexturePoolGetMemoryOffset", nvn_texture_pool_get_memory_offset) {
+    uint32_t guest = ARG(0), handle = 0u, answer = 0u;
+    bool found = false, first = NVN_ONCE();
+
+    tally(FAM_TEXTURE);
+    if (guest_u32(guest, &handle)) {
+        pthread_mutex_lock(&g_lock);
+        NvnTexPool *tp = texpool_of(handle);
+        if (tp != NULL) {
+            answer = tp->offset;
+            found = true;
+        }
+        pthread_mutex_unlock(&g_lock);
+    }
+    if (!found && spend(&g_bad_handle, 8u))
+        LOG("[nvn] nvnTexturePoolGetMemoryOffset(%08x): no live texture-pool handle there; answering 0\n",
+            (unsigned)guest);
+    if (first)
+        LOG("[nvn] nvnTexturePoolGetMemoryOffset(%08x) -> %u\n", (unsigned)guest, (unsigned)answer);
+    RET(answer);
+}
+
+HLE_FUNC("nvnTexturePoolGetSize", nvn_texture_pool_get_size) {
+    uint32_t guest = ARG(0), handle = 0u, answer = 0u;
+    bool found = false, first = NVN_ONCE();
+
+    tally(FAM_TEXTURE);
+    if (guest_u32(guest, &handle)) {
+        pthread_mutex_lock(&g_lock);
+        NvnTexPool *tp = texpool_of(handle);
+        if (tp != NULL) {
+            answer = tp->count;
+            found = true;
+        }
+        pthread_mutex_unlock(&g_lock);
+    }
+    if (!found && spend(&g_bad_handle, 8u))
+        LOG("[nvn] nvnTexturePoolGetSize(%08x): no live texture-pool handle there; answering 0\n",
+            (unsigned)guest);
+    if (first)
+        LOG("[nvn] nvnTexturePoolGetSize(%08x) -> %u descriptor id(s)\n", (unsigned)guest, (unsigned)answer);
+    RET(answer);
+}
+
+// RegisterTexture and RegisterImage are the same reference path (both call register_texture), so both are
+// implemented from one helper.  The id is int32 and must be in [0, count); the texture object pointer must be
+// a readable 4-byte guest span and its +0 word must name a live texture.  A non-NULL view is recorded only as
+// an identity plus the "unapplied" flag: its size/layout is not read and no shader use is claimed.
+static void texture_pool_register_common(Cpu *c, bool image, bool first) {
+    uint32_t pool_guest = ARG(0), id_raw = ARG(1), texture_guest = ARG(2), view = ARG(3);
+    int32_t id = (int32_t)id_raw;
+    uint32_t pool_handle = 0u, texture_handle = 0u, refused = 0u;
+    bool ok = false;
+
+    if (pool_guest != 0u && texture_guest != 0u && guest_u32(pool_guest, &pool_handle) &&
+        guest_u32(texture_guest, &texture_handle)) {
+        pthread_mutex_lock(&g_lock);
+        NvnTexPool *pool = texpool_of(pool_handle);
+        NvnTexture *texture = tex_of(texture_handle);
+        NvnPool *pool_mem = NULL;
+        if (pool != NULL && pool->guest == pool_guest)
+            pool_mem = pool->parent_memory_pool_handle ? pool_of(pool->parent_memory_pool_handle) : NULL;
+        if (pool != NULL && texture != NULL && id >= 0 && (uint32_t)id < pool->count &&
+            pool_mem != NULL && pool_mem->guest == pool->parent_memory_pool_guest &&
+            pool_mem->id == pool->parent_memory_pool_id && texture->guest == texture_guest &&
+            texture_parent_live_locked(texture, NULL)) {
+            NvnTexRegistration *r = texreg_claim_locked(pool_handle, id);
+            if (r != NULL) {
+                r->texture_handle = texture_handle;
+                r->texture_guest = texture_guest;
+                r->view_present = view != 0u;
+                r->view_guest = view;
+                cmdbufs_clear_texture_slot_locked(pool_handle, (uint32_t)id);
+                ok = true;
+            }
+        }
+        if (!ok) g_texreg_refused++;
+        refused = g_texreg_refused;
+        pthread_mutex_unlock(&g_lock);
+    } else {
+        pthread_mutex_lock(&g_lock);
+        g_texreg_refused++;
+        refused = g_texreg_refused;
+        pthread_mutex_unlock(&g_lock);
+    }
+    if (first) {
+        LOG("[nvn] nvnTexturePoolRegister%s(%08x, id %d, texture %08x, view %08x): %s; %s\n",
+            image ? "Image" : "Texture", (unsigned)pool_guest, (int)id, (unsigned)texture_guest, (unsigned)view,
+            ok ? "registered under this (pool, id)" : "REFUSED (key/span/range/lifetime invalid or table full)",
+            view != 0u ? "view pointer recorded as an unapplied identity, not read" : "no view");
+    } else if (!ok && refused <= 8u) {
+        LOG("[nvn] nvnTexturePoolRegister%s: refused key (pool %08x, id %d); %u registration(s) refused so "
+            "far\n", image ? "Image" : "Texture", (unsigned)pool_handle, (int)id, (unsigned)refused);
+    }
+}
+
+HLE_FUNC("nvnTexturePoolRegisterTexture", nvn_texture_pool_register_texture) {
+    bool first = NVN_ONCE();
+    tally(FAM_TEXTURE);
+    texture_pool_register_common(c, false, first);
+    RET(0u);
+}
+
+HLE_FUNC("nvnTexturePoolRegisterImage", nvn_texture_pool_register_image) {
+    bool first = NVN_ONCE();
+    tally(FAM_TEXTURE);
+    texture_pool_register_common(c, true, first);
+    RET(0u);
+}
+
 
 // ---- buffers --------------------------------------------------------------------------------------------
 // Builder layout, from the reference: device@0 pool@8 offset@0x10 size@0x18 (0x20 bytes).
@@ -826,37 +1381,81 @@ HLE_FUNC("nvnBufferBuilderCreate", nvn_buffer_builder_create) {
 // the builder's offset, computed once here so a later bind cannot disagree with it.
 HLE_FUNC("nvnBufferInitialize", nvn_buffer_initialize) {
     uint32_t guest = ARG(0), builder = ARG(1);
+    uint32_t pool_guest = 0u, pool_handle = 0u, offset = 0u, size = 0u;
+    uint64_t address = 0u, pool_id = 0u;
     NvnBuffer *buf;
+    NvnPool *p;
+    bool valid = false;
+    bool first = NVN_ONCE();
 
     tally(FAM_BUFFER);
     if (guest == 0u || builder == 0u) {
-        if (NVN_ONCE()) LOG("[nvn] nvnBufferInitialize(%08x, %08x): null object or builder; answering false\n",
-                            (unsigned)guest, (unsigned)builder);
+        if (first) LOG("[nvn] nvnBufferInitialize(%08x, %08x): null object or builder; answering false\n",
+                       (unsigned)guest, (unsigned)builder);
+        RET(0u);
+        return;
+    }
+    pool_guest = LD32(builder + 8u);
+    offset = LD32(builder + 0x10u);
+    size = LD32(builder + 0x18u);
+    if (!guest_u32(pool_guest, &pool_handle)) {
+        if (first)
+            LOG("[nvn] nvnBufferInitialize(%08x): builder names memory-pool object %08x whose +0 word is not "
+                "a readable guest 4-byte span; answering false\n", (unsigned)guest, (unsigned)pool_guest);
         RET(0u);
         return;
     }
     buf = buf_new(guest);
     if (buf == NULL) {
-        if (NVN_ONCE()) LOG("[nvn] nvnBufferInitialize(%08x): all %u buffer records are in use; answering false\n",
-                            (unsigned)guest, (unsigned)NVN_MAX_BUFFERS);
+        if (first) LOG("[nvn] nvnBufferInitialize(%08x): all %u buffer records are in use; answering false\n",
+                       (unsigned)guest, (unsigned)NVN_MAX_BUFFERS);
         RET(0u);
         return;
     }
-    buf->pool = LD32(builder + 8u);
-    buf->offset = LD32(builder + 0x10u);
-    buf->size = LD32(builder + 0x18u);
-    {
-        NvnPool *p = buf->pool ? pool_of(buf->pool) : NULL;
-        buf->address = p != NULL ? p->storage + buf->offset : 0u;
-        if (p == NULL && NVN_ONCE())
-            LOG("[nvn] nvnBufferInitialize(%08x): the builder names pool handle %08x, which is not live; the buffer "
-                "address stays 0\n", (unsigned)guest, (unsigned)buf->pool);
+    pthread_mutex_lock(&g_lock);
+    p = pool_of(pool_handle);
+    if (p != NULL && p->guest == pool_guest && p->storage != 0u && p->size != 0u) {
+        uint64_t start = (uint64_t)p->storage + (uint64_t)offset;
+        uint64_t end = start + (uint64_t)size;
+        if (offset <= p->size && size <= p->size - offset &&
+            end <= (uint64_t)p->storage + (uint64_t)p->size && end <= MHGU_AOT_GUEST_LIMIT) {
+            address = start;
+            pool_id = p->id;
+            valid = true;
+        }
     }
+    if (!valid) {
+        buf->used = false;
+        pthread_mutex_unlock(&g_lock);
+        if (first)
+            LOG("[nvn] nvnBufferInitialize(%08x): memory-pool object %08x is not live/matching or the "
+                "offset/size is outside its storage; answering false, no buffer published\n", (unsigned)guest,
+                (unsigned)pool_guest);
+        RET(0u);
+        return;
+    }
+    {
+        bool reinit = false;
+        for (uint32_t i = 0; i < NVN_MAX_BUFFERS; i++) {
+            if (!g_buffers[i].used || g_buffers[i].guest != guest || &g_buffers[i] == buf) continue;
+            memset(&g_buffers[i], 0, sizeof g_buffers[i]);
+            reinit = true;
+        }
+        if (reinit) cmdbufs_clear_all_buffer_refs_locked();
+    }
+    buf->pool = pool_handle;
+    buf->pool_guest = pool_guest;
+    buf->pool_id = pool_id;
+    buf->offset = offset;
+    buf->size = size;
+    buf->address = address;
+    pthread_mutex_unlock(&g_lock);
     publish(guest, buf->handle);
-    if (NVN_ONCE())
-        LOG("[nvn] nvnBufferInitialize(%08x): buffer %u (debug id %llu) address %08x size %u from pool %08x "
-            "offset %u\n", (unsigned)guest, (unsigned)buf->handle, (unsigned long long)buf->id,
-            (unsigned)buf->address, (unsigned)buf->size, (unsigned)buf->pool, (unsigned)buf->offset);
+    if (first)
+        LOG("[nvn] nvnBufferInitialize(%08x): buffer %u (debug id %llu) address %08x size %u from pool "
+            "handle %08x (guest %08x, lifetime id %llu) offset %u\n", (unsigned)guest, (unsigned)buf->handle,
+            (unsigned long long)buf->id, (unsigned)address, (unsigned)size, (unsigned)pool_handle,
+            (unsigned)pool_guest, (unsigned long long)pool_id, (unsigned)offset);
     RET(1u);  // NVNboolean true
 }
 
@@ -903,6 +1502,7 @@ HLE_FUNC("nvnBufferFinalize", nvn_buffer_finalize) {
     }
     pthread_mutex_lock(&g_lock);
     buf->used = false;
+    cmdbufs_clear_all_buffer_refs_locked();
     pthread_mutex_unlock(&g_lock);
     ST32(guest, 0u);
     if (NVN_ONCE())
@@ -1023,59 +1623,111 @@ HLE_FUNC("nvnTextureBuilderCreate", nvn_texture_builder_create) {
 // block shape cannot produce the storage the game allocated, is stated instead of being papered over.
 HLE_FUNC("nvnTextureInitialize", nvn_texture_initialize) {
     uint32_t guest = ARG(0), builder = ARG(1);
+    uint32_t flags, target, width, height, depth, levels, format, samples;
+    uint32_t pool_guest = 0u, pool_handle = 0u, offset = 0u;
+    uint64_t address = 0u, pool_id = 0u;
     NvnTexture *t;
+    NvnPool *p;
+    bool valid = false;
+    bool first = NVN_ONCE();
 
     tally(FAM_TEXTURE);
     if (guest == 0u || builder == 0u) {
-        if (NVN_ONCE()) LOG("[nvn] nvnTextureInitialize(%08x, %08x): null object or builder; answering false\n",
-                            (unsigned)guest, (unsigned)builder);
+        if (first) LOG("[nvn] nvnTextureInitialize(%08x, %08x): null object or builder; answering false\n",
+                       (unsigned)guest, (unsigned)builder);
+        RET(0u);
+        return;
+    }
+    flags = LD32(builder + 8u);
+    target = LD32(builder + 0x0Cu);
+    width = LD32(builder + 0x10u);
+    height = LD32(builder + 0x14u);
+    depth = LD32(builder + 0x18u);
+    levels = LD32(builder + 0x1Cu) ? LD32(builder + 0x1Cu) : 1u;
+    format = LD32(builder + 0x20u);
+    samples = LD32(builder + 0x24u);
+    pool_guest = LD32(builder + 0x38u);
+    offset = LD32(builder + 0x40u);
+    if (!guest_u32(pool_guest, &pool_handle)) {
+        if (first)
+            LOG("[nvn] nvnTextureInitialize(%08x): builder names memory-pool object %08x whose +0 word is "
+                "not a readable guest 4-byte span; answering false\n", (unsigned)guest, (unsigned)pool_guest);
         RET(0u);
         return;
     }
     t = tex_new(guest);
     if (t == NULL) {
-        if (NVN_ONCE()) LOG("[nvn] nvnTextureInitialize(%08x): all %u texture records are in use; answering false\n",
-                            (unsigned)guest, (unsigned)NVN_MAX_TEXTURES);
+        if (first) LOG("[nvn] nvnTextureInitialize(%08x): all %u texture records are in use; answering false\n",
+                       (unsigned)guest, (unsigned)NVN_MAX_TEXTURES);
         RET(0u);
         return;
     }
-    t->flags = LD32(builder + 8u);
-    t->target = LD32(builder + 0x0Cu);
-    t->width = LD32(builder + 0x10u);
-    t->height = LD32(builder + 0x14u);
-    t->depth = LD32(builder + 0x18u);
-    t->levels = LD32(builder + 0x1Cu) ? LD32(builder + 0x1Cu) : 1u;  // 0 levels means one, as the reference says
-    t->format = LD32(builder + 0x20u);
-    t->samples = LD32(builder + 0x24u);
-    t->pool = LD32(builder + 0x38u);
-    t->offset = LD32(builder + 0x40u);
-    {
-        NvnPool *p = t->pool ? pool_of(t->pool) : NULL;
-        t->address = p != NULL ? p->storage + t->offset : 0u;
-        if (p == NULL && NVN_ONCE())
-            LOG("[nvn] nvnTextureInitialize(%08x): the builder names pool handle %08x, which is not live; the "
-                "texture address stays 0\n", (unsigned)guest, (unsigned)t->pool);
+    pthread_mutex_lock(&g_lock);
+    p = pool_of(pool_handle);
+    if (p != NULL && p->guest == pool_guest && p->storage != 0u && p->size != 0u) {
+        uint64_t start = (uint64_t)p->storage + (uint64_t)offset;
+        uint64_t end = (uint64_t)p->storage + (uint64_t)p->size;
+        if (offset < p->size && start < end && end <= MHGU_AOT_GUEST_LIMIT) {
+            address = start;
+            pool_id = p->id;
+            valid = true;
+        }
     }
+    if (!valid) {
+        t->used = false;
+        pthread_mutex_unlock(&g_lock);
+        if (first)
+            LOG("[nvn] nvnTextureInitialize(%08x): memory-pool object %08x is not live/matching or the "
+                "texture offset is outside its storage; answering false, no texture published\n", (unsigned)guest,
+                (unsigned)pool_guest);
+        RET(0u);
+        return;
+    }
+    for (uint32_t i = 0; i < NVN_MAX_TEXTURES; i++) {
+        NvnTexture *old = &g_textures[i];
+        if (!old->used || old->guest != guest || old == t) continue;
+        texreg_clear_texture_locked(old->handle);
+        cmdbufs_clear_texture_locked(old->handle);
+        memset(old, 0, sizeof *old);
+    }
+    texreg_clear_texture_locked(t->handle);
+    cmdbufs_clear_texture_locked(t->handle);
+    t->flags = flags;
+    t->target = target;
+    t->width = width;
+    t->height = height;
+    t->depth = depth;
+    t->levels = levels;
+    t->format = format;
+    t->samples = samples;
+    t->pool = pool_handle;
+    t->pool_guest = pool_guest;
+    t->pool_id = pool_id;
+    t->offset = offset;
+    t->address = address;
+    pthread_mutex_unlock(&g_lock);
     publish(guest, t->handle);
-    if (NVN_ONCE()) {
-        const NvnFmt *f = fmt_of(t->format);
-        uint32_t depth = t->depth ? t->depth : 1u;
+    if (first) {
+        const NvnFmt *f = fmt_of(format);
+        uint32_t d = depth ? depth : 1u;
         if (f != NULL) {
-            uint64_t bx = (t->width + f->bw - 1u) / f->bw, by = (t->height + f->bh - 1u) / f->bh;
+            uint64_t bx = (width + f->bw - 1u) / f->bw, by = (height + f->bh - 1u) / f->bh;
             LOG("[nvn] nvnTextureInitialize(%08x): texture %u (debug id %llu) fmt %#x = %ux%u block of %u bytes, "
                 "%ux%ux%u target %u levels %u flags %#x samples %u -> level 0 %llu bytes for %llu levels; address "
-                "%08x\n", (unsigned)guest, (unsigned)t->handle, (unsigned long long)t->id, (unsigned)t->format,
-                (unsigned)f->bw, (unsigned)f->bh, (unsigned)f->bytes, (unsigned)t->width, (unsigned)t->height,
-                (unsigned)depth, (unsigned)t->target, (unsigned)t->levels, (unsigned)t->flags, (unsigned)t->samples,
-                (unsigned long long)(bx * by * f->bytes * depth),
-                (unsigned long long)(bx * by * f->bytes * depth * (t->levels ? t->levels : 1u)),
-                (unsigned)t->address);
+                "%08x from pool handle %08x (guest %08x, lifetime id %llu) offset %u\n", (unsigned)guest,
+                (unsigned)t->handle, (unsigned long long)t->id, (unsigned)format, (unsigned)f->bw,
+                (unsigned)f->bh, (unsigned)f->bytes, (unsigned)width, (unsigned)height, (unsigned)d,
+                (unsigned)target, (unsigned)levels, (unsigned)flags, (unsigned)samples,
+                (unsigned long long)(bx * by * f->bytes * d),
+                (unsigned long long)(bx * by * f->bytes * d * (levels ? levels : 1u)), (unsigned)address,
+                (unsigned)pool_handle, (unsigned)pool_guest, (unsigned long long)pool_id, (unsigned)offset);
         } else {
             LOG("[nvn] nvnTextureInitialize(%08x): texture %u (debug id %llu) fmt %#x is NOT in the NVN format "
                 "table, so its block size is unknown and no storage size is computed; %ux%ux%u target %u levels %u "
-                "address %08x\n", (unsigned)guest, (unsigned)t->handle, (unsigned long long)t->id,
-                (unsigned)t->format, (unsigned)t->width, (unsigned)t->height, (unsigned)depth, (unsigned)t->target,
-                (unsigned)t->levels, (unsigned)t->address);
+                "address %08x from pool handle %08x (guest %08x, lifetime id %llu) offset %u\n", (unsigned)guest,
+                (unsigned)t->handle, (unsigned long long)t->id, (unsigned)format, (unsigned)width,
+                (unsigned)height, (unsigned)d, (unsigned)target, (unsigned)levels, (unsigned)address,
+                (unsigned)pool_handle, (unsigned)pool_guest, (unsigned long long)pool_id, (unsigned)offset);
         }
     }
     RET(1u);  // NVNboolean true
@@ -1100,24 +1752,40 @@ HLE_FUNC("nvnTextureGetTextureID", nvn_texture_get_texture_id) {
 }
 
 HLE_FUNC("nvnTextureFinalize", nvn_texture_finalize) {
-    uint32_t guest = ARG(0);
-    NvnTexture *t = guest ? tex_of(LD32(guest)) : NULL;
+    uint32_t guest = ARG(0), handle = 0u, texture_handle = 0u;
+    uint64_t texture_id = 0u;
+    NvnTexture *t;
+    bool first = NVN_ONCE();
 
     tally(FAM_TEXTURE);
+    if (!guest_u32(guest, &handle) || !guest_span(guest, 4u, MHGU_AOT_PERM_W)) {
+        if (first || spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnTextureFinalize(%08x): the object's handle word is not a readable/writable guest "
+                "4-byte span; nothing released\n", (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    pthread_mutex_lock(&g_lock);
+    t = tex_of(handle);
     if (t == NULL) {
+        pthread_mutex_unlock(&g_lock);
         if (spend(&g_bad_handle, 8u))
             LOG("[nvn] nvnTextureFinalize(%08x): no live texture handle there; nothing to release\n",
                 (unsigned)guest);
         RET(0u);
         return;
     }
-    pthread_mutex_lock(&g_lock);
+    texture_handle = t->handle;
+    texture_id = t->id;
     t->used = false;
+    texreg_clear_texture_locked(texture_handle);
+    cmdbufs_clear_texture_locked(texture_handle);
     pthread_mutex_unlock(&g_lock);
     ST32(guest, 0u);
-    if (NVN_ONCE())
-        LOG("[nvn] nvnTextureFinalize(%08x): texture %u (debug id %llu) released; no renderer-side resource "
-            "exists to destroy\n", (unsigned)guest, (unsigned)t->handle, (unsigned long long)t->id);
+    if (first)
+        LOG("[nvn] nvnTextureFinalize(%08x): texture %u (debug id %llu) released; its texture-pool "
+            "registrations and resolved cmdbuffer texture addresses were cleared; no renderer-side resource "
+            "exists to destroy\n", (unsigned)guest, (unsigned)texture_handle, (unsigned long long)texture_id);
     RET(0u);
 }
 
@@ -1859,26 +2527,97 @@ HLE_FUNC("nvnCommandBufferBindProgram", nvn_command_buffer_bind_program) {
     RET(0u);
 }
 
-// void nvnCommandBufferBindTexture(NVNcommandBuffer *, NVNshaderStage, int, NVNtextureHandle): the handle is 64-bit
-// (the reference's "iiil"), and with r0-r3 taken by the three packed arguments it is the first stacked argument.
-HLE_FUNC("nvnCommandBufferBindTexture", nvn_command_buffer_bind_texture) {
-    uint32_t guest = ARG(0), stage = ARG(1), index = ARG(2);
-    uint64_t handle = ((uint64_t)STK(1) << 32) | STK(0);
-    NvnCmdBuf *cb = guest ? cmd_of(LD32(guest)) : NULL;
+// void nvnCommandBufferSetTexturePool(NVNcommandBuffer *, const NVNtexturePool *): only the guest object's
+// opaque handle at +0 is read.  A dead/unknown pool handle is still stored as the opaque state, but every
+// resolved field is cleared; BindTexture will never fall back to an older texture or data address.
+HLE_FUNC("nvnCommandBufferSetTexturePool", nvn_command_buffer_set_texture_pool) {
+    uint32_t guest = ARG(0), pool_guest = ARG(1), pool_handle = 0u, cmd_handle = 0u;
+    NvnCmdBuf *cb;
+    bool cmd_read;
+    bool readable = pool_guest == 0u || guest_u32(pool_guest, &pool_handle);
+    uint32_t stored_pool = (pool_guest != 0u && readable) ? pool_handle : 0u;
+    uint32_t stored_guest = (pool_guest != 0u && readable) ? pool_guest : 0u;
+    bool live = false;
+    bool first = NVN_ONCE();
 
     tally(FAM_CMDBUF);
-    if (cb == NULL) {
+    cmd_read = guest_u32(guest, &cmd_handle);
+    pthread_mutex_lock(&g_lock);
+    cb = cmd_read ? cmd_of(cmd_handle) : NULL;
+    if (cb != NULL && cb->used && cb->guest == guest) {
+        cb->texture_pool = stored_pool;
+        cb->texture_pool_guest = stored_guest;
+        cmdbuf_clear_texture_resolution_locked(cb);
+        live = true;
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (!live) {
         if (spend(&g_bad_handle, 8u))
-            LOG("[nvn] nvnCommandBufferBindTexture(%08x): no live command buffer handle there; nothing recorded\n",
-                (unsigned)guest);
+            LOG("[nvn] nvnCommandBufferSetTexturePool(%08x): the command buffer changed/finalized; nothing "
+                "recorded\n", (unsigned)guest);
         RET(0u);
         return;
     }
-    cb->texture = gpu_addr(handle, "nvnCommandBufferBindTexture");
-    if (NVN_ONCE())
-        LOG("[nvn] nvnCommandBufferBindTexture(%08x, stage %u, index %u, handle %016llx): low word recorded; no "
-            "descriptor is patched into guest memory\n", (unsigned)guest, (unsigned)stage, (unsigned)index,
-            (unsigned long long)handle);
+    if (first)
+        LOG("[nvn] nvnCommandBufferSetTexturePool(%08x, %08x): opaque texture-pool handle %08x (%s), guest "
+            "identity %08x; resolved texture/data address cleared\n", (unsigned)guest, (unsigned)pool_guest,
+            (unsigned)stored_pool, readable ? "read from the object's +0 word" : "object word unreadable",
+            (unsigned)stored_guest);
+    RET(0u);
+}
+
+// void nvnCommandBufferBindTexture(NVNcommandBuffer *, NVNshaderStage, int, NVNtextureHandle): the handle is
+// 64-bit (the reference's "iiil"), and with r0-r3 taken by the three packed arguments it is the first stacked
+// argument.  It is stored whole and never treated as a GPU address.  The current texture pool is consulted at
+// the low-20 id; only a live registration, live texture and live parent memory pool can produce a data
+// address, and the view pointer is recorded as an unapplied identity rather than read.  A missing/expired
+// object clears the resolved fields; nothing falls back to the previous texture.
+HLE_FUNC("nvnCommandBufferBindTexture", nvn_command_buffer_bind_texture) {
+    uint32_t guest = ARG(0), stage = ARG(1), index = ARG(2), cmd_handle = 0u;
+    uint64_t handle = ((uint64_t)STK(1) << 32) | STK(0);
+    uint32_t want_id = (uint32_t)handle & NVN_TEX_ID_MASK;
+    NvnCmdBuf *cb;
+    bool cmd_read;
+    uint32_t live_tex = 0u;
+    uint64_t live_va = 0u;
+    bool resolved = false, view_unapplied = false, live = false;
+    bool first = NVN_ONCE();
+
+    tally(FAM_CMDBUF);
+    cmd_read = guest_u32(guest, &cmd_handle);
+    pthread_mutex_lock(&g_lock);
+    cb = cmd_read ? cmd_of(cmd_handle) : NULL;
+    if (cb != NULL && cb->used && cb->guest == guest) {
+        cb->texture = handle;
+        cb->texture_stage = stage;
+        cb->texture_index = index;
+        cmdbuf_resolve_texture_locked(cb);
+        live_tex = cb->texture_tex;
+        live_va = cb->texture_va;
+        resolved = cb->texture_resolved;
+        view_unapplied = cb->texture_view_unapplied;
+        live = true;
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (!live) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnCommandBufferBindTexture(%08x): the command buffer changed/finalized; nothing "
+                "recorded\n", (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    if (first) {
+        if (resolved)
+            LOG("[nvn] nvnCommandBufferBindTexture(%08x, stage %u, index %u, handle %016llx): opaque handle; "
+                "pool id %u -> live texture %u, dataVA %016llx, view %s; host identity only (no sampler/view "
+                "applied)\n", (unsigned)guest, (unsigned)stage, (unsigned)index, (unsigned long long)handle,
+                (unsigned)want_id, (unsigned)live_tex, (unsigned long long)live_va,
+                view_unapplied ? "recorded/unapplied" : "none");
+        else
+            LOG("[nvn] nvnCommandBufferBindTexture(%08x, stage %u, index %u, handle %016llx): opaque handle; "
+                "zero or no live registration/texture/parent; resolved texture/dataVA cleared\n",
+                (unsigned)guest, (unsigned)stage, (unsigned)index, (unsigned long long)handle);
+    }
     RET(0u);
 }
 
@@ -1886,21 +2625,38 @@ HLE_FUNC("nvnCommandBufferBindTexture", nvn_command_buffer_bind_texture) {
 static NvnDraw g_draw_ring[NVN_DRAW_RING];
 static uint32_t g_draw_next;  // ring cursor; the ring keeps the last NVN_DRAW_RING draws
 
-// Every draw lands here: one bounded ring entry, then a log line for the first draw and for every 1000th.  The
-// state read back from the command buffer is deliberately not locked against its owner -- a torn log line is the
-// whole cost, and nothing the guest can observe depends on it.
-static void draw_note(const char *what, const NvnCmdBuf *cb, const NvnDraw *d) {
+// Every draw lands here: one bounded ring entry, then a log line for the first draw and for every 1000th.
+// The new texture identity is copied under g_lock (the 64-bit handle, resolved texture, id and data address
+// are one consistent snapshot); the ring write shares that critical section and tally() stays outside it.
+static void draw_note(const char *what, NvnCmdBuf *cb, const NvnDraw *d) {
     uint32_t n = tally(FAM_DRAW);  // 1 for the first draw of the run
+    uint32_t program = 0u, attribs = 0u, tex_tex = 0u, tex_id = 0u;
+    uint64_t tex_handle = 0u, tex_va = 0u;
+    bool tex_resolved = false, view_unapplied = false;
 
     pthread_mutex_lock(&g_lock);
     g_draw_ring[g_draw_next] = *d;
     g_draw_next = (g_draw_next + 1u) % NVN_DRAW_RING;
+    if (cb != NULL && !cb->used) cb = NULL;
+    if (cb != NULL) {
+        cmdbuf_resolve_texture_locked(cb);
+        program = cb->program;
+        attribs = cb->attribs;
+        tex_handle = cb->texture;
+        tex_tex = cb->texture_tex;
+        tex_id = cb->texture_live_id;
+        tex_va = cb->texture_va;
+        tex_resolved = cb->texture_resolved;
+        view_unapplied = cb->texture_view_unapplied;
+    }
     pthread_mutex_unlock(&g_lock);
     if (n != 1u && (n % 1000u) != 0u) return;  // the ring has it; the log does not, by design
     LOG("[nvn] draw %u %s: mode %u count %u first %u | index buffer %08x fmt %u | stream 0 %08x, %u stream(s) "
-        "bound | program %08x texture %08x attributes %u\n", (unsigned)n, what, (unsigned)d->mode, (unsigned)d->count,
-        (unsigned)d->first, (unsigned)d->ib_addr, (unsigned)d->ib_format, (unsigned)d->vb_addr, (unsigned)d->streams,
-        cb ? (unsigned)cb->program : 0u, cb ? (unsigned)cb->texture : 0u, cb ? (unsigned)cb->attribs : 0u);
+        "bound | program %08x texture %016llx -> live texture %08x id %u dataVA %016llx resolved %s view %s | "
+        "attributes %u\n", (unsigned)n, what, (unsigned)d->mode, (unsigned)d->count, (unsigned)d->first,
+        (unsigned)d->ib_addr, (unsigned)d->ib_format, (unsigned)d->vb_addr, (unsigned)d->streams, (unsigned)program,
+        (unsigned long long)tex_handle, (unsigned)tex_tex, (unsigned)tex_id, (unsigned long long)tex_va,
+        tex_resolved ? "yes" : "no", view_unapplied ? "recorded/unapplied" : "none", (unsigned)attribs);
     if (n == 1u && cb != NULL) {
         uint32_t i;
         for (i = 0; i < NVN_MAX_VSTREAMS && i < cb->streams; i++)
