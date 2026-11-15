@@ -85,6 +85,34 @@ typedef struct {
     mhgu_nvn_scene_vertex_buffer vb[16];
 } mhgu_nvn_scene_vertex_state;
 
+// One fixed, execution-time snapshot of the six source fixed-function state objects bound to a Draw.  The bytes
+// are copied verbatim at decode time; no enum, blend factor, compare function or GXM mapping is normalized here.
+// valid_mask records only state that an actual Bind*/SetDepthRange(s) command executed: bits 0..7 are the eight
+// blend targets, bit 8 color, bit 9 channel mask, bit 10 depth-stencil, bit 11 multisample, bit 12 polygon, and
+// bit 13 depth range index 0.  Absent bits mean "no explicit source state", never "disabled/default".  The six
+// packed records are the reference's object sizes: blend 8, color 4, channel mask 4, depth-stencil 8,
+// multisample 24, polygon 4; depth_range0 keeps the original float bits of source range 0.  This record is 124
+// bytes on the 32-bit target; it is transport, not a native pipeline-ready claim.
+#define MHGU_NVN_SCENE_STATE_BLEND_TARGET(t) (1u << (t))
+#define MHGU_NVN_SCENE_STATE_BLEND_MASK 0x000000FFu
+#define MHGU_NVN_SCENE_STATE_COLOR 0x00000100u
+#define MHGU_NVN_SCENE_STATE_CHANNEL_MASK 0x00000200u
+#define MHGU_NVN_SCENE_STATE_DEPTH_STENCIL 0x00000400u
+#define MHGU_NVN_SCENE_STATE_MULTISAMPLE 0x00000800u
+#define MHGU_NVN_SCENE_STATE_POLYGON 0x00001000u
+#define MHGU_NVN_SCENE_STATE_DEPTH_RANGE0 0x00002000u
+typedef struct {
+    uint8_t blend[8][8];
+    uint8_t color[4];
+    uint32_t channel_mask;
+    uint8_t depth_stencil[8];
+    uint8_t multisample[24];
+    uint8_t polygon[4];
+    uint32_t depth_range0[2];  // original float bits, not converted to GXM depth range
+    uint32_t valid_mask;
+    uint32_t reserved;
+} mhgu_nvn_scene_draw_state;
+
 // One active texture binding as that Draw saw it.  stage/index are 0..5 / 0..31.  texture_va is 0 whenever
 // resolved is false.  texture_guest and texture_live_id are the guest source identity and descriptor id the
 // registration proved; view_guest is an identity only.  texture_epoch is the NvnTexture lifetime id (t.id) and
@@ -262,6 +290,13 @@ mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_draw(
     uint64_t submission_seq, uint32_t draw_ordinal, mhgu_nvn_scene_draw *summary_out,
     mhgu_nvn_scene_vertex_state *vertex_out, mhgu_nvn_scene_texture *textures_out, uint32_t capacity,
     uint32_t *required_out);
+
+// Reads the fixed source-state snapshot of one submission Draw.  OK with valid_mask 0 is an honest "no explicit
+// state bound"; it is not a disabled/default claim and does not enable a native Draw.  The sequence/lock rules
+// are those of mhgu_nvn_scene_read_submission_draw; on failure no field of *out is written.
+mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_draw_state(uint64_t submission_seq,
+                                                                uint32_t draw_ordinal,
+                                                                mhgu_nvn_scene_draw_state *out);
 
 // The top-level guest handle and its index in the submitted 8-byte array that produced this Draw, including
 // when the Draw came from a CALL callee.  This is the source relationship; it is not list ownership.

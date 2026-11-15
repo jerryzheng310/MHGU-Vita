@@ -4768,6 +4768,658 @@ static bool cmd_record(Cpu *c, uint32_t cb_guest, uint32_t cb_handle, uint32_t o
         tries++;
     }
 }
+// ---- source fixed-function state objects (reference objects.c:683-805) --------------------------------
+// These objects live in the guest's own blob; every access is a full checked span read/write.  SetDefaults writes
+// the reference's exact packed defaults, and every setter is a read-modify-write of the source byte offsets.  No
+// enum value is interpreted, no private SDK layout is assumed, and no host pointer is stored in guest memory.
+static bool source_state_read(uint32_t guest, void *out, uint32_t bytes) {
+    if (guest == 0u || bytes == 0u || !guest_span(guest, bytes, MHGU_AOT_PERM_R)) return false;
+    return mhgu_aot_read(guest, bytes, out).status == MHGU_AOT_OK;
+}
+
+static bool source_state_write(uint32_t guest, const void *in, uint32_t bytes) {
+    if (guest == 0u || bytes == 0u || !guest_span(guest, bytes, MHGU_AOT_PERM_W)) return false;
+    return mhgu_aot_write(guest, bytes, in).status == MHGU_AOT_OK;
+}
+
+HLE_FUNC("nvnBlendStateSetDefaults", nvn_blend_state_set_defaults) {
+    uint8_t b[8] = {0u, 2u, 1u, 2u, 1u, 1u, 1u, 0u};
+    (void)source_state_write(ARG(0), b, 8u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnBlendStateSetBlendTarget", nvn_blend_state_set_blend_target) {
+    uint8_t b[8];
+    uint32_t g = ARG(0);
+    if (!source_state_read(g, b, 8u)) { RET(0u); return; }
+    b[0] = (uint8_t)ARG(1);
+    (void)source_state_write(g, b, 8u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnBlendStateSetBlendFunc", nvn_blend_state_set_blend_func) {
+    uint8_t b[8];
+    uint32_t g = ARG(0);
+    if (!source_state_read(g, b, 8u)) { RET(0u); return; }
+    b[1] = (uint8_t)ARG(1);
+    b[2] = (uint8_t)ARG(2);
+    b[3] = (uint8_t)ARG(3);
+    b[4] = (uint8_t)STK(0);
+    (void)source_state_write(g, b, 8u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnBlendStateSetBlendEquation", nvn_blend_state_set_blend_equation) {
+    uint8_t b[8];
+    uint32_t g = ARG(0);
+    if (!source_state_read(g, b, 8u)) { RET(0u); return; }
+    b[5] = (uint8_t)ARG(1);
+    b[6] = (uint8_t)ARG(2);
+    (void)source_state_write(g, b, 8u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnBlendStateSetAdvancedMode", nvn_blend_state_set_advanced_mode) {
+    uint8_t b[8];
+    uint32_t g = ARG(0);
+    if (!source_state_read(g, b, 8u)) { RET(0u); return; }
+    b[7] = (uint8_t)ARG(1);
+    (void)source_state_write(g, b, 8u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnBlendStateSetAdvancedOverlap", nvn_blend_state_set_advanced_overlap) { RET(0u); }
+HLE_FUNC("nvnBlendStateSetAdvancedPremultipliedSrc", nvn_blend_state_set_advanced_premultiplied_src) { RET(0u); }
+HLE_FUNC("nvnBlendStateSetAdvancedNormalizedDst", nvn_blend_state_set_advanced_normalized_dst) { RET(0u); }
+
+HLE_FUNC("nvnBlendStateGetBlendTarget", nvn_blend_state_get_blend_target) {
+    uint8_t b[8];
+    if (!source_state_read(ARG(0), b, 8u)) { RET(0u); return; }
+    RET(b[0]);
+}
+
+HLE_FUNC("nvnBlendStateGetBlendFunc", nvn_blend_state_get_blend_func) {
+    uint8_t b[8];
+    uint32_t g = ARG(0), out_src = ARG(1), out_dst = ARG(2), out_srca = ARG(3), out_dsta = STK(0);
+    if (!source_state_read(g, b, 8u) || !guest_span(out_src, 4u, MHGU_AOT_PERM_W) ||
+        !guest_span(out_dst, 4u, MHGU_AOT_PERM_W) || !guest_span(out_srca, 4u, MHGU_AOT_PERM_W) ||
+        !guest_span(out_dsta, 4u, MHGU_AOT_PERM_W)) {
+        RET(0u);
+        return;
+    }
+    ST32(out_src, b[1]);
+    ST32(out_dst, b[2]);
+    ST32(out_srca, b[3]);
+    ST32(out_dsta, b[4]);
+    RET(0u);
+}
+
+HLE_FUNC("nvnBlendStateGetBlendEquation", nvn_blend_state_get_blend_equation) {
+    uint8_t b[8];
+    uint32_t g = ARG(0), out_color = ARG(1), out_alpha = ARG(2);
+    if (!source_state_read(g, b, 8u) || !guest_span(out_color, 4u, MHGU_AOT_PERM_W) ||
+        !guest_span(out_alpha, 4u, MHGU_AOT_PERM_W)) {
+        RET(0u);
+        return;
+    }
+    ST32(out_color, b[5]);
+    ST32(out_alpha, b[6]);
+    RET(0u);
+}
+
+HLE_FUNC("nvnBlendStateGetAdvancedMode", nvn_blend_state_get_advanced_mode) {
+    uint8_t b[8];
+    if (!source_state_read(ARG(0), b, 8u)) { RET(0u); return; }
+    RET(b[7]);
+}
+
+HLE_FUNC("nvnBlendStateGetAdvancedOverlap", nvn_blend_state_get_advanced_overlap) { RET(0u); }
+HLE_FUNC("nvnBlendStateGetAdvancedPremultipliedSrc", nvn_blend_state_get_advanced_premultiplied_src) { RET(1u); }
+HLE_FUNC("nvnBlendStateGetAdvancedNormalizedDst", nvn_blend_state_get_advanced_normalized_dst) { RET(1u); }
+
+HLE_FUNC("nvnChannelMaskStateSetDefaults", nvn_channel_mask_state_set_defaults) {
+    uint32_t mask = 0xFFFFFFFFu;
+    (void)source_state_write(ARG(0), &mask, 4u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnChannelMaskStateSetChannelMask", nvn_channel_mask_state_set_channel_mask) {
+    uint32_t g = ARG(0), t = ARG(1), mask = 0u;
+    if (t >= 8u || !source_state_read(g, &mask, 4u)) { RET(0u); return; }
+    mask = (mask & ~(0xFu << (t * 4u))) |
+           (((ARG(2) ? 1u : 0u) | (ARG(3) ? 2u : 0u) | (STK(0) ? 4u : 0u) | (STK(1) ? 8u : 0u)) << (t * 4u));
+    (void)source_state_write(g, &mask, 4u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnChannelMaskStateGetChannelMask", nvn_channel_mask_state_get_channel_mask) {
+    uint32_t g = ARG(0), t = ARG(1), out = ARG(2), mask = 0u;
+    uint8_t bits[4];
+    if (t >= 8u || !source_state_read(g, &mask, 4u) || !guest_span(out, 4u, MHGU_AOT_PERM_W)) {
+        RET(0u);
+        return;
+    }
+    for (uint32_t i = 0u; i < 4u; i++) bits[i] = (uint8_t)((mask >> (t * 4u + i)) & 1u);
+    (void)mhgu_aot_write(out, 4u, bits);
+    RET(0u);
+}
+
+HLE_FUNC("nvnColorStateSetDefaults", nvn_color_state_set_defaults) {
+    uint8_t color_bytes[4] = {0u, 3u, 8u, 0u};
+    (void)source_state_write(ARG(0), color_bytes, 4u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnColorStateSetBlendEnable", nvn_color_state_set_blend_enable) {
+    uint8_t color_bytes[4];
+    uint32_t g = ARG(0), t = ARG(1);
+    if (t >= 8u || !source_state_read(g, color_bytes, 4u)) { RET(0u); return; }
+    if (ARG(2)) color_bytes[0] |= (uint8_t)(1u << t);
+    else color_bytes[0] &= (uint8_t)~(1u << t);
+    (void)source_state_write(g, color_bytes, 4u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnColorStateSetLogicOp", nvn_color_state_set_logic_op) {
+    uint8_t color_bytes[4];
+    uint32_t g = ARG(0);
+    if (!source_state_read(g, color_bytes, 4u)) { RET(0u); return; }
+    color_bytes[1] = (uint8_t)ARG(1);
+    (void)source_state_write(g, color_bytes, 4u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnColorStateSetAlphaTest", nvn_color_state_set_alpha_test) {
+    uint8_t color_bytes[4];
+    uint32_t g = ARG(0);
+    if (!source_state_read(g, color_bytes, 4u)) { RET(0u); return; }
+    color_bytes[2] = (uint8_t)ARG(1);
+    (void)source_state_write(g, color_bytes, 4u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnColorStateGetBlendEnable", nvn_color_state_get_blend_enable) {
+    uint8_t color_bytes[4];
+    uint32_t t = ARG(1);
+    if (t >= 8u || !source_state_read(ARG(0), color_bytes, 4u)) { RET(0u); return; }
+    RET((color_bytes[0] >> t) & 1u);
+}
+
+HLE_FUNC("nvnColorStateGetLogicOp", nvn_color_state_get_logic_op) {
+    uint8_t color_bytes[4];
+    if (!source_state_read(ARG(0), color_bytes, 4u)) { RET(0u); return; }
+    RET(color_bytes[1]);
+}
+
+HLE_FUNC("nvnColorStateGetAlphaTest", nvn_color_state_get_alpha_test) {
+    uint8_t color_bytes[4];
+    if (!source_state_read(ARG(0), color_bytes, 4u)) { RET(0u); return; }
+    RET(color_bytes[2]);
+}
+
+HLE_FUNC("nvnDepthStencilStateSetDefaults", nvn_depth_stencil_state_set_defaults) {
+    uint8_t d[8] = {0u, 1u, 2u, 0u, 0x88u, 0x11u, 0x11u, 0x11u};
+    (void)source_state_write(ARG(0), d, 8u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnDepthStencilStateSetDepthTestEnable", nvn_depth_stencil_state_set_depth_test_enable) {
+    uint8_t d[8];
+    uint32_t g = ARG(0);
+    if (!source_state_read(g, d, 8u)) { RET(0u); return; }
+    d[0] = (uint8_t)ARG(1);
+    (void)source_state_write(g, d, 8u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnDepthStencilStateSetDepthWriteEnable", nvn_depth_stencil_state_set_depth_write_enable) {
+    uint8_t d[8];
+    uint32_t g = ARG(0);
+    if (!source_state_read(g, d, 8u)) { RET(0u); return; }
+    d[1] = (uint8_t)ARG(1);
+    (void)source_state_write(g, d, 8u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnDepthStencilStateSetDepthFunc", nvn_depth_stencil_state_set_depth_func) {
+    uint8_t d[8];
+    uint32_t g = ARG(0);
+    if (!source_state_read(g, d, 8u)) { RET(0u); return; }
+    d[2] = (uint8_t)ARG(1);
+    (void)source_state_write(g, d, 8u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnDepthStencilStateSetStencilTestEnable", nvn_depth_stencil_state_set_stencil_test_enable) {
+    uint8_t d[8];
+    uint32_t g = ARG(0);
+    if (!source_state_read(g, d, 8u)) { RET(0u); return; }
+    d[3] = (uint8_t)ARG(1);
+    (void)source_state_write(g, d, 8u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnDepthStencilStateSetStencilFunc", nvn_depth_stencil_state_set_stencil_func) {
+    uint8_t d[8];
+    uint32_t g = ARG(0), face = ARG(1), fn = ARG(2) & 0xFu;
+    if (!source_state_read(g, d, 8u)) { RET(0u); return; }
+    if (face & 1u) d[4] = (uint8_t)((d[4] & 0xF0u) | fn);
+    if (face & 2u) d[4] = (uint8_t)((d[4] & 0x0Fu) | (fn << 4));
+    (void)source_state_write(g, d, 8u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnDepthStencilStateSetStencilOp", nvn_depth_stencil_state_set_stencil_op) {
+    uint8_t d[8];
+    uint32_t g = ARG(0), face = ARG(1);
+    uint32_t ops, packed;
+    if (!source_state_read(g, d, 8u)) { RET(0u); return; }
+    ops = (ARG(2) & 0xFu) | ((ARG(3) & 0xFu) << 4) | ((STK(0) & 0xFu) << 8);
+    packed = (uint32_t)d[5] | ((uint32_t)d[6] << 8) | ((uint32_t)d[7] << 16);
+    if (face & 1u) packed = (packed & ~0xFFFu) | (ops & 0xFFFu);
+    if (face & 2u) packed = (packed & 0xFFFu) | ((ops & 0xFFFu) << 12);
+    d[5] = (uint8_t)packed;
+    d[6] = (uint8_t)(packed >> 8);
+    d[7] = (uint8_t)(packed >> 16);
+    (void)source_state_write(g, d, 8u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnDepthStencilStateGetDepthTestEnable", nvn_depth_stencil_state_get_depth_test_enable) {
+    uint8_t d[8];
+    if (!source_state_read(ARG(0), d, 8u)) { RET(0u); return; }
+    RET(d[0]);
+}
+
+HLE_FUNC("nvnDepthStencilStateGetDepthWriteEnable", nvn_depth_stencil_state_get_depth_write_enable) {
+    uint8_t d[8];
+    if (!source_state_read(ARG(0), d, 8u)) { RET(0u); return; }
+    RET(d[1]);
+}
+
+HLE_FUNC("nvnDepthStencilStateGetDepthFunc", nvn_depth_stencil_state_get_depth_func) {
+    uint8_t d[8];
+    if (!source_state_read(ARG(0), d, 8u)) { RET(0u); return; }
+    RET(d[2]);
+}
+
+HLE_FUNC("nvnDepthStencilStateGetStencilTestEnable", nvn_depth_stencil_state_get_stencil_test_enable) {
+    uint8_t d[8];
+    if (!source_state_read(ARG(0), d, 8u)) { RET(0u); return; }
+    RET(d[3]);
+}
+
+HLE_FUNC("nvnDepthStencilStateGetStencilFunc", nvn_depth_stencil_state_get_stencil_func) {
+    uint8_t d[8];
+    uint32_t face = ARG(1);
+    if (!source_state_read(ARG(0), d, 8u)) { RET(0u); return; }
+    RET((face & 2u) ? (d[4] >> 4) : (d[4] & 0xFu));
+}
+
+HLE_FUNC("nvnDepthStencilStateGetStencilOp", nvn_depth_stencil_state_get_stencil_op) {
+    uint8_t d[8];
+    uint32_t g = ARG(0), face = ARG(1), out_fail = ARG(2), out_zfail = ARG(3);
+    uint32_t out_zpass = STK(0), packed;
+    if (!source_state_read(g, d, 8u) || !guest_span(out_fail, 4u, MHGU_AOT_PERM_W) ||
+        !guest_span(out_zfail, 4u, MHGU_AOT_PERM_W) || !guest_span(out_zpass, 4u, MHGU_AOT_PERM_W)) {
+        RET(0u);
+        return;
+    }
+    packed = (uint32_t)d[5] | ((uint32_t)d[6] << 8) | ((uint32_t)d[7] << 16);
+    if (face & 2u) packed >>= 12;
+    ST32(out_fail, (packed >> 0) & 0xFu);
+    ST32(out_zfail, (packed >> 4) & 0xFu);
+    ST32(out_zpass, (packed >> 8) & 0xFu);
+    RET(0u);
+}
+
+HLE_FUNC("nvnMultisampleStateSetDefaults", nvn_multisample_state_set_defaults) {
+    uint8_t m[24];
+    memset(m, 0, sizeof m);
+    m[0] = 1u;
+    m[0xDu] = 1u;
+    (void)source_state_write(ARG(0), m, 24u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnMultisampleStateSetMultisampleEnable", nvn_multisample_state_set_multisample_enable) {
+    uint8_t m[24];
+    uint32_t g = ARG(0);
+    if (!source_state_read(g, m, 24u)) { RET(0u); return; }
+    m[0] = (uint8_t)ARG(1);
+    (void)source_state_write(g, m, 24u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnMultisampleStateSetSamples", nvn_multisample_state_set_samples) {
+    uint8_t m[24];
+    uint32_t g = ARG(0), v = ARG(1);
+    if (!source_state_read(g, m, 24u)) { RET(0u); return; }
+    memcpy(m + 4u, &v, 4u);
+    (void)source_state_write(g, m, 24u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnMultisampleStateSetRasterSamples", nvn_multisample_state_set_raster_samples) {
+    uint8_t m[24];
+    uint32_t g = ARG(0), v = ARG(1);
+    if (!source_state_read(g, m, 24u)) { RET(0u); return; }
+    memcpy(m + 8u, &v, 4u);
+    (void)source_state_write(g, m, 24u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnMultisampleStateSetAlphaToCoverageEnable", nvn_multisample_state_set_alpha_to_coverage_enable) {
+    uint8_t m[24];
+    uint32_t g = ARG(0);
+    if (!source_state_read(g, m, 24u)) { RET(0u); return; }
+    m[0xCu] = (uint8_t)ARG(1);
+    (void)source_state_write(g, m, 24u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnMultisampleStateSetAlphaToCoverageDither", nvn_multisample_state_set_alpha_to_coverage_dither) {
+    uint8_t m[24];
+    uint32_t g = ARG(0);
+    if (!source_state_read(g, m, 24u)) { RET(0u); return; }
+    m[0xDu] = (uint8_t)ARG(1);
+    (void)source_state_write(g, m, 24u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnMultisampleStateSetCoverageToColorEnable", nvn_multisample_state_set_coverage_to_color_enable) {
+    uint8_t m[24];
+    uint32_t g = ARG(0);
+    if (!source_state_read(g, m, 24u)) { RET(0u); return; }
+    m[0xEu] = (uint8_t)ARG(1);
+    (void)source_state_write(g, m, 24u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnMultisampleStateSetCoverageToColorOutput", nvn_multisample_state_set_coverage_to_color_output) {
+    uint8_t m[24];
+    uint32_t g = ARG(0);
+    if (!source_state_read(g, m, 24u)) { RET(0u); return; }
+    m[0xFu] = (uint8_t)ARG(1);
+    (void)source_state_write(g, m, 24u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnMultisampleStateSetCoverageModulationMode", nvn_multisample_state_set_coverage_modulation_mode) {
+    uint8_t m[24];
+    uint32_t g = ARG(0);
+    if (!source_state_read(g, m, 24u)) { RET(0u); return; }
+    m[0x10u] = (uint8_t)ARG(1);
+    (void)source_state_write(g, m, 24u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnMultisampleStateSetSampleLocations", nvn_multisample_state_set_sample_locations) { RET(0u); }
+HLE_FUNC("nvnMultisampleStateSetSampleLocationsEnable", nvn_multisample_state_set_sample_locations_enable) { RET(0u); }
+HLE_FUNC("nvnMultisampleStateSetSampleLocationsGridEnable", nvn_multisample_state_set_sample_locations_grid_enable) { RET(0u); }
+
+HLE_FUNC("nvnMultisampleStateGetMultisampleEnable", nvn_multisample_state_get_multisample_enable) {
+    uint8_t m[24];
+    if (!source_state_read(ARG(0), m, 24u)) { RET(0u); return; }
+    RET(m[0]);
+}
+
+HLE_FUNC("nvnMultisampleStateGetSamples", nvn_multisample_state_get_samples) {
+    uint8_t m[24];
+    uint32_t v;
+    if (!source_state_read(ARG(0), m, 24u)) { RET(0u); return; }
+    memcpy(&v, m + 4u, 4u);
+    RET(v);
+}
+
+HLE_FUNC("nvnMultisampleStateGetRasterSamples", nvn_multisample_state_get_raster_samples) {
+    uint8_t m[24];
+    uint32_t v;
+    if (!source_state_read(ARG(0), m, 24u)) { RET(0u); return; }
+    memcpy(&v, m + 8u, 4u);
+    RET(v);
+}
+
+HLE_FUNC("nvnMultisampleStateGetAlphaToCoverageEnable", nvn_multisample_state_get_alpha_to_coverage_enable) {
+    uint8_t m[24];
+    if (!source_state_read(ARG(0), m, 24u)) { RET(0u); return; }
+    RET(m[0xCu]);
+}
+
+HLE_FUNC("nvnMultisampleStateGetAlphaToCoverageDither", nvn_multisample_state_get_alpha_to_coverage_dither) {
+    uint8_t m[24];
+    if (!source_state_read(ARG(0), m, 24u)) { RET(0u); return; }
+    RET(m[0xDu]);
+}
+
+HLE_FUNC("nvnMultisampleStateGetCoverageToColorEnable", nvn_multisample_state_get_coverage_to_color_enable) {
+    uint8_t m[24];
+    if (!source_state_read(ARG(0), m, 24u)) { RET(0u); return; }
+    RET(m[0xEu]);
+}
+
+HLE_FUNC("nvnMultisampleStateGetCoverageToColorOutput", nvn_multisample_state_get_coverage_to_color_output) {
+    uint8_t m[24];
+    if (!source_state_read(ARG(0), m, 24u)) { RET(0u); return; }
+    RET(m[0xFu]);
+}
+
+HLE_FUNC("nvnMultisampleStateGetCoverageModulationMode", nvn_multisample_state_get_coverage_modulation_mode) {
+    uint8_t m[24];
+    if (!source_state_read(ARG(0), m, 24u)) { RET(0u); return; }
+    RET(m[0x10u]);
+}
+
+HLE_FUNC("nvnMultisampleStateGetSampleLocationsEnable", nvn_multisample_state_get_sample_locations_enable) { RET(0u); }
+HLE_FUNC("nvnMultisampleStateGetSampleLocationsGrid", nvn_multisample_state_get_sample_locations_grid) { RET(0u); }
+HLE_FUNC("nvnMultisampleStateGetSampleLocationsGridEnable", nvn_multisample_state_get_sample_locations_grid_enable) { RET(0u); }
+
+HLE_FUNC("nvnPolygonStateSetDefaults", nvn_polygon_state_set_defaults) {
+    uint8_t p[4] = {0u, 1u, 2u, 0u};
+    (void)source_state_write(ARG(0), p, 4u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnPolygonStateSetCullFace", nvn_polygon_state_set_cull_face) {
+    uint8_t p[4];
+    uint32_t g = ARG(0);
+    if (!source_state_read(g, p, 4u)) { RET(0u); return; }
+    p[0] = (uint8_t)ARG(1);
+    (void)source_state_write(g, p, 4u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnPolygonStateSetFrontFace", nvn_polygon_state_set_front_face) {
+    uint8_t p[4];
+    uint32_t g = ARG(0);
+    if (!source_state_read(g, p, 4u)) { RET(0u); return; }
+    p[1] = (uint8_t)ARG(1);
+    (void)source_state_write(g, p, 4u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnPolygonStateSetPolygonMode", nvn_polygon_state_set_polygon_mode) {
+    uint8_t p[4];
+    uint32_t g = ARG(0);
+    if (!source_state_read(g, p, 4u)) { RET(0u); return; }
+    p[2] = (uint8_t)ARG(1);
+    (void)source_state_write(g, p, 4u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnPolygonStateSetPolygonOffsetEnables", nvn_polygon_state_set_polygon_offset_enables) {
+    uint8_t p[4];
+    uint32_t g = ARG(0);
+    if (!source_state_read(g, p, 4u)) { RET(0u); return; }
+    p[3] = (uint8_t)ARG(1);
+    (void)source_state_write(g, p, 4u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnPolygonStateGetCullFace", nvn_polygon_state_get_cull_face) {
+    uint8_t p[4];
+    if (!source_state_read(ARG(0), p, 4u)) { RET(0u); return; }
+    RET(p[0]);
+}
+
+HLE_FUNC("nvnPolygonStateGetFrontFace", nvn_polygon_state_get_front_face) {
+    uint8_t p[4];
+    if (!source_state_read(ARG(0), p, 4u)) { RET(0u); return; }
+    RET(p[1]);
+}
+
+HLE_FUNC("nvnPolygonStateGetPolygonMode", nvn_polygon_state_get_polygon_mode) {
+    uint8_t p[4];
+    if (!source_state_read(ARG(0), p, 4u)) { RET(0u); return; }
+    RET(p[2]);
+}
+
+HLE_FUNC("nvnPolygonStateGetPolygonOffsetEnables", nvn_polygon_state_get_polygon_offset_enables) {
+    uint8_t p[4];
+    if (!source_state_read(ARG(0), p, 4u)) { RET(0u); return; }
+    RET(p[3]);
+}
+
+// Record a copied source state object into the actual CmdRec extra.  The guest bytes were already read in full;
+// a bad source never reaches this helper and therefore never appends a partial record.
+static bool cmd_record_state_bytes(Cpu *c, uint32_t guest, uint32_t op, const void *bytes, uint32_t len) {
+    uint32_t handle = 0u;
+    uint64_t x[7] = {0u, 0u, 0u, 0u, 0u, 0u, 0u};
+    if (!guest_u32(guest, &handle)) {
+        cmd_mark_failed_guest(guest);
+        return false;
+    }
+    if (!cmd_record(c, guest, handle, op, x, NULL, bytes, len, 0u)) {
+        cmd_mark_failed_guest(guest);
+        return false;
+    }
+    return true;
+}
+
+HLE_FUNC("nvnCommandBufferBindBlendState", nvn_command_buffer_bind_blend_state) {
+    uint32_t guest = ARG(0), src = ARG(1);
+    uint8_t b[8];
+    tally(FAM_CMDBUF);
+    if (!source_state_read(src, b, 8u) || b[0] >= 8u) {
+        cmd_mark_failed_guest(guest);
+        RET(0u);
+        return;
+    }
+    (void)cmd_record_state_bytes(c, guest, CMD_BIND_BLEND, b, 8u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnCommandBufferBindChannelMaskState", nvn_command_buffer_bind_channel_mask_state) {
+    uint32_t guest = ARG(0), src = ARG(1);
+    uint8_t b[4];
+    tally(FAM_CMDBUF);
+    if (!source_state_read(src, b, 4u)) {
+        cmd_mark_failed_guest(guest);
+        RET(0u);
+        return;
+    }
+    (void)cmd_record_state_bytes(c, guest, CMD_BIND_CHANNEL_MASK, b, 4u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnCommandBufferBindColorState", nvn_command_buffer_bind_color_state) {
+    uint32_t guest = ARG(0), src = ARG(1);
+    uint8_t b[4];
+    tally(FAM_CMDBUF);
+    if (!source_state_read(src, b, 4u)) {
+        cmd_mark_failed_guest(guest);
+        RET(0u);
+        return;
+    }
+    (void)cmd_record_state_bytes(c, guest, CMD_BIND_COLOR, b, 4u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnCommandBufferBindDepthStencilState", nvn_command_buffer_bind_depth_stencil_state) {
+    uint32_t guest = ARG(0), src = ARG(1);
+    uint8_t b[8];
+    tally(FAM_CMDBUF);
+    if (!source_state_read(src, b, 8u)) {
+        cmd_mark_failed_guest(guest);
+        RET(0u);
+        return;
+    }
+    (void)cmd_record_state_bytes(c, guest, CMD_BIND_DEPTH_STENCIL, b, 8u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnCommandBufferBindMultisampleState", nvn_command_buffer_bind_multisample_state) {
+    uint32_t guest = ARG(0), src = ARG(1);
+    uint8_t b[24];
+    tally(FAM_CMDBUF);
+    if (!source_state_read(src, b, 24u)) {
+        cmd_mark_failed_guest(guest);
+        RET(0u);
+        return;
+    }
+    (void)cmd_record_state_bytes(c, guest, CMD_BIND_MULTISAMPLE, b, 24u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnCommandBufferBindPolygonState", nvn_command_buffer_bind_polygon_state) {
+    uint32_t guest = ARG(0), src = ARG(1);
+    uint8_t b[4];
+    tally(FAM_CMDBUF);
+    if (!source_state_read(src, b, 4u)) {
+        cmd_mark_failed_guest(guest);
+        RET(0u);
+        return;
+    }
+    (void)cmd_record_state_bytes(c, guest, CMD_BIND_POLYGON, b, 4u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnCommandBufferSetDepthRange", nvn_command_buffer_set_depth_range) {
+    uint32_t guest = ARG(0), handle = 0u;
+    float dr[2];
+    uint64_t x[7] = {0u, 1u, 0u, 0u, 0u, 0u, 0u};
+    tally(FAM_CMDBUF);
+    dr[0] = ARGF(0);
+    dr[1] = ARGF(1);
+    if (!guest_u32(guest, &handle)) {
+        cmd_mark_failed_guest(guest);
+        RET(0u);
+        return;
+    }
+    if (!cmd_record(c, guest, handle, CMD_SET_DEPTH_RANGES, x, NULL, dr, 8u, 0u))
+        cmd_mark_failed_guest(guest);
+    RET(0u);
+}
+
+HLE_FUNC("nvnCommandBufferSetDepthRanges", nvn_command_buffer_set_depth_ranges) {
+    uint32_t guest = ARG(0), ranges = ARG(3), handle = 0u;
+    int32_t first = (int32_t)ARG(1), count = (int32_t)ARG(2);
+    float dr[16][2];
+    uint64_t x[7] = {0u, 0u, 0u, 0u, 0u, 0u, 0u};
+    tally(FAM_CMDBUF);
+    if (count == 0) {
+        RET(0u);  // source no-op
+        return;
+    }
+    if (first < 0 || count < 0 || count > 16 || (uint32_t)first + (uint32_t)count > 16u ||
+        ranges == 0u || !guest_span(ranges, (uint32_t)count * 8u, MHGU_AOT_PERM_R) ||
+        mhgu_aot_read(ranges, (uint32_t)count * 8u, dr).status != MHGU_AOT_OK) {
+        cmd_mark_failed_guest(guest);
+        RET(0u);
+        return;
+    }
+    x[0] = (uint32_t)first;
+    x[1] = (uint32_t)count;
+    if (!guest_u32(guest, &handle)) {
+        cmd_mark_failed_guest(guest);
+        RET(0u);
+        return;
+    }
+    if (!cmd_record(c, guest, handle, CMD_SET_DEPTH_RANGES, x, NULL, dr, (uint32_t)count * 8u, 0u))
+        cmd_mark_failed_guest(guest);
+    RET(0u);
+}
+
 HLE_FUNC("nvnCommandBufferInitialize", nvn_command_buffer_initialize) {
     uint32_t guest = ARG(0);
     NvnCmdBuf *cb;
@@ -6373,6 +7025,7 @@ typedef struct {
     uint32_t source_index;
     uint32_t tex_first;
     uint32_t tex_count;
+    mhgu_nvn_scene_draw_state state;
     uint32_t reserved;
 } NvnSubDraw;
 
@@ -6455,6 +7108,15 @@ typedef struct {
     float viewport[16][4];
     int32_t scissor[16][4];
     uint32_t viewport_set_mask, scissor_set_mask;
+    uint8_t blend_state[8][8];
+    uint8_t color_state[4];
+    uint32_t channel_mask;
+    uint8_t depth_stencil_state[8];
+    uint8_t multisample_state[24];
+    uint8_t polygon_state[4];
+    float depth_range[16][2];
+    uint32_t depth_range_set_mask;
+    uint32_t state_valid_mask;
 } NvnReplayState;
 
 static NvnSubSlot g_sub_slots[MHGU_NVN_SCENE_SUBMISSION_SLOTS];
@@ -6465,8 +7127,25 @@ static NvnReplayState g_replay;
 static mhgu_nvn_scene_texture g_decode_tex[NVN_TEX_BINDINGS];  // decode scratch, guarded by g_lock
 static mhgu_nvn_scene_sampler_profile g_decode_sampler[NVN_TEX_BINDINGS];  // same ordinal as g_decode_tex
 
+typedef char nvn_scene_draw_state_size_matches[(sizeof(mhgu_nvn_scene_draw_state) == 124u) ? 1 : -1];
 typedef char nvn_sub_draw_size_matches[(sizeof(NvnSubDraw) % 8u) == 0u ? 1 : -1];
+typedef char nvn_sub_draw_exact_size_matches[(sizeof(NvnSubDraw) == 816u) ? 1 : -1];
 typedef char nvn_sub_header_size_matches[(sizeof(NvnSubHeader) % 8u) == 0u ? 1 : -1];
+
+// Copy the current replay source state into the fixed per-Draw packet.  This is a value snapshot only: it does
+// not interpret source enums, reject a Draw, or turn any valid bit into a GXM pipeline claim.
+static void state_snapshot(const NvnReplayState *s, mhgu_nvn_scene_draw_state *out) {
+    memset(out, 0, sizeof *out);
+    memcpy(out->blend, s->blend_state, sizeof out->blend);
+    memcpy(out->color, s->color_state, sizeof out->color);
+    out->channel_mask = s->channel_mask;
+    memcpy(out->depth_stencil, s->depth_stencil_state, sizeof out->depth_stencil);
+    memcpy(out->multisample, s->multisample_state, sizeof out->multisample);
+    memcpy(out->polygon, s->polygon_state, sizeof out->polygon);
+    out->depth_range0[0] = f32_bits(s->depth_range[0][0]);
+    out->depth_range0[1] = f32_bits(s->depth_range[0][1]);
+    out->valid_mask = s->state_valid_mask;
+}
 typedef char nvn_sub_action_size_matches[(sizeof(NvnSubAction) % 8u) == 0u ? 1 : -1];
 typedef char nvn_sub_uniform_size_matches[(sizeof(NvnSubUniform) % 8u) == 0u ? 1 : -1];
 typedef char nvn_sub_program_size_matches[(sizeof(mhgu_nvn_scene_program_stage) % 8u) == 0u ? 1 : -1];
@@ -6911,6 +7590,7 @@ static bool decode_draw(NvnDecodeCtx *ctx, bool indexed, const NvnCmdRec *rec) {
         }
     }
     d.vertex = v;
+    state_snapshot(ctx->state, &d.state);
     d.source_handle = ctx->top_handle;
     d.source_index = ctx->top_index;
     ordinal = ctx->builder->draw_count;
@@ -6956,6 +7636,78 @@ static bool decode_exec(NvnDecodeCtx *ctx, uint64_t list, uint32_t depth) {
         case CMD_BARRIER:
             if (rec.size != NVN_CMD_HEADER) return false;
             break;
+        case CMD_BIND_BLEND: {
+            uint8_t b[8];
+            if (rec.size != NVN_CMD_HEADER + 8u ||
+                mhgu_aot_read((uint32_t)p + NVN_CMD_HEADER, 8u, b).status != MHGU_AOT_OK)
+                return false;
+            if (b[0] >= 8u) return false;
+            memcpy(ctx->state->blend_state[b[0]], b, sizeof b);
+            ctx->state->state_valid_mask |= MHGU_NVN_SCENE_STATE_BLEND_TARGET(b[0]);
+            break;
+        }
+        case CMD_BIND_CHANNEL_MASK: {
+            uint32_t mask;
+            if (rec.size != NVN_CMD_HEADER + ((4u + 7u) & ~7u) ||
+                mhgu_aot_read((uint32_t)p + NVN_CMD_HEADER, 4u, &mask).status != MHGU_AOT_OK)
+                return false;
+            ctx->state->channel_mask = mask;
+            ctx->state->state_valid_mask |= MHGU_NVN_SCENE_STATE_CHANNEL_MASK;
+            break;
+        }
+        case CMD_BIND_COLOR: {
+            uint8_t c[4];
+            if (rec.size != NVN_CMD_HEADER + ((4u + 7u) & ~7u) ||
+                mhgu_aot_read((uint32_t)p + NVN_CMD_HEADER, 4u, c).status != MHGU_AOT_OK)
+                return false;
+            memcpy(ctx->state->color_state, c, sizeof c);
+            ctx->state->state_valid_mask |= MHGU_NVN_SCENE_STATE_COLOR;
+            break;
+        }
+        case CMD_BIND_DEPTH_STENCIL: {
+            uint8_t d[8];
+            if (rec.size != NVN_CMD_HEADER + 8u ||
+                mhgu_aot_read((uint32_t)p + NVN_CMD_HEADER, 8u, d).status != MHGU_AOT_OK)
+                return false;
+            memcpy(ctx->state->depth_stencil_state, d, sizeof d);
+            ctx->state->state_valid_mask |= MHGU_NVN_SCENE_STATE_DEPTH_STENCIL;
+            break;
+        }
+        case CMD_BIND_MULTISAMPLE: {
+            uint8_t m[24];
+            if (rec.size != NVN_CMD_HEADER + 24u ||
+                mhgu_aot_read((uint32_t)p + NVN_CMD_HEADER, 24u, m).status != MHGU_AOT_OK)
+                return false;
+            memcpy(ctx->state->multisample_state, m, sizeof m);
+            ctx->state->state_valid_mask |= MHGU_NVN_SCENE_STATE_MULTISAMPLE;
+            break;
+        }
+        case CMD_BIND_POLYGON: {
+            uint8_t p[4];
+            if (rec.size != NVN_CMD_HEADER + ((4u + 7u) & ~7u) ||
+                mhgu_aot_read((uint32_t)p + NVN_CMD_HEADER, 4u, p).status != MHGU_AOT_OK)
+                return false;
+            memcpy(ctx->state->polygon_state, p, sizeof p);
+            ctx->state->state_valid_mask |= MHGU_NVN_SCENE_STATE_POLYGON;
+            break;
+        }
+        case CMD_SET_DEPTH_RANGES: {
+            uint64_t first64 = rec.x[0], n64 = rec.x[1];
+            uint32_t first, n;
+            float dr[16][2];
+            if (first64 > 16u || n64 > 16u) return false;
+            if (first64 + n64 > 16u) return false;
+            first = (uint32_t)first64;
+            n = (uint32_t)n64;
+            if (rec.size != NVN_CMD_HEADER + (uint64_t)n * 8u) return false;
+            if (n == 0u) break;
+            if (mhgu_aot_read((uint32_t)p + NVN_CMD_HEADER, n * 8u, dr).status != MHGU_AOT_OK)
+                return false;
+            memcpy(&ctx->state->depth_range[first][0], dr, (size_t)n * 8u);
+            ctx->state->depth_range_set_mask |= ((1u << n) - 1u) << first;
+            if (first == 0u) ctx->state->state_valid_mask |= MHGU_NVN_SCENE_STATE_DEPTH_RANGE0;
+            break;
+        }
         case CMD_BIND_PROGRAM: {
             uint32_t program = (uint32_t)rec.x[0], mask = (uint32_t)rec.x[1];
             uint32_t handle = (uint32_t)rec.x[2];
@@ -7408,6 +8160,38 @@ mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_draw(
         memcpy(textures_out,
                s->block + h->textures_offset + (size_t)d->tex_first * sizeof(mhgu_nvn_scene_texture),
                (size_t)d->tex_count * sizeof(mhgu_nvn_scene_texture));
+    pthread_mutex_unlock(&g_lock);
+    return MHGU_NVN_SCENE_OK;
+}
+
+mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_draw_state(
+    uint64_t submission_seq, uint32_t draw_ordinal, mhgu_nvn_scene_draw_state *out) {
+    mhgu_nvn_scene_status status;
+    NvnSubSlot *s;
+    NvnSubHeader *h;
+    NvnSubDraw *d;
+    uint64_t draw_bytes;
+
+    if (out == NULL) return MHGU_NVN_SCENE_INVALID;
+    pthread_mutex_lock(&g_lock);
+    if (!sub_seq_status_locked(submission_seq, &status)) {
+        pthread_mutex_unlock(&g_lock);
+        return status;
+    }
+    s = sub_slot_locked(submission_seq);
+    if (s == NULL) {
+        pthread_mutex_unlock(&g_lock);
+        return MHGU_NVN_SCENE_INVALID;
+    }
+    h = (NvnSubHeader *)s->block;
+    draw_bytes = (uint64_t)h->info.draw_count * sizeof(NvnSubDraw);
+    if (draw_ordinal >= h->info.draw_count || h->draws_offset > s->bytes ||
+        draw_bytes > s->bytes - h->draws_offset) {
+        pthread_mutex_unlock(&g_lock);
+        return MHGU_NVN_SCENE_INVALID;
+    }
+    d = (NvnSubDraw *)(s->block + h->draws_offset) + draw_ordinal;
+    *out = d->state;
     pthread_mutex_unlock(&g_lock);
     return MHGU_NVN_SCENE_OK;
 }
