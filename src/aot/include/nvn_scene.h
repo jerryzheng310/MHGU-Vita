@@ -172,6 +172,15 @@ typedef struct {
     mhgu_nvn_scene_sampler_state state;
 } mhgu_nvn_scene_sampler_profile;
 
+// The source texture channel swizzle and depth-stencil mode frozen with one active texture entry of a Draw.
+// swizzle is the raw builder bytes at +0x28..0x2B (source default 2,3,4,5); depth_stencil_mode is the raw
+// u32 at builder+0x2C.  The bytes are captured from the live NvnTexture at decode execution, never synthesized
+// from the format.  This is frozen metadata only: it does not claim a GPU-ready texture.  The record is 8 bytes.
+typedef struct {
+    uint8_t swizzle[4];
+    uint32_t depth_stencil_mode;
+} mhgu_nvn_scene_texture_layout;
+
 // oldest_seq/newest_seq are 0 only when has_draws is false.  draw_count is always 0..MHGU_NVN_SCENE_DRAW_RING.
 typedef struct {
     bool has_draws;
@@ -344,6 +353,15 @@ mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_texture_payload(
 mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_sampler_profile(
     uint64_t submission_seq, uint32_t draw_ordinal, uint32_t texture_ordinal,
     mhgu_nvn_scene_sampler_profile *out);
+
+// Reads the frozen source texture layout paired with one active texture ordinal of a submission Draw.  The
+// ordinal is the same one accepted by payload/sampler readers; the record comes only from the immutable
+// published block, under the same lock and sequence-slot stamp checks.  On failure *out is not written and no
+// live guest memory, UID or host pointer is touched.  The values are raw source state; a native consumer must
+// reject unsupported swizzle/mode instead of substituting an identity/default.
+mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_texture_layout(
+    uint64_t submission_seq, uint32_t draw_ordinal, uint32_t texture_ordinal,
+    mhgu_nvn_scene_texture_layout *out);
 
 // ---- ordered scene actions and their execution-time pipeline snapshots -----------------------------------
 // The submission packets above keep the old Draw ABI exactly (28-byte summary, 632-byte vertex state, 56-byte

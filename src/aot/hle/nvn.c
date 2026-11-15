@@ -226,6 +226,8 @@ typedef struct {
     uint64_t pool_id;           // the parent memory pool's host lifetime id at Initialize
     uint32_t offset;
     uint64_t address;
+    uint8_t swizzle[4];           // builder+0x28..0x2B raw bytes, source default 2,3,4,5
+    uint32_t depth_stencil_mode;  // builder+0x2C raw word, source default 0
     // Owned linear source copy: transport only, not a CPU colour conversion or a soft-draw surface.  The
     // pointer/bytes pair is the allocation ownership; payload_valid is false while a write is staging and
     // after a failed write, even when the old allocation is retained.  Every field is guarded by g_lock.
@@ -439,6 +441,7 @@ typedef char nvn_scene_texture_capacity_matches[(MHGU_NVN_SCENE_TEXTURES_PER_DRA
 typedef char nvn_scene_texture_size_matches[(sizeof(mhgu_nvn_scene_texture) == 56u) ? 1 : -1];
 typedef char nvn_scene_sampler_state_size[(sizeof(mhgu_nvn_scene_sampler_state) == 64u) ? 1 : -1];
 typedef char nvn_scene_sampler_profile_size[(sizeof(mhgu_nvn_scene_sampler_profile) == 104u) ? 1 : -1];
+typedef char nvn_scene_texture_layout_size[(sizeof(mhgu_nvn_scene_texture_layout) == 8u) ? 1 : -1];
 typedef char nvn_scene_vertex_capacity_matches[(16u == NVN_MAX_VSTREAMS) ? 1 : -1];
 typedef char nvn_scene_vertex_buffer_size_matches[(sizeof(mhgu_nvn_scene_vertex_buffer) == 24u) ? 1 : -1];
 typedef char nvn_scene_vertex_stream_size_matches[(sizeof(mhgu_nvn_scene_vertex_stream) == 8u) ? 1 : -1];
@@ -3170,6 +3173,74 @@ HLE_FUNC("nvnTextureBuilderSetSamples", nvn_texture_builder_set_samples) {
     RET(0u);
 }
 
+HLE_FUNC("nvnTextureBuilderSetSwizzle", nvn_texture_builder_set_swizzle) {
+    uint32_t b = ARG(0), r = ARG(1), g = ARG(2), bl = ARG(3), a = STK(0);
+    uint64_t swz_end;
+    tally(FAM_TEXTURE);
+    swz_end = (uint64_t)b + 0x2Cu;
+    if (swz_end > MHGU_AOT_GUEST_LIMIT || swz_end > (uint64_t)UINT32_MAX + 1u ||
+        b == 0u || !guest_span(b + 0x28u, 4u, MHGU_AOT_PERM_W)) {
+        RET(0u);
+        return;
+    }
+    ST8(b + 0x28u, r);
+    ST8(b + 0x29u, g);
+    ST8(b + 0x2Au, bl);
+    ST8(b + 0x2Bu, a);
+    RET(0u);
+}
+
+HLE_FUNC("nvnTextureBuilderSetDepthStencilMode", nvn_texture_builder_set_depth_stencil_mode) {
+    uint32_t b = ARG(0), mode = ARG(1);
+    uint64_t ds_end;
+    tally(FAM_TEXTURE);
+    ds_end = (uint64_t)b + 0x30u;
+    if (ds_end > MHGU_AOT_GUEST_LIMIT || ds_end > (uint64_t)UINT32_MAX + 1u ||
+        b == 0u || !guest_span(b + 0x2Cu, 4u, MHGU_AOT_PERM_W)) {
+        RET(0u);
+        return;
+    }
+    ST32(b + 0x2Cu, mode);
+    RET(0u);
+}
+
+HLE_FUNC("nvnTextureBuilderGetSwizzle", nvn_texture_builder_get_swizzle) {
+    uint32_t b = ARG(0), o0 = ARG(1), o1 = ARG(2), o2 = ARG(3), o3 = STK(0);
+    uint32_t v0, v1, v2, v3;
+    uint64_t swz_end;
+    tally(FAM_TEXTURE);
+    swz_end = (uint64_t)b + 0x2Cu;
+    if (swz_end > MHGU_AOT_GUEST_LIMIT || swz_end > (uint64_t)UINT32_MAX + 1u ||
+        b == 0u || !guest_span(b + 0x28u, 4u, MHGU_AOT_PERM_R) ||
+        !guest_span(o0, 4u, MHGU_AOT_PERM_W) || !guest_span(o1, 4u, MHGU_AOT_PERM_W) ||
+        !guest_span(o2, 4u, MHGU_AOT_PERM_W) || !guest_span(o3, 4u, MHGU_AOT_PERM_W)) {
+        RET(0u);
+        return;
+    }
+    v0 = LD8(b + 0x28u);
+    v1 = LD8(b + 0x29u);
+    v2 = LD8(b + 0x2Au);
+    v3 = LD8(b + 0x2Bu);
+    ST32(o0, v0);
+    ST32(o1, v1);
+    ST32(o2, v2);
+    ST32(o3, v3);
+    RET(0u);
+}
+
+HLE_FUNC("nvnTextureBuilderGetDepthStencilMode", nvn_texture_builder_get_depth_stencil_mode) {
+    uint32_t b = ARG(0);
+    uint64_t ds_end;
+    tally(FAM_TEXTURE);
+    ds_end = (uint64_t)b + 0x30u;
+    if (ds_end > MHGU_AOT_GUEST_LIMIT || ds_end > (uint64_t)UINT32_MAX + 1u ||
+        b == 0u || !guest_span(b + 0x2Cu, 4u, MHGU_AOT_PERM_R)) {
+        RET(0u);
+        return;
+    }
+    RET(LD32(b + 0x2Cu));
+}
+
 HLE_FUNC("nvnTextureBuilderSetStorage", nvn_texture_builder_set_storage) {
     uint32_t b = ARG(0), pool = ARG(1), offset = ARG(2);
     tally(FAM_TEXTURE);
@@ -3198,6 +3269,8 @@ HLE_FUNC("nvnTextureInitialize", nvn_texture_initialize) {
     uint32_t flags, target, width, height, depth, levels, format, samples;
     uint32_t pool_guest = 0u, pool_handle = 0u, offset = 0u;
     uint64_t address = 0u, pool_id = 0u;
+    uint8_t swizzle[4];
+    uint32_t depth_stencil_mode;
     NvnTexture *t;
     NvnPool *p;
     bool valid = false;
@@ -3207,6 +3280,13 @@ HLE_FUNC("nvnTextureInitialize", nvn_texture_initialize) {
     if (guest == 0u || builder == 0u) {
         if (first) LOG("[nvn] nvnTextureInitialize(%08x, %08x): null object or builder; answering false\n",
                        (unsigned)guest, (unsigned)builder);
+        RET(0u);
+        return;
+    }
+    if (!guest_span(builder, 0x44u, MHGU_AOT_PERM_R)) {
+        if (first)
+            LOG("[nvn] nvnTextureInitialize(%08x): builder is not a readable 0x44-byte span; answering false\n",
+                (unsigned)guest);
         RET(0u);
         return;
     }
@@ -3220,6 +3300,18 @@ HLE_FUNC("nvnTextureInitialize", nvn_texture_initialize) {
     samples = LD32(builder + 0x24u);
     pool_guest = LD32(builder + 0x38u);
     offset = LD32(builder + 0x40u);
+    if (!guest_span(builder + 0x28u, 8u, MHGU_AOT_PERM_R)) {
+        if (first)
+            LOG("[nvn] nvnTextureInitialize(%08x): builder swizzle/depth-stencil bytes are not a readable "
+                "8-byte span; answering false\n", (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    swizzle[0] = (uint8_t)LD8(builder + 0x28u);
+    swizzle[1] = (uint8_t)LD8(builder + 0x29u);
+    swizzle[2] = (uint8_t)LD8(builder + 0x2Au);
+    swizzle[3] = (uint8_t)LD8(builder + 0x2Bu);
+    depth_stencil_mode = LD32(builder + 0x2Cu);
     if (!guest_u32(pool_guest, &pool_handle)) {
         if (first)
             LOG("[nvn] nvnTextureInitialize(%08x): builder names memory-pool object %08x whose +0 word is "
@@ -3278,6 +3370,8 @@ HLE_FUNC("nvnTextureInitialize", nvn_texture_initialize) {
     t->pool_id = pool_id;
     t->offset = offset;
     t->address = address;
+    memcpy(t->swizzle, swizzle, sizeof t->swizzle);
+    t->depth_stencil_mode = depth_stencil_mode;
     pthread_mutex_unlock(&g_lock);
     publish(guest, t->handle);
     if (first) {
@@ -3322,6 +3416,60 @@ HLE_FUNC("nvnTextureGetTextureID", nvn_texture_get_texture_id) {
         return;
     }
     RET((uint32_t)t->id);
+}
+
+HLE_FUNC("nvnTextureGetSwizzle", nvn_texture_get_swizzle) {
+    uint32_t guest = ARG(0), o0 = ARG(1), o1 = ARG(2), o2 = ARG(3), o3 = STK(0);
+    uint32_t handle = 0u, sw[4] = {0u, 0u, 0u, 0u};
+    NvnTexture *t;
+    bool found = false;
+
+    tally(FAM_TEXTURE);
+    if (!guest_u32(guest, &handle) ||
+        !guest_span(o0, 4u, MHGU_AOT_PERM_W) || !guest_span(o1, 4u, MHGU_AOT_PERM_W) ||
+        !guest_span(o2, 4u, MHGU_AOT_PERM_W) || !guest_span(o3, 4u, MHGU_AOT_PERM_W)) {
+        RET(0u);
+        return;
+    }
+    pthread_mutex_lock(&g_lock);
+    t = tex_of(handle);
+    if (t != NULL && t->used && t->guest == guest) {
+        sw[0] = t->swizzle[0];
+        sw[1] = t->swizzle[1];
+        sw[2] = t->swizzle[2];
+        sw[3] = t->swizzle[3];
+        found = true;
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (!found) {
+        RET(0u);
+        return;
+    }
+    ST32(o0, sw[0]);
+    ST32(o1, sw[1]);
+    ST32(o2, sw[2]);
+    ST32(o3, sw[3]);
+    RET(0u);
+}
+
+HLE_FUNC("nvnTextureGetDepthStencilMode", nvn_texture_get_depth_stencil_mode) {
+    uint32_t guest = ARG(0), handle = 0u, mode = 0u;
+    NvnTexture *t;
+    bool found = false;
+
+    tally(FAM_TEXTURE);
+    if (!guest_u32(guest, &handle)) {
+        RET(0u);
+        return;
+    }
+    pthread_mutex_lock(&g_lock);
+    t = tex_of(handle);
+    if (t != NULL && t->used && t->guest == guest) {
+        mode = t->depth_stencil_mode;
+        found = true;
+    }
+    pthread_mutex_unlock(&g_lock);
+    RET(found ? mode : 0u);
 }
 
 HLE_FUNC("nvnTextureFinalize", nvn_texture_finalize) {
@@ -7049,6 +7197,14 @@ typedef struct {
     uint64_t offset;  // byte offset from the submission's ubo_bytes_offset; no pointer escapes
 } NvnSubUniform;
 
+// Private per-binding sampler+layout wrapper.  The public sampler_profile is copied by the old 104-byte
+// sampler reader; the extra 8-byte layout remains private to the submission block.
+typedef struct {
+    mhgu_nvn_scene_sampler_profile sampler;
+    mhgu_nvn_scene_texture_layout layout;
+} NvnSubSampledBinding;
+typedef char nvn_sub_sampled_binding_size[(sizeof(NvnSubSampledBinding) == 112u) ? 1 : -1];
+
 typedef struct {
     mhgu_nvn_scene_submission_info info;  // exactly the old 56-byte public ABI
     uint32_t draws_offset, textures_offset, samplers_offset;
@@ -7135,7 +7291,7 @@ static uint64_t g_sub_next_seq = 1u;
 static uint64_t g_sub_retained_bytes;
 static NvnReplayState g_replay;
 static mhgu_nvn_scene_texture g_decode_tex[NVN_TEX_BINDINGS];  // decode scratch, guarded by g_lock
-static mhgu_nvn_scene_sampler_profile g_decode_sampler[NVN_TEX_BINDINGS];  // same ordinal as g_decode_tex
+static NvnSubSampledBinding g_decode_sampler[NVN_TEX_BINDINGS];  // private 112-byte binding, same ordinal as g_decode_tex
 
 typedef char nvn_scene_draw_state_size_matches[(sizeof(mhgu_nvn_scene_draw_state) == 124u) ? 1 : -1];
 typedef char nvn_scene_draw_geometry_info_size_matches[(sizeof(mhgu_nvn_scene_draw_geometry_info) == 48u) ? 1 : -1];
@@ -7263,13 +7419,13 @@ static bool sub_reserve_samplers_locked(NvnSubBuilder *b, uint32_t add) {
 
 static bool sub_append_draw_locked(NvnSubBuilder *b, const NvnSubDraw *d,
                                    const mhgu_nvn_scene_texture *texs,
-                                   const mhgu_nvn_scene_sampler_profile *samplers, uint32_t n) {
+                                   const NvnSubSampledBinding *samplers, uint32_t n) {
     NvnSubDraw copy;
     if (b->draw_count >= MHGU_NVN_SCENE_SUBMISSION_MAX_DRAWS) return false;
     if (!sub_reserve_draws_locked(b, (uint32_t)sizeof *d)) return false;
     if (n != 0u) {
         uint32_t bytes = n * (uint32_t)sizeof(mhgu_nvn_scene_texture);
-        uint32_t sbytes = n * (uint32_t)sizeof(mhgu_nvn_scene_sampler_profile);
+        uint32_t sbytes = n * (uint32_t)sizeof(NvnSubSampledBinding);
         if (!sub_reserve_texs_locked(b, bytes)) return false;
         if (!sub_reserve_samplers_locked(b, sbytes)) return false;
         memcpy(b->texs + b->tex_used, texs, (size_t)bytes);
@@ -7685,6 +7841,7 @@ static bool decode_draw(NvnDecodeCtx *ctx, bool indexed, const NvnCmdRec *rec) {
         for (uint32_t slot = 0; slot < NVN_TEX_SLOTS; slot++) {
             uint64_t handle = ctx->state->tex[stage][slot];
             NvnTextureBinding b;
+            NvnSubSampledBinding *binding;
             mhgu_nvn_scene_texture *s;
             if (handle == 0u) continue;
             if (texn >= NVN_TEX_BINDINGS) return false;
@@ -7692,7 +7849,10 @@ static bool decode_draw(NvnDecodeCtx *ctx, bool indexed, const NvnCmdRec *rec) {
             b.handle = handle;
             tex_binding_resolve_locked(ctx->state->pool_handle, ctx->state->pool_guest,
                                        ctx->state->pool_id, handle, &b);
-            if (!sampler_profile_from_handle_locked(ctx, handle, &g_decode_sampler[texn])) return false;
+            binding = &g_decode_sampler[texn];
+            memset(binding, 0, sizeof *binding);
+            if (!sampler_profile_from_handle_locked(ctx, handle, &binding->sampler)) return false;
+            if (binding->sampler.handle != handle) return false;
             s = &g_decode_tex[texn++];
             memset(s, 0, sizeof *s);
             s->handle = handle;
@@ -7705,13 +7865,15 @@ static bool decode_draw(NvnDecodeCtx *ctx, bool indexed, const NvnCmdRec *rec) {
             s->index = (uint8_t)slot;
             s->resolved = b.resolved;
             s->view_unapplied = b.view_unapplied;
-            if (b.resolved) {
+            if (!b.resolved) return false;
+            {
                 NvnTexture *lt = tex_of(b.texture_tex);
-                if (lt != NULL && lt->used && lt->guest == b.texture_guest) {
-                    s->texture_epoch = lt->id;
-                    s->payload_valid = lt->payload_valid && !lt->payload_write_active;
-                    s->upload_revision = s->payload_valid ? lt->upload_revision : 0u;
-                }
+                if (lt == NULL || !lt->used || lt->guest != b.texture_guest) return false;
+                s->texture_epoch = lt->id;
+                s->payload_valid = lt->payload_valid && !lt->payload_write_active;
+                s->upload_revision = s->payload_valid ? lt->upload_revision : 0u;
+                memcpy(binding->layout.swizzle, lt->swizzle, sizeof binding->layout.swizzle);
+                binding->layout.depth_stencil_mode = lt->depth_stencil_mode;
             }
         }
     }
@@ -8384,7 +8546,7 @@ static bool sub_action_layout_ok_locked(const NvnSubSlot *s, const NvnSubHeader 
         return false;
     if (h->sampler_count != h->info.texture_count) return false;
     if (!sub_offset_in_block(bytes, h->samplers_offset,
-                             (uint64_t)h->sampler_count * sizeof(mhgu_nvn_scene_sampler_profile)))
+                             (uint64_t)h->sampler_count * sizeof(NvnSubSampledBinding)))
         return false;
     if (!sub_offset_in_block(bytes, h->actions_offset,
                              (uint64_t)h->actions_count * sizeof(NvnSubAction)))
@@ -8948,7 +9110,7 @@ mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_sampler_profile(
     NvnSubSlot *s;
     NvnSubHeader *h;
     NvnSubDraw *d;
-    const mhgu_nvn_scene_sampler_profile *snap;
+    const NvnSubSampledBinding *snap;
 
     if (out == NULL) return MHGU_NVN_SCENE_INVALID;
     pthread_mutex_lock(&g_lock);
@@ -8964,7 +9126,7 @@ mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_sampler_profile(
     h = (NvnSubHeader *)s->block;
     if (draw_ordinal >= h->info.draw_count || h->sampler_count != h->info.texture_count ||
         !sub_offset_in_block(s->bytes, h->samplers_offset,
-                             (uint64_t)h->sampler_count * sizeof(mhgu_nvn_scene_sampler_profile)) ||
+                             (uint64_t)h->sampler_count * sizeof(NvnSubSampledBinding)) ||
         !sub_offset_in_block(s->bytes, h->draws_offset,
                              (uint64_t)h->info.draw_count * sizeof(NvnSubDraw))) {
         pthread_mutex_unlock(&g_lock);
@@ -8977,9 +9139,54 @@ mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_sampler_profile(
         pthread_mutex_unlock(&g_lock);
         return MHGU_NVN_SCENE_INVALID;
     }
-    snap = (const mhgu_nvn_scene_sampler_profile *)(s->block + h->samplers_offset) +
+    snap = (const NvnSubSampledBinding *)(s->block + h->samplers_offset) +
            d->tex_first + texture_ordinal;
-    *out = *snap;
+    *out = snap->sampler;
+    pthread_mutex_unlock(&g_lock);
+    return MHGU_NVN_SCENE_OK;
+}
+
+mhgu_nvn_scene_status mhgu_nvn_scene_read_submission_texture_layout(
+    uint64_t submission_seq, uint32_t draw_ordinal, uint32_t texture_ordinal,
+    mhgu_nvn_scene_texture_layout *out) {
+    mhgu_nvn_scene_status status;
+    NvnSubSlot *s;
+    NvnSubHeader *h;
+    NvnSubDraw *d;
+    const NvnSubSampledBinding *snap;
+    mhgu_nvn_scene_texture_layout tmp;
+
+    if (out == NULL) return MHGU_NVN_SCENE_INVALID;
+    pthread_mutex_lock(&g_lock);
+    if (!sub_seq_status_locked(submission_seq, &status)) {
+        pthread_mutex_unlock(&g_lock);
+        return status;
+    }
+    s = sub_slot_locked(submission_seq);
+    if (s == NULL) {
+        pthread_mutex_unlock(&g_lock);
+        return MHGU_NVN_SCENE_INVALID;
+    }
+    h = (NvnSubHeader *)s->block;
+    if (draw_ordinal >= h->info.draw_count || h->sampler_count != h->info.texture_count ||
+        !sub_offset_in_block(s->bytes, h->samplers_offset,
+                             (uint64_t)h->sampler_count * sizeof(NvnSubSampledBinding)) ||
+        !sub_offset_in_block(s->bytes, h->draws_offset,
+                             (uint64_t)h->info.draw_count * sizeof(NvnSubDraw))) {
+        pthread_mutex_unlock(&g_lock);
+        return MHGU_NVN_SCENE_INVALID;
+    }
+    d = (NvnSubDraw *)(s->block + h->draws_offset) + draw_ordinal;
+    if (d->tex_first > h->info.texture_count ||
+        d->tex_count > h->info.texture_count - d->tex_first ||
+        texture_ordinal >= d->tex_count) {
+        pthread_mutex_unlock(&g_lock);
+        return MHGU_NVN_SCENE_INVALID;
+    }
+    snap = (const NvnSubSampledBinding *)(s->block + h->samplers_offset) +
+           d->tex_first + texture_ordinal;
+    tmp = snap->layout;
+    *out = tmp;
     pthread_mutex_unlock(&g_lock);
     return MHGU_NVN_SCENE_OK;
 }
