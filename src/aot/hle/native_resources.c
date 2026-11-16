@@ -23,9 +23,19 @@
  * NOTREADY.  Post-factory cleanup never fabricates an error from a no-status
  * original destructor, and the original factory R0 is propagated unchanged.
  *
+ * For the reviewed SPK CPU profile (key type hash 0x02358e1a) a separate branch
+ * runs before the LMT allocation path: the native member is preverified into a
+ * 16 KiB host scratch buffer, reopened for serving, and the original borrowed
+ * ARC entry stream in r1 (owned by the caller, never closed or deleted here) is
+ * bound to a Read detour while the original factory runs.  That detour serves
+ * the declared bytes from the native store in 16 KiB chunks; a read/status,
+ * guest write or progress failure latches 0 and is never written to the guest.
+ * SPK creates no _Znwj temp, MtMemoryStream, cleanup, attach or fifth argument.
+ *
  * This is not an ARC parser and not a second HLE provider: there is no
  * decompression, no virtual RomFS, no new namespace, no RootReady and no
- * GPU/queue/present claim.  Only the LMT native CPU profile is accepted.
+ * GPU/queue/present claim.  Only the reviewed LMT and SPK native CPU profiles
+ * are accepted.
  */
 #include "native_resources.h"
 
@@ -38,6 +48,7 @@
 #include "rt.h"
 
 #define NR_FACTORY_GUEST 0xDCA65Cu
+#define NR_READ_GUEST 0xD394A8u
 #define NR_LOADER_LR 0xD3A7C0u
 #define NR_LOAD_GUEST 0xD49E78u
 #define NR_FINALIZE_GUEST 0x20107Cu
@@ -56,6 +67,7 @@
 #define NR_STREAM_FLAGS 1u
 
 #define NR_LMT_TYPE_HASH 0x76820D81u
+#define NR_SPK_TYPE_HASH 0x02358E1Au
 #define NR_DECLARED_MASK 0x1FFFFFFFu
 #define NR_CHUNK_BYTES 16384u
 #define NR_CONTEXTS 64u
@@ -66,11 +78,23 @@ typedef struct NrRoot {
     bool store_owned;
     bool temp_owned;
     bool stream_owned;
+    bool input_borrowed;
+    bool read_failed;
     NativeCpuStore *store;
     uint32_t temp;
     uint32_t temp_bytes;
     uint32_t stream;
+    uint32_t input_stream;
+    uint32_t epoch;
+    uint64_t read_consumed;
+    uint32_t profile;
 } NrRoot;
+
+typedef struct NrReadBinding {
+    NrRoot *ctx;
+    uint32_t input_stream;
+    uint32_t epoch;
+} NrReadBinding;
 
 typedef struct NrApi {
     uint32_t znew;
@@ -80,6 +104,8 @@ typedef struct NrApi {
 static NrRoot g_nr_roots[NR_CONTEXTS];
 static pthread_mutex_t g_nr_lock = PTHREAD_MUTEX_INITIALIZER;
 static bool g_nr_installed;
+static __thread NrReadBinding g_nr_binding;
+static uint32_t g_nr_epoch;
 
 static void nr_lock(void) {
     int rc = pthread_mutex_lock(&g_nr_lock);
@@ -146,6 +172,9 @@ static bool nr_context_acquire(NrRoot **out) {
             memset(ctx, 0, sizeof *ctx);
             ctx->used = true;
             ctx->busy = true;
+            ctx->epoch = ++g_nr_epoch;
+            if (ctx->epoch == 0u)
+                ctx->epoch = ++g_nr_epoch;
             nr_unlock();
             *out = ctx;
             return true;
@@ -163,6 +192,11 @@ static bool nr_context_finish(NrRoot *ctx) {
     bool stream;
 
     nr_lock();
+    /* Borrowed input is caller-owned: never close/delete/retain it here. */
+    ctx->input_stream = 0u;
+    ctx->input_borrowed = false;
+    ctx->read_failed = false;
+    ctx->profile = 0u;
     store = ctx->store_owned;
     temp = ctx->temp_owned;
     stream = ctx->stream_owned;
@@ -252,21 +286,34 @@ static bool nr_write_fifth(const Cpu *c, const uint8_t fifth[4]) {
 }
 
 static bool nr_check_info(const NativeCpuStoreInfo *info,
-                          const uint8_t key[NATIVE_CPU_STORE_KEY_BYTES], uint32_t declared) {
+                          const uint8_t key[NATIVE_CPU_STORE_KEY_BYTES],
+                          uint32_t declared, uint32_t kind) {
+    uint64_t max_bytes;
+    uint32_t type_hash;
+
     if (info->status != NATIVE_CPU_STORE_STATUS_OK ||
         info->state != NATIVE_CPU_STORE_STATE_READY || !info->snapshot_valid ||
         info->verified || info->hash_finalized)
         return false;
-    if (info->kind != 1u || info->row_flags != 0u ||
-        info->type_hash != NR_LMT_TYPE_HASH)
+    if (kind == NATIVE_CPU_STORE_KIND_LMT) {
+        type_hash = NR_LMT_TYPE_HASH;
+        max_bytes = (uint64_t)NATIVE_CPU_STORE_MAX_MEMBER_BYTES;
+    } else if (kind == NATIVE_CPU_STORE_KIND_SPK) {
+        type_hash = NR_SPK_TYPE_HASH;
+        max_bytes = (uint64_t)NATIVE_CPU_STORE_MAX_SPK_MEMBER_BYTES;
+    } else {
+        return false;
+    }
+    if (info->kind != kind || info->row_flags != 0u ||
+        info->type_hash != type_hash)
         return false;
     if (info->catalog_rows == 0u || info->catalog_flags != 1u) return false;
     if (info->expected_bytes != (uint64_t)declared ||
         info->declared_size != declared)
         return false;
-    if (info->expected_bytes == 0u ||
-        info->expected_bytes > (uint64_t)NATIVE_CPU_STORE_MAX_MEMBER_BYTES)
+    if (info->expected_bytes == 0u || info->expected_bytes > max_bytes)
         return false;
+    if ((nr_rd32(key + 72u) & NR_DECLARED_MASK) != declared) return false;
     if (memcmp(info->source_key, key, NATIVE_CPU_STORE_KEY_BYTES) != 0) return false;
     return true;
 }
@@ -316,6 +363,11 @@ static void nr_delete_stream(NrRoot *ctx, Cpu *c) {
 
     if (!ctx->stream_owned) return;
     stream = ctx->stream;
+    if (ctx->input_borrowed && stream == ctx->input_stream) {
+        LOG("[native_resources] borrowed ARC entry stream %08x is never closed/deleted "
+            "by the bridge\n", stream);
+        return;
+    }
     if (stream == 0u) {
         ctx->stream_owned = false;
         return;
@@ -332,6 +384,292 @@ static void nr_delete_stream(NrRoot *ctx, Cpu *c) {
         stream);
     ctx->stream = 0u;
     ctx->stream_owned = false;
+}
+
+static bool nr_spk_preverify(const uint8_t key[NATIVE_CPU_STORE_KEY_BYTES],
+                             uint32_t declared, NrRoot *ctx) {
+    uint8_t scratch[NR_CHUNK_BYTES];
+    NativeCpuStore *store = NULL;
+    NativeCpuStoreInfo info;
+    NativeCpuStoreStatus status;
+    uint64_t expected;
+    uint64_t total = 0u;
+
+    status = native_cpu_store_open_key(key, &store);
+    if (status != NATIVE_CPU_STORE_STATUS_OK || store == NULL) {
+        if (store != NULL) {
+            ctx->store = store;
+            ctx->store_owned = true;
+        }
+        LOG("[native_resources] SPK preverify open failed (status %d, out %p): "
+            "NOTREADY\n", (int)status, (void *)store);
+        return false;
+    }
+    status = native_cpu_store_get_info(store, &info);
+    if (status != NATIVE_CPU_STORE_STATUS_OK ||
+        !nr_check_info(&info, key, declared, NATIVE_CPU_STORE_KIND_SPK)) {
+        LOG("[native_resources] SPK preverify metadata mismatch: status %d kind %u "
+            "type %08x expected %llu declared %u: NOTREADY\n", (int)status,
+            info.kind, info.type_hash, (unsigned long long)info.expected_bytes,
+            info.declared_size);
+        goto fail;
+    }
+    expected = info.expected_bytes;
+    while (total < expected) {
+        uint64_t remaining = expected - total;
+        uint32_t want = remaining > (uint64_t)sizeof scratch
+                            ? (uint32_t)sizeof scratch
+                            : (uint32_t)remaining;
+        uint32_t got = 0u;
+
+        status = native_cpu_store_read_chunk(store, scratch, want, &got);
+        if (status != NATIVE_CPU_STORE_STATUS_OK) {
+            LOG("[native_resources] SPK preverify read failed at %llu/%llu "
+                "(status %d, chunk %u): NOTREADY\n",
+                (unsigned long long)total, (unsigned long long)expected,
+                (int)status, got);
+            goto fail;
+        }
+        if (got == 0u || got > want) {
+            LOG("[native_resources] SPK preverify made no valid progress (%u of %u) "
+                "at %llu/%llu: NOTREADY\n", got, want,
+                (unsigned long long)total, (unsigned long long)expected);
+            goto fail;
+        }
+        total += (uint64_t)got;
+        status = native_cpu_store_get_info(store, &info);
+        if (status != NATIVE_CPU_STORE_STATUS_OK || info.current_bytes != total ||
+            info.expected_bytes != expected) {
+            LOG("[native_resources] SPK preverify progress mismatch at %llu/%llu "
+                "(status %d current %llu): NOTREADY\n",
+                (unsigned long long)total, (unsigned long long)expected,
+                (int)status, (unsigned long long)info.current_bytes);
+            goto fail;
+        }
+    }
+    status = native_cpu_store_get_info(store, &info);
+    if (status != NATIVE_CPU_STORE_STATUS_OK || !info.verified ||
+        !info.hash_finalized || info.current_bytes != expected) {
+        LOG("[native_resources] SPK preverify is not fully SHA-256 verified: "
+            "status %d verified %d finalized %d current %llu/%llu: NOTREADY\n",
+            (int)status, info.verified ? 1 : 0, info.hash_finalized ? 1 : 0,
+            (unsigned long long)info.current_bytes,
+            (unsigned long long)expected);
+        goto fail;
+    }
+    status = native_cpu_store_close(&store);
+    if (status != NATIVE_CPU_STORE_STATUS_OK || store != NULL) {
+        ctx->store = store;
+        ctx->store_owned = store != NULL;
+        LOG("[native_resources] SPK preverify close retained (status %d ptr %p): "
+            "NOTREADY; no second slot/reopen\n", (int)status, (void *)store);
+        return false;
+    }
+    return true;
+
+fail:
+    status = native_cpu_store_close(&store);
+    if (status != NATIVE_CPU_STORE_STATUS_OK || store != NULL) {
+        ctx->store = store;
+        ctx->store_owned = store != NULL;
+        LOG("[native_resources] SPK preverify cleanup close retained (status %d "
+            "ptr %p): NOTREADY; no second slot/reopen\n",
+            (int)status, (void *)store);
+    }
+    return false;
+}
+
+static bool nr_spk_bridge(Cpu *work, const uint8_t key[NATIVE_CPU_STORE_KEY_BYTES],
+                          uint32_t declared) {
+    NrRoot *ctx = NULL;
+    NativeCpuStore *store = NULL;
+    NativeCpuStoreInfo info;
+    NativeCpuStoreStatus status;
+    Cpu entry = *work;
+
+    if (!nr_context_acquire(&ctx)) return false;
+    if (!nr_spk_preverify(key, declared, ctx)) {
+        (void)nr_context_finish(ctx);
+        return false;
+    }
+    status = native_cpu_store_open_key(key, &store);
+    if (status != NATIVE_CPU_STORE_STATUS_OK || store == NULL) {
+        if (store != NULL) {
+            ctx->store = store;
+            ctx->store_owned = true;
+        }
+        LOG("[native_resources] SPK serving store open failed (status %d, out %p): "
+            "NOTREADY\n", (int)status, (void *)store);
+        (void)nr_context_finish(ctx);
+        return false;
+    }
+    ctx->store = store;
+    ctx->store_owned = true;
+    status = native_cpu_store_get_info(store, &info);
+    if (status != NATIVE_CPU_STORE_STATUS_OK ||
+        !nr_check_info(&info, key, declared, NATIVE_CPU_STORE_KIND_SPK)) {
+        LOG("[native_resources] SPK serving store metadata mismatch: status %d "
+            "kind %u type %08x expected %llu declared %u: NOTREADY\n",
+            (int)status, info.kind, info.type_hash,
+            (unsigned long long)info.expected_bytes, info.declared_size);
+        nr_close_store(ctx);
+        (void)nr_context_finish(ctx);
+        return false;
+    }
+    ctx->input_stream = entry.r[1];
+    ctx->input_borrowed = true;
+    ctx->read_consumed = 0u;
+    ctx->read_failed = false;
+    ctx->profile = NATIVE_CPU_STORE_KIND_SPK;
+
+    g_nr_binding.ctx = ctx;
+    g_nr_binding.input_stream = ctx->input_stream;
+    g_nr_binding.epoch = ctx->epoch;
+    fnhook_call_original(work, NR_FACTORY_GUEST);
+    g_nr_binding.ctx = NULL;
+    g_nr_binding.input_stream = 0u;
+    g_nr_binding.epoch = 0u;
+
+    if (work->r[0] != 0u) {
+        status = native_cpu_store_get_info(store, &info);
+        if (ctx->read_failed ||
+            (ctx->read_consumed != 0u &&
+             (ctx->read_consumed != (uint64_t)declared ||
+              status != NATIVE_CPU_STORE_STATUS_OK || !info.verified ||
+              !info.hash_finalized ||
+              info.current_bytes != (uint64_t)declared))) {
+            LOG("[native_resources] SPK factory returned %08x without the declared/"
+                "verified/hash-finalized proof (consumed %llu/%u status %d verified "
+                "%d finalized %d): NOTREADY; R0 forced 0\n", work->r[0],
+                (unsigned long long)ctx->read_consumed, declared, (int)status,
+                info.verified ? 1 : 0, info.hash_finalized ? 1 : 0);
+            work->r[0] = 0u;
+        } else if (ctx->read_consumed == 0u) {
+            LOG("[native_resources] SPK factory returned %08x without a second-pass "
+                "read (original cache hit; not called verified)\n", work->r[0]);
+        } else {
+            LOG("[native_resources] SPK factory returned %08x after %u verified "
+                "bytes on borrowed stream %08x\n", work->r[0], declared,
+                ctx->input_stream);
+        }
+    }
+    nr_close_store(ctx);
+    (void)nr_context_finish(ctx);
+    return true;
+}
+
+static void native_resources_read_detour(Cpu *c) {
+    Cpu saved = *c;
+    NrRoot *ctx = g_nr_binding.ctx;
+    uint8_t chunk[NR_CHUNK_BYTES];
+    NativeCpuStoreInfo info;
+    NativeCpuStoreStatus status;
+    uint64_t expected;
+    uint64_t remaining;
+    uint32_t want;
+    uint32_t done = 0u;
+
+    if (ctx == NULL || saved.r[0] != g_nr_binding.input_stream ||
+        ctx->epoch != g_nr_binding.epoch ||
+        ctx->profile != NATIVE_CPU_STORE_KIND_SPK) {
+        fnhook_call_original(c, NR_READ_GUEST);
+        return;
+    }
+    if (ctx->read_failed) {
+        *c = saved;
+        c->r[0] = 0u;
+        return;
+    }
+    status = native_cpu_store_get_info(ctx->store, &info);
+    if (status != NATIVE_CPU_STORE_STATUS_OK || !info.snapshot_valid ||
+        info.state == NATIVE_CPU_STORE_STATE_FAILED) {
+        LOG("[native_resources] SPK stream read has no usable native snapshot "
+            "(status %d state %u): latched 0\n", (int)status, info.state);
+        ctx->read_failed = true;
+        *c = saved;
+        c->r[0] = 0u;
+        return;
+    }
+    expected = info.expected_bytes;
+    if (ctx->read_consumed >= expected) {
+        *c = saved;
+        c->r[0] = 0u;
+        return;
+    }
+    remaining = expected - ctx->read_consumed;
+    want = saved.r[2];
+    if ((uint64_t)want > remaining) {
+        want = (uint32_t)remaining;
+    }
+    if (want == 0u) {
+        *c = saved;
+        c->r[0] = 0u;
+        return;
+    }
+    while (done < want) {
+        uint32_t part = want - done;
+        uint32_t got = 0u;
+        mhgu_aot_result write;
+        uint64_t guest;
+
+        if (part > NR_CHUNK_BYTES) part = NR_CHUNK_BYTES;
+        status = native_cpu_store_read_chunk(ctx->store, chunk, part, &got);
+        if (status != NATIVE_CPU_STORE_STATUS_OK) {
+            LOG("[native_resources] SPK stream read failed at %llu/%llu (status "
+                "%d, chunk %u): latched 0; got bytes are discarded\n",
+                (unsigned long long)ctx->read_consumed,
+                (unsigned long long)expected, (int)status, got);
+            ctx->read_failed = true;
+            *c = saved;
+            c->r[0] = 0u;
+            return;
+        }
+        if (got == 0u || got > part) {
+            LOG("[native_resources] SPK stream read made no valid progress (%u of "
+                "%u): latched 0\n", got, part);
+            ctx->read_failed = true;
+            *c = saved;
+            c->r[0] = 0u;
+            return;
+        }
+        guest = (uint64_t)saved.r[1] + (uint64_t)done;
+        if (guest > 0xffffffffu) {
+            LOG("[native_resources] SPK stream guest destination overflows at "
+                "%08x+%u: latched 0\n", saved.r[1], done);
+            ctx->read_failed = true;
+            *c = saved;
+            c->r[0] = 0u;
+            return;
+        }
+        write = mhgu_aot_write((uint32_t)guest, got, chunk);
+        if (write.status != MHGU_AOT_OK || write.bytes_completed != got) {
+            LOG("[native_resources] SPK stream guest write at %08x failed: status "
+                "%d copied %u of %u: latched 0\n", (uint32_t)guest,
+                (int)write.status, write.bytes_completed, got);
+            ctx->read_failed = true;
+            *c = saved;
+            c->r[0] = 0u;
+            return;
+        }
+        done += got;
+        status = native_cpu_store_get_info(ctx->store, &info);
+        if (status != NATIVE_CPU_STORE_STATUS_OK ||
+            info.current_bytes != ctx->read_consumed + (uint64_t)done ||
+            info.expected_bytes != expected) {
+            LOG("[native_resources] SPK stream progress mismatch at %llu/%llu "
+                "(status %d current %llu): latched 0\n",
+                (unsigned long long)ctx->read_consumed,
+                (unsigned long long)expected, (int)status,
+                (unsigned long long)info.current_bytes);
+            ctx->read_failed = true;
+            *c = saved;
+            c->r[0] = 0u;
+            return;
+        }
+    }
+    ctx->read_consumed += (uint64_t)done;
+    *c = saved;
+    c->r[0] = done;
 }
 
 static void native_resources_detour(Cpu *c) {
@@ -358,10 +696,22 @@ static void native_resources_detour(Cpu *c) {
 
     if (!nr_read_key(entry.r[3], key)) goto zero;
     declared = nr_rd32(key + 72u) & NR_DECLARED_MASK;
+    if (nr_rd32(key + 64u) == NR_SPK_TYPE_HASH) {
+        if (declared == 0u ||
+            declared > NATIVE_CPU_STORE_MAX_SPK_MEMBER_BYTES) {
+            LOG("[native_resources] SPK entry declared %u is outside 1..64 MiB: "
+                "NOTREADY\n", declared);
+            goto zero;
+        }
+        work = entry;
+        if (!nr_spk_bridge(&work, key, declared)) goto zero;
+        *c = work;
+        return;
+    }
     if (nr_rd32(key + 64u) != NR_LMT_TYPE_HASH || declared == 0u ||
         declared > NATIVE_CPU_STORE_MAX_MEMBER_BYTES) {
-        LOG("[native_resources] entry key type hash/size is not the native LMT profile: "
-            "NOTREADY; no compressed ARC/inflate/RomFS fallback\n");
+        LOG("[native_resources] entry key type hash/size is not a reviewed LMT/SPK "
+            "profile: NOTREADY; no compressed ARC/inflate/RomFS fallback\n");
         goto zero;
     }
     if (!nr_api_resolve(&api)) goto zero;
@@ -386,7 +736,8 @@ static void native_resources_detour(Cpu *c) {
     ctx->store_owned = true;
 
     status = native_cpu_store_get_info(store, &info);
-    if (status != NATIVE_CPU_STORE_STATUS_OK || !nr_check_info(&info, key, declared)) {
+    if (status != NATIVE_CPU_STORE_STATUS_OK ||
+        !nr_check_info(&info, key, declared, NATIVE_CPU_STORE_KIND_LMT)) {
         LOG("[native_resources] native store metadata is not the exact LMT row: status %d "
             "kind %u type %08x expected %llu declared %u verified %d: NOTREADY\n",
             (int)status, info.kind, info.type_hash,
@@ -548,24 +899,35 @@ zero:
 bool native_resources_install(void) {
     NrApi api;
     uint32_t detour;
+    uint32_t read_detour;
 
     if (g_nr_installed) return true;
     if (!nr_api_resolve(&api)) {
         LOG("[native_resources] installation preflight failed: no hook installed\n");
         return false;
     }
+    read_detour = hle_register("<native_resources_read>", native_resources_read_detour);
+    if (read_detour == 0u) {
+        LOG("[native_resources] Read HLE registration failed: no hook installed\n");
+        return false;
+    }
+    if (!fnhook_set(NR_READ_GUEST, read_detour)) {
+        LOG("[native_resources] fnhook_set(%08x) failed: factory hook is not installed\n",
+            NR_READ_GUEST);
+        return false;
+    }
     detour = hle_register("<native_resources_factory>", native_resources_detour);
     if (detour == 0u) {
-        LOG("[native_resources] HLE registration failed: no hook installed\n");
+        LOG("[native_resources] HLE registration failed: factory hook is not installed\n");
         return false;
     }
     if (!fnhook_set(NR_FACTORY_GUEST, detour)) {
-        LOG("[native_resources] fnhook_set(%08x) failed: no hook installed\n",
+        LOG("[native_resources] fnhook_set(%08x) failed: factory hook is not installed\n",
             NR_FACTORY_GUEST);
         return false;
     }
     g_nr_installed = true;
-    LOG("[native_resources] installed original factory hook %08x -> HLE %08x\n",
-        NR_FACTORY_GUEST, detour);
+    LOG("[native_resources] installed Read hook %08x -> HLE %08x and factory hook "
+        "%08x -> HLE %08x\n", NR_READ_GUEST, read_detour, NR_FACTORY_GUEST, detour);
     return true;
 }

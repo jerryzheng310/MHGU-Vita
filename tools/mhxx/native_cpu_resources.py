@@ -7,11 +7,13 @@ asset parser.  It reuses the project's shared ARC0/v17 reader (arc.Arc) for the
 container/member inflate and lmt.parse_lmt for the LMT header/record-bound
 structure check.  The source platform is not inferred from the container format;
 the intended pipeline is MHGU Switch CPU data.  Only original ARC0 version 0x11
-members whose type hash is the observed LMT hash and whose payload really is an
-LMT container are copied, byte for byte after zlib inflate, to content-addressed
-``members/<sha256>.cpu`` files.  A legacy parse_lmt structural gap is reported as
-an unsupported member, not as absence of an original AOT reader.  Track semantics
-are not decoded here; the original AOT CPU reader remains responsible for them.
+members whose type hash matches a reviewed CPU profile are copied, byte for byte
+after strict zlib inflate, to content-addressed ``members/<sha256>.cpu`` files:
+type hash 0x76820d81 must really be an LMT container, while type hash 0x02358e1a
+is staged as exact SPK CPU bytes with no GPU-instruction or payload-structure
+decode.  A legacy parse_lmt structural gap is reported as an unsupported member,
+not as absence of an original AOT reader.  Track semantics are not decoded here;
+the original AOT CPU reader remains responsible for them.
 
 A source archive gets an active metadata-only ARC0 index at its relative path only
 when all N (N > 0) original entries are supported and staged.  Mixed or otherwise
@@ -57,6 +59,9 @@ LMT_MAX_BYTES = 16 * 1024 * 1024
 MAX_ARC_COMPRESSED = 32 * 1024 * 1024
 ABI_POLICY = 'ORIGINAL_AARCH32_LE_CPU_MEMBER_BYTES_UNMODIFIED'
 KIND_LMT_CPU_ORIGINAL_ABI = 1
+KIND_SPK_CPU_ORIGINAL_ABI = 2
+SPK_TYPE_HASH = 0x02358E1A
+SPK_MAX_BYTES = 64 * 1024 * 1024
 
 MRSC_MAGIC = b'MRSC'
 MRSC_VERSION = 1
@@ -297,16 +302,24 @@ def process_entry(entry, raw: bytes, arc, result: dict,
                   ctx: RunContext) -> None:
     record = base_entry(entry, raw)
     result['entries'].append(record)
-    if entry.type_hash != LMT_TYPE_HASH:
+    if entry.type_hash == LMT_TYPE_HASH:
+        member_kind = KIND_LMT_CPU_ORIGINAL_ABI
+        member_max_bytes = LMT_MAX_BYTES
+        too_large_reason = 'LMT_TOO_LARGE'
+    elif entry.type_hash == SPK_TYPE_HASH:
+        member_kind = KIND_SPK_CPU_ORIGINAL_ABI
+        member_max_bytes = SPK_MAX_BYTES
+        too_large_reason = 'SPK_TOO_LARGE'
+    else:
         mark_unsupported(result, record, ctx, 'UNSUPPORTED_TYPE_HASH')
         return
     record['typeHashCandidate'] = True
     if entry.declared_size <= 0:
         mark_unsupported(result, record, ctx, 'EMPTY_PAYLOAD')
         return
-    if entry.declared_size > LMT_MAX_BYTES:
-        mark_unsupported(result, record, ctx, 'LMT_TOO_LARGE',
-                         f'{entry.declared_size} > {LMT_MAX_BYTES}')
+    if entry.declared_size > member_max_bytes:
+        mark_unsupported(result, record, ctx, too_large_reason,
+                         f'{entry.declared_size} > {member_max_bytes}')
         return
     try:
         payload = arc.member_data(entry)
@@ -320,42 +333,64 @@ def process_entry(entry, raw: bytes, arc, result: dict,
         mark_unsupported(result, record, ctx, 'DECLARED_SIZE_MISMATCH',
                          f'{len(payload)} != {entry.declared_size}')
         return
-    if not payload or len(payload) > LMT_MAX_BYTES:
+    if not payload or len(payload) > member_max_bytes:
         mark_unsupported(result, record, ctx, 'PAYLOAD_SIZE_POLICY')
         return
-    kind = kind_of(payload[:4], entry.type_hash)
-    record['kind'] = kind
-    if kind != 'lmt' or payload[:4] != LMT_MAGIC:
-        mark_unsupported(result, record, ctx, 'LMT_MAGIC_KIND_MISMATCH',
-                         f'kind={kind!r} magic={payload[:4]!r}')
-        return
-    try:
-        lmt = parse_lmt(payload, name=entry.name)
-    except (LmtError, struct.error, ValueError, IndexError) as exc:
-        mark_unsupported(result, record, ctx, 'LMT_PARSE_BOUNDS_FAILED', str(exc))
-        return
     digest = sha256_hex(payload)
-    record.update({
-        'supported': True,
-        'kind': 'lmt',
-        'abiPolicy': ABI_POLICY,
-        'nativeSha256': digest,
-        'nativeBytes': len(payload),
-        'nativeCpuFile': f'members/{digest}.cpu',
-        'notDecodedByHost': True,
-        'originalAOTReaderRequired': True,
-        'functionalPlaybackClaimed': False,
-        'lmt': {
-            'version': lmt.version,
-            'unknown': lmt.unknown,
-            'flags': lmt.flags,
-            'firstRecordOffset': lmt.first_record,
-            'recordCount': len(lmt.records),
-            'recordSize': lmt_module.RECORD_SIZE,
-            'dataSize': lmt.data_size,
-            'trackSchemaDecodedByHost': False,
-        },
-    })
+    if member_kind == KIND_LMT_CPU_ORIGINAL_ABI:
+        kind = kind_of(payload[:4], entry.type_hash)
+        record['kind'] = kind
+        if kind != 'lmt' or payload[:4] != LMT_MAGIC:
+            mark_unsupported(result, record, ctx, 'LMT_MAGIC_KIND_MISMATCH',
+                             f'kind={kind!r} magic={payload[:4]!r}')
+            return
+        try:
+            lmt = parse_lmt(payload, name=entry.name)
+        except (LmtError, struct.error, ValueError, IndexError) as exc:
+            mark_unsupported(result, record, ctx, 'LMT_PARSE_BOUNDS_FAILED',
+                             str(exc))
+            return
+        record.update({
+            'supported': True,
+            'kind': 'lmt',
+            'abiPolicy': ABI_POLICY,
+            'nativeSha256': digest,
+            'nativeBytes': len(payload),
+            'nativeCpuFile': f'members/{digest}.cpu',
+            'notDecodedByHost': True,
+            'originalAOTReaderRequired': True,
+            'functionalPlaybackClaimed': False,
+            'lmt': {
+                'version': lmt.version,
+                'unknown': lmt.unknown,
+                'flags': lmt.flags,
+                'firstRecordOffset': lmt.first_record,
+                'recordCount': len(lmt.records),
+                'recordSize': lmt_module.RECORD_SIZE,
+                'dataSize': lmt.data_size,
+                'trackSchemaDecodedByHost': False,
+            },
+        })
+    else:
+        # SPK members are exactly the inflated original bytes: no magic,
+        # GPU-instruction or payload-structure decoding is part of this stage.
+        record.update({
+            'supported': True,
+            'kind': 'spk',
+            'abiPolicy': ABI_POLICY,
+            'nativeSha256': digest,
+            'nativeBytes': len(payload),
+            'nativeCpuFile': f'members/{digest}.cpu',
+            'notDecodedByHost': True,
+            'originalAOTReaderRequired': True,
+            'functionalPlaybackClaimed': False,
+            'spk': {
+                'byteForByteInflated': True,
+                'strictDeclaredSize': True,
+                'gpuInstructionsDecodedByHost': False,
+                'payloadStructureDecodedByHost': False,
+            },
+        })
     result['supportedEntryIndices'].append(entry.index)
     rel = f'members/{digest}.cpu'
     try:
@@ -394,7 +429,7 @@ def process_entry(entry, raw: bytes, arc, result: dict,
         'rawMetadata': raw,
         'nativeSha256': digest,
         'nativeBytes': len(payload),
-        'kind': KIND_LMT_CPU_ORIGINAL_ABI,
+        'kind': member_kind,
         'sourceArcIDSha256': result['sourceArcIDSha256'],
         'relativeArc': result['relativeArc'],
         'entryIndex': entry.index,
@@ -411,7 +446,7 @@ def process_archive(requested: str, source: Path, relative: str,
     result = new_archive_result(requested, relative, source)
     ctx.archives.append(result)
     try:
-        arc = Arc(source, max_member_size=LMT_MAX_BYTES,
+        arc = Arc(source, max_member_size=SPK_MAX_BYTES,
                   max_compressed_size=MAX_ARC_COMPRESSED)
         data = arc.data
     except (ArcError, OSError, ValueError) as exc:
@@ -623,6 +658,7 @@ def write_catalog(ctx: RunContext) -> dict:
         })
     for conflict in conflicts:
         ctx.fail('catalog_80_byte_key_conflict', **conflict)
+    kinds = sorted({group['kind'] for group in groups.values()})
     count = len(groups)
     overflow = False
     if count > 0xffffffff:
@@ -641,8 +677,11 @@ def write_catalog(ctx: RunContext) -> dict:
         'flags': MRSC_FLAG_STAGED_CPU_DATA,
         'flagsMeaning': 'STAGED_CPU_DATA',
         'rootReadyFlag': False,
-        'kind': KIND_LMT_CPU_ORIGINAL_ABI,
-        'kindMeaning': 'LMT_CPU_ORIGINAL_ABI',
+        'kinds': kinds,
+        'kind': (None if len(kinds) > 1 else
+                 (kinds[0] if kinds else KIND_LMT_CPU_ORIGINAL_ABI)),
+        'kindMeaning': ('kind 1 LMT_CPU_ORIGINAL_ABI, kind 2 '
+                        'SPK_CPU_ORIGINAL_ABI; None when mixed'),
         'rowFlags': 0,
         'sort': 'raw 80-byte original entry metadata, memcmp ascending',
         'count': count,
@@ -678,8 +717,7 @@ def write_catalog(ctx: RunContext) -> dict:
                 raise OutputError('catalog nativeBytes does not fit u64')
             body += key
             body += bytes.fromhex(group['sha256'])
-            body += MRSC_ROW_TAIL.pack(group['bytes'],
-                                       KIND_LMT_CPU_ORIGINAL_ABI, 0)
+            body += MRSC_ROW_TAIL.pack(group['bytes'], group['kind'], 0)
         try:
             written = ctx.layout.write_once('catalog.mrsc', bytes(body))
         except (OutputError, OSError) as exc:
@@ -732,13 +770,22 @@ def build_manifest(ctx: RunContext, catalog: dict) -> dict:
             'sourceModified': False,
         },
         'cpuPolicy': {
-            'supportedKind': 'LMT',
-            'typeHashCandidate': f'{LMT_TYPE_HASH:08x}',
-            'candidateIsNotEnough': 'LMT magic/kind and parse_lmt bounds checked after inflate',
+            'supportedKind': 'LMT_OR_SPK_PER_ENTRY',
+            'supportedKinds': ['LMT', 'SPK'],
+            'typeHashCandidates': {
+                'LMT': f'{LMT_TYPE_HASH:08x}',
+                'SPK': f'{SPK_TYPE_HASH:08x}',
+            },
+            'candidateIsNotEnough': ('LMT magic/kind and parse_lmt bounds are '
+                                     'checked after inflate; SPK is exact '
+                                     'inflated bytes with no GPU decode'),
             'lmtStructuralParseFailures': ('reported as unsupported entries; '
                                            'not evidence that original AOT has '
                                            'no LMT reader'),
-            'maxMemberBytes': LMT_MAX_BYTES,
+            'maxMemberBytes': {
+                'LMT': LMT_MAX_BYTES,
+                'SPK': SPK_MAX_BYTES,
+            },
             'memberOutput': 'members/<sha256ofpayload>.cpu, original bytes',
             'abiPolicy': ABI_POLICY,
             'rawUnknownCopy': False,

@@ -19,7 +19,7 @@
 #define NATIVE_CPU_STORE_HEADER_BYTES 16u
 #define NATIVE_CPU_STORE_ROW_BYTES 128u
 #define NATIVE_CPU_STORE_LMT_TYPE_HASH 0x76820d81u
-#define NATIVE_CPU_STORE_KIND_LMT 1u
+#define NATIVE_CPU_STORE_SPK_TYPE_HASH 0x02358e1au
 #define NATIVE_CPU_STORE_CATALOG_FLAGS 1u
 #define NATIVE_CPU_STORE_DECLARED_MASK 0x1fffffffu
 #define NATIVE_CPU_STORE_CATALOG_NAME "/catalog.mrsc"
@@ -198,6 +198,31 @@ static NativeCpuStoreStatus read_exact_at(NativeCpuStore *store, SceUID fd,
     return NATIVE_CPU_STORE_STATUS_OK;
 }
 
+typedef struct NativeCpuStoreProfile {
+    uint32_t kind;
+    uint32_t type_hash;
+    uint64_t max_bytes;
+} NativeCpuStoreProfile;
+
+static const NativeCpuStoreProfile g_store_profiles[] = {
+    {NATIVE_CPU_STORE_KIND_LMT, NATIVE_CPU_STORE_LMT_TYPE_HASH,
+     (uint64_t)NATIVE_CPU_STORE_MAX_MEMBER_BYTES},
+    {NATIVE_CPU_STORE_KIND_SPK, NATIVE_CPU_STORE_SPK_TYPE_HASH,
+     (uint64_t)NATIVE_CPU_STORE_MAX_SPK_MEMBER_BYTES},
+};
+
+static const NativeCpuStoreProfile *profile_for_kind(uint32_t kind)
+{
+    size_t i;
+
+    for (i = 0u; i < sizeof g_store_profiles / sizeof g_store_profiles[0]; i++) {
+        if (g_store_profiles[i].kind == kind) {
+            return &g_store_profiles[i];
+        }
+    }
+    return NULL;
+}
+
 static NativeCpuStoreStatus validate_row(
     const uint8_t row[NATIVE_CPU_STORE_ROW_BYTES],
     uint8_t digest[NATIVE_CPU_STORE_SHA256_BYTES], uint64_t *native_bytes)
@@ -208,15 +233,15 @@ static NativeCpuStoreStatus validate_row(
     uint32_t type_hash = rd_u32(row + 64u);
     uint32_t size_flags = rd_u32(row + 72u);
     uint32_t declared_size = size_flags & NATIVE_CPU_STORE_DECLARED_MASK;
+    const NativeCpuStoreProfile *profile = profile_for_kind(kind);
 
-    if (kind != NATIVE_CPU_STORE_KIND_LMT || row_flags != 0u) {
+    if (profile == NULL || row_flags != 0u) {
         return NATIVE_CPU_STORE_STATUS_FORMAT;
     }
-    if (bytes == 0u ||
-        bytes > (uint64_t)NATIVE_CPU_STORE_MAX_MEMBER_BYTES) {
+    if (bytes == 0u || bytes > profile->max_bytes) {
         return NATIVE_CPU_STORE_STATUS_FORMAT;
     }
-    if (type_hash != NATIVE_CPU_STORE_LMT_TYPE_HASH) {
+    if (type_hash != profile->type_hash) {
         return NATIVE_CPU_STORE_STATUS_FORMAT;
     }
     if ((uint64_t)declared_size != bytes) {
@@ -291,8 +316,8 @@ static NativeCpuStoreStatus find_key(
             store->type_hash = rd_u32(row + 64u);
             store->declared_size =
                 rd_u32(row + 72u) & NATIVE_CPU_STORE_DECLARED_MASK;
-            store->kind = NATIVE_CPU_STORE_KIND_LMT;
-            store->row_flags = 0u;
+            store->kind = rd_u32(row + 120u);
+            store->row_flags = rd_u32(row + 124u);
             return NATIVE_CPU_STORE_STATUS_OK;
         }
         if (comparison < 0) {
