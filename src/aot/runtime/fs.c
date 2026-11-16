@@ -26,6 +26,8 @@
 #define FS_PATH_EXISTS MAKE_RESULT(2, 2)
 #define FS_NOT_EMPTY MAKE_RESULT(2, 8)
 #define FS_IO_ERROR MAKE_RESULT(2, 4000)
+// The baseline's cmd 202 answer (references/MHGURecomp/runtime/services/fs.c:464) is exactly this kernel NotFound.
+#define FS_KERNEL_NOT_FOUND MAKE_RESULT(2, 1001)
 #define FS_INVALID_ARG MAKE_RESULT(2, 6001)
 
 #define FS_ROOT_MAX 1024
@@ -1872,8 +1874,9 @@ SERVICE("fsp-srv", fsp_srv) {
         (void)req_u8(req, 0x0, &sid);
         (void)req_u64(req, 0x8, &did);
         LOG("[fs] romfs layer deleted: refusing OpenDataStorageByDataId storage_id=%u "
-            "data_id=%016llx\n", (unsigned)sid, (unsigned long long)did);
-        resp->result = FS_IO_ERROR;
+            "data_id=%016llx: answering kernel NotFound (2,1001) per baseline\n",
+            (unsigned)sid, (unsigned long long)did);
+        resp->result = FS_KERNEL_NOT_FOUND;
         break;
     }
     case 1005:  // GetGlobalAccessLogMode: this build keeps no access log, and 0 is that real mode
