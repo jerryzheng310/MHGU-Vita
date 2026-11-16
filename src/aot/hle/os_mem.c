@@ -49,6 +49,15 @@
 #include "os_mem.h"
 #include "rt.h"
 
+// The demand-backing entry points, mirrored from src/platform/vita/aot_memory.c.  They are not declared in
+// aot_memory.h because that header is a GAMELIB_SRCS hash input for the generated game code: adding to it
+// would change the archive this port links against.  The typedef has the same shape as the one beside the
+// bridge lock; the hook runs with the bridge lock held, so it may only grow a mapping through the locked
+// entry point below.
+typedef mhgu_aot_result (*mhgu_aot_backing_hook_fn)(uint32_t guest, uint32_t need);
+extern void mhgu_aot_set_backing_hook(mhgu_aot_backing_hook_fn fn);
+extern mhgu_aot_result mhgu_aot_map_locked(uint32_t guest, uint32_t size, uint32_t type, uint32_t perm);
+
 // The kernel's own "no resource" answer, so a refused block reads like the refusal the game gets from
 // SetHeapSize when the heap really is full (kernel.c calls the same value R_OUT_OF_RESOURCE).
 #define OS_MEM_OUT_OF_RESOURCE MAKE_RESULT(7, 30)
@@ -70,6 +79,7 @@ static OsMemBlock g_blocks[OS_MEM_BLOCKS];
 static uint32_t g_next;  // the next 2 MiB-aligned candidate address, the window base to start
 static bool g_ready;
 static uint32_t g_alloced;      // bytes handed out, logged with every answer
+static uint32_t g_reserved;     // window VA reserved (aligned request + guard); a Free never rewinds it
 static uint32_t g_failures;     // requests refused, so a log line never looks like the first one
 // What the machine can really give, measured from the bridge on every request: the free user memory it
 // reports already excludes what the port has mapped, and what the port still needs for itself is kept back
@@ -202,6 +212,56 @@ void mhgu_os_mem_pools(const char *why) {
     pthread_mutex_unlock(&g_lock);
 }
 
+// Grows the pool that owns `at` so the guest copy that missed can continue.  The bridge calls this with its
+// own lock held and NOT with g_lock: the slot fields below are read without that lock.  That race was
+// analyzed accepted -- a slot is published before any thread can hold its address, growth touches only its
+// own slot, and the window placement stays under g_lock.  The bridge's query_budget takes the bridge lock
+// itself, so it cannot be measured from here; the native allocation attempt below is the honest judge.
+static mhgu_aot_result os_mem_backing_hook(uint32_t at, uint32_t need) {
+    OsMemBlock *slot = NULL;
+    mhgu_aot_result r = { MHGU_AOT_ERR_RANGE, 0, 0u, 0u };  // no slot or no room: today's fail-closed RANGE
+    uint32_t asked_aligned = 0u;
+    uint64_t want, target64;
+    uint32_t target, chunk;
+    bool overflow;
+
+    for (uint32_t i = 0; i < OS_MEM_BLOCKS; i++) {
+        OsMemBlock *b = &g_blocks[i];
+        if (b->guest == 0u) continue;  // a free slot's guest is 0 and is never a pool address
+        asked_aligned = align_up_2m(b->asked, &overflow);
+        if (overflow) asked_aligned = UINT32_MAX;  // the same clamp the allocate entry point uses
+        if ((uint64_t)b->guest + (uint64_t)b->size <= (uint64_t)at &&
+            (uint64_t)at < (uint64_t)b->guest + (uint64_t)asked_aligned) {
+            slot = b;
+            break;
+        }
+    }
+    if (slot == NULL) return r;
+    // Pool-relative on purpose: the window starts at OS_MEM_WINDOW_BASE, so an absolute at + need would
+    // always clamp to the whole asked span and turn the first miss into one pool-sized allocation.  The
+    // requested end offset is rounded up to the 2 MiB step and then at least doubled from what is mapped.
+    want = ((uint64_t)at - (uint64_t)slot->guest + (uint64_t)need + (OS_MEM_BLOCK_ALIGN - 1u)) &
+           ~(uint64_t)(OS_MEM_BLOCK_ALIGN - 1u);
+    if (want > (uint64_t)asked_aligned) want = (uint64_t)asked_aligned;
+    target64 = (uint64_t)slot->size * 2u;
+    if (target64 < want) target64 = want;
+    if (target64 > (uint64_t)asked_aligned) target64 = (uint64_t)asked_aligned;
+    if (target64 <= (uint64_t)slot->size) return r;  // backed as far as it asked: no room to grow
+    target = (uint32_t)target64;
+    chunk = target - slot->size;
+    r = mhgu_aot_map_locked(slot->guest + slot->size, chunk, 5u, MHGU_AOT_PERM_R | MHGU_AOT_PERM_W);
+    if (r.status != MHGU_AOT_OK) {
+        LOG("[os-mem] demand backing: pool %x +%u bytes failed: status %d platform %d\n", slot->guest,
+            chunk, (int)r.status, r.platform_error);
+        return r;  // the real status; the copy path still reports its own fail-closed RANGE
+    }
+    slot->size = target;
+    g_alloced += chunk;
+    LOG("[os-mem] demand backing: pool %x +%u bytes (now %u of %u asked)\n", slot->guest, chunk, slot->size,
+        slot->asked);
+    return r;
+}
+
 // nn::os::AllocateMemoryBlock(u32 *out_address, u32 size)
 HLE_FUNC("_ZN2nn2os19AllocateMemoryBlockEPjj", os_allocate_memory_block) {
     uint32_t out = ARG(0), request = ARG(1);
@@ -210,7 +270,13 @@ HLE_FUNC("_ZN2nn2os19AllocateMemoryBlockEPjj", os_allocate_memory_block) {
     mhgu_aot_result r;
     OsMemBlock *slot;
     pthread_mutex_lock(&g_lock);
-    if (!g_ready) { g_next = OS_MEM_WINDOW_BASE; g_ready = true; }
+    if (!g_ready) {
+        g_next = OS_MEM_WINDOW_BASE;
+        g_ready = true;
+        /* Registered on the first Allocate, before any pool address leaves this call: from then on a copy
+           that misses inside a pool can ask the bridge to back more of that same pool. */
+        mhgu_aot_set_backing_hook(os_mem_backing_hook);
+    }
     /* The bridge's free figure already excludes everything it has mapped, so each request is checked against
        the memory measured right now.  Striking one budget at the first request went wrong on the device: by
        then the game's own 192 MB heap and its loaded modules had taken the pool, the measurement came back
@@ -268,12 +334,13 @@ HLE_FUNC("_ZN2nn2os19AllocateMemoryBlockEPjj", os_allocate_memory_block) {
         grant = OS_MEM_BLOCK_ALIGN;
     slot = block_free_slot();
     if (grant == 0u || slot == NULL ||
-        (uint64_t)g_next + (uint64_t)grant + OS_MEM_GUARD > (uint64_t)OS_MEM_WINDOW_END) {
+        (uint64_t)g_next + (uint64_t)size + OS_MEM_GUARD > (uint64_t)OS_MEM_WINDOW_END) {
         g_failures++;
         LOG("[os-mem] AllocateMemoryBlock refused (last safety net): %u bytes asked, %u grantable against "
-            "%llu bytes free (%llu handed out so far, %u of %u slots used, window total %u of %u; failures %u)\n",
-            request, grant, (unsigned long long)g_free_measured, (unsigned long long)g_alloced, used,
-            OS_MEM_BLOCKS, g_alloced, OS_MEM_WINDOW_SIZE, g_failures);
+            "%llu bytes free (%llu handed out so far, %llu reserved, %u of %u slots used, window total %u of "
+            "%u; failures %u)\n",
+            request, grant, (unsigned long long)g_free_measured, (unsigned long long)g_alloced,
+            (unsigned long long)g_reserved, used, OS_MEM_BLOCKS, g_alloced, OS_MEM_WINDOW_SIZE, g_failures);
         pools_report("a request was just refused");
         pthread_mutex_unlock(&g_lock);
         RET(OS_MEM_OUT_OF_RESOURCE);
@@ -294,13 +361,17 @@ HLE_FUNC("_ZN2nn2os19AllocateMemoryBlockEPjj", os_allocate_memory_block) {
     slot->guest = taken;
     slot->size = grant;
     slot->asked = request;
-    g_next = taken + grant + OS_MEM_GUARD;  // the guard gap is address space only: it is never mapped
+    // Reserve the full aligned request, not the short grant: the room above the grant is this pool's own
+    // demand-backing span, and the guard gap sits after it (address space only, it is never mapped).
+    g_next = taken + size + OS_MEM_GUARD;
     g_alloced += grant;
+    g_reserved += size + OS_MEM_GUARD;
     if (grant < size) {
-        LOG("[os-mem] AllocateMemoryBlock SHORT GRANT: %u bytes asked, %u mapped at guest %x.  The game records "
-            "%u bytes for this pool, so the first write past %x faults in the guard gap instead of landing in "
-            "its neighbour; that fault address is the measurement of how much of the reservoir it uses (%llu "
-            "handed out so far, %llu free measured before it)\n", request, grant, taken, size, taken + grant,
+        LOG("[os-mem] AllocateMemoryBlock SHORT GRANT: %u bytes asked, %u mapped at guest %x.  The room above "
+            "the grant stays this pool's demand-backing span: a write there grows the pool (one logged step at "
+            "a time, bounded by the aligned ask), and only a write past %x + %u reaches the guard gap and fails "
+            "closed; the backing lines measure how much of the reservoir it uses (%llu handed out so far, %llu "
+            "free measured before it)\n", request, grant, taken, taken, size,
             (unsigned long long)g_alloced, (unsigned long long)g_free_measured);
         pools_report("a pool was granted short");
     } else {

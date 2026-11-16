@@ -263,6 +263,19 @@ static int aot_release(int code)
     return 0;
 }
 
+/* The demand-backing hook: an owner of a guest pool (src/aot/hle/os_mem.c) registers one function that can
+ * grow its own mapping when a guest copy misses inside a pool it declared.  The only store happens on the
+ * first Allocate, before that same call publishes any pool address, and the load happens under the bridge
+ * lock: a thread that can name a pool already sees the hook.  The hook runs with the bridge lock held and
+ * must not take it again; mhgu_aot_map_locked below maps under the lock the caller already holds. */
+typedef mhgu_aot_result (*mhgu_aot_backing_hook_fn)(uint32_t guest, uint32_t need);
+static mhgu_aot_backing_hook_fn g_backing_hook;
+
+void mhgu_aot_set_backing_hook(mhgu_aot_backing_hook_fn fn)
+{
+    g_backing_hook = fn;
+}
+
 static mhgu_aot_result aot_check_span(uint32_t guest, uint32_t size)
 {
     if (size == 0u) {
@@ -834,14 +847,16 @@ static mhgu_aot_result aot_backing_alloc(int bslot, uint32_t nbyte, aot_backing 
     return aot_res(MHGU_AOT_OK, 0);
 }
 
-mhgu_aot_result mhgu_aot_map(uint32_t guest, uint32_t size, uint32_t type, uint32_t perm)
+/* The map body without locking of its own: the public wrapper below takes the bridge lock around it, and the
+ * demand-backing hook reaches it through mhgu_aot_map_locked with that same lock already held. */
+static mhgu_aot_result map_locked(uint32_t guest, uint32_t size, uint32_t type, uint32_t perm)
 {
     aot_backing *backing;
     aot_view *view;
     mhgu_aot_result result;
     uint64_t physical;
     uint32_t nbyte;
-    int bslot, vslot, rc;
+    int bslot, vslot;
 
     if (g_state != AOT_READY) {
         return aot_res(MHGU_AOT_ERR_NOT_INIT, 0);
@@ -860,22 +875,18 @@ mhgu_aot_result mhgu_aot_map(uint32_t guest, uint32_t size, uint32_t type, uint3
     }
     nbyte = (uint32_t)(physical & ~(uint64_t)(MHGU_AOT_PAGE_SIZE - 1u));
 
-    rc = aot_lock();
-    if (rc != 0) {
-        return aot_res(MHGU_AOT_ERR_KERNEL, rc);
-    }
     if (aot_overlaps(guest, size) != 0) {
-        return aot_finish(aot_res(MHGU_AOT_ERR_OVERLAP, 0));
+        return aot_res(MHGU_AOT_ERR_OVERLAP, 0);
     }
     aot_retry_pending_backings();
     bslot = backing_free_slot();
     vslot = view_free_slot();
     if (bslot < 0 || vslot < 0) {
-        return aot_finish(aot_res(MHGU_AOT_ERR_FULL, 0)); /* a full table is not a kernel failure */
+        return aot_res(MHGU_AOT_ERR_FULL, 0); /* a full table is not a kernel failure */
     }
     result = aot_backing_alloc(bslot, nbyte, &g_backings[bslot]);
     if (result.status != MHGU_AOT_OK) {
-        return aot_finish(result);
+        return result;
     }
     backing = &g_backings[bslot];
     view = &g_views[vslot];
@@ -888,7 +899,29 @@ mhgu_aot_result mhgu_aot_map(uint32_t guest, uint32_t size, uint32_t type, uint3
     view->perm = perm;
     view->offset = 0u;
     view->backing = (int32_t)bslot;
-    return aot_finish(aot_res(MHGU_AOT_OK, 0));
+    return aot_res(MHGU_AOT_OK, 0);
+}
+
+mhgu_aot_result mhgu_aot_map(uint32_t guest, uint32_t size, uint32_t type, uint32_t perm)
+{
+    int rc;
+
+    if (g_state != AOT_READY) {
+        return aot_res(MHGU_AOT_ERR_NOT_INIT, 0); /* the mutex may not exist yet: keep the lock-free answer */
+    }
+    rc = aot_lock();
+    if (rc != 0) {
+        return aot_res(MHGU_AOT_ERR_KERNEL, rc);
+    }
+    return aot_finish(map_locked(guest, size, type, perm));
+}
+
+/* Exported for the demand-backing path, deliberately not declared in aot_memory.h (that header is a GAMELIB
+ * hash input): the caller already holds the bridge lock (backing hook path), so this maps under that lock
+ * and does NOT unlock.  The caller must fold the result with its own finish once it releases the lock. */
+mhgu_aot_result mhgu_aot_map_locked(uint32_t guest, uint32_t size, uint32_t type, uint32_t perm)
+{
+    return map_locked(guest, size, type, perm);
 }
 
 mhgu_aot_result mhgu_aot_alias(uint32_t dst, uint32_t src, uint32_t size, uint32_t type, uint32_t perm)
@@ -1566,6 +1599,12 @@ static mhgu_aot_result aot_take_locked(uint32_t guest, uint32_t size, void *dst,
         void *nat;
 
         view = view_at(at);
+        if (view == NULL && g_backing_hook != NULL &&
+            g_backing_hook(at, size - done).status == MHGU_AOT_OK) {
+            /* The pool owner grows its own mapping here, with this same bridge lock held (the hook must not
+             * take it again).  A hook that fails changes nothing: the miss stays one fail-closed RANGE. */
+            view = view_at(at);
+        }
         if (view == NULL) {
             result.status = MHGU_AOT_ERR_RANGE;
             break;
