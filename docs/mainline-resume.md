@@ -61,6 +61,10 @@ v153 时点限制：仅 flags0 数据／flags4 零字节 EOS 与 startup rank0�
 
 把 v181 已有源码检查点的原 Draw／Present 消费路径接入真实原版流程并做设备验证；补原音频服务剩余链路与真实资源 factory／菜单转换：audout:u／IAudioOut→真实 AudioOut 已有源码与交叉编译检查（[消费源提交](evidence/vita-original-consumers-v1/consumer-source-commits-v154-v2/summary.json)），但菜单 BGM／音效、其它音频协议及原流程未闭合、未实机；原 LMT 已源接，root SPK 已源接并 stage（v182–v184，未实机），完整资源根／首个 open 仍未闭合。不把窗口 RGBA backbuffer 未证关联时强行替换为最近 NV12 帧；不建空 cpu 根假 ready，也不把暂无部署证据写成已发生目录缺失或首次 open 失败。现有 VPK 仅应用户要求保留的集成产物，不推荐当可玩版安装，也不因此逐 bug 请用户测。下一正常实机节点仍为原版开场 CG→可操作原版菜单（含音效），整体 0/5。
 
+## 启动观察包 v185（boot-observe-v1，已交付待实机）
+
+首个**启动链观察**交付包已按 fresh 正式命令产出并过门（[交付说明](evidence/vita-boot-observe-v1/README.md)、[检查](evidence/vita-boot-observe-v1/artifact-inspect-v2/summary.json)）：程序 VPK `build/vita-vpk/boot-observe-v185/MHGU-Boot-Observe.vpk` 76,110,076 B（eboot 216,216,134 B，源码＝v184 提交 `93375a0`，vita 链接源码自此未变；TITLE 改为同长的 `MHGU Vita Boot Observe1`、TITLE_ID `MHGU00071`、旧 TITLE 已不存在）＋资源 ZIP `build/vita-resource-zip/boot-obs-v1/MHGU-BootRes-v1.zip` 60,713,237 B（14 STORED 成员：9 boot 散文件恒等＋root.arc 92 B 索引＋SPK store；ZIP 解到 `ux0:/data/mhxx/data/`）。目标是首次让实机走 rt_boot_start→nn::init→挂载→服务→首次原版 open（root.arc 索引→SPK kind2）→开场 CG；资源面 fail-closed，停在缺资源属预期观察。这是启动链观察包、非可玩版宣称，CG／菜单／音频实机仍 0 验收，以用户实机观察为准。
+
 ## 正常交付节点
 
 原版开场 CG → 原版可操作菜单（BGM／按键音效），然后选档 → 建角 → 进村。独立单片验收不把这五项自动标记完成；本轮不加新 probe 包，下一正常实机节点不变。
