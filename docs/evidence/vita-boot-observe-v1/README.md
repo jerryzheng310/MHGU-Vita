@@ -7,14 +7,15 @@
 - 程序 VPK：`build/vita-vpk/boot-observe-v185/MHGU-Boot-Observe.vpk`
   76,110,076 B，SHA-256 `fbdb49d3934f68b3eadd8d961227ab01b42d3189173ae1e0346af8e28c1d4882`
   （eboot 216,216,134 B，SHA `192b50c1…d712c2`；源码＝v184 提交 `93375a0` 及之后的工具/文档提交，vita 链接源码自 v184 未变；检查 [artifact-inspect-v2](artifact-inspect-v2/summary.json)）
-- 资源 ZIP：`build/vita-resource-zip/boot-obs-v1/MHGU-BootRes-v1.zip`
-  60,713,237 B，SHA-256 `25de04198629691c9d51d12739f9882aed2dfbda97c50e33ecb74c4a4606ef09`
-  14 个 STORED 成员：9 个 boot 散文件（系统纹理/字体/VolumeNoise/AppShaderPackage.mfx，原字节恒等）＋`nativeNX/sa/NX/root.arc` 运行时索引（92 B）＋SPK store（catalog.mrsc＋58,841,740 B 成员）＋package-info＋deploy-manifest。
+- 资源 ZIP（v2，现行）：`build/vita-resource-zip/boot-obs-v1/MHGU-BootRes-v2.zip`
+  79,141,931 stored B，SHA-256 `092d4f884b21fc6890827a8c87ead0b71358e4e41bd0d974fcc054e0471d89f9`
+  16 个 STORED 成员：v1 的 14 个（9 boot 散文件恒等＋`root.arc` 92 B 索引＋SPK store＋package-info＋manifest）**＋顶层 `main`＋`sdk` 两个原 NSO**（buildID 门 `fb08f1d2…`/`cb8e7f9a…`，双读稳定＋zip 内 SHA 复核）。
+  v1 ZIP（60,713,237 B，`25de0419…`）因缺 NSO 被模拟器首跑证伪（[emulator-run-v1](emulator-run-v1/summary.json)），保留不删；两包都不含 NSO 以外新增顶层项，旧解包内容无需清理，覆盖解压即可。
 
 ## 安装（两件事都要）
 
 1. 安装 VPK（覆盖旧 `MHGU00071`）。
-2. 把 ZIP 解到 **`ux0:/data/mhxx/data/`**（ZIP 顶层就是 `nativeNX/`、`native/cpu/`、`boot-resource/`；guest 挂载根＝`ux0:/data/mhxx/data`，store 根＝`ux0:/data/mhxx/data/native/cpu`）。已有旧 `native/` 内容（如 media）可保留。
+2. 把 ZIP 解到 **`ux0:/data/mhxx/data/`**（ZIP 顶层是 `main`、`sdk`、`nativeNX/`、`native/cpu/`、`boot-resource/`；guest 挂载根＝`ux0:/data/mhxx/data`，store 根＝`ux0:/data/mhxx/data/native/cpu`）。已有旧 `native/` 内容（如 media）可保留。
 
 ## 运行与观察
 

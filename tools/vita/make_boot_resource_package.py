@@ -15,6 +15,9 @@ Archive layout (extract into ux0:/data/mhxx/data):
   boot-resource/deploy-manifest.json   the tree manifest, byte-identical
   boot-resource/package-info.json      generated provenance/counts; its honesty.rootReady
                                        is copied verbatim from deploy-manifest.json
+  <NSO-NAME>                           optional --nso NAME=PATH top-level member named
+                                       main, sdk or subsdk0..subsdk9; pre-gated on NSO0
+                                       magic and a matching --nso-buildid NAME=<hex64>
 
 The tree root is the deployment tree itself: it holds nativeNX/ and deploy-manifest.json.
 It may also hold the store as catalog.mrsc + members/, but that store is packed only when
@@ -23,9 +26,10 @@ member is STORED: this archive is a copy, not a recompression.
 
 All gates are re-run on the finished archive before the final path exists: testzip CRC,
 exact member set (no extra, no missing), no duplicate names, every member under one of
-the three top-level prefixes, every entry STORED, catalog row count == members/ file
-count == native/cpu/members/ member count, SHA-256 re-read inside the ZIP equals the
-source for catalog.mrsc and every member, and deploy-manifest.json byte equality.  A
+the three top-level prefixes or an exact --nso name, every entry STORED, catalog row
+count == members/ file count == native/cpu/members/ member count, SHA-256 re-read inside
+the ZIP equals the source for catalog.mrsc, every member and every NSO, and
+deploy-manifest.json byte equality.  A
 failure prints one line, exits 90, deletes the temporary file, and leaves no output.
 This is host-side packaging only: it claims no device acceptance and never upgrades the
 manifest's rootReady value.
@@ -64,6 +68,15 @@ CATALOG_MAGIC = b"MRSC"
 CATALOG_VERSION = 1
 CATALOG_FLAGS = 1
 CATALOG_HEADER = struct.Struct("<4sHHII")
+
+NSO_MAGIC = b"NSO0"
+NSO_HEADER_BYTES = 0x60
+NSO_BUILD_ID_OFFSET = 0x40
+NSO_BUILD_ID_BYTES = 0x20
+NSO_BUILD_ID_HEX = NSO_BUILD_ID_BYTES * 2
+NSO_HEX_DIGITS = frozenset("0123456789abcdef")
+
+NsoRow = tuple[str, Path, int, str, str]  # name, source path, bytes, sha256, build id
 
 
 def die(msg: str) -> NoReturn:
@@ -215,8 +228,91 @@ def collect_store(store: Path) -> tuple[Path, int, str, int, list[Path]]:
     return catalog, catalog_size, catalog_sha, count, members
 
 
+def nso_name_ok(name: str) -> bool:
+    if name in ("main", "sdk"):
+        return True
+    return name.startswith("subsdk") and len(name) == 7 and name[6] in "0123456789"
+
+
+def parse_nso_build_id(text: str, source: str) -> str:
+    lowered = text.lower()
+    if len(lowered) != NSO_BUILD_ID_HEX or any(ch not in NSO_HEX_DIGITS for ch in lowered):
+        die(f"{source}: build id must be {NSO_BUILD_ID_HEX} hex characters, got {text!r}")
+    return lowered
+
+
+def read_nso(name: str, path: Path, expected_build_id: str) -> tuple[int, str]:
+    if path.is_symlink():
+        die(f"--nso {name} source is a symlink, refusing it: {path}")
+    if not path.is_file():
+        die(f"--nso {name} source is not a regular file: {path}")
+    first = sha256_file(path)
+    if first[0] < NSO_HEADER_BYTES:
+        die(f"--nso {name} is {first[0]} bytes, shorter than the "
+            f"{NSO_HEADER_BYTES}-byte header: {path}")
+    try:
+        with path.open("rb") as stream:
+            header = stream.read(NSO_HEADER_BYTES)
+    except OSError as exc:
+        io_die(f"cannot read {path}", exc)
+    if len(header) != NSO_HEADER_BYTES:
+        die(f"--nso {name} header is {len(header)} bytes, expected {NSO_HEADER_BYTES}: {path}")
+    if header[:len(NSO_MAGIC)] != NSO_MAGIC:
+        die(f"--nso {name} does not start with {NSO_MAGIC!r}: {path}")
+    header_build_id = header[NSO_BUILD_ID_OFFSET:NSO_BUILD_ID_OFFSET + NSO_BUILD_ID_BYTES].hex()
+    if header_build_id != expected_build_id:
+        die(f"--nso {name} header build id {header_build_id} != "
+            f"--nso-buildid {expected_build_id}")
+    second = sha256_file(path)
+    if second != first:
+        die(f"--nso {name} changed between the two full reads: {path}")
+    return first
+
+
+def collect_nso(specs: list[str] | None,
+                build_id_specs: list[str] | None) -> list[NsoRow]:
+    if not specs:
+        if build_id_specs:
+            die("--nso-buildid is given without a matching --nso NAME=PATH")
+        return []
+
+    paths: dict[str, Path] = {}
+    for spec in specs:
+        name, sep, raw_path = spec.partition("=")
+        if not sep or not name or not raw_path:
+            die(f"--nso must be NAME=PATH, got {spec!r}")
+        if not nso_name_ok(name):
+            die(f"--nso name {name!r} is not one of main, sdk or subsdk0..subsdk9")
+        if name in paths:
+            die(f"--nso name {name} is given more than once")
+        paths[name] = Path(raw_path)
+
+    build_ids: dict[str, str] = {}
+    for spec in build_id_specs or []:
+        name, sep, text = spec.partition("=")
+        if not sep or not name or not text:
+            die(f"--nso-buildid must be NAME=HEX64, got {spec!r}")
+        if name in build_ids:
+            die(f"--nso-buildid name {name} is given more than once")
+        build_ids[name] = parse_nso_build_id(text, f"--nso-buildid {name}")
+
+    unlisted = sorted(set(build_ids) - set(paths))
+    if unlisted:
+        die(f"--nso-buildid given for name(s) without --nso: {unlisted}")
+    missing = sorted(set(paths) - set(build_ids))
+    if missing:
+        die(f"--nso name(s) without --nso-buildid: {missing}")
+
+    rows: list[NsoRow] = []
+    for name in sorted(paths):
+        size, digest = read_nso(name, paths[name], build_ids[name])
+        rows.append((name, paths[name], size, digest, build_ids[name]))
+    return rows
+
+
 def build_expected(tree_rows: list[tuple[str, Path]], manifest_path: Path,
-                   manifest_bytes: bytes, store_info) -> tuple[dict, dict]:
+                   manifest_bytes: bytes, store_info,
+                   nso_rows: list[NsoRow]) -> tuple[dict, dict]:
     expected: dict[str, tuple[str, int]] = {}
     sources: dict[str, Path] = {}
 
@@ -239,6 +335,8 @@ def build_expected(tree_rows: list[tuple[str, Path]], manifest_path: Path,
         add(STORE_PREFIX + "catalog.mrsc", catalog, (catalog_size, catalog_sha))
         for member in members:
             add(STORE_PREFIX + "members/" + member.name, member)
+    for name, path, size, digest, _build_id in nso_rows:
+        add(name, path, (size, digest))
     if PACKAGE_INFO in expected:
         die(f"source tree already owns the generated member name: {PACKAGE_INFO}")
     return expected, sources
@@ -246,7 +344,7 @@ def build_expected(tree_rows: list[tuple[str, Path]], manifest_path: Path,
 
 def render_package_info(tree: Path, store: Path | None, member_count: int,
                         stored_bytes: int, catalog_rows: int,
-                        root_ready: bool) -> tuple[dict, bytes]:
+                        root_ready: bool, nso_entries: list[dict]) -> tuple[dict, bytes]:
     package = {
         "generatedFrom": {
             "tree": str(tree),
@@ -255,6 +353,7 @@ def render_package_info(tree: Path, store: Path | None, member_count: int,
         "memberCount": member_count,
         "storedBytes": stored_bytes,
         "storeCatalogRows": catalog_rows,
+        "nsoEntries": nso_entries,
         "layout": {
             "guestFsRoot": GUEST_FS_ROOT,
             "storeRoot": NATIVE_STORE_ROOT,
@@ -271,7 +370,7 @@ def render_package_info(tree: Path, store: Path | None, member_count: int,
 
 def verify_bundle(bundle: Path, expected: dict, package: dict, package_bytes: bytes,
                   manifest_bytes: bytes, catalog_rows: int, store_member_count: int,
-                  root_ready: bool, label: str | None) -> dict:
+                  root_ready: bool, label: str | None, nso_names: set[str]) -> dict:
     expected_names = set(expected)
     expected_total = sum(size for _sha, size in expected.values())
     try:
@@ -291,7 +390,13 @@ def verify_bundle(bundle: Path, expected: dict, package: dict, package_bytes: by
             missing = sorted(expected_names - got_names)
             if extra or missing:
                 die(f"member set differs: extra={extra[:5]} missing={missing[:5]}")
-            stray = sorted(name for name in names if not name.startswith(ALLOWED_PREFIXES))
+            expected_top_level = sorted(nso_names)
+            top_level = sorted(name for name in names if "/" not in name)
+            if top_level != expected_top_level:
+                die(f"top-level NSO member set {top_level[:5]} != "
+                    f"--nso names {expected_top_level[:5]}")
+            stray = sorted(name for name in names
+                           if not name.startswith(ALLOWED_PREFIXES) and name not in nso_names)
             if stray:
                 die(f"{len(stray)} member(s) outside the three allowed prefixes: {stray[:5]}")
             not_stored = sorted(info.filename for info in infos
@@ -395,6 +500,11 @@ def main() -> None:
     parser.add_argument("--out", required=True, help="output ZIP path (must not exist yet)")
     parser.add_argument("--name",
                         help="optional archive label written to and re-read from the ZIP comment")
+    parser.add_argument("--nso", action="append", metavar="NAME=PATH",
+                        help="repeatable top-level NSO member (main|sdk|subsdk0..9); "
+                             "requires a matching --nso-buildid")
+    parser.add_argument("--nso-buildid", action="append", metavar="NAME=HEX64",
+                        help="repeatable expected NSO build id from header[0x40:0x60] (64 hex)")
     args = parser.parse_args()
 
     tree = Path(args.tree).resolve()
@@ -426,6 +536,11 @@ def main() -> None:
     else:
         label_bytes = None
 
+    nso_rows = collect_nso(args.nso, args.nso_buildid)
+    nso_entries = [{"name": name, "bytes": size, "sha256": digest, "buildId": build_id}
+                   for name, _path, size, digest, build_id in nso_rows]
+    nso_names = {name for name, _path, _size, _digest, _build_id in nso_rows}
+
     manifest_path = tree / DEPLOY_MANIFEST
     manifest_bytes, root_ready = load_deploy_manifest(tree)
     tree_rows = collect_tree(tree)
@@ -433,7 +548,8 @@ def main() -> None:
     catalog_rows = store_info[3] if store_info is not None else 0
     store_member_count = len(store_info[4]) if store_info is not None else 0
 
-    expected, sources = build_expected(tree_rows, manifest_path, manifest_bytes, store_info)
+    expected, sources = build_expected(tree_rows, manifest_path, manifest_bytes, store_info,
+                                       nso_rows)
     other_bytes = sum(size for _sha, size in expected.values())
     member_count = len(expected) + 1
 
@@ -442,7 +558,7 @@ def main() -> None:
     package_bytes = b""
     for _attempt in range(12):
         candidate, raw = render_package_info(tree, store, member_count, stored_bytes,
-                                             catalog_rows, root_ready)
+                                             catalog_rows, root_ready, nso_entries)
         total = other_bytes + len(raw)
         if total == stored_bytes:
             package, package_bytes = candidate, raw
@@ -471,7 +587,7 @@ def main() -> None:
             io_die(f"cannot write {temporary}", exc)
 
         summary = verify_bundle(temporary, expected, package, package_bytes, manifest_bytes,
-                                catalog_rows, store_member_count, root_ready, label)
+                                catalog_rows, store_member_count, root_ready, label, nso_names)
         if os.path.lexists(out):
             die(f"refusing to overwrite an output that appeared while packing: {out}")
         try:
