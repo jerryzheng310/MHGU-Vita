@@ -764,12 +764,46 @@ static uint32_t local_calendar(int64_t unix_sec, uint8_t out[0x20]) {
 static void timezone_service(Service *s, IpcReq *req, IpcResp *resp) {
     (void)s;
     switch (req->cmd) {
-    case 0:
-        // No exact native LocationName is available; never write "UTC" as the device timezone.
-        LOG("[time] ITimeZoneService GetLocationName has no exact native backing\n");
-        resp->result = R_INVALID_STATE;
-        resp_size(resp, 4);
+    case 0: {
+        /* GetLocationName: the Switch reports the console's configured zone as a Windows-style name; the title
+         * ASSERTS on any error (first-boot log: abort 2001-0125 right after this refusal).  Vita stores the real
+         * zone as an hour offset (SCE_SYSTEM_PARAM_ID_TIME_ZONE, -12..+13; the same offset local_calendar above
+         * already uses for the real conversions), so answer with the canonical Windows-standard name a Switch set
+         * to that offset would report.  Naming is a documented environment equivalence (one standard-time name
+         * per offset, no DST variant); an offset without a listed name keeps the honest refusal.  Wire shape
+         * mirrors the accepted baseline (runtime/services/time.c case 0): name at +4, total 0x24. */
+        static const char *const loc_name[26] = {
+            "UTC-12", "UTC-11", "Hawaiian Standard Time", "Alaskan Standard Time",
+            "Pacific Standard Time", "Mountain Standard Time", "Central Standard Time",
+            "Eastern Standard Time", "Atlantic Standard Time", 0 /* -3: no single canonical name */,
+            "UTC-02", "UTC-01", "UTC", "W. Europe Standard Time", "South Africa Standard Time",
+            0 /* +3 */, "Arabian Standard Time", "West Asia Standard Time",
+            "Central Asia Standard Time", "SE Asia Standard Time", "China Standard Time",
+            "Japan Standard Time", "E. Australia Standard Time", "Central Pacific Standard Time",
+            "New Zealand Standard Time", "Tonga Standard Time"};
+        int tz = 0;
+        int rc = sceAppUtilSystemParamGetInt(SCE_SYSTEM_PARAM_ID_TIME_ZONE, &tz);
+        if (rc < 0) {
+            time_note_native_error(rc);
+            LOG("[time] GetLocationName: TIME_ZONE query failed rc=%d; refusing\n", rc);
+            resp->result = R_INVALID_STATE;
+            resp_size(resp, 4);
+            break;
+        }
+        if (tz < 0 || tz > 25 || loc_name[tz] == NULL) {
+            LOG("[time] GetLocationName: device zone param %d has no listed name; refusing\n", tz);
+            resp->result = R_INVALID_STATE;
+            resp_size(resp, 4);
+            break;
+        }
+        size_t nlen = strlen(loc_name[tz]) + 1u;
+        memset(resp->data + 4, 0, 0x20);
+        memcpy(resp->data + 4, loc_name[tz], nlen);
+        LOG("[time] GetLocationName: device GMT%+d -> \"%s\"\n", tz - 12, loc_name[tz]);
+        resp->result = 0;
+        resp_size(resp, 0x24);
         break;
+    }
     case 100:
         // An explicit Nintendo TimeZoneRule buffer is not interpreted; no fake UTC conversion.
         LOG("[time] ITimeZoneService cmd100 explicit rule unsupported\n");
