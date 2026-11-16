@@ -101,7 +101,8 @@ void nvn_report(void);
 
 #define NVN_MAX_DEVICES 1u     // NVN has exactly one device, so one record, and a second Initialize is a re-init
 #define NVN_MAX_POOLS 64u
-#define NVN_MAX_BUFFERS 256u
+#define NVN_MAX_BUFFERS 32768u  // one root SPK load keeps 12,614..18,925 shader-data buffers alive (bind-map v21 +
+                                  // descriptor census v10); full-table failure stays an honest false, never a fake handle
 #define NVN_MAX_TEXTURES 1024u  // the game streams textures; 1024 live textures is the bound this build keeps
 #define NVN_MAX_WINDOWS 4u
 #define NVN_MAX_SYNCS 64u
