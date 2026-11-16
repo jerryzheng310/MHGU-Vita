@@ -24,6 +24,16 @@ mip 链参与转换校验，但 GPU mip 过滤尚未接。
 - 转换 corpus 与场景计数分开：当前两包 51 sheet／487 mip；这不是“游戏全部纹理格式已验”，也不是场景 texture 数。
 - 不沿用旧“CDRAM 纹理 80 MiB”等未落地预算：当前只有 scanout 用 CDRAM；纹理、depth、其他 GPU 输入仍在已映射 main memory。不能用旧估算证明全游戏资源能装下或据此迁移内存。
 
+## 2b. 原游戏 TEX 上传→GXM 接缝设计（未实现）
+
+静态链已证：rTexture.Load（raw 0xb520f8）解析 DPPH（magic/version1/0x50B 条目＋名字），Load 内无 NVN；像素上传经 NVN 面到达本项目 HLE 已有入口（nvnTextureInitialize/WriteTexels，v155/v173 带 identity 与 honest 拒绝）。现有 WriteTexels 只接 R8/RG8/RGBA8/BGRA8 原字节；BC/m24d43 族显式拒绝，不假成功。接缝设计：
+
+1. 离线侧：转换器输出 GXM 成员作为 store kind3，MRSC 行 key80 改存**源 TEX 载荷 SHA-256 的十六进制**（64 字符合 80B 行），bytes 字段仍为存盘的 GXM 转换后内容；LMT 16MiB/SPK 64MiB 逐 kind 上限不变，kind3 另定上限。
+2. 运行时侧：WriteTexels 发布时对 BC 族载荷计算 SHA，命中 kind3 行则绑 GXM 转换体（同 Scene64 采样路径），未命中仍 NOTREADY；RGBA 族维持现有原字节路。不猜格式、不回退白块。
+3. 边界：key 必须来自**上传载荷**而非名字（名字只在 DPPH 内，NVN 层不可见）；命中失败是诚实拒绝不是错误崩溃；未实现前本设计不算任何功能宣称。
+
+boot 散 .tex 已按镜像恒等直发（无需类型桥）；ARC 内嵌 TEX 成员若需上设备再按 SPK 同型 Read detour＋kind3 profile 扩展，本轮未实现。
+
 ## 3. TEX 头与 native layout
 
 | 偏移 | 含义 |
