@@ -51,6 +51,14 @@ struct NativeCpuStore {
     uint32_t kind;
     uint32_t row_flags;
     gr_sha256_ctx hash;
+    /* Read-ahead window over the member stream (native_cpu_store_read_chunk only): one malloc'd
+     * buffer of RA_BYTES at RA_OFF..RA_OFF+RA_LEN, filled by a single large sceIoPread.  The digest
+     * bytes are hashed when the window is filled, in stream order, and current_bytes still advances
+     * only by what the caller is served -- the digest is over the same bytes in the same order, and
+     * a bug here can only make the final digest check fail, never pass wrongly. */
+    uint8_t *ra;
+    uint64_t ra_off;   /* member offset of ra[0] */
+    uint32_t ra_len;   /* valid bytes in ra */
 };
 
 static NativeCpuStore g_roots[NATIVE_CPU_STORE_ROOT_SLOTS];
@@ -504,12 +512,14 @@ static int close_owned_fds(NativeCpuStore *store)
  * still hold. Only call this after every owned UID closed with rc >= 0. */
 static void release_slot_locked(NativeCpuStore *store)
 {
+    uint8_t *ra = store->ra;
     memset(store, 0, sizeof *store);
     store->catalog_fd = -1;
     store->member_fd = -1;
     store->state = NATIVE_CPU_STORE_STATE_EMPTY;
     store->terminal_status = NATIVE_CPU_STORE_STATUS_NOT_STARTED;
     store->step = NATIVE_CPU_STORE_STEP_NONE;
+    if (ra != NULL) free(ra);  /* freed after the memset: the pointer was already copied out */
 }
 
 NativeCpuStoreStatus native_cpu_store_open_key(
@@ -561,6 +571,16 @@ NativeCpuStoreStatus native_cpu_store_open_key(
         store->state = NATIVE_CPU_STORE_STATE_READY;
         store->terminal_status = NATIVE_CPU_STORE_STATUS_OK;
         store->busy = false;
+        /* The read-ahead window is an optimization, never a gate: a failed allocation leaves ra NULL
+         * and native_cpu_store_read_chunk falls back to the direct per-request pread.  One window per
+         * live store (the boot path holds a handful), freed by release_slot_locked. */
+        if (store->ra == NULL) {
+            store->ra = malloc(128u * 1024u);
+            if (store->ra != NULL) {
+                store->ra_off = 0u;
+                store->ra_len = 0u;
+            }
+        }
         *out_store = store;
         roots_unlock();
         return NATIVE_CPU_STORE_STATUS_OK;
@@ -729,35 +749,83 @@ NativeCpuStoreStatus native_cpu_store_read_chunk(NativeCpuStore *store,
     done = 0u;
     last_rc = 0;
     terminal = NATIVE_CPU_STORE_STATUS_OK;
-    while (done < want) {
-        uint64_t at;
-        int rc;
 
-        if (start > UINT64_MAX - (uint64_t)done) {
-            terminal = NATIVE_CPU_STORE_STATUS_FORMAT;
-            break;
+    /* Read-ahead window: one 128 KiB fill serves many 16 KiB consumer requests from RAM, so the member
+     * verification pays ~460 large preads instead of ~3600 small ones.  The bytes are hashed when the
+     * window is filled (stream order, the same bytes as before -- only the moment of hashing moves),
+     * and current_bytes still advances only by what the caller is served.  A window that could not be
+     * allocated keeps the direct per-request pread: the same bytes, the same digest, more syscalls. */
+    if (s->ra != NULL) {
+        enum { RA_BYTES = 128u * 1024u };
+        while (done < want) {
+            uint64_t at = start + (uint64_t)done;
+            uint32_t left = want - done;
+            if (s->ra_off <= at && at < s->ra_off + (uint64_t)s->ra_len) {
+                uint64_t have = s->ra_off + (uint64_t)s->ra_len - at;
+                uint32_t take = left < have ? left : (uint32_t)have;
+                memcpy(out + done, s->ra + (size_t)(at - s->ra_off), (size_t)take);
+                done += take;
+                continue;
+            }
+            if (at > (uint64_t)INT64_MAX) {
+                terminal = NATIVE_CPU_STORE_STATUS_FORMAT;
+                break;
+            }
+            {
+                uint64_t fill = (uint64_t)RA_BYTES;
+                uint64_t to_end = s->expected_bytes - at;
+                int rc;
+                if (fill > to_end) fill = to_end;
+                if (fill == 0u) {
+                    terminal = NATIVE_CPU_STORE_STATUS_TRUNCATED;
+                    break;
+                }
+                rc = sceIoPread(fd, s->ra, (SceSize)fill, (SceOff)at);
+                last_rc = rc;
+                if (rc < 0) {
+                    terminal = NATIVE_CPU_STORE_STATUS_IO;
+                    break;
+                }
+                if (rc == 0) {
+                    terminal = NATIVE_CPU_STORE_STATUS_TRUNCATED;
+                    break;
+                }
+                s->ra_off = at;
+                s->ra_len = (uint32_t)rc;
+                gr_sha256_update(&s->hash, s->ra, (size_t)rc);
+            }
         }
-        at = start + (uint64_t)done;
-        if (at > (uint64_t)INT64_MAX) {
-            terminal = NATIVE_CPU_STORE_STATUS_FORMAT;
-            break;
+    } else {
+        while (done < want) {
+            uint64_t at;
+            int rc;
+
+            if (start > UINT64_MAX - (uint64_t)done) {
+                terminal = NATIVE_CPU_STORE_STATUS_FORMAT;
+                break;
+            }
+            at = start + (uint64_t)done;
+            if (at > (uint64_t)INT64_MAX) {
+                terminal = NATIVE_CPU_STORE_STATUS_FORMAT;
+                break;
+            }
+            rc = sceIoPread(fd, out + done, (SceSize)(want - done), (SceOff)at);
+            last_rc = rc;
+            if (rc < 0) {
+                terminal = NATIVE_CPU_STORE_STATUS_IO;
+                break;
+            }
+            if (rc == 0) {
+                terminal = NATIVE_CPU_STORE_STATUS_TRUNCATED;
+                break;
+            }
+            if ((uint32_t)rc > want - done) {
+                terminal = NATIVE_CPU_STORE_STATUS_FORMAT;
+                break;
+            }
+            gr_sha256_update(&s->hash, out + done, (size_t)rc);
+            done += (uint32_t)rc;
         }
-        rc = sceIoPread(fd, out + done, (SceSize)(want - done), (SceOff)at);
-        last_rc = rc;
-        if (rc < 0) {
-            terminal = NATIVE_CPU_STORE_STATUS_IO;
-            break;
-        }
-        if (rc == 0) {
-            terminal = NATIVE_CPU_STORE_STATUS_TRUNCATED;
-            break;
-        }
-        if ((uint32_t)rc > want - done) {
-            terminal = NATIVE_CPU_STORE_STATUS_FORMAT;
-            break;
-        }
-        gr_sha256_update(&s->hash, out + done, (size_t)rc);
-        done += (uint32_t)rc;
     }
 
     roots_lock();
