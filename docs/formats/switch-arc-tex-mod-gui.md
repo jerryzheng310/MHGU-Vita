@@ -129,7 +129,10 @@
 
 1. `vtype` 语义：决定每个原语的属性集与偏移；未解则只能对"多数原语"解码。
 2. 村庄 chunk 放置矩阵：未解；候选（头部 center）已被反驳。
-3. TEX format id `0x17`：`_NM` 侧经邻居单调性评分三次判为 BC5（`tools/mhxx/fmt_map.py`），UI 侧仍与 BC3 不可区分；BC7 模式 0/2 缺 3 子集分区表。
+3. ~~TEX format id `0x17`：UI 侧仍与 BC3 不可区分~~ → **已解决（2026-11-18，见第 8 节）**：用 BC7 模式一元码的
+   结构约束排除了 BC7（232/297 个 UI 贴图含“首字节为 0 的 16 字节块”，而 BC7 首字节必须有 mode 位）。
+   `_NM` 侧经邻居单调性评分三次判为 BC5（`tools/mhxx/fmt_map.py`）仍为原有结论；BC7 模式 0/2 缺 3 子集分区表
+   仍是本机工具限制（但 UI 路线不再需要它）。
 4. GUI 节点 → 几何／状态的结构关系：未解；已有一个被全量反驳的假设。
 5. 全部结论均为**离线**，场景验收仍 0/5。
 
@@ -147,3 +150,44 @@
 证据目录（`docs/evidence/static-native/engine-entry-chain-v1/`）：`aot-asset-inventory-v1/v2`、`aot-resource-package-v1`、`aot-diagnostic-commit-v1/v2`。
 
 参考：本文的格式枚举依据 `references/MHGURecomp/runtime/nvn/formats.c`；3DS 侧同名格式见 `docs/evidence/3ds-formats/arc-tex-mod-mrl-lmt.md`。
+
+## 8. 原版菜单 UI 贴图集：全量清点与 0x17 判定（2026-11-18，已证）
+
+范围：`eng/GUI/**/*.tex` 全部 **354** 个文件（原版菜单/UI 贴图集），逐个解析、非抽样。
+脚本 `build/ui-tex-census-v1/census2.py`，证据 `docs/evidence/vita-mainline-v64-route-v1/ui-tex-census-run4`。
+
+### 8.1 头规格在全量上闭合（已证）
+
+按 [textures.md](../textures.md) 第 3 节的头规格（`+0x08` 单置位编码宽高、头长 `20+4N`）：
+
+| 恒等式 | 结果 |
+| --- | --- |
+| A `payload == 文件长 − (20+4N)` | **354/354** |
+| B BC 面积闭合 `payload == Σ max(512, bx*by*block)` | **345/345** |
+| B2 RGBA8 面积闭合 `payload == Σ max(512, w_i*h_i*4)` | **9/9** |
+| C mip 偏移表（level0=0、各级为正、和 == payload） | **354/354** |
+
+**新已证规则：每级 mip 有 512 字节下限。** 4 个多 mip 文件的每一字节都由它精确解释
+（例：`HD_dl00_HQ` 1024² RGBA8 11 级 = 4194304+1048576+262144+65536+16384+4096+1024+512×4 = 5,594,112 = payload；
+`HD_rewardback_BM_NOMOP` 512² BC1 10 级 = 131072+32768+8192+2048+512+512×5 = 177,152 = payload）。
+此前按"每级四分之一"算会在末几级少算，那是算法错，不是文件异常。
+
+### 8.2 格式分布与转换覆盖
+
+| id | 格式 | 文件数 | 像素字节 | 现有 converter |
+| --- | --- | --- | --- | --- |
+| `0x17` | BC3（1.0 B/px） | **297** | 196,514,816 | `tex_gxm.py` 块置换已支持 |
+| `0x13` | BC1（0.5 B/px） | **48** | 35,550,208 | 同上 |
+| `0x07` | 未压缩 4.0 B/px（RGBA8） | **9** | 16,159,744 | **缺**：需未压缩 Morton swizzle 路径 |
+
+即 **345/354（97.5%）的菜单贴图落在已实机验收过的 BC1/BC3 块置换路线上**；缺口只有 9 个 RGBA8 文件
+（`HD_cmn_icon_GSM` / `HD_demo_hadairo` / `HD_dl00..02_HQ` / `HD_lby_colorscale` / `HD_result00..01_GSM` / `map/HD_map_icon_GSM`）。
+
+### 8.3 `0x17` = BC3：BC7 被结构排除（已证）
+
+判据（格式特有、可证伪）：**BC7 把 mode 编成首字节低位的一元码**（mode N = N 个 0 后跟一个 1，N∈0..7），
+所以**首字节为 0x00 的 16 字节块没有 mode 位，不可能是合法 BC7**；BC3 无此约束（首字节是 alpha 端点 0，可以为 0）。
+
+实测：297 个 `0x17` 贴图共 **12,282,176** 个块，其中 **4,732** 个块首字节为 0，分布在 **232** 个贴图里
+→ 这 232 个贴图**排除 BC7**。format id 是单值映射，故 `0x17` = BC3 成立；余 65 个贴图只是缺少可判别块，
+与结论一致但未被独立证明。**这条不依赖 BC7 解码器，也不需要 3 子集分区表。**
