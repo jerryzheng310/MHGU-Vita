@@ -151,3 +151,11 @@ movie05 的端上视频／drain 另由 v16 实机证明（本次 normal1531 + St
 修复只把已验证的 raw range 写进索引；新 `movies-stores-v1` 才通过全字段检查，没有把 expected 改成错误格式。
 
 完整运行与 SDK 证据入口：[首版准备记录](evidence/vita-first-native-release-v1/README.md)。
+
+## 菜单 BGM／SFX 的游戏侧路径（静态查明，2026-11-17）
+
+对 `references/repacks/switch_pack/updated/exefs/main` 的 NSO 符号表核实：该作音频走 **`nn::audio` AudioRenderer**
+（93 个未定义导入：Voice 槽位／WaveBuffer／SubMix／FinalMix／MemoryPool／Splitter／Aux／BufferMixer／I3dl2Reverb／
+DeviceSink／AudioRenderer 的 Open-Start-Stop-Close 与 SystemEvent），**没有 `nn::snd` 导入**。当前 `src/aot/hle/audio.c`
+实现的是 audout:u 等输出侧接口；`nn::audio` 渲染器侧尚未实现，游戏也未在已回收的启动日志中触及它
+（无 fail-closed 请求名）。实现按既定纪律待启动链路先通、日志给出实际调用序列后再动，不盲写。
