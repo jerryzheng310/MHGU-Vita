@@ -2,8 +2,16 @@
 
 ## 决定
 
-- **不做 NVN→GXM 通用逐 API／shader 翻译**：不实现 nvdrv／Maxwell 模拟，不做 NVN 硬件命令或运行时 shader 解码／翻译；保留原入口协议并提取受控记录，原生 GXM 自建消费，不是通用逐 API 硬件翻译器。
-- **NVN 入口用于读调用与数据**：入口名称清单不代表实现；仅已实现记录入口提取几何／纹理／uniform／RT／state。v181 只审核 XYUV 子集，未证 CG／menu 实际命中；v64 仍读离线 pack。
+- **主线＝v64 路线（用户 2026-11-17 拍板）**：离线转换原资源 → 端上直读文件 → **原生 GXM 自建渲染**，
+  自写 shader 离线编 GXP，逐 Draw 各自 uniform 生命周期，资产只用 `TextureInitSwizzled`。
+  **不允许 NV 转译层**：NVN 命令流解码／状态回放（`ngr_renderer.c` 的 CmdRec→GXM 映射）不是主线，
+  冻结不再扩充（WIP 保留不删）。详见[决策 16](decisions.md)。
+- **不做 NVN→GXM 通用逐 API／shader 翻译**：不实现 nvdrv／Maxwell 模拟，不做 NVN 硬件命令或运行时 shader 解码／翻译。
+- **NVN 入口只保留原版协议语义与身份／生命周期**：让原版可执行继续跑；入口名称清单不代表实现，也不承担
+  把 NVN 状态翻译成 GPU 工作。渲染纹理来源是**离线转换文件**，不是运行时 texel 捕获。
+- **旁证**：资产 `InitLinear` 实机 `0x805b0009 UNSUPPORTED`（见[纹理路线](textures.md)）；`ngr_renderer.c` 用的
+  `sceGxmTextureInitLinearStrided` 属同一 linear 家族、从未实机证明，而 v64 `gxm_scene.c` 的
+  `sceGxmTextureInitSwizzled` 已实机显示原资源。
 - **渲染用原生 GXM 自建**：单 pass 前向、少量材质参数、方向光、简单阴影与雾；接受非像素级一致。
 - **资产仍用 Switch `romfs/nativeNX`**；shader 项目自写，Cg 离线编 GXP，Vita 上不放编译器。
 - **纹理**见[纹理路线](textures.md)：Tegra blocklinear → tight linear → GXM swizzled，BC 块不解压。

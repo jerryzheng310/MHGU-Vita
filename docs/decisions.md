@@ -51,6 +51,17 @@
 15. **文档边界**：旧版 graphics／textures／status／memory 原样归档在 `docs/archive/`，只作历史；
     活动页只留当前事实与索引。原始失败 evidence／refs／debug／oldpack／WIP 保留不改判。
 
+16. **主线图形＝v64 路线，原生，不允许 NV 转译层**（用户 2026-11-17 拍板，优先于此前“提取受控记录由
+    自建 GXM 消费”的宽解释）：渲染主线是 v64 已实机验收的那条——**离线转换原资源 → 端上直读文件 →
+    原生 GXM 自建渲染**（自写 shader 离线编 GXP、逐 Draw 各自 uniform 生命周期、资产只用
+    `TextureInitSwizzled`）。**NVN 命令流的解码／状态回放（`ngr_renderer.c` 的 CmdRec→GXM 映射）不是主线**，
+    按“NV 转译层”对待：冻结、不再扩充，不删除（WIP 保留）。NVN 入口只保留原版协议语义与身份／生命周期，
+    使原版可执行继续运行；不承担把 NVN 状态翻译成 GPU 工作的职责。
+    技术旁证（不是新结论，是既有实机事实）：`textures.md` 记资产 `InitLinear` 实机 `0x805b0009 UNSUPPORTED`；
+    `ngr_renderer.c` 用 `sceGxmTextureInitLinearStrided`（同一 linear 家族，从未实机证明），而 v64 的
+    `gxm_scene.c` 用 `sceGxmTextureInitSwizzled` 并已显示原资源。故“修好 WriteTexels 拒收”并不能让该路
+    在实机出图。渲染纹理来源是离线转换文件，不是运行时 texel 捕获。
+
 ## 历史入口
 
 - 代码与文档的逐轮变动：`git log`（提交信息本身是记录）。
