@@ -49,6 +49,7 @@
 #include <psp2/kernel/threadmgr.h>  // sceKernelDelayThread in the production supervisor
 
 #include "boot.h"
+#include "gxm_menu.h"
 #include "trace.h"  // current-session log reset before rt_boot_start launches guest threads
 #endif
 
@@ -339,6 +340,9 @@ int main(void)
 #define AOT_ASSET_ROOT "ux0:/data/mhxx/data/native/cpu"
 #define AOT_SAVE    "ux0:/data/mhxx/save"
 #define AOT_SDCARD  "ux0:/data/mhxx/sdcard"
+// The offline native title-menu pack: a data file, never a boot dependency.  When it is not
+// deployed the supervisor logs that and keeps running the original Guest main.
+#define AOT_MENU_PACK "ux0:/data/mhxx/data/native/ui/title_menu.menupack"
 #define AOT_WAIT_US 10000u
 
 static void record_result(const char *what, mhgu_aot_result r)
@@ -441,6 +445,28 @@ int main(void)
         return fatal_exit("initial rt_boot_query failed");
     }
     record_info("start record (not AppUtil/UI readiness)", &info);
+    /* The native title-menu frame goes up here, once the original boot has handed off and the
+     * Guest main is running: rt_boot_start succeeded, so the game is already going, and this
+     * call borrows the GXM context, draws the pack and returns before supervision starts.
+     * It is deliberately NOT fatal.  A deployment without the pack, a pack this reader refuses
+     * and a GXM failure all return GXM_MENU_UNAVAILABLE with the reason already in the console
+     * record and aot.log; the original game is still running under the supervisor, so killing
+     * the process over a missing menu file would destroy the one thing this entry exists to
+     * show.  The record below is the supervisor's own statement of what happened. */
+    {
+        GxmMenuStatus menu = gxm_menu_show_ui(AOT_MENU_PACK);
+
+        if (menu == GXM_MENU_SHOWN) {
+            aot_log("[aot-main] native title-menu pack drawn and dismissed (L+R+START or frame "
+                    "budget): %s; continuing supervision of the original Guest main\n",
+                    AOT_MENU_PACK);
+        } else {
+            aot_log("[aot-main] native title-menu pack not deployed or failed (status=%d, %s): "
+                    "no menu frame was presented; continuing supervision of the original "
+                    "Guest main (this is not a fatal result)\n",
+                    (int)menu, AOT_MENU_PACK);
+        }
+    }
     if (wait_main_finished(&info) != 0)
         return fatal_exit("wait for the original Guest main failed");
 

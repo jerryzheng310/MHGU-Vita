@@ -25,6 +25,7 @@
 #include <psp2/ctrl.h>
 #include <psp2/display.h>
 #include <psp2/gxm.h>
+#include <psp2/io/fcntl.h>
 #include <psp2/kernel/clib.h>
 #include <psp2/kernel/sysmem.h>
 #include <psp2/types.h>
@@ -59,6 +60,44 @@
 #define GXMM_USSE_BYTES 0x10000u /* one patcher USSE block per stage; both GXP are < 400 bytes */
 #define GXMM_HOST_BYTES 0x10000u /* the CPU block the hostAlloc callback bumps out of */
 #define GXMM_FRAME_BUDGET 600u
+
+/* ---- The offline native title-menu pack (gxm_menu_show_ui) -------------------------------
+ * The format is in gxm_menu.h; the numbers here are this reader's own bounds, and each one is
+ * tied to a real limit instead of a taste:
+ *   - 16384 quads is 65536 vertices, the most a U16 index source can address (the vertex and
+ *     index blocks are then sized from the pack's own quad_count inside that bound, never from
+ *     the text path's GXMM_VERT_BYTES, which is sized by GXMM_MAX_LINES);
+ *   - 2048 draws per frame leaves the 1 MiB GXM parameter buffer room for the per-draw uniform
+ *     writes: a per-sprite draw per texture is exactly what vita2d does on this hardware;
+ *   - 4096 for one texture edge keeps width*height*4 inside 32 bits and is the dimension
+ *     field's practical cap.  The payload is already block-swizzled, so the dimensions must be
+ *     powers of two: tools/mhxx/tex_gxm.py refuses anything else, so a pack that needs a
+ *     different layout has to pad or split before it can exist;
+ *   - the pack may not be larger than 2 GiB because every offset/size in it is a u32 and this
+ *     reader subtracts instead of adding to prove each range (no wrapped sum can pass).
+ * A pack that violates any of them is refused as a whole with the numbers in the log: no
+ * partial table, no truncated quad list, no substitute geometry. */
+#define GXMM_PACK_HDR_BYTES 36u
+#define GXMM_PACK_TEX_BYTES 20u
+#define GXMM_PACK_QUAD_BYTES 48u /* stride from the format; the named fields are bytes 0..43 */
+#define GXMM_PACK_MAX_BYTES 0x7FFFFFFFu
+#define GXMM_UI_MAX_TEX 256u
+#define GXMM_UI_MAX_QUADS 16384u
+#define GXMM_UI_MAX_DRAWS 2048u
+#define GXMM_UI_MAX_TEX_DIM 4096u
+#define GXMM_UI_PAGE_MASK 0xFFFu /* USER_RW_UNCACHE blocks allocate at 4 KiB granularity */
+/* The default-uniform pool: one reserve/write/bind pair PER DRAW, so the pool has to grow with
+   the draw count instead of staying at the text path's 16 KiB.  256 B per visible quad plus a
+   page-rounded 16 KiB floor is the gxm_scene figure (55 per-Draw reservations inside 0x4000 B,
+   i.e. at most ~298 B each, accepted on hardware); the floor keeps a small pack at the size the
+   accepted paths use. */
+#define GXMM_UI_UBUF_PER_DRAW 0x100u
+#define GXMM_UI_UBUF_FLOOR 0x4000u
+#define GXMM_UI_WHITE_DIM 16u /* power of two, the swizzled layout's own requirement */
+#define GXMM_UI_WHITE_BYTES 0x1000u
+#define GXMM_UI_VERTEX_BYTES 24u /* pos float4 @0 + uv float2 @16, the shared GXP contract */
+#define GXMM_UI_TEX_NONE 0xFFFFFFFFu
+#define GXMM_UI_FLAG_VISIBLE 1u
 
 /* Console-first, exactly like the runtime trace: the device console gets the line before
    anything else is attempted, and the length comes from the terminating NUL because
@@ -564,6 +603,763 @@ static int gxmm_render_frame(const char *const *lines, unsigned int nlines, bool
     return 0;
 }
 
+/* ---- native title-menu UI pack ------------------------------------------------------- */
+
+/* Every GPU-visible block of the UI path, with its own unwind: a mapped block is unmapped
+   before it is freed, exactly like the text path's blocks.  These are kept apart from
+   s_blks[] on purpose: the text and ETC1 paths must keep their measured block set and their
+   allocation sizes, so nothing here is added to their array or their teardown loop. */
+typedef struct GxmUiBlk {
+    SceUID uid;
+    void *base;
+    SceSize bytes;
+    bool acquired;
+    bool mapped;
+} GxmUiBlk;
+
+/* One texture of the pack: its GPU block, the descriptor built from the payload and the
+   dimensions the format document carried (kept for the log lines). */
+typedef struct GxmUiTex {
+    GxmUiBlk blk;
+    unsigned int width;
+    unsigned int height;
+    unsigned int format; /* 0 BC1, 1 BC3, 2 RGBA8 */
+    SceGxmTexture tex;
+} GxmUiTex;
+
+static GxmUiBlk s_ui_tab_blk;   /* the pack's tex + quad tables, copied once (CPU only) */
+static GxmUiBlk s_ui_desc_blk;  /* the GxmUiTex array */
+static GxmUiBlk s_ui_white_blk; /* the white texture a tint-only quad samples */
+static GxmUiTex *s_ui_tex;
+static const unsigned char *s_ui_tex_tab;
+static const unsigned char *s_ui_quad_tab;
+static unsigned int s_ui_tex_count;
+static unsigned int s_ui_quad_count;
+static unsigned int s_ui_draw_count; /* quads with the visible flag */
+static unsigned int s_ui_file_bytes;
+static unsigned int s_ui_screen_w;
+static unsigned int s_ui_screen_h;
+static unsigned int s_ui_vert_bytes; /* sized from quad_count, page-rounded */
+static unsigned int s_ui_idx_bytes;
+static SceUID s_ui_fd = (SceUID)-1;
+static SceGxmTexture s_ui_white_tex;
+static bool s_ui_ready;
+
+/* Little-endian reads spelled out byte by byte: the pack is little-endian by definition and
+   this ARM target happens to be too, but the layout of a packed C struct is a compiler
+   decision, so the parser never overlays one on the file. */
+static uint32_t gxmm_ui_rd_u32(const unsigned char *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
+           ((uint32_t)p[3] << 24);
+}
+
+static float gxmm_ui_rd_f32(const unsigned char *p) {
+    uint32_t bits = gxmm_ui_rd_u32(p);
+    float f;
+
+    memcpy(&f, &bits, sizeof f);
+    return f;
+}
+
+/* A quad field is usable only when it is a real number: NaN compares unequal to itself and an
+   infinity is caught by the magnitude bound.  1e9 is far outside any authored 1280x720 screen
+   coordinate or UV, so this is a garbage check, not a layout opinion. */
+static bool gxmm_ui_num_ok(float v) {
+    return (v == v) && (v > -1.0e9f) && (v < 1.0e9f);
+}
+
+static bool gxmm_ui_pow2(unsigned int v) {
+    return v != 0u && (v & (v - 1u)) == 0u;
+}
+
+static bool gxmm_ui_page_round(unsigned int bytes, unsigned int *out) {
+    if (bytes == 0u || bytes > 0x7FFFF000u) {
+        return false;
+    }
+    *out = (bytes + GXMM_UI_PAGE_MASK) & ~(unsigned int)GXMM_UI_PAGE_MASK;
+    return true;
+}
+
+/* The payload length the dimensions themselves demand, in the tight (and, for these formats,
+   identically sized) block-swizzled layout: BC1 8 B per 4x4 block, BC3 16 B, RGBA8 4 B per
+   texel.  Width and height are bounded to 4096 and powers of two before this runs, so the
+   product cannot wrap. */
+static unsigned int gxmm_ui_tex_need(unsigned int w, unsigned int h, unsigned int format) {
+    if (format == 2u) {
+        return w * h * 4u;
+    }
+    return (w / 4u) * (h / 4u) * (format == 0u ? 8u : 16u);
+}
+
+/* USER_RW_UNCACHE, never CDRAM: a CDRAM request while the GXM rings still hold CDRAM is
+   0x80024309, the same scar the text path carries.  bytes must already be page-rounded. */
+static bool gxmm_ui_blk_alloc(GxmUiBlk *b, const char *name, SceSize bytes) {
+    SceKernelAllocMemBlockOpt opt;
+    SceUID uid;
+    int rc;
+
+    memset(&opt, 0, sizeof opt);
+    opt.size = (SceSize)sizeof opt;
+    uid = sceKernelAllocMemBlock(name, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, bytes, &opt);
+    if (uid < 0) {
+        gm_log("[gxm-menu] ui alloc %s (%u B) failed rc=0x%x", name, (unsigned)bytes,
+               (unsigned)uid);
+        return false;
+    }
+    rc = sceKernelGetMemBlockBase(uid, &b->base);
+    if (rc != 0 || b->base == NULL) {
+        gm_log("[gxm-menu] ui getbase %s failed rc=0x%x", name, (unsigned)rc);
+        (void)sceKernelFreeMemBlock(uid);
+        return false;
+    }
+    b->uid = uid;
+    b->bytes = bytes;
+    b->acquired = true;
+    b->mapped = false;
+    return true;
+}
+
+static void gxmm_ui_blk_free(GxmUiBlk *b) {
+    int rc;
+
+    if (!b->acquired) {
+        return;
+    }
+    if (b->mapped) {
+        rc = sceGxmUnmapMemory(b->base);
+        if (rc != 0) {
+            gm_log("[gxm-menu] ui unmap block failed rc=0x%x", (unsigned)rc);
+        }
+        b->mapped = false;
+    }
+    rc = sceKernelFreeMemBlock(b->uid);
+    if (rc != 0) {
+        gm_log("[gxm-menu] ui free block failed rc=0x%x", (unsigned)rc);
+    }
+    b->acquired = false;
+    b->base = NULL;
+    b->bytes = 0u;
+    b->uid = (SceUID)-1;
+}
+
+/* A short pread is a real failure: the payload is not where the table says it is, and a
+   half-filled texture would sample as garbage instead of reporting anything. */
+static bool gxmm_ui_pread(SceUID fd, void *dst, unsigned int bytes, unsigned int off,
+                          const char *what) {
+    int rc;
+
+    if (bytes == 0u) {
+        return true;
+    }
+    if (off > s_ui_file_bytes || bytes > s_ui_file_bytes - off) {
+        gm_log("[gxm-menu] ui %s outside the pack (off=%u bytes=%u file=%u)", what, off, bytes,
+               s_ui_file_bytes);
+        return false;
+    }
+    rc = sceIoPread(fd, dst, (SceSize)bytes, (SceOff)off);
+    if (rc < 0) {
+        gm_log("[gxm-menu] ui read %s failed rc=0x%x (off=%u bytes=%u)", what, (unsigned)rc,
+               off, bytes);
+        return false;
+    }
+    if ((unsigned int)rc != bytes) {
+        gm_log("[gxm-menu] ui read %s short rc=%d want=%u (off=%u)", what, rc, bytes, off);
+        return false;
+    }
+    return true;
+}
+
+/* Back to "nothing of the UI path is owned".  Called at the top of gxmm_show_common, before
+   anything is acquired, so the text/ETC1 paths run through it as a no-op. */
+static void gxmm_ui_reset_state(void) {
+    memset(&s_ui_tab_blk, 0, sizeof s_ui_tab_blk);
+    memset(&s_ui_desc_blk, 0, sizeof s_ui_desc_blk);
+    memset(&s_ui_white_blk, 0, sizeof s_ui_white_blk);
+    memset(&s_ui_white_tex, 0, sizeof s_ui_white_tex);
+    s_ui_tex = NULL;
+    s_ui_tex_tab = NULL;
+    s_ui_quad_tab = NULL;
+    s_ui_tex_count = 0u;
+    s_ui_quad_count = 0u;
+    s_ui_draw_count = 0u;
+    s_ui_file_bytes = 0u;
+    s_ui_screen_w = 0u;
+    s_ui_screen_h = 0u;
+    s_ui_vert_bytes = 0u;
+    s_ui_idx_bytes = 0u;
+    s_ui_fd = (SceUID)-1;
+    s_ui_ready = false;
+}
+
+/* Unwinds the whole UI path.  Idempotent and safe when nothing was acquired, which is what
+   lets the early failure paths (provider start, borrow) call it without testing anything. */
+static void gxmm_ui_release(void) {
+    unsigned int i;
+    int rc;
+
+    if (s_ui_tex != NULL) {
+        for (i = 0u; i < s_ui_tex_count; i++) {
+            gxmm_ui_blk_free(&s_ui_tex[i].blk);
+        }
+        s_ui_tex = NULL;
+    }
+    gxmm_ui_blk_free(&s_ui_white_blk);
+    gxmm_ui_blk_free(&s_ui_desc_blk);
+    gxmm_ui_blk_free(&s_ui_tab_blk);
+    if (s_ui_fd >= 0) {
+        rc = sceIoClose(s_ui_fd);
+        if (rc != 0) {
+            gm_log("[gxm-menu] ui pack close failed rc=0x%x", (unsigned)rc);
+        }
+        s_ui_fd = (SceUID)-1;
+    }
+    s_ui_tex_tab = NULL;
+    s_ui_quad_tab = NULL;
+    s_ui_tex_count = 0u;
+    s_ui_quad_count = 0u;
+    s_ui_draw_count = 0u;
+    s_ui_file_bytes = 0u;
+    s_ui_screen_w = 0u;
+    s_ui_screen_h = 0u;
+    s_ui_vert_bytes = 0u;
+    s_ui_idx_bytes = 0u;
+    s_ui_ready = false;
+}
+
+/* Opens the pack, validates every header field, table range and payload range, and copies the
+   two tables into one block.  Runs BEFORE the provider is started and before the borrow, so a
+   deployment that has no pack costs no GXM state at all; the GPU blocks and the texture
+   descriptors are built later, inside the borrow, by gxmm_ui_textures_load. */
+static bool gxmm_ui_pack_open(const char *path) {
+    unsigned char hdr[GXMM_PACK_HDR_BYTES];
+    SceOff fsize;
+    unsigned int version;
+    unsigned int coord;
+    unsigned int tex_off;
+    unsigned int quad_off;
+    unsigned int page_bytes;
+    unsigned int i;
+
+    s_ui_fd = sceIoOpen(path, SCE_O_RDONLY, 0);
+    if (s_ui_fd < 0) {
+        gm_log("[gxm-menu] ui pack open %s failed rc=0x%x (not deployed)", path,
+               (unsigned)s_ui_fd);
+        s_ui_fd = (SceUID)-1;
+        return false;
+    }
+    fsize = sceIoLseek(s_ui_fd, 0, SCE_SEEK_END);
+    if (fsize < (SceOff)GXMM_PACK_HDR_BYTES || fsize > (SceOff)GXMM_PACK_MAX_BYTES) {
+        gm_log("[gxm-menu] ui pack %s size=%lld refused (need %u..%u bytes, rc=0x%x)", path,
+               (long long)fsize, (unsigned)GXMM_PACK_HDR_BYTES, (unsigned)GXMM_PACK_MAX_BYTES,
+               (unsigned)SCE_GXM_ERROR_INVALID_VALUE);
+        goto fail;
+    }
+    s_ui_file_bytes = (unsigned int)fsize;
+    if (!gxmm_ui_pread(s_ui_fd, hdr, GXMM_PACK_HDR_BYTES, 0u, "header")) {
+        goto fail;
+    }
+    if (memcmp(hdr, "MENU", 4u) != 0) {
+        gm_log("[gxm-menu] ui pack magic %02x%02x%02x%02x != 'MENU'", (unsigned)hdr[0],
+               (unsigned)hdr[1], (unsigned)hdr[2], (unsigned)hdr[3]);
+        goto fail;
+    }
+    version = gxmm_ui_rd_u32(hdr + 4u);
+    s_ui_screen_w = gxmm_ui_rd_u32(hdr + 8u);
+    s_ui_screen_h = gxmm_ui_rd_u32(hdr + 12u);
+    s_ui_tex_count = gxmm_ui_rd_u32(hdr + 16u);
+    s_ui_quad_count = gxmm_ui_rd_u32(hdr + 20u);
+    tex_off = gxmm_ui_rd_u32(hdr + 24u);
+    quad_off = gxmm_ui_rd_u32(hdr + 28u);
+    coord = gxmm_ui_rd_u32(hdr + 32u);
+    gm_log("[gxm-menu] ui pack %s bytes=%u v=%u screen=%ux%u coord=%u tex=%u@%u quad=%u@%u",
+           path, s_ui_file_bytes, version, s_ui_screen_w, s_ui_screen_h, coord, s_ui_tex_count,
+           tex_off, s_ui_quad_count, quad_off);
+    if (version != 1u) {
+        gm_log("[gxm-menu] ui pack version=%u refused (this reader implements 1)", version);
+        goto fail;
+    }
+    if (s_ui_screen_w == 0u || s_ui_screen_h == 0u || s_ui_screen_w > 16384u ||
+        s_ui_screen_h > 16384u) {
+        gm_log("[gxm-menu] ui pack screen=%ux%u refused (prescale source)", s_ui_screen_w,
+               s_ui_screen_h);
+        goto fail;
+    }
+    if (coord != 0u) {
+        /* 0 = absolute screen pixels is the only mode the format defines; a pack that wants a
+           different coordinate space needs a reader for it, not a guess here. */
+        gm_log("[gxm-menu] ui pack coord_mode=%u refused (only 0 = absolute screen px)", coord);
+        goto fail;
+    }
+    if (s_ui_tex_count > GXMM_UI_MAX_TEX) {
+        gm_log("[gxm-menu] ui pack tex_count=%u refused (bound %u)", s_ui_tex_count,
+               (unsigned)GXMM_UI_MAX_TEX);
+        goto fail;
+    }
+    if (s_ui_quad_count == 0u || s_ui_quad_count > GXMM_UI_MAX_QUADS) {
+        gm_log("[gxm-menu] ui pack quad_count=%u refused (bound %u: 4 vertices each must stay "
+               "inside a U16 index source)", s_ui_quad_count, (unsigned)GXMM_UI_MAX_QUADS);
+        goto fail;
+    }
+    /* Subtraction, not offset+size: a wrapped 32-bit sum must not pass as "inside the file". */
+    if (tex_off < GXMM_PACK_HDR_BYTES || tex_off > s_ui_file_bytes ||
+        s_ui_tex_count > (s_ui_file_bytes - tex_off) / GXMM_PACK_TEX_BYTES) {
+        gm_log("[gxm-menu] ui pack tex table %u+%u*20 outside file=%u refused", tex_off,
+               s_ui_tex_count, s_ui_file_bytes);
+        goto fail;
+    }
+    if (quad_off < GXMM_PACK_HDR_BYTES || quad_off > s_ui_file_bytes ||
+        s_ui_quad_count > (s_ui_file_bytes - quad_off) / GXMM_PACK_QUAD_BYTES) {
+        gm_log("[gxm-menu] ui pack quad table %u+%u*48 outside file=%u refused", quad_off,
+               s_ui_quad_count, s_ui_file_bytes);
+        goto fail;
+    }
+    if (quad_off < tex_off + s_ui_tex_count * GXMM_PACK_TEX_BYTES) {
+        gm_log("[gxm-menu] ui pack tables overlap (tex %u+%u*20, quad %u)", tex_off,
+               s_ui_tex_count, quad_off);
+        goto fail;
+    }
+
+    /* Both tables into one owned block: tex entries first, then the quad entries. */
+    if (!gxmm_ui_page_round(s_ui_tex_count * GXMM_PACK_TEX_BYTES +
+                                s_ui_quad_count * GXMM_PACK_QUAD_BYTES,
+                            &page_bytes)) {
+        gm_log("[gxm-menu] ui pack table size overflow refused");
+        goto fail;
+    }
+    if (!gxmm_ui_blk_alloc(&s_ui_tab_blk, "gxmm_ui_tab", (SceSize)page_bytes)) {
+        goto fail;
+    }
+    s_ui_tex_tab = (const unsigned char *)s_ui_tab_blk.base;
+    s_ui_quad_tab = s_ui_tex_tab + s_ui_tex_count * GXMM_PACK_TEX_BYTES;
+    if (!gxmm_ui_pread(s_ui_fd, (void *)s_ui_tex_tab,
+                       s_ui_tex_count * GXMM_PACK_TEX_BYTES, tex_off, "tex table") ||
+        !gxmm_ui_pread(s_ui_fd, (void *)s_ui_quad_tab,
+                       s_ui_quad_count * GXMM_PACK_QUAD_BYTES, quad_off, "quad table")) {
+        goto fail;
+    }
+
+    /* Every texture entry: format, power-of-two dimensions (the block-swizzled payload has no
+       other shape), the length its own dimensions demand, and the payload range in the file. */
+    for (i = 0u; i < s_ui_tex_count; i++) {
+        const unsigned char *e = s_ui_tex_tab + (size_t)i * GXMM_PACK_TEX_BYTES;
+        unsigned int w = gxmm_ui_rd_u32(e + 0u);
+        unsigned int h = gxmm_ui_rd_u32(e + 4u);
+        unsigned int format = gxmm_ui_rd_u32(e + 8u);
+        unsigned int bytes = gxmm_ui_rd_u32(e + 12u);
+        unsigned int off = gxmm_ui_rd_u32(e + 16u);
+        unsigned int need;
+
+        if (format > 2u) {
+            gm_log("[gxm-menu] ui tex%u format=%u refused (0=BC1 1=BC3 2=RGBA8)", i, format);
+            goto fail;
+        }
+        if (w == 0u || h == 0u || w > GXMM_UI_MAX_TEX_DIM || h > GXMM_UI_MAX_TEX_DIM) {
+            gm_log("[gxm-menu] ui tex%u %ux%u refused (1..%u)", i, w, h,
+                   (unsigned)GXMM_UI_MAX_TEX_DIM);
+            goto fail;
+        }
+        if (!gxmm_ui_pow2(w) || !gxmm_ui_pow2(h) ||
+            (format != 2u && (((w & 3u) != 0u) || ((h & 3u) != 0u)))) {
+            gm_log("[gxm-menu] ui tex%u %ux%u format=%u refused: the swizzled block layout needs "
+                   "power-of-two dims (multiples of 4 for BC)", i, w, h, format);
+            goto fail;
+        }
+        need = gxmm_ui_tex_need(w, h, format);
+        if (bytes < need) {
+            gm_log("[gxm-menu] ui tex%u %ux%u format=%u payload=%u refused (needs %u B)", i, w,
+                   h, format, bytes, need);
+            goto fail;
+        }
+        if (off > s_ui_file_bytes || bytes > s_ui_file_bytes - off) {
+            gm_log("[gxm-menu] ui tex%u payload %u@%u outside file=%u refused", i, bytes, off,
+                   s_ui_file_bytes);
+            goto fail;
+        }
+        gm_log("[gxm-menu] ui tex%u %ux%u %s payload=%u@%u (need %u)", i, w, h,
+               format == 0u ? "UBC1_ABGR (BC1)" : format == 1u ? "UBC3_ABGR (BC3)"
+                                                           : "A8B8G8R8 (RGBA8)",
+               bytes, off, need);
+    }
+
+    /* The descriptors live in their own block; a pack with no textures (every quad a tint) is
+       legal and then there is nothing to allocate. */
+    if (s_ui_tex_count != 0u) {
+        unsigned int desc_bytes = s_ui_tex_count * (unsigned int)sizeof(GxmUiTex);
+        if (!gxmm_ui_page_round(desc_bytes, &page_bytes) ||
+            !gxmm_ui_blk_alloc(&s_ui_desc_blk, "gxmm_ui_desc", (SceSize)page_bytes)) {
+            goto fail;
+        }
+        memset(s_ui_desc_blk.base, 0, page_bytes);
+        s_ui_tex = (GxmUiTex *)s_ui_desc_blk.base;
+        for (i = 0u; i < s_ui_tex_count; i++) {
+            s_ui_tex[i].blk.uid = (SceUID)-1;
+            s_ui_tex[i].blk.acquired = false;
+            s_ui_tex[i].blk.mapped = false;
+        }
+    }
+
+    /* Every quad: eight real numbers, a texture index that exists or the tint-only sentinel, and
+       no undefined flag bits.  A misaligned or differently strided table fails here instead of
+       drawing noise, which is the whole reason the fields are checked one by one. */
+    s_ui_draw_count = 0u;
+    for (i = 0u; i < s_ui_quad_count; i++) {
+        const unsigned char *e = s_ui_quad_tab + (size_t)i * GXMM_PACK_QUAD_BYTES;
+        unsigned int tex_index;
+        unsigned int flags;
+        unsigned int k;
+
+        for (k = 0u; k < 8u; k++) {
+            float f = gxmm_ui_rd_f32(e + k * 4u);
+            if (!gxmm_ui_num_ok(f)) {
+                gm_log("[gxm-menu] ui quad%u field%u is not a finite number; pack refused", i, k);
+                goto fail;
+            }
+        }
+        tex_index = gxmm_ui_rd_u32(e + 36u);
+        flags = gxmm_ui_rd_u32(e + 40u);
+        if (tex_index != GXMM_UI_TEX_NONE && tex_index >= s_ui_tex_count) {
+            gm_log("[gxm-menu] ui quad%u tex_index=%u but the pack carries %u; refused", i,
+                   tex_index, s_ui_tex_count);
+            goto fail;
+        }
+        if ((flags & ~(unsigned int)GXMM_UI_FLAG_VISIBLE) != 0u) {
+            gm_log("[gxm-menu] ui quad%u flags=0x%x has undefined bits; refused", i, flags);
+            goto fail;
+        }
+        if ((flags & GXMM_UI_FLAG_VISIBLE) != 0u) {
+            s_ui_draw_count++;
+        }
+    }
+    if (s_ui_draw_count == 0u) {
+        gm_log("[gxm-menu] ui pack has no quad with the visible flag; nothing to draw, refused");
+        goto fail;
+    }
+    if (s_ui_draw_count > GXMM_UI_MAX_DRAWS) {
+        gm_log("[gxm-menu] ui pack would submit %u draws per frame; bound is %u (the GXM "
+               "parameter buffer is 1 MiB); refused", s_ui_draw_count,
+               (unsigned)GXMM_UI_MAX_DRAWS);
+        goto fail;
+    }
+
+    /* The shared vertex/index blocks are sized from the text path's line count; the UI path
+       needs one 24 B vertex per corner of every quad and one U16 index per corner. */
+    if (!gxmm_ui_page_round(s_ui_quad_count * 4u * GXMM_UI_VERTEX_BYTES, &s_ui_vert_bytes) ||
+        !gxmm_ui_page_round(s_ui_quad_count * 4u * 2u, &s_ui_idx_bytes)) {
+        gm_log("[gxm-menu] ui vertex/index size overflow refused");
+        goto fail;
+    }
+    gm_log("[gxm-menu] ui pack accepted: %u quads (%u visible), %u textures, screen %ux%u, "
+           "verts=%u idx=%u B", s_ui_quad_count, s_ui_draw_count, s_ui_tex_count,
+           s_ui_screen_w, s_ui_screen_h, s_ui_vert_bytes, s_ui_idx_bytes);
+    return true;
+
+fail:
+    gxmm_ui_release();
+    return false;
+}
+
+/* 16x16 white A8B8G8R8, sampled by a quad whose texture index is the tint-only sentinel: the
+   fragment program computes tex2D(tex, uv) * tint, so a white source makes the tint the colour.
+   16x16 and not 1x1 because the swizzled layout is defined over power-of-two block grids. */
+static bool gxmm_ui_white_load(void) {
+    int rc;
+
+    if (!gxmm_ui_blk_alloc(&s_ui_white_blk, "gxmm_ui_white", (SceSize)GXMM_UI_WHITE_BYTES)) {
+        return false;
+    }
+    memset(s_ui_white_blk.base, 0xFF, GXMM_UI_WHITE_BYTES);
+    rc = sceGxmMapMemory(s_ui_white_blk.base, s_ui_white_blk.bytes, SCE_GXM_MEMORY_ATTRIB_READ);
+    if (rc != 0) {
+        gm_log("[gxm-menu] ui white map failed rc=0x%x", (unsigned)rc);
+        return false;
+    }
+    s_ui_white_blk.mapped = true;
+    memset(&s_ui_white_tex, 0, sizeof s_ui_white_tex);
+    rc = sceGxmTextureInitSwizzled(&s_ui_white_tex, s_ui_white_blk.base,
+                                   SCE_GXM_TEXTURE_FORMAT_A8B8G8R8, GXMM_UI_WHITE_DIM,
+                                   GXMM_UI_WHITE_DIM, 1u);
+    if (rc != 0) {
+        gm_log("[gxm-menu] ui white texture init failed rc=0x%x", (unsigned)rc);
+        return false;
+    }
+    rc = sceGxmTextureSetMinFilter(&s_ui_white_tex, SCE_GXM_TEXTURE_FILTER_POINT);
+    if (rc == 0) {
+        rc = sceGxmTextureSetMagFilter(&s_ui_white_tex, SCE_GXM_TEXTURE_FILTER_POINT);
+    }
+    if (rc == 0) {
+        rc = sceGxmTextureSetUAddrMode(&s_ui_white_tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    }
+    if (rc == 0) {
+        rc = sceGxmTextureSetVAddrMode(&s_ui_white_tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    }
+    if (rc != 0) {
+        gm_log("[gxm-menu] ui white texture state failed rc=0x%x", (unsigned)rc);
+        return false;
+    }
+    return true;
+}
+
+/* Loads one GPU block per pack texture, in a page-rounded USER_RW_UNCACHE block that is mapped
+   READ before the descriptor is built: sceGxmTextureInitSwizzled only, because InitLinear
+   answered 0x805b0009 (UNSUPPORTED) on the device for a compressed surface.  The payload is
+   copied straight from the pack into the mapped block, so no ordinary heap memory is ever
+   sampled by the GPU.  Filters are LINEAR min/mag like gxm_scene's accepted sheet path (a
+   1280x720 source prescaled to 960x544 is a downscale; POINT aliases), with CLAMP instead of
+   that path's REPEAT because a UI quad's UVs are a 0..1 slice of its own texture, not tiled
+   scene coordinates. */
+static bool gxmm_ui_textures_load(void) {
+    unsigned int i;
+
+    for (i = 0u; i < s_ui_tex_count; i++) {
+        GxmUiTex *t = &s_ui_tex[i];
+        const unsigned char *e = s_ui_tex_tab + (size_t)i * GXMM_PACK_TEX_BYTES;
+        unsigned int w = gxmm_ui_rd_u32(e + 0u);
+        unsigned int h = gxmm_ui_rd_u32(e + 4u);
+        unsigned int format = gxmm_ui_rd_u32(e + 8u);
+        unsigned int bytes = gxmm_ui_rd_u32(e + 12u);
+        unsigned int off = gxmm_ui_rd_u32(e + 16u);
+        unsigned int page_bytes;
+        SceGxmTextureFormat gxf;
+        int rc;
+
+        t->width = w;
+        t->height = h;
+        t->format = format;
+        if (!gxmm_ui_page_round(bytes, &page_bytes) ||
+            !gxmm_ui_blk_alloc(&t->blk, "gxmm_ui_tex", (SceSize)page_bytes)) {
+            return false;
+        }
+        if (!gxmm_ui_pread(s_ui_fd, t->blk.base, bytes, off, "texture payload")) {
+            return false;
+        }
+        rc = sceGxmMapMemory(t->blk.base, t->blk.bytes, SCE_GXM_MEMORY_ATTRIB_READ);
+        if (rc != 0) {
+            gm_log("[gxm-menu] ui tex%u map failed rc=0x%x", i, (unsigned)rc);
+            return false;
+        }
+        t->blk.mapped = true;
+        gxf = format == 0u ? SCE_GXM_TEXTURE_FORMAT_UBC1_ABGR
+                           : format == 1u ? SCE_GXM_TEXTURE_FORMAT_UBC3_ABGR
+                                          : SCE_GXM_TEXTURE_FORMAT_A8B8G8R8;
+        memset(&t->tex, 0, sizeof t->tex);
+        rc = sceGxmTextureInitSwizzled(&t->tex, t->blk.base, gxf, w, h, 1u);
+        if (rc != 0) {
+            gm_log("[gxm-menu] ui tex%u swizzled init failed rc=0x%x", i, (unsigned)rc);
+            return false;
+        }
+        rc = sceGxmTextureSetMinFilter(&t->tex, SCE_GXM_TEXTURE_FILTER_LINEAR);
+        if (rc == 0) {
+            rc = sceGxmTextureSetMagFilter(&t->tex, SCE_GXM_TEXTURE_FILTER_LINEAR);
+        }
+        if (rc == 0) {
+            rc = sceGxmTextureSetUAddrMode(&t->tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
+        }
+        if (rc == 0) {
+            rc = sceGxmTextureSetVAddrMode(&t->tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
+        }
+        if (rc != 0) {
+            gm_log("[gxm-menu] ui tex%u filter/address failed rc=0x%x", i, (unsigned)rc);
+            return false;
+        }
+        gm_log("[gxm-menu] ui tex%u %ux%u fmt=%u base=%08x bytes=%u in block %u B, swizzled, "
+               "clamp, linear", i, t->width, t->height, t->format,
+               (unsigned)(uintptr_t)t->blk.base, bytes, page_bytes);
+    }
+    return true;
+}
+
+/* Writes all four corners of every quad into the shared vertex block (one 24 B vertex per
+   corner: pos float4 at offset 0, uv float2 at offset 16) and the matching U16 indices.  The
+   position convention is the accepted one from gxmm_build_etc1_quad: a target pixel (px, py)
+   is (px/543, py/959), which the mandated viewport (0, 543, 0, 959, 0, 1) turns back into
+   exactly that pixel.  The pack's coordinates are its own screen size, so every corner is
+   prescaled by 960/screen_w and 544/screen_h first.  Quads are in ascending priority:
+   drawing them in file order is what lets a later quad cover an earlier one, and no sorting,
+   merging or batching happens here - one quad is one draw with its own uniforms. */
+static void gxmm_ui_build_geometry(void) {
+    float *v = (float *)s_blks[B_VERTS].base;
+    unsigned short *idx = (unsigned short *)s_blks[B_INDEX].base;
+    float sx = (float)GXMM_W / (float)s_ui_screen_w;
+    float sy = (float)GXMM_H / (float)s_ui_screen_h;
+    unsigned int i;
+    unsigned int k;
+
+    for (i = 0u; i < s_ui_quad_count; i++) {
+        const unsigned char *e = s_ui_quad_tab + (size_t)i * GXMM_PACK_QUAD_BYTES;
+        float x = gxmm_ui_rd_f32(e + 0u) * sx;
+        float y = gxmm_ui_rd_f32(e + 4u) * sy;
+        float w = gxmm_ui_rd_f32(e + 8u) * sx;
+        float h = gxmm_ui_rd_f32(e + 12u) * sy;
+        float u0 = gxmm_ui_rd_f32(e + 16u);
+        float v0 = gxmm_ui_rd_f32(e + 20u);
+        float u1 = gxmm_ui_rd_f32(e + 24u);
+        float v1 = gxmm_ui_rd_f32(e + 28u);
+        float px[4];
+        float py[4];
+        float uu[4];
+        float vv[4];
+
+        /* A negative width/height is a mirrored quad, which the authored tables may contain:
+           the corner is x + w, so the geometry follows the sign and the UVs stay paired with
+           the corners they were authored for. */
+        px[0] = x;
+        px[1] = x + w;
+        px[2] = x + w;
+        px[3] = x;
+        py[0] = y;
+        py[1] = y;
+        py[2] = y + h;
+        py[3] = y + h;
+        uu[0] = u0;
+        uu[1] = u1;
+        uu[2] = u1;
+        uu[3] = u0;
+        vv[0] = v0;
+        vv[1] = v0;
+        vv[2] = v1;
+        vv[3] = v1;
+        for (k = 0u; k < 4u; k++) {
+            float *p = v + ((size_t)i * 4u + k) * 6u;
+            unsigned int vn = i * 4u + k;
+
+            p[0] = px[k] / 543.0f;
+            p[1] = py[k] / 959.0f;
+            p[2] = 0.0f;
+            p[3] = 1.0f;
+            p[4] = uu[k];
+            p[5] = vv[k];
+            idx[i * 4u + k] = (unsigned short)vn;
+        }
+    }
+}
+
+/* One quad's draw, repeated for every visible quad: reserve, write and bind the vertex default
+   uniform buffer, then the fragment one, then the texture, then the draw.  This is the v64
+   accepted per-Draw lifecycle (the hardware answered NOT_WITHIN_SCENE 0x805b0006 for an
+   upload hoisted out of the scene), so it is not lifted out of the loop and the two draws do
+   not share a reservation.  The index pointer is always the real address of that quad's four
+   indices: a NULL indexData returned SCE_GXM_ERROR_INVALID_POINTER on the device. */
+static int gxmm_ui_draw_one(unsigned int index, const SceGxmTexture *tex, const float *tint) {
+    void *vbuf = NULL;
+    void *fbuf = NULL;
+    int rc;
+
+    rc = sceGxmReserveVertexDefaultUniformBuffer(s_ctx, &vbuf);
+    if (rc != 0 || vbuf == NULL) {
+        gm_log("[gxm-menu] ui quad%u reserve vertex uniform failed rc=0x%x", index,
+               (unsigned)rc);
+        return gxmm_scene_abort(rc);
+    }
+    rc = sceGxmSetUniformDataF(vbuf, s_mvp_param, 0u, s_mvp_comp, gxmm_identity);
+    if (rc != 0) {
+        gm_log("[gxm-menu] ui quad%u set mvp uniform failed rc=0x%x", index, (unsigned)rc);
+        return gxmm_scene_abort(rc);
+    }
+    rc = sceGxmSetVertexDefaultUniformBuffer(s_ctx, vbuf);
+    if (rc != 0) {
+        gm_log("[gxm-menu] ui quad%u set vertex uniform buffer failed rc=0x%x", index,
+               (unsigned)rc);
+        return gxmm_scene_abort(rc);
+    }
+    rc = sceGxmReserveFragmentDefaultUniformBuffer(s_ctx, &fbuf);
+    if (rc != 0 || fbuf == NULL) {
+        gm_log("[gxm-menu] ui quad%u reserve fragment uniform failed rc=0x%x", index,
+               (unsigned)rc);
+        return gxmm_scene_abort(rc);
+    }
+    rc = sceGxmSetUniformDataF(fbuf, s_tint_param, 0u, s_tint_comp, tint);
+    if (rc != 0) {
+        gm_log("[gxm-menu] ui quad%u set tint uniform failed rc=0x%x", index, (unsigned)rc);
+        return gxmm_scene_abort(rc);
+    }
+    rc = sceGxmSetFragmentDefaultUniformBuffer(s_ctx, fbuf);
+    if (rc != 0) {
+        gm_log("[gxm-menu] ui quad%u set fragment uniform buffer failed rc=0x%x", index,
+               (unsigned)rc);
+        return gxmm_scene_abort(rc);
+    }
+    rc = sceGxmSetFragmentTexture(s_ctx, 0u, tex);
+    if (rc != 0) {
+        gm_log("[gxm-menu] ui quad%u set fragment texture failed rc=0x%x", index, (unsigned)rc);
+        return gxmm_scene_abort(rc);
+    }
+    rc = sceGxmDraw(s_ctx, SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, SCE_GXM_INDEX_FORMAT_U16,
+                    (const unsigned short *)s_blks[B_INDEX].base + index * 4u, 4u);
+    if (rc != 0) {
+        gm_log("[gxm-menu] ui quad%u draw failed rc=0x%x", index, (unsigned)rc);
+        return gxmm_scene_abort(rc);
+    }
+    return 0;
+}
+
+/* One UI frame: the background stays a CPU memset of the colour block (no clear call, exactly
+   like every other path here), then one scene with one draw per visible quad, then
+   sceGxmFinish + sceDisplaySetFrameBuf as the presentation (the device refused the display
+   queue).  Every in-scene failure goes through gxmm_scene_abort so the scene is ended and the
+   next frame cannot answer WITHIN_SCENE (0x805b0007). */
+static int gxmm_render_frame_ui(void) {
+    int rc;
+    unsigned int i;
+    SceDisplayFrameBuf fb;
+
+    memset(s_blks[B_COLOR].base, (int)GXMM_BG, GXMM_FB_BYTES);
+    rc = sceGxmBeginScene(s_ctx, 0u, s_rt, NULL, NULL, NULL, &s_color, &s_depth);
+    if (rc != 0) {
+        gm_log("[gxm-menu] ui begin scene failed rc=0x%x", (unsigned)rc);
+        return rc;
+    }
+    sceGxmSetVertexProgram(s_ctx, s_vp); /* void in the SDK; no invented rc */
+    sceGxmSetFragmentProgram(s_ctx, s_fp);
+    sceGxmSetViewport(s_ctx, 0.0f, 543.0f, 0.0f, 959.0f, 0.0f, 1.0f);
+    rc = sceGxmSetVertexStream(s_ctx, 0u, s_blks[B_VERTS].base);
+    if (rc != 0) {
+        gm_log("[gxm-menu] ui set vertex stream failed rc=0x%x", (unsigned)rc);
+        return gxmm_scene_abort(rc);
+    }
+    for (i = 0u; i < s_ui_quad_count; i++) {
+        const unsigned char *e = s_ui_quad_tab + (size_t)i * GXMM_PACK_QUAD_BYTES;
+        const SceGxmTexture *tex;
+        uint32_t rgba;
+        uint32_t tex_index;
+        float tint[4];
+
+        if ((gxmm_ui_rd_u32(e + 40u) & GXMM_UI_FLAG_VISIBLE) == 0u) {
+            continue;
+        }
+        rgba = gxmm_ui_rd_u32(e + 32u);
+        tex_index = gxmm_ui_rd_u32(e + 36u);
+        tint[0] = (float)((rgba >> 24) & 0xFFu) / 255.0f;
+        tint[1] = (float)((rgba >> 16) & 0xFFu) / 255.0f;
+        tint[2] = (float)((rgba >> 8) & 0xFFu) / 255.0f;
+        tint[3] = (float)(rgba & 0xFFu) / 255.0f;
+        tex = (tex_index == GXMM_UI_TEX_NONE) ? &s_ui_white_tex : &s_ui_tex[tex_index].tex;
+        rc = gxmm_ui_draw_one(i, tex, tint);
+        if (rc != 0) {
+            return rc;
+        }
+    }
+    rc = sceGxmEndScene(s_ctx, NULL, NULL);
+    if (rc != 0) {
+        gm_log("[gxm-menu] ui end scene failed rc=0x%x", (unsigned)rc);
+        return rc;
+    }
+    sceGxmFinish(s_ctx); /* void in the SDK; this is the whole presentation barrier */
+
+    memset(&fb, 0, sizeof fb);
+    fb.size = sizeof fb;
+    fb.base = s_blks[B_COLOR].base;
+    fb.pitch = GXMM_W;
+    fb.pixelformat = SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;
+    fb.width = GXMM_W;
+    fb.height = GXMM_H;
+    rc = sceDisplaySetFrameBuf(&fb, SCE_DISPLAY_SETBUF_NEXTFRAME);
+    if (rc != 0) {
+        gm_log("[gxm-menu] ui set frame buffer failed rc=0x%x", (unsigned)rc);
+        return rc;
+    }
+    return 0;
+}
+
 /* Unwinds everything the module acquired, in reverse creation order, then hands the context
    back to the provider.  Called on every exit path after a successful borrow, including the
    plain failure paths, so nothing created here ever leaks. */
@@ -642,6 +1438,10 @@ static GxmMenuStatus gxmm_teardown(bool any_presented) {
         }
         b->acquired = false;
     }
+    /* The UI path's own blocks and its open pack file: unmapped and freed while the GXM
+       context is still borrowed (an unmap needs the context), and a no-op when the UI path
+       never ran, which is what keeps the text/ETC1 teardown byte-for-byte what it was. */
+    gxmm_ui_release();
     /* The color block still backs the last presented frame; the display queue is not in use
        (it was refused), so the next SetFrameBuf from the game simply replaces this buffer.
        Freeing it here is what the teardown spec asks for.
@@ -659,13 +1459,23 @@ static GxmMenuStatus gxmm_teardown(bool any_presented) {
     return any_presented ? GXM_MENU_SHOWN : GXM_MENU_UNAVAILABLE;
 }
 
-/* The shared body of gxm_menu_show and gxm_menu_show_etc1: one provider start, one
-   borrow, one block/patcher/GXP/font setup, one teardown.  etc1_data != NULL selects the
-   ETC1 texture and the quad; the text menu passes NULL and draws only glyph runs. */
+/* The shared body of gxm_menu_show, gxm_menu_show_etc1, gxm_menu_show_ubc and
+   gxm_menu_show_ui: one provider start, one borrow, one block/patcher/GXP/font setup, one
+   teardown.  etc1_data != NULL selects the ETC1/UBC texture and the quad; the text menu passes
+   NULL and draws only glyph runs.  ui_pack_path != NULL selects the offline title-menu pack:
+   its tables are read and validated before the provider is even started, its GPU blocks and
+   textures are built inside the borrow, and its geometry replaces the glyph runs.  The three
+   older paths pass NULL and keep their exact code path: every UI decision below is either an
+   `if (ui)` or a value that selects the same constant the path always used. */
 static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nlines,
                                       const void *etc1_data, int etc1_w, int etc1_h,
-                                      unsigned int etc1_mip_count, const char *etc1_label) {
+                                      unsigned int etc1_mip_count, const char *etc1_label,
+                                      const char *ui_pack_path) {
     const bool etc1 = (etc1_data != NULL);
+    const bool ui = (ui_pack_path != NULL);
+    SceSize vert_bytes;
+    SceSize idx_bytes;
+    SceSize ubuf_bytes;
     NgxConfig cfg;
     NgxInfo info;
     mhgu_aot_result r;
@@ -683,7 +1493,7 @@ static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nli
     bool combo_now;
     int rc;
 
-    if (!etc1 && lines == NULL) {
+    if (!etc1 && !ui && lines == NULL) {
         gm_log("[gxm-menu] null lines failed rc=0x%x", (unsigned)SCE_GXM_ERROR_INVALID_POINTER);
         return GXM_MENU_UNAVAILABLE;
     }
@@ -692,6 +1502,25 @@ static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nli
     }
 
     memset(s_blks, 0, sizeof s_blks);
+    gxmm_ui_reset_state(); /* no-op for the text/ETC1 paths: nothing of the UI path is owned */
+    /* The pack is opened and fully validated here, before the provider is started and before
+       the borrow: a deployment without the pack must not leave GXM initialized or a single
+       block mapped, and its failure is already fully logged by the reader. */
+    if (ui && !gxmm_ui_pack_open(ui_pack_path)) {
+        return GXM_MENU_UNAVAILABLE;
+    }
+    /* The UI path needs one 24 B vertex per corner of every quad in the pack; the text path's
+       blocks are sized by GXMM_MAX_LINES and keep exactly that size.  The uniform pool grows
+       with the same reasoning: the UI path reserves one default-uniform pair PER DRAW, which
+       the text path's 16 KiB pool was not sized for. */
+    vert_bytes = ui ? (SceSize)s_ui_vert_bytes : (SceSize)GXMM_VERT_BYTES;
+    idx_bytes = ui ? (SceSize)s_ui_idx_bytes : (SceSize)GXMM_IDX_BYTES;
+    if (ui) {
+        unsigned int ub = GXMM_UI_UBUF_FLOOR + s_ui_draw_count * GXMM_UI_UBUF_PER_DRAW;
+        ubuf_bytes = (SceSize)((ub + GXMM_UI_PAGE_MASK) & ~(unsigned int)GXMM_UI_PAGE_MASK);
+    } else {
+        ubuf_bytes = (SceSize)GXMM_UBUF_BYTES;
+    }
     s_borrowed = false;
     s_ctx = NULL;
     s_patcher = NULL;
@@ -770,6 +1599,9 @@ static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nli
         } else {
             gm_log("[gxm-menu] ngx_start failed rc=0x%x", (unsigned)r.platform_error);
         }
+        /* Nothing was borrowed and no block of this module exists yet; the only thing the UI
+           path can still own here is the open pack and its two table blocks. */
+        gxmm_ui_release();
         return GXM_MENU_UNAVAILABLE;
     }
     if (r.status == MHGU_AOT_ERR_ALREADY && etc1) {
@@ -782,6 +1614,7 @@ static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nli
     r = ngx_borrow_begin(&s_ctx);
     if (r.status != MHGU_AOT_OK) {
         gm_log("[gxm-menu] borrow_begin failed rc=0x%x", (unsigned)r.platform_error);
+        gxmm_ui_release(); /* the pack and its table blocks; no GXM block exists yet */
         return GXM_MENU_UNAVAILABLE;
     }
     s_borrowed = true;
@@ -800,11 +1633,11 @@ static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nli
          * INVALID_VALUE on hardware for every frame). */
         goto teardown;
     }
-    if (!gxmm_blk_alloc(&s_blks[B_VERTS], "gxmm_verts", GXMM_VERT_BYTES, GXM_BLK_NONE) ||
+    if (!gxmm_blk_alloc(&s_blks[B_VERTS], "gxmm_verts", vert_bytes, GXM_BLK_NONE) ||
         !gxmm_blk_map(&s_blks[B_VERTS], "map vertex buffer", SCE_GXM_MEMORY_ATTRIB_READ)) {
         goto teardown;
     }
-    if (!gxmm_blk_alloc(&s_blks[B_INDEX], "gxmm_index", GXMM_IDX_BYTES, GXM_BLK_NONE) ||
+    if (!gxmm_blk_alloc(&s_blks[B_INDEX], "gxmm_index", idx_bytes, GXM_BLK_NONE) ||
         !gxmm_blk_map(&s_blks[B_INDEX], "map index buffer", SCE_GXM_MEMORY_ATTRIB_READ)) {
         goto teardown;
     }
@@ -812,7 +1645,7 @@ static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nli
         !gxmm_blk_map(&s_blks[B_ATLAS], "map atlas buffer", SCE_GXM_MEMORY_ATTRIB_READ)) {
         goto teardown;
     }
-    if (!gxmm_blk_alloc(&s_blks[B_UBUF], "gxmm_ubuf", GXMM_UBUF_BYTES, GXM_BLK_NONE) ||
+    if (!gxmm_blk_alloc(&s_blks[B_UBUF], "gxmm_ubuf", ubuf_bytes, GXM_BLK_NONE) ||
         !gxmm_blk_map(&s_blks[B_UBUF], "map uniform buffer", SCE_GXM_MEMORY_ATTRIB_READ)) {
         goto teardown;
     }
@@ -919,6 +1752,22 @@ static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nli
     blend.colorDst = SCE_GXM_BLEND_FACTOR_ZERO;
     blend.alphaSrc = SCE_GXM_BLEND_FACTOR_ZERO;
     blend.alphaDst = SCE_GXM_BLEND_FACTOR_ZERO;
+    if (ui) {
+        /* The UI pack's layers are authored with transparency (the original menu art is a
+           stack of alpha masks), and with blending disabled the source replaces the
+           destination, so every transparent texel would paint its stored colour.  source-over
+           is set for the UI path ONLY; the text/ETC1 paths keep the byte-for-byte blend state
+           they were accepted with, and an opaque texel (alpha 1) renders identically either
+           way. */
+        blend.colorFunc = SCE_GXM_BLEND_FUNC_ADD;
+        blend.alphaFunc = SCE_GXM_BLEND_FUNC_ADD;
+        blend.colorSrc = SCE_GXM_BLEND_FACTOR_SRC_ALPHA;
+        blend.colorDst = SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        blend.alphaSrc = SCE_GXM_BLEND_FACTOR_ONE;
+        blend.alphaDst = SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        gm_log("[gxm-menu] ui blend source-over (SRC_ALPHA/ONE_MINUS_SRC_ALPHA); the text and "
+               "etc1 paths keep BLEND_FUNC_NONE");
+    }
     rc = sceGxmShaderPatcherCreateFragmentProgram(s_patcher, fs_id,
                                                   SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
                                                   MHGU_RENDER_MSAA, &blend,
@@ -1057,6 +1906,22 @@ static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nli
         }
     }
 
+    /* 6c. The native title-menu pack: the 16x16 white source for tint-only quads, one GPU
+       block per pack texture (payload preaded straight into a mapped USER_RW_UNCACHE block,
+       sceGxmTextureInitSwizzled only), then the quad geometry into the vertex/index blocks
+       that were sized from this pack's own quad_count.  Any failure here is a real, logged
+       refusal that runs the full teardown; nothing is drawn from a half-loaded pack. */
+    if (ui) {
+        if (!gxmm_ui_white_load() || !gxmm_ui_textures_load()) {
+            goto teardown;
+        }
+        gxmm_ui_build_geometry();
+        s_ui_ready = true;
+        gm_log("[gxm-menu] ui ready: %u quads (%u visible), %u textures, %ux%u -> %ux%u",
+               s_ui_quad_count, s_ui_draw_count, s_ui_tex_count, s_ui_screen_w, s_ui_screen_h,
+               (unsigned)GXMM_W, (unsigned)GXMM_H);
+    }
+
     /* 7. Uniforms through sceGxmSetUniformDataF: the vertex default buffer gets the
        identity mvp (resolved by name from the program, never guessed), the fragment default
        buffer gets the white tint.  The texture is a sampler parameter, and sampler slots
@@ -1123,7 +1988,15 @@ static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nli
        release first) or the 600-frame budget runs out. */
     combo_was = gxm_menu_combo_held();
     for (unsigned int frame = 0u; frame < GXMM_FRAME_BUDGET; frame++) {
-        rc = gxmm_render_frame(lines, nlines, etc1, etc1_label);
+        /* One dispatch, not two renders: the UI path re-issues one draw per visible quad per
+           frame from geometry that was built once (s_ui_ready is the proof that build
+           succeeded); the text/ETC1 paths call exactly the function they always called. */
+        if (ui) {
+            rc = s_ui_ready ? gxmm_render_frame_ui()
+                            : (int)SCE_GXM_ERROR_INVALID_VALUE;
+        } else {
+            rc = gxmm_render_frame(lines, nlines, etc1, etc1_label);
+        }
         if (rc == 0) {
             presented++;
         }
@@ -1146,7 +2019,7 @@ teardown:
 }
 
 GxmMenuStatus gxm_menu_show(const char *const *lines, unsigned int nlines) {
-    return gxmm_show_common(lines, nlines, NULL, 0, 0, 0u, NULL);
+    return gxmm_show_common(lines, nlines, NULL, 0, 0, 0u, NULL, NULL);
 }
 
 GxmMenuStatus gxm_menu_show_ubc(const void *ubc_data, int w, int h, const char *label) {
@@ -1160,7 +2033,7 @@ GxmMenuStatus gxm_menu_show_ubc(const void *ubc_data, int w, int h, const char *
         return GXM_MENU_UNAVAILABLE;
     }
     s_ubc_mode = true;
-    r = gxmm_show_common(NULL, 0u, ubc_data, w, h, 1u, label);
+    r = gxmm_show_common(NULL, 0u, ubc_data, w, h, 1u, label, NULL);
     s_ubc_mode = false;
     return r;
 }
@@ -1173,5 +2046,17 @@ GxmMenuStatus gxm_menu_show_etc1(const void *etc1_data, int w, int h, unsigned i
                (unsigned)SCE_GXM_ERROR_INVALID_VALUE);
         return GXM_MENU_UNAVAILABLE;
     }
-    return gxmm_show_common(NULL, 0u, etc1_data, w, h, mip_count, label);
+    return gxmm_show_common(NULL, 0u, etc1_data, w, h, mip_count, label, NULL);
+}
+
+GxmMenuStatus gxm_menu_show_ui(const char *pack_path) {
+    if (pack_path == NULL || pack_path[0] == '\0') {
+        gm_log("[gxm-menu] ui invalid argument pack=%08x: no path, nothing read",
+               (unsigned)(uintptr_t)pack_path);
+        return GXM_MENU_UNAVAILABLE;
+    }
+    /* The pack is the only geometry and the only failure source: the reader validates it
+       before the provider is started and logs the numbers it refused on, and the frame loop
+       below draws exactly what it accepted. */
+    return gxmm_show_common(NULL, 0u, NULL, 0, 0, 0u, NULL, pack_path);
 }

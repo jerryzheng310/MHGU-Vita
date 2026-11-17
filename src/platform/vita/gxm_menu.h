@@ -46,4 +46,31 @@ GxmMenuStatus gxm_menu_show_etc1(const void *etc1_data, int w, int h,
  * the bytes reached the screen through the GPU's own block decoder. */
 GxmMenuStatus gxm_menu_show_ubc(const void *ubc_data, int w, int h, const char *label);
 
+/* The native title-menu entry: reads the offline pack at pack_path and draws the original
+ * menu with the same GXM setup, vertex format and per-draw uniform lifecycle as
+ * gxm_menu_show, then holds the frame until L+R+Start is pressed together (edge-detected)
+ * or the frame budget runs out.
+ *
+ * The pack is little-endian and self-describing:
+ *   header 36 B: char[4]="MENU", u32 version=1, u32 screen_w, u32 screen_h, u32 tex_count,
+ *                u32 quad_count, u32 tex_table_off(=36), u32 quad_table_off, u32 coord_mode(0)
+ *   tex table  tex_count * 20 B: u32 width, height, format(0=BC1, 1=BC3, 2=RGBA8),
+ *                payload_bytes, payload_off   (block-swizzled level 0, power-of-two dims)
+ *   quad table quad_count * 48 B: f32 x,y,w,h; f32 u0,v0,u1,v1; u32 rgba(0xRRGGBBAA);
+ *                u32 tex_index (0xFFFFFFFF = tint-only quad); u32 flags (bit0 = visible)
+ *                (the named fields occupy bytes 0..43; 44..47 are package padding)
+ *   payloads   the texture bytes the table's offsets point at
+ * Quads arrive in ascending priority (a later quad covers an earlier one) and in the
+ * authored 1280x720 screen pixels, so each corner is prescaled to the 960x544 target
+ * (px = x*960/screen_w, py = y*544/screen_h) before the /543 and /959 vertex convention.
+ *
+ * Failure is never silent and never fatal: a missing file, a magic/version/coord_mode this
+ * reader does not implement, a table or payload that runs past the end of the file, a
+ * dimension that is not a power of two (the block-swizzle layout both the packer and this
+ * reader assume), a quad naming a texture the pack does not carry, or a frame that would
+ * submit more draws than the GXM parameter buffer carries all return GXM_MENU_UNAVAILABLE
+ * with a console + aot.log line carrying the offending numbers.  No partial pack is drawn
+ * and no substitute geometry is invented. */
+GxmMenuStatus gxm_menu_show_ui(const char *pack_path);
+
 #endif /* MHGU_GXM_MENU_H */
