@@ -212,26 +212,11 @@ mhgu_aot_result rt_boot_start(const RtBootPaths *paths) {
      * entry hook is either fully preflighted and installed, or boot fails closed. */
     if (!native_resources_install())
         return boot_fail_result(boot_result(MHGU_AOT_ERR_PRECONDITION, 0, 0u));
-    // Targeted trace of the constructor this title reaches with a null `this` (device log: guest 0xa87810, entered
-    // after 0x9bc00c).  It logs the caller's return address and the first argument for the first 200 calls, then
-    // stops itself.  Declared here rather than in rt.h so the generator's header hash stays untouched; the profiler
-    // hook it drives already exists in FN_ENTER.
-    // TEMP (v207, load-time measurement): the function-entry profiler (runtime/dispatch.c, the mode
-    // MHGU_FNPROF selects) counts calls per guest function and prints the top ones every 5 s.  The
-    // wall-clock timeline rebuilt from the last log's per-fragment timestamps puts 166 of the 240
-    // seconds in three stretches that print nothing at all (50.8 s, 69.8 s, 45.8 s), and only a call
-    // profile names what runs there.  This is the measurement build: the profile comes out again as
-    // soon as the hot spots are known.
-    //
-    // The fntrace window that ran in v204-v206 is removed, with its question closed rather than
-    // answered: the fatal line's "in guest function" field prints g_dispatch_pc, which only updates on
-    // DISPATCHED (indirect) calls, so "0x24a3694" never identified the caller of the faulting store --
-    // 400 traced lock calls could not have named it.  fntrace_set also forces dispatch out of the
-    // profiling mode, so the two cannot both run.
-    {
-        extern volatile int g_fnprof;
-        g_fnprof = 1;
-    }
+    /* No boot-time instrumentation: the fntrace windows (v204-v206) and the call profiler (v207-v213)
+     * both closed their questions and are gone.  The profiler's answer, from the ObserveQ run: the top
+     * callers are the SDK's mutex pair and the hid vibration mixer -- the game is waiting, not spinning --
+     * while every UI texture upload was refused, which is what the texel-transfer view fix addresses.
+     * Counting calls costs a hash probe on every guest call, so it does not stay in a load-time build. */
 
     roots.romfs_base = g_boot.romfs;
     roots.save_root = g_boot.save;

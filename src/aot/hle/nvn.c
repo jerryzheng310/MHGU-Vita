@@ -1311,6 +1311,124 @@ static bool texel_write_format_supported(uint32_t format) {
            (format >= 0x25u && format <= 0x28u) || format == 0x38u || format == 0x99u || format == 0x9Bu;
 }
 
+// ---- texel-transfer views --------------------------------------------------------------------------------
+// The reference's WriteTexels ignores the view argument completely: it swizzles into level 0 of the
+// texture's own layout (objects.c:410-418).  This port transports the linear source instead, so a view is
+// accepted exactly when it names the surface that transport can represent -- level 0 alone, layer 0 alone,
+// the texture's own format and target.  Swizzle and depth-stencil mode are sampling-time state and do not
+// change a single transported byte, so they are accepted as the reference accepts them.  Anything wider is
+// refused by name rather than silently written into the wrong surface.  (The ObserveQ run refused every UI
+// upload with "non-NULL view": the game always passes a view built by SetDefaults/SetLayers/SetLevels.)
+static const char *tex_view_level0_reason(uint32_t view, uint32_t format, uint32_t target) {
+    uint32_t mask;
+    if (view == 0u) return NULL;  // no view at all: the whole texture, as before
+    if (!guest_span(view, 0x1Cu, MHGU_AOT_PERM_R)) return "view is not a readable 0x1C-byte guest span";
+    mask = LD32(view);
+    if (NVN_ONCE())
+        LOG("[nvn] texel-transfer view %08x: setmask %#x levels %u..%u layers %u..%u format %#x target %u "
+            "(texture format %#x target %u)\n", (unsigned)view, (unsigned)mask,
+            (unsigned)LD16(view + 4u), (unsigned)LD16(view + 6u), (unsigned)LD16(view + 8u),
+            (unsigned)LD16(view + 10u), (unsigned)LD32(view + 0xCu), (unsigned)LD32(view + 0x18u),
+            (unsigned)format, (unsigned)target);
+    if ((mask & 1u) != 0u && (LD16(view + 4u) != 0u || LD16(view + 6u) != 0u))
+        return "view selects a level range other than level 0 alone";
+    if ((mask & 2u) != 0u && (LD16(view + 8u) != 0u || LD16(view + 10u) != 0u))
+        return "view selects a layer range other than layer 0 alone";
+    if ((mask & 4u) != 0u && LD32(view + 0xCu) != format) return "view format differs from the texture's";
+    if ((mask & 32u) != 0u && LD32(view + 0x18u) != target) return "view target differs from the texture's";
+    return NULL;
+}
+
+// ---- Tegra X1 block-linear storage arithmetic -------------------------------------------------------------
+// Ported as pure math from the reference (runtime/nvn/tegra.c, with builder_layout from objects.c): a GOB is
+// 64 bytes by 8 rows, blocks stack GOBs vertically (block height) and in depth, and every mip level shrinks
+// its block height with the level.  No swizzle is performed here -- this port transports linear payloads --
+// but the SIZE must be the real one: answering 0 told the game its block-linear textures need no storage,
+// and its own pool bookkeeping was then built on that zero.
+typedef struct {
+    uint32_t width, height, depth, layers, levels;
+    uint32_t bpb, bw, bh;      // the format's block shape (NvnFmt)
+    uint32_t bh_log2, bd_log2;  // level-0 GOBs per block, log2
+} NvnTexGeom;
+
+static uint32_t nvn_div_up(uint32_t a, uint32_t b) { return b != 0u ? (a + b - 1u) / b : 0u; }
+
+static uint32_t nvn_gob_height_log2(uint32_t height_blocks) {
+    uint32_t gobs = nvn_div_up(height_blocks, 8u), log2 = 0u;
+    while ((1u << log2) < gobs && log2 < 4u) log2++;
+    return log2;
+}
+
+static uint32_t nvn_gob_depth_log2(uint32_t depth) {
+    uint32_t log2 = 0u;
+    while ((1u << log2) < depth && log2 < 5u) log2++;
+    return log2;
+}
+
+static uint64_t nvn_level_bytes(const NvnTexGeom *g, uint32_t level) {
+    uint32_t w = g->width >> level, h = g->height >> level, d = g->depth >> level;
+    uint32_t wb, hb, bh, bd;
+    uint64_t width_gobs;
+    if (w == 0u) w = 1u;
+    if (h == 0u) h = 1u;
+    if (d == 0u) d = 1u;
+    wb = nvn_div_up(w, g->bw);
+    hb = nvn_div_up(h, g->bh);
+    bh = g->bh_log2;
+    while (bh > 0u && (8u << (bh - 1u)) >= hb) bh--;
+    bd = g->bd_log2;
+    while (bd > 0u && (1u << (bd - 1u)) >= d) bd--;
+    width_gobs = ((uint64_t)wb * (uint64_t)g->bpb + 63u) / 64u;
+    return width_gobs * 512ull * (1ull << bh) * (1ull << bd) *
+           (uint64_t)nvn_div_up(hb, 8u << bh) * (uint64_t)nvn_div_up(d, 1u << bd);
+}
+
+static uint64_t nvn_block_linear_bytes(const NvnTexGeom *g) {
+    uint64_t size = 0u;
+    uint32_t i;
+    for (i = 0u; i < g->levels; i++) size += nvn_level_bytes(g, i);
+    if (g->layers > 1u) {  // layers are aligned to the level-0 block size (tegra_layer_size)
+        uint64_t align = 512ull << g->bh_log2;
+        size = ((size + align - 1u) / align) * align;
+    }
+    return size * (uint64_t)(g->layers != 0u ? g->layers : 1u);
+}
+
+// The reference's builder_layout: target decides which builder word is height, depth or the layer count
+// (1D and 1D-array have height 1; a 1D array's layers are its height; a cube map has 6 faces), and a
+// packaged layout's low word overrides the block height when it is a legal log2 (<= 5).
+static bool nvn_builder_geom(uint32_t b, NvnTexGeom *g) {
+    uint32_t target, height, depth, levels;
+    const NvnFmt *f;
+    if (b == 0u || !guest_span(b, 0x44u, MHGU_AOT_PERM_R)) return false;
+    target = LD32(b + 0xCu);
+    f = fmt_of(LD32(b + 0x20u));
+    if (f == NULL) return false;
+    memset(g, 0, sizeof *g);
+    g->width = LD32(b + 0x10u);
+    height = LD32(b + 0x14u);
+    depth = LD32(b + 0x18u);
+    levels = LD32(b + 0x1Cu);
+    g->height = (target == 0u || target == 3u) ? 1u : height;
+    g->depth = target == 2u ? depth : 1u;
+    g->layers = 1u;
+    if (target == 3u) g->layers = height;
+    else if (target == 4u || target == 6u || target == 9u) g->layers = depth;
+    else if (target == 8u) g->layers = 6u;
+    if (g->layers == 0u) g->layers = 1u;
+    g->levels = levels != 0u ? levels : 1u;
+    g->bpb = f->bytes;
+    g->bw = f->bw;
+    g->bh = f->bh;
+    g->bh_log2 = nvn_gob_height_log2(nvn_div_up(g->height, f->bh));
+    g->bd_log2 = g->depth > 1u ? nvn_gob_depth_log2(g->depth) : 0u;
+    if (guest_span(b + 0x50u, 8u, MHGU_AOT_PERM_R)) {
+        uint32_t pl = LD32(b + 0x50u);
+        if (pl != 0u && pl <= 5u) g->bh_log2 = pl;
+    }
+    return g->width != 0u && g->height != 0u;
+}
+
 // ---- the device_integer table ---------------------------------------------------------------------------
 // Copied verbatim from the reference's objects.c.  These are fixed driver constants (API version, alignment and
 // limit figures the title reads at boot), not values derived from any device this build creates -- which is why
@@ -4164,9 +4282,23 @@ HLE_FUNC("nvnTextureBuilderGetStorageSize", nvn_texture_builder_get_storage_size
         RET((uint64_t)stride * (uint64_t)height);
         return;
     }
+    {
+        NvnTexGeom g;
+        if (nvn_builder_geom(b, &g)) {
+            uint64_t v = nvn_block_linear_bytes(&g);
+            if (NVN_ONCE())
+                LOG("[nvn] nvnTextureBuilderGetStorageSize(%08x): target %u flags %#x block-linear, "
+                    "%ux%ux%u layers %u levels %u block-height log2 %u -> %llu bytes (the reference's "
+                    "Tegra arithmetic)\n", (unsigned)b, (unsigned)target, (unsigned)flags,
+                    (unsigned)g.width, (unsigned)g.height, (unsigned)g.depth, (unsigned)g.layers,
+                    (unsigned)g.levels, (unsigned)g.bh_log2, (unsigned long long)v);
+            RET(v);
+            return;
+        }
+    }
     if (NVN_ONCE())
-        LOG("[nvn] nvnTextureBuilderGetStorageSize(%08x): target %u flags %#x is block-linear, which this "
-            "build does not lay out; 0\n", (unsigned)b, (unsigned)target, (unsigned)flags);
+        LOG("[nvn] nvnTextureBuilderGetStorageSize(%08x): target %u flags %#x has an unknown format or a "
+            "zero extent; 0\n", (unsigned)b, (unsigned)target, (unsigned)flags);
     RET(0u);
 }
 
@@ -4190,8 +4322,9 @@ HLE_FUNC("nvnTextureBuilderGetStorageAlignment", nvn_texture_builder_get_storage
         return;
     }
     if (NVN_ONCE())
-        LOG("[nvn] nvnTextureBuilderGetStorageAlignment(%08x): block-linear storage; 0\n", (unsigned)b);
-    RET(0u);
+        LOG("[nvn] nvnTextureBuilderGetStorageAlignment(%08x): block-linear storage -> 512, as the "
+            "reference answers\n", (unsigned)b);
+    RET(512u);
 }
 
 // void nvnTextureBuilderCreate(NVNtextureBuilder *): not in the reference (kept for the proc-address path).
@@ -4530,10 +4663,8 @@ HLE_FUNC("nvnTextureWriteTexels", nvn_texture_write_texels) {
     t->payload_write_active = true;
     pthread_mutex_unlock(&g_lock);
 
-    if (view_guest != 0u) {
-        why = "non-NULL view";
-        goto fail;
-    }
+    why = tex_view_level0_reason(view_guest, format, target);
+    if (why != NULL) goto fail;
     if (target != 1u) {
         why = "target is not the reference's 2D value 1";
         goto fail;
@@ -4724,7 +4855,8 @@ HLE_FUNC("nvnTextureWriteTexelsStrided", nvn_texture_write_texels_strided) {
     t->payload_write_active = true;
     pthread_mutex_unlock(&g_lock);
 
-    if (view_guest != 0u) { why = "non-NULL view"; goto fail2; }
+    why = tex_view_level0_reason(view_guest, format, target);
+    if (why != NULL) goto fail2;
     if (target != 1u) { why = "target is not the reference's 2D value 1"; goto fail2; }
     if (depth != 1u || levels != 1u || samples > 1u) {
         why = "depth/levels not 1 or samples > 1 (MSAA)";
@@ -4862,10 +4994,11 @@ fail2:
 HLE_FUNC("nvnTextureReadTexels", nvn_texture_read_texels) {
     uint32_t texture_guest = ARG(0), view_guest = ARG(1), region_guest = ARG(2), data_guest = ARG(3);
     uint64_t id = 0u;
-    uint32_t handle = 0u, width = 0u, height = 0u;
+    uint32_t handle = 0u, width = 0u, height = 0u, format = 0u, target = 0u;
     const uint8_t *payload = NULL;
     uint64_t bytes = 0u;
     int32_t region[6];
+    const char *why;
     bool first = NVN_ONCE();
 
     tally(FAM_TEXTURE);
@@ -4884,6 +5017,8 @@ HLE_FUNC("nvnTextureReadTexels", nvn_texture_read_texels) {
             id = t->id;
             width = t->width;
             height = t->height;
+            format = t->format;
+            target = t->target;
             if (t->payload_valid) {
                 payload = t->payload;
                 bytes = t->payload_bytes;
@@ -4898,13 +5033,14 @@ HLE_FUNC("nvnTextureReadTexels", nvn_texture_read_texels) {
         RET(0u);
         return;
     }
-    if (view_guest != 0u || !guest_span(region_guest, 24u, MHGU_AOT_PERM_R) ||
+    why = tex_view_level0_reason(view_guest, format, target);
+    if (why != NULL || !guest_span(region_guest, 24u, MHGU_AOT_PERM_R) ||
         mhgu_aot_read(region_guest, 24u, region).status != MHGU_AOT_OK ||
         region[0] != 0 || region[1] != 0 || region[2] != 0 || region[5] != 1 ||
         (uint32_t)region[3] != width || (uint32_t)region[4] != height) {
-        if (first)
-            LOG("[nvn] nvnTextureReadTexels(%08x): only a full level-0 region with a NULL view is supported\n",
-                (unsigned)texture_guest);
+        if (first || spend(&g_tex_write_refused, 8u))
+            LOG("[nvn] nvnTextureReadTexels(%08x): refused (%s); only a full level-0 region is supported\n",
+                (unsigned)texture_guest, why != NULL ? why : "region is not the full level 0");
         RET(0u);
         return;
     }
@@ -4922,11 +5058,12 @@ HLE_FUNC("nvnTextureReadTexelsStrided", nvn_texture_read_texels_strided) {
     uint32_t texture_guest = ARG(0), view_guest = ARG(1), region_guest = ARG(2), data_guest = ARG(3);
     uint32_t out_stride = ARG(4);
     uint64_t id = 0u;
-    uint32_t handle = 0u, width = 0u, height = 0u;
+    uint32_t handle = 0u, width = 0u, height = 0u, format = 0u, target = 0u;
     const uint8_t *payload = NULL;
     uint64_t bytes = 0u;
     uint32_t row_bytes = 0u;
     int32_t region[6];
+    const char *why;
     bool first = NVN_ONCE();
 
     tally(FAM_TEXTURE);
@@ -4945,6 +5082,8 @@ HLE_FUNC("nvnTextureReadTexelsStrided", nvn_texture_read_texels_strided) {
             id = t->id;
             width = t->width;
             height = t->height;
+            format = t->format;
+            target = t->target;
             row_bytes = t->payload_rowstride;
             if (t->payload_valid) {
                 payload = t->payload;
@@ -4960,13 +5099,14 @@ HLE_FUNC("nvnTextureReadTexelsStrided", nvn_texture_read_texels_strided) {
         RET(0u);
         return;
     }
-    if (view_guest != 0u || !guest_span(region_guest, 24u, MHGU_AOT_PERM_R) ||
+    why = tex_view_level0_reason(view_guest, format, target);
+    if (why != NULL || !guest_span(region_guest, 24u, MHGU_AOT_PERM_R) ||
         mhgu_aot_read(region_guest, 24u, region).status != MHGU_AOT_OK ||
         region[0] != 0 || region[1] != 0 || region[2] != 0 || region[5] != 1 ||
         (uint32_t)region[3] != width || (uint32_t)region[4] != height) {
-        if (first)
-            LOG("[nvn] nvnTextureReadTexelsStrided(%08x): only a full level-0 region with a NULL view is "
-                "supported\n", (unsigned)texture_guest);
+        if (first || spend(&g_tex_write_refused, 8u))
+            LOG("[nvn] nvnTextureReadTexelsStrided(%08x): refused (%s); only a full level-0 region is "
+                "supported\n", (unsigned)texture_guest, why != NULL ? why : "region is not the full level 0");
         RET(0u);
         return;
     }
@@ -5013,23 +5153,49 @@ HLE_FUNC("nvnTextureReadTexelsStrided", nvn_texture_read_texels_strided) {
 HLE_FUNC("nvnTextureGetStorageSize", nvn_texture_get_storage_size) {
     uint32_t guest = ARG(0);
     NvnTexture *t = guest ? tex_of(LD32(guest)) : NULL;
-    uint32_t flags = 0u, stride = 0u, height = 0u;
+    uint32_t flags = 0u, stride = 0u;
+    NvnTexGeom g;
+    bool have = false;
     uint64_t v = 0u;
     bool first = NVN_ONCE();
 
     tally(FAM_TEXTURE);
+    memset(&g, 0, sizeof g);
     pthread_mutex_lock(&g_lock);
     if (t != NULL && t->used && t->guest == guest) {
+        const NvnFmt *f = fmt_of(t->format);
         flags = t->flags;
         stride = t->stride;
-        height = t->height;
+        if (f != NULL) {
+            g.width = t->width;
+            g.height = t->target == 0u || t->target == 3u ? 1u : t->height;
+            g.depth = t->target == 2u ? t->depth : 1u;
+            g.layers = 1u;
+            if (t->target == 3u) g.layers = t->height;
+            else if (t->target == 4u || t->target == 6u || t->target == 9u) g.layers = t->depth;
+            else if (t->target == 8u) g.layers = 6u;
+            if (g.layers == 0u) g.layers = 1u;
+            g.levels = t->levels != 0u ? t->levels : 1u;
+            g.bpb = f->bytes;
+            g.bw = f->bw;
+            g.bh = f->bh;
+            g.bh_log2 = nvn_gob_height_log2(nvn_div_up(g.height, f->bh));
+            g.bd_log2 = g.depth > 1u ? nvn_gob_depth_log2(g.depth) : 0u;
+            have = g.width != 0u && g.height != 0u;
+        }
     }
     pthread_mutex_unlock(&g_lock);
     if ((flags & 0x10u) != 0u && stride != 0u) {
-        v = (uint64_t)stride * (uint64_t)height;
+        v = (uint64_t)stride * (uint64_t)g.height;
+    } else if (have) {
+        v = nvn_block_linear_bytes(&g);
     } else if (first) {
-        LOG("[nvn] nvnTextureGetStorageSize(%08x): linear-with-stride storage only; 0\n", (unsigned)guest);
+        LOG("[nvn] nvnTextureGetStorageSize(%08x): no live texture with a known format there; 0\n",
+            (unsigned)guest);
     }
+    if (first)
+        LOG("[nvn] nvnTextureGetStorageSize(%08x) -> %llu bytes (flags %#x stride %u)\n", (unsigned)guest,
+            (unsigned long long)v, (unsigned)flags, (unsigned)stride);
     RET(v);
 }
 
