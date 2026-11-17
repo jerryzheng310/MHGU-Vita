@@ -80,3 +80,17 @@ cap5 约 0.02–0.10）；它是本批内容验证，不是 TEX 头直接携带�
 - 旧 InitLinear／ETC1／PVRTC4／Scene38／UBC 探针结论是历史，不是当前路线；旧正文见 [archive](archive/README.md)，原始失败见 [UBC 证据](evidence/vita-ubc-hardware-v1/README.md)。
 - 当前验收：[v64 实机](evidence/vita-native-scene-accepted-v64-v1/README.md)。
 - 纹理／材质／UV 来源：[场景整合](evidence/scene-native-layout-v1/README.md)、[骨索引误映射](evidence/switch-mod-binding-v1/README.md)。
+
+## 菜单 UI 贴图：格式覆盖已量化（2026-11-18）
+
+`eng/GUI/**/*.tex` 全量 354 个文件逐个解析（证据 `docs/evidence/vita-mainline-v64-route-v1/ui-tex-census-run4`）：
+BC3 **297**、BC1 **48**、未压缩 RGBA8 **9**。头恒等式 354/354、BC 面积闭合 345/345、RGBA8 闭合 9/9、
+mip 偏移表 354/354。**新已证规则：每级 mip 有 512 字节下限。**
+`0x17`=BC3 由 BC7 结构排除判定（232/297 含首字节为 0 的块，BC7 首字节必须携带 mode 位），
+详见[格式笔记第 8 节](formats/switch-arc-tex-mod-gui.md)。
+
+因此 **345/354（97.5%）菜单贴图走已实机验收的 BC1/BC3 块置换路线**。余 9 个 RGBA8 文件由
+`tex_gxm.py` 新增的 **1×1 纹素 4 字节块**路径处理（同一 Morton+bands 置换，独立 profile id
+`gxm-swizzled-rgba8-1x1-pow2-band-v1`）。该扩展已证：BC 路径 200 例输出与 Git HEAD **逐字节相同**、
+`LAYOUT_PROFILE` 身份串不变（v64 pack 身份不受影响）；9 个真实文件长度保持＋精确往返。
+**未压缩 swizzled 的实机采样接受尚未取得**，此处只证地址代数，不宣称硬件验收。

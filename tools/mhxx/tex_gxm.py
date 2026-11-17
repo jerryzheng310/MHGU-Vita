@@ -31,8 +31,14 @@ This proves address algebra, not hardware sampling acceptance (that needs the PS
 from __future__ import annotations
 
 LAYOUT_PROFILE = 'gxm-swizzled-bc-4x4-pow2-band-v1'
-BLOCK_BYTES = {'BC1': 8, 'BC3': 16}
+# Uncompressed RGBA8 rides the SAME Morton+bands permutation with a 1x1-texel "block" of 4 bytes.
+# It gets its OWN profile id so a manifest can never confuse it with the hardware-accepted BC sheets,
+# and so the BC profile string above stays byte-identical (ubc_pack.py exports it as TEX_LAYOUT_PROFILE).
+LAYOUT_PROFILE_RGBA8 = 'gxm-swizzled-rgba8-1x1-pow2-band-v1'
+BLOCK_BYTES = {'BC1': 8, 'BC3': 16, 'RGBA8': 4}
 BLOCK_RASTER = 4
+# Texels per block edge, per format: BC carries 4x4 texels in one block, RGBA8 carries one texel.
+_TEXEL_RASTER = {'BC1': 4, 'BC3': 4, 'RGBA8': 1}
 
 
 class TexGxmError(Exception):
@@ -43,7 +49,13 @@ def block_bytes(format_name: str) -> int:
     try:
         return BLOCK_BYTES[format_name]
     except KeyError as exc:
-        raise TexGxmError(f'{format_name}: only BC1/BC3 have a GXM block layout') from exc
+        raise TexGxmError(f'{format_name}: only BC1/BC3/RGBA8 have a GXM block layout') from exc
+
+
+def texel_raster(format_name: str) -> int:
+    """Texels per block edge: 4 for the BC formats, 1 for uncompressed RGBA8."""
+    block_bytes(format_name)  # same unsupported-format refusal
+    return _TEXEL_RASTER[format_name]
 
 
 def _is_pot(value: int) -> bool:
@@ -64,14 +76,15 @@ def block_grid(width: int, height: int, format_name: str) -> tuple[int, int, int
     requiring it here makes `min(bw, bh)` a power of two and the band shift exact.
     """
     e = block_bytes(format_name)
+    raster = _TEXEL_RASTER[format_name]
     if width <= 0 or height <= 0:
         raise TexGxmError(f'{width}x{height}: dimensions must be positive')
-    if width % BLOCK_RASTER or height % BLOCK_RASTER:
-        raise TexGxmError(f'{width}x{height}: not a multiple of the 4x4 BC block')
+    if width % raster or height % raster:
+        raise TexGxmError(f'{width}x{height}: not a multiple of the {raster}x{raster} block')
     if not _is_pot(width) or not _is_pot(height):
         raise TexGxmError(f'{width}x{height}: GXM swizzled UBC needs power-of-two dimensions')
-    bw = max(1, width // BLOCK_RASTER)
-    bh = max(1, height // BLOCK_RASTER)
+    bw = max(1, width // raster)
+    bh = max(1, height // raster)
     if not _is_pot(bw) or not _is_pot(bh):
         raise TexGxmError(f'{width}x{height}: block grid {bw}x{bh} is not power-of-two')
     return bw, bh, e
@@ -83,13 +96,16 @@ def layout_profile(width: int, height: int, format_name: str) -> dict:
     short = min(bw, bh)
     n = _log2(short)
     long_axis = 'x' if bw > bh else ('y' if bh > bw else 'square')
+    rgba8 = format_name == 'RGBA8'
     return {
-        'profile': LAYOUT_PROFILE,
-        'source': 'tight row-major BC blocks',
-        'target': 'GXM swizzled UBC block order (sceGxmTextureInitSwizzled)',
+        'profile': LAYOUT_PROFILE_RGBA8 if rgba8 else LAYOUT_PROFILE,
+        'source': 'tight row-major RGBA8 texels' if rgba8 else 'tight row-major BC blocks',
+        'target': ('GXM swizzled texel order (sceGxmTextureInitSwizzled); address algebra proven, '
+                   'hardware sampling NOT yet accepted' if rgba8 else
+                   'GXM swizzled UBC block order (sceGxmTextureInitSwizzled)'),
         'formula': ('dst_block = interleave(y_low even bits, x_low odd bits) | '
                     '((long_axis >> n) << (2*n))'),
-        'block_raster': '4x4 texels',
+        'block_raster': '1x1 texels' if rgba8 else '4x4 texels',
         'format': format_name,
         'width': width,
         'height': height,
