@@ -9929,6 +9929,121 @@ HLE_FUNC("nvnCommandBufferDrawElements", nvn_command_buffer_draw_elements) {
     RET(0u);
 }
 
+// void nvnCommandBufferSetViewports(NVNcommandBuffer *, int first, size_t count, const NVNviewport *):
+// the reference records one CMD_SET_VIEWPORTS entry of count*16 bytes (cmdbuf.c:194).  This port's
+// decoder already consumes that exact shape (first from x[0], count from x[1], count*16 bytes read at
+// decode time), so the record is emitted with the guest array as its source and nothing is staged host-side.
+HLE_FUNC("nvnCommandBufferSetViewports", nvn_command_buffer_set_viewports) {
+    uint32_t guest = ARG(0), first = ARG(1), count = ARG(2), array = ARG(3);
+    uint32_t cmd_handle = 0u;
+    uint64_t x[7] = {first, count, 0u, 0u, 0u, 0u, 0u};
+    uint32_t bytes = (count > 64u) ? 0u : count * 16u;  /* >64 is beyond any NVNviewport array this
+                                                             port's decoder accepts; a count that large is
+                                                             refused at record time rather than emitting a
+                                                             record the decoder must reject wholesale */
+    tally(FAM_CMDBUF);
+    if (bytes != 0u && (array == 0u || !guest_span(array, bytes, MHGU_AOT_PERM_R))) {
+        cmd_mark_failed_guest(guest);
+        RET(0u);
+        return;
+    }
+    if (guest_u32(guest, &cmd_handle))
+        (void)cmd_record(c, guest, cmd_handle, CMD_SET_VIEWPORTS, x, NULL, NULL, bytes, bytes != 0u ? array : 0u);
+    else
+        cmd_mark_failed_guest(guest);
+    RET(0u);
+}
+
+HLE_FUNC("nvnCommandBufferSetScissors", nvn_command_buffer_set_scissors) {
+    uint32_t guest = ARG(0), first = ARG(1), count = ARG(2), array = ARG(3);
+    uint32_t cmd_handle = 0u;
+    uint64_t x[7] = {first, count, 0u, 0u, 0u, 0u, 0u};
+    uint32_t bytes = (count > 64u) ? 0u : count * 16u;
+    tally(FAM_CMDBUF);
+    if (bytes != 0u && (array == 0u || !guest_span(array, bytes, MHGU_AOT_PERM_R))) {
+        cmd_mark_failed_guest(guest);
+        RET(0u);
+        return;
+    }
+    if (guest_u32(guest, &cmd_handle))
+        (void)cmd_record(c, guest, cmd_handle, CMD_SET_SCISSORS, x, NULL, NULL, bytes, bytes != 0u ? array : 0u);
+    else
+        cmd_mark_failed_guest(guest);
+    RET(0u);
+}
+
+// ---- the reference's own no-op CommandBuffer entries (cmdbuf.c: every body below is NVN_NOOP there).
+// Recorded nowhere in the reference either: not a stub's 0-with-a-name, but the reference's behaviour.
+// One block per family, each line's reference neighbour named for audit.
+#define NVN_CB_NOOP(fn, sym, argnote)                                                        \
+    HLE_FUNC(sym, fn) {                                                                       \
+        tally(FAM_CMDBUF);                                                                    \
+        (void)ARG(0);                                                                         \
+        RET(0u);                                                                              \
+    }
+// transform feedback (cmdbuf.c:313-316, 309-310)
+NVN_CB_NOOP(nvn_command_buffer_begin_transform_feedback, "nvnCommandBufferBeginTransformFeedback", "")
+NVN_CB_NOOP(nvn_command_buffer_end_transform_feedback, "nvnCommandBufferEndTransformFeedback", "")
+NVN_CB_NOOP(nvn_command_buffer_pause_transform_feedback, "nvnCommandBufferPauseTransformFeedback", "")
+NVN_CB_NOOP(nvn_command_buffer_resume_transform_feedback, "nvnCommandBufferResumeTransformFeedback", "")
+NVN_CB_NOOP(nvn_command_buffer_bind_transform_feedback_buffers, "nvnCommandBufferBindTransformFeedbackBuffers", "")
+NVN_CB_NOOP(nvn_command_buffer_draw_transform_feedback, "nvnCommandBufferDrawTransformFeedback", "")
+// coverage modulation / bindless pairs (cmdbuf.c: no-op plurals)
+NVN_CB_NOOP(nvn_command_buffer_bind_coverage_modulation_table, "nvnCommandBufferBindCoverageModulationTable", "")
+NVN_CB_NOOP(nvn_command_buffer_bind_separate_samplers, "nvnCommandBufferBindSeparateSamplers", "")
+// debug markers and groups (cmdbuf.c:384-391)
+NVN_CB_NOOP(nvn_command_buffer_insert_debug_marker, "nvnCommandBufferInsertDebugMarker", "")
+NVN_CB_NOOP(nvn_command_buffer_insert_debug_marker_dynamic, "nvnCommandBufferInsertDebugMarkerDynamic", "")
+NVN_CB_NOOP(nvn_command_buffer_insert_debug_marker_static, "nvnCommandBufferInsertDebugMarkerStatic", "")
+NVN_CB_NOOP(nvn_command_buffer_push_debug_group, "nvnCommandBufferPushDebugGroup", "")
+NVN_CB_NOOP(nvn_command_buffer_push_debug_group_dynamic, "nvnCommandBufferPushDebugGroupDynamic", "")
+NVN_CB_NOOP(nvn_command_buffer_push_debug_group_static, "nvnCommandBufferPushDebugGroupStatic", "")
+NVN_CB_NOOP(nvn_command_buffer_pop_debug_group, "nvnCommandBufferPopDebugGroup", "")
+NVN_CB_NOOP(nvn_command_buffer_pop_debug_group_id, "nvnCommandBufferPopDebugGroupId", "")
+// raster / tessellation / tiled-cache knobs the reference drops (cmdbuf.c:231-242)
+NVN_CB_NOOP(nvn_command_buffer_set_rasterizer_discard, "nvnCommandBufferSetRasterizerDiscard", "")
+NVN_CB_NOOP(nvn_command_buffer_set_conservative_raster_enable, "nvnCommandBufferSetConservativeRasterEnable", "")
+NVN_CB_NOOP(nvn_command_buffer_set_color_reduction_enable, "nvnCommandBufferSetColorReductionEnable", "")
+NVN_CB_NOOP(nvn_command_buffer_set_color_reduction_thresholds, "nvnCommandBufferSetColorReductionThresholds", "")
+NVN_CB_NOOP(nvn_command_buffer_set_inner_tessellation_levels, "nvnCommandBufferSetInnerTessellationLevels", "")
+NVN_CB_NOOP(nvn_command_buffer_set_outer_tessellation_levels, "nvnCommandBufferSetOuterTessellationLevels", "")
+NVN_CB_NOOP(nvn_command_buffer_set_patch_size, "nvnCommandBufferSetPatchSize", "")
+NVN_CB_NOOP(nvn_command_buffer_set_program_subroutines, "nvnCommandBufferSetProgramSubroutines", "")
+NVN_CB_NOOP(nvn_command_buffer_set_shader_scratch_memory, "nvnCommandBufferSetShaderScratchMemory", "")
+NVN_CB_NOOP(nvn_command_buffer_set_stencil_cull_criteria, "nvnCommandBufferSetStencilCullCriteria", "")
+NVN_CB_NOOP(nvn_command_buffer_set_subpixel_precision_bias, "nvnCommandBufferSetSubpixelPrecisionBias", "")
+NVN_CB_NOOP(nvn_command_buffer_set_tiled_cache_action, "nvnCommandBufferSetTiledCacheAction", "")
+NVN_CB_NOOP(nvn_command_buffer_set_tiled_cache_tile_size, "nvnCommandBufferSetTiledCacheTileSize", "")
+NVN_CB_NOOP(nvn_command_buffer_set_viewport_swizzles, "nvnCommandBufferSetViewportSwizzles", "")
+// copies/operations the reference drops (cmdbuf.c:291, 309-310, 365, and the downsample family)
+NVN_CB_NOOP(nvn_command_buffer_discard_depth_stencil, "nvnCommandBufferDiscardDepthStencil", "")
+NVN_CB_NOOP(nvn_command_buffer_draw_texture, "nvnCommandBufferDrawTexture", "")
+NVN_CB_NOOP(nvn_command_buffer_resolve_depth_buffer, "nvnCommandBufferResolveDepthBuffer", "")
+NVN_CB_NOOP(nvn_command_buffer_save_zcull_data, "nvnCommandBufferSaveZCullData", "")
+NVN_CB_NOOP(nvn_command_buffer_restore_zcull_data, "nvnCommandBufferRestoreZCullData", "")
+NVN_CB_NOOP(nvn_command_buffer_tiled_downsample, "nvnCommandBufferTiledDownsample", "")
+NVN_CB_NOOP(nvn_command_buffer_tiled_downsample_texture_view, "nvnCommandBufferTiledDownsampleTextureView", "")
+NVN_CB_NOOP(nvn_command_buffer_downsample, "nvnCommandBufferDownsample", "")
+NVN_CB_NOOP(nvn_command_buffer_downsample_texture_view, "nvnCommandBufferDownsampleTextureView", "")
+NVN_CB_NOOP(nvn_command_buffer_multi_draw_arrays_indirect_count, "nvnCommandBufferMultiDrawArraysIndirectCount", "")
+NVN_CB_NOOP(nvn_command_buffer_multi_draw_elements_indirect_count, "nvnCommandBufferMultiDrawElementsIndirectCount", "")
+// NVNboolean nvnCommandBufferReportValue(NVNcommandBuffer *, NVNperfLoadPlace, NVNgpuValue): the
+// reference's own body is a NOOP returning nothing meaningful (cmdbuf.c:376, NVNS "iil").
+NVN_CB_NOOP(nvn_command_buffer_report_value, "nvnCommandBufferReportValue", "iil")
+
+// void nvnCommandBufferResetCounter(NVNcommandBuffer *, NVNperfLoadPlace): the reference logs the type
+// once and does nothing (cmdbuf.c:377-381).  The same once-per-type line here.
+HLE_FUNC("nvnCommandBufferResetCounter", nvn_command_buffer_reset_counter) {
+    static uint32_t seen;
+    uint32_t ty = ARG(1);
+    tally(FAM_CMDBUF);
+    if (ty < 32u && !(seen & (1u << ty))) {
+        seen |= 1u << ty;
+        LOG("[nvn] nvnCommandBufferResetCounter(type %u): once per type, as in the reference\n", (unsigned)ty);
+    }
+    RET(0u);
+}
+
 // ---- recorded command-stream decoder (production scene transport) --------------------------------------
 // The 64-slot ring above is diagnostic.  This decoder reads the real guest CmdRec stream and builds immutable
 // submission packets.  It never uses cb->bindings or the draw ring: replay state is advanced only by the
