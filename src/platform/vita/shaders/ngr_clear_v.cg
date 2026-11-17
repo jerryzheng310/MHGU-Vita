@@ -1,8 +1,0 @@
-// MHGU-Vita native colour-clear consumer: fullscreen-triangle vertex stage.
-// The three vertices are already in clip space; only POSITION is passed through.
-// This is a tiny clear implementation written for this library, not an original
-// game shader and not a replacement for one.
-void main(float4 in_pos : POSITION, out float4 out_pos : POSITION)
-{
-    out_pos = in_pos;
-}

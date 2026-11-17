@@ -1,9 +1,0 @@
-// MHGU-Vita native colour-clear consumer: fragment stage.
-// `color` carries the four source clear words as floats.  The native GXM colour
-// surface performs the UNORM clamp/round and the RGBA/BGRA byte order; the CPU
-// never writes colour bytes here.
-void main(uniform float4 color,
-          out float4 out_color : COLOR)
-{
-    out_color = color;
-}
