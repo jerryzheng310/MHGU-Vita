@@ -216,14 +216,21 @@ mhgu_aot_result rt_boot_start(const RtBootPaths *paths) {
     // after 0x9bc00c).  It logs the caller's return address and the first argument for the first 200 calls, then
     // stops itself.  Declared here rather than in rt.h so the generator's header hash stays untouched; the profiler
     // hook it drives already exists in FN_ENTER.
+    // TEMP (v207, load-time measurement): the function-entry profiler (runtime/dispatch.c, the mode
+    // MHGU_FNPROF selects) counts calls per guest function and prints the top ones every 5 s.  The
+    // wall-clock timeline rebuilt from the last log's per-fragment timestamps puts 166 of the 240
+    // seconds in three stretches that print nothing at all (50.8 s, 69.8 s, 45.8 s), and only a call
+    // profile names what runs there.  This is the measurement build: the profile comes out again as
+    // soon as the hot spots are known.
+    //
+    // The fntrace window that ran in v204-v206 is removed, with its question closed rather than
+    // answered: the fatal line's "in guest function" field prints g_dispatch_pc, which only updates on
+    // DISPATCHED (indirect) calls, so "0x24a3694" never identified the caller of the faulting store --
+    // 400 traced lock calls could not have named it.  fntrace_set also forces dispatch out of the
+    // profiling mode, so the two cannot both run.
     {
-        extern void fntrace_set(uint32_t lo, uint32_t hi, int n, uint32_t r0_lo, uint32_t r0_hi);
-        // One window only: fntrace_set has a single global range.  This is the container method that answered
-        // "not found" (it returns 0 when *(this+0x58) is null), and the trace prints that field for each call.
-        // The reader already told us its state ([this+0x58] == 0); the open question is whether any of the
-        // five methods that WRITE [obj+0x58] ever ran on that object.  One window covers the writers
-        // (0x9bbc0c..0x9bbf40) and the reader (0x9bc00c), so the log shows the order they happened in.
-        fntrace_set(0x9bbc00u, 0x9bc1ecu, 80, 0u, 0u);
+        extern volatile int g_fnprof;
+        g_fnprof = 1;
     }
 
     roots.romfs_base = g_boot.romfs;

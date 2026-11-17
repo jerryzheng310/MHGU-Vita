@@ -73,6 +73,10 @@
 
 typedef mhgu_nvn_scene_sampler_state NvnSamplerState;
 
+// platform.h is deliberately not included here (see rt.h's note); the host clock is asked for by number,
+// exactly as kernel.c does through its own include.
+extern uint64_t plat_now_ns(void);
+
 // Exported for a debug caller elsewhere in the process; no caller exists in this slice by design.
 void nvn_report(void);
 
@@ -234,6 +238,7 @@ typedef struct {
     uint32_t handle, guest;
     uint64_t id;
     uint32_t target, format, flags, width, height, depth, levels, samples;
+    uint32_t stride;             // builder+0x30's low word, as Initialize read it (source default 0)
     uint32_t pool, pool_guest;  // the memory-pool handle and its guest object identity
     uint64_t pool_id;           // the parent memory pool's host lifetime id at Initialize
     uint32_t offset;
@@ -933,12 +938,13 @@ typedef enum {
     FAM_CMDBUF,
     FAM_PROGRAM,
     FAM_DRAW,
+    FAM_VERTEX,
     FAM_COUNT
 } NvnFamily;
 
 static const char *const g_family_name[FAM_COUNT] = {
     "bind", "device", "memory pool", "buffer", "texture", "window", "sync", "command buffer", "program",
-    "draw",
+    "draw", "vertex state",
 };
 static uint32_t g_family_calls[FAM_COUNT];
 static uint32_t g_unimpl_calls;    // calls that landed on the shared stub (exact)
@@ -1425,13 +1431,19 @@ static void cmd_mark_failed_guest(uint32_t guest) {
 
 // The one shared stub every name without an implementation is bound to.  It learns WHICH name it was called for
 // from c->pc: the dispatcher (runtime/dispatch.c) reads the slot at HLE_BASE + 16 * i and tail-calls the handler
-// with pc untouched, so the fake address is still this call's identity here.  Logged once per name, out of the
-// bounded table above; a fake address that is not one of ours is reported by number, also bounded.
+// with pc untouched, so the fake address is still this call's identity here.  The name is taken from the HLE
+// registry first (hle_slot_name): a name whose registration overflowed the seen-table below still names itself
+// exactly -- the v207 log printed "slot411" eight times because the seen-table had filled while the registry
+// held the name.  Logged once per name, out of the bounded table above; a fake address that is not one of ours
+// is reported by number, also bounded.
 static void nvn_unimplemented(Cpu *c) {
     char name[NVN_NAME_MAX];
     bool log_now = false, known = false;
+    const char *slot_name = hle_slot_name(c->pc);
 
-    if (c->pc >= HLE_BASE)
+    if (slot_name != NULL && strlen(slot_name) < sizeof name)
+        snprintf(name, sizeof name, "%s", slot_name);
+    else if (c->pc >= HLE_BASE)
         snprintf(name, sizeof name, "slot%u", (unsigned)((c->pc - HLE_BASE) / 16u));
     else
         snprintf(name, sizeof name, "pc %08x", (unsigned)c->pc);
@@ -1646,9 +1658,140 @@ HLE_FUNC("nvnDeviceGetDepthMode", nvn_device_get_depth_mode) {
     RET(mode);
 }
 
+// NVNboolean nvnDeviceRegisterFastClearColor/i/ui(...): the reference answers NVN_TRUE for the
+// registration (objects.c:64-66) without storing anything.  The same answer here: no fast-clear table
+// exists in this port to register into, and the reference itself accepts every value, so true is the
+// faithful answer, not a faked acceptance (the null backend proves the value is not read back).
+HLE_FUNC("nvnDeviceRegisterFastClearColor", nvn_device_register_fast_clear_color) {
+    tally(FAM_DEVICE);
+    if (NVN_ONCE())
+        LOG("[nvn] nvnDeviceRegisterFastClearColor(%08x, ...): NVN_TRUE, as the reference answers for "
+            "every value (it stores nothing)\n", (unsigned)ARG(0));
+    RET(1u);
+}
+
+HLE_FUNC("nvnDeviceRegisterFastClearColori", nvn_device_register_fast_clear_colori) {
+    tally(FAM_DEVICE);
+    RET(1u);
+}
+
+HLE_FUNC("nvnDeviceRegisterFastClearColorui", nvn_device_register_fast_clear_colorui) {
+    tally(FAM_DEVICE);
+    RET(1u);
+}
+
+// NVNboolean nvnDeviceRegisterFastClearDepth(NVNdevice *, int, float): NVN_TRUE (objects.c:67, NVNS "if").
+HLE_FUNC("nvnDeviceRegisterFastClearDepth", nvn_device_register_fast_clear_depth) {
+    tally(FAM_DEVICE);
+    if (NVN_ONCE())
+        LOG("[nvn] nvnDeviceRegisterFastClearDepth(%08x, ...): NVN_TRUE, as the reference answers for "
+            "every value\n", (unsigned)ARG(0));
+    RET(1u);
+}
+
+// void nvnDeviceWalkDebugDatabase(NVNdevice *, walk function, user): the reference is a plain no-op
+// (objects.c:71).  No debug database exists here to walk, and the walk callback is never invoked --
+// exactly the reference's behaviour, not a silent divergence.
+HLE_FUNC("nvnDeviceWalkDebugDatabase", nvn_device_walk_debug_database) {
+    tally(FAM_DEVICE);
+    if (NVN_ONCE())
+        LOG("[nvn] nvnDeviceWalkDebugDatabase(%08x): no-op, as in the reference (no debug database in this "
+            "build)\n", (unsigned)ARG(0));
+    RET(0u);
+}
+
 // void nvnDeviceGetInteger(NVNdevice *, NVNdeviceInfo, int *): answered from the fixed driver table above.  The
 // `which` value is checked, and an index past the table writes 0 exactly as the reference does; an unknown device
 // handle is reported once but still answered, because the constants do not depend on the record.
+// Above it, the debug / measurement / handle subset the game resolves by name (objects.c:43-70):
+// SetDebugLabel, SetIntermediateShaderCache, InstallDebugCallback, ApplyDeferredFinalizes and
+// FinalizeCommandHandle are the reference's own no-ops; GenerateDebugDomainId answers 1 and
+// IsExternalDebuggerAttached answers 0; GetCurrentTimestampInNanoseconds is the host clock; the timestamp
+// counter read converts the guest's 614.4 MHz tick word the same way (x625/384, in 64-bit); the four
+// handle getters are the reference's bit extractions from the game's own ids.
+HLE_FUNC("nvnDeviceSetDebugLabel", nvn_device_set_debug_label) {
+    tally(FAM_DEVICE);
+    if (NVN_ONCE())
+        LOG("[nvn] nvnDeviceSetDebugLabel(%08x): no-op, as in the reference (no debug walk exists to read it)\n",
+            (unsigned)ARG(0));
+    RET(0u);
+}
+
+HLE_FUNC("nvnDeviceSetIntermediateShaderCache", nvn_device_set_intermediate_shader_cache) {
+    tally(FAM_DEVICE);
+    RET(0u);
+}
+
+HLE_FUNC("nvnDeviceInstallDebugCallback", nvn_device_install_debug_callback) {
+    tally(FAM_DEVICE);
+    RET(0u);
+}
+
+HLE_FUNC("nvnDeviceApplyDeferredFinalizes", nvn_device_apply_deferred_finalizes) {
+    tally(FAM_DEVICE);
+    RET(0u);
+}
+
+HLE_FUNC("nvnDeviceFinalizeCommandHandle", nvn_device_finalize_command_handle) {
+    tally(FAM_DEVICE);
+    if (NVN_ONCE())
+        LOG("[nvn] nvnDeviceFinalizeCommandHandle(%08x): no-op, as in the reference\n", (unsigned)ARG(0));
+    RET(0u);
+}
+
+HLE_FUNC("nvnDeviceGenerateDebugDomainId", nvn_device_generate_debug_domain_id) {
+    tally(FAM_DEVICE);
+    RET(1u);
+}
+
+HLE_FUNC("nvnDeviceIsExternalDebuggerAttached", nvn_device_is_external_debugger_attached) {
+    tally(FAM_DEVICE);
+    RET(0u);
+}
+
+// uint64_t nvnDeviceGetCurrentTimestampInNanoseconds(const NVNdevice *): the host clock, as the reference.
+HLE_FUNC("nvnDeviceGetCurrentTimestampInNanoseconds", nvn_device_get_current_timestamp_in_ns) {
+    uint64_t now;
+    tally(FAM_DEVICE);
+    now = plat_now_ns();
+    if (NVN_ONCE())
+        LOG("[nvn] nvnDeviceGetCurrentTimestampInNanoseconds(%08x): the host clock\n", (unsigned)ARG(0));
+    RET64(now);
+}
+
+// uint64_t nvnDeviceGetTimestampInNanoseconds(const NVNdevice *, uint64_t gpu_ticks *): the guest tick word at
+// +8 converts as the reference does (614.4 MHz: ns = ticks * 625 / 384), in 64-bit.
+HLE_FUNC("nvnDeviceGetTimestampInNanoseconds", nvn_device_get_timestamp_in_ns) {
+    uint32_t counter = ARG(1);
+    uint64_t ticks = 0u;
+    tally(FAM_DEVICE);
+    if (counter != 0u && guest_span(counter + 8u, 8u, MHGU_AOT_PERM_R)) {
+        uint32_t lo = LD32(counter + 8u), hi = LD32(counter + 12u);
+        ticks = (uint64_t)hi << 32 | (uint64_t)lo;
+    }
+    RET64(ticks * 625ull / 384ull);
+}
+
+HLE_FUNC("nvnDeviceGetTexelFetchHandle", nvn_device_get_texel_fetch_handle) {
+    tally(FAM_DEVICE);
+    RET64((uint64_t)(ARG(1) & 0xFFFFFu));
+}
+
+HLE_FUNC("nvnDeviceGetImageHandle", nvn_device_get_image_handle) {
+    tally(FAM_DEVICE);
+    RET64((uint64_t)(ARG(1) & 0xFFFFFu));
+}
+
+HLE_FUNC("nvnDeviceGetSeparateTextureHandle", nvn_device_get_separate_texture_handle) {
+    tally(FAM_DEVICE);
+    RET64((uint64_t)(ARG(1) & 0xFFFFFu));
+}
+
+HLE_FUNC("nvnDeviceGetSeparateSamplerHandle", nvn_device_get_separate_sampler_handle) {
+    tally(FAM_DEVICE);
+    RET64((uint64_t)((ARG(1) & 0xFFFu) << 20));
+}
+
 HLE_FUNC("nvnDeviceGetInteger", nvn_device_get_integer) {
     uint32_t device = ARG(0), which = ARG(1), out = ARG(2);
     uint32_t value = device_integer(which);
@@ -1735,6 +1878,45 @@ HLE_FUNC("nvnMemoryPoolBuilderCreate", nvn_memory_pool_builder_create) {
     RET(0u);
 }
 
+// The memory-pool-builder getters the game resolves by name (objects.c:165-167): flags@8, memory@0x10,
+// size@0x18 -- the guest builder's own words.  GetDevice already exists above.
+HLE_FUNC("nvnMemoryPoolBuilderGetFlags", nvn_memory_pool_builder_get_flags) {
+    uint32_t b = ARG(0);
+    uint32_t v = 0u;
+    tally(FAM_POOL);
+    if (b != 0u && guest_span(b + 8u, 4u, MHGU_AOT_PERM_R)) v = LD32(b + 8u);
+    RET(v);
+}
+
+HLE_FUNC("nvnMemoryPoolBuilderGetMemory", nvn_memory_pool_builder_get_memory) {
+    uint32_t b = ARG(0);
+    uint64_t v = 0u;
+    tally(FAM_POOL);
+    if (b != 0u && guest_span(b + 0x10u, 8u, MHGU_AOT_PERM_R)) {
+        uint32_t lo = LD32(b + 0x10u), hi = LD32(b + 0x14u);
+        v = (uint64_t)hi << 32 | (uint64_t)lo;
+    }
+    RET64(v);
+}
+
+HLE_FUNC("nvnMemoryPoolBuilderGetSize", nvn_memory_pool_builder_get_size) {
+    uint32_t b = ARG(0);
+    uint64_t v = 0u;
+    tally(FAM_POOL);
+    if (b != 0u && guest_span(b + 0x18u, 8u, MHGU_AOT_PERM_R)) {
+        uint32_t lo = LD32(b + 0x18u), hi = LD32(b + 0x1Cu);
+        v = (uint64_t)hi << 32 | (uint64_t)lo;
+    }
+    RET64(v);
+}
+
+HLE_FUNC("nvnMemoryPoolSetDebugLabel", nvn_memory_pool_set_debug_label) {
+    tally(FAM_POOL);
+    if (NVN_ONCE())
+        LOG("[nvn] nvnMemoryPoolSetDebugLabel(%08x): no-op, as in the reference\n", (unsigned)ARG(0));
+    RET(0u);
+}
+
 // NVNboolean nvnMemoryPoolInitialize(NVNmemoryPool *, const NVNmemoryPoolBuilder *): the pool's storage is the
 // guest address the builder was given, and every GPU address this file hands out is exactly that address -- the
 // reference's rule ("GPU address == guest address"), which holds here because there is no separate GPU space.
@@ -1786,6 +1968,124 @@ HLE_FUNC("nvnMemoryPoolGetBufferAddress", nvn_memory_pool_get_buffer_address) {
         LOG("[nvn] nvnMemoryPoolGetBufferAddress(%08x) -> %08x (pool %u)\n", (unsigned)guest,
             (unsigned)p->storage, (unsigned)p->handle);
     RET64(p->storage);
+}
+
+// NVNaddress nvnMemoryPoolMap(const NVNmemoryPool *): the pool's storage address, exactly as the reference
+// answers it (objects.c:180: RET(HOST(NvnPool, A(0))->storage)) -- a plain 32-bit R0, no flag test (see
+// nvnBufferMap's note: Map only returns the storage address).  The memory-managed pools attach what this
+// returns, so the shared stub's 0 left every nvn-pool-backed manager without a region: the device chain was
+// manager 20023610 [+0x58]==0 -> allocator 0x9bc00c guard -> null destination -> crash at the first container
+// load.  The handle is read through the checked LD32, and the record is matched under the same discipline as
+// GetBufferAddress: a dead or re-initialized pool answers 0 rather than a range this call did not own.
+HLE_FUNC("nvnMemoryPoolMap", nvn_memory_pool_map) {
+    uint32_t guest = ARG(0);
+    NvnPool *p = guest ? pool_of(LD32(guest)) : NULL;
+
+    tally(FAM_POOL);
+    if (p == NULL) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnMemoryPoolMap(%08x): no live pool handle there; answering 0\n", (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    if (NVN_ONCE())
+        LOG("[nvn] nvnMemoryPoolMap(%08x) -> %08x (pool %u)\n", (unsigned)guest, (unsigned)p->storage,
+            (unsigned)p->handle);
+    RET(p->storage);
+}
+
+HLE_FUNC("nvnMemoryPoolMapVirtual", nvn_memory_pool_map_virtual) {
+    uint32_t guest = ARG(0);
+    NvnPool *p = guest ? pool_of(LD32(guest)) : NULL;
+
+    tally(FAM_POOL);
+    if (p == NULL) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnMemoryPoolMapVirtual(%08x): no live pool handle there; answering 0\n", (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    // The reference answers NVN_TRUE (objects.c:190) for the map-into-GPU-VA request.  In this port a
+    // pool's GPU address IS its guest address (the rule nvn.c states at the top), so the virtual mapping
+    // exists by construction and true is the honest answer, not a faked success.
+    if (NVN_ONCE())
+        LOG("[nvn] nvnMemoryPoolMapVirtual(%08x): the pool's GPU address is its guest address by this "
+            "port's rule; NVN_TRUE\n", (unsigned)guest);
+    RET(1u);
+}
+
+// size_t nvnMemoryPoolGetSize(const NVNmemoryPool *): the record's size, exactly as the reference answers
+// it (objects.c:181).  A dead or mismatched pool answers 0 with a capped line, never a size this call did
+// not own.
+HLE_FUNC("nvnMemoryPoolGetSize", nvn_memory_pool_get_size) {
+    uint32_t guest = ARG(0);
+    NvnPool *p = guest ? pool_of(LD32(guest)) : NULL;
+
+    tally(FAM_POOL);
+    if (p == NULL) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnMemoryPoolGetSize(%08x): no live pool handle there; answering 0\n", (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    if (NVN_ONCE())
+        LOG("[nvn] nvnMemoryPoolGetSize(%08x) -> %u (pool %u)\n", (unsigned)guest, (unsigned)p->size,
+            (unsigned)p->handle);
+    RET(p->size);
+}
+
+// uint32_t nvnMemoryPoolGetFlags(const NVNmemoryPool *): the record's flags, as the reference answers it
+// (objects.c:182).
+HLE_FUNC("nvnMemoryPoolGetFlags", nvn_memory_pool_get_flags) {
+    uint32_t guest = ARG(0);
+    NvnPool *p = guest ? pool_of(LD32(guest)) : NULL;
+
+    tally(FAM_POOL);
+    if (p == NULL) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnMemoryPoolGetFlags(%08x): no live pool handle there; answering 0\n", (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    if (NVN_ONCE())
+        LOG("[nvn] nvnMemoryPoolGetFlags(%08x) -> %#x (pool %u)\n", (unsigned)guest, (unsigned)p->flags,
+            (unsigned)p->handle);
+    RET(p->flags);
+}
+
+// void nvnMemoryPoolFlushMappedRange(const NVNmemoryPool *, ptrdiff_t, size_t): the reference hands the
+// range to backend_pool_written (objects.c:184).  This port has no such backend hook and none is needed:
+// every CPU write to a pool's storage went through the bridge's checked copy into native memory, and the
+// native GPU consumers (the GXM scene and the captured texture payloads) read that same native memory --
+// there is no CP15 cache line in between that this call could maintain.  So the honest port is the accepted
+// no-op the reference's null backend itself uses (backend_null.c:16), stated once per pool.
+HLE_FUNC("nvnMemoryPoolFlushMappedRange", nvn_memory_pool_flush_mapped_range) {
+    uint32_t guest = ARG(0), offset = ARG(1), size = ARG(2);
+    NvnPool *p = guest ? pool_of(LD32(guest)) : NULL;
+
+    tally(FAM_POOL);
+    if (p == NULL) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnMemoryPoolFlushMappedRange(%08x): no live pool handle there\n", (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    if (NVN_ONCE())
+        LOG("[nvn] nvnMemoryPoolFlushMappedRange(%08x, %u, %u): a CPU write here already reached native "
+            "memory through the bridge; no cache maintenance exists to do (null backend's own answer)\n",
+            (unsigned)guest, (unsigned)offset, (unsigned)size);
+    RET(0u);
+}
+
+// void nvnMemoryPoolInvalidateMappedRange(...): the reference's is a plain no-op (objects.c:188).
+HLE_FUNC("nvnMemoryPoolInvalidateMappedRange", nvn_memory_pool_invalidate_mapped_range) {
+    uint32_t guest = ARG(0);
+
+    tally(FAM_POOL);
+    if (NVN_ONCE())
+        LOG("[nvn] nvnMemoryPoolInvalidateMappedRange(%08x): no-op, as in the reference\n", (unsigned)guest);
+    (void)guest;
+    RET(0u);
 }
 
 HLE_FUNC("nvnMemoryPoolFinalize", nvn_memory_pool_finalize) {
@@ -1966,6 +2266,13 @@ HLE_FUNC("nvnTexturePoolInitialize", nvn_texture_pool_initialize) {
             (unsigned)parent_storage, (unsigned)parent_size, (unsigned)offset, (unsigned)count,
             (unsigned long long)descriptor_va);
     RET(1u);
+}
+
+HLE_FUNC("nvnTexturePoolSetDebugLabel", nvn_texture_pool_set_debug_label) {
+    tally(FAM_TEXTURE);
+    if (NVN_ONCE())
+        LOG("[nvn] nvnTexturePoolSetDebugLabel(%08x): no-op, as in the reference\n", (unsigned)ARG(0));
+    RET(0u);
 }
 
 HLE_FUNC("nvnTexturePoolFinalize", nvn_texture_pool_finalize) {
@@ -2897,6 +3204,13 @@ HLE_FUNC("nvnProgramInitialize", nvn_program_initialize) {
     RET(1u);
 }
 
+HLE_FUNC("nvnProgramSetDebugLabel", nvn_program_set_debug_label) {
+    tally(FAM_PROGRAM);
+    if (NVN_ONCE())
+        LOG("[nvn] nvnProgramSetDebugLabel(%08x): no-op, as in the reference\n", (unsigned)ARG(0));
+    RET(0u);
+}
+
 HLE_FUNC("nvnProgramFinalize", nvn_program_finalize) {
     uint32_t guest = ARG(0), handle = 0u, old_handle = 0u;
     uint64_t old_id = 0u;
@@ -3251,6 +3565,106 @@ HLE_FUNC("nvnBufferGetSize", nvn_buffer_get_size) {
     RET(buf->size);
 }
 
+// The buffer getters the game resolves by name (objects.c:215-220): the pool and offset words the guest
+// object itself holds at +8/+0x10 (RET64 as the reference does), the debug id from the record, and the
+// flush/invalidate pair -- flush is the null backend's accepted no-op (a CPU write already reached native
+// memory through the bridge), invalidate is the reference's own no-op.
+HLE_FUNC("nvnBufferGetMemoryPool", nvn_buffer_get_memory_pool) {
+    uint32_t guest = ARG(0);
+    uint64_t v = 0u;
+    tally(FAM_BUFFER);
+    if (guest != 0u && guest_span(guest + 8u, 8u, MHGU_AOT_PERM_R)) {
+        uint32_t lo = LD32(guest + 8u), hi = LD32(guest + 12u);
+        v = (uint64_t)hi << 32 | (uint64_t)lo;
+    }
+    RET64(v);
+}
+
+HLE_FUNC("nvnBufferGetMemoryOffset", nvn_buffer_get_memory_offset) {
+    uint32_t guest = ARG(0);
+    uint64_t v = 0u;
+    tally(FAM_BUFFER);
+    if (guest != 0u && guest_span(guest + 0x10u, 8u, MHGU_AOT_PERM_R)) {
+        uint32_t lo = LD32(guest + 0x10u), hi = LD32(guest + 0x14u);
+        v = (uint64_t)hi << 32 | (uint64_t)lo;
+    }
+    RET64(v);
+}
+
+HLE_FUNC("nvnBufferGetDebugID", nvn_buffer_get_debug_id) {
+    uint32_t guest = ARG(0);
+    NvnBuffer *buf = guest ? buf_of(LD32(guest)) : NULL;
+    uint64_t v = 0u;
+    tally(FAM_BUFFER);
+    pthread_mutex_lock(&g_lock);
+    if (buf != NULL && buf->used && buf->guest == guest) v = buf->id;
+    pthread_mutex_unlock(&g_lock);
+    RET64(v);
+}
+
+HLE_FUNC("nvnBufferFlushMappedRange", nvn_buffer_flush_mapped_range) {
+    uint32_t guest = ARG(0), offset = ARG(1), size = ARG(2);
+    NvnBuffer *buf = guest ? buf_of(LD32(guest)) : NULL;
+    tally(FAM_BUFFER);
+    if (buf == NULL) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnBufferFlushMappedRange(%08x): no live buffer handle there\n", (unsigned)guest);
+        RET(0u);
+        return;
+    }
+    if (NVN_ONCE())
+        LOG("[nvn] nvnBufferFlushMappedRange(%08x, %u, %u): a CPU write here already reached native memory "
+            "through the bridge; no cache maintenance exists to do\n", (unsigned)guest, (unsigned)offset,
+            (unsigned)size);
+    RET(0u);
+}
+
+HLE_FUNC("nvnBufferInvalidateMappedRange", nvn_buffer_invalidate_mapped_range) {
+    tally(FAM_BUFFER);
+    RET(0u);
+}
+
+HLE_FUNC("nvnBufferSetDebugLabel", nvn_buffer_set_debug_label) {
+    tally(FAM_BUFFER);
+    if (NVN_ONCE())
+        LOG("[nvn] nvnBufferSetDebugLabel(%08x): no-op, as in the reference\n", (unsigned)ARG(0));
+    RET(0u);
+}
+
+// The buffer-builder getters (objects.c:198-201): the guest builder's own words at +8/+0x10/+0x18.
+HLE_FUNC("nvnBufferBuilderGetMemoryPool", nvn_buffer_builder_get_memory_pool) {
+    uint32_t b = ARG(0);
+    uint64_t v = 0u;
+    tally(FAM_BUFFER);
+    if (b != 0u && guest_span(b + 8u, 8u, MHGU_AOT_PERM_R)) {
+        uint32_t lo = LD32(b + 8u), hi = LD32(b + 12u);
+        v = (uint64_t)hi << 32 | (uint64_t)lo;
+    }
+    RET64(v);
+}
+
+HLE_FUNC("nvnBufferBuilderGetMemoryOffset", nvn_buffer_builder_get_memory_offset) {
+    uint32_t b = ARG(0);
+    uint64_t v = 0u;
+    tally(FAM_BUFFER);
+    if (b != 0u && guest_span(b + 0x10u, 8u, MHGU_AOT_PERM_R)) {
+        uint32_t lo = LD32(b + 0x10u), hi = LD32(b + 0x14u);
+        v = (uint64_t)hi << 32 | (uint64_t)lo;
+    }
+    RET64(v);
+}
+
+HLE_FUNC("nvnBufferBuilderGetSize", nvn_buffer_builder_get_size) {
+    uint32_t b = ARG(0);
+    uint64_t v = 0u;
+    tally(FAM_BUFFER);
+    if (b != 0u && guest_span(b + 0x18u, 8u, MHGU_AOT_PERM_R)) {
+        uint32_t lo = LD32(b + 0x18u), hi = LD32(b + 0x1Cu);
+        v = (uint64_t)hi << 32 | (uint64_t)lo;
+    }
+    RET64(v);
+}
+
 HLE_FUNC("nvnBufferFinalize", nvn_buffer_finalize) {
     uint32_t guest = ARG(0);
     NvnBuffer *buf = guest ? buf_of(LD32(guest)) : NULL;
@@ -3450,6 +3864,336 @@ HLE_FUNC("nvnTextureBuilderSetStorage", nvn_texture_builder_set_storage) {
     RET(0u);
 }
 
+// nvnTextureBuilderSetStride: the reference writes the low word of the 64-bit stride field at +0x30
+// (TextureBuilderSetStride is a 32-bit-style API in this build; +0x34 keeps the zero the reference's
+// TB(uint64_t) store leaves).  Without it, a linear (flags bit 4 / target 10) builder kept stride 0
+// and GetStorageSize multiplied by zero, which told the game its texture needed no storage.
+HLE_FUNC("nvnTextureBuilderSetStride", nvn_texture_builder_set_stride) {
+    uint32_t b = ARG(0), stride = ARG(1);
+    uint64_t end = (uint64_t)b + 0x38u;
+    tally(FAM_TEXTURE);
+    if (end > MHGU_AOT_GUEST_LIMIT || end > (uint64_t)UINT32_MAX + 1u ||
+        b == 0u || !guest_span(b + 0x30u, 8u, MHGU_AOT_PERM_W)) {
+        RET(0u);
+        return;
+    }
+    ST32(b + 0x30u, stride);
+    ST32(b + 0x34u, 0u);
+    if (NVN_ONCE()) LOG("[nvn] nvnTextureBuilderSetStride(%08x, %u)\n", (unsigned)b, (unsigned)stride);
+    RET(0u);
+}
+
+// nvnTextureBuilderSetPackagedTextureData/Layout and SetGLTextureName (objects.c:255-257): the packaged
+// data word at +0x48, the packaged layout as a 64-bit guest read when the pointer is non-null (0
+// otherwise), and the GL name at +0x58.  A packaged texture is a resource path this port does not
+// consume (the texel capture path is WriteTexels), but the builder's guest state is still kept whole,
+// so a later Get* answers exactly what the game stored.
+HLE_FUNC("nvnTextureBuilderSetPackagedTextureData", nvn_texture_builder_set_packaged_texture_data) {
+    uint32_t b = ARG(0), data = ARG(1);
+    uint64_t end = (uint64_t)b + 0x50u;
+    tally(FAM_TEXTURE);
+    if (end > MHGU_AOT_GUEST_LIMIT || end > (uint64_t)UINT32_MAX + 1u ||
+        b == 0u || !guest_span(b + 0x48u, 8u, MHGU_AOT_PERM_W)) {
+        RET(0u);
+        return;
+    }
+    ST32(b + 0x48u, data);
+    ST32(b + 0x4Cu, 0u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnTextureBuilderSetPackagedTextureLayout", nvn_texture_builder_set_packaged_texture_layout) {
+    uint32_t b = ARG(0), layout = ARG(1);
+    uint64_t end = (uint64_t)b + 0x58u;
+    uint32_t lo = 0u, hi = 0u;
+    tally(FAM_TEXTURE);
+    if (end > MHGU_AOT_GUEST_LIMIT || end > (uint64_t)UINT32_MAX + 1u ||
+        b == 0u || !guest_span(b + 0x50u, 8u, MHGU_AOT_PERM_W)) {
+        RET(0u);
+        return;
+    }
+    if (layout != 0u && guest_span(layout, 8u, MHGU_AOT_PERM_R)) {
+        lo = LD32(layout);
+        hi = LD32(layout + 4u);
+    }
+    ST32(b + 0x50u, lo);
+    ST32(b + 0x54u, hi);
+    RET(0u);
+}
+
+HLE_FUNC("nvnTextureBuilderSetGLTextureName", nvn_texture_builder_set_gl_texture_name) {
+    uint32_t b = ARG(0), name = ARG(1);
+    uint64_t end = (uint64_t)b + 0x5Cu;
+    tally(FAM_TEXTURE);
+    if (end > MHGU_AOT_GUEST_LIMIT || end > (uint64_t)UINT32_MAX + 1u ||
+        b == 0u || !guest_span(b + 0x58u, 4u, MHGU_AOT_PERM_W)) {
+        RET(0u);
+        return;
+    }
+    ST32(b + 0x58u, name);
+    RET(0u);
+}
+
+// The texture-builder getters the game resolves by name (objects.c:259-289): each answers the guest
+// builder's own word (or the reference's fixed zeros for SparseTileLayout and ZCullStorageSize).  The
+// getters whose reference body is a stub answer are already served by the shared stub; these are the
+// ones with a real read in the reference.
+HLE_FUNC("nvnTextureBuilderGetFlags", nvn_texture_builder_get_flags) {
+    uint32_t b = ARG(0), v = 0u;
+    tally(FAM_TEXTURE);
+    if (b != 0u && guest_span(b + 8u, 4u, MHGU_AOT_PERM_R)) v = LD32(b + 8u);
+    RET(v);
+}
+
+HLE_FUNC("nvnTextureBuilderGetTarget", nvn_texture_builder_get_target) {
+    uint32_t b = ARG(0), v = 0u;
+    tally(FAM_TEXTURE);
+    if (b != 0u && guest_span(b + 0xCu, 4u, MHGU_AOT_PERM_R)) v = LD32(b + 0xCu);
+    RET(v);
+}
+
+HLE_FUNC("nvnTextureBuilderGetWidth", nvn_texture_builder_get_width) {
+    uint32_t b = ARG(0), v = 0u;
+    tally(FAM_TEXTURE);
+    if (b != 0u && guest_span(b + 0x10u, 4u, MHGU_AOT_PERM_R)) v = LD32(b + 0x10u);
+    RET(v);
+}
+
+HLE_FUNC("nvnTextureBuilderGetHeight", nvn_texture_builder_get_height) {
+    uint32_t b = ARG(0), v = 0u;
+    tally(FAM_TEXTURE);
+    if (b != 0u && guest_span(b + 0x14u, 4u, MHGU_AOT_PERM_R)) v = LD32(b + 0x14u);
+    RET(v);
+}
+
+HLE_FUNC("nvnTextureBuilderGetDepth", nvn_texture_builder_get_depth) {
+    uint32_t b = ARG(0), v = 0u;
+    tally(FAM_TEXTURE);
+    if (b != 0u && guest_span(b + 0x18u, 4u, MHGU_AOT_PERM_R)) v = LD32(b + 0x18u);
+    RET(v);
+}
+
+HLE_FUNC("nvnTextureBuilderGetLevels", nvn_texture_builder_get_levels) {
+    uint32_t b = ARG(0), v = 0u;
+    tally(FAM_TEXTURE);
+    if (b != 0u && guest_span(b + 0x1Cu, 4u, MHGU_AOT_PERM_R)) v = LD32(b + 0x1Cu);
+    RET(v);
+}
+
+HLE_FUNC("nvnTextureBuilderGetFormat", nvn_texture_builder_get_format) {
+    uint32_t b = ARG(0), v = 0u;
+    tally(FAM_TEXTURE);
+    if (b != 0u && guest_span(b + 0x20u, 4u, MHGU_AOT_PERM_R)) v = LD32(b + 0x20u);
+    RET(v);
+}
+
+HLE_FUNC("nvnTextureBuilderGetSamples", nvn_texture_builder_get_samples) {
+    uint32_t b = ARG(0), v = 0u;
+    tally(FAM_TEXTURE);
+    if (b != 0u && guest_span(b + 0x24u, 4u, MHGU_AOT_PERM_R)) v = LD32(b + 0x24u);
+    RET(v);
+}
+
+// uint64_t nvnTextureBuilderGetStride(const NVNtextureBuilder *): the reference RETs the 64-bit word at
+// +0x30.
+HLE_FUNC("nvnTextureBuilderGetStride", nvn_texture_builder_get_stride) {
+    uint32_t b = ARG(0);
+    uint64_t v = 0u;
+    tally(FAM_TEXTURE);
+    if (b != 0u && guest_span(b + 0x30u, 8u, MHGU_AOT_PERM_R)) {
+        uint32_t lo = LD32(b + 0x30u), hi = LD32(b + 0x34u);
+        v = (uint64_t)hi << 32 | (uint64_t)lo;
+    }
+    RET64(v);
+}
+
+HLE_FUNC("nvnTextureBuilderGetPackagedTextureData", nvn_texture_builder_get_packaged_texture_data) {
+    uint32_t b = ARG(0);
+    uint64_t v = 0u;
+    tally(FAM_TEXTURE);
+    if (b != 0u && guest_span(b + 0x48u, 8u, MHGU_AOT_PERM_R)) {
+        uint32_t lo = LD32(b + 0x48u), hi = LD32(b + 0x4Cu);
+        v = (uint64_t)hi << 32 | (uint64_t)lo;
+    }
+    RET64(v);
+}
+
+HLE_FUNC("nvnTextureBuilderGetGLTextureName", nvn_texture_builder_get_gl_texture_name) {
+    uint32_t b = ARG(0), v = 0u;
+    tally(FAM_TEXTURE);
+    if (b != 0u && guest_span(b + 0x58u, 4u, MHGU_AOT_PERM_R)) v = LD32(b + 0x58u);
+    RET(v);
+}
+
+// The reference's fixed zeros (objects.c:285-286): StorageClass, SparseTileLayout, ZCullStorageSize.
+// GetMemoryPool/GetMemoryOffset answer the guest builder's own words at +0x38/+0x40 (objects.c:289-290).
+HLE_FUNC("nvnTextureBuilderGetStorageClass", nvn_texture_builder_get_storage_class) {
+    tally(FAM_TEXTURE);
+    RET(0u);
+}
+
+HLE_FUNC("nvnTextureBuilderGetSparseTileLayout", nvn_texture_builder_get_sparse_tile_layout) {
+    tally(FAM_TEXTURE);
+    RET(0u);
+}
+
+HLE_FUNC("nvnTextureBuilderGetZCullStorageSize", nvn_texture_builder_get_zcull_storage_size) {
+    tally(FAM_TEXTURE);
+    RET(0u);
+}
+
+HLE_FUNC("nvnTextureBuilderGetMemoryPool", nvn_texture_builder_get_memory_pool) {
+    uint32_t b = ARG(0);
+    uint64_t v = 0u;
+    tally(FAM_TEXTURE);
+    if (b != 0u && guest_span(b + 0x38u, 8u, MHGU_AOT_PERM_R)) {
+        uint32_t lo = LD32(b + 0x38u), hi = LD32(b + 0x3Cu);
+        v = (uint64_t)hi << 32 | (uint64_t)lo;
+    }
+    RET64(v);
+}
+
+HLE_FUNC("nvnTextureBuilderGetMemoryOffset", nvn_texture_builder_get_memory_offset) {
+    uint32_t b = ARG(0);
+    uint64_t v = 0u;
+    tally(FAM_TEXTURE);
+    if (b != 0u && guest_span(b + 0x40u, 8u, MHGU_AOT_PERM_R)) {
+        uint32_t lo = LD32(b + 0x40u), hi = LD32(b + 0x44u);
+        v = (uint64_t)hi << 32 | (uint64_t)lo;
+    }
+    RET64(v);
+}
+
+// nvnTextureBuilderSetWidth/SetHeight/SetDepth/SetFlags: the reference writes each value verbatim
+// (objects.c TB(uint32_t, off)); Width/Height/Depth additionally need span checks because the log
+// needs to be able to state which field was asked for after a bad builder address.  They were the
+// shared stub in v207, answering 0: the builder then held width 0 and GetStorageSize multiplied by
+// zero.
+HLE_FUNC("nvnTextureBuilderSetWidth", nvn_texture_builder_set_width) {
+    uint32_t b = ARG(0), width = ARG(1);
+    uint64_t end = (uint64_t)b + 0x14u;
+    tally(FAM_TEXTURE);
+    if (end > MHGU_AOT_GUEST_LIMIT || end > (uint64_t)UINT32_MAX + 1u ||
+        b == 0u || !guest_span(b + 0x10u, 4u, MHGU_AOT_PERM_W)) {
+        RET(0u);
+        return;
+    }
+    ST32(b + 0x10u, width);
+    if (NVN_ONCE()) LOG("[nvn] nvnTextureBuilderSetWidth(%08x, %u)\n", (unsigned)b, (unsigned)width);
+    RET(0u);
+}
+
+HLE_FUNC("nvnTextureBuilderSetHeight", nvn_texture_builder_set_height) {
+    uint32_t b = ARG(0), height = ARG(1);
+    uint64_t end = (uint64_t)b + 0x18u;
+    tally(FAM_TEXTURE);
+    if (end > MHGU_AOT_GUEST_LIMIT || end > (uint64_t)UINT32_MAX + 1u ||
+        b == 0u || !guest_span(b + 0x14u, 4u, MHGU_AOT_PERM_W)) {
+        RET(0u);
+        return;
+    }
+    ST32(b + 0x14u, height);
+    if (NVN_ONCE()) LOG("[nvn] nvnTextureBuilderSetHeight(%08x, %u)\n", (unsigned)b, (unsigned)height);
+    RET(0u);
+}
+
+HLE_FUNC("nvnTextureBuilderSetDepth", nvn_texture_builder_set_depth) {
+    uint32_t b = ARG(0), depth = ARG(1);
+    uint64_t end = (uint64_t)b + 0x1Cu;
+    tally(FAM_TEXTURE);
+    if (end > MHGU_AOT_GUEST_LIMIT || end > (uint64_t)UINT32_MAX + 1u ||
+        b == 0u || !guest_span(b + 0x18u, 4u, MHGU_AOT_PERM_W)) {
+        RET(0u);
+        return;
+    }
+    ST32(b + 0x18u, depth);
+    if (NVN_ONCE()) LOG("[nvn] nvnTextureBuilderSetDepth(%08x, %u)\n", (unsigned)b, (unsigned)depth);
+    RET(0u);
+}
+
+HLE_FUNC("nvnTextureBuilderSetFlags", nvn_texture_builder_set_flags) {
+    uint32_t b = ARG(0), flags = ARG(1);
+    uint64_t end = (uint64_t)b + 0xCu;
+    tally(FAM_TEXTURE);
+    if (end > MHGU_AOT_GUEST_LIMIT || end > (uint64_t)UINT32_MAX + 1u ||
+        b == 0u || !guest_span(b + 8u, 4u, MHGU_AOT_PERM_W)) {
+        RET(0u);
+        return;
+    }
+    ST32(b + 8u, flags);
+    if (NVN_ONCE()) LOG("[nvn] nvnTextureBuilderSetFlags(%08x, %#x)\n", (unsigned)b, (unsigned)flags);
+    RET(0u);
+}
+
+// nvnTextureBuilderGetStorageSize: the reference's formula for the linear case is stride * height
+// (builder_storage_size: is_linear -> G(+0x30) * G(+0x14)); a buffer texture (target 10) is
+// width * the format's bytes-per-block.  The block-linear case (a Tegra GOB layout) is NOT computed
+// here: this port's textures are the kinds whose storage the game itself computes the same way, and
+// inventing a block-linear total the port never lays out would be a made-up number.  A block-linear
+// request is refused with 0 and a log line, so it is visible rather than silently plausible.
+HLE_FUNC("nvnTextureBuilderGetStorageSize", nvn_texture_builder_get_storage_size) {
+    uint32_t b = ARG(0);
+    uint32_t flags, target, width, height, format, stride;
+    uint64_t end = (uint64_t)b + 0x44u;
+    const NvnFmt *f;
+    tally(FAM_TEXTURE);
+    if (end > MHGU_AOT_GUEST_LIMIT || end > (uint64_t)UINT32_MAX + 1u ||
+        b == 0u || !guest_span(b, 0x44u, MHGU_AOT_PERM_R)) {
+        RET(0u);
+        return;
+    }
+    flags = LD32(b + 8u);
+    target = LD32(b + 0xCu);
+    width = LD32(b + 0x10u);
+    height = LD32(b + 0x14u);
+    format = LD32(b + 0x20u);
+    stride = LD32(b + 0x30u);
+    if (target == 10u) {
+        f = fmt_of(format);
+        if (f != NULL && width != 0u) {
+            RET((uint64_t)width * (uint64_t)f->bytes);
+        } else {
+            if (NVN_ONCE())
+                LOG("[nvn] nvnTextureBuilderGetStorageSize(%08x): buffer texture fmt %#x is unknown; 0\n",
+                    (unsigned)b, (unsigned)format);
+            RET(0u);
+        }
+        return;
+    }
+    if ((flags & 0x10u) != 0u) {
+        RET((uint64_t)stride * (uint64_t)height);
+        return;
+    }
+    if (NVN_ONCE())
+        LOG("[nvn] nvnTextureBuilderGetStorageSize(%08x): target %u flags %#x is block-linear, which this "
+            "build does not lay out; 0\n", (unsigned)b, (unsigned)target, (unsigned)flags);
+    RET(0u);
+}
+
+// nvnTextureBuilderGetStorageAlignment: the reference answers 32 for linear storage and 512 for the
+// block-linear kind (objects.c is_linear).  The same boundary as GetStorageSize: linear answers the
+// real value; block-linear is stated in the log and answers 0.
+HLE_FUNC("nvnTextureBuilderGetStorageAlignment", nvn_texture_builder_get_storage_alignment) {
+    uint32_t b = ARG(0);
+    uint32_t flags, target;
+    uint64_t end = (uint64_t)b + 0x10u;
+    tally(FAM_TEXTURE);
+    if (end > MHGU_AOT_GUEST_LIMIT || end > (uint64_t)UINT32_MAX + 1u ||
+        b == 0u || !guest_span(b + 8u, 8u, MHGU_AOT_PERM_R)) {
+        RET(0u);
+        return;
+    }
+    flags = LD32(b + 8u);
+    target = LD32(b + 0xCu);
+    if ((flags & 0x10u) != 0u || target == 10u) {
+        RET(32u);
+        return;
+    }
+    if (NVN_ONCE())
+        LOG("[nvn] nvnTextureBuilderGetStorageAlignment(%08x): block-linear storage; 0\n", (unsigned)b);
+    RET(0u);
+}
+
 // void nvnTextureBuilderCreate(NVNtextureBuilder *): not in the reference (kept for the proc-address path).
 HLE_FUNC("nvnTextureBuilderCreate", nvn_texture_builder_create) {
     tally(FAM_TEXTURE);
@@ -3466,6 +4210,7 @@ HLE_FUNC("nvnTextureInitialize", nvn_texture_initialize) {
     uint32_t guest = ARG(0), builder = ARG(1);
     uint32_t flags, target, width, height, depth, levels, format, samples;
     uint32_t pool_guest = 0u, pool_handle = 0u, offset = 0u;
+    uint32_t stride = 0u;
     uint64_t address = 0u, pool_id = 0u;
     uint8_t swizzle[4];
     uint32_t depth_stencil_mode;
@@ -3510,6 +4255,7 @@ HLE_FUNC("nvnTextureInitialize", nvn_texture_initialize) {
     swizzle[2] = (uint8_t)LD8(builder + 0x2Au);
     swizzle[3] = (uint8_t)LD8(builder + 0x2Bu);
     depth_stencil_mode = LD32(builder + 0x2Cu);
+    if (guest_span(builder + 0x30u, 8u, MHGU_AOT_PERM_R)) stride = LD32(builder + 0x30u);
     if (!guest_u32(pool_guest, &pool_handle)) {
         if (first)
             LOG("[nvn] nvnTextureInitialize(%08x): builder names memory-pool object %08x whose +0 word is "
@@ -3568,6 +4314,7 @@ HLE_FUNC("nvnTextureInitialize", nvn_texture_initialize) {
     t->pool_id = pool_id;
     t->offset = offset;
     t->address = address;
+    t->stride = stride;
     memcpy(t->swizzle, swizzle, sizeof t->swizzle);
     t->depth_stencil_mode = depth_stencil_mode;
     pthread_mutex_unlock(&g_lock);
@@ -3912,7 +4659,734 @@ fail:
     RET(0u);
 }
 
-// ---- window ---------------------------------------------------------------------------------------------
+// void nvnTextureWriteTexelsStrided(NVNtexture *, const NVNtextureView *, const NVNtextureRegion *,
+// const void *, ptrdiff_t rowStride): the reference logs 'not implemented' and returns (objects.c:419);
+// this port can do the honest thing instead, because its WriteTexels already captures the linear source
+// row by row -- the strided variant is the same validation with the source row pitch taken from the
+// argument instead of width*bytes.  Rows are copied one at a time (each row a checked read), so a stride
+// that walks outside mapped memory is refused without a partial publish.
+HLE_FUNC("nvnTextureWriteTexelsStrided", nvn_texture_write_texels_strided) {
+    uint32_t texture_guest = ARG(0), view_guest = ARG(1), region_guest = ARG(2), data_guest = ARG(3);
+    uint32_t row_stride = ARG(4);
+    uint32_t texture_handle = 0u, width = 0u, height = 0u, format = 0u, target = 0u;
+    uint32_t depth = 0u, levels = 0u, samples = 0u, published_handle = 0u;
+    uint64_t texture_id = 0u, row_bytes = 0u, total_bytes = 0u, published_revision = 0u;
+    const NvnFmt *f = NULL;
+    int32_t region[6];
+    uint8_t *staging = NULL;
+    const char *why = NULL;
+    bool first = NVN_ONCE();
+    bool reserved = false, ok = false;
+    NvnTexture *t;
+
+    tally(FAM_TEXTURE);
+    memset(region, 0, sizeof region);
+    if (texture_guest == 0u || !guest_u32(texture_guest, &texture_handle)) {
+        if (first || spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnTextureWriteTexelsStrided(%08x): the object's +0 word is not a readable guest "
+                "4-byte span; no texture touched\n", (unsigned)texture_guest);
+        RET(0u);
+        return;
+    }
+    nvn_queue_lock_submit();
+    pthread_mutex_lock(&g_lock);
+    t = tex_of(texture_handle);
+    if (t == NULL || !t->used || t->guest != texture_guest) {
+        pthread_mutex_unlock(&g_lock);
+        nvn_queue_unlock_submit();
+        if (first || spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnTextureWriteTexelsStrided(%08x): no live texture handle there; no texture touched\n",
+                (unsigned)texture_guest);
+        RET(0u);
+        return;
+    }
+    t->cpu_touched = true;
+    if (t->payload_write_active) {
+        pthread_mutex_unlock(&g_lock);
+        nvn_queue_unlock_submit();
+        if (first || spend(&g_tex_write_refused, 8u))
+            LOG("[nvn] nvnTextureWriteTexelsStrided(%08x): another write is still staging for texture %u; "
+                "refusing this one, payload stays invalid\n", (unsigned)texture_guest,
+                (unsigned)t->handle);
+        RET(0u);
+        return;
+    }
+    texture_id = t->id;
+    width = t->width;
+    height = t->height;
+    format = t->format;
+    target = t->target;
+    depth = t->depth;
+    levels = t->levels;
+    samples = t->samples;
+    t->payload_valid = false;
+    t->upload_revision = 0u;
+    t->payload_write_active = true;
+    pthread_mutex_unlock(&g_lock);
+
+    if (view_guest != 0u) { why = "non-NULL view"; goto fail2; }
+    if (target != 1u) { why = "target is not the reference's 2D value 1"; goto fail2; }
+    if (depth != 1u || levels != 1u || samples > 1u) {
+        why = "depth/levels not 1 or samples > 1 (MSAA)";
+        goto fail2;
+    }
+    if (width == 0u || height == 0u) { why = "zero-width/height texture"; goto fail2; }
+    f = fmt_of(format);
+    if (f == NULL || f->bw != 1u || f->bh != 1u || !texel_write_format_supported(format)) {
+        why = "format is not one of the supported linear R8/RG8/RGBA8/BGRA8 ids";
+        goto fail2;
+    }
+    if (!guest_span(region_guest, 24u, MHGU_AOT_PERM_R) ||
+        mhgu_aot_read(region_guest, 24u, region).status != MHGU_AOT_OK) {
+        why = "region is not a readable 24-byte guest span";
+        goto fail2;
+    }
+    if (region[0] != 0 || region[1] != 0 || region[2] != 0 || region[5] != 1 || region[3] < 0 ||
+        region[4] < 0 || (uint32_t)region[3] != width || (uint32_t)region[4] != height) {
+        why = "region is not the full level 0 (origin 0,0,0, width x height x 1)";
+        goto fail2;
+    }
+    row_bytes = (uint64_t)width * (uint64_t)f->bytes;
+    if (row_stride == 0u || row_stride < row_bytes) {
+        why = "row stride is zero or narrower than a full row";
+        goto fail2;
+    }
+    if (row_stride != 0u && (uint64_t)row_stride * (uint64_t)height > MHGU_AOT_GUEST_LIMIT) {
+        why = "row stride * height leaves the guest space";
+        goto fail2;
+    }
+    total_bytes = row_bytes * (uint64_t)height;
+    if (total_bytes == 0u || total_bytes > NVN_TEX_PAYLOAD_MAX_BYTES) {
+        why = "payload is empty or larger than the 16 MiB per-texture cap";
+        goto fail2;
+    }
+    if (data_guest == 0u) { why = "null source"; goto fail2; }
+    {
+        uint64_t src_end = (uint64_t)data_guest + (uint64_t)row_stride * (uint64_t)height;
+        if (src_end > MHGU_AOT_GUEST_LIMIT || src_end > (uint64_t)UINT32_MAX + 1u) {
+            why = "source rows walk outside the guest space";
+            goto fail2;
+        }
+    }
+    pthread_mutex_lock(&g_lock);
+    reserved = texture_payload_budget_reserve_locked(total_bytes);
+    pthread_mutex_unlock(&g_lock);
+    if (!reserved) { why = "global 64 MiB payload budget would be exceeded"; goto fail2; }
+    staging = malloc((size_t)total_bytes);
+    if (staging == NULL) { why = "staging malloc failed"; goto fail2; }
+    {
+        uint32_t y;
+        for (y = 0u; y < height; y++) {
+            uint32_t src = data_guest + y * row_stride;
+            if (mhgu_aot_read(src, (uint32_t)row_bytes, staging + (size_t)(y * row_bytes)).status !=
+                MHGU_AOT_OK) {
+                why = "a source row read failed";
+                goto fail2;
+            }
+        }
+    }
+    pthread_mutex_lock(&g_lock);
+    t = tex_of(texture_handle);
+    if (t != NULL && t->used && t->guest == texture_guest && t->id == texture_id &&
+        t->target == target && t->width == width && t->height == height && t->depth == depth &&
+        t->levels == levels && t->samples == samples && t->format == format &&
+        texture_parent_live_locked(t, NULL)) {
+        if (g_next_upload_revision == UINT64_MAX) {
+            why = "upload revision counter exhausted";
+        } else {
+            texture_payload_free_locked(t);
+            t->payload = staging;
+            t->payload_bytes = total_bytes;
+            t->payload_rowstride = (uint32_t)row_bytes;
+            t->payload_valid = true;
+            t->payload_write_active = false;
+            t->upload_revision = g_next_upload_revision++;
+            published_handle = t->handle;
+            published_revision = t->upload_revision;
+            staging = NULL;
+            reserved = false;
+            ok = true;
+        }
+    } else {
+        why = "texture or parent changed while staging";
+    }
+    if (!ok && t != NULL && t->used && t->guest == texture_guest && t->id == texture_id) {
+        t->payload_valid = false;
+        t->upload_revision = 0u;
+        t->payload_write_active = false;
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (!ok) goto fail2;
+    nvn_queue_unlock_submit();
+    if (first)
+        LOG("[nvn] nvnTextureWriteTexelsStrided(%08x, region %08x, data %08x, stride %u): captured texture %u "
+            "(debug id %llu) fmt %#x %ux%u, %llu bytes, upload revision %llu (row-by-row capture; the "
+            "reference refuses this call, this port can honour it)\n", (unsigned)texture_guest,
+            (unsigned)region_guest, (unsigned)data_guest, (unsigned)row_stride, (unsigned)published_handle,
+            (unsigned long long)texture_id, (unsigned)format, (unsigned)width, (unsigned)height,
+            (unsigned long long)total_bytes, (unsigned long long)published_revision);
+    RET(0u);
+    return;
+
+fail2:
+    pthread_mutex_lock(&g_lock);
+    t = tex_of(texture_handle);
+    if (t != NULL && t->used && t->guest == texture_guest && t->id == texture_id) {
+        t->payload_valid = false;
+        t->upload_revision = 0u;
+        t->payload_write_active = false;
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (staging != NULL) free(staging);
+    if (reserved) {
+        pthread_mutex_lock(&g_lock);
+        texture_payload_budget_release_locked(total_bytes);
+        pthread_mutex_unlock(&g_lock);
+    }
+    nvn_queue_unlock_submit();
+    if (first || spend(&g_tex_write_refused, 8u))
+        LOG("[nvn] nvnTextureWriteTexelsStrided(%08x, region %08x, data %08x, stride %u): refused (%s); "
+            "texture %u payload is invalid until a supported write succeeds\n", (unsigned)texture_guest,
+            (unsigned)region_guest, (unsigned)data_guest, (unsigned)row_stride,
+            why != NULL ? why : "unknown", (unsigned)texture_handle);
+    RET(0u);
+}
+
+// void nvnTextureReadTexels / nvnTextureReadTexelsStrided(const NVNtexture *, const NVNtextureView *,
+// const NVNtextureRegion *, void *[, ptrdiff_t]): the reference copies out of the guest storage it
+// swizzled into (objects.c:426 read_texels).  This port never wrote the guest block-linear storage, so
+// the provable equivalent is the captured payload: a read-back of exactly the bytes a WriteTexels here
+// accepted, honoured for the full level-0 region.  A texture with no valid payload is refused and
+// logged rather than answering bytes this port cannot vouch for (reading the pool's guest words would
+// be fabricated pixels: their block-linear layout was never built here).
+HLE_FUNC("nvnTextureReadTexels", nvn_texture_read_texels) {
+    uint32_t texture_guest = ARG(0), view_guest = ARG(1), region_guest = ARG(2), data_guest = ARG(3);
+    uint64_t id = 0u;
+    uint32_t handle = 0u, width = 0u, height = 0u;
+    const uint8_t *payload = NULL;
+    uint64_t bytes = 0u;
+    int32_t region[6];
+    bool first = NVN_ONCE();
+
+    tally(FAM_TEXTURE);
+    memset(region, 0, sizeof region);
+    if (!guest_u32(texture_guest, &handle)) {
+        if (first || spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnTextureReadTexels(%08x): the object's +0 word is not a readable guest 4-byte span\n",
+                (unsigned)texture_guest);
+        RET(0u);
+        return;
+    }
+    pthread_mutex_lock(&g_lock);
+    {
+        NvnTexture *t = tex_of(handle);
+        if (t != NULL && t->used && t->guest == texture_guest) {
+            id = t->id;
+            width = t->width;
+            height = t->height;
+            if (t->payload_valid) {
+                payload = t->payload;
+                bytes = t->payload_bytes;
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (payload == NULL) {
+        if (first || spend(&g_tex_write_refused, 8u))
+            LOG("[nvn] nvnTextureReadTexels(%08x): no captured payload to read back (this port never wrote "
+                "the guest block-linear storage); refused\n", (unsigned)texture_guest);
+        RET(0u);
+        return;
+    }
+    if (view_guest != 0u || !guest_span(region_guest, 24u, MHGU_AOT_PERM_R) ||
+        mhgu_aot_read(region_guest, 24u, region).status != MHGU_AOT_OK ||
+        region[0] != 0 || region[1] != 0 || region[2] != 0 || region[5] != 1 ||
+        (uint32_t)region[3] != width || (uint32_t)region[4] != height) {
+        if (first)
+            LOG("[nvn] nvnTextureReadTexels(%08x): only a full level-0 region with a NULL view is supported\n",
+                (unsigned)texture_guest);
+        RET(0u);
+        return;
+    }
+    if (data_guest != 0u && guest_span(data_guest, (uint32_t)bytes, MHGU_AOT_PERM_W) &&
+        mhgu_aot_write(data_guest, (uint32_t)bytes, (void *)payload).status == MHGU_AOT_OK) {
+        if (first)
+            LOG("[nvn] nvnTextureReadTexels(%08x, data %08x): read back %llu captured bytes of texture %u "
+                "(debug id %llu)\n", (unsigned)texture_guest, (unsigned)data_guest,
+                (unsigned long long)bytes, (unsigned)handle, (unsigned long long)id);
+    }
+    RET(0u);
+}
+
+HLE_FUNC("nvnTextureReadTexelsStrided", nvn_texture_read_texels_strided) {
+    uint32_t texture_guest = ARG(0), view_guest = ARG(1), region_guest = ARG(2), data_guest = ARG(3);
+    uint32_t out_stride = ARG(4);
+    uint64_t id = 0u;
+    uint32_t handle = 0u, width = 0u, height = 0u;
+    const uint8_t *payload = NULL;
+    uint64_t bytes = 0u;
+    uint32_t row_bytes = 0u;
+    int32_t region[6];
+    bool first = NVN_ONCE();
+
+    tally(FAM_TEXTURE);
+    memset(region, 0, sizeof region);
+    if (!guest_u32(texture_guest, &handle)) {
+        if (first || spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnTextureReadTexelsStrided(%08x): the object's +0 word is not a readable guest 4-byte "
+                "span\n", (unsigned)texture_guest);
+        RET(0u);
+        return;
+    }
+    pthread_mutex_lock(&g_lock);
+    {
+        NvnTexture *t = tex_of(handle);
+        if (t != NULL && t->used && t->guest == texture_guest) {
+            id = t->id;
+            width = t->width;
+            height = t->height;
+            row_bytes = t->payload_rowstride;
+            if (t->payload_valid) {
+                payload = t->payload;
+                bytes = t->payload_bytes;
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (payload == NULL) {
+        if (first || spend(&g_tex_write_refused, 8u))
+            LOG("[nvn] nvnTextureReadTexelsStrided(%08x): no captured payload to read back; refused\n",
+                (unsigned)texture_guest);
+        RET(0u);
+        return;
+    }
+    if (view_guest != 0u || !guest_span(region_guest, 24u, MHGU_AOT_PERM_R) ||
+        mhgu_aot_read(region_guest, 24u, region).status != MHGU_AOT_OK ||
+        region[0] != 0 || region[1] != 0 || region[2] != 0 || region[5] != 1 ||
+        (uint32_t)region[3] != width || (uint32_t)region[4] != height) {
+        if (first)
+            LOG("[nvn] nvnTextureReadTexelsStrided(%08x): only a full level-0 region with a NULL view is "
+                "supported\n", (unsigned)texture_guest);
+        RET(0u);
+        return;
+    }
+    if (out_stride == 0u || out_stride < row_bytes) {
+        if (first)
+            LOG("[nvn] nvnTextureReadTexelsStrided(%08x): output stride %u is narrower than a row (%u)\n",
+                (unsigned)texture_guest, (unsigned)out_stride, (unsigned)row_bytes);
+        RET(0u);
+        return;
+    }
+    {
+        uint64_t dst_end = (uint64_t)data_guest + (uint64_t)out_stride * (uint64_t)height;
+        if (data_guest == 0u || dst_end > MHGU_AOT_GUEST_LIMIT || dst_end > (uint64_t)UINT32_MAX + 1u) {
+            RET(0u);
+            return;
+        }
+    }
+    {
+        uint32_t y;
+        bool all = true;
+        for (y = 0u; y < height; y++) {
+            uint32_t dst = data_guest + y * out_stride;
+            if (mhgu_aot_write(dst, row_bytes,
+                               (const void *)(payload + (size_t)(y * row_bytes))).status != MHGU_AOT_OK) {
+                all = false;
+                break;
+            }
+        }
+        if (first)
+            LOG("[nvn] nvnTextureReadTexelsStrided(%08x, data %08x, stride %u): read back %u rows of texture "
+                "%u (debug id %llu)%s\n", (unsigned)texture_guest, (unsigned)data_guest,
+                (unsigned)out_stride, (unsigned)height, (unsigned)handle, (unsigned long long)id,
+                all ? "" : " (a row write failed)");
+    }
+    (void)bytes;
+    RET(0u);
+}
+
+// size_t nvnTextureGetStorageSize(const NVNtexture *): the reference computes the Tegra layout's total
+// (objects.c:373).  This port lays out no Tegra layout; the provable equivalents are the record's own
+// linear arithmetic -- stride * height when the texture is linear (flags bit 4), exactly the builder
+// formula -- and a refusal (0, logged) for block-linear storage, whose byte total this port cannot
+// state without inventing a GOB layout.
+HLE_FUNC("nvnTextureGetStorageSize", nvn_texture_get_storage_size) {
+    uint32_t guest = ARG(0);
+    NvnTexture *t = guest ? tex_of(LD32(guest)) : NULL;
+    uint32_t flags = 0u, stride = 0u, height = 0u;
+    uint64_t v = 0u;
+    bool first = NVN_ONCE();
+
+    tally(FAM_TEXTURE);
+    pthread_mutex_lock(&g_lock);
+    if (t != NULL && t->used && t->guest == guest) {
+        flags = t->flags;
+        stride = t->stride;
+        height = t->height;
+    }
+    pthread_mutex_unlock(&g_lock);
+    if ((flags & 0x10u) != 0u && stride != 0u) {
+        v = (uint64_t)stride * (uint64_t)height;
+    } else if (first) {
+        LOG("[nvn] nvnTextureGetStorageSize(%08x): linear-with-stride storage only; 0\n", (unsigned)guest);
+    }
+    RET(v);
+}
+
+HLE_FUNC("nvnTextureSetDebugLabel", nvn_texture_set_debug_label) {
+    tally(FAM_TEXTURE);
+    if (NVN_ONCE())
+        LOG("[nvn] nvnTextureSetDebugLabel(%08x): no-op (no debug walk reads it back)\n", (unsigned)ARG(0));
+    RET(0u);
+}
+
+// ---- texture getters (the record is the authority; every value below is one this file stored at
+// Initialize) and texture views (the reference's 0x1C-byte guest struct: setmask@0, levels@4/@6 (u16 pair),
+// layers@8/@10, format@12, swizzle@16..19, depth-stencil mode@20, target@24).  The reference's own answers
+// are followed verbatim, including its zeros: nvnTextureGetMemoryPool answers 0 (objects.c:371) and
+// GetViewOffset/GetStorageClass/GetRawStorageClass/GetSparseTileLayout/GetZCullStorageSize answer 0
+// (objects.c:372-379), so those zeros are the reference's behaviour, not a stub's.
+HLE_FUNC("nvnTextureGetFlags", nvn_texture_get_flags) {
+    uint32_t guest = ARG(0), v = 0u;
+    NvnTexture *t = guest ? tex_of(LD32(guest)) : NULL;
+    tally(FAM_TEXTURE);
+    pthread_mutex_lock(&g_lock);
+    if (t != NULL && t->used && t->guest == guest) v = t->flags;
+    pthread_mutex_unlock(&g_lock);
+    RET(v);
+}
+
+HLE_FUNC("nvnTextureGetTarget", nvn_texture_get_target) {
+    uint32_t guest = ARG(0), v = 0u;
+    NvnTexture *t = guest ? tex_of(LD32(guest)) : NULL;
+    tally(FAM_TEXTURE);
+    pthread_mutex_lock(&g_lock);
+    if (t != NULL && t->used && t->guest == guest) v = t->target;
+    pthread_mutex_unlock(&g_lock);
+    RET(v);
+}
+
+HLE_FUNC("nvnTextureGetWidth", nvn_texture_get_width) {
+    uint32_t guest = ARG(0), v = 0u;
+    NvnTexture *t = guest ? tex_of(LD32(guest)) : NULL;
+    tally(FAM_TEXTURE);
+    pthread_mutex_lock(&g_lock);
+    if (t != NULL && t->used && t->guest == guest) v = t->width;
+    pthread_mutex_unlock(&g_lock);
+    RET(v);
+}
+
+HLE_FUNC("nvnTextureGetHeight", nvn_texture_get_height) {
+    uint32_t guest = ARG(0), v = 0u;
+    NvnTexture *t = guest ? tex_of(LD32(guest)) : NULL;
+    tally(FAM_TEXTURE);
+    pthread_mutex_lock(&g_lock);
+    if (t != NULL && t->used && t->guest == guest) v = t->height;
+    pthread_mutex_unlock(&g_lock);
+    RET(v);
+}
+
+HLE_FUNC("nvnTextureGetDepth", nvn_texture_get_depth) {
+    uint32_t guest = ARG(0), v = 0u;
+    NvnTexture *t = guest ? tex_of(LD32(guest)) : NULL;
+    tally(FAM_TEXTURE);
+    pthread_mutex_lock(&g_lock);
+    if (t != NULL && t->used && t->guest == guest) v = t->depth;
+    pthread_mutex_unlock(&g_lock);
+    RET(v);
+}
+
+HLE_FUNC("nvnTextureGetLevels", nvn_texture_get_levels) {
+    uint32_t guest = ARG(0), v = 0u;
+    NvnTexture *t = guest ? tex_of(LD32(guest)) : NULL;
+    tally(FAM_TEXTURE);
+    pthread_mutex_lock(&g_lock);
+    if (t != NULL && t->used && t->guest == guest) v = t->levels;
+    pthread_mutex_unlock(&g_lock);
+    RET(v);
+}
+
+HLE_FUNC("nvnTextureGetFormat", nvn_texture_get_format) {
+    uint32_t guest = ARG(0), v = 0u;
+    NvnTexture *t = guest ? tex_of(LD32(guest)) : NULL;
+    tally(FAM_TEXTURE);
+    pthread_mutex_lock(&g_lock);
+    if (t != NULL && t->used && t->guest == guest) v = t->format;
+    pthread_mutex_unlock(&g_lock);
+    RET(v);
+}
+
+HLE_FUNC("nvnTextureGetSamples", nvn_texture_get_samples) {
+    uint32_t guest = ARG(0), v = 0u;
+    NvnTexture *t = guest ? tex_of(LD32(guest)) : NULL;
+    tally(FAM_TEXTURE);
+    pthread_mutex_lock(&g_lock);
+    if (t != NULL && t->used && t->guest == guest) v = t->samples;
+    pthread_mutex_unlock(&g_lock);
+    RET(v);
+}
+
+HLE_FUNC("nvnTextureGetStride", nvn_texture_get_stride) {
+    uint32_t guest = ARG(0), v = 0u;
+    NvnTexture *t = guest ? tex_of(LD32(guest)) : NULL;
+    tally(FAM_TEXTURE);
+    pthread_mutex_lock(&g_lock);
+    if (t != NULL && t->used && t->guest == guest) v = t->stride;
+    pthread_mutex_unlock(&g_lock);
+    if (NVN_ONCE())
+        LOG("[nvn] nvnTextureGetStride(%08x) -> %u\n", (unsigned)guest, (unsigned)v);
+    RET(v);
+}
+
+// NVNtextureAddress nvnTextureGetTextureAddress(const NVNtexture *): 64-bit, so RET64 of the record's address.
+HLE_FUNC("nvnTextureGetTextureAddress", nvn_texture_get_texture_address) {
+    uint32_t guest = ARG(0);
+    uint64_t v = 0u;
+    NvnTexture *t = guest ? tex_of(LD32(guest)) : NULL;
+    tally(FAM_TEXTURE);
+    pthread_mutex_lock(&g_lock);
+    if (t != NULL && t->used && t->guest == guest) v = t->address;
+    pthread_mutex_unlock(&g_lock);
+    if (NVN_ONCE())
+        LOG("[nvn] nvnTextureGetTextureAddress(%08x) -> %08llx\n", (unsigned)guest,
+            (unsigned long long)v);
+    RET64(v);
+}
+
+HLE_FUNC("nvnTextureGetMemoryPool", nvn_texture_get_memory_pool) {
+    // The reference answers 0 here (objects.c:371): it does not hand the pool back either.
+    tally(FAM_TEXTURE);
+    RET(0u);
+}
+
+HLE_FUNC("nvnTextureGetMemoryOffset", nvn_texture_get_memory_offset) {
+    uint32_t guest = ARG(0), v = 0u;
+    NvnTexture *t = guest ? tex_of(LD32(guest)) : NULL;
+    tally(FAM_TEXTURE);
+    pthread_mutex_lock(&g_lock);
+    if (t != NULL && t->used && t->guest == guest) v = t->offset;
+    pthread_mutex_unlock(&g_lock);
+    RET(v);
+}
+
+// uint64_t nvnTextureGetDebugID(const NVNtexture *): the record's lifetime id, as the reference answers its
+// debug_id (objects.c:374).
+HLE_FUNC("nvnTextureGetDebugID", nvn_texture_get_debug_id) {
+    uint32_t guest = ARG(0);
+    uint64_t v = 0u;
+    NvnTexture *t = guest ? tex_of(LD32(guest)) : NULL;
+    tally(FAM_TEXTURE);
+    pthread_mutex_lock(&g_lock);
+    if (t != NULL && t->used && t->guest == guest) v = t->id;
+    pthread_mutex_unlock(&g_lock);
+    RET64(v);
+}
+
+// void nvnTextureGetSwizzle(const NVNtexture *, NVNswizzle[4]): four guest out-words.
+// The reference's fixed zeros (objects.c:372-379): ViewOffset, StorageClass, RawStorageClass,
+// SparseTileLayout, ZCullStorageSize.  Each is a real answer the reference gives every caller.
+HLE_FUNC("nvnTextureGetViewOffset", nvn_texture_get_view_offset) { tally(FAM_TEXTURE); RET(0u); }
+HLE_FUNC("nvnTextureGetStorageClass", nvn_texture_get_storage_class) { tally(FAM_TEXTURE); RET(0u); }
+HLE_FUNC("nvnTextureGetRawStorageClass", nvn_texture_get_raw_storage_class) { tally(FAM_TEXTURE); RET(0u); }
+HLE_FUNC("nvnTextureGetSparseTileLayout", nvn_texture_get_sparse_tile_layout) { tally(FAM_TEXTURE); RET(0u); }
+HLE_FUNC("nvnTextureGetZCullStorageSize", nvn_texture_get_zcull_storage_size) { tally(FAM_TEXTURE); RET(0u); }
+
+// NVNboolean nvnTextureCompare(const NVNtexture *, const NVNtexture *): the reference compares the two
+// guest pointers (objects.c:380).
+HLE_FUNC("nvnTextureCompare", nvn_texture_compare) {
+    tally(FAM_TEXTURE);
+    RET(ARG(0) == ARG(1) ? 1u : 0u);
+}
+
+// void nvnTextureFlushTexels / nvnTextureInvalidateTexels: the reference's own bodies are plain no-ops
+// (objects.c:385-386).
+HLE_FUNC("nvnTextureFlushTexels", nvn_texture_flush_texels) {
+    tally(FAM_TEXTURE);
+    if (NVN_ONCE())
+        LOG("[nvn] nvnTextureFlushTexels(%08x, ...): no-op, as in the reference\n", (unsigned)ARG(0));
+    RET(0u);
+}
+
+HLE_FUNC("nvnTextureInvalidateTexels", nvn_texture_invalidate_texels) {
+    tally(FAM_TEXTURE);
+    (void)c;
+    RET(0u);
+}
+
+// ---- texture views: the reference's 0x1C-byte guest struct --------------------------------------------
+HLE_FUNC("nvnTextureViewSetDefaults", nvn_texture_view_set_defaults) {
+    uint32_t v = ARG(0);
+    tally(FAM_TEXTURE);
+    if (v != 0u && guest_span(v, 0x28u, MHGU_AOT_PERM_W)) guest_zero(v, 0x28u);
+    RET(0u);
+}
+
+// SetLevels/SetLayers each OR a bit into setmask@0 and write the u16 min/max pair (objects.c:388-389).
+HLE_FUNC("nvnTextureViewSetLevels", nvn_texture_view_set_levels) {
+    uint32_t v = ARG(0), min = ARG(1), max = ARG(2);
+    tally(FAM_TEXTURE);
+    if (v == 0u || !guest_span(v, 0xCu, MHGU_AOT_PERM_W)) { RET(0u); return; }
+    ST32(v, LD32(v) | 1u);
+    ST16(v + 4u, (uint16_t)min);
+    ST16(v + 6u, (uint16_t)max);
+    RET(0u);
+}
+
+HLE_FUNC("nvnTextureViewSetLayers", nvn_texture_view_set_layers) {
+    uint32_t v = ARG(0), min = ARG(1), max = ARG(2);
+    tally(FAM_TEXTURE);
+    if (v == 0u || !guest_span(v, 0xCu, MHGU_AOT_PERM_W)) { RET(0u); return; }
+    ST32(v, LD32(v) | 2u);
+    ST16(v + 8u, (uint16_t)min);
+    ST16(v + 10u, (uint16_t)max);
+    RET(0u);
+}
+
+HLE_FUNC("nvnTextureViewSetFormat", nvn_texture_view_set_format) {
+    uint32_t v = ARG(0), format = ARG(1);
+    tally(FAM_TEXTURE);
+    if (v == 0u || !guest_span(v, 0x10u, MHGU_AOT_PERM_W)) { RET(0u); return; }
+    ST32(v, LD32(v) | 4u);
+    ST32(v + 0xCu, format);
+    RET(0u);
+}
+
+HLE_FUNC("nvnTextureViewSetSwizzle", nvn_texture_view_set_swizzle) {
+    uint32_t v = ARG(0), r = ARG(1), g = ARG(2), bl = ARG(3), a = STK(0);
+    tally(FAM_TEXTURE);
+    if (v == 0u || !guest_span(v, 0x14u, MHGU_AOT_PERM_W)) { RET(0u); return; }
+    ST32(v, LD32(v) | 8u);
+    ST8(v + 0x10u, (uint8_t)r);
+    ST8(v + 0x11u, (uint8_t)g);
+    ST8(v + 0x12u, (uint8_t)bl);
+    ST8(v + 0x13u, (uint8_t)a);
+    RET(0u);
+}
+
+HLE_FUNC("nvnTextureViewSetDepthStencilMode", nvn_texture_view_set_depth_stencil_mode) {
+    uint32_t v = ARG(0), mode = ARG(1);
+    tally(FAM_TEXTURE);
+    if (v == 0u || !guest_span(v, 0x18u, MHGU_AOT_PERM_W)) { RET(0u); return; }
+    ST32(v, LD32(v) | 16u);
+    ST32(v + 0x14u, mode);
+    RET(0u);
+}
+
+HLE_FUNC("nvnTextureViewSetTarget", nvn_texture_view_set_target) {
+    uint32_t v = ARG(0), target = ARG(1);
+    tally(FAM_TEXTURE);
+    if (v == 0u || !guest_span(v, 0x1Cu, MHGU_AOT_PERM_W)) { RET(0u); return; }
+    ST32(v, LD32(v) | 32u);
+    ST32(v + 0x18u, target);
+    RET(0u);
+}
+
+// The getters mirror the setters: they write the out-words and answer whether the bit is set
+// (objects.c:393-401).
+HLE_FUNC("nvnTextureViewGetLevels", nvn_texture_view_get_levels) {
+    uint32_t v = ARG(0), o0 = ARG(1), o1 = ARG(2);
+    uint32_t mask = 0u, l0 = 0u, l1 = 0u;
+    tally(FAM_TEXTURE);
+    if (v != 0u && guest_span(v, 0x8u, MHGU_AOT_PERM_R)) {
+        mask = LD32(v);
+        l0 = LD16(v + 4u);
+        l1 = LD16(v + 6u);
+    }
+    if (guest_span(o0, 4u, MHGU_AOT_PERM_W) && guest_span(o1, 4u, MHGU_AOT_PERM_W)) {
+        ST32(o0, l0);
+        ST32(o1, l1);
+    }
+    RET(mask & 1u);
+}
+
+HLE_FUNC("nvnTextureViewGetLayers", nvn_texture_view_get_layers) {
+    uint32_t v = ARG(0), o0 = ARG(1), o1 = ARG(2);
+    uint32_t mask = 0u, l0 = 0u, l1 = 0u;
+    tally(FAM_TEXTURE);
+    if (v != 0u && guest_span(v, 0xCu, MHGU_AOT_PERM_R)) {
+        mask = LD32(v);
+        l0 = LD16(v + 8u);
+        l1 = LD16(v + 10u);
+    }
+    if (guest_span(o0, 4u, MHGU_AOT_PERM_W) && guest_span(o1, 4u, MHGU_AOT_PERM_W)) {
+        ST32(o0, l0);
+        ST32(o1, l1);
+    }
+    RET(mask & 2u);
+}
+
+HLE_FUNC("nvnTextureViewGetFormat", nvn_texture_view_get_format) {
+    uint32_t v = ARG(0), o0 = ARG(1);
+    uint32_t mask = 0u, fmt = 0u;
+    tally(FAM_TEXTURE);
+    if (v != 0u && guest_span(v, 0x10u, MHGU_AOT_PERM_R)) {
+        mask = LD32(v);
+        fmt = LD32(v + 0xCu);
+    }
+    if (guest_span(o0, 4u, MHGU_AOT_PERM_W)) ST32(o0, fmt);
+    RET(mask & 4u);
+}
+
+HLE_FUNC("nvnTextureViewGetSwizzle", nvn_texture_view_get_swizzle) {
+    uint32_t v = ARG(0), o0 = ARG(1), o1 = ARG(2), o2 = ARG(3), o3 = STK(0);
+    uint32_t mask = 0u, s[4] = {0u, 0u, 0u, 0u};
+    tally(FAM_TEXTURE);
+    if (v != 0u && guest_span(v, 0x14u, MHGU_AOT_PERM_R)) {
+        mask = LD32(v);
+        s[0] = LD8(v + 0x10u);
+        s[1] = LD8(v + 0x11u);
+        s[2] = LD8(v + 0x12u);
+        s[3] = LD8(v + 0x13u);
+    }
+    if (guest_span(o0, 4u, MHGU_AOT_PERM_W) && guest_span(o1, 4u, MHGU_AOT_PERM_W) &&
+        guest_span(o2, 4u, MHGU_AOT_PERM_W) && guest_span(o3, 4u, MHGU_AOT_PERM_W)) {
+        ST32(o0, s[0]);
+        ST32(o1, s[1]);
+        ST32(o2, s[2]);
+        ST32(o3, s[3]);
+    }
+    RET(mask & 8u);
+}
+
+HLE_FUNC("nvnTextureViewGetDepthStencilMode", nvn_texture_view_get_depth_stencil_mode) {
+    uint32_t v = ARG(0), o0 = ARG(1);
+    uint32_t mask = 0u, mode = 0u;
+    tally(FAM_TEXTURE);
+    if (v != 0u && guest_span(v, 0x18u, MHGU_AOT_PERM_R)) {
+        mask = LD32(v);
+        mode = LD32(v + 0x14u);
+    }
+    if (guest_span(o0, 4u, MHGU_AOT_PERM_W)) ST32(o0, mode);
+    RET(mask & 16u);
+}
+
+HLE_FUNC("nvnTextureViewGetTarget", nvn_texture_view_get_target) {
+    uint32_t v = ARG(0), o0 = ARG(1);
+    uint32_t mask = 0u, target = 0u;
+    tally(FAM_TEXTURE);
+    if (v != 0u && guest_span(v, 0x1Cu, MHGU_AOT_PERM_R)) {
+        mask = LD32(v);
+        target = LD32(v + 0x18u);
+    }
+    if (guest_span(o0, 4u, MHGU_AOT_PERM_W)) ST32(o0, target);
+    RET(mask & 32u);
+}
+
+// NVNboolean nvnTextureViewCompare: the reference compares the 0x1C-byte prefixes (objects.c:402).
+HLE_FUNC("nvnTextureViewCompare", nvn_texture_view_compare) {
+    uint32_t a = ARG(0), b = ARG(1);
+    uint8_t wa[0x1C], wb[0x1C];
+    tally(FAM_TEXTURE);
+    if (!guest_span(a, 0x1Cu, MHGU_AOT_PERM_R) || !guest_span(b, 0x1Cu, MHGU_AOT_PERM_R) ||
+        mhgu_aot_read(a, 0x1Cu, wa).status != MHGU_AOT_OK ||
+        mhgu_aot_read(b, 0x1Cu, wb).status != MHGU_AOT_OK) {
+        RET(0u);
+        return;
+    }
+    RET(memcmp(wa, wb, 0x1C) == 0 ? 1u : 0u);
+}
+
+// ---- window ----------------------------------------------------------------------------------------------
 // Window builder layout, from the reference: device@0 native@8 num@0x10 textures@0x18 interval@0x20 active@0x24.
 HLE_FUNC("nvnWindowBuilderSetDefaults", nvn_window_builder_set_defaults) {
     uint32_t b = ARG(0);
@@ -4602,6 +6076,13 @@ HLE_FUNC("nvnWindowSetPresentInterval", nvn_window_set_present_interval) {
     if (interval != 1u)
         LOG("[nvn] nvnWindowSetPresentInterval(%08x, %u): display supports interval 1 only\n",
             (unsigned)guest, (unsigned)interval);
+    RET(0u);
+}
+
+HLE_FUNC("nvnWindowSetDebugLabel", nvn_window_set_debug_label) {
+    tally(FAM_WINDOW);
+    if (NVN_ONCE())
+        LOG("[nvn] nvnWindowSetDebugLabel(%08x): no-op, as in the reference\n", (unsigned)ARG(0));
     RET(0u);
 }
 
@@ -5397,6 +6878,36 @@ HLE_FUNC("nvnQueueFinish", nvn_queue_finish) {
 // NVNerror nvnQueueGetError(NVNqueue *): only a valid queue with no submission, a decoded empty submission, or a
 // proved completed submission may return the baseline 0 (NONE).  No NVNerror enum or output struct has an
 // independent source in this tree, so a failed/pending/uncertain state is FATAL rather than a fabricated value.
+// The queue counters and label the game resolves by name (objects.c:105-110): the three memory-usage
+// counters answer 0 (the reference's own value; this port records no usage split), ResetMemoryUsageCounts
+// and SetDebugLabel are the reference's no-ops.
+HLE_FUNC("nvnQueueSetDebugLabel", nvn_queue_set_debug_label) {
+    tally(FAM_CMDBUF);
+    if (NVN_ONCE())
+        LOG("[nvn] nvnQueueSetDebugLabel(%08x): no-op, as in the reference\n", (unsigned)ARG(0));
+    RET(0u);
+}
+
+HLE_FUNC("nvnQueueGetTotalCommandMemoryUsed", nvn_queue_get_total_command_memory_used) {
+    tally(FAM_CMDBUF);
+    RET(0u);
+}
+
+HLE_FUNC("nvnQueueGetTotalControlMemoryUsed", nvn_queue_get_total_control_memory_used) {
+    tally(FAM_CMDBUF);
+    RET(0u);
+}
+
+HLE_FUNC("nvnQueueGetTotalComputeMemoryUsed", nvn_queue_get_total_compute_memory_used) {
+    tally(FAM_CMDBUF);
+    RET(0u);
+}
+
+HLE_FUNC("nvnQueueResetMemoryUsageCounts", nvn_queue_reset_memory_usage_counts) {
+    tally(FAM_CMDBUF);
+    RET(0u);
+}
+
 HLE_FUNC("nvnQueueGetError", nvn_queue_get_error) {
     uint32_t guest = ARG(0);
     NvnQueue *q;
@@ -6590,6 +8101,99 @@ HLE_FUNC("nvnPolygonStateGetPolygonOffsetEnables", nvn_polygon_state_get_polygon
     uint8_t p[4];
     if (!source_state_read(ARG(0), p, 4u)) { RET(0u); return; }
     RET(p[3]);
+}
+
+// ---- vertex stream / attrib state (the reference's whole section: objects.c:807-828) -------------------
+// VertexAttribState is ONE 32-bit guest word: format bits 0-7, stream index bits 8-12, relative offset bits
+// 13-31 (objects.c:807).  VertexStreamState is TWO: stride u32 then divisor u32 (objects.c:823).  Both are
+// plain guest state the game fills before BindVertexStreamState/BindVertexAttribState; the values reach
+// the command-buffer records through those Bind entries, so the setters here are exactly the reference's
+// read-modify-write of the guest word -- no host copy, no validation beyond the span.
+HLE_FUNC("nvnVertexAttribStateSetDefaults", nvn_vertex_attrib_state_set_defaults) {
+    uint32_t s = ARG(0);
+    uint32_t z = 0u;
+    tally(FAM_VERTEX);
+    if (s != 0u && guest_span(s, 4u, MHGU_AOT_PERM_W)) source_state_write(s, &z, 4u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnVertexAttribStateSetFormat", nvn_vertex_attrib_state_set_format) {
+    uint32_t s = ARG(0), format = ARG(1), relative_offset = ARG(2);
+    uint32_t v = 0u;
+    tally(FAM_VERTEX);
+    if (!source_state_read(s, &v, 4u)) { RET(0u); return; }
+    v = (v & 0x1F00u) | (format & 0xFFu) | ((relative_offset & 0x7FFFu) << 13);
+    source_state_write(s, &v, 4u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnVertexAttribStateSetStreamIndex", nvn_vertex_attrib_state_set_stream_index) {
+    uint32_t s = ARG(0), index = ARG(1);
+    uint32_t v = 0u;
+    tally(FAM_VERTEX);
+    if (!source_state_read(s, &v, 4u)) { RET(0u); return; }
+    v = (v & ~0x1F00u) | ((index & 0x1Fu) << 8);
+    source_state_write(s, &v, 4u);
+    RET(0u);
+}
+
+// void nvnVertexAttribStateGetFormat(const NVNvertexAttribState *, NVNformat *, ptrdiff_t *): two guest
+// out-words; the relative offset is the sign-extended bits 13-31 (objects.c:816).
+HLE_FUNC("nvnVertexAttribStateGetFormat", nvn_vertex_attrib_state_get_format) {
+    uint32_t s = ARG(0), o_format = ARG(1), o_offset = ARG(2);
+    uint32_t v = 0u;
+    int32_t off;
+    tally(FAM_VERTEX);
+    if (!source_state_read(s, &v, 4u)) { RET(0u); return; }
+    off = (int32_t)(v << 0) >> 13;  // bits 13-31 sign-extended, as the reference's cast of (v >> 13) to int32
+    if (guest_span(o_format, 4u, MHGU_AOT_PERM_W)) ST32(o_format, v & 0xFFu);
+    if (guest_span(o_offset, 4u, MHGU_AOT_PERM_W)) ST32(o_offset, (uint32_t)off);
+    RET(0u);
+}
+
+HLE_FUNC("nvnVertexAttribStateGetStreamIndex", nvn_vertex_attrib_state_get_stream_index) {
+    uint32_t s = ARG(0), v = 0u;
+    tally(FAM_VERTEX);
+    if (!source_state_read(s, &v, 4u)) { RET(0u); return; }
+    RET((v >> 8) & 0x1Fu);
+}
+
+HLE_FUNC("nvnVertexStreamStateSetDefaults", nvn_vertex_stream_state_set_defaults) {
+    uint32_t s = ARG(0);
+    uint8_t z[8] = {0u};
+    tally(FAM_VERTEX);
+    if (s != 0u && guest_span(s, 8u, MHGU_AOT_PERM_W)) source_state_write(s, z, 8u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnVertexStreamStateSetStride", nvn_vertex_stream_state_set_stride) {
+    uint32_t s = ARG(0), stride = ARG(1);
+    tally(FAM_VERTEX);
+    if (s == 0u || !guest_span(s, 4u, MHGU_AOT_PERM_W)) { RET(0u); return; }
+    ST32(s, stride);
+    RET(0u);
+}
+
+HLE_FUNC("nvnVertexStreamStateSetDivisor", nvn_vertex_stream_state_set_divisor) {
+    uint32_t s = ARG(0), divisor = ARG(1);
+    tally(FAM_VERTEX);
+    if (s == 0u || !guest_span(s + 4u, 4u, MHGU_AOT_PERM_W)) { RET(0u); return; }
+    ST32(s + 4u, divisor);
+    RET(0u);
+}
+
+HLE_FUNC("nvnVertexStreamStateGetStride", nvn_vertex_stream_state_get_stride) {
+    uint32_t s = ARG(0), v = 0u;
+    tally(FAM_VERTEX);
+    if (!source_state_read(s, &v, 4u)) { RET(0u); return; }
+    RET(v);
+}
+
+HLE_FUNC("nvnVertexStreamStateGetDivisor", nvn_vertex_stream_state_get_divisor) {
+    uint32_t s = ARG(0), v = 0u;
+    tally(FAM_VERTEX);
+    if (!source_state_read(s + 4u, &v, 4u)) { RET(0u); return; }
+    RET(v);
 }
 
 // Record a copied source state object into the actual CmdRec extra.  The guest bytes were already read in full;

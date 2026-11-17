@@ -1822,10 +1822,19 @@ SERVICE("fsp-srv", fsp_srv) {
         if (len == 0 || len == sizeof path) { resp->result = FS_INVALID_ARG; break; }
         path[len] = 0;
         if (!canon_root(path, canon, sizeof canon)) { resp->result = FS_INVALID_ARG; break; }
-        if (strcmp(canon, asset) != 0) {
-            LOG("[fs] host filesystem path %s is not the configured asset root\n", canon);
-            resp->result = FS_INVALID_ARG;
-            break;
+        /* The SDK's host-mount path formatter prepends a '/' (the request canon keeps it) while the
+           configured asset root is canon'd without one: normalize one leading slash on both sides
+           before the comparison, and log both strings when they still differ (the ObserveB run
+           refused the game's own MountRom-forwarded mount on exactly this string-form difference:
+           canon "/ux0:/data/mhxx/data/native/cpu" vs asset "ux0:/data/mhxx/data/native/cpu"). */
+        {
+            const char *creq = canon[0] == '/' ? canon + 1 : canon;
+            const char *casset = asset[0] == '/' ? asset + 1 : asset;
+            if (strcmp(creq, casset) != 0) {
+                LOG("[fs] host filesystem path %s is not the configured asset root %s\n", canon, asset);
+                resp->result = FS_INVALID_ARG;
+                break;
+            }
         }
         Service *svc = open_host_fs(asset, false, true);
         if (!svc) resp->result = FS_IO_ERROR;

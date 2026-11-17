@@ -165,7 +165,8 @@ static bool handle_close(uint32_t h, KObject **orphan) {
          * kernel_orphan_release frees it after this unlock. */
         wake_syncwaiters_locked();
         if (o->refs == 0 && o->holds == 0) *orphan = o;
-    } else if ((o->type == KOBJ_SESSION || o->type == KOBJ_SHMEM) && o->refs == 0 && o->holds == 0) {
+    } else if ((o->type == KOBJ_SESSION || o->type == KOBJ_SHMEM || o->type == KOBJ_TMEM) &&
+               o->refs == 0 && o->holds == 0) {
         *orphan = o;
     }
     return true;
@@ -184,7 +185,9 @@ static void kernel_orphan_release(KObject *o) {
     if (!o) return;
     if (o->type == KOBJ_SESSION) ipc_session_release(o);
     else if (o->type == KOBJ_SHMEM) (void)kernel_shmem_destroy((KSharedMem *)o);
-    else if (o->type == KOBJ_EVENT) free(o);  /* a plain object: no callback, no bridge, no lock held */
+    else if (o->type == KOBJ_EVENT || o->type == KOBJ_TMEM) {
+        free(o);  /* plain objects: no callback, no bridge, no lock held */
+    }
 }
 
 /* IPC response cleanup: close a handle that this request created.  Detachment happens under g_klock;
@@ -605,25 +608,13 @@ static int native_affinity_mask(int core) {
        reservoir worker, entry 0x24a1f3c, arg inside the 500 MB pool) was refused here and the game
        answered that refusal with its own assertion -- the abort that ended every run since v51.  The
        Vita hands user code three cores, so the fourth Switch core folds onto the third Vita one and
-       the scheduler shares it.  The nn SDK's negative ideal-core ids ("no preference"/"default") get
-       the same single core rather than USER_ALL, because GetThreadCoreMask's inverse must answer with
-       a singleton bit or it fails with R_INVALID_ENUM -- a new abort for a thread that only asked not
-       to care.  Anything else stays refused, and that refusal is now logged with the value. */
+       the scheduler shares it.  The nn SDK's negative ideal-core ids ("no preference"/"default") mean
+       any user core: the read-back's bit-wise inverse answers USER_ALL as the {0,1,2} guest mask, so
+       the old single-core fold of -1/-2 was only a read-back workaround and is gone.  Anything else
+       stays refused, and that refusal is now logged with the value. */
     case 3: return SCE_KERNEL_CPU_MASK_USER_2;
-    case -1: return SCE_KERNEL_CPU_MASK_USER_2;
-    case -2: return SCE_KERNEL_CPU_MASK_USER_2;
-    default: return -1;
-    }
-}
-
-// The inverse of the above on the raw mask the Native SDK reports for a live UID: a single user bit names
-// the same logical core.  SCE_KERNEL_THREAD_CPU_AFFINITY_MASK_DEFAULT (0), USER_ALL, the system core or an
-// unknown bit is a legal Native answer we cannot express, so it stays a non-zero result instead of a mask.
-static int native_core_from_mask(int mask) {
-    switch (mask) {
-    case SCE_KERNEL_CPU_MASK_USER_0: return 0;
-    case SCE_KERNEL_CPU_MASK_USER_1: return 1;
-    case SCE_KERNEL_CPU_MASK_USER_2: return 2;
+    case -1: return SCE_KERNEL_CPU_MASK_USER_ALL;
+    case -2: return SCE_KERNEL_CPU_MASK_USER_ALL;
     default: return -1;
     }
 }
@@ -654,7 +645,10 @@ static void *thread_main(void *arg) {
         affinity_gk_unlock("thread_main");
         FATAL("thread core %d got native uid %d: no affinity call, no guest entry\n", core, uid);
     }
-    mask = native_affinity_mask(core);
+    /* A SetThreadCoreMask before StartThread left a translated native mask (possibly multi-core: the
+       Vita API accepts OR'd user-core bits); with none recorded the creation-time core decides,
+       folded onto one Vita core exactly as before. */
+    mask = t->native_affinity_mask != 0 ? t->native_affinity_mask : native_affinity_mask(core);
     if (mask < 0) {
         affinity_gk_unlock("thread_main");  // no Native call happened, so no raw return code is invented
         FATAL("thread core %d has no Vita user core: no native call, no guest entry\n", core);
@@ -792,6 +786,19 @@ void kernel_run_main(KThread *t, uint32_t r0, uint32_t r1, uint32_t r2, uint32_t
 uint32_t kernel_current_thread_handle(void) { return t_cur ? t_cur->handle : 0; }
 Cpu *kernel_current_cpu(void) { return t_cur ? &t_cur->cpu : NULL; }
 KThread *kernel_current_thread(void) { return t_cur; }
+
+/* The faulting thread's register state, for the memory bridge's fatal record.  The bridge documents that it
+ * never pulls the guest runtime headers into itself, so it asks for the four values it prints by number
+ * instead of taking the register layout: regs = { pc, sp, lr, tpidruro }.  false: this host thread has no
+ * guest context (a port thread), and the caller prints no register line. */
+bool kernel_current_cpu_regs(uint32_t regs[4]) {
+    if (t_cur == NULL) return false;
+    regs[0] = t_cur->cpu.pc;
+    regs[1] = t_cur->cpu.r[13];
+    regs[2] = t_cur->cpu.r[14];
+    regs[3] = t_cur->cpu.tpidruro;
+    return true;
+}
 
 // ------------------------------------------------------------------ mutex / condvar (Horizon semantics)
 // Mutex word: owner handle | WAITERS_BIT. Waiting threads are handed ownership directly.
@@ -1438,9 +1445,20 @@ static void svc_impl(Cpu *c, uint32_t imm, uint32_t pc) {
         }
         break;
     }
-    case 0x04:  // MapMemory(dst r0, src r1, size r2): a real alias, never a copy
-        r[0] = kernel_result(mhgu_aot_map_memory(r[0], r[1], r[2]).status);
+    case 0x04: {  // MapMemory(dst r0, src r1, size r2): a real alias, never a copy
+        mhgu_aot_result m = mhgu_aot_map_memory(r[0], r[1], r[2]);
+        /* TEMP(svc04-probe): the worker-thread alias stacks all fail their first MapMemory here and the guest
+         * then asserts (CreateAliasStackUnsafe -> 0). The bounded status/detail line names the bridge reason;
+         * remove with the fix. */
+        static unsigned map_probe_count;
+        if (map_probe_count < 32u) {
+            map_probe_count++;
+            LOG("[kernel] MapMemory %08x <- %08x +%x: status %u detail %u\n", r[0], r[1], r[2], m.status,
+                m.detail);
+        }
+        r[0] = kernel_result(m.status);
         break;
+    }
     case 0x05:  // UnmapMemory(dst r0, src r1, size r2): the exact pair restores the source permission
         r[0] = kernel_result(mhgu_aot_unmap_memory(r[0], r[1], r[2]).status);
         break;
@@ -1574,22 +1592,41 @@ static void svc_impl(Cpu *c, uint32_t imm, uint32_t pc) {
             break;
         }
         t->native_affinity_mask = gmask;  // only a non-negative answer is a mask the Native SDK really has
-        core = native_core_from_mask(gmask);
-        if (core < 0) {
-            t->applied_core = -1;  // DEFAULT 0, USER_ALL, the system core or an unknown bit: no known singleton
+        /* The bit-wise inverse answers the real multi-bit native state: each USER_n bit maps back to
+           the guest core n bit.  The fourth Switch core folded onto the third Vita one reads back as
+           that bit -- the fold is lossy exactly there and nowhere else.  A native answer outside the
+           user cores (DEFAULT 0, the system core, an unknown bit) has no guest translation. */
+        {
+            uint32_t guest_mask = 0u;
+
+            if (gmask & SCE_KERNEL_CPU_MASK_USER_0) guest_mask |= 1u << 0;
+            if (gmask & SCE_KERNEL_CPU_MASK_USER_1) guest_mask |= 1u << 1;
+            if (gmask & SCE_KERNEL_CPU_MASK_USER_2) guest_mask |= 1u << 2;
+            if (guest_mask == 0u ||
+                (gmask & ~(SCE_KERNEL_CPU_MASK_USER_0 | SCE_KERNEL_CPU_MASK_USER_1 |
+                           SCE_KERNEL_CPU_MASK_USER_2)) != 0) {
+                t->applied_core = -1;  // DEFAULT 0, the system core or an unknown bit: no translation
+                affinity_gk_unlock("svc GetThreadCoreMask");
+                r[0] = R_INVALID_ENUM;
+                r[1] = 0;
+                r[2] = 0;
+                r[3] = 0;
+                break;
+            }
+            /* The preferred core the Switch kernel would remember: the recorded applied core when it
+               still names a bit of the real mask, otherwise the mask's lowest bit (the Switch rule
+               that a preferred core is one of the affinity cores). */
+            core = t->applied_core;
+            if (core < 0 || core > 2 || ((guest_mask >> (unsigned)core) & 1u) == 0u) {
+                core = (guest_mask & 1u) != 0u ? 0 : ((guest_mask & 2u) != 0u ? 1 : 2);
+            }
+            t->applied_core = core;  // what the port applied; t->core (the request) is untouched
             affinity_gk_unlock("svc GetThreadCoreMask");
-            r[0] = R_INVALID_ENUM;
-            r[1] = 0;
-            r[2] = 0;
+            r[0] = R_OK_;
+            r[1] = (uint32_t)core;
+            r[2] = guest_mask;
             r[3] = 0;
-            break;
         }
-        t->applied_core = core;  // the Native singleton is what is applied; t->core (the request) is untouched
-        affinity_gk_unlock("svc GetThreadCoreMask");
-        r[0] = R_OK_;
-        r[1] = (uint32_t)core;
-        r[2] = 1u << core;
-        r[3] = 0;
         break;
     }
     case 0x0F: {  // SetThreadCoreMask(handle r0, core r1, mask lo r2, mask hi r3): the real Native SDK set
@@ -1609,24 +1646,39 @@ static void svc_impl(Cpu *c, uint32_t imm, uint32_t pc) {
         mask = ((uint64_t)r[3] << 32) | (uint64_t)r[2];  // the full 64-bit mask the guest asked for
         nmask = native_affinity_mask((int)r[1]);
         {
-            /* The singleton the guest asked for, or 0 for a negative core id: a shift is only defined
-               for 0..63, and the fourth-core fold lets a negative id reach this check, so the shift is
-               guarded rather than assumed (the old comment saying nmask had already ruled those out
-               stopped being true when -1/-2 gained a mapping). */
-            uint64_t want = ((int)r[1] >= 0 && (int)r[1] < 64) ? (1ull << (unsigned)(int)r[1]) : 0ull;
-            if (nmask < 0 || mask != want) {
+            /* The guest may name several Switch cores in one request (the render/present worker
+               asks for preferred core 1 with affinity {1,2}).  Every set bit must be a core this
+               port can honor -- bits 0..3 all map (the fourth Switch core folds onto the third
+               Vita one) -- the mask must be non-empty, and a non-negative preferred core must be
+               one of the named cores, exactly the Switch kernel's own rule. */
+            int ok = nmask >= 0 && mask != 0 && (mask >> 4) == 0;
+            if (ok && (int)r[1] >= 0 && (int)r[1] < 64) ok = ((mask >> (unsigned)(int)r[1]) & 1u) != 0u;
+            if (!ok) {
                 affinity_gk_unlock("svc SetThreadCoreMask");
-                r[0] = R_INVALID_ENUM;  // empty, multi-core, bit 3, the high half or an unusable core: refused
+                r[0] = R_INVALID_ENUM;  // empty, a bit past the fold, the high half or an unusable core
                 break;
+            }
+        }
+        /* Faithful translation: the applied native mask is the OR of every named core's Vita core.
+           sceKernelChangeThreadCpuAffinityMask takes multi-bit user masks, so {1,2} really runs on
+           either Vita core 1 or 2; the fold makes {2,3} the single USER_2 bit.  The preferred core
+           stays recorded for the read-back, exactly as the Switch kernel remembers it. */
+        nmask = 0;
+        {
+            unsigned b;
+
+            for (b = 0u; b < 4u; b++) {
+                if ((mask >> b) & 1u) nmask |= native_affinity_mask((int)b);
             }
         }
         if (!t->started && !t->finished) {
             /* A set before StartThread is legal on the Switch and is this game's own pattern: it creates
                the thread, pins the mask, then starts it.  There is no native thread to talk to yet and
-               none is needed -- thread_main reads t->core under this same lock at entry and applies it,
-               so recording the request here is the whole application.  Answering InvalidState here is
+               none is needed -- thread_main applies the translated mask recorded here at entry, so
+               recording the request is the whole application.  Answering InvalidState here is
                what ended the v52 run: the game checks the result and its own check aborted. */
             t->core = (int)r[1];
+            t->native_affinity_mask = nmask;  // pending: thread_main applies this translated mask at entry
             affinity_gk_unlock("svc SetThreadCoreMask");
             r[0] = R_OK_;
             break;
@@ -1683,11 +1735,28 @@ static void svc_impl(Cpu *c, uint32_t imm, uint32_t pc) {
     case 0x14:  // UnmapSharedMemory(handle r0, addr r1, size r2): exact record, never addr-only
         r[0] = svc_unmap_shared(r[0], r[1], r[2]);
         break;
-    case 0x15:  // CreateTransferMemory(_, addr r1, size r2, perm r3) -> r1 handle
-        LOG("[kernel] CreateTransferMemory addr %08x size %x perm %x unsupported\n", r[1], r[2], r[3]);
-        r[0] = R_INVALID_STATE;
-        r[1] = 0;
+    case 0x15: {  // CreateTransferMemory(_, addr r1, size r2, perm r3) -> r1 handle
+        /* The baseline (references/MHGURecomp runtime/kernel.c case 0x15) records the range and hands
+         * back a handle; its plat_commit is this bridge's already-mapped view of the same guest range
+         * (the loader owns it).  perm is kept for the service that receives the handle later; the
+         * creator's own mapping is untouched. */
+        KTransferMem *t = calloc(1, sizeof *t);
+        uint32_t handle;
+        if (t == NULL) {
+            r[0] = R_OUT_OF_RESOURCE;
+            r[1] = 0;
+            break;
+        }
+        t->obj.type = KOBJ_TMEM;
+        t->addr = r[1];
+        t->size = r[2];
+        t->perm = r[3];
+        handle = kernel_new_handle(&t->obj);
+        LOG("[kernel] CreateTransferMemory addr %08x size %x perm %x -> %x\n", r[1], r[2], r[3], handle);
+        r[0] = R_OK_;
+        r[1] = handle;
         break;
+    }
     case 0x16: {  // CloseHandle
         bool closed;
         KObject *orphan = NULL;

@@ -14,8 +14,6 @@
  * environment substitution for one Nintendo system data archive, decided at boot, not a per-call
  * fallback.  The guest object memory is untouched by the no-op members (same as the baseline).
  */
-#include <string.h>
-
 #include "../../aot/include/hle.h"
 
 HLE_FUNC("_ZN2nn3ngc15ProfanityFilterC1Ev", ngc_ctor) { (void)c; }  /* AEABI ctor returns this: r0 kept */
@@ -24,10 +22,13 @@ HLE_FUNC("_ZN2nn3ngc15ProfanityFilter10InitializeEPvj", ngc_initialize) { RET(0)
 HLE_FUNC("_ZN2nn3ngc15ProfanityFilter11SetMaskModeENS1_8MaskModeE", ngc_set_mask_mode) { (void)c; }
 HLE_FUNC("_ZN2nn3ngc15ProfanityFilter17GetContentVersionEv", ngc_content_version) { RET(1); }
 /* CheckProfanityWords(this, u32 *results, u32 pattern_mask, const char **words, size_t count):
- * results is a caller-owned guest array of `count` words; zeroing it means "no word is flagged". */
+ * results is a caller-owned guest array of `count` words; zeroing it (checked words, not a raw G2H
+ * memset -- mhgu_aot_g2h only works inside a borrow this thread opened) means "no word is flagged". */
 HLE_FUNC("_ZN2nn3ngc15ProfanityFilter19CheckProfanityWordsEPjjPPKcj", ngc_check_words) {
-    uint32_t results = ARG(1), count = STK(0);
-    if (results) memset(G2H(results), 0, (size_t)count * 4);
+    uint32_t results = ARG(1), count = STK(0), i;
+    if (results) {
+        for (i = 0u; i < count; i++) ST32(results + 4u * i, 0u);
+    }
     RET(0);
 }
 /* MaskProfanityWordsInText(this, int *masked_count, char *text, u32 pattern_mask): nothing masked. */

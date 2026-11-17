@@ -89,6 +89,9 @@ typedef void (*HostFn)(Cpu *c);
 // (upstream strdups it), because loader.c passes a pointer inside a borrow that closes on return.
 uint32_t hle_register(const char *name, HostFn fn);  // returns a fake guest address
 HostFn hle_lookup_impl(const char *name);
+// The name an HLE slot address was registered under (NULL when outside the registry): diagnostic aid
+// for a log that must name an HLE address the game called.
+const char *hle_slot_name(uint32_t addr);
 void hle_override(uint32_t guest_addr, HostFn fn, const char *name);
 
 // ---- dispatch.c / kernel.c

@@ -58,6 +58,16 @@ uint32_t hle_register(const char *name, HostFn fn) {
     return a;
 }
 
+/* The name an HLE slot was registered under, or NULL for an address outside the registry.  A diagnostic
+ * aid (the unimplemented-stub log): the registry's own record is the authority, and a name that was
+ * registered but then overflowed a second, smaller table is still named here. */
+const char *hle_slot_name(uint32_t addr) {
+    if (addr < HLE_BASE || addr - HLE_BASE >= 16u * (uint32_t)hle_count) return NULL;
+    uint32_t i = (addr - HLE_BASE) / 16u;
+    const char *name = hle_slots[i].name;
+    return name != NULL && name[0] != '\0' ? name : NULL;
+}
+
 void hle_override(uint32_t addr, HostFn fn, const char *name) {
     if (fn == NULL) FATAL("hle_override: NULL implementation\n");
     if (override_count == MAX_OVERRIDE) FATAL("too many overrides\n");

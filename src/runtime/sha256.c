@@ -2,6 +2,33 @@
 
 #include <string.h>
 
+/*
+ * Portable SHA-256 (FIPS 180-4). Same API, same context layout and the same
+ * digests as the straightforward implementation it replaces; the work per
+ * 64-byte block is what changed:
+ *
+ *  1. Whole blocks are compressed straight out of the caller's buffer. The old
+ *     version memcpy'd every single block into ctx->block first (one memcpy
+ *     call per 64 bytes when hashing a large file), which is pure overhead.
+ *
+ *  2. The 64 rounds run eight at a time using the "rotating argument names"
+ *     formulation, so no register shuffling instructions are emitted, and the
+ *     round loop body is large enough to amortise the loop bookkeeping while
+ *     still fitting in the register file - a fully unrolled block makes the
+ *     compiler spill the chaining variables instead of keeping them live.
+ *
+ *  3. Ch(e,f,g) is evaluated as g ^ (e & (f ^ g)) instead of
+ *     (e & f) ^ (~e & g), which removes one operation per round.
+ *
+ *  4. The big-endian word load is written as a byte shuffle, which both GCC and
+ *     Clang turn into a single unaligned word load plus a byte-reverse
+ *     (`rev` on ARMv7, `bswap` on x86) - no per-byte loads and no endianness
+ *     check in the source.
+ *
+ * Everything here is plain C11: no assembly, no intrinsics, no libm, no
+ * allocation, no NEON assumption.
+ */
+
 static const uint32_t K[64] = {
     0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u,
     0x923f82a4u, 0xab1c5ed5u, 0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u,
@@ -15,62 +42,93 @@ static const uint32_t K[64] = {
     0x5b9cca4fu, 0x682e6ff3u, 0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u,
     0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u};
 
-static uint32_t rotr(uint32_t v, unsigned n)
+/* Big-endian word load: endian neutral and alignment safe (the compilers
+ * recognise the byte shuffle and emit ldr+rev / mov+bswap). */
+static uint32_t load_be32(const uint8_t *p)
 {
-    return (v >> n) | (v << (32u - n));
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8) | (uint32_t)p[3];
 }
 
-static void compress(gr_sha256_ctx *ctx, const uint8_t block[64])
+#define ROTR32(x, n) (((x) >> (n)) | ((x) << (32u - (n))))
+
+#define CH(x, y, z) ((z) ^ ((x) & ((y) ^ (z))))
+#define MAJ(x, y, z) (((x) & (y)) ^ ((x) & (z)) ^ ((y) & (z)))
+#define BSIG0(x) (ROTR32((x), 2u) ^ ROTR32((x), 13u) ^ ROTR32((x), 22u))
+#define BSIG1(x) (ROTR32((x), 6u) ^ ROTR32((x), 11u) ^ ROTR32((x), 25u))
+#define SSIG0(x) (ROTR32((x), 7u) ^ ROTR32((x), 18u) ^ ((x) >> 3u))
+#define SSIG1(x) (ROTR32((x), 17u) ^ ROTR32((x), 19u) ^ ((x) >> 10u))
+
+/*
+ * One round. The eight chaining variables are passed in their current roles and
+ * the macro updates d and h in place, so the caller just rotates the argument
+ * names by one position for the next round (eight rounds bring the names back
+ * to their original order).
+ */
+#define ROUND(a, b, c, d, e, f, g, h, i)                                      \
+    do {                                                                      \
+        uint32_t t1_ = (h) + BSIG1(e) + CH((e), (f), (g)) + K[i] + w[i];       \
+        uint32_t t2_ = BSIG0(a) + MAJ((a), (b), (c));                          \
+        (d) += t1_;                                                           \
+        (h) = t1_ + t2_;                                                      \
+    } while (0)
+
+#define ROUNDS8(i)                                                            \
+    ROUND(a, b, c, d, e, f, g, h, (i) + 0);                                    \
+    ROUND(h, a, b, c, d, e, f, g, (i) + 1);                                    \
+    ROUND(g, h, a, b, c, d, e, f, (i) + 2);                                    \
+    ROUND(f, g, h, a, b, c, d, e, (i) + 3);                                    \
+    ROUND(e, f, g, h, a, b, c, d, (i) + 4);                                    \
+    ROUND(d, e, f, g, h, a, b, c, (i) + 5);                                    \
+    ROUND(c, d, e, f, g, h, a, b, (i) + 6);                                    \
+    ROUND(b, c, d, e, f, g, h, a, (i) + 7)
+
+/*
+ * Compress nblocks 64-byte blocks taken directly from data into state.
+ * data may be unaligned; it is never written to.
+ */
+static void compress_n(uint32_t state[8], const uint8_t *data, size_t nblocks)
 {
     uint32_t w[64];
     uint32_t a, b, c, d, e, f, g, h;
     int i;
 
-    for (i = 0; i < 16; ++i) {
-        const uint8_t *p = block + (size_t)i * 4u;
-        w[i] = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) |
-               (uint32_t)p[3];
-    }
-    for (i = 16; i < 64; ++i) {
-        uint32_t s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
-        uint32_t s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
-        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
-    }
+    while (nblocks-- > 0u) {
+        for (i = 0; i < 16; ++i) {
+            w[i] = load_be32(data + (size_t)i * 4u);
+        }
+        for (i = 16; i < 64; ++i) {
+            w[i] = w[i - 16] + SSIG0(w[i - 15]) + w[i - 7] + SSIG1(w[i - 2]);
+        }
+        data += 64u;
 
-    a = ctx->state[0];
-    b = ctx->state[1];
-    c = ctx->state[2];
-    d = ctx->state[3];
-    e = ctx->state[4];
-    f = ctx->state[5];
-    g = ctx->state[6];
-    h = ctx->state[7];
+        a = state[0];
+        b = state[1];
+        c = state[2];
+        d = state[3];
+        e = state[4];
+        f = state[5];
+        g = state[6];
+        h = state[7];
 
-    for (i = 0; i < 64; ++i) {
-        uint32_t s1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
-        uint32_t ch = (e & f) ^ ((~e) & g);
-        uint32_t t1 = h + s1 + ch + K[i] + w[i];
-        uint32_t s0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
-        uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
-        uint32_t t2 = s0 + maj;
-        h = g;
-        g = f;
-        f = e;
-        e = d + t1;
-        d = c;
-        c = b;
-        b = a;
-        a = t1 + t2;
+        for (i = 0; i < 64; i += 8) {
+            ROUNDS8(i);
+        }
+
+        state[0] += a;
+        state[1] += b;
+        state[2] += c;
+        state[3] += d;
+        state[4] += e;
+        state[5] += f;
+        state[6] += g;
+        state[7] += h;
     }
+}
 
-    ctx->state[0] += a;
-    ctx->state[1] += b;
-    ctx->state[2] += c;
-    ctx->state[3] += d;
-    ctx->state[4] += e;
-    ctx->state[5] += f;
-    ctx->state[6] += g;
-    ctx->state[7] += h;
+static void compress(gr_sha256_ctx *ctx, const uint8_t block[64])
+{
+    compress_n(ctx->state, block, 1u);
 }
 
 void gr_sha256_init(gr_sha256_ctx *ctx)
@@ -95,17 +153,37 @@ void gr_sha256_update(gr_sha256_ctx *ctx, const void *data, size_t len)
         return;
     }
     ctx->total_bits += (uint64_t)len * 8u;
-    while (len > 0u) {
+
+    /* Top up the pending partial block first. */
+    if (ctx->block_len != 0u) {
         size_t room = 64u - ctx->block_len;
         size_t take = (len < room) ? len : room;
+
         memcpy(ctx->block + ctx->block_len, p, take);
         ctx->block_len += take;
         p += take;
         len -= take;
-        if (ctx->block_len == 64u) {
-            compress(ctx, ctx->block);
-            ctx->block_len = 0u;
+        if (ctx->block_len < 64u) {
+            return;
         }
+        compress(ctx, ctx->block);
+        ctx->block_len = 0u;
+    }
+
+    /* Bulk of the input: compress whole blocks in place, no staging copy. */
+    if (len >= 64u) {
+        size_t nblocks = len / 64u;
+        size_t consumed = nblocks * 64u;
+
+        compress_n(ctx->state, p, nblocks);
+        p += consumed;
+        len -= consumed;
+    }
+
+    /* Trailing partial block, if any. */
+    if (len != 0u) {
+        memcpy(ctx->block, p, len);
+        ctx->block_len = len;
     }
 }
 

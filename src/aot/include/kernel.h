@@ -102,6 +102,17 @@ typedef struct KSharedMem {
     struct KSharedMem *pending_next;
 } KSharedMem;
 
+/* One transfer-memory object (svc 15), the port of the baseline's KTransferMem: the range stays
+ * mapped exactly as the bridge already has it (the baseline's plat_commit is this bridge's
+ * loader-owned view of the same guest range), the handle is what a service later receives, and
+ * perm is the guest's request word kept unchanged for that consumer. */
+typedef struct KTransferMem {
+    KObject obj;
+    uint32_t addr;
+    uint32_t size;
+    uint32_t perm;
+} KTransferMem;
+
 extern pthread_mutex_t g_klock;
 extern KThread *g_waitlist;
 
@@ -131,6 +142,10 @@ mhgu_aot_result kernel_main_owner_finished(const KThread *owner, bool *out_finis
 mhgu_aot_result kernel_main_owner_release(KThread **owner);
 uint32_t kernel_current_thread_handle(void);
 Cpu *kernel_current_cpu(void);
+/* The current thread's registers by number ({ pc, sp, lr, tpidruro }) for a caller that must not take the
+ * register layout: the memory bridge documents that it never includes the guest runtime headers.  false:
+ * this host thread has no guest context. */
+bool kernel_current_cpu_regs(uint32_t regs[4]);
 KThread *kernel_current_thread(void);
 KEvent *kernel_create_event_pair(uint32_t *writable, uint32_t *readable);
 /* Native-service event: one KOBJ_EVENT whose only guest handle is the READABLE end, published with the

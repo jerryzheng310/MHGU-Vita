@@ -1,7 +1,7 @@
-// pctl / pctl:s / pctl:a / pctl:r and aoc:u -- parental control and add-on content.
+// acc:u0, pctl / pctl:s / pctl:a / pctl:r and aoc:u -- account, parental control and add-on content.
 //
 // Command numbers and the sub-service layout follow the reference implementation for this same title
-// (references/MHGURecomp/runtime/services/misc.c: pctl_root/pctl_service, aoc:u).  What this build does
+// (references/MHGURecomp/runtime/services/misc.c: acc_u0, pctl_root/pctl_service, aoc:u).  What this build does
 // differently is only in where the answers come from and in never hiding a command:
 //   * The parental-control commands the reference treats as "restrictions off" are answered from the
 //     device system parameter when the SDK exposes it, and the answer is logged once per command with
@@ -9,6 +9,9 @@
 //     the stock "no restriction" one and the log says that is what it is.
 //   * aoc:u answers that this title has no add-on content installed (a real count of zero) and answers
 //     the base id the game itself carries; it does not invent a DLC list.
+//   * acc:u0 is the reference's one-local-user model (a synthetic user id, the fixed "Hunter" profile,
+//     a synthetic account id): the reference reads its nickname from the host environment, this port
+//     has no host account to ask, so the profile is the fixed one and the log says so.
 //   * No command is answered silently: every distinct command is logged once with its real result.
 #include <stdint.h>
 #include <string.h>
@@ -44,6 +47,119 @@ static void pnl_neutral(const char *iface, IpcReq *req, IpcResp *resp) {
     if (seen_once(iface, req->cmd))
         LOG("[%s] cmd %u: neutral all-zero answer\n", iface, (unsigned)req->cmd);
     resp_size(resp, 0x10);
+}
+
+// ---- acc:u0: one local user
+//
+// The guest asks sm for "acc:u0" while it builds its user/save context, and an unregistered service makes
+// sm answer the service-domain result 0x1015, which this title turns into nn::diag::AbortImpl (the
+// ObserveA log: GetService acc:u0 -> "[ipc] no HLE implementation for service 'acc:u0'" -> abort result
+// 2021-0008).  The command numbers and the one-local-user model are the reference's for this same title
+// (SERVICE("acc:u0", ...) in the file named above): a synthetic user id, one profile, an account id, and
+// list commands that answer exactly that one user.
+static const uint8_t g_user_id[16] = {0x4d, 0x48, 0x47, 0x55, 0x52, 0x65, 0x63, 0x6f,
+                                      0x01, 0, 0, 0, 0, 0, 0, 0x01};
+
+// ListAllUsers / ListOpenUsers / ListQualifiedUsers: zero the caller's out buffer, then write the one
+// user's id into its head through checked writes (a missing or short buffer is a logged failure, never
+// a write to guest address 0).
+static void write_uid_list(IpcReq *req) {
+    IpcBuf *b = out_buf(req, 0);
+    uint32_t i;
+
+    if (b == NULL) {
+        if (seen_once("acc:u0", req->cmd))
+            LOG("[acc] cmd %u: no out buffer descriptor, the user list cannot be written\n", (unsigned)req->cmd);
+        return;
+    }
+    for (i = 0u; i < b->size; i++) ST8(b->addr + i, 0u);
+    if (b->size >= 16u) {
+        for (i = 0u; i < 16u; i++) ST8(b->addr + i, g_user_id[i]);
+        if (seen_once("acc:u0", req->cmd))
+            LOG("[acc] cmd %u (user list): the one local user\n", (unsigned)req->cmd);
+    } else if (seen_once("acc:u0", req->cmd)) {
+        LOG("[acc] cmd %u: out buffer %u bytes is shorter than one user id, list left zeroed\n",
+            (unsigned)req->cmd, (unsigned)b->size);
+    }
+}
+
+// IProfile: ProfileBase {uid[16], u64 last-modified seconds, nickname[0x20 + 1]} = 0x38 bytes.  Get
+// (cmd 0), unlike GetBase (cmd 1), also takes a profile-image out buffer: it stays zeroed (no image).
+static void acc_profile(Service *s, IpcReq *req, IpcResp *resp) {
+    (void)s;
+    switch (req->cmd) {
+    case 0: case 1: {
+        IpcBuf *b = out_buf(req, 0);
+        uint32_t i;
+
+        memset(resp->data, 0, 0x38);
+        memcpy(resp->data, g_user_id, 16);
+        OUT(uint64_t, 16) = 1600000000ull;  // the reference's fixed timestamp (seconds)
+        memcpy(resp->data + 24, "Hunter", 7);
+        resp_size(resp, 0x38);
+        if (req->cmd == 0u && b != NULL) {
+            for (i = 0u; i < b->size; i++) ST8(b->addr + i, 0u);
+        }
+        if (seen_once("IProfile", req->cmd))
+            LOG("[acc] IProfile cmd %u (profile): the fixed local user \"Hunter\"\n", (unsigned)req->cmd);
+        break;
+    }
+    case 10: case 11:  // GetImageSize / LoadImage: this profile has no image
+        OUT(uint32_t, 0) = 0;
+        resp_size(resp, 4);
+        break;
+    default: pnl_neutral("IProfile", req, resp); break;
+    }
+}
+
+// IManagerForApplication: the reference's answers for this title.
+static void acc_manager(Service *s, IpcReq *req, IpcResp *resp) {
+    (void)s;
+    switch (req->cmd) {
+    case 0: break;  // CheckAvailability
+    case 1:  // GetAccountId
+        OUT(uint64_t, 0) = 0x1234567890abcdefull;
+        resp_size(resp, 8);
+        break;
+    default: pnl_neutral("IManagerForApplication", req, resp); break;
+    }
+}
+
+SERVICE("acc:u0", acc_u0) {
+    (void)s;
+    switch (req->cmd) {
+    case 0:  // GetUserCount
+        OUT(int32_t, 0) = 1;
+        resp_size(resp, 4);
+        break;
+    case 1:  // GetUserExistence: the uid is the request payload
+        OUT(uint8_t, 0) = req->data_size >= 16u && memcmp(req->data, g_user_id, 16) == 0;
+        resp_size(resp, 1);
+        break;
+    case 2: case 3: case 141:  // ListAllUsers / ListOpenUsers / ListQualifiedUsers
+        write_uid_list(req);
+        break;
+    case 4: case 51:  // GetLastOpenedUser / the application variant
+        memcpy(resp->data, g_user_id, 16);
+        resp_size(resp, 16);
+        break;
+    case 5:  // GetProfile
+        ipc_return_object(resp, service_new("IProfile", acc_profile, NULL));
+        break;
+    case 50:
+        OUT(uint8_t, 0) = 0;
+        resp_size(resp, 1);
+        break;
+    case 100: case 140: break;  // InitializeApplicationInfo
+    case 101:
+        ipc_return_object(resp, service_new("IManagerForApplication", acc_manager, NULL));
+        break;
+    case 150:
+        OUT(uint8_t, 0) = 0;
+        resp_size(resp, 1);
+        break;
+    default: pnl_neutral("acc:u0", req, resp); break;
+    }
 }
 
 // ---- pctl
