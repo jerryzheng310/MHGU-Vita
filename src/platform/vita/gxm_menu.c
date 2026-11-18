@@ -54,6 +54,13 @@
  * (PHYMEM partition), the USER_RW_UNCACHE fallback then made every sceGxmDraw answer
  * 0x805b001f and every sceDisplaySetFrameBuf answer 0x80024003
  * (VARANGE_IS_NOT_PHYSICAL_CONTINUOUS).  One root cause, both symptoms. */
+/* v232: the accepted scene's readback instrument.  A 32x32 RAW32 linear block, written ONLY
+ * by the GPU transfer engine and read through its own uncached CPU mapping -- never through
+ * the CDRAM alias (the accepted scene states that rule explicitly).  Two windows per probed
+ * frame: the screen centre and the top-left corner. */
+#define GXMM_PROBE_W 32u
+#define GXMM_PROBE_H 32u
+#define GXMM_PROBE_BYTES (2u * 4096u)
 #define GXMM_COLOR_MEM_TYPE SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW
 #define GXMM_COLOR_ALLOC_BYTES ((GXMM_FB_BYTES + 0x3FFFFu) & ~0x3FFFFu)
 #define GXMM_BG 0x18u /* the same dark grey as res_screen */
@@ -162,6 +169,8 @@ typedef struct GxmBlk {
 
 static GxmBlk s_blks[GXM_BLK_COUNT];
 static GxmBlk s_ubc_blk; /* v34: the BC3 bytes staged into CDRAM for the GPU */
+static GxmBlk s_probe_blk;  /* v232: GPU-written RAW32 readback block (uncached, never CDRAM) */
+static bool s_probe_ok;
 static GxmBlk s_color2_blk; /* v223: the second colour buffer -- a real double buffer, the one
                                piece of the vita2d shape that was still missing: alternating
                                present addresses, never the same address twice in a row */
@@ -459,8 +468,8 @@ static void gxmm_build_text(const char *const *lines, unsigned int nlines, unsig
                     u = u0;
                     vv = 1.0f;
                 }
-                v[vn * 6u + 0u] = px / 543.0f;
-                v[vn * 6u + 1u] = py / 959.0f;
+                v[vn * 6u + 0u] = (px / (float)GXMM_W) * 2.0f - 1.0f;
+                v[vn * 6u + 1u] = (py / (float)GXMM_H) * 2.0f - 1.0f;
                 v[vn * 6u + 2u] = 0.0f;
                 v[vn * 6u + 3u] = 1.0f;
                 v[vn * 6u + 4u] = u;
@@ -499,8 +508,8 @@ static void gxmm_build_etc1_quad(void) {
     unsigned int k;
 
     for (k = 0u; k < 4u; k++) {
-        v[k * 6u + 0u] = px[k] / 543.0f;
-        v[k * 6u + 1u] = py[k] / 959.0f;
+        v[k * 6u + 0u] = (px[k] / (float)GXMM_W) * 2.0f - 1.0f;
+        v[k * 6u + 1u] = (py[k] / (float)GXMM_H) * 2.0f - 1.0f;
         v[k * 6u + 2u] = 0.0f;
         v[k * 6u + 3u] = 1.0f;
         v[k * 6u + 4u] = uu[k];
@@ -603,7 +612,7 @@ static int gxmm_render_frame(const char *const *lines, unsigned int nlines, bool
             return gxmm_scene_abort(rc);
         }
     }
-    sceGxmSetViewport(s_ctx, 0.0f, 543.0f, 0.0f, 959.0f, 0.0f, 1.0f);
+    sceGxmSetViewport(s_ctx, 480.0f, 480.0f, 272.0f, 272.0f, 0.5f, 0.5f); /* v232: the accepted scene's viewport */
     rc = sceGxmSetVertexStream(s_ctx, 0u, s_blks[B_VERTS].base);
     if (rc != 0) {
         gm_log("[gxm-menu] set vertex stream failed rc=0x%x", (unsigned)rc);
@@ -907,6 +916,7 @@ static void gxmm_ui_reset_state(void) {
     s_ui_exit = false;
     s_flip_seq = 0u;
     s_color2_ok = false; /* set again when this show's second buffer maps */
+    s_probe_ok = false;
     /* v223: the stage window and budget are NOT reset here -- gxmm_show_common calls this
        at its top, which would wipe what gxm_menu_show_ui_stage set BEFORE calling in (the
        measured effect: every stage ran as the full interactive view with the 30-minute
@@ -1373,8 +1383,13 @@ static void gxmm_ui_build_geometry(void) {
             float *p = v + ((size_t)i * 4u + k) * 6u;
             unsigned int vn = i * 4u + k;
 
-            p[0] = px[k] / 543.0f;
-            p[1] = py[k] / 959.0f;
+            /* v232: NDC for the accepted viewport (480,480,272,272,.5,.5):
+             * window = offset + scale * ndc, so ndc = (pixel / extent) * 2 - 1 maps
+             * [0,extent] onto [-1,1] -- the whole screen, no clipping.  The old
+             * px/543 with scale 543 put every pixel right of column 543 outside the
+             * clip volume, which silently threw away most of the menu. */
+            p[0] = (px[k] / (float)GXMM_W) * 2.0f - 1.0f;
+            p[1] = (py[k] / (float)GXMM_H) * 2.0f - 1.0f;
             p[2] = 0.0f;
             p[3] = 1.0f;
             p[4] = uu[k];
@@ -1531,7 +1546,7 @@ static int gxmm_render_frame_ui(void) {
     sceGxmSetVertexProgram(s_ctx, s_vp); /* void in the SDK; no invented rc */
     sceGxmSetFragmentProgram(s_ctx, s_fp);
     sceGxmSetCullMode(s_ctx, SCE_GXM_CULL_NONE); /* v229: as the accepted scene sets it */
-    sceGxmSetViewport(s_ctx, 0.0f, 543.0f, 0.0f, 959.0f, 0.0f, 1.0f);
+    sceGxmSetViewport(s_ctx, 480.0f, 480.0f, 272.0f, 272.0f, 0.5f, 0.5f); /* v232: the accepted scene's viewport */
     rc = sceGxmSetVertexStream(s_ctx, 0u, s_blks[B_VERTS].base);
     if (rc != 0) {
         gm_log("[gxm-menu] ui set vertex stream failed rc=0x%x", (unsigned)rc);
@@ -1627,6 +1642,46 @@ static int gxmm_render_frame_ui(void) {
         }
     }
     sceGxmFinish(s_ctx); /* void in the SDK; this is the whole presentation barrier */
+    /* v232: GROUND TRUTH.  Draws returning 0 and a latched frame buffer still showed pure
+     * black, so the one thing never measured is whether the GPU actually wrote pixels.  The
+     * accepted scene's instrument does exactly this: TransferCopy a window of the drawn back
+     * buffer into an uncached RAW32 block, TransferFinish, then read that block (never the
+     * CDRAM alias).  Two windows: centre and top-left. */
+    if (s_probe_ok && s_ui_frames <= 3u) {
+        const uint32_t bg_word = (uint32_t)(unsigned char)GXMM_BG * 0x01010101u;
+        const unsigned int wx[2] = {(GXMM_W - GXMM_PROBE_W) / 2u, 0u};
+        const unsigned int wy[2] = {(GXMM_H - GXMM_PROBE_H) / 2u, 0u};
+        for (unsigned int k = 0u; k < 2u; k++) {
+            unsigned int *dst = (unsigned int *)s_probe_blk.base + k * (GXMM_PROBE_W * GXMM_PROBE_H);
+            int copy_rc, fin_rc;
+            unsigned int diff = 0u;
+            for (unsigned int q = 0u; q < GXMM_PROBE_W * GXMM_PROBE_H; q++) {
+                dst[q] = 0xA55AA55Au; /* sentinel: distinguishes "not written" from "background" */
+            }
+            copy_rc = sceGxmTransferCopy(GXMM_PROBE_W, GXMM_PROBE_H, 0u, 0u,
+                                         SCE_GXM_TRANSFER_COLORKEY_NONE,
+                                         SCE_GXM_TRANSFER_FORMAT_RAW32, SCE_GXM_TRANSFER_LINEAR,
+                                         s_ui_fb_base, (int)wx[k], (int)wy[k],
+                                         (int32_t)(GXMM_W * 4u),
+                                         SCE_GXM_TRANSFER_FORMAT_RAW32, SCE_GXM_TRANSFER_LINEAR,
+                                         dst, 0u, 0u, (int32_t)(GXMM_PROBE_W * 4u), NULL, 0u, NULL);
+            fin_rc = sceGxmTransferFinish();
+            if (copy_rc == 0 && fin_rc == 0) {
+                unsigned int sentinel = 0u;
+                for (unsigned int q = 0u; q < GXMM_PROBE_W * GXMM_PROBE_H; q++) {
+                    const unsigned int v = ((volatile const unsigned int *)dst)[q];
+                    if (v == 0xA55AA55Au) { sentinel++; }
+                    else if (v != bg_word) { diff++; }
+                }
+                gm_log("[gxm-menu] frame %u GPU readback win%u (%u,%u): %u/1024 non-background, "
+                       "%u untouched, first=%08x", s_ui_frames, k, wx[k], wy[k], diff, sentinel,
+                       ((volatile const unsigned int *)dst)[0]);
+            } else {
+                gm_log("[gxm-menu] frame %u GPU readback win%u unavailable copy_rc=0x%x finish_rc=0x%x",
+                       s_ui_frames, k, (unsigned)copy_rc, (unsigned)fin_rc);
+            }
+        }
+    }
     if (s_ui_frames <= 3u) {
         /* v229: the honest per-frame measurement is the SDK's own return codes, not a CPU
          * read of the colour buffer.  The accepted scene states why: verification counts are
@@ -1761,6 +1816,15 @@ static GxmMenuStatus gxmm_teardown(bool any_presented) {
         s_color2_blk.acquired = false;
         s_color2_blk.base = NULL;
         s_color2_ok = false;
+    }
+    if (s_probe_blk.acquired) {
+        if (s_probe_blk.kind == GXM_BLK_GXM) {
+            (void)sceGxmUnmapMemory(s_probe_blk.base);
+        }
+        (void)sceKernelFreeMemBlock(s_probe_blk.uid);
+        s_probe_blk.acquired = false;
+        s_probe_blk.base = NULL;
+        s_probe_ok = false;
     }
     if (s_ubc_blk.acquired) {
         rc = sceKernelFreeMemBlock(s_ubc_blk.uid);
@@ -2016,6 +2080,19 @@ static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nli
         (void)sceKernelFreeMemBlock(s_color2_blk.uid);
         s_color2_blk.acquired = false;
         s_color2_blk.base = NULL;
+    }
+    /* v232: the readback probe block.  Optional: without it the run still presents, it just
+     * cannot say whether the GPU wrote anything. */
+    if (gxmm_blk_alloc(&s_probe_blk, "gxmm_probe", GXMM_PROBE_BYTES, GXM_BLK_NONE) &&
+        gxmm_blk_map(&s_probe_blk, "map probe block",
+                     (SceGxmMemoryAttribFlags)(SCE_GXM_MEMORY_ATTRIB_READ |
+                                               SCE_GXM_MEMORY_ATTRIB_WRITE))) {
+        s_probe_ok = true;
+    } else if (s_probe_blk.acquired) {
+        gm_log("[gxm-menu] probe block map failed; no GPU readback this run");
+        (void)sceKernelFreeMemBlock(s_probe_blk.uid);
+        s_probe_blk.acquired = false;
+        s_probe_blk.base = NULL;
     }
     if (!gxmm_blk_alloc(&s_blks[B_VERTS], "gxmm_verts", vert_bytes, GXM_BLK_NONE) ||
         !gxmm_blk_map(&s_blks[B_VERTS], "map vertex buffer", SCE_GXM_MEMORY_ATTRIB_READ)) {
