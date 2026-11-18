@@ -267,6 +267,56 @@ def build(gui_json: Path, out_pack: Path, out_summary: Path) -> dict:
             'sha256': hashlib.sha256(swizzled).hexdigest(),
         })
 
+    # --- v234: place the positionless root groups -----------------------------------
+    # The root containers (up_bg, attention_bg, attention, style) carry NO attributes at all
+    # -- no position, no size, no anchor -- so the static file does not say where each group
+    # sits on the screen; the original places them at runtime.  With every group left at the
+    # origin the whole menu piled into the top-left corner, which is the wrong-composition
+    # the device showed.
+    # The data separates two kinds of group cleanly:
+    #   * up_bg's children are authored at (1091,676) etc. -- already screen coordinates;
+    #   * attention / attention_bg / style children are authored AROUND THE ORIGIN
+    #     ((0,0), (-3,-2)) -- local coordinates that need a placement.
+    # LAYOUT CONVENTION, not a recovered fact: a positionless root group whose content bbox
+    # starts at or before the origin is centred on the screen, translating the group as a
+    # whole so its internal spacing (the 92 px item pitch, the dialog's own offsets) is
+    # preserved exactly.  Groups already placed in screen coordinates are left untouched.
+    # Every translation is recorded in the summary.
+    def root_of(idx):
+        n = nodes_by_index[idx]
+        while n.get('parent') is not None:
+            n = nodes_by_index[n['parent']]
+        return n
+
+    # screen_w / screen_h are the ints already read above; float arithmetic below is fine.
+    by_root: dict = {}
+    for q in quads:
+        by_root.setdefault(root_of(q['index'])['index'], []).append(q)
+    group_placements = []
+    for ridx, members in by_root.items():
+        rnode = nodes_by_index[ridx]
+        rlay = rnode.get('layout') or {}
+        if rlay.get('pos_x') is not None or rlay.get('pos_y') is not None:
+            continue                      # the root itself is placed: nothing to decide
+        min_x = min(q['x'] for q in members)
+        min_y = min(q['y'] for q in members)
+        max_x = max(q['x'] + q['w'] for q in members)
+        max_y = max(q['y'] + q['h'] for q in members)
+        if min_x > 0.0 or min_y > 0.0:
+            group_placements.append({'root': rnode['name'], 'root_index': ridx,
+                                     'action': 'kept (already screen-placed)',
+                                     'bbox': [min_x, min_y, max_x, max_y]})
+            continue
+        dx = (screen_w - (max_x - min_x)) / 2.0 - min_x
+        dy = (screen_h - (max_y - min_y)) / 2.0 - min_y
+        for q in members:
+            q['x'] += dx
+            q['y'] += dy
+        group_placements.append({'root': rnode['name'], 'root_index': ridx,
+                                 'action': 'centred (origin-authored local group)',
+                                 'bbox_before': [min_x, min_y, max_x, max_y],
+                                 'translate': [dx, dy], 'quads': len(members)})
+
     # --- depth order: priority asc, then node index asc (later draws on top) ----------
     quads.sort(key=lambda q: (q['priority'], q['index']))
 
@@ -324,6 +374,11 @@ def build(gui_json: Path, out_pack: Path, out_summary: Path) -> dict:
         'skipped_by_reason': dict(skip_reason),
         'skipped_nodes': skipped,
         'quad_order': 'priority asc, then node index asc (later entries draw on top)',
+        'group_placements': group_placements,
+        'group_rule': ('LAYOUT CONVENTION: root containers carry no attributes, so the static '
+                       'file does not place them. A positionless root whose content bbox starts '
+                       'at/before the origin is centred as a whole (internal spacing preserved); '
+                       'groups already in screen coordinates are untouched'),
         'quad_nodes': [{'quad_index': i, 'node_index': q['index'], 'name': q['name'],
                         'priority': q['priority'], 'tex_index': q['tex_index'],
                         'resource': q['resource']} for i, q in enumerate(quads)],
