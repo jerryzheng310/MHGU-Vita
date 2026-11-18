@@ -127,41 +127,14 @@ static OsMemBlock *block_free_slot(void) {
     return NULL;
 }
 
-// How much of a live block the game has really used, as far as a sample can show it: the highest 64 KiB
-// region holding a non-zero word, and how many of the sampled words are non-zero.  Sampling one word per
-// 1 KiB is a lower bound on both numbers (a region the game filled with zeros reads as unused), which is why
-// the fill count travels with the mark: a pool the game memset when it created it shows a full fill, a pool
-// whose head it only touches shows a few percent, and that difference is exactly what decides whether
-// committing a pool's pages on first touch saves anything at all.  The scan borrows the block through the
-// bridge, so it never assumes a host pointer into guest memory.
-static void block_watermark(const OsMemBlock *b, uint32_t *out_used, uint32_t *out_samples,
-                            uint32_t *out_filled) {
-    mhgu_aot_borrow *borrow = NULL;
-    void *base = NULL;
-    uint32_t region;
-    *out_used = 0u;
-    *out_samples = 0u;
-    *out_filled = 0u;
-    if (mhgu_aot_borrow_open(b->guest, b->size, MHGU_AOT_PERM_R, &borrow, &base).status != MHGU_AOT_OK) {
-        *out_used = 0xffffffffu;  // reported as "unknown" by the caller
-        return;
-    }
-    for (region = 0; region < b->size; region += 0x10000u) {
-        uint32_t off;
-        bool touched = false;
-        for (off = 0; off < 0x10000u; off += 0x400u) {
-            (*out_samples)++;
-            if (*(const volatile uint32_t *)((const uint8_t *)base + region + off) != 0u) {
-                (*out_filled)++;
-                touched = true;
-            }
-        }
-        if (touched) *out_used = region + 0x10000u;
-    }
-    if (mhgu_aot_borrow_close(&borrow).status != MHGU_AOT_OK) {
-        LOG("[os-mem] watermark borrow of %x closed badly; its numbers may be short\n", b->guest);
-    }
-}
+/* v221: the watermark sampler is deleted.  It read one word per KiB across whole pools
+ * AND the whole heap to print "used at least / sampled words" -- but the heap is lazy by
+ * design ("heap stays lazy": only pages the game wrote are mapped), so the sampler walked
+ * pages that were never mapped and the emulator died in its read-callback (measured:
+ * 240 consecutive dynarmic read faults at 0x9f7fa000+ in block_watermark, then the whole
+ * app froze; the run's own report line was the last thing it printed).  A report may
+ * never fault on the memory it is reporting.  What remains is the bookkeeping that was
+ * always true: the guest base, the mapped bytes and the asked bytes. */
 
 // The live pools and what each has been used for, at the moments that can decide something: a refusal (the
 // pools have to be sized) and every eighth pool handed out (so the working set's growth is visible rather
@@ -171,35 +144,18 @@ static void pools_report(const char *why) {
     uint32_t i, shown = 0u;
     LOG("[os-mem] pool usage (%s):\n", why);
     for (i = 0; i < OS_MEM_BLOCKS && shown < 8u; i++) {
-        uint32_t used, samples, filled;
         if (g_blocks[i].guest == 0u) continue;
-        block_watermark(&g_blocks[i], &used, &samples, &filled);
-        if (used == 0xffffffffu) {
-            LOG("[os-mem]   pool %x has %u bytes mapped (the game asked for %u): usage unknown, its borrow "
-                "failed\n", g_blocks[i].guest, g_blocks[i].size, g_blocks[i].asked);
-        } else {
-            LOG("[os-mem]   pool %x has %u bytes mapped (the game asked for %u), used at least %u, %u of %u "
-                "sampled words non-zero\n", g_blocks[i].guest, g_blocks[i].size, g_blocks[i].asked, used,
-                filled, samples);
-        }
+        LOG("[os-mem]   pool %x has %u bytes mapped (the game asked for %u)\n",
+            g_blocks[i].guest, g_blocks[i].size, g_blocks[i].asked);
         shown++;
     }
-    /* The heap line, in every pool report: it is the one allocation with no watermark of its own, the one
-       the crash chain never inspects, and the number that decides the heap/pool rebalance.  SetHeapSize is
-       request-or-fail -- the game records 192 MB whatever is mapped -- so only this sample can say how much
-       of the grant is real.  Same sampling as the pools: one word per 1 KiB, a lower bound on both numbers. */
+    /* The heap line, in every pool report: the granted size next to the game's ask.  It is
+     * bookkeeping only (v221: the sampled-usage numbers were deleted with the watermark --
+     * reading the lazy heap to measure it is exactly what froze the app). */
     {
         uint32_t hsize = kernel_heap_size();
         if (hsize >= OS_MEM_BLOCK_ALIGN) {
-            OsMemBlock heap_view = { HEAP_BASE, hsize, 0u };
-            uint32_t used, samples, filled;
-            block_watermark(&heap_view, &used, &samples, &filled);
-            if (used == 0xffffffffu) {
-                LOG("[os-mem]   heap %x is %u bytes: usage unknown, its borrow failed\n", HEAP_BASE, hsize);
-            } else {
-                LOG("[os-mem]   heap %x is %u bytes (the game records more), used at least %u, %u of %u "
-                    "sampled words non-zero\n", HEAP_BASE, hsize, used, filled, samples);
-            }
+            LOG("[os-mem]   heap %x is %u bytes (the game records more)\n", HEAP_BASE, hsize);
         }
     }
 }

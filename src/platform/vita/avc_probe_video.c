@@ -206,6 +206,9 @@ typedef struct AvcPreviewState {
     AvcProbeVideoLogFn log_fn;
     SceGxmContext *ctx;
     int context_borrowed;
+    SceGxmSyncObject *flip_sync[AVC_PREVIEW_SCANOUT_COUNT]; /* v220: per-scanout flip syncs */
+    int queue_mode;                                          /* v220: display-queue flips active */
+    void *flip_addr;                                         /* v220: the address handed to the queue callback */
     SceGxmRenderTarget *rt;
     SceGxmShaderPatcher *patcher;
     SceGxmVertexProgram *vp;
@@ -292,7 +295,30 @@ static int g_prog_backing_ready;
 
 static void avc_display_queue_cb(const void *data)
 {
-    (void)data;
+    /* v220: the display queue's flip callback, the vita2d shape.  The queue is the ONE
+     * channel that advances Vita3K's renderer frame (sceGxmDisplayQueueAddEntry ->
+     * NewFrame -> frame_timestamp++); a loop that presents through raw SetFrameBuf only
+     * piles every scene into one renderer frame and the emulator's scene-count grow
+     * path crashes the host (measured: ACCESS_VIOLATION at scene 4).  The data is the
+     * scanout address this entry rendered into.  The presenter's own NEXTFRAME ladder in
+     * avc_publish stays unchanged: a second set of the same address is benign on both
+     * platforms.  Silent: this runs on the display thread. */
+    SceDisplayFrameBuf fb;
+    void *const *addr_slot;
+    if (data == NULL) {
+        return;
+    }
+    /* The queue hands the callback a copy of the publisher's void*; reading that copy
+     * back as our own address is the documented dataSize contract. */
+    addr_slot = (void *const *)data;
+    fb.base = *addr_slot;
+    memset(&fb, 0, sizeof fb);
+    fb.size = (SceSize)sizeof fb;
+    fb.pitch = AVC_PROBE_VIDEO_WIDTH;
+    fb.pixelformat = SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;
+    fb.width = AVC_PROBE_VIDEO_WIDTH;
+    fb.height = AVC_PROBE_VIDEO_HEIGHT;
+    (void)sceDisplaySetFrameBuf(&fb, SCE_DISPLAY_SETBUF_NEXTFRAME);
 }
 
 static void avc_vlog(const char *fmt, ...)
@@ -743,7 +769,9 @@ static int avc_scene_draw(unsigned int draw, int tex_mode, int depth_mode,
         *out_stage = stage;
     }
     rc = sceGxmBeginScene(
-        g_video.ctx, 0u, g_video.rt, NULL, NULL, NULL, &g_video.color[draw],
+        g_video.ctx, 0u, g_video.rt, NULL, NULL,
+        g_video.queue_mode ? g_video.flip_sync[draw] : NULL,
+        &g_video.color[draw],
         (depth_mode == AVC_PREVIEW_DEPTH_REAL_S8D24 && g_video.depth_real)
             ? &g_video.depth
             : &g_video.depth_disabled);
@@ -950,6 +978,27 @@ static int avc_publish(unsigned int scanout_index)
     int wait_rc;
     int get_rc;
 
+    /* v220: flip through the display queue when active.  AddEntry is what advances
+     * the renderer frame on Vita3K; its callback sets this scanout as the frame
+     * buffer at the flip.  The ladder below (the device-accepted v16 presenter)
+     * still runs: setting the same address twice is benign.  An AddEntry failure
+     * clears queue mode for the rest of the run, never the present itself. */
+    if (g_video.queue_mode) {
+        SceGxmSyncObject *const new_sync = g_video.flip_sync[scanout_index];
+        SceGxmSyncObject *const old_sync = g_video.flip_sync[scanout_index ^ 1u];
+        int add_rc;
+        g_video.flip_addr = g_video.scanout[scanout_index].base;
+        add_rc = sceGxmDisplayQueueAddEntry(old_sync, new_sync,
+                                             &g_video.flip_addr);
+        if (add_rc != 0) {
+            avc_vlog("PLAY display-queue entry failed rc=0x%08X direct-from-here=1",
+                     (unsigned)add_rc);
+            g_video.queue_mode = 0;
+        } else if (avc_frame_idx_logged(g_video.frames + 1u)) {
+            avc_vlog("PLAY display-queue entry scanout=%u rc=0",
+                     scanout_index);
+        }
+    }
     memset(&fb, 0, sizeof fb);
     fb.size = (SceSize)sizeof fb;
     fb.base = g_video.scanout[scanout_index].base;
@@ -1099,8 +1148,15 @@ int avc_probe_video_start(AvcProbeVideoLogFn log_fn)
              "rings=4xUNCACHED+host_cached",
              (int)nr.status, (unsigned int)nr.platform_error,
              (unsigned int)cfg.init.flags);
-    if (nr.status != MHGU_AOT_OK) {
+    if (nr.status != MHGU_AOT_OK && nr.status != MHGU_AOT_ERR_ALREADY) {
         return avc_fail("ngx-start", nr.platform_error);
+    }
+    /* v220: in the production boot sequence the title-flow/menu screens start the
+     * provider first (ngx_start is one-shot), so ALREADY is the normal case here, not
+     * a failure: the provider is up and the borrow below hands out the same context.
+     * Standalone (v16's shape) this start is still the first and only one. */
+    if (nr.status == MHGU_AOT_ERR_ALREADY) {
+        avc_vlog("PLAY ngx_start already-initialized provider=shared borrow=next");
     }
     nr = ngx_borrow_begin(&g_video.ctx);
     avc_vlog("PLAY ngx_borrow status=%d raw=0x%08X ctx=0x%08X",
@@ -1283,6 +1339,26 @@ int avc_probe_video_start(AvcProbeVideoLogFn log_fn)
         if (rc != 0) {
             return avc_fail("color-surface", rc);
         }
+    }
+    /* v220: one flip sync object per scanout, the vita2d pairing.  Their creation is
+     * not a failure: without them the presenter keeps the direct ladder the device
+     * accepted for v16. */
+    for (i = 0u; i < AVC_PREVIEW_SCANOUT_COUNT; i++) {
+        rc = sceGxmSyncObjectCreate(&g_video.flip_sync[i]);
+        avc_vlog("PLAY flip-sync scanout=%u rc=0x%08X", i, (unsigned int)rc);
+        if (rc != 0) {
+            unsigned int k;
+            for (k = 0u; k < i; k++) {
+                (void)sceGxmSyncObjectDestroy(g_video.flip_sync[k]);
+                g_video.flip_sync[k] = NULL;
+            }
+            g_video.queue_mode = 0;
+            break;
+        }
+    }
+    if (i == AVC_PREVIEW_SCANOUT_COUNT) {
+        g_video.queue_mode = 1;
+        avc_vlog("PLAY display-queue mode=1 syncs=%u", (unsigned)i);
     }
     rc = sceGxmDepthStencilSurfaceInitDisabled(&g_video.depth_disabled);
     avc_vlog("PLAY depth-surface disabled=1 rc=0x%08X", (unsigned int)rc);
@@ -2610,6 +2686,22 @@ void avc_probe_video_shutdown(const char *reason)
         g_video.finished = 1;
         avc_vlog("PLAY shutdown gpu-finish before-unmap=1 ctx=0x%08X",
                  (unsigned int)(uintptr_t)g_video.ctx);
+    }
+    /* v220: drain the display queue, then release the flip sync objects.  The scanout
+     * blocks are retained to process exit by design (see the retained log below), so
+     * this only closes the queue and its kernel objects. */
+    if (g_video.queue_mode || g_video.flip_sync[0] != NULL ||
+        g_video.flip_sync[1] != NULL) {
+        (void)sceGxmDisplayQueueFinish();
+        for (i = 0u; i < AVC_PREVIEW_SCANOUT_COUNT; i++) {
+            if (g_video.flip_sync[i] != NULL) {
+                (void)sceGxmSyncObjectDestroy(g_video.flip_sync[i]);
+                g_video.flip_sync[i] = NULL;
+            }
+        }
+        avc_vlog("PLAY shutdown display-queue drained=1 syncs_released=%u",
+                 (unsigned int)AVC_PREVIEW_SCANOUT_COUNT);
+        g_video.queue_mode = 0;
     }
     {
         unsigned int mapped = g_direct_map_count;
