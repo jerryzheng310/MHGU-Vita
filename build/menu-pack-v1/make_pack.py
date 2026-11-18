@@ -267,6 +267,39 @@ def build(gui_json: Path, out_pack: Path, out_summary: Path) -> dict:
             'sha256': hashlib.sha256(swizzled).hexdigest(),
         })
 
+    # --- v235: drop the all-solid groups (other screens' dialogs and templates) ------
+    # The ten root groups are the ORIGINAL's different screens and overlays: logo_bg carries
+    # the title image (HD_title01), board the title text (HD_title00), style the menu icons,
+    # up_bg the bottom bar -- while attention / attention_bg are the warning dialog, ctpl_A /
+    # ctpl_B are control templates, board_style and logo_ver are auxiliary strips.  `Visible`
+    # is a runtime reference with no static default, so drawing every group overlays them all,
+    # and the opaque solid rectangles (attention_bg is 400x240 pure white, attention 560x300
+    # opaque grey) land on top of the title art.  That is the scrambled composition.
+    # COMPOSITION DECISION, recorded as such: a root group in which NO quad references a
+    # texture is a solid-colour dialog/template, not title-screen content, and is dropped.
+    # Texture presence is the evidence; no group name is hard-coded.
+    def root_of(idx):
+        n = nodes_by_index[idx]
+        while n.get('parent') is not None:
+            n = nodes_by_index[n['parent']]
+        return n
+
+    tex_by_root: dict = {}
+    for q in quads:
+        r = root_of(q['index'])['index']
+        tex_by_root[r] = tex_by_root.get(r, False) or (q['tex_index'] != NO_TEXTURE)
+    dropped_groups = []
+    kept_quads = []
+    for q in quads:
+        r = root_of(q['index'])['index']
+        if tex_by_root[r]:
+            kept_quads.append(q)
+        else:
+            dropped_groups.append({'root': nodes_by_index[r]['name'], 'root_index': r,
+                                   'quad_name': q['name'], 'node_index': q['index'],
+                                   'reason': 'all-solid group: dialog/template, not title content'})
+    quads = kept_quads
+
     # --- v234: place the positionless root groups -----------------------------------
     # The root containers (up_bg, attention_bg, attention, style) carry NO attributes at all
     # -- no position, no size, no anchor -- so the static file does not say where each group
@@ -282,12 +315,6 @@ def build(gui_json: Path, out_pack: Path, out_summary: Path) -> dict:
     # whole so its internal spacing (the 92 px item pitch, the dialog's own offsets) is
     # preserved exactly.  Groups already placed in screen coordinates are left untouched.
     # Every translation is recorded in the summary.
-    def root_of(idx):
-        n = nodes_by_index[idx]
-        while n.get('parent') is not None:
-            n = nodes_by_index[n['parent']]
-        return n
-
     # screen_w / screen_h are the ints already read above; float arithmetic below is fine.
     by_root: dict = {}
     for q in quads:
@@ -374,6 +401,10 @@ def build(gui_json: Path, out_pack: Path, out_summary: Path) -> dict:
         'skipped_by_reason': dict(skip_reason),
         'skipped_nodes': skipped,
         'quad_order': 'priority asc, then node index asc (later entries draw on top)',
+        'dropped_all_solid_groups': dropped_groups,
+        'group_content_rule': ('COMPOSITION DECISION: a root group with no textured quad is a '
+                               'solid-colour dialog/template (attention, ctpl_*, ...) and is '
+                               'dropped; Visible is a runtime reference with no static default'),
         'group_placements': group_placements,
         'group_rule': ('LAYOUT CONVENTION: root containers carry no attributes, so the static '
                        'file does not place them. A positionless root whose content bbox starts '
