@@ -46,6 +46,16 @@
 #define GXMM_W 960u
 #define GXMM_H 544u
 #define GXMM_FB_BYTES (GXMM_W * GXMM_H * 4u)
+/* v228: the colour buffer is CDRAM and the BLOCK is rounded to CDRAM's 256 KiB allocation
+ * granularity, while the rendered payload and the surface stay GXMM_W x GXMM_H.  This is
+ * exactly the v57/v58 fix the device-accepted scene already carries (gxm_scene.c's
+ * GS_COLOR_MEM_TYPE / GS_COLOR_ALLOC_BYTES); this module never inherited it, and the device
+ * said so twice over: the un-rounded 2,088,960-byte CDRAM request was refused 0x80024309
+ * (PHYMEM partition), the USER_RW_UNCACHE fallback then made every sceGxmDraw answer
+ * 0x805b001f and every sceDisplaySetFrameBuf answer 0x80024003
+ * (VARANGE_IS_NOT_PHYSICAL_CONTINUOUS).  One root cause, both symptoms. */
+#define GXMM_COLOR_MEM_TYPE SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW
+#define GXMM_COLOR_ALLOC_BYTES ((GXMM_FB_BYTES + 0x3FFFFu) & ~0x3FFFFu)
 #define GXMM_BG 0x18u /* the same dark grey as res_screen */
 
 #define GXMM_MAX_LINES 12u
@@ -1628,9 +1638,14 @@ static int gxmm_render_frame_ui(void) {
            some word differs; that is the whole question this answers. */
         const uint32_t *p = (const uint32_t *)s_ui_fb_base;
         const uint32_t stride = ((uint32_t)GXMM_FB_BYTES / 16u) & ~3u;
+        /* v228: memset writes a BYTE pattern, so the word to compare against is that byte
+         * replicated four times.  Comparing against the bare byte value made every word
+         * "differ" even on an untouched buffer -- the old 16/16 was a false positive and is
+         * not evidence that anything was drawn. */
+        const uint32_t bg_word = (uint32_t)(unsigned char)GXMM_BG * 0x01010101u;
         unsigned int hits = 0u;
         for (unsigned int k = 0u; k < 16u; k++) {
-            if (p[stride * k / 4u] != (uint32_t)GXMM_BG) {
+            if (p[stride * k / 4u] != bg_word) {
                 hits++;
             }
         }
@@ -1962,15 +1977,15 @@ static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nli
        CPU block the hostAlloc callback bumps out of.  All USER_RW_UNCACHE, GPU-visible ones
        mapped with sceGxmMapMemory(READ), the two USSE blocks through their own map calls
        whose returned offsets feed the patcher and nothing else. */
-    if (!gxmm_blk_alloc_typed(&s_blks[B_COLOR], "gxmm_color", GXMM_FB_BYTES, GXM_BLK_NONE,
-                              SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW)) {
-        /* Honest fallback: without a physically continuous scanout the display will refuse
-         * the frame buffer, so say which allocation failed instead of hiding it. */
-        gm_log("[gxm-menu] CDRAM colour buffer refused; falling back to USER_RW_UNCACHE "
-               "(the display is expected to answer 0x80024003 for it)");
-        if (!gxmm_blk_alloc(&s_blks[B_COLOR], "gxmm_color", GXMM_FB_BYTES, GXM_BLK_NONE)) {
-            goto teardown;
-        }
+    /* No USER_RW_UNCACHE fallback, exactly as the accepted scene: a physically scattered
+     * colour buffer cannot be drawn into or scanned out, so falling back to it only turns
+     * one clear allocation failure into thousands of misleading per-frame refusals. */
+    if (!gxmm_blk_alloc_typed(&s_blks[B_COLOR], "gxmm_color", GXMM_COLOR_ALLOC_BYTES,
+                              GXM_BLK_NONE, GXMM_COLOR_MEM_TYPE)) {
+        gm_log("[gxm-menu] colour CDRAM alloc refused (%u bytes, 256 KiB-rounded): no menu "
+               "frame is possible without a physically continuous colour buffer",
+               (unsigned)GXMM_COLOR_ALLOC_BYTES);
+        goto teardown;
     }
     if (!gxmm_blk_map(&s_blks[B_COLOR], "map color buffer",
                      (SceGxmMemoryAttribFlags)(SCE_GXM_MEMORY_ATTRIB_READ |
@@ -1982,8 +1997,8 @@ static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nli
     }
     /* v223: the second colour buffer.  Failure is not fatal: the presenter falls back to
        the single buffer the device already accepted. */
-    if (gxmm_blk_alloc_typed(&s_color2_blk, "gxmm_color2", GXMM_FB_BYTES, GXM_BLK_NONE,
-                             SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW) &&
+    if (gxmm_blk_alloc_typed(&s_color2_blk, "gxmm_color2", GXMM_COLOR_ALLOC_BYTES,
+                             GXM_BLK_NONE, GXMM_COLOR_MEM_TYPE) &&
         gxmm_blk_map(&s_color2_blk, "map colour buffer 2",
                      (SceGxmMemoryAttribFlags)(SCE_GXM_MEMORY_ATTRIB_READ |
                                                SCE_GXM_MEMORY_ATTRIB_WRITE))) {
