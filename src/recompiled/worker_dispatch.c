@@ -4,6 +4,11 @@
  * data, cast to a pointer or used to select code.  The source VAs below are
  * comments and diagnostic provenance words only.
  */
+/* stdint.h before the project header: VitaSDK's <stdatomic.h> (pulled in by
+ * worker_dispatch.h) needs int_least8_t and does not include <stdint.h> itself,
+ * so this TU stays correct regardless of the header's own include order. */
+#include <stdint.h>
+
 #include "worker_dispatch.h"
 
 static mhxx_job_worker_dispatch_result mhxx_job_worker_dispatch_complete(void)

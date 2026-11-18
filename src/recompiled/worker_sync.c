@@ -5,6 +5,12 @@
  * select code.  The source VAs below are comments and diagnostic provenance
  * words only.
  */
+/* stdint.h before the project header: VitaSDK's <stdatomic.h> (pulled in by
+ * worker_sync.h) spells its lock-free helpers with int_least8_t and does not
+ * include <stdint.h> itself, so this TU stays correct regardless of the
+ * header's own include order. */
+#include <stdint.h>
+
 #include "worker_sync.h"
 
 /* Real per-thread native identity.  Its address is stable for the lifetime of

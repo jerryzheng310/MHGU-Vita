@@ -515,6 +515,22 @@ int main(void)
     /* The presentation is over and every block it owned is released: now the original guest
      * boots, with the whole memory budget to itself, and the supervisor below waits on it. */
     aot_log("[aot-main] presentation sequence finished; starting the original Guest boot\n");
+    /* v227: the guest NSO is a deployment file, and its absence is NOT a crash.  Measured on
+     * the device: the menu exited, rt_boot_start could not load ux0:/data/mhxx/data/main, and
+     * fatal_exit's trap turned a missing file into a system error dialog -- which is what the
+     * user saw as "crashed after pressing the buttons".  The presentation has already done its
+     * job by this point, so a missing NSO is reported once and the process ends cleanly. */
+    {
+        SceIoStat nso_st;
+        if (sceIoGetstat(AOT_EXEFS "/main", &nso_st) < 0) {
+            aot_log("[aot-main] original Guest NSO not deployed at %s/main: the CG and the "
+                    "title menu ran on their own data, and the original game cannot be booted "
+                    "without it.  Deploy main/sdk/main.npdm next to the data root to continue "
+                    "past this point.  Ending cleanly (not a fatal result)\n", AOT_EXEFS);
+            fflush(stderr);
+            return 0; /* the CRT exit ends the process; no trap, no error dialog */
+        }
+    }
     r = rt_boot_start(&paths);
     if (r.status != MHGU_AOT_OK) {
         record_result("rt_boot_start failed", r);

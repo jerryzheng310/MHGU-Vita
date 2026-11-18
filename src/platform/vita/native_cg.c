@@ -247,14 +247,13 @@ static void cg_component_log(const char *line)
     }
 }
 
-/* One real sceCtrlPeekBufferPositive through gxm_menu.c.  The v16 probe
- * cancelled on START; this production entry uses the requested L+R+Start
- * combination (gxm_menu_combo_held() returns false, never true, on a failed
- * peek). */
+/* One real sceCtrlPeekBufferPositive through gxm_menu.c, on the ORIGINAL buttons:
+ * CIRCLE (the Switch A position, decide) or START (the Switch +) skips the movie.
+ * gxm_menu_skip_held() returns false, never true, on a failed peek. */
 static int cg_cancel_poll(void *ctx)
 {
     (void)ctx;
-    return gxm_menu_combo_held() ? 1 : 0;
+    return gxm_menu_skip_held() ? 1 : 0;
 }
 
 static uint64_t cg_now_us(void)

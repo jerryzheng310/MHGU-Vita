@@ -16,9 +16,10 @@
 
 typedef enum { GXM_MENU_SHOWN = 0, GXM_MENU_UNAVAILABLE = 1 } GxmMenuStatus;
 
-/* True when one real sceCtrlPeekBufferPositive on port 0 reports LTRIGGER+RTRIGGER+START all
- * set.  A failed peek is logged once and counts as not held, never as held. */
-bool gxm_menu_combo_held(void);
+/* True when one real sceCtrlPeekBufferPositive on port 0 reports the ORIGINAL skip buttons:
+ * CIRCLE (the Switch A position, decide) or START (the Switch +).  No invented chord.  A failed
+ * peek is logged once and counts as not held, never as held. */
+bool gxm_menu_skip_held(void);
 
 /* Draws up to 12 lines (nlines is clamped to 12, NULL lines count as empty) on a real GXM
  * frame, presented with sceGxmFinish + sceDisplaySetFrameBuf because the device refused the

@@ -261,7 +261,7 @@ static void gxmm_host_free(void *user, void *mem) {
        hole the next patch could collide with. */
 }
 
-bool gxm_menu_combo_held(void) {
+bool gxm_menu_skip_held(void) {
     SceCtrlData data;
     int rc;
 
@@ -275,20 +275,34 @@ bool gxm_menu_combo_held(void) {
         }
         return false;
     }
-    return (data.buttons & (SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER | SCE_CTRL_START)) ==
-           (SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER | SCE_CTRL_START);
+    /* v227: the original's own buttons, not an invented combination.  MHGU is a Switch
+     * title: A (the RIGHT face button) decides, B (the BOTTOM face button) cancels, and +
+     * starts.  On the Vita those physical positions are CIRCLE, CROSS and START, so the
+     * original FUNCTIONS map to the buttons in the same places -- no new chord is defined.
+     * A movie is skipped with the decide button or +, which is what this reports. */
+    return (data.buttons & (SCE_CTRL_CIRCLE | SCE_CTRL_START)) != 0u;
 }
 
-/* Allocate one of the module's blocks.  USER_RW_UNCACHE on purpose: CDRAM returns
-   0x80024309 while the GXM rings still hold it. */
-static bool gxmm_blk_alloc(GxmBlk *b, const char *name, SceSize bytes, GxmBlkKind kind) {
+/* Allocate one of the module's blocks.  The default type is USER_RW_UNCACHE (an older
+   measurement saw CDRAM answer 0x80024309 while the GXM rings still held it); the scanout
+   buffers ask for CDRAM explicitly through gxmm_blk_alloc_typed, which the CG's own CDRAM
+   scanouts proved works under this provider in the very same device run. */
+/* v227: the display scanout buffer MUST be physically continuous.  Measured on the device:
+ * sceDisplaySetFrameBuf answered 0x80024003 = SCE_KERNEL_ERROR_VARANGE_IS_NOT_PHYSICAL_CONTINUOUS
+ * for every one of 1819 menu frames, because the colour buffer was USER_RW_UNCACHE (virtually
+ * contiguous, physically scattered).  The CG never hit this: its scanout blocks are
+ * USER_CDRAM_RW.  So the alloc takes an explicit type and the two colour buffers use CDRAM,
+ * exactly like the CG and like vita2d.  Textures and vertex/uniform blocks stay USER_RW_UNCACHE:
+ * only the scanout has this requirement. */
+static bool gxmm_blk_alloc_typed(GxmBlk *b, const char *name, SceSize bytes, GxmBlkKind kind,
+                                 SceKernelMemBlockType type) {
     SceKernelAllocMemBlockOpt opt;
     SceUID uid;
     int rc;
 
     memset(&opt, 0, sizeof opt);
     opt.size = (SceSize)sizeof opt;
-    uid = sceKernelAllocMemBlock(name, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, bytes, &opt);
+    uid = sceKernelAllocMemBlock(name, type, bytes, &opt);
     if (uid < 0) {
         gm_log("[gxm-menu] alloc %s failed rc=0x%x", name, (unsigned)uid);
         return false;
@@ -304,6 +318,11 @@ static bool gxmm_blk_alloc(GxmBlk *b, const char *name, SceSize bytes, GxmBlkKin
     b->kind = kind;
     b->acquired = true;
     return true;
+}
+
+static bool gxmm_blk_alloc(GxmBlk *b, const char *name, SceSize bytes, GxmBlkKind kind) {
+    return gxmm_blk_alloc_typed(b, name, bytes, kind,
+                                SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE);
 }
 
 static bool gxmm_blk_map(GxmBlk *b, const char *label, SceGxmMemoryAttribFlags attrib) {
@@ -719,6 +738,7 @@ static unsigned int s_ui_sel_count;
 static unsigned int s_ui_cursor;
 static unsigned int s_ui_flash; /* frames left of a select flash */
 static unsigned int s_ui_frames; /* rendered UI frames: the cursor pulse clock */
+static bool s_ui_exit; /* v227: the original decide/cancel/+ asked to leave the title menu */
 /* A stage window: when s_ui_stage_count is nonzero only quads [first, first+count) draw, the
    cursor stays off (a stage is a still, not an operable list), and the loop budget is the
    caller's.  The full show uses 0 = all quads with the operable cursor. */
@@ -878,6 +898,7 @@ static void gxmm_ui_reset_state(void) {
     s_ui_move_edges = 0u;
     s_ui_presses = 0u;
     s_ui_frames = 0u;
+    s_ui_exit = false;
     s_flip_seq = 0u;
     s_color2_ok = false; /* set again when this show's second buffer maps */
     /* v223: the stage window and budget are NOT reset here -- gxmm_show_common calls this
@@ -1178,7 +1199,20 @@ static bool gxmm_ui_white_load(void) {
     if (!gxmm_ui_blk_alloc(&s_ui_white_blk, "gxmm_ui_white", (SceSize)GXMM_UI_WHITE_BYTES)) {
         return false;
     }
-    memset(s_ui_white_blk.base, 0xFF, GXMM_UI_WHITE_BYTES);
+    /* v227: the tint-only quad's white texture is BC1, not RGBA8.  Measured on the device:
+     * sceGxmDraw answered 0x805b001f for the 16x16 A8B8G8R8 swizzled white texture on all 240
+     * frames of the first flow screen, while every BC1/BC3 pack texture in the menu drew fine.
+     * A BC1 block of two identical RGB565 white endpoints and all-zero indices decodes to white
+     * in every texel, so filling the whole block with that one 8-byte pattern is white under
+     * ANY swizzle order -- no layout arithmetic is needed or claimed. */
+    {
+        static const unsigned char white_bc1[8] = {0xFFu, 0xFFu, 0xFFu, 0xFFu,
+                                                   0x00u, 0x00u, 0x00u, 0x00u};
+        unsigned char *dst = (unsigned char *)s_ui_white_blk.base;
+        for (SceSize off = 0u; off + 8u <= (SceSize)GXMM_UI_WHITE_BYTES; off += 8u) {
+            memcpy(dst + off, white_bc1, sizeof white_bc1);
+        }
+    }
     rc = sceGxmMapMemory(s_ui_white_blk.base, s_ui_white_blk.bytes, SCE_GXM_MEMORY_ATTRIB_READ);
     if (rc != 0) {
         gm_log("[gxm-menu] ui white map failed rc=0x%x", (unsigned)rc);
@@ -1187,7 +1221,7 @@ static bool gxmm_ui_white_load(void) {
     s_ui_white_blk.mapped = true;
     memset(&s_ui_white_tex, 0, sizeof s_ui_white_tex);
     rc = sceGxmTextureInitSwizzled(&s_ui_white_tex, s_ui_white_blk.base,
-                                   SCE_GXM_TEXTURE_FORMAT_A8B8G8R8, GXMM_UI_WHITE_DIM,
+                                   SCE_GXM_TEXTURE_FORMAT_UBC1_ABGR, GXMM_UI_WHITE_DIM,
                                    GXMM_UI_WHITE_DIM, 1u);
     if (rc != 0) {
         gm_log("[gxm-menu] ui white texture init failed rc=0x%x", (unsigned)rc);
@@ -1397,8 +1431,17 @@ static int gxmm_ui_draw_one(unsigned int index, const SceGxmTexture *tex, const 
     rc = sceGxmDraw(s_ctx, SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, SCE_GXM_INDEX_FORMAT_U16,
                     (const unsigned short *)s_blks[B_INDEX].base + index * 4u, 4u);
     if (rc != 0) {
-        gm_log("[gxm-menu] ui quad%u draw failed rc=0x%x", index, (unsigned)rc);
-        return gxmm_scene_abort(rc);
+        /* v227: a refused draw is reported and the quad is SKIPPED -- the scene itself is
+         * still valid, so ending it here (the old behaviour) threw away every other quad of
+         * the screen because one backdrop could not be drawn.  Logged for the first few
+         * occurrences only: the loop would otherwise print one line per quad per frame. */
+        static unsigned int s_draw_fail_logged;
+        if (s_draw_fail_logged < 6u) {
+            s_draw_fail_logged++;
+            gm_log("[gxm-menu] ui quad%u draw failed rc=0x%x (quad skipped, frame continues)",
+                   index, (unsigned)rc);
+        }
+        return rc;
     }
     return 0;
 }
@@ -1408,10 +1451,12 @@ static int gxmm_ui_draw_one(unsigned int index, const SceGxmTexture *tex, const 
    sceGxmFinish + sceDisplaySetFrameBuf as the presentation (the device refused the display
    queue).  Every in-scene failure goes through gxmm_scene_abort so the scene is ended and the
    next frame cannot answer WITHIN_SCENE (0x805b0007). */
-/* One control poll for the operable menu: reads the real port-0 sample (the same peek the
- * combo detector uses) and advances the cursor state from its button edges.  UP/DOWN and
- * LEFT/RIGHT move the cursor with wrap-around; CROSS starts a select flash.  Everything is
- * reported by quad index: the pack carries no item names and none are invented here. */
+/* One control poll for the operable menu, on the ORIGINAL button functions (see
+ * gxm_menu_skip_held for the position mapping): the D-pad moves the cursor, CIRCLE is the
+ * original A (decide) and CROSS is the original B (cancel), START is the original +.  Decide
+ * flashes the selection and then leaves the menu the way choosing a title item does; cancel
+ * and + leave it too.  Everything is reported by quad index: the pack carries no item names
+ * and none are invented here, so no item ACTION is claimed either. */
 static void gxmm_ui_input(unsigned int frame) {
     SceCtrlData data;
     int rc;
@@ -1437,14 +1482,26 @@ static void gxmm_ui_input(unsigned int frame) {
             gm_log("[gxm-menu] ui cursor -> quad %u (of %u selectable) at frame %u",
                    s_ui_sel[s_ui_cursor], s_ui_sel_count, frame);
         }
-        if (data.buttons & SCE_CTRL_CROSS) {
+        if (data.buttons & SCE_CTRL_CIRCLE) { /* the original A: decide */
             if (s_ui_flash == 0u && s_ui_presses < 8u) {
                 s_ui_presses++;
-                gm_log("[gxm-menu] ui select on quad %u (flash 20 frames; no item action is "
-                       "claimed: the pack has no item semantics)", s_ui_sel[s_ui_cursor]);
+                gm_log("[gxm-menu] ui decide (original A = CIRCLE) on quad %u; no item action "
+                       "is claimed: the pack has no item semantics", s_ui_sel[s_ui_cursor]);
             }
             s_ui_flash = 20u;
+            s_ui_exit = true; /* choosing a title item leaves the title screen */
         }
+    }
+    if (data.buttons & SCE_CTRL_CROSS) { /* the original B: cancel */
+        if (s_ui_presses < 8u) {
+            s_ui_presses++;
+            gm_log("[gxm-menu] ui cancel (original B = CROSS): leaving the title menu");
+        }
+        s_ui_exit = true;
+    }
+    if (data.buttons & SCE_CTRL_START) { /* the original + */
+        gm_log("[gxm-menu] ui start (original + = START): leaving the title menu");
+        s_ui_exit = true;
     }
     if (s_ui_flash > 0u) {
         s_ui_flash--;
@@ -1501,7 +1558,14 @@ static int gxmm_render_frame_ui(void) {
         tex = (tex_index == GXMM_UI_TEX_NONE) ? &s_ui_white_tex : &s_ui_tex[tex_index].tex;
         rc = gxmm_ui_draw_one(i, tex, tint);
         if (rc != 0) {
-            return rc;
+            /* A state error (reserve/uniform/texture) already ended the scene inside
+             * draw_one, so the frame is over; a refused DRAW did not, and the remaining
+             * quads still belong on the screen.  sceGxmEndScene below is the judge: it
+             * answers WITHIN_SCENE only if the scene is somehow still open. */
+            if (rc == (int)SCE_GXM_ERROR_WITHIN_SCENE) {
+                return rc;
+            }
+            continue;
         }
     }
     /* The cursor highlight is the OPERABLE view only: a stage window is a still, not a list.
@@ -1898,8 +1962,17 @@ static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nli
        CPU block the hostAlloc callback bumps out of.  All USER_RW_UNCACHE, GPU-visible ones
        mapped with sceGxmMapMemory(READ), the two USSE blocks through their own map calls
        whose returned offsets feed the patcher and nothing else. */
-    if (!gxmm_blk_alloc(&s_blks[B_COLOR], "gxmm_color", GXMM_FB_BYTES, GXM_BLK_NONE) ||
-        !gxmm_blk_map(&s_blks[B_COLOR], "map color buffer",
+    if (!gxmm_blk_alloc_typed(&s_blks[B_COLOR], "gxmm_color", GXMM_FB_BYTES, GXM_BLK_NONE,
+                              SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW)) {
+        /* Honest fallback: without a physically continuous scanout the display will refuse
+         * the frame buffer, so say which allocation failed instead of hiding it. */
+        gm_log("[gxm-menu] CDRAM colour buffer refused; falling back to USER_RW_UNCACHE "
+               "(the display is expected to answer 0x80024003 for it)");
+        if (!gxmm_blk_alloc(&s_blks[B_COLOR], "gxmm_color", GXMM_FB_BYTES, GXM_BLK_NONE)) {
+            goto teardown;
+        }
+    }
+    if (!gxmm_blk_map(&s_blks[B_COLOR], "map color buffer",
                      (SceGxmMemoryAttribFlags)(SCE_GXM_MEMORY_ATTRIB_READ |
                                                SCE_GXM_MEMORY_ATTRIB_WRITE))) {
         /* v33: the color surface is the GPU's render TARGET -- it is written by
@@ -1909,7 +1982,8 @@ static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nli
     }
     /* v223: the second colour buffer.  Failure is not fatal: the presenter falls back to
        the single buffer the device already accepted. */
-    if (gxmm_blk_alloc(&s_color2_blk, "gxmm_color2", GXMM_FB_BYTES, GXM_BLK_NONE) &&
+    if (gxmm_blk_alloc_typed(&s_color2_blk, "gxmm_color2", GXMM_FB_BYTES, GXM_BLK_NONE,
+                             SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW) &&
         gxmm_blk_map(&s_color2_blk, "map colour buffer 2",
                      (SceGxmMemoryAttribFlags)(SCE_GXM_MEMORY_ATTRIB_READ |
                                                SCE_GXM_MEMORY_ATTRIB_WRITE))) {
@@ -2308,7 +2382,7 @@ static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nli
     /* 9-10. Render and present, then re-render every vblank until the combo is pressed
        together (edge-detected from its state at entry, so an already-held combo needs a
        release first) or the 600-frame budget runs out. */
-    combo_was = gxm_menu_combo_held();
+    combo_was = gxm_menu_skip_held();
     {
         const unsigned int budget = s_ui_budget != 0u ? s_ui_budget : GXMM_UI_FRAME_BUDGET;
         for (unsigned int frame = 0u; frame < budget; frame++) {
@@ -2354,7 +2428,10 @@ static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nli
         if (ui && s_ui_stage_count == 0u) {
             gxmm_ui_input(frame); /* cursor movement and select, from real port-0 samples */
         }
-        combo_now = gxm_menu_combo_held();
+        if (ui && s_ui_exit) {
+            break; /* the original decide / cancel / + left the title menu */
+        }
+        combo_now = gxm_menu_skip_held();
         if (combo_now && !combo_was) {
             break; /* the false->true edge */
         }
