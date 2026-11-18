@@ -2402,14 +2402,24 @@ static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nli
                    (unsigned)SCE_GXM_ERROR_INVALID_VALUE);
             goto teardown;
         }
-        s_mvp_comp = sceGxmProgramParameterGetComponentCount(s_mvp_param);
-        if (s_mvp_comp > 16u) {
-            s_mvp_comp = 16u;
+        /* v233: THE root cause of the black menu, and the accepted scene documents the trap
+         * in its own comment: "A matrix parameter reports 4 components (one row); the upload
+         * still writes all 16 floats, which is what the SDK expects."  This module took the
+         * queried count at face value, so sceGxmSetUniformDataF wrote only the FIRST ROW of
+         * the MVP and left the other twelve floats uninitialized.  The vertex shader then
+         * multiplied every position by a garbage matrix, every triangle landed outside the
+         * clip volume, and the GPU rasterized nothing -- while sceGxmDraw still returned 0.
+         * That is exactly what the device measured: 32 ok / 0 refused draws, a LATCHED frame
+         * buffer, and a GPU readback of 0/1024 non-background pixels with 0 untouched.
+         * Force the sizes this shader pair was compiled with, as the accepted scene does. */
+        {
+            const unsigned int q_mvp = sceGxmProgramParameterGetComponentCount(s_mvp_param);
+            const unsigned int q_tint = sceGxmProgramParameterGetComponentCount(s_tint_param);
+            gm_log("[gxm-menu] uniform sizes queried mvp=%u tint=%u; uploading mvp=16 tint=4 "
+                   "(a matrix parameter reports one row)", q_mvp, q_tint);
         }
-        s_tint_comp = sceGxmProgramParameterGetComponentCount(s_tint_param);
-        if (s_tint_comp > 4u) {
-            s_tint_comp = 4u;
-        }
+        s_mvp_comp = 16u;
+        s_tint_comp = 4u;
     }
 
     /* 8. The render target: a real driver block when the query and the allocation succeed,
