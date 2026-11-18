@@ -452,31 +452,26 @@ int main(void)
 
     aot_log_prepare();
     trace_begin_session();  // before rt_boot_start: no guest thread appends to a stale trace.log
-    r = rt_boot_start(&paths);
-    if (r.status != MHGU_AOT_OK) {
-        record_result("rt_boot_start failed", r);
-        return fatal_exit("rt_boot_start failed");
-    }
-    r = rt_boot_query(&info);
-    if (r.status != MHGU_AOT_OK) {
-        record_result("initial rt_boot_query failed", r);
-        return fatal_exit("initial rt_boot_query failed");
-    }
-    record_info("start record (not AppUtil/UI readiness)", &info);
-    /* The opening CG plays first, before the title-menu frame: the full v16-accepted video+audio
-     * pipeline runs to the clip end, or until the user holds L+R+START.  Like the menu below it is
-     * deliberately NOT fatal -- a missing store, a refused stream and any SDK failure return
-     * NATIVE_CG_UNAVAILABLE with the reason already logged, and the original game is still running
-     * under the supervisor.  The title-menu frame is shown only after this call returns. */
+    /* v226: the presentation sequence runs BEFORE the original guest boots.  The real-device
+     * core dumps proved why the old order could never show anything: rt_boot_start launches the
+     * guest main thread, that thread faults inside the SDK's static initialisation, and the fault
+     * kills the whole process -- so the flow screens, the CG and the menu never got a single frame
+     * even though every one of their own steps had succeeded (pack read, four textures validated).
+     * Presenting first separates the two failure domains: the original assets reach the screen on
+     * their own, and the guest boot afterwards can fail without taking the picture with it.  It is
+     * also the better memory order -- the menu and the CG allocate, run and FREE everything before
+     * the guest asks for its pools, so the guest sees the whole budget. */
     /* The original boot order, on the original data: the legal-warning / logo screens first,
-     * each shown for its own clock (a missing flow pack logs once and skips to the CG -- the
-     * screens are the original title_flow.gui, packed offline, and are data, never a boot
-     * dependency), then the opening CG, then the operable title menu. */
+     * each shown for its own clock, then the opening CG (the full v16-accepted video+audio
+     * pipeline, to the clip end or until L+R+START), then the operable title menu.  Every step
+     * is data-driven and deliberately NOT fatal: a missing pack or store, a refused stream and
+     * any SDK failure log their own reason once and the sequence moves on.  The guest has not
+     * been started yet, so nothing here can be taken down by a guest fault. */
     for (unsigned int stage = 0u; stage < AOT_FLOW_STAGES; stage++) {
         GxmMenuStatus st = gxm_menu_show_ui_stage(AOT_FLOW_PACK, stage * AOT_FLOW_QUADS_PER_STAGE,
                                                   AOT_FLOW_QUADS_PER_STAGE, AOT_FLOW_STAGE_FRAMES);
         if (st != GXM_MENU_SHOWN) {
-            aot_log("[aot-main] boot stage %u unavailable (status=%d, %s): the flow screens were "
+            aot_log("[aot-main] flow stage %u unavailable (status=%d, %s): that screen was "
                     "not shown; continuing to the opening CG (not fatal)\n", stage, (int)st,
                     AOT_FLOW_PACK);
             break; /* one honest line, then the sequence moves on to the CG */
@@ -493,33 +488,44 @@ int main(void)
                     "error): %s; showing the title-menu frame next\n", AOT_OPENING_CG);
         } else {
             aot_log("[aot-main] opening CG unavailable (status=%d, %s): the opening did not "
-                    "complete as video+audio; continuing to the title-menu frame and supervision "
-                    "of the original Guest main (this is not a fatal result)\n",
+                    "complete as video+audio; continuing to the title-menu frame "
+                    "(this is not a fatal result)\n",
                     (int)cg, AOT_OPENING_CG);
         }
     }
-    /* The native title-menu frame goes up here, once the original boot has handed off and the
-     * Guest main is running: rt_boot_start succeeded, so the game is already going, and this
-     * call borrows the GXM context, draws the pack and returns before supervision starts.
-     * It is deliberately NOT fatal.  A deployment without the pack, a pack this reader refuses
-     * and a GXM failure all return GXM_MENU_UNAVAILABLE with the reason already in the console
-     * record and aot.log; the original game is still running under the supervisor, so killing
-     * the process over a missing menu file would destroy the one thing this entry exists to
-     * show.  The record below is the supervisor's own statement of what happened. */
+    /* The operable title menu: the last step of the presentation sequence and the last thing
+     * that runs before the original guest is started.  It borrows the GXM context, draws the
+     * pack, takes real input and returns on L+R+START or its frame budget, releasing every
+     * block it owns.  Deliberately NOT fatal: a missing pack, a pack this reader refuses and a
+     * GXM failure all return GXM_MENU_UNAVAILABLE with the reason already logged. */
     {
         GxmMenuStatus menu = gxm_menu_show_ui(AOT_MENU_PACK);
 
         if (menu == GXM_MENU_SHOWN) {
             aot_log("[aot-main] native title-menu pack drawn and dismissed (L+R+START or frame "
-                    "budget): %s; continuing supervision of the original Guest main\n",
+                    "budget): %s; starting the original Guest boot next\n",
                     AOT_MENU_PACK);
         } else {
             aot_log("[aot-main] native title-menu pack not deployed or failed (status=%d, %s): "
-                    "no menu frame was presented; continuing supervision of the original "
-                    "Guest main (this is not a fatal result)\n",
+                    "no menu frame was presented; starting the original Guest boot next "
+                    "(this is not a fatal result)\n",
                     (int)menu, AOT_MENU_PACK);
         }
     }
+    /* The presentation is over and every block it owned is released: now the original guest
+     * boots, with the whole memory budget to itself, and the supervisor below waits on it. */
+    aot_log("[aot-main] presentation sequence finished; starting the original Guest boot\n");
+    r = rt_boot_start(&paths);
+    if (r.status != MHGU_AOT_OK) {
+        record_result("rt_boot_start failed", r);
+        return fatal_exit("rt_boot_start failed");
+    }
+    r = rt_boot_query(&info);
+    if (r.status != MHGU_AOT_OK) {
+        record_result("initial rt_boot_query failed", r);
+        return fatal_exit("initial rt_boot_query failed");
+    }
+    record_info("start record (not AppUtil/UI readiness)", &info);
     if (wait_main_finished(&info) != 0)
         return fatal_exit("wait for the original Guest main failed");
 

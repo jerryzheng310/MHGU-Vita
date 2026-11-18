@@ -54,8 +54,12 @@
 #ifndef MHXX_RECOMPILED_WORKER_SYNC_H
 #define MHXX_RECOMPILED_WORKER_SYNC_H
 
-#include <stdatomic.h>
+/* stdint.h first: VitaSDK's <stdatomic.h> spells its lock-free helpers with
+ * int_least8_t and does not include <stdint.h> itself, so the reverse order is a
+ * hard compile error under arm-vita-eabi (measured: unknown type name
+ * 'int_least8_t').  Order only -- no semantic change. */
 #include <stdint.h>
+#include <stdatomic.h>
 
 #include "job_worker.h"
 #include "svc_platform.h"

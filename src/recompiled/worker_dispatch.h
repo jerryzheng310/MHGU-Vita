@@ -61,9 +61,11 @@
 #ifndef MHXX_RECOMPILED_WORKER_DISPATCH_H
 #define MHXX_RECOMPILED_WORKER_DISPATCH_H
 
-#include <stdatomic.h>
+/* stdint.h before stdatomic.h: VitaSDK's <stdatomic.h> needs int_least8_t and
+ * does not include <stdint.h> itself (arm-vita-eabi hard error otherwise). */
 #include <stddef.h>
 #include <stdint.h>
+#include <stdatomic.h>
 
 #include "job_worker.h"
 #include "svc_platform.h"
