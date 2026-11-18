@@ -70,7 +70,23 @@ GxmMenuStatus gxm_menu_show_ubc(const void *ubc_data, int w, int h, const char *
  * reader assume), a quad naming a texture the pack does not carry, or a frame that would
  * submit more draws than the GXM parameter buffer carries all return GXM_MENU_UNAVAILABLE
  * with a console + aot.log line carrying the offending numbers.  No partial pack is drawn
- * and no substitute geometry is invented. */
+ * and no substitute geometry is invented.
+ *
+ * The frame is OPERABLE: while it is up, the real port-0 control sample moves a cursor
+ * through the pack's selectable quads (visible, at least 24x16 px, not a near-full-screen
+ * backdrop -- the pack carries no item semantics, so the cursor is reported by quad index
+ * only and no item name is ever invented), CROSS flashes the selected quad, and L+R+START
+ * together leaves the menu and returns to the caller.  The interactive budget is 30 minutes
+ * of vblanks, not the 10-second text budget. */
 GxmMenuStatus gxm_menu_show_ui(const char *pack_path);
+
+/* A boot STAGE: draws only quads [first_quad, first_quad + quad_count) of the same pack as a
+ * still (no cursor), for frame_budget vblank frames (~4 s = 240), and returns.  This is how a
+ * multi-screen flow pack (the legal-warning / logo screens of eng/GUI/03_title/title_flow.gui,
+ * two quads per stage in authored priority order) is shown one screen at a time.  A zero
+ * frame_budget falls back to the 10-second text budget.  Failure is the same honest
+ * UNAVAILABLE with a logged reason; a window outside the pack draws nothing and says so. */
+GxmMenuStatus gxm_menu_show_ui_stage(const char *pack_path, unsigned int first_quad,
+                                     unsigned int quad_count, unsigned int frame_budget);
 
 #endif /* MHGU_GXM_MENU_H */

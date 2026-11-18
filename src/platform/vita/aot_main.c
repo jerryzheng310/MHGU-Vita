@@ -50,6 +50,7 @@
 
 #include "boot.h"
 #include "gxm_menu.h"
+#include "native_cg.h"
 #include "trace.h"  // current-session log reset before rt_boot_start launches guest threads
 #endif
 
@@ -343,6 +344,15 @@ int main(void)
 // The offline native title-menu pack: a data file, never a boot dependency.  When it is not
 // deployed the supervisor logs that and keeps running the original Guest main.
 #define AOT_MENU_PACK "ux0:/data/mhxx/data/native/ui/title_menu.menupack"
+// The opening CG store (clip.idx + video.h264 + audio.aac).  Like the menu pack it is a
+// deployment data file, never a boot dependency.
+#define AOT_OPENING_CG "ux0:/data/mhxx/data/native/media/movie00"
+// The boot-stage pack (legal warning / logo screens, from the original title_flow.gui).  Its
+// stages are shown one screen at a time before the CG, in the original authored order.
+#define AOT_FLOW_PACK "ux0:/data/mhxx/data/native/ui/title_flow.menupack"
+#define AOT_FLOW_STAGES 4u   /* title_flow.gui: attention, caution, capcom_logo, caution2 */
+#define AOT_FLOW_QUADS_PER_STAGE 2u /* Polygon backdrop + full-screen texture per stage */
+#define AOT_FLOW_STAGE_FRAMES 240u  /* ~4 s per screen at 60 vblanks, the stage's own clock */
 #define AOT_WAIT_US 10000u
 
 static void record_result(const char *what, mhgu_aot_result r)
@@ -445,6 +455,41 @@ int main(void)
         return fatal_exit("initial rt_boot_query failed");
     }
     record_info("start record (not AppUtil/UI readiness)", &info);
+    /* The opening CG plays first, before the title-menu frame: the full v16-accepted video+audio
+     * pipeline runs to the clip end, or until the user holds L+R+START.  Like the menu below it is
+     * deliberately NOT fatal -- a missing store, a refused stream and any SDK failure return
+     * NATIVE_CG_UNAVAILABLE with the reason already logged, and the original game is still running
+     * under the supervisor.  The title-menu frame is shown only after this call returns. */
+    /* The original boot order, on the original data: the legal-warning / logo screens first,
+     * each shown for its own clock (a missing flow pack logs once and skips to the CG -- the
+     * screens are the original title_flow.gui, packed offline, and are data, never a boot
+     * dependency), then the opening CG, then the operable title menu. */
+    for (unsigned int stage = 0u; stage < AOT_FLOW_STAGES; stage++) {
+        GxmMenuStatus st = gxm_menu_show_ui_stage(AOT_FLOW_PACK, stage * AOT_FLOW_QUADS_PER_STAGE,
+                                                  AOT_FLOW_QUADS_PER_STAGE, AOT_FLOW_STAGE_FRAMES);
+        if (st != GXM_MENU_SHOWN) {
+            aot_log("[aot-main] boot stage %u unavailable (status=%d, %s): the flow screens were "
+                    "not shown; continuing to the opening CG (not fatal)\n", stage, (int)st,
+                    AOT_FLOW_PACK);
+            break; /* one honest line, then the sequence moves on to the CG */
+        }
+    }
+    {
+        NativeCgStatus cg = native_cg_play(AOT_OPENING_CG, "opening");
+
+        if (cg == NATIVE_CG_OK) {
+            aot_log("[aot-main] opening CG played to the clip end (video display order + audio "
+                    "drain): %s; showing the title-menu frame next\n", AOT_OPENING_CG);
+        } else if (cg == NATIVE_CG_CANCELLED) {
+            aot_log("[aot-main] opening CG cancelled by L+R+START (normal user cancel, not an "
+                    "error): %s; showing the title-menu frame next\n", AOT_OPENING_CG);
+        } else {
+            aot_log("[aot-main] opening CG unavailable (status=%d, %s): the opening did not "
+                    "complete as video+audio; continuing to the title-menu frame and supervision "
+                    "of the original Guest main (this is not a fatal result)\n",
+                    (int)cg, AOT_OPENING_CG);
+        }
+    }
     /* The native title-menu frame goes up here, once the original boot has handed off and the
      * Guest main is running: rt_boot_start succeeded, so the game is already going, and this
      * call borrows the GXM context, draws the pack and returns before supervision starts.

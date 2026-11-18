@@ -60,6 +60,10 @@
 #define GXMM_USSE_BYTES 0x10000u /* one patcher USSE block per stage; both GXP are < 400 bytes */
 #define GXMM_HOST_BYTES 0x10000u /* the CPU block the hostAlloc callback bumps out of */
 #define GXMM_FRAME_BUDGET 600u
+/* The operable UI keeps the screen until the combo, not the 10-second text budget: a menu you
+   can drive needs minutes, not 600 frames.  The cap stays (a runaway frame loop must not hang
+   the device forever) but at 30 minutes of vblanks. */
+#define GXMM_UI_FRAME_BUDGET 108000u
 
 /* ---- The offline native title-menu pack (gxm_menu_show_ui) -------------------------------
  * The format is in gxm_menu.h; the numbers here are this reader's own bounds, and each one is
@@ -644,6 +648,24 @@ static unsigned int s_ui_idx_bytes;
 static SceUID s_ui_fd = (SceUID)-1;
 static SceGxmTexture s_ui_white_tex;
 static bool s_ui_ready;
+/* Operable-menu state: the cursor is an index into the selectable quad list (indices into
+   the pack's quad table), rebuilt from the accepted pack; "selectable" is a visual criterion
+   (visible, at least 24x16 px, not a near-full-screen backdrop), because the pack carries no
+   semantic item list -- the log says the index, never an invented item name.  A select press
+   flashes the quad for a fixed frame count through the same draw path (no new geometry). */
+static unsigned int s_ui_sel[512u];
+static unsigned int s_ui_sel_count;
+static unsigned int s_ui_cursor;
+static unsigned int s_ui_flash; /* frames left of a select flash */
+static unsigned int s_ui_frames; /* rendered UI frames: the cursor pulse clock */
+/* A stage window: when s_ui_stage_count is nonzero only quads [first, first+count) draw, the
+   cursor stays off (a stage is a still, not an operable list), and the loop budget is the
+   caller's.  The full show uses 0 = all quads with the operable cursor. */
+static unsigned int s_ui_stage_first;
+static unsigned int s_ui_stage_count;
+static unsigned int s_ui_budget;
+static unsigned int s_ui_move_edges; /* one log per direction, capped */
+static unsigned int s_ui_presses;    /* one log per select, capped */
 
 /* Little-endian reads spelled out byte by byte: the pack is little-endian by definition and
    this ARM target happens to be too, but the layout of a packed C struct is a compiler
@@ -789,6 +811,15 @@ static void gxmm_ui_reset_state(void) {
     s_ui_idx_bytes = 0u;
     s_ui_fd = (SceUID)-1;
     s_ui_ready = false;
+    s_ui_sel_count = 0u;
+    s_ui_cursor = 0u;
+    s_ui_flash = 0u;
+    s_ui_move_edges = 0u;
+    s_ui_presses = 0u;
+    s_ui_frames = 0u;
+    s_ui_stage_first = 0u;
+    s_ui_stage_count = 0u;
+    s_ui_budget = 0u;
 }
 
 /* Unwinds the whole UI path.  Idempotent and safe when nothing was acquired, which is what
@@ -1028,6 +1059,18 @@ static bool gxmm_ui_pack_open(const char *path) {
         }
         if ((flags & GXMM_UI_FLAG_VISIBLE) != 0u) {
             s_ui_draw_count++;
+            /* The selectable set: visible, a real target (>= 24x16 px) and not a near-full-screen
+               backdrop.  The pack has no item semantics; this is a visual criterion and the log
+               below states the count and the first index, never an item name. */
+            {
+                float qw = gxmm_ui_rd_f32(e + 8u);
+                float qh = gxmm_ui_rd_f32(e + 12u);
+                if (qw >= 24.0f && qh >= 16.0f &&
+                    (qw * qh) < 0.9f * (float)s_ui_screen_w * (float)s_ui_screen_h &&
+                    s_ui_sel_count < (unsigned)(sizeof s_ui_sel / sizeof s_ui_sel[0])) {
+                    s_ui_sel[s_ui_sel_count++] = i;
+                }
+            }
         }
     }
     if (s_ui_draw_count == 0u) {
@@ -1051,6 +1094,9 @@ static bool gxmm_ui_pack_open(const char *path) {
     gm_log("[gxm-menu] ui pack accepted: %u quads (%u visible), %u textures, screen %ux%u, "
            "verts=%u idx=%u B", s_ui_quad_count, s_ui_draw_count, s_ui_tex_count,
            s_ui_screen_w, s_ui_screen_h, s_ui_vert_bytes, s_ui_idx_bytes);
+    gm_log("[gxm-menu] ui selectable quads: %u (cursor starts at quad %u; the pack carries no "
+           "item names, so the cursor is reported by quad index only)", s_ui_sel_count,
+           s_ui_sel_count != 0u ? s_ui_sel[0] : 0xFFFFFFFFu);
     return true;
 
 fail:
@@ -1297,11 +1343,55 @@ static int gxmm_ui_draw_one(unsigned int index, const SceGxmTexture *tex, const 
    sceGxmFinish + sceDisplaySetFrameBuf as the presentation (the device refused the display
    queue).  Every in-scene failure goes through gxmm_scene_abort so the scene is ended and the
    next frame cannot answer WITHIN_SCENE (0x805b0007). */
+/* One control poll for the operable menu: reads the real port-0 sample (the same peek the
+ * combo detector uses) and advances the cursor state from its button edges.  UP/DOWN and
+ * LEFT/RIGHT move the cursor with wrap-around; CROSS starts a select flash.  Everything is
+ * reported by quad index: the pack carries no item names and none are invented here. */
+static void gxmm_ui_input(unsigned int frame) {
+    SceCtrlData data;
+    int rc;
+    unsigned int before = s_ui_cursor;
+
+    rc = sceCtrlPeekBufferPositive(0, &data, 1);
+    if (rc < 1) {
+        if (!s_ctrl_fail_logged) {
+            s_ctrl_fail_logged = true;
+            gm_log("[gxm-menu] ctrl peek failed rc=0x%x", (unsigned)rc);
+        }
+        return;
+    }
+    if (s_ui_sel_count > 0u) {
+        if (data.buttons & (SCE_CTRL_UP | SCE_CTRL_LEFT)) {
+            s_ui_cursor = (s_ui_cursor + s_ui_sel_count - 1u) % s_ui_sel_count;
+        }
+        if (data.buttons & (SCE_CTRL_DOWN | SCE_CTRL_RIGHT)) {
+            s_ui_cursor = (s_ui_cursor + 1u) % s_ui_sel_count;
+        }
+        if (s_ui_cursor != before && s_ui_move_edges < 8u) {
+            s_ui_move_edges++;
+            gm_log("[gxm-menu] ui cursor -> quad %u (of %u selectable) at frame %u",
+                   s_ui_sel[s_ui_cursor], s_ui_sel_count, frame);
+        }
+        if (data.buttons & SCE_CTRL_CROSS) {
+            if (s_ui_flash == 0u && s_ui_presses < 8u) {
+                s_ui_presses++;
+                gm_log("[gxm-menu] ui select on quad %u (flash 20 frames; no item action is "
+                       "claimed: the pack has no item semantics)", s_ui_sel[s_ui_cursor]);
+            }
+            s_ui_flash = 20u;
+        }
+    }
+    if (s_ui_flash > 0u) {
+        s_ui_flash--;
+    }
+}
+
 static int gxmm_render_frame_ui(void) {
     int rc;
     unsigned int i;
     SceDisplayFrameBuf fb;
 
+    s_ui_frames++; /* the pulse clock; also the honest frame counter for the log */
     memset(s_blks[B_COLOR].base, (int)GXMM_BG, GXMM_FB_BYTES);
     rc = sceGxmBeginScene(s_ctx, 0u, s_rt, NULL, NULL, NULL, &s_color, &s_depth);
     if (rc != 0) {
@@ -1323,6 +1413,10 @@ static int gxmm_render_frame_ui(void) {
         uint32_t tex_index;
         float tint[4];
 
+        if (s_ui_stage_count != 0u &&
+            (i < s_ui_stage_first || i >= s_ui_stage_first + s_ui_stage_count)) {
+            continue; /* a stage window draws only its own quads */
+        }
         if ((gxmm_ui_rd_u32(e + 40u) & GXMM_UI_FLAG_VISIBLE) == 0u) {
             continue;
         }
@@ -1334,6 +1428,35 @@ static int gxmm_render_frame_ui(void) {
         tint[3] = (float)(rgba & 0xFFu) / 255.0f;
         tex = (tex_index == GXMM_UI_TEX_NONE) ? &s_ui_white_tex : &s_ui_tex[tex_index].tex;
         rc = gxmm_ui_draw_one(i, tex, tint);
+        if (rc != 0) {
+            return rc;
+        }
+    }
+    /* The cursor highlight is the OPERABLE view only: a stage window is a still, not a list.
+       The selected quad is drawn a SECOND time through the same vertex and index bytes, with
+       a tint that pulses between the quad's own colour and white (a select flash holds it
+       near full white).  Same per-draw uniform lifecycle, no new geometry. */
+    if (s_ui_sel_count > 0u && s_ui_stage_count == 0u) {
+        unsigned int sel = s_ui_sel[s_ui_cursor];
+        const unsigned char *e = s_ui_quad_tab + (size_t)sel * GXMM_PACK_QUAD_BYTES;
+        uint32_t rgba = gxmm_ui_rd_u32(e + 32u);
+        uint32_t tex_index = gxmm_ui_rd_u32(e + 36u);
+        const SceGxmTexture *tex =
+            (tex_index == GXMM_UI_TEX_NONE) ? &s_ui_white_tex : &s_ui_tex[tex_index].tex;
+        float pulse = (float)((s_ui_frames >> 3) & 1u) * 0.5f + 0.25f;
+        float tint[4];
+
+        if (s_ui_flash > 0u) {
+            pulse = 0.9f;
+        }
+        tint[0] = (float)((rgba >> 24) & 0xFFu) / 255.0f + pulse;
+        tint[1] = (float)((rgba >> 16) & 0xFFu) / 255.0f + pulse;
+        tint[2] = (float)((rgba >> 8) & 0xFFu) / 255.0f + pulse;
+        tint[3] = 1.0f;
+        if (tint[0] > 1.5f) tint[0] = 1.5f;
+        if (tint[1] > 1.5f) tint[1] = 1.5f;
+        if (tint[2] > 1.5f) tint[2] = 1.5f;
+        rc = gxmm_ui_draw_one(sel, tex, tint);
         if (rc != 0) {
             return rc;
         }
@@ -1987,7 +2110,9 @@ static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nli
        together (edge-detected from its state at entry, so an already-held combo needs a
        release first) or the 600-frame budget runs out. */
     combo_was = gxm_menu_combo_held();
-    for (unsigned int frame = 0u; frame < GXMM_FRAME_BUDGET; frame++) {
+    {
+        const unsigned int budget = s_ui_budget != 0u ? s_ui_budget : GXMM_UI_FRAME_BUDGET;
+        for (unsigned int frame = 0u; frame < budget; frame++) {
         /* One dispatch, not two renders: the UI path re-issues one draw per visible quad per
            frame from geometry that was built once (s_ui_ready is the proof that build
            succeeded); the text/ETC1 paths call exactly the function they always called. */
@@ -2000,18 +2125,22 @@ static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nli
         if (rc == 0) {
             presented++;
         }
-        if (frame + 1u >= GXMM_FRAME_BUDGET) {
+        if (frame + 1u >= budget) {
             break;
         }
         rc = sceDisplayWaitVblankStart();
         if (rc != 0) {
             gm_log("[gxm-menu] wait vblank start failed rc=0x%x", (unsigned)rc);
         }
+        if (ui && s_ui_stage_count == 0u) {
+            gxmm_ui_input(frame); /* cursor movement and select, from real port-0 samples */
+        }
         combo_now = gxm_menu_combo_held();
         if (combo_now && !combo_was) {
             break; /* the false->true edge */
         }
         combo_was = combo_now;
+        }
     }
 
 teardown:
@@ -2055,8 +2184,35 @@ GxmMenuStatus gxm_menu_show_ui(const char *pack_path) {
                (unsigned)(uintptr_t)pack_path);
         return GXM_MENU_UNAVAILABLE;
     }
+    /* The full operable view: every visible quad, the cursor, the interactive budget. */
+    s_ui_stage_first = 0u;
+    s_ui_stage_count = 0u;
+    s_ui_budget = 0u; /* the interactive default applies */
     /* The pack is the only geometry and the only failure source: the reader validates it
        before the provider is started and logs the numbers it refused on, and the frame loop
        below draws exactly what it accepted. */
+    return gxmm_show_common(NULL, 0u, NULL, 0, 0, 0u, NULL, pack_path);
+}
+
+GxmMenuStatus gxm_menu_show_ui_stage(const char *pack_path, unsigned int first_quad,
+                                     unsigned int quad_count, unsigned int frame_budget) {
+    if (pack_path == NULL || pack_path[0] == '\0') {
+        gm_log("[gxm-menu] ui stage invalid argument pack=%08x: no path, nothing read",
+               (unsigned)(uintptr_t)pack_path);
+        return GXM_MENU_UNAVAILABLE;
+    }
+    /* A stage window draws quads [first, first+count) as a still: no cursor, the budget is the
+       caller's (a boot screen advances on its own clock).  The window is validated against
+       the pack AFTER it is opened inside gxmm_show_common, so an out-of-range window is
+       reported there by this same log discipline; here only the degenerate window is
+       refused up front. */
+    if (quad_count == 0u) {
+        gm_log("[gxm-menu] ui stage window [%u..%u) has zero width: refused", first_quad,
+               first_quad + quad_count);
+        return GXM_MENU_UNAVAILABLE;
+    }
+    s_ui_stage_first = first_quad;
+    s_ui_stage_count = quad_count;
+    s_ui_budget = frame_budget != 0u ? frame_budget : GXMM_FRAME_BUDGET;
     return gxmm_show_common(NULL, 0u, NULL, 0, 0, 0u, NULL, pack_path);
 }
