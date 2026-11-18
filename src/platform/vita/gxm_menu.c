@@ -152,6 +152,11 @@ typedef struct GxmBlk {
 
 static GxmBlk s_blks[GXM_BLK_COUNT];
 static GxmBlk s_ubc_blk; /* v34: the BC3 bytes staged into CDRAM for the GPU */
+static GxmBlk s_color2_blk; /* v223: the second colour buffer -- a real double buffer, the one
+                               piece of the vita2d shape that was still missing: alternating
+                               present addresses, never the same address twice in a row */
+static SceGxmColorSurface s_color2;
+static bool s_color2_ok;
 enum {
     B_COLOR = 0, /* the display frame buffer and the GXM color surface share it */
     B_VERTS,      /* the dynamic vertex table, rebuilt every frame */
@@ -194,8 +199,14 @@ static bool s_ctrl_fail_logged;
    the entry rendered into.  Runs on the display thread: silent, flip only. */
 static void gxmm_display_queue_cb(const void *cb_data) {
     SceDisplayFrameBuf fb;
+    static bool s_cb_ran; /* one-shot: whether the display thread ever ran this callback */
     if (cb_data == NULL) {
         return;
+    }
+    if (!s_cb_ran) {
+        s_cb_ran = true;
+        gm_log("[gxm-menu] display queue callback ran (flip base=0x%08x)",
+               (unsigned)(uintptr_t)*(void *const *)cb_data);
     }
     memset(&fb, 0, sizeof fb);
     fb.size = sizeof fb;
@@ -215,6 +226,8 @@ static SceGxmSyncObject *s_flip_sync[2];
 static void *s_flip_data;
 static bool s_queue_mode;
 static unsigned int s_flip_seq;
+static SceGxmColorSurface *s_ui_target; /* v223: this frame's back buffer surface */
+static void *s_ui_fb_base;              /* v223: this frame's back buffer address */
 
 /* The patcher's host memory, one owned CPU block with a bump cursor.  The callback is a real
    static function, because an empty hostAllocCallback is what made Vita3K branch to PC 0 on
@@ -631,6 +644,7 @@ static int gxmm_render_frame(const char *const *lines, unsigned int nlines, bool
     if (s_queue_mode) {
         SceGxmSyncObject *const new_sync = s_flip_sync[s_flip_seq & 1u];
         SceGxmSyncObject *const old_sync = s_flip_sync[(s_flip_seq ^ 1u) & 1u];
+        s_flip_data = s_ui_fb_base; /* v223: each entry carries THIS frame's address */
         const int add_rc = sceGxmDisplayQueueAddEntry(old_sync, new_sync, &s_flip_data);
         s_flip_seq++;
         if (add_rc != 0) {
@@ -865,9 +879,12 @@ static void gxmm_ui_reset_state(void) {
     s_ui_presses = 0u;
     s_ui_frames = 0u;
     s_flip_seq = 0u;
-    s_ui_stage_first = 0u;
-    s_ui_stage_count = 0u;
-    s_ui_budget = 0u;
+    s_color2_ok = false; /* set again when this show's second buffer maps */
+    /* v223: the stage window and budget are NOT reset here -- gxmm_show_common calls this
+       at its top, which would wipe what gxm_menu_show_ui_stage set BEFORE calling in (the
+       measured effect: every stage ran as the full interactive view with the 30-minute
+       budget instead of its own window and 240 frames).  Each entry point owns them now:
+       show_ui zeroes them, show_ui_stage sets them. */
 }
 
 /* Unwinds the whole UI path.  Idempotent and safe when nothing was acquired, which is what
@@ -1440,10 +1457,15 @@ static int gxmm_render_frame_ui(void) {
     SceDisplayFrameBuf fb;
 
     s_ui_frames++; /* the pulse clock; also the honest frame counter for the log */
-    memset(s_blks[B_COLOR].base, (int)GXMM_BG, GXMM_FB_BYTES);
-    rc = sceGxmBeginScene(s_ctx, 0u, s_rt, NULL, NULL,
-                          s_queue_mode ? s_flip_sync[s_flip_seq & 1u] : NULL,
-                          &s_color, &s_depth);
+    /* v223: the back buffer alternates every frame -- the present address is never the
+       same twice in a row, exactly the vita2d double-buffer contract. */
+    {
+        const bool use2 = s_color2_ok && (s_flip_seq & 1u) != 0u;
+        s_ui_target = use2 ? &s_color2 : &s_color;
+        s_ui_fb_base = use2 ? s_color2_blk.base : s_blks[B_COLOR].base;
+    }
+    memset(s_ui_fb_base, (int)GXMM_BG, GXMM_FB_BYTES);
+    rc = sceGxmBeginScene(s_ctx, 0u, s_rt, NULL, NULL, NULL, s_ui_target, &s_depth);
     if (rc != 0) {
         gm_log("[gxm-menu] ui begin scene failed rc=0x%x", (unsigned)rc);
         return rc;
@@ -1516,18 +1538,22 @@ static int gxmm_render_frame_ui(void) {
         gm_log("[gxm-menu] ui end scene failed rc=0x%x", (unsigned)rc);
         return rc;
     }
-    /* v220: flip through the display queue when it is active -- the callback sets the
-       frame buffer at the flip.  AddEntry is what advances the renderer frame on Vita3K;
-       its failure falls back to the direct path for the rest of the run. */
+    /* v220/v222: AddEntry is what advances the renderer frame on Vita3K (NewFrame), so it
+       stays even though the direct present below does the visible flip: the queue entry is
+       for the emulator's frame accounting, the direct NEXTFRAME set is the presentation the
+       device accepted, and a queue callback that also flips the same address is benign on
+       both platforms.  A queue failure only stops the accounting, never the present. */
     if (s_queue_mode) {
         SceGxmSyncObject *const new_sync = s_flip_sync[s_flip_seq & 1u];
         SceGxmSyncObject *const old_sync = s_flip_sync[(s_flip_seq ^ 1u) & 1u];
         const int add_rc = sceGxmDisplayQueueAddEntry(old_sync, new_sync, &s_flip_data);
         s_flip_seq++;
         if (add_rc != 0) {
-            gm_log("[gxm-menu] display queue entry failed rc=0x%x; direct presentation from here",
+            gm_log("[gxm-menu] display queue entry failed rc=0x%x; frame accounting from here is direct",
                    (unsigned)add_rc);
             s_queue_mode = false;
+        } else if (s_ui_frames <= 8u) {
+            gm_log("[gxm-menu] ui frame %u queue entry rc=0", s_ui_frames);
         }
     }
     sceGxmFinish(s_ctx); /* void in the SDK; this is the whole presentation barrier */
@@ -1536,7 +1562,7 @@ static int gxmm_render_frame_ui(void) {
            heap -- the watermark taught that lesson): 16 words spread across the surface,
            counted only against the background fill.  If the scene rasterized anything,
            some word differs; that is the whole question this answers. */
-        const uint32_t *p = (const uint32_t *)s_blks[B_COLOR].base;
+        const uint32_t *p = (const uint32_t *)s_ui_fb_base;
         const uint32_t stride = ((uint32_t)GXMM_FB_BYTES / 16u) & ~3u;
         unsigned int hits = 0u;
         for (unsigned int k = 0u; k < 16u; k++) {
@@ -1547,24 +1573,27 @@ static int gxmm_render_frame_ui(void) {
         gm_log("[gxm-menu] first-frame colour probe: %u/16 words differ from the background fill",
                hits);
     }
-    if (!s_queue_mode) {
-        memset(&fb, 0, sizeof fb);
-        fb.size = sizeof fb;
-        fb.base = s_blks[B_COLOR].base;
-        fb.pitch = GXMM_W;
-        fb.pixelformat = SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;
-        fb.width = GXMM_W;
-        fb.height = GXMM_H;
-        rc = sceDisplaySetFrameBuf(&fb, SCE_DISPLAY_SETBUF_NEXTFRAME);
-        if (rc != 0) {
-            gm_log("[gxm-menu] ui set frame buffer failed rc=0x%x", (unsigned)rc);
-            return rc;
-        }
-        /* v219: wait for the NEXTFRAME set to complete on the direct path. */
-        rc = sceDisplayWaitSetFrameBuf();
-        if (rc != 0) {
-            gm_log("[gxm-menu] ui wait set frame buffer rc=0x%x (continue)", (unsigned)rc);
-        }
+    memset(&fb, 0, sizeof fb);
+    fb.size = sizeof fb;
+    fb.base = s_ui_fb_base;
+    fb.pitch = GXMM_W;
+    fb.pixelformat = SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;
+    fb.width = GXMM_W;
+    fb.height = GXMM_H;
+    rc = sceDisplaySetFrameBuf(&fb, SCE_DISPLAY_SETBUF_NEXTFRAME);
+    if (rc != 0) {
+        gm_log("[gxm-menu] ui set frame buffer failed rc=0x%x", (unsigned)rc);
+        return rc;
+    }
+    /* v219: wait for the NEXTFRAME set to complete; on hardware the call is the standard
+       flip-completion wait. */
+    rc = sceDisplayWaitSetFrameBuf();
+    if (rc != 0) {
+        gm_log("[gxm-menu] ui wait set frame buffer rc=0x%x (continue)", (unsigned)rc);
+    }
+    if (s_ui_frames <= 8u) {
+        gm_log("[gxm-menu] ui frame %u presented (set rc=0, wait-set rc=0x%x)",
+               s_ui_frames, (unsigned)rc);
     }
     return 0;
 }
@@ -1628,6 +1657,23 @@ static GxmMenuStatus gxmm_teardown(bool any_presented) {
             gm_log("[gxm-menu] destroy patcher failed rc=0x%x", (unsigned)rc);
         }
         s_patcher = NULL;
+    }
+    /* v223: the second colour buffer.  The queue was drained and the syncs destroyed
+       above, so nothing can flip to this address anymore. */
+    if (s_color2_blk.acquired) {
+        if (s_color2_blk.kind == GXM_BLK_GXM) {
+            rc = sceGxmUnmapMemory(s_color2_blk.base);
+            if (rc != 0) {
+                gm_log("[gxm-menu] unmap colour buffer 2 failed rc=0x%x", (unsigned)rc);
+            }
+        }
+        rc = sceKernelFreeMemBlock(s_color2_blk.uid);
+        if (rc != 0) {
+            gm_log("[gxm-menu] free colour buffer 2 failed rc=0x%x", (unsigned)rc);
+        }
+        s_color2_blk.acquired = false;
+        s_color2_blk.base = NULL;
+        s_color2_ok = false;
     }
     if (s_ubc_blk.acquired) {
         rc = sceKernelFreeMemBlock(s_ubc_blk.uid);
@@ -1780,7 +1826,9 @@ static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nli
                s_ubc_mode ? "DEFAULT: UBC needs no EXTENDED gate" : "DEFAULT|EXTENDED_FORMAT for ETC1",
                (unsigned)SCE_GXM_INITIALIZE_FLAG_DEFAULT);
     }
-    cfg.init.displayQueueMaxPendingCount = 2u;
+    cfg.init.displayQueueMaxPendingCount = 16u; /* v222: the emulator's hard max; a slow or
+       stalled display consumer gets 16 entries of headroom instead of 2 before AddEntry
+       would block the render loop */
     cfg.init.displayQueueCallback = gxmm_display_queue_cb;
     cfg.init.displayQueueCallbackDataSize = sizeof(void *);
     /* v29: the documented minimum 0x40000 passed API validation on hardware but the
@@ -1858,6 +1906,19 @@ static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nli
          * the GPU, so a read-only map was wrong (measured: BeginScene answered
          * INVALID_VALUE on hardware for every frame). */
         goto teardown;
+    }
+    /* v223: the second colour buffer.  Failure is not fatal: the presenter falls back to
+       the single buffer the device already accepted. */
+    if (gxmm_blk_alloc(&s_color2_blk, "gxmm_color2", GXMM_FB_BYTES, GXM_BLK_NONE) &&
+        gxmm_blk_map(&s_color2_blk, "map colour buffer 2",
+                     (SceGxmMemoryAttribFlags)(SCE_GXM_MEMORY_ATTRIB_READ |
+                                               SCE_GXM_MEMORY_ATTRIB_WRITE))) {
+        s_color2_ok = true;
+    } else if (s_color2_blk.acquired) {
+        gm_log("[gxm-menu] colour buffer 2 alloc/map failed; single-buffer presentation");
+        (void)sceKernelFreeMemBlock(s_color2_blk.uid);
+        s_color2_blk.acquired = false;
+        s_color2_blk.base = NULL;
     }
     if (!gxmm_blk_alloc(&s_blks[B_VERTS], "gxmm_verts", vert_bytes, GXM_BLK_NONE) ||
         !gxmm_blk_map(&s_blks[B_VERTS], "map vertex buffer", SCE_GXM_MEMORY_ATTRIB_READ)) {
@@ -2207,6 +2268,17 @@ static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nli
         gm_log("[gxm-menu] color surface init failed rc=0x%x", (unsigned)rc);
         goto teardown;
     }
+    if (s_color2_ok) {
+        rc = sceGxmColorSurfaceInit(&s_color2, SCE_GXM_COLOR_FORMAT_A8B8G8R8,
+                                    SCE_GXM_COLOR_SURFACE_LINEAR, SCE_GXM_COLOR_SURFACE_SCALE_NONE,
+                                    SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, GXMM_W, GXMM_H, GXMM_W,
+                                    s_color2_blk.base);
+        if (rc != 0) {
+            gm_log("[gxm-menu] colour surface 2 init failed rc=0x%x; single-buffer",
+                   (unsigned)rc);
+            s_color2_ok = false;
+        }
+    }
     sceGxmDepthStencilSurfaceInitDisabled(&s_depth);
 
     /* v220: the flip sync objects for the display queue (see gxmm_display_queue_cb).
@@ -2241,6 +2313,10 @@ static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nli
         const unsigned int budget = s_ui_budget != 0u ? s_ui_budget : GXMM_UI_FRAME_BUDGET;
         for (unsigned int frame = 0u; frame < budget; frame++) {
             const SceInt64 frame_start_us = sceKernelGetSystemTimeWide();
+            if (frame < 8u || (frame & 63u) == 0u) {
+                gm_log("[gxm-menu] ui loop frame %u start (rendered so far %u)",
+                       frame, presented);
+            }
         /* One dispatch, not two renders: the UI path re-issues one draw per visible quad per
            frame from geometry that was built once (s_ui_ready is the proof that build
            succeeded); the text/ETC1 paths call exactly the function they always called. */
@@ -2252,6 +2328,9 @@ static GxmMenuStatus gxmm_show_common(const char *const *lines, unsigned int nli
         }
         if (rc == 0) {
             presented++;
+            if (frame < 8u || (frame & 63u) == 0u) {
+                gm_log("[gxm-menu] ui loop frame %u rendered ok (total %u)", frame, presented);
+            }
         }
         if (frame + 1u >= budget) {
             break;
@@ -2319,15 +2398,16 @@ GxmMenuStatus gxm_menu_show_etc1(const void *etc1_data, int w, int h, unsigned i
 }
 
 GxmMenuStatus gxm_menu_show_ui(const char *pack_path) {
+    s_ui_stage_first = 0u;
+    s_ui_stage_count = 0u;
+    s_ui_budget = 0u; /* the interactive default applies */
     if (pack_path == NULL || pack_path[0] == '\0') {
         gm_log("[gxm-menu] ui invalid argument pack=%08x: no path, nothing read",
                (unsigned)(uintptr_t)pack_path);
         return GXM_MENU_UNAVAILABLE;
     }
-    /* The full operable view: every visible quad, the cursor, the interactive budget. */
-    s_ui_stage_first = 0u;
-    s_ui_stage_count = 0u;
-    s_ui_budget = 0u; /* the interactive default applies */
+    /* The full operable view: every visible quad, the cursor, the interactive budget
+       (the stage/budget fields were zeroed at the function top). */
     /* The pack is the only geometry and the only failure source: the reader validates it
        before the provider is started and logs the numbers it refused on, and the frame loop
        below draws exactly what it accepted. */
