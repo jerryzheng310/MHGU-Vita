@@ -436,6 +436,14 @@ static int fatal_exit(const char *what)
     return 1;
 }
 
+/* v225: the newlib heap's default (128 MiB) was the single largest consumer of the app's
+ * 365 MiB MAIN quota -- measured on the real device: eboot segments (~119 MiB) + heap
+ * (128 MiB) left only 110 MiB of user_rw, and the os-mem pools' short grants then put a
+ * guest access into a never-mapped demand-backing span and faulted the CPU.  16 MiB is
+ * more than every malloc this program does (thread TCBs, stdio buffers); the rest goes
+ * to the game's pools. */
+unsigned int _newlib_heap_size_user = 16u * 1024u * 1024u;
+
 int main(void)
 {
     const RtBootPaths paths = {AOT_EXEFS, AOT_ASSET_ROOT, AOT_SAVE, AOT_SDCARD};

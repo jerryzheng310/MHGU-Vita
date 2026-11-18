@@ -275,8 +275,20 @@ HLE_FUNC("_ZN2nn2os19AllocateMemoryBlockEPjj", os_allocate_memory_block) {
        that it cannot claim to fit a Vita. */
     grant = size;
     if (g_budget_known) {
-        uint64_t share = (g_commit_budget >> OS_MEM_SHARE_SHIFT) & ~(uint64_t)(OS_MEM_BLOCK_ALIGN - 1u);
-        if (grant > share) grant = (uint32_t)(share > UINT32_MAX ? UINT32_MAX : share);
+        /* v225: full-first, in ask order.  A pool granted its WHOLE ask has no
+         * demand-backing span at all, and the measured device crash lived exactly in
+         * that span: the emulator silently reads unmapped guest memory as zero, real
+         * hardware faults.  Early asks are made whole while the committable budget
+         * still covers them; only when it cannot does the old halved-share fallback
+         * apply (still capped by what is actually left). */
+        uint64_t room = (g_commit_budget > g_alloced) ? (g_commit_budget - g_alloced)
+                                                      : 0u;
+        if (grant > room) {
+            uint64_t share =
+                (g_commit_budget >> OS_MEM_SHARE_SHIFT) & ~(uint64_t)(OS_MEM_BLOCK_ALIGN - 1u);
+            if (grant > share) grant = (uint32_t)(share > UINT32_MAX ? UINT32_MAX : share);
+            if (grant > room) grant = (uint32_t)(room > UINT32_MAX ? UINT32_MAX : room);
+        }
     }
     grant &= ~(uint32_t)(OS_MEM_BLOCK_ALIGN - 1u);
     /* The page floor: a share that rounds below one page still gets one page while the machine measures a
