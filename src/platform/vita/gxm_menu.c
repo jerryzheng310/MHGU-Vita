@@ -588,7 +588,9 @@ static int gxmm_render_frame(const char *const *lines, unsigned int nlines, bool
             gm_log("[gxm-menu] set mvp uniform failed rc=0x%x", (unsigned)rc);
             return gxmm_scene_abort(rc);
         }
-        rc = sceGxmSetVertexDefaultUniformBuffer(s_ctx, vbuf);
+        /* v229: no rebind of the reserved ring pointer (see the UI path note). */
+        rc = 0;
+        (void)vbuf;
         if (rc != 0) {
             gm_log("[gxm-menu] set vertex default uniform buffer failed rc=0x%x", (unsigned)rc);
             return gxmm_scene_abort(rc);
@@ -603,7 +605,9 @@ static int gxmm_render_frame(const char *const *lines, unsigned int nlines, bool
             gm_log("[gxm-menu] set tint uniform failed rc=0x%x", (unsigned)rc);
             return gxmm_scene_abort(rc);
         }
-        rc = sceGxmSetFragmentDefaultUniformBuffer(s_ctx, fbuf);
+        /* v229: no rebind of the reserved ring pointer (see the UI path note). */
+        rc = 0;
+        (void)fbuf;
         if (rc != 0) {
             gm_log("[gxm-menu] set fragment default uniform buffer failed rc=0x%x", (unsigned)rc);
             return gxmm_scene_abort(rc);
@@ -749,6 +753,8 @@ static unsigned int s_ui_cursor;
 static unsigned int s_ui_flash; /* frames left of a select flash */
 static unsigned int s_ui_frames; /* rendered UI frames: the cursor pulse clock */
 static bool s_ui_exit; /* v227: the original decide/cancel/+ asked to leave the title menu */
+static unsigned int s_ui_draw_ok;   /* v229: real sceGxmDraw successes this frame */
+static unsigned int s_ui_draw_fail; /* v229: real sceGxmDraw refusals this frame */
 /* A stage window: when s_ui_stage_count is nonzero only quads [first, first+count) draw, the
    cursor stays off (a stage is a still, not an operable list), and the loop budget is the
    caller's.  The full show uses 0 = all quads with the operable cursor. */
@@ -1410,12 +1416,12 @@ static int gxmm_ui_draw_one(unsigned int index, const SceGxmTexture *tex, const 
         gm_log("[gxm-menu] ui quad%u set mvp uniform failed rc=0x%x", index, (unsigned)rc);
         return gxmm_scene_abort(rc);
     }
-    rc = sceGxmSetVertexDefaultUniformBuffer(s_ctx, vbuf);
-    if (rc != 0) {
-        gm_log("[gxm-menu] ui quad%u set vertex uniform buffer failed rc=0x%x", index,
-               (unsigned)rc);
-        return gxmm_scene_abort(rc);
-    }
+    /* v229: NO sceGxmSetVertexDefaultUniformBuffer here.  The device-accepted scene's
+     * per-draw sequence is Reserve -> write -> ReserveF -> write -> SetFragmentTexture ->
+     * Draw, and it deliberately does NOT rebind the reserved ring pointers.  This module
+     * did rebind them, and every sceGxmDraw answered 0x805b001f on the device while the
+     * same GXP programs drew 56/56 in the accepted scene.  The reservation already binds
+     * the buffer for this draw. */
     rc = sceGxmReserveFragmentDefaultUniformBuffer(s_ctx, &fbuf);
     if (rc != 0 || fbuf == NULL) {
         gm_log("[gxm-menu] ui quad%u reserve fragment uniform failed rc=0x%x", index,
@@ -1427,12 +1433,7 @@ static int gxmm_ui_draw_one(unsigned int index, const SceGxmTexture *tex, const 
         gm_log("[gxm-menu] ui quad%u set tint uniform failed rc=0x%x", index, (unsigned)rc);
         return gxmm_scene_abort(rc);
     }
-    rc = sceGxmSetFragmentDefaultUniformBuffer(s_ctx, fbuf);
-    if (rc != 0) {
-        gm_log("[gxm-menu] ui quad%u set fragment uniform buffer failed rc=0x%x", index,
-               (unsigned)rc);
-        return gxmm_scene_abort(rc);
-    }
+    /* v229: no fragment rebind either -- see the vertex note above. */
     rc = sceGxmSetFragmentTexture(s_ctx, 0u, tex);
     if (rc != 0) {
         gm_log("[gxm-menu] ui quad%u set fragment texture failed rc=0x%x", index, (unsigned)rc);
@@ -1539,12 +1540,15 @@ static int gxmm_render_frame_ui(void) {
     }
     sceGxmSetVertexProgram(s_ctx, s_vp); /* void in the SDK; no invented rc */
     sceGxmSetFragmentProgram(s_ctx, s_fp);
+    sceGxmSetCullMode(s_ctx, SCE_GXM_CULL_NONE); /* v229: as the accepted scene sets it */
     sceGxmSetViewport(s_ctx, 0.0f, 543.0f, 0.0f, 959.0f, 0.0f, 1.0f);
     rc = sceGxmSetVertexStream(s_ctx, 0u, s_blks[B_VERTS].base);
     if (rc != 0) {
         gm_log("[gxm-menu] ui set vertex stream failed rc=0x%x", (unsigned)rc);
         return gxmm_scene_abort(rc);
     }
+    s_ui_draw_ok = 0u;
+    s_ui_draw_fail = 0u;
     for (i = 0u; i < s_ui_quad_count; i++) {
         const unsigned char *e = s_ui_quad_tab + (size_t)i * GXMM_PACK_QUAD_BYTES;
         const SceGxmTexture *tex;
@@ -1575,8 +1579,10 @@ static int gxmm_render_frame_ui(void) {
             if (rc == (int)SCE_GXM_ERROR_WITHIN_SCENE) {
                 return rc;
             }
+            s_ui_draw_fail++;
             continue;
         }
+        s_ui_draw_ok++;
     }
     /* The cursor highlight is the OPERABLE view only: a stage window is a still, not a list.
        The selected quad is drawn a SECOND time through the same vertex and index bytes, with
@@ -1631,26 +1637,13 @@ static int gxmm_render_frame_ui(void) {
         }
     }
     sceGxmFinish(s_ctx); /* void in the SDK; this is the whole presentation barrier */
-    if (s_ui_frames == 1u) {
-        /* v221: one bounded probe of OUR OWN always-mapped colour block (never the lazy
-           heap -- the watermark taught that lesson): 16 words spread across the surface,
-           counted only against the background fill.  If the scene rasterized anything,
-           some word differs; that is the whole question this answers. */
-        const uint32_t *p = (const uint32_t *)s_ui_fb_base;
-        const uint32_t stride = ((uint32_t)GXMM_FB_BYTES / 16u) & ~3u;
-        /* v228: memset writes a BYTE pattern, so the word to compare against is that byte
-         * replicated four times.  Comparing against the bare byte value made every word
-         * "differ" even on an untouched buffer -- the old 16/16 was a false positive and is
-         * not evidence that anything was drawn. */
-        const uint32_t bg_word = (uint32_t)(unsigned char)GXMM_BG * 0x01010101u;
-        unsigned int hits = 0u;
-        for (unsigned int k = 0u; k < 16u; k++) {
-            if (p[stride * k / 4u] != bg_word) {
-                hits++;
-            }
-        }
-        gm_log("[gxm-menu] first-frame colour probe: %u/16 words differ from the background fill",
-               hits);
+    if (s_ui_frames <= 3u) {
+        /* v229: the honest per-frame measurement is the SDK's own return codes, not a CPU
+         * read of the colour buffer.  The accepted scene states why: verification counts are
+         * read from an uncached block, NEVER from the CDRAM alias -- so the old probe (which
+         * read CDRAM directly) could not prove anything either way and is gone. */
+        gm_log("[gxm-menu] frame %u draws: %u ok, %u refused (of %u quads)",
+               s_ui_frames, s_ui_draw_ok, s_ui_draw_fail, s_ui_quad_count);
     }
     memset(&fb, 0, sizeof fb);
     fb.size = sizeof fb;

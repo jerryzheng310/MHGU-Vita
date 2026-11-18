@@ -520,6 +520,25 @@ int main(void)
      * fatal_exit's trap turned a missing file into a system error dialog -- which is what the
      * user saw as "crashed after pressing the buttons".  The presentation has already done its
      * job by this point, so a missing NSO is reported once and the process ends cleanly. */
+    /* v229: the guest boot is OPT-IN.  The presentation now works on the device end to end
+     * (four flow screens, the CG, 3201 presented menu frames, dismissed on the original B
+     * button), and the very next step -- the original SDK's static initialisation -- still
+     * faults and takes the process down with a system error dialog.  Auto-booting turned a
+     * finished, working presentation into a crash, so the guest is started only when the
+     * deployment explicitly asks for it with this marker file.  Absent by default: the
+     * sequence ends cleanly after the menu, and the log says the guest was NOT booted. */
+    {
+        SceIoStat gate_st;
+        if (sceIoGetstat(AOT_EXEFS "/native/boot_guest.flag", &gate_st) < 0) {
+            aot_log("[aot-main] guest boot not requested (no %s/native/boot_guest.flag): the "
+                    "flow screens, the opening CG and the operable title menu ran on the "
+                    "original data; the original Guest was NOT booted, because its SDK static "
+                    "initialisation still faults on this device.  Ending cleanly\n",
+                    AOT_EXEFS);
+            fflush(stderr);
+            return 0;
+        }
+    }
     {
         SceIoStat nso_st;
         if (sceIoGetstat(AOT_EXEFS "/main", &nso_st) < 0) {
