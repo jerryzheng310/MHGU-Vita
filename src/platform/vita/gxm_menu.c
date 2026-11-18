@@ -208,24 +208,14 @@ static bool s_ctrl_fail_logged;
    queue; with real objects both platforms take it.  The data is the colour-buffer address
    the entry rendered into.  Runs on the display thread: silent, flip only. */
 static void gxmm_display_queue_cb(const void *cb_data) {
-    SceDisplayFrameBuf fb;
-    static bool s_cb_ran; /* one-shot: whether the display thread ever ran this callback */
-    if (cb_data == NULL) {
-        return;
-    }
-    if (!s_cb_ran) {
-        s_cb_ran = true;
-        gm_log("[gxm-menu] display queue callback ran (flip base=0x%08x)",
-               (unsigned)(uintptr_t)*(void *const *)cb_data);
-    }
-    memset(&fb, 0, sizeof fb);
-    fb.size = sizeof fb;
-    fb.base = *(void *const *)cb_data;
-    fb.pitch = GXMM_W;
-    fb.pixelformat = SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;
-    fb.width = GXMM_W;
-    fb.height = GXMM_H;
-    (void)sceDisplaySetFrameBuf(&fb, SCE_DISPLAY_SETBUF_NEXTFRAME);
+    /* v230: deliberately does NOT set the frame buffer.  The queue entry exists for the
+     * renderer's frame accounting (AddEntry -> NewFrame); the visible flip is the direct
+     * SetFrameBuf + wait + GetFrameBuf handoff in the render path, which is the accepted
+     * scene's shape.  A callback that ALSO sets the buffer runs asynchronously on the
+     * display thread and can point the panel at a buffer the render loop has already begun
+     * clearing for a later frame -- a second, racing writer of the scanout address.  One
+     * writer only.  The callback must stay non-NULL: sceGxmInitialize refuses a NULL one. */
+    (void)cb_data;
 }
 
 /* v220: the display-queue flip state.  One colour buffer, two alternating sync objects:
@@ -1662,6 +1652,31 @@ static int gxmm_render_frame_ui(void) {
     rc = sceDisplayWaitSetFrameBuf();
     if (rc != 0) {
         gm_log("[gxm-menu] ui wait set frame buffer rc=0x%x (continue)", (unsigned)rc);
+    }
+    /* v230: the accepted scene's present is a real HANDOFF, not a fire-and-forget set:
+     * after the wait, GetFrameBuf(IMMEDIATE) must report the requested base, with exactly
+     * one extra vblank wait + re-query as the retry.  This module never verified the latch,
+     * so a set that the panel did not take looked identical to success -- 32/32 quads drawn,
+     * set rc=0, and still nothing on screen.  The latched base is logged for the first frames:
+     * it is the measurement that says whether the panel is scanning OUR buffer. */
+    {
+        SceDisplayFrameBuf cur;
+        int get_rc;
+        memset(&cur, 0, sizeof cur);
+        cur.size = (SceSize)sizeof cur;
+        get_rc = sceDisplayGetFrameBuf(&cur, SCE_DISPLAY_SETBUF_IMMEDIATE);
+        if (get_rc == 0 && cur.base != fb.base) {
+            (void)sceDisplayWaitVblankStartMulti(1u);
+            memset(&cur, 0, sizeof cur);
+            cur.size = (SceSize)sizeof cur;
+            get_rc = sceDisplayGetFrameBuf(&cur, SCE_DISPLAY_SETBUF_IMMEDIATE);
+        }
+        if (s_ui_frames <= 3u) {
+            gm_log("[gxm-menu] frame %u handoff: requested=%08x latched=%08x get_rc=0x%x %s",
+                   s_ui_frames, (unsigned)(uintptr_t)fb.base,
+                   (unsigned)(uintptr_t)cur.base, (unsigned)get_rc,
+                   (get_rc == 0 && cur.base == fb.base) ? "LATCHED" : "NOT-LATCHED");
+        }
     }
     if (s_ui_frames <= 8u) {
         gm_log("[gxm-menu] ui frame %u presented (set rc=0, wait-set rc=0x%x)",
