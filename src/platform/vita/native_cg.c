@@ -177,6 +177,7 @@ typedef struct CgPlayer {
     uint32_t next_rank;
     uint32_t decoded_outputs; /* real decoded arrivals enqueued */
     uint32_t presented;       /* real timed presents in display order */
+    uint32_t dropped_dupes;   /* v224: frames whose timeline rank was already presented */
     int cancel;
     int error;
     /* Absolute clock: origin is the audio submission-wall anchor when
@@ -862,8 +863,27 @@ static int cg_enqueue(CgPlayer *p, uint32_t slot_index, CgPicKind kind,
                (unsigned int)tag_upper, (unsigned int)tag_lower);
         return -1;
     }
-    if (display_rank < p->next_rank ||
-        cg_pending_by_rank(p, display_rank) != NULL) {
+    /* v224: a rank BELOW next_rank means this AU's timeline tag maps to a display rank
+     * that was already presented -- movie00's timeline carries duplicate ranks (two AUs
+     * at the same PTS), which v16's movie05 never exercised.  The honest handling is to
+     * DROP the duplicate frame and continue, not to fail the whole opening: a duplicate
+     * is not a contradiction of the display order, it is the same order twice.  A rank
+     * that collides with a PENDING entry is still a real conflict and stays fatal. */
+    if (display_rank < p->next_rank) {
+        p->dropped_dupes++;
+        cg_log("[native-cg] queue duplicate-rank au=%u pool_slot=%u "
+               "display_rank=%u next_display_rank=%u dropped=%u\n",
+               (unsigned int)au_index, (unsigned int)slot_index,
+               (unsigned int)display_rank,
+               (unsigned int)p->next_rank,
+               (unsigned int)p->dropped_dupes);
+        /* Release the physical slot exactly the way the no-picture path does: the
+         * frame is dropped before it was ever queued, so nothing else owns it. */
+        cg_pool_put(p, slot_index);
+        p->inflight_slot = CG_SLOT_NONE;
+        return cg_present_ready(p);
+    }
+    if (cg_pending_by_rank(p, display_rank) != NULL) {
         p->error = 1;
         cg_log("[native-cg] queue rank-conflict au=%u pool_slot=%u "
                "display_rank=%u next_display_rank=%u pending=%u\n",
