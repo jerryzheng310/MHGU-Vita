@@ -165,7 +165,7 @@ def round_u8(value: float, what: str, node) -> int:
 
 
 def build(gui_json: Path, out_pack: Path, out_summary: Path,
-          only_root: str | None = None) -> dict:
+          only_root: str | None = None, textured_only: bool = False) -> dict:
     # Fail closed on a missing or malformed layout: this tool is a build step, so an
     # unreadable input must be refused by name, not escaped as a raw traceback.
     try:
@@ -396,6 +396,24 @@ def build(gui_json: Path, out_pack: Path, out_summary: Path,
                                    'reason': 'all-solid group: dialog/template, not title content'})
     quads = kept_quads
 
+    # DIAGNOSTIC, not a layout decision: drop every untextured quad.  On the device each boot
+    # screen refuses BOTH of its quads (0 ok, 2 refused) while the menu draws 25/25, and the
+    # one structural difference left is that a boot screen's first quad is a FULL-SCREEN solid
+    # black Polygon whereas every solid quad the menu draws successfully is small.  Emitting
+    # only the textured quad separates "the full-screen solid quad is refused and poisons the
+    # scene" from "the textured quad is refused on its own".  The black backdrop is visually
+    # redundant with the dark clear colour, so nothing is lost by omitting it in this probe.
+    dropped_solid = []
+    if textured_only:
+        keep = []
+        for q in quads:
+            if q['tex_index'] == NO_TEXTURE:
+                dropped_solid.append({'quad_name': q['name'], 'node_index': q['index'],
+                                      'reason': 'textured-only probe: untextured quad omitted'})
+            else:
+                keep.append(q)
+        quads = keep
+
     # --- v234: place the positionless root groups -----------------------------------
     # The root containers (up_bg, attention_bg, attention, style) carry NO attributes at all
     # -- no position, no size, no anchor -- so the static file does not say where each group
@@ -535,6 +553,8 @@ def main(argv: list[str] | None = None) -> int:
                     default=ROOT / 'build/gui-layout-v1/json/menu.gui.json')
     ap.add_argument('--out', type=Path, default=OUT_DIR / 'title_menu.menupack')
     ap.add_argument('--summary', type=Path, default=OUT_DIR / 'summary.json')
+    ap.add_argument('--textured-only', action='store_true',
+                    help='diagnostic: omit untextured quads (isolates the full-screen solid quad)')
     ap.add_argument('--only-root', default=None,
                     help='emit only the screen whose GUI root node has this name')
     # parse_args(None) reads the process arguments itself, so this module never has to
@@ -542,7 +562,8 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     try:
-        summary = build(args.gui_json, args.out, args.summary, args.only_root)
+        summary = build(args.gui_json, args.out, args.summary, args.only_root,
+                        args.textured_only)
     except PackError as exc:
         # SystemExit with a string prints it to stderr and exits 1 -- the same observable
         # behaviour as printing to sys.stderr and returning 1, without naming sys.
