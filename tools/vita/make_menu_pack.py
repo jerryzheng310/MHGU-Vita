@@ -31,19 +31,43 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import struct
 import sys
 from collections import Counter, OrderedDict
 from pathlib import Path
 
-TOOLS = '/root/MHGU-Vita/tools/mhxx'
-sys.path.insert(0, TOOLS)
-import tex_blocklinear  # noqa: E402
-import tex_gxm  # noqa: E402
+# The tool lives in a Git-tracked directory and derives every path from its own location, so
+# it survives `build/` being deleted wholesale (AGENTS.md §3, user decision 2026-11-19).
+# tools/vita/make_menu_pack.py -> parents[1] = tools, parents[2] = repo root.
+_HERE = Path(__file__).resolve()
+ROOT = _HERE.parents[2]
+TOOLS = ROOT / 'tools' / 'mhxx'
 
-ROMFS = Path('/root/MHGU-Vita/references/repacks/switch_pack/updated/romfs/nativeNX')
-OUT_DIR = Path('/root/MHGU-Vita/build/menu-pack-v1')
+
+def _load_sibling(name: str):
+    """Load a tools/mhxx converter module by explicit file location.
+
+    Deliberately not sys.path.insert + a bare import: the dependency is then statically
+    visible to readers and checkers, the tool never mutates global interpreter state, and a
+    missing sibling is refused by name instead of surfacing as an ImportError traceback.
+    """
+    path = TOOLS / (name + '.py')
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f'{path}: cannot load the {name} converter module')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+tex_blocklinear = _load_sibling('tex_blocklinear')
+tex_gxm = _load_sibling('tex_gxm')
+
+ROMFS = ROOT / 'references/repacks/switch_pack/updated/romfs/nativeNX'
+# Outputs are disposable and stay under build/; only the tool itself is fixed in Git.
+OUT_DIR = ROOT / 'build' / 'menu-pack-v1'
 
 MAGIC = b'MENU'
 VERSION = 1
@@ -131,16 +155,34 @@ def read_tex_level0(path: Path) -> dict:
 def round_u8(value: float, what: str, node) -> int:
     if value is None:
         raise PackError(f'node {node["index"]} {node["name"]}: {what} is None')
-    ivalue = int(round(float(value)))
+    try:
+        ivalue = int(round(float(value)))
+    except (TypeError, ValueError) as exc:
+        raise PackError(f'node {node["index"]} {node["name"]}: {what}={value!r} '
+                        f'is not a number') from exc
     if not 0 <= ivalue <= 255:
         raise PackError(f'node {node["index"]} {node["name"]}: {what}={value} is outside 0..255')
     return ivalue
 
 
 def build(gui_json: Path, out_pack: Path, out_summary: Path) -> dict:
-    doc = json.loads(gui_json.read_text())
-    screen_w = int(doc['screen']['width'])
-    screen_h = int(doc['screen']['height'])
+    # Fail closed on a missing or malformed layout: this tool is a build step, so an
+    # unreadable input must be refused by name, not escaped as a raw traceback.
+    try:
+        raw = gui_json.read_text()
+    except OSError as exc:
+        raise PackError(f'{gui_json}: cannot read the layout JSON: {exc}') from exc
+    try:
+        doc = json.loads(raw)
+    except ValueError as exc:
+        raise PackError(f'{gui_json}: not valid JSON: {exc}') from exc
+    if not isinstance(doc, dict) or 'screen' not in doc or 'nodes' not in doc:
+        raise PackError(f'{gui_json}: layout JSON has no screen/nodes members')
+    try:
+        screen_w = int(doc['screen']['width'])
+        screen_h = int(doc['screen']['height'])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise PackError(f'{gui_json}: screen width/height are not integers: {exc}') from exc
     nodes = sorted(doc['nodes'], key=lambda n: n['index'])
     # v231: the GUI's pos_x/pos_y are PARENT-RELATIVE, not screen pixels.  The device proved
     # it: with the raw values every one of the 32 menu quads landed at (0,0) or (-3,-2), so
