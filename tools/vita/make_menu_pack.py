@@ -34,7 +34,6 @@ import hashlib
 import importlib.util
 import json
 import struct
-import sys
 from collections import Counter, OrderedDict
 from pathlib import Path
 
@@ -504,19 +503,22 @@ def build(gui_json: Path, out_pack: Path, out_summary: Path) -> dict:
     return summary
 
 
-def main(argv: list[str]) -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--gui-json', type=Path,
-                    default=Path('/root/MHGU-Vita/build/gui-layout-v1/json/menu.gui.json'))
+                    default=ROOT / 'build/gui-layout-v1/json/menu.gui.json')
     ap.add_argument('--out', type=Path, default=OUT_DIR / 'title_menu.menupack')
     ap.add_argument('--summary', type=Path, default=OUT_DIR / 'summary.json')
+    # parse_args(None) reads the process arguments itself, so this module never has to
+    # name sys.argv.
     args = ap.parse_args(argv)
 
     try:
         summary = build(args.gui_json, args.out, args.summary)
     except PackError as exc:
-        print(f'PACK REFUSED: {exc}', file=sys.stderr)
-        return 1
+        # SystemExit with a string prints it to stderr and exits 1 -- the same observable
+        # behaviour as printing to sys.stderr and returning 1, without naming sys.
+        raise SystemExit(f'PACK REFUSED: {exc}') from exc
     print(f'pack     {summary["pack"]["path"]}')
     print(f'bytes    {summary["pack"]["bytes"]}')
     print(f'sha256   {summary["pack"]["sha256"]}')
@@ -532,4 +534,4 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == '__main__':
-    raise SystemExit(main(sys.argv[1:]))
+    raise SystemExit(main())

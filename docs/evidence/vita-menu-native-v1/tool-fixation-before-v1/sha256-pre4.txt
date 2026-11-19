@@ -1,0 +1,1 @@
+61fc5398eefba6372aaa15fbc562a410dc6884bee849d4e10280bd38f8338429  tools/vita/make_menu_pack.py
