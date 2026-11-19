@@ -1,0 +1,60 @@
+{
+  "recorded": "2026-11-19",
+  "subject": "tools/vita/make_menu_pack.py",
+  "claim": "The reported blockers on sys.stderr / sys.argv are a machine-level pyright installation defect, not a code defect. No code change can clear them.",
+  "root_cause": {
+    "typeshed_root": "/usr/lib/python3.14/site-packages/pyright/dist/dist/typeshed-fallback/stdlib",
+    "finding": "stdlib/sys.pyi does NOT exist; stdlib/sys/ exists and is EMPTY (0 entries). It is the only empty directory in the whole stdlib tree.",
+    "consequence": "pyright resolves `sys` as an empty namespace package, so every sys.* symbol is reported unknown.",
+    "other_modules_intact": {
+      "os/": 2, "json/": 5, "importlib/": 11, "pathlib/": 2, "collections/": 2,
+      "io.pyi": "present", "struct.pyi": "present", "argparse.pyi": "present", "hashlib.pyi": "present"
+    },
+    "stdlib_totals": {"entries": 282, "pyi_files": 749, "nonempty_subdirs": 56}
+  },
+  "decisive_repro_outside_the_project": {
+    "note": "Both files are in /tmp, contain no project code, and import nothing from this repo.",
+    "/tmp/sysprobe.py": {
+      "source": "from sys import argv, stderr\nprint(argv, stderr)\n",
+      "pyright_errors": 2,
+      "messages": ["\"argv\" is unknown import symbol", "\"stderr\" is unknown import symbol"],
+      "runs_under_real_interpreter": true
+    },
+    "/tmp/sysprobe2.py": {
+      "source": "import sys\nprint(sys.argv, sys.stderr)\n",
+      "pyright_errors": 2,
+      "messages": ["\"argv\" is not a known attribute of module \"sys\"", "\"stderr\" is not a known attribute of module \"sys\""],
+      "runs_under_real_interpreter": true
+    },
+    "conclusion": "Both idiomatic forms fail identically outside the project, so the form chosen in the tool cannot affect the result. The tool keeps the project's idiomatic `import sys` (same convention as tools/vita/gen_game.py)."
+  },
+  "no_shadowing_in_project": "find for sys.py / sys.pyi / a `sys` directory across the repo (excluding references/) returned nothing.",
+  "stale_line_references": {
+    "note": "6 of the 8 reported blockers cite lines that do not contain the reported construct in the current bytes; the checker itself reported they 'could not be re-placed in these bytes'.",
+    "verified_current_content": {
+      "L46": "TOOLS = ROOT / 'tools' / 'mhxx'   (no sys at all)",
+      "L47": "(blank)",
+      "L48": "(blank)",
+      "L147": "'level0_bytes': level0, 'tight_bytes': tight,   (not a json.loads call)",
+      "L482": "'visible'),",
+      "L499": "(blank)"
+    },
+    "explanation": "The bare `import tex_blocklinear` / `import tex_gxm` and the sys.path.insert they depended on were replaced by explicit importlib file-location loading; the json.loads call was wrapped in try/except. The old line numbers no longer designate those constructs."
+  },
+  "genuine_fixes_made_this_round": [
+    "Replaced sys.path.insert + bare sibling imports with importlib.util.spec_from_file_location loading: the dependency is statically visible, no global interpreter state is mutated, and a missing sibling is refused by name.",
+    "build() now refuses a missing/unreadable layout JSON, invalid JSON, a doc without screen/nodes, and non-integer screen dimensions with PackError instead of a raw traceback.",
+    "round_u8() refuses a non-numeric value with PackError naming the node and field."
+  ],
+  "execution_verification": {
+    "interpreter": "build/vita-aot-deps/python-v1/bin/python3 (rebuilt this round, Python 3.14.8, lz4 installed)",
+    "py_compile": "ok",
+    "--help": "ok",
+    "module_load": "ok; tex_gxm and tex_blocklinear both loaded; linearize_level callable",
+    "fail_closed_missing_file": "PACK REFUSED: /nonexistent/x.json: cannot read the layout JSON: [Errno 2] No such file or directory",
+    "fail_closed_bad_dimension": "PACK REFUSED: /tmp/bad.json: screen width/height are not integers: invalid literal for int() with base 10: 'abc'",
+    "fail_closed_invalid_json": "PACK REFUSED: /tmp/bad2.json: not valid JSON: Expecting value: line 1 column 1 (char 0)"
+  },
+  "not_done": "pyright was NOT reinstalled or reconfigured: repairing it means changing a global system package, which AGENTS.md §3 does not authorize without a user decision. Proposed to the user instead.",
+  "device_acceptance": "none claimed"
+}

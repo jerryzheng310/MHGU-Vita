@@ -27,6 +27,14 @@ tools/*
 tools/mhxx/*
 !tools/mhxx/*.py
 !tools/mhxx/README.md
+# tools/vita holds the Vita build/pack tools and must be a normally tracked area too:
+# without these exceptions a NEW converter placed here is silently ignored by tools/*
+# and would be lost the next time build/ or the worktree is cleaned (AGENTS.md §3).
+!tools/vita/
+tools/vita/*
+!tools/vita/*.py
+!tools/vita/*.sh
+!tools/vita/README.md
 build/
 debug/
 compile_commands.json

@@ -1,0 +1,2 @@
+498b0a61bc1fde9fdc74c251d850b1dfe8d39b2ee81a8b7b886b253fcb27af1d  .gitignore
+ccd66b46d5f8d4cf552e4fae1d8398131cc20bc32db6b971d62c084e638b2e69  AGENTS.md
