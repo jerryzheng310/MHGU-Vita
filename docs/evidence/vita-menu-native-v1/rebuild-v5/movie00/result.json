@@ -1,0 +1,40 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-menu-native-v1/rebuild-v5/movie00",
+  "argv": [
+    "build/vita-aot-deps/python-v1/bin/python3",
+    "-B",
+    "tools/mhxx/vita_movie.py",
+    "--input",
+    "references/repacks/switch_pack/updated/romfs/nativeNX/movie/movie00.mp4",
+    "--out",
+    "build/menu-pack-v5/deliver/native/media/movie00"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1855298,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-19T02:36:44.548005Z",
+  "finished_utc": "2026-11-19T02:37:34.780973Z",
+  "elapsed_seconds": 50.23251,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 255,
+    "sha256": "a5b92c793a8e81a88cbd5957ba3f6bca0bd82b7ed5373183d3c213a9c6035519"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}
