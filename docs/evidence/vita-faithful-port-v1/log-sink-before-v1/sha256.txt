@@ -1,0 +1,3 @@
+2f68606a415533e89282b9e7a9289117f681cd6eeafcb0b0e335ca6c8aacbd71  src/aot/include/rt.h
+70990e644ab6fd860421787bce02b238757f7bf180121eded86e624b8d529d86  src/aot/runtime/dispatch.c
+018da53c17fb5e8060f16edf57a60cb895c54314e72afaa46d5a2be661d3973c  src/platform/vita/aot_main.c

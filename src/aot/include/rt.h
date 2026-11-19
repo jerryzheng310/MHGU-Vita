@@ -11,16 +11,25 @@
 
 #include "cpu.h"  // local src/aot/include/cpu.h: LD32/ST32 reach the real aot_memory bridge
 
-#define LOG(...) fprintf(stderr, __VA_ARGS__)
+// The runtime's own records go through rt_log_emit, which writes to stderr AND to a
+// platform-registered sink.  Measured gap this closes: LOG/FATAL used fprintf(stderr) while the
+// platform log is a sceIo file, so the guest boot's "init sdk ...", an "unimplemented svc" FATAL
+// and rt_fatal_trace's guest sp/lr/pc/register dump never reached ux0:data/mhxx/aot.log -- they
+// were only recoverable from a psp2core's TTY note.  With no sink registered the behaviour is
+// exactly the old stderr-only one, so no other entry point changes.
+#define LOG(...) rt_log_emit(__VA_ARGS__)
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
+void rt_log_emit(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+void rt_log_set_sink(void (*fn)(const char *line));
+
 // The real fatal reporter is still supplied by the external dispatch/runtime port; not stubbed here.
 void rt_fatal_trace(void) __attribute__((noreturn));
 
-#define FATAL(...) (fprintf(stderr, "FATAL: " __VA_ARGS__), rt_fatal_trace())
+#define FATAL(...) (rt_log_emit("FATAL: " __VA_ARGS__), rt_fatal_trace())
 
 // Guest load addresses of the two modules this slice loads.  They are guest virtual addresses, not
 // host pointers; each module's text/rodata/data become three bridge views below.

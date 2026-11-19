@@ -3,6 +3,7 @@
 // Vita AOT slice: real static tables and hook/profiler symbols, a real HLE registry, no interpreter
 // and no Forge/cheats trampolines.  Those optional entries are not linked and never run here.
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -245,6 +246,33 @@ void guest_call(Cpu *c, uint32_t addr) {
     c->pc = addr;
     rt_dispatch(c);
     c->r[14] = lr;
+}
+
+// Runtime log sink: the platform registers a writer for its own log file, and every LOG/FATAL
+// record reaches both stderr and that file.  Default is NULL, i.e. stderr only -- exactly the
+// previous behaviour -- so an entry point that never registers a sink is unchanged.
+static void (*g_log_sink)(const char *line);
+static pthread_mutex_t g_log_lock = PTHREAD_MUTEX_INITIALIZER;
+
+void rt_log_set_sink(void (*fn)(const char *line)) {
+    pthread_mutex_lock(&g_log_lock);
+    g_log_sink = fn;
+    pthread_mutex_unlock(&g_log_lock);
+}
+
+void rt_log_emit(const char *fmt, ...) {
+    char buf[512];
+    va_list ap;
+    int n;
+
+    va_start(ap, fmt);
+    n = vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    if (n < 0) return;
+    fputs(buf, stderr);
+    pthread_mutex_lock(&g_log_lock);
+    if (g_log_sink != NULL) g_log_sink(buf);
+    pthread_mutex_unlock(&g_log_lock);
 }
 
 // Fatal diagnostics: report the guest CPU state and the last return-address symbol, then abort.

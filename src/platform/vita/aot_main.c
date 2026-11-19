@@ -51,6 +51,7 @@
 #include "boot.h"
 #include "gxm_menu.h"
 #include "native_cg.h"
+#include "rt.h"     // rt_log_set_sink: route the guest runtime's LOG/FATAL into aot.log
 #include "trace.h"  // current-session log reset before rt_boot_start launches guest threads
 #endif
 
@@ -145,14 +146,14 @@ static void aot_log_prepare(void)
 
 // One record goes to the real console first, then to the log file; the console copy cannot
 // be silenced by any mkdir/open/write failure.
+static void aot_log_file(const char *buf, size_t len);
+
 static void aot_log(const char *fmt, ...)
 {
     char buf[512];
     va_list ap;
     size_t len;
-    SceUID fd;
     int n;
-    int rc;
 
     va_start(ap, fmt);
     n = sceClibVsnprintf(buf, sizeof buf, fmt, ap);
@@ -163,6 +164,17 @@ static void aot_log(const char *fmt, ...)
     while (len < sizeof buf && buf[len] != 0) len++;
     if (len >= sizeof buf) len = sizeof buf - 1u;
     (void)sceClibPrintf("%s", buf);
+    aot_log_file(buf, len);
+}
+
+/* Append one already-formatted record to the log file.  Split out of aot_log so the runtime's
+ * LOG/FATAL sink can reuse it WITHOUT printing to the console a second time: rt_log_emit has
+ * already written the record to stderr. */
+static void aot_log_file(const char *buf, size_t len)
+{
+    SceUID fd;
+    int rc;
+
     if (atomic_load_explicit(&aot_log_state, memory_order_acquire) != AOT_LOG_READY) {
         aot_log_prepare();  // safe fallback; the explicit main call normally did this first
         if (atomic_load_explicit(&aot_log_state, memory_order_acquire) != AOT_LOG_READY)
@@ -186,6 +198,22 @@ static void aot_log(const char *fmt, ...)
     if (rc != 0 && aot_io_allow())
         (void)sceClibPrintf("[aot-main] io close rc=%d\n", rc);
 }
+
+#if !(defined(MHGU_DIAGNOSTIC_SCENE_LINK) && MHGU_DIAGNOSTIC_SCENE_LINK)
+/* The runtime log sink: makes the guest boot's own records ("init sdk ...", an unimplemented
+ * SVC FATAL, and rt_fatal_trace's guest sp/lr/pc/register dump) land in the SAME aot.log the
+ * user copies.  Before this they only ever reached the system TTY, so a guest fault left the
+ * delivered log silent at the exact moment it mattered.
+ * Guarded out of the diagnostic scene link: that link deliberately does not pull dispatch.o
+ * (where rt_log_set_sink lives) out of the archive, so referencing it there would either fail
+ * to link or drag the whole guest runtime into a native-only image. */
+static void aot_runtime_log_sink(const char *line)
+{
+    size_t len = 0u;
+    while (line[len] != '\0') len++;
+    aot_log_file(line, len);
+}
+#endif
 
 #if defined(MHGU_DIAGNOSTIC_SCENE_LINK) && MHGU_DIAGNOSTIC_SCENE_LINK
 /* This link carries native code only: no guest CPU runtime, so there is no guest context to
@@ -468,6 +496,9 @@ int main(void)
     RtBootInfo info;
 
     aot_log_prepare();
+#if !(defined(MHGU_DIAGNOSTIC_SCENE_LINK) && MHGU_DIAGNOSTIC_SCENE_LINK)
+    rt_log_set_sink(aot_runtime_log_sink);  // guest LOG/FATAL now reach aot.log, not just the TTY
+#endif
     trace_begin_session();  // before rt_boot_start: no guest thread appends to a stale trace.log
     /* v226: the presentation sequence runs BEFORE the original guest boots.  The real-device
      * core dumps proved why the old order could never show anything: rt_boot_start launches the
