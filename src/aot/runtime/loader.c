@@ -12,6 +12,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <psp2/io/fcntl.h>
+#include <psp2/kernel/sysmem.h>
+
 #include "aot_memory.h"
 #include "rt.h"
 
@@ -123,19 +126,49 @@ static size_t lz4_decompress(const uint8_t *src, size_t srclen, uint8_t *dst, si
     return (size_t)(d - dst);
 }
 
+/* The NSO is read with sceIo into its own USER_RW memory block, NOT with fopen/malloc.
+ * Measured on the device: the guest boot died at "FATAL: cannot load ux0:/data/mhxx/data/main"
+ * even though the gate's sceIoGetstat had found the file and the original's magic is correct
+ * (NSO0, verified in references).  read_file used newlib stdio + malloc, and the newlib heap is
+ * deliberately only 16 MiB (_newlib_heap_size_user, so the guest keeps its pools) while main
+ * alone is 13.63 MiB -- 85% of that heap before stdio's own buffers and any other allocation.
+ * A failed malloc returned NULL, indistinguishable from a bad magic at the call site.  sceIo
+ * plus a dedicated block removes both the heap ceiling and the stdio dependency, and matches
+ * how the rest of this runtime (fs.c) and the platform log already do file I/O.
+ * One block is live at a time: load_nso reads, relocates and releases before the next module. */
+static SceUID g_nso_blk = (SceUID)-1;
+
 static uint8_t *read_file(const char *path, size_t *len) {
-    FILE *f = fopen(path, "rb");
-    if (!f) return NULL;
-    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return NULL; }
-    long n = ftell(f);
-    if (n <= 0) { fclose(f); return NULL; }
-    if (fseek(f, 0, SEEK_SET) != 0) { fclose(f); return NULL; }
-    uint8_t *p = malloc((size_t)n);
-    if (!p) { fclose(f); return NULL; }
-    if (fread(p, 1, (size_t)n, f) != (size_t)n) { fclose(f); free(p); return NULL; }
-    fclose(f);
+    SceUID fd;
+    SceOff n;
+    SceUID blk;
+    void *base = NULL;
+    SceSSize got;
+
+    fd = sceIoOpen(path, SCE_O_RDONLY, 0);
+    if (fd < 0) return NULL;
+    n = sceIoLseek(fd, 0, SCE_SEEK_END);
+    if (n <= 0) { (void)sceIoClose(fd); return NULL; }
+    if (sceIoLseek(fd, 0, SCE_SEEK_SET) < 0) { (void)sceIoClose(fd); return NULL; }
+    blk = sceKernelAllocMemBlock("nso_raw", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW,
+                                 (SceSize)(((size_t)n + 0xFFFu) & ~(size_t)0xFFFu), NULL);
+    if (blk < 0) { (void)sceIoClose(fd); return NULL; }
+    if (sceKernelGetMemBlockBase(blk, &base) < 0 || base == NULL) {
+        (void)sceKernelFreeMemBlock(blk); (void)sceIoClose(fd); return NULL;
+    }
+    got = sceIoRead(fd, base, (SceSize)n);
+    (void)sceIoClose(fd);
+    if (got != (SceSSize)n) { (void)sceKernelFreeMemBlock(blk); return NULL; }
+    g_nso_blk = blk;
     *len = (size_t)n;
-    return p;
+    return (uint8_t *)base;
+}
+
+static void release_file(void) {
+    if (g_nso_blk >= 0) {
+        (void)sceKernelFreeMemBlock(g_nso_blk);
+        g_nso_blk = (SceUID)-1;
+    }
 }
 
 // The exact 1.4.0 build ids from references/repacks/switch_pack/modules.json (32 bytes each, never
@@ -184,7 +217,17 @@ static void protect_or_fatal(const Module *m, uint32_t guest, uint32_t size, uin
 static void load_nso(Module *m, const char *path, uint32_t base, const uint8_t want_id[32]) {
     size_t len = 0;
     uint8_t *raw = read_file(path, &len);
-    if (!raw || len < 0x100 || memcmp(raw, "NSO0", 4)) FATAL("cannot load %s\n", path);
+    /* Three distinct failures, reported separately: the old single message could not tell a
+     * failed read/allocation from a short file from a wrong magic, which is exactly the
+     * ambiguity that hid this defect. */
+    if (!raw)
+        FATAL("cannot load %s: read failed (sceIo open/seek/read, or the USER_RW block allocation)\n",
+              path);
+    if (len < 0x100)
+        FATAL("cannot load %s: only %zu bytes, an NSO header needs 0x100\n", path, len);
+    if (memcmp(raw, "NSO0", 4) != 0)
+        FATAL("cannot load %s: magic %02x %02x %02x %02x is not NSO0\n", path,
+              raw[0], raw[1], raw[2], raw[3]);
     uint32_t flags = 0;
     memcpy(&flags, raw + 0xC, 4);
     uint32_t seg[3][3];  // file_off, mem_off, size
@@ -249,7 +292,7 @@ static void load_nso(Module *m, const char *path, uint32_t base, const uint8_t w
                 FATAL("lz4 %s seg %d: %zu != %u\n", path, i, got, seg[i][2]);
         }
     }
-    free(raw);
+    release_file();
     m->base = base;
     m->size = size;
     m->text_off = seg[0][1]; m->text_size = seg[0][2];
