@@ -1,0 +1,37 @@
+{
+  "status": "child_exit_zero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-faithful-port-v1/build-v242/fself",
+  "argv": [
+    "/usr/local/vitasdk/bin/vita-make-fself",
+    "-s",
+    "build/vita-boot-obs-release-v2/production-v242/mhgugame-native.velf",
+    "build/vita-boot-obs-release-v2/production-v242/eboot.bin"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1912775,
+  "child_returncode": 0,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-19T05:50:28.487564Z",
+  "finished_utc": "2026-11-19T05:50:33.918597Z",
+  "elapsed_seconds": 5.430626,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "0",
+  "launcher_exit": 0,
+  "shell": false,
+  "timeout_seconds": null
+}

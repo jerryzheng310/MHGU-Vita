@@ -426,6 +426,17 @@ bool loader_symbol_at(uint32_t addr, uint32_t *offset, char *name, size_t name_s
 
 // plugin: a module loaded at run time (it only tags the log line). An import nothing provides has no address:
 // a NULL host function would only fake success (r0 = r1 = 0) at every call, so the load stops instead.
+/* A weak undefined import binds to 0 (resolve below).  If the guest later calls that slot, dispatch
+ * can only report "no function at 0", which names nothing.  One earlier suspect has been cleared:
+ * nnosGetDefaultUserExceptionStackForApplication's only call site (sdk_008.c:16553) sits behind
+ * "if (the loaded GOT word == 0) goto L_24a33a8" a few lines above, so a zero binding is skipped and
+ * never called.  Record the names as they bind, copying them because the
+ * string-table borrow closes when resolve returns, so the boot log states up front which symbols are
+ * callable-as-zero.  Recorded per module and logged at the end of that module's relocation. */
+#define WEAK_ZERO_REPORT_MAX 24
+static uint32_t g_weak_zero_total;
+static char g_weak_zero_names[WEAK_ZERO_REPORT_MAX][48];
+
 static uint32_t resolve(Module *m, uint32_t symidx, bool plugin) {
     SymView view;
     const Elf32Sym *s;
@@ -447,6 +458,10 @@ static uint32_t resolve(Module *m, uint32_t symidx, bool plugin) {
                 result = a;
             } else if ((s->info >> 4) == 2) {
                 result = 0;  // weak undefined
+                if (g_weak_zero_total < WEAK_ZERO_REPORT_MAX && name && name[0])
+                    snprintf(g_weak_zero_names[g_weak_zero_total],
+                             sizeof g_weak_zero_names[0], "%s", name);
+                g_weak_zero_total++;
             } else {
                 // The name lives in the string table borrow: log it while both borrows are open, then close
                 // them before FATAL (whose message must not touch the closed name) and leave the maps as they
@@ -464,6 +479,7 @@ static uint32_t resolve(Module *m, uint32_t symidx, bool plugin) {
 // false: a plugin this port can't relocate (logged); the game's own modules can't fail (FATAL)
 static bool relocate(Module *m, bool plugin) {
     uint32_t rel = 0, relsz = 0, jmprel = 0, pltsz = 0, pltrel = DT_REL;
+    g_weak_zero_total = 0;  // the zero-bound list is reported per module
     for (uint32_t off = m->dynamic; ; off += 8) {
         int32_t tag = (int32_t)LD32(off);
         uint32_t val = LD32(off + 4);
@@ -563,6 +579,15 @@ static bool relocate(Module *m, bool plugin) {
         }
     }
     LOG("relocated %-5s (%d imports bound to host functions)\n", m->name, unresolved);
+    if (g_weak_zero_total != 0) {
+        LOG("[loader] %s: %u weak imports bound to 0; a later call to address 0 is one of these\n",
+            m->name, g_weak_zero_total);
+        for (uint32_t i = 0; i < g_weak_zero_total && i < WEAK_ZERO_REPORT_MAX; i++)
+            LOG("[loader] %s: zero-bound[%u] %s\n", m->name, i, g_weak_zero_names[i]);
+        if (g_weak_zero_total > WEAK_ZERO_REPORT_MAX)
+            LOG("[loader] %s: ... %u more not listed\n", m->name,
+                g_weak_zero_total - WEAK_ZERO_REPORT_MAX);
+    }
     return true;
 }
 
