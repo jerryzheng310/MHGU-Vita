@@ -284,11 +284,13 @@ void rt_fatal_trace(void) {
         char sym[96];
         uint32_t off = 0;
         bool found = loader_symbol_at(c->r[14], &off, sym, sizeof sym);
-        fprintf(stderr, "guest: sp=%08x lr=%08x (%s+%x) pc=%08x\n", c->r[13], c->r[14],
-                found ? sym : "?", off, c->pc);
+        /* LOG, not fprintf: the guest register dump is the single most valuable line at a
+         * boot fault, and it must reach the delivered aot.log, not only the system TTY. */
+        LOG("guest: sp=%08x lr=%08x (%s+%x) pc=%08x\n", c->r[13], c->r[14],
+            found ? sym : "?", off, c->pc);
         for (int i = 0; i < 16; i += 4)
-            fprintf(stderr, "  r%-2d %08x  r%-2d %08x  r%-2d %08x  r%-2d %08x\n", i, c->r[i],
-                    i + 1, c->r[i + 1], i + 2, c->r[i + 2], i + 3, c->r[i + 3]);
+            LOG("  r%-2d %08x  r%-2d %08x  r%-2d %08x  r%-2d %08x\n", i, c->r[i],
+                i + 1, c->r[i + 1], i + 2, c->r[i + 2], i + 3, c->r[i + 3]);
     }
     fflush(stderr);
     abort();

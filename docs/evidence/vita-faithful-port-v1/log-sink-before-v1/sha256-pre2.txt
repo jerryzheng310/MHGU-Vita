@@ -1,0 +1,2 @@
+5a4465b1df20c0e96c047e3f7eee51c7bc88d1115a31022a573d6c57e86e5887  src/platform/vita/aot_memory.c
+b203945d70a121f904474da7a622b6b6edc475383fc3c3712399102f4ea023bf  src/aot/runtime/dispatch.c

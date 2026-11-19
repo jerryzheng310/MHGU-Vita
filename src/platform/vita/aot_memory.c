@@ -2719,10 +2719,22 @@ uint32_t mhgu_aot_h2g_raw(const void *p)
 
 // The diagnostics that name a bridge failure are declared at the top of this file (see the includes).
 
+/* Weak on purpose: this file is compiled ONCE into the ARM archive and used by BOTH links, and
+ * MHGU_DIAGNOSTIC_SCENE_LINK is defined only for the entry compile, so a compile-time guard here
+ * would be wrong.  The diagnostic scene link deliberately does not pull dispatch.o (which defines
+ * rt_log_emit) out of the archive; a weak undefined symbol resolves to 0 there and the macro
+ * falls back to plain stderr, i.e. exactly the previous behaviour.  In the production link the
+ * bridge fault lines reach the delivered aot.log instead of only the system TTY. */
+__attribute__((weak, format(printf, 1, 2))) void rt_log_emit(const char *fmt, ...);
+
+#define MEM_FATAL_LOG(...) do { \
+    if (rt_log_emit != NULL) rt_log_emit(__VA_ARGS__); \
+    else (void)fprintf(stderr, __VA_ARGS__); \
+} while (0)
+
 _Noreturn void mhgu_aot_fatal(uint32_t guest, uint32_t width, int code, const char *op)
 {
-    (void)fprintf(stderr,
-                  "mhgu_aot: %s failed at guest 0x%08x width %u code %d native %d (in guest function 0x%08x)\n",
+    MEM_FATAL_LOG("mhgu_aot: %s failed at guest 0x%08x width %u code %d native %d (in guest function 0x%08x)\n",
                   op != NULL ? op : "?", (unsigned)guest, (unsigned)width, code, tls_platform_error,
                   (unsigned)g_dispatch_pc);
     (void)fflush(stderr);
@@ -2735,13 +2747,12 @@ _Noreturn void mhgu_aot_fatal(uint32_t guest, uint32_t width, int code, const ch
     {
         uint32_t regs[4];
         if (kernel_current_cpu_regs(regs)) {
-            (void)fprintf(stderr,
-                          "[fault] thread %08x guest pc=%08x sp=%08x lr=%08x tpidruro=%08x\n",
+            MEM_FATAL_LOG("[fault] thread %08x guest pc=%08x sp=%08x lr=%08x tpidruro=%08x\n",
                           (unsigned)kernel_current_thread_handle(), (unsigned)regs[0],
                           (unsigned)regs[1], (unsigned)regs[2], (unsigned)regs[3]);
         }
     }
-    (void)fprintf(stderr, "[heap] guest heap handed to the game: %u bytes (0x%x)\n",
+    MEM_FATAL_LOG("[heap] guest heap handed to the game: %u bytes (0x%x)\n",
                   (unsigned)kernel_heap_size(), (unsigned)kernel_heap_size());
     // The native return addresses below are the AOT call chain: generated guest functions are ordinary C calls, so
     // each frame here is one guest function, and the addresses resolve to f_<guest address> symbols in the link map.
@@ -2749,17 +2760,17 @@ _Noreturn void mhgu_aot_fatal(uint32_t guest, uint32_t width, int code, const ch
     // Depth >= 1 is "unsafe" in general because a frame may not have a caller this deep; that is acceptable here and
     // only here, because this function never returns (it aborts), and the addresses are the last thing that can make
     // the failure diagnosable.  The warning is suppressed locally for exactly these lines, not for the file.
-    (void)fprintf(stderr, "[stack] native frames, innermost first:\n");
+    MEM_FATAL_LOG("[stack] native frames, innermost first:\n");
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wframe-address"
-    (void)fprintf(stderr, "[stack]   0: %p\n", __builtin_extract_return_addr(__builtin_return_address(0)));
-    (void)fprintf(stderr, "[stack]   1: %p\n", __builtin_extract_return_addr(__builtin_return_address(1)));
-    (void)fprintf(stderr, "[stack]   2: %p\n", __builtin_extract_return_addr(__builtin_return_address(2)));
-    (void)fprintf(stderr, "[stack]   3: %p\n", __builtin_extract_return_addr(__builtin_return_address(3)));
-    (void)fprintf(stderr, "[stack]   4: %p\n", __builtin_extract_return_addr(__builtin_return_address(4)));
-    (void)fprintf(stderr, "[stack]   5: %p\n", __builtin_extract_return_addr(__builtin_return_address(5)));
-    (void)fprintf(stderr, "[stack]   6: %p\n", __builtin_extract_return_addr(__builtin_return_address(6)));
-    (void)fprintf(stderr, "[stack]   7: %p\n", __builtin_extract_return_addr(__builtin_return_address(7)));
+    MEM_FATAL_LOG("[stack]   0: %p\n", __builtin_extract_return_addr(__builtin_return_address(0)));
+    MEM_FATAL_LOG("[stack]   1: %p\n", __builtin_extract_return_addr(__builtin_return_address(1)));
+    MEM_FATAL_LOG("[stack]   2: %p\n", __builtin_extract_return_addr(__builtin_return_address(2)));
+    MEM_FATAL_LOG("[stack]   3: %p\n", __builtin_extract_return_addr(__builtin_return_address(3)));
+    MEM_FATAL_LOG("[stack]   4: %p\n", __builtin_extract_return_addr(__builtin_return_address(4)));
+    MEM_FATAL_LOG("[stack]   5: %p\n", __builtin_extract_return_addr(__builtin_return_address(5)));
+    MEM_FATAL_LOG("[stack]   6: %p\n", __builtin_extract_return_addr(__builtin_return_address(6)));
+    MEM_FATAL_LOG("[stack]   7: %p\n", __builtin_extract_return_addr(__builtin_return_address(7)));
 #pragma clang diagnostic pop
     (void)fflush(stderr);
     abort(); /* never return a zero or NULL to the game and let it run on */
