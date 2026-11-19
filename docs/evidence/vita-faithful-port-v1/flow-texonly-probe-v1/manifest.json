@@ -1,0 +1,30 @@
+{
+  "what": "flow boot screens WITHOUT the full-screen solid Polygon (textured quad only)",
+  "why": "the device refuses both quads of every boot screen (0 ok, 2 refused) while the menu draws 25/25; dropping the solid full-screen quad separates \"the solid quad is refused and poisons the scene\" from \"the textured quad is refused on its own\"",
+  "deploy": "overwrite the four same-named files under ux0:/data/mhxx/data/native/ui/ (from resource pack v6)",
+  "reads_back": "log line \"frame 1 draws: N ok, M refused (of 1 quads)\" per screen; any N>0 means the solid quad was the cause",
+  "verify": "all four PASS tools/vita/verify_menu_pack.py against the original .tex sources",
+  "members": [
+    {
+      "member": "native/ui/attention_bg.menupack",
+      "bytes": 2097264,
+      "sha256": "e225bf9c2bb2637e84a255a602a3c592dfc335e86cfb6b452c8958d387280fb2"
+    },
+    {
+      "member": "native/ui/caution_bg.menupack",
+      "bytes": 2097264,
+      "sha256": "438be8ef3aa26f74388e945a4634314e6c8591aeba04c13b1d7368f463885dda"
+    },
+    {
+      "member": "native/ui/capcom_logo.menupack",
+      "bytes": 2097264,
+      "sha256": "2e935f86e9100fc0ac9c3de462669a5984f0f7db0b6cfd437107666ee1391713"
+    },
+    {
+      "member": "native/ui/caution2_bg.menupack",
+      "bytes": 2097264,
+      "sha256": "5a5b1890224f31a9ac2ef89f5f565d3bd819113862afd4e0af5bb7ae74abea98"
+    }
+  ],
+  "not_device_accepted": true
+}
