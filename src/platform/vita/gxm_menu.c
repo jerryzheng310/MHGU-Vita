@@ -1286,6 +1286,33 @@ static bool gxmm_ui_textures_load(void) {
         t->width = w;
         t->height = h;
         t->format = format;
+        /* v236: a stage show draws only its own quad window, so map only the textures that
+         * window references.  The flow pack carries four 2 MiB textures (8 MiB mapped) while
+         * the menu maps 3.8 MiB, and every flow draw is refused 0x805b001f -- a code next to
+         * the INVALID_TEXTURE_* family -- while the menu's draws all succeed.  Loading one
+         * stage's texture at a time both cuts the mapped footprint to what is actually
+         * sampled and separates "too much texture memory" from "this one texture format".
+         * Skipped entries stay zeroed and are never sampled: the stage draws only its own
+         * quads, and those reference only loaded textures. */
+        if (s_ui_stage_count != 0u) {
+            bool needed = false;
+            unsigned int qend = s_ui_stage_first + s_ui_stage_count;
+            if (qend > s_ui_quad_count) {
+                qend = s_ui_quad_count;
+            }
+            for (unsigned int q = s_ui_stage_first; q < qend; q++) {
+                const unsigned char *qe = s_ui_quad_tab + (size_t)q * GXMM_PACK_QUAD_BYTES;
+                if (gxmm_ui_rd_u32(qe + 36u) == i) {
+                    needed = true;
+                    break;
+                }
+            }
+            if (!needed) {
+                gm_log("[gxm-menu] ui tex%u %ux%u not referenced by stage quads [%u..%u): "
+                       "not mapped", i, w, h, s_ui_stage_first, qend);
+                continue;
+            }
+        }
         if (!gxmm_ui_page_round(bytes, &page_bytes) ||
             !gxmm_ui_blk_alloc(&t->blk, "gxmm_ui_tex", (SceSize)page_bytes)) {
             return false;
