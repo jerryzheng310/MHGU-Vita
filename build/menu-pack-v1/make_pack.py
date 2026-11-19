@@ -39,6 +39,7 @@ from pathlib import Path
 
 TOOLS = '/root/MHGU-Vita/tools/mhxx'
 sys.path.insert(0, TOOLS)
+import tex_blocklinear  # noqa: E402
 import tex_gxm  # noqa: E402
 
 ROMFS = Path('/root/MHGU-Vita/references/repacks/switch_pack/updated/romfs/nativeNX')
@@ -100,10 +101,30 @@ def read_tex_level0(path: Path) -> dict:
         raise PackError(f'{path}: level0 is {level0} B but the tight {fmt} level0 for '
                         f'{width}x{height} is {tight} B')
     body = data[header:header + level0]
+    # v237: the stored level 0 is Tegra BLOCK-LINEAR, not row-major.  The device-accepted
+    # path (tools/mhxx/vita_assets.py -> ubc_pack.parse_tex, ubc_pack.py:561) linearizes it
+    # FIRST with tex_blocklinear.linearize_level and only then GXM-swizzles the row-major
+    # blocks; TexInfo.level0 is documented there as "tight row-major BC blocks".  This
+    # converter fed the RAW block-linear bytes straight into swizzle_level, so the payload
+    # was permuted TWICE: the BC blocks decoded to the right colours but landed in bands --
+    # the striped menu with correct colours seen on the device.
+    # The old round-trip check could not catch this: unswizzle(swizzle(x)) == x only proves
+    # the swizzle is a bijection on whatever it was given, never that x was row-major.  The
+    # invariant was wrong, which is why verify_pack stayed green while the screen was wrong.
+    try:
+        row_major = tex_blocklinear.linearize_level(body, width, height, fmt)
+    except tex_blocklinear.TexLayoutError as exc:
+        raise PackError(f'{path}: block-linear level0 refused: {exc}') from exc
+    if len(row_major) != tight:
+        raise PackError(f'{path}: linearized level0 is {len(row_major)} B, expected {tight}')
     return {
         'width': width, 'height': height, 'format': fmt, 'format_id': fmt_id,
         'mips': n, 'file_bytes': len(data), 'header_bytes': header,
-        'level0_bytes': level0, 'tight_bytes': tight, 'level0': body,
+        'level0_bytes': level0, 'tight_bytes': tight,
+        'level0': row_major, 'level0_raw': body,
+        'linearize_changed_bytes': row_major != body,
+        'raw_sha256': hashlib.sha256(body).hexdigest(),
+        'row_major_sha256': hashlib.sha256(row_major).hexdigest(),
     }
 
 
@@ -265,6 +286,14 @@ def build(gui_json: Path, out_pack: Path, out_summary: Path) -> dict:
             'layout_profile': tex_gxm.layout_profile(info['width'], info['height'],
                                                      info['format']),
             'sha256': hashlib.sha256(swizzled).hexdigest(),
+            # v237 provenance: the three stages are now separately identifiable, so a future
+            # round can prove which permutation a payload went through instead of trusting
+            # a bijection check.
+            'source_layout': 'tegra-block-linear',
+            'pipeline': 'linearize_level -> swizzle_level (as the accepted vita_assets path)',
+            'raw_sha256': info['raw_sha256'],
+            'row_major_sha256': info['row_major_sha256'],
+            'linearize_changed_bytes': info['linearize_changed_bytes'],
         })
 
     # --- v235: drop the all-solid groups (other screens' dialogs and templates) ------
