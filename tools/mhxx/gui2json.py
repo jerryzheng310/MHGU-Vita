@@ -56,11 +56,35 @@ import argparse
 import importlib.util
 import json
 import struct
+import zlib
 from pathlib import Path
 
 _HERE = Path(__file__).resolve()
 ROOT = _HERE.parents[2]
 ROMFS = ROOT / 'references/repacks/switch_pack/updated/romfs/nativeNX'
+
+# Node class ids are a CRC of the class name, verified 6/6 on menu.gui against every class the
+# file uses: id = crc32(name) XOR 0xFFFFFFFF (poly 0xEDB88320, init 0xFFFFFFFF, NO final invert),
+# masked to 31 bits.  The names come from main's own class registry in .rodata, dumped verbatim
+# with addresses to docs/evidence/vita-faithful-port-v1/gui-name-pool-v1/main-ro-cgui-strings.txt
+# (docs/formats/switch-arc-tex-mod-gui.md §12).  Naming the classes matters: "no Size attribute"
+# turned out to be a property of the CLASS (cGUIObjTextureSet, cGUIObjRoot, cGUIObjNull have none),
+# not missing data on a node, so the pack builder must classify rather than guess.
+GUI_CLASS_NAMES = (
+    'cGUIObjRoot', 'cGUIObjNull', 'cGUIObj2D', 'cGUIObjPolygon', 'cGUIObjTexture',
+    'cGUIObjTextureSet', 'cGUIObjMessage', 'cGUIObjText', 'cGUIObjColorAdjust',
+    'cGUIObjScissorMask', 'cGUIObjTexWithParam', 'cGUIObjBlendTextureSample',
+    'cGUIObjFreePolygon', 'cGUIObjChildAnimationRoot',
+)
+
+
+def gui_class_id(name: str) -> int:
+    """The .gui class id: CRC-32 without the final inversion, kept to 31 bits."""
+    return (zlib.crc32(name.encode('ascii')) ^ 0xFFFFFFFF) & 0x7FFFFFFF
+
+
+GUI_CLASS_BY_ID = {gui_class_id(n): n for n in GUI_CLASS_NAMES}
+assert len(GUI_CLASS_BY_ID) == len(GUI_CLASS_NAMES), 'gui class id collision'
 
 GUI_MAGIC = b'GUI\0'
 TABLE_OFF = 0xA4
@@ -237,6 +261,7 @@ class Layout:
         for i in range(n):
             w = struct.unpack_from('<9I', self.data, base + i * NODE_STRIDE)
             raw.append({'index': i, 'name': self.name(w[4]), 'class_hash': w[5],
+                        'class_name': GUI_CLASS_BY_ID.get(w[5]),
                         'attr_count': w[1] & 0xFF, 'count_extra': w[1] >> 8,
                         'sibling': w[2], 'child': w[3],
                         'attr_start': w[6], 'node_number': w[7], 'word0': w[0]})
@@ -364,6 +389,8 @@ class Layout:
             'nodes': nodes,
             'unresolved': {
                 'tail_attribute_records': unmapped_tail,
+                'unknown_class_ids': sorted({nd['class_hash'] for nd in nodes
+                                             if nd['class_name'] is None}),
                 'note': ('tail records map to no node and stay undecoded (§11.5); Visible is '
                          'a runtime reference, not a boolean; slot1 / node +0x00 / +0x1c / '
                          'the +0x04 high byte are not resolved'),

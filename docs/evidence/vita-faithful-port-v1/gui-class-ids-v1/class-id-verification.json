@@ -1,0 +1,102 @@
+{
+  "rule": "class_id = (crc32(class_name) XOR 0xFFFFFFFF) & 0x7FFFFFFF  (poly 0xEDB88320, init 0xFFFFFFFF, no final invert)",
+  "verified": "every class_hash in both title screens resolves to a name from main registry; attr_count is one constant per class",
+  "rows": [
+    {
+      "gui": "menu",
+      "class_name": "cGUIObjMessage",
+      "class_id": "0x2fb82eae",
+      "nodes": 5,
+      "attr_count_values": [
+        33
+      ],
+      "matches_declared_id": true
+    },
+    {
+      "gui": "menu",
+      "class_name": "cGUIObjNull",
+      "class_id": "0x2f7f374c",
+      "nodes": 4,
+      "attr_count_values": [
+        15
+      ],
+      "matches_declared_id": true
+    },
+    {
+      "gui": "menu",
+      "class_name": "cGUIObjPolygon",
+      "class_id": "0x5ea13fc3",
+      "nodes": 3,
+      "attr_count_values": [
+        18
+      ],
+      "matches_declared_id": true
+    },
+    {
+      "gui": "menu",
+      "class_name": "cGUIObjRoot",
+      "class_id": "0x1c403258",
+      "nodes": 21,
+      "attr_count_values": [
+        0
+      ],
+      "matches_declared_id": true
+    },
+    {
+      "gui": "menu",
+      "class_name": "cGUIObjTexture",
+      "class_id": "0x1b6313a3",
+      "nodes": 24,
+      "attr_count_values": [
+        22
+      ],
+      "matches_declared_id": true
+    },
+    {
+      "gui": "menu",
+      "class_name": "cGUIObjTextureSet",
+      "class_id": "0x4f7228fc",
+      "nodes": 6,
+      "attr_count_values": [
+        17
+      ],
+      "matches_declared_id": true
+    },
+    {
+      "gui": "title_flow",
+      "class_name": "cGUIObjPolygon",
+      "class_id": "0x5ea13fc3",
+      "nodes": 4,
+      "attr_count_values": [
+        18
+      ],
+      "matches_declared_id": true
+    },
+    {
+      "gui": "title_flow",
+      "class_name": "cGUIObjRoot",
+      "class_id": "0x1c403258",
+      "nodes": 4,
+      "attr_count_values": [
+        0
+      ],
+      "matches_declared_id": true
+    },
+    {
+      "gui": "title_flow",
+      "class_name": "cGUIObjTexture",
+      "class_id": "0x1b6313a3",
+      "nodes": 4,
+      "attr_count_values": [
+        22
+      ],
+      "matches_declared_id": true
+    }
+  ],
+  "unknown_class_ids": {
+    "menu": [],
+    "title_flow": []
+  },
+  "pack_bytes_unchanged": "rebuilding all 5 delivered packs from these JSONs reproduced the res-v6 members byte for byte",
+  "not_device_accepted": true
+}

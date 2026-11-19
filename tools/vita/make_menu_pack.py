@@ -76,6 +76,12 @@ TEX_ENTRY_BYTES = 20
 QUAD_ENTRY_BYTES = 48
 NO_TEXTURE = 0xFFFFFFFF
 FLAG_VISIBLE = 1
+# The three GUI classes whose attribute table declares a Size entry.  Node classes are identified
+# by CRC id (tools/mhxx/gui2json.py names them; verified 6/6 on menu.gui and 3/3 on title_flow, and
+# each class's attr_count is a single constant value: Root 0, Null 15, TextureSet 17, Polygon 18,
+# Texture 22, Message 33).  cGUIObjRoot / cGUIObjNull / cGUIObjTextureSet have no Size attribute at
+# all, so they are skipped because of their class, and that is what the skip reason now reports.
+GUI_CLASSES_WITH_SIZE = frozenset({'cGUIObjTexture', 'cGUIObjMessage', 'cGUIObjPolygon'})
 
 FORMAT_ID = {0: 'BC1', 1: 'BC3', 2: 'RGBA8'}
 FORMAT_CODE = {v: k for k, v in FORMAT_ID.items()}
@@ -247,15 +253,33 @@ def build(gui_json: Path, out_pack: Path, out_summary: Path,
     for node in nodes:
         layout = node.get('layout') or {}
         if not layout:
-            skipped.append({'index': node['index'], 'name': node['name'],
-                            'reason': 'empty_layout_container'})
-            skip_reason['empty_layout_container'] += 1
+            # cGUIObjRoot nodes carry zero attributes (21/21 on menu.gui, 4/4 on title_flow), so an
+            # empty layout is what the class means, not a conversion failure.
+            rname = node.get('class_name') or f'class_id_{node.get("class_hash")}'
+            reason = f'class_carries_no_attributes:{rname}'
+            skipped.append({'index': node['index'], 'name': node['name'], 'reason': reason})
+            skip_reason[reason] += 1
             continue
+        cname = node.get('class_name')
+        if cname is None:
+            raise PackError(f'node {node["index"]} {node["name"]}: class id {node["class_hash"]} '
+                            'is not a named GUI class; re-run tools/mhxx/gui2json.py, which names '
+                            'classes by CRC (docs/formats/switch-arc-tex-mod-gui.md section 13)')
         size = layout.get('size')
         if not size or float(size[0]) <= 0.0 or float(size[1]) <= 0.0:
-            skipped.append({'index': node['index'], 'name': node['name'],
-                            'reason': 'size_unresolved'})
-            skip_reason['size_unresolved'] += 1
+            # The criterion is the CLASS, not the node.  A node's class id is a CRC of the class name
+            # (verified 6/6 on menu.gui), and only cGUIObjTexture / cGUIObjMessage / cGUIObjPolygon
+            # declare a Size attribute in their attribute table at all: cGUIObjRoot, cGUIObjNull and
+            # cGUIObjTextureSet carry no Size entry, so a missing size on those is a property of the
+            # class, not a data gap the converter should fill.  The old reason 'size_unresolved'
+            # blamed the data and hid that distinction; and a class that DOES declare Size must have
+            # one on every node (menu.gui is 32/32), so its absence is now a hard failure.
+            if cname in GUI_CLASSES_WITH_SIZE:
+                raise PackError(f'node {node["index"]} {node["name"]}: class {cname} declares Size, '
+                                'but this node carries none')
+            reason = f'class_has_no_size_attribute:{cname}'
+            skipped.append({'index': node['index'], 'name': node['name'], 'reason': reason})
+            skip_reason[reason] += 1
             continue
         tex_id = layout.get('texture_id')
         color = layout.get('color')

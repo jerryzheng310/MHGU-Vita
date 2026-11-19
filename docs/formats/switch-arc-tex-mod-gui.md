@@ -453,3 +453,67 @@ data `0x0172f000/0x11bd78`，三段全压缩。fail-closed：魔数/长度/越�
 - §11 缺口不变：**PosX/PosY 是父相对还是屏幕相对未证**；440 条尾部属性未解码。
 - 6 个有纹理但无 Size 的节点（`TexSet_bg`、`TexS_bg00`、`TextureSet01`、`TexS_bg02`、`Tex_bg2`、`TexS_bg`）
   原版如何取得尺寸未解。
+
+## 13. 节点类 id = 类名 CRC（已证 9/9），并纠正两处坐标系错误（2026-11-19，父会话独立复算）
+
+### 13.1 规则（可用于任何 .gui）
+
+```
+class_id = (crc32(class_name) XOR 0xFFFFFFFF) & 0x7FFFFFFF      # poly 0xEDB88320, init 0xFFFFFFFF, 不取反
+```
+
+对 `03_title/menu.gui` 与 `03_title/title_flow.gui` **全部 9 个类组 9/9 命中**，未知类 `[]`；
+每类的 `attr_count` 是**单一常数**：Root 0 / Null 15 / TextureSet 17 / Polygon 18 / Texture 22 / Message 33。
+机器可读核验：`docs/evidence/vita-faithful-port-v1/gui-class-ids-v1/class-id-verification.json`。
+工具已接：`tools/mhxx/gui2json.py` 输出 `class_name`，未知类进 `unresolved.unknown_class_ids`；
+`tools/vita/make_menu_pack.py` 按类剔除（未知类直接拒绝）。
+
+menu.gui 组成（类名由规则定名，非按名字前缀猜）：
+
+| 类 | 节点 | 有 Size | 含义 |
+|---|---|---|---|
+| `cGUIObjTexture` | 24 | 24/24 | 贴图四边形 |
+| `cGUIObjRoot` | 21 | 0/21（属性数=0） | 根组：静态文件里**没有任何位置** |
+| `cGUIObjTextureSet` | 6 | 0/6（类表里无 Size 项） | 图集选择器，尺寸来源**未解** |
+| `cGUIObjMessage` | 5 | 5/5 | 文本节点（`Font/FontSize/FontFilter*/LetterSpace/LineSpace/TextDirection/UseRuby`） |
+| `cGUIObjNull` | 4 | 0/4 | 空容器 |
+| `cGUIObjPolygon` | 3 | 3/3 | 纯色多边形 |
+
+推论（重要，纠正了此前的记录方式）：**"没有 Size"是类的属性表决定的，不是数据缺失**；
+21/21 根节点属性数为 0 ⇒ 根组在屏幕上的位置**只可能来自运行期**，本项目的"居中"是替代而非还原。
+
+### 13.2 坐标系（追码必读，之前据此写下的结论已复核）
+
+`MAIN_BASE = 0x00200000`（`src/aot/include/rt.h:36`）。
+**生成函数名 `f_X` 的 X 就是 guest 地址**；`tools/aot/nso_dump.py` 打印的是 **NSO 内偏移**，
+换 guest 要 `+0x200000`（实证：raw `text+0x24` = `e92d4830` = `push {r4,r5,r11,lr}`，与生成体一致；
+raw `0x0..0x23` 是 MOD0 头）。
+
+- 复核结果：GUI 名字池地址在**两种坐标系下都搜**（生成 C 字面量 + `.data` 4 字节指针）仍是 **0 命中**
+  ⇒ §12.3 的负面结果成立，但此前只验了一种坐标系，现已补齐。
+- **撤回**一条随报告引入的说法："AOT 树里有约 9,627 个落在 .ro 的幽灵函数"。按 guest 坐标系实测：
+  生成函数 205,758 个，全部 `< 0x15f1dec`（text 末），落在 .ro/.data guest 区间的为 **0**
+  ⇒ 那是把 NSO 偏移当 guest 地址造成的，不存在幽灵函数。
+
+### 13.3 标题菜单的文本：原版**不带**文案（已证）
+
+`03_title/menu.gui` 的 5 个 `cGUIObjMessage` 节点带完整文本样式属性，但**没有** `Text` / `MessageId` /
+`MessageIndex` ⇒ 字符串由**运行期**设置（`MessageId`+`MessageIndex` 才是 GMD 绑定，本屏未用）。
+`title_flow.gui` 连文本节点都没有（4 Root + 4 Polygon + 4 Texture）。
+⇒ **把 GMD 文案接进标题菜单属于新增 UI，不是还原**；还原路径是等客户机跑起来后由原版代码自己设文案。
+字形来自预烘焙图集 + 每码位表 `fre/GUI/02_common/font/font_festa.gfd`，实测
+`429,662 = 102 + 21,478 × 20` 字节（表头 + 记录数闭合）。
+
+### 13.4 坑：pack 里的资源路径含**语言目录**
+
+pack 的纹理表存的是资源路径（如 `eng\GUI\03_title\...`）。同一份布局换语言（`fre/`）会**改变 pack 字节**。
+本项目交付用 **eng**，与原版启动链加载 `warning_eng.arc` / `title_eng.arc` 一致；重建交付包必须固定用 eng
+（已验证：eng 重建的 5 个包与 res-v6 交付成员**逐字节相同**，且全部通过 `verify_menu_pack.py`）。
+
+### 13.5 仍未解（不粉饰）
+
+1. `ControlPoint` 的 0/4/5 语义（已知：只属于 2D 对象类，TextureSet/Root 无此项；且**不是**矩形平移锚点——
+   `logo_bg` 的 1280×720 全屏 quad 取 5，而两个同心小多边形也取 5，两者对锚点的要求互斥）。
+2. `cGUIObjTextureSet` 的尺寸来源（其 `Texture` 值 32/7/12 是描述符 id，**不在**已定位的 5 条描述符内）。
+3. 根原点的运行期来源（候选：标题画面代码 / `cGUIInstAnimation`）。
+4. 父链变换的算式与代码区间；`Reference*` 三个继承开关的语义（menu.gui 上全为"继承"，不产生分支）。
