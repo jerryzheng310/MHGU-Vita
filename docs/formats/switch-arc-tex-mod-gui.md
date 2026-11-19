@@ -402,3 +402,54 @@ stride **0x40**，槽号在 **slots 9..17** 之间别名（按文件变化；men
 - **PosX/PosY 是父相对还是屏幕相对：未证**（渲染前必须定）。
 - `slot2 +0x04` 高字节语义未解（转换器输出为 `count_extra`）。
 - `slot1`、`h[0x18]/h[0x1c]/h[0x94]/slots[30]` 仍未解。
+
+## 12. main 里的 GUI 类注册表 + NSO 取段工具（2026-11-19，实测）
+
+### 12.1 工具（已固化，Git 跟踪）
+
+`tools/aot/nso_dump.py` 读取 NSO 的一个段，或打印该段的可见字符串并附 **guest 地址**：
+
+```
+build/vita-aot-deps/python-v1/bin/python3 tools/aot/nso_dump.py \
+  --nso references/repacks/switch_pack/updated/exefs/main --segment ro --strings --grep cGUI
+```
+
+段框取法（已实测 main）：`magic@0x00`、`flags@0x0C`（位 i=该段 LZ4-block 压缩）、
+段 i = `{file_off, mem_off, size}` 在 `0x10+0x10*i`、bss 大小 `@0x3C`、BuildID `@0x40`；
+**压缩段的压缩数据到下一段的 file_off 为止**（最后一段到文件尾）——LZ4-block 解压必须给这个精确长度，
+给错就报 corrupt input。main 实测：text `0x00000000/0x13f1dec`、ro `0x013f2000/0x33c6fa`、
+data `0x0172f000/0x11bd78`，三段全压缩。fail-closed：魔数/长度/越界/缺 lz4/`--out` 已存在全部具名拒绝。
+
+### 12.2 已证事实：GUI 框架类名在 main 的 .ro 里，共 36 条
+
+完整转储（地址 + 原文，逐字）：`docs/evidence/vita-faithful-port-v1/gui-name-pool-v1/main-ro-cgui-strings.txt`。
+地址在四个连续池：`0x015563xx`、`0x01569bxx`、`0x01577bxx–0x015781xx`、`0x015826xx`。
+
+| 层 | 类名（全部，逐字） |
+|---|---|
+| 顶层 | `cGUIObject`、`cGUIInstance`、`cGUIVariable`、`cGUIMessageAnalyzer`、`cGUIFontFilter` |
+| Obj | `cGUIObjRoot`、`cGUIObjNull`、`cGUIObj2D`、`cGUIObjPolygon`、`cGUIObjTexture`、`cGUIObjTextureSet`、`cGUIObjMessage`、`cGUIObjText`、`cGUIObjColorAdjust`、`cGUIObjScissorMask`、`cGUIObjTexWithParam`、`cGUIObjBlendTextureSample`、`cGUIObjFreePolygon`、`cGUIObjChildAnimationRoot` |
+| Inst | `cGUIInstRoot`、`cGUIInstNull`、`cGUIInstScissorMask`、`cGUIInstAnimation`、`cGUIInstAnimVariable`、`cGUIInstAnimControl`、`cGUIInstAnimWithParam`、`cGUIInstMessage`、`cGUIInstText` |
+| 变量 | `cGUIVarInt`、`cGUIVarFloat` |
+| 字形滤镜 | `cGUIFontFilterShadow`、`cGUIFontFilterBorder`、`cGUIFontFilterShading`、`cGUIFontFilterGradationOverlay`、`cGUIFontFilterTextureBlend` |
+
+两点与本项目已解出的 .gui 结构**互相印证**：
+
+1. 本项目的节点类别（Texture / TextureSet / Polygon / Message / …，见 §10–§11）与 `cGUIObj*` 一一对应；
+   `cGUIVarInt`/`cGUIVarFloat` 正对应 §11 的值池类型标签（整数标量 vs float）。
+2. **`cGUIInstText` / `cGUIObjText` 存在** ⇒ 框架确有文本实例类；这与"标题流程 4 个根里没有任何文本节点"
+   （已实测）并不矛盾：标题流程不用文本，不代表菜单/其它界面不用。
+
+### 12.3 方法与一个负面结果（避免重复踩）
+
+生成的 AOT C **不含字符串字面量**，所以只能按 **guest 地址**回追代码。实测：`cGUIObject` 的地址
+`0x01556320` 在 `build/mhgu-gen/switch-1.4-v238/main/*.c` 中**作为字面量出现 0 次**，`.data` 段里
+也**没有**指向它的 4 字节指针。⇒ 名字多半以 `基址 + 偏移` 拆分形式或被哈希引用；
+下一条可用线索是这四个池地址的**减法/加法形式**与哈希表。**未确定，不要当成已定位。**
+
+### 12.4 仍未解（本轮目标，不粉饰）
+
+- `ControlPoint` 枚举（menu.gui 取值 `0×31 / 4×2 / 5×3`，`logo_bg`=5）语义未解。
+- §11 缺口不变：**PosX/PosY 是父相对还是屏幕相对未证**；440 条尾部属性未解码。
+- 6 个有纹理但无 Size 的节点（`TexSet_bg`、`TexS_bg00`、`TextureSet01`、`TexS_bg02`、`Tex_bg2`、`TexS_bg`）
+  原版如何取得尺寸未解。

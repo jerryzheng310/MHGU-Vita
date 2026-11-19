@@ -35,6 +35,14 @@ tools/vita/*
 !tools/vita/*.py
 !tools/vita/*.sh
 !tools/vita/README.md
+
+# tools/aot holds the AOT generator and NSO inspection tools; a NEW tool placed here would
+# otherwise be swallowed by tools/* and only enter the tree via `git add -f`.
+!tools/aot/
+tools/aot/*
+!tools/aot/*.py
+!tools/aot/*.sh
+!tools/aot/README.md
 build/
 debug/
 compile_commands.json
