@@ -2628,6 +2628,26 @@ GxmMenuStatus gxm_menu_show_ui(const char *pack_path) {
     return gxmm_show_common(NULL, 0u, NULL, 0, 0, 0u, NULL, pack_path);
 }
 
+/* v238: one original screen, shown through the FULL show path on the caller's clock.
+ * The stage-window variant below is the only renderer path never accepted on the device:
+ * every flow draw answered 0x805b001f (a code absent from both the VitaSDK and Vita3K error
+ * enums) while this full path draws the title menu 25/25.  The boot screens are therefore
+ * split by GUI root node offline -- one pack per original screen, each a Polygon backdrop
+ * plus its own textured quad -- and shown here with stage_count 0, so no unproven variant
+ * remains in the boot sequence.  A nonzero frame_budget auto-advances; the cursor and input
+ * stay active because this IS the full show, and a boot screen simply runs out its clock. */
+GxmMenuStatus gxm_menu_show_ui_timed(const char *pack_path, unsigned int frame_budget) {
+    s_ui_stage_first = 0u;
+    s_ui_stage_count = 0u;   /* full show: every visible quad, no stage window */
+    s_ui_budget = frame_budget != 0u ? frame_budget : GXMM_FRAME_BUDGET;
+    if (pack_path == NULL || pack_path[0] == '\0') {
+        gm_log("[gxm-menu] ui timed invalid argument pack=%08x: no path, nothing read",
+               (unsigned)(uintptr_t)pack_path);
+        return GXM_MENU_UNAVAILABLE;
+    }
+    return gxmm_show_common(NULL, 0u, NULL, 0, 0, 0u, NULL, pack_path);
+}
+
 GxmMenuStatus gxm_menu_show_ui_stage(const char *pack_path, unsigned int first_quad,
                                      unsigned int quad_count, unsigned int frame_budget) {
     if (pack_path == NULL || pack_path[0] == '\0') {

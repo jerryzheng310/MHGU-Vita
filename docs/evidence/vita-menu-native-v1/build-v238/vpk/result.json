@@ -1,0 +1,46 @@
+{
+  "status": "child_exit_nonzero",
+  "attempt_dir": "/root/MHGU-Vita/docs/evidence/vita-menu-native-v1/build-v238/vpk",
+  "argv": [
+    "build/vita-aot-deps/python-v1/bin/python3",
+    "-B",
+    "tools/vita/pack_diagnostic_vpk.py",
+    "--eboot",
+    "build/vita-boot-obs-release-v2/production-v238/eboot.bin",
+    "--sfo",
+    "build/vita-vpk/sfo-v237/sce_sys/param.sfo",
+    "--old-title",
+    "MHGU Vita CG+Menu 00039",
+    "--new-title",
+    "MHGU Vita CG+Menu 00040",
+    "--out",
+    "build/vita-vpk/native-menu-v238/MHGU-CGMenu238.vpk"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "child_pid": 1876476,
+  "child_returncode": 3,
+  "child_signal": null,
+  "spawn_error": null,
+  "started_utc": "2026-11-19T03:38:20.551455Z",
+  "finished_utc": "2026-11-19T03:38:20.631980Z",
+  "elapsed_seconds": 0.080098,
+  "stdout": {
+    "file": "stdout.bin",
+    "bytes": 94,
+    "sha256": "f64f43c7e3a93f82dbbffd22ef7d46211f1bf095158d0610bcef2566c46d4cf7"
+  },
+  "stderr": {
+    "file": "stderr.bin",
+    "bytes": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "exit_record": "3",
+  "launcher_exit": 3,
+  "shell": false,
+  "timeout_seconds": null
+}

@@ -81,6 +81,16 @@ GxmMenuStatus gxm_menu_show_ubc(const void *ubc_data, int w, int h, const char *
  * of vblanks, not the 10-second text budget. */
 GxmMenuStatus gxm_menu_show_ui(const char *pack_path);
 
+/* v238: ONE original screen on the caller's clock, through the FULL show path (no stage
+ * window).  The boot screens are split by GUI root node offline -- title_flow.gui's roots
+ * attention_bg / caution_bg / capcom_logo / caution2_bg are each one screen, a Polygon
+ * backdrop plus its own textured quad -- so each is a self-contained pack shown here for
+ * frame_budget vblanks.  This replaces the stage-window variant for the boot sequence: that
+ * variant is the only renderer path never accepted on the device (every flow draw answered
+ * 0x805b001f, a code absent from both the VitaSDK and Vita3K enums) while the full path draws
+ * the title menu 25/25.  A zero frame_budget falls back to the default budget. */
+GxmMenuStatus gxm_menu_show_ui_timed(const char *pack_path, unsigned int frame_budget);
+
 /* A boot STAGE: draws only quads [first_quad, first_quad + quad_count) of the same pack as a
  * still (no cursor), for frame_budget vblank frames (~4 s = 240), and returns.  This is how a
  * multi-screen flow pack (the legal-warning / logo screens of eng/GUI/03_title/title_flow.gui,

@@ -164,7 +164,8 @@ def round_u8(value: float, what: str, node) -> int:
     return ivalue
 
 
-def build(gui_json: Path, out_pack: Path, out_summary: Path) -> dict:
+def build(gui_json: Path, out_pack: Path, out_summary: Path,
+          only_root: str | None = None) -> dict:
     # Fail closed on a missing or malformed layout: this tool is a build step, so an
     # unreadable input must be refused by name, not escaped as a raw traceback.
     try:
@@ -191,6 +192,31 @@ def build(gui_json: Path, out_pack: Path, out_summary: Path) -> dict:
     # their children (Pol_down at 1,0 under Null at 1160,687), so the absolute position is
     # the sum along the parent chain.
     nodes_by_index = {n['index']: n for n in nodes}
+
+    # --only-root: emit ONE original screen.  The GUI forest's root nodes ARE the screens
+    # (title_flow.gui: attention_bg / caution_bg / capcom_logo / caution2_bg, each with a
+    # Polygon backdrop plus its textured quad).  A single pack sorted by global priority
+    # interleaves them -- capcom_logo's texture has Priority 2 while every other quad has 0,
+    # so the sort separates each screen's backdrop from its own texture.  Splitting by root
+    # keeps every screen intact and lets it be shown through the one device-proven full-show
+    # renderer instead of the never-accepted stage-window path.
+    if only_root is not None:
+        def _root_name(idx):
+            n = nodes_by_index[idx]
+            guard = 0
+            while n.get('parent') is not None:
+                if n['parent'] not in nodes_by_index:
+                    raise PackError(f'node {idx}: parent {n["parent"]} is not in the forest')
+                if guard > 256:
+                    raise PackError(f'node {idx}: parent chain does not terminate')
+                guard += 1
+                n = nodes_by_index[n['parent']]
+            return n['name']
+        kept = [n for n in nodes if _root_name(n['index']) == only_root]
+        if not kept:
+            raise PackError(f'{gui_json}: no node belongs to root {only_root!r}')
+        nodes = kept
+        nodes_by_index = {n['index']: n for n in nodes}
 
     def absolute_pos(node):
         lay = node.get('layout') or {}
@@ -509,12 +535,14 @@ def main(argv: list[str] | None = None) -> int:
                     default=ROOT / 'build/gui-layout-v1/json/menu.gui.json')
     ap.add_argument('--out', type=Path, default=OUT_DIR / 'title_menu.menupack')
     ap.add_argument('--summary', type=Path, default=OUT_DIR / 'summary.json')
+    ap.add_argument('--only-root', default=None,
+                    help='emit only the screen whose GUI root node has this name')
     # parse_args(None) reads the process arguments itself, so this module never has to
     # name sys.argv.
     args = ap.parse_args(argv)
 
     try:
-        summary = build(args.gui_json, args.out, args.summary)
+        summary = build(args.gui_json, args.out, args.summary, args.only_root)
     except PackError as exc:
         # SystemExit with a string prints it to stderr and exits 1 -- the same observable
         # behaviour as printing to sys.stderr and returning 1, without naming sys.

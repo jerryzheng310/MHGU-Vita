@@ -347,12 +347,29 @@ int main(void)
 // The opening CG store (clip.idx + video.h264 + audio.aac).  Like the menu pack it is a
 // deployment data file, never a boot dependency.
 #define AOT_OPENING_CG "ux0:/data/mhxx/data/native/media/movie00"
-// The boot-stage pack (legal warning / logo screens, from the original title_flow.gui).  Its
-// stages are shown one screen at a time before the CG, in the original authored order.
-#define AOT_FLOW_PACK "ux0:/data/mhxx/data/native/ui/title_flow.menupack"
-#define AOT_FLOW_STAGES 4u   /* title_flow.gui: attention, caution, capcom_logo, caution2 */
-#define AOT_FLOW_QUADS_PER_STAGE 2u /* Polygon backdrop + full-screen texture per stage */
-#define AOT_FLOW_STAGE_FRAMES 240u  /* ~4 s per screen at 60 vblanks, the stage's own clock */
+/* v238: the boot screens, ONE PACK PER ORIGINAL SCREEN.  title_flow.gui's forest has four
+ * root nodes -- attention_bg, caution_bg, capcom_logo, caution2_bg -- each a Polygon backdrop
+ * plus its own full-screen textured quad, and each root IS one screen of the original flow.
+ * They are split offline by root (tools/vita/make_menu_pack.py --only-root) because a single
+ * pack sorted by global priority interleaves them: capcom_logo's texture carries Priority 2
+ * while every other quad carries 0, so the sort separates each screen's backdrop from its own
+ * texture.  Each pack is shown through gxm_menu_show_ui_timed, the FULL show path that the
+ * device accepted for the title menu (25/25 draws), instead of the stage-window variant whose
+ * every draw was refused 0x805b001f.
+ * ORDER: this is the GUI file order, which is all the static data establishes.  The original
+ * code that opens these roots and times them was NOT resolved (the boot functions live below
+ * 0x200000, outside the current AOT base), so the display order is NOT claimed as proven.
+ * The prompts are baked into the four textures: main's 30521 strings contain no "Press" text
+ * and title_flow.gui has no text node, so a correctly rendered screen carries its own prompt. */
+#define AOT_FLOW_DIR "ux0:/data/mhxx/data/native/ui/"
+static const char *const aot_flow_screens[] = {
+    AOT_FLOW_DIR "attention_bg.menupack",
+    AOT_FLOW_DIR "caution_bg.menupack",
+    AOT_FLOW_DIR "capcom_logo.menupack",
+    AOT_FLOW_DIR "caution2_bg.menupack",
+};
+#define AOT_FLOW_STAGES 4u
+#define AOT_FLOW_STAGE_FRAMES 240u  /* ~4 s per screen at 60 vblanks, the screen's own clock */
 #define AOT_WAIT_US 10000u
 
 static void record_result(const char *what, mhgu_aot_result r)
@@ -468,14 +485,15 @@ int main(void)
      * any SDK failure log their own reason once and the sequence moves on.  The guest has not
      * been started yet, so nothing here can be taken down by a guest fault. */
     for (unsigned int stage = 0u; stage < AOT_FLOW_STAGES; stage++) {
-        GxmMenuStatus st = gxm_menu_show_ui_stage(AOT_FLOW_PACK, stage * AOT_FLOW_QUADS_PER_STAGE,
-                                                  AOT_FLOW_QUADS_PER_STAGE, AOT_FLOW_STAGE_FRAMES);
+        const char *screen = aot_flow_screens[stage];
+        GxmMenuStatus st = gxm_menu_show_ui_timed(screen, AOT_FLOW_STAGE_FRAMES);
         if (st != GXM_MENU_SHOWN) {
-            aot_log("[aot-main] flow stage %u unavailable (status=%d, %s): that screen was "
-                    "not shown; continuing to the opening CG (not fatal)\n", stage, (int)st,
-                    AOT_FLOW_PACK);
-            break; /* one honest line, then the sequence moves on to the CG */
+            aot_log("[aot-main] flow screen %u unavailable (status=%d, %s): that screen was "
+                    "not shown; continuing to the next screen (not fatal)\n", stage, (int)st,
+                    screen);
+            continue; /* one honest line per screen; a missing pack does not stop the others */
         }
+        aot_log("[aot-main] flow screen %u shown on the full-show path: %s\n", stage, screen);
     }
     {
         NativeCgStatus cg = native_cg_play(AOT_OPENING_CG, "opening");
