@@ -1,0 +1,32 @@
+{
+  "status": "started",
+  "launcher": {
+    "name": "evidence_run.py",
+    "version": "1.0.0",
+    "sha256": "697b9b62e401cb49ad316b08a3f41ec0cec0f6fa973f904334f4d8ad0548b95d"
+  },
+  "argv": [
+    "build/vita-aot-deps/python-v1/bin/python3",
+    "-B",
+    "tools/vita/pack_diagnostic_vpk.py",
+    "--eboot",
+    "build/vita-boot-obs-release-v2/production-v239/eboot.bin",
+    "--sfo",
+    "build/vita-vpk/sfo-v237/sce_sys/param.sfo",
+    "--old-title",
+    "MHGU Vita Boot Observe1",
+    "--new-title",
+    "MHGU Vita CG+Menu 00041",
+    "--out",
+    "build/vita-vpk/native-menu-v239/MHGU-CGMenu239.vpk"
+  ],
+  "cwd": "/root/MHGU-Vita",
+  "env_override": {},
+  "inherited_env_recorded": false,
+  "env_note": "only explicit non-secret overrides are passed/recorded; inherited env is not serialised",
+  "stdin": "DEVNULL",
+  "shell": false,
+  "timeout_seconds": null,
+  "launcher_started_utc": "2026-11-19T04:33:42.486188Z",
+  "timestamp_note": "launcher-observed UTC bounds, not a kernel spawn timestamp"
+}
