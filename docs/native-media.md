@@ -44,6 +44,32 @@ python3 -B tools/mhxx/vita_movie_store.py --clip NEW_BAKE \
 
 ## 原生媒体目录绑定
 
+### 从原片重建单片 `movie00`
+
+在仓库根目录运行。`R` 是 `build/` 下尚不存在的本次目录，不把输出指向原件或 `references/`，失败保留且不覆盖。
+`movie00` 原片满足当前离线限制，不经 compatibility encode。
+
+```sh
+set -e
+R=build/movie00-rebuild
+mkdir "$R"
+python3 -B tools/mhxx/evidence_run.py --out "$R/bake-evidence" -- \
+  python3 -B tools/mhxx/vita_movie.py \
+  --input references/repacks/switch_pack/updated/romfs/nativeNX/movie/movie00.mp4 \
+  --out "$R/bake"
+python3 -B tools/mhxx/evidence_run.py --out "$R/store-evidence" -- \
+  python3 -B tools/mhxx/vita_movie_store_set.py --clip "$R/bake" \
+  --resource-key nativeNX/movie/movie00.mp4 --out "$R/stores"
+python3 -B tools/mhxx/evidence_run.py --out "$R/catalog-evidence" -- \
+  python3 -B tools/mhxx/vita_media_catalog.py --stores "$R/stores" --out "$R/media"
+```
+
+单片组装器只接已完成的原片 bake，不支持 `--prepare`、批处理或打包；先创建新的集合根，再调用一次现有 store 生成器。`sourceBakePlan` 记录该片实际 bake 的 `status.json` 与 SHA-256，成功回执只覆盖本片，不表示其余影片或游戏齐备。已存在的成功 bake 可直接从第二步开始，另用新输出路径。
+
+v243 本次重建在 `build/native-title-v243/movie00-media-v2/`：`catalog.bin` 176 B，SHA-256 `ca254b26b0e5fb50c7d638f2693db9bb1cb344c1f5759adca0aaaac6e0d38fb1`；单片三文件 296,211,560 B，6,780 视频 AU、10,603 音频包、原容器时长 226,225,000 µs。独立核对了原 MP4 SHA、两路流 SHA，以及 `clip.idx` 的全部记录与 bake JSONL。设备只需 `catalog.bin` 与 `clips/`，按媒体子树契约放在 `ux0:/data/mhxx/data/native/media/`；宿主回执不部署。**这是单片静态资源，不是完整资源包，也不证明原版开场已能出画。**
+
+### 从已有 store set 装配
+
 ```sh
 python3 -B tools/mhxx/vita_media_catalog.py --stores SUCCESS_STORE_SET --out NEW_MEDIA_TREE
 ```
@@ -51,7 +77,7 @@ python3 -B tools/mhxx/vita_media_catalog.py --stores SUCCESS_STORE_SET --out NEW
 只复制每片三个 native 文件，流式写入／回读 SHA，不复制 MP4／原版 romfs／开发机中间物。
 `catalog.bin` 为 MVMC v1：16 B header＋160 B record，record 为 `key[64]`／`dir[96]`，NUL 后全零。
 key 严格升序、唯一；dir=`clips/`＋完整 resource-key SHA-256，无绝对路径或截断 hash；支持 1–4096 条。
-本轮 catalog 1,616 B，SHA-256 `2eea8d31aa870b10ffed0329fca7b5619abfbdb2f0504b7099c11c2e2fd28f9a`；
+上文历史十片的 catalog 1,616 B，SHA-256 `2eea8d31aa870b10ffed0329fca7b5619abfbdb2f0504b7099c11c2e2fd28f9a`；
 `media-catalog-inspect-v1` 独立核对所有目录／30 文件长度与 SHA，不只核 metadata。
 
 `movie_catalog.[ch]` 真实 SceIo 读取并校验全部表，`open/lookup/close`；lookup 接受 canonical key、`app:/` 或单前导 `/`，
