@@ -1,7 +1,9 @@
 // Two compile-time entries in this one file.  The default build (MHGU_DIAGNOSTIC_SCENE_LINK
 // unset/0) is the production Native AOT supervisor: one rt_boot_start call, then supervision of
 // the original nn::init::Start thread; it never calls the scene, UI or a provider and never
-// initializes/shuts down AppUtil itself.  MHGU_DIAGNOSTIC_SCENE_LINK=1 is the explicit diagnostic
+// initializes/shuts down AppUtil itself.  It presents no host-timed flow screen, opening CG or
+// offline menu and has no boot_guest.flag gate: the original AOT owns the flow and all UI, and
+// starting it is not a UI-ready claim.  MHGU_DIAGNOSTIC_SCENE_LINK=1 is the explicit diagnostic
 // v64 scene probe below.
 //
 // Diagnostic v64 -- the same accepted binding, on the native integrated scene.
@@ -49,8 +51,6 @@
 #include <psp2/kernel/threadmgr.h>  // sceKernelDelayThread in the production supervisor
 
 #include "boot.h"
-#include "gxm_menu.h"
-#include "native_cg.h"
 #include "rt.h"     // rt_log_set_sink: route the guest runtime's LOG/FATAL into aot.log
 #include "trace.h"  // current-session log reset before rt_boot_start launches guest threads
 #endif
@@ -390,35 +390,8 @@ int main(void)
 #define AOT_ASSET_ROOT "ux0:/data/mhxx/data/native/cpu"
 #define AOT_SAVE    "ux0:/data/mhxx/save"
 #define AOT_SDCARD  "ux0:/data/mhxx/sdcard"
-// The offline native title-menu pack: a data file, never a boot dependency.  When it is not
-// deployed the supervisor logs that and keeps running the original Guest main.
-#define AOT_MENU_PACK "ux0:/data/mhxx/data/native/ui/title_menu.menupack"
-// The opening CG store (clip.idx + video.h264 + audio.aac).  Like the menu pack it is a
-// deployment data file, never a boot dependency.
-#define AOT_OPENING_CG "ux0:/data/mhxx/data/native/media/movie00"
-/* v238: the boot screens, ONE PACK PER ORIGINAL SCREEN.  title_flow.gui's forest has four
- * root nodes -- attention_bg, caution_bg, capcom_logo, caution2_bg -- each a Polygon backdrop
- * plus its own full-screen textured quad, and each root IS one screen of the original flow.
- * They are split offline by root (tools/vita/make_menu_pack.py --only-root) because a single
- * pack sorted by global priority interleaves them: capcom_logo's texture carries Priority 2
- * while every other quad carries 0, so the sort separates each screen's backdrop from its own
- * texture.  Each pack is shown through gxm_menu_show_ui_timed, the FULL show path that the
- * device accepted for the title menu (25/25 draws), instead of the stage-window variant whose
- * every draw was refused 0x805b001f.
- * ORDER: this is the GUI file order, which is all the static data establishes.  The original
- * code that opens these roots and times them was NOT resolved (the boot functions live below
- * 0x200000, outside the current AOT base), so the display order is NOT claimed as proven.
- * The prompts are baked into the four textures: main's 30521 strings contain no "Press" text
- * and title_flow.gui has no text node, so a correctly rendered screen carries its own prompt. */
-#define AOT_FLOW_DIR "ux0:/data/mhxx/data/native/ui/"
-static const char *const aot_flow_screens[] = {
-    AOT_FLOW_DIR "attention_bg.menupack",
-    AOT_FLOW_DIR "caution_bg.menupack",
-    AOT_FLOW_DIR "capcom_logo.menupack",
-    AOT_FLOW_DIR "caution2_bg.menupack",
-};
-#define AOT_FLOW_STAGES 4u
-#define AOT_FLOW_STAGE_FRAMES 240u  /* ~4 s per screen at 60 vblanks, the screen's own clock */
+// The original AOT owns the boot flow; this entry has no offline menu/CG/flow packs and no
+// boot_guest.flag gate.  AOT_WAIT_US is only the supervisor's poll interval.
 #define AOT_WAIT_US 10000u
 
 static void record_result(const char *what, mhgu_aot_result r)
@@ -521,105 +494,13 @@ int main(void)
     rt_log_set_sink(aot_runtime_log_sink);  // guest LOG/FATAL now reach aot.log, not just the TTY
 #endif
     trace_begin_session();  // before rt_boot_start: no guest thread appends to a stale trace.log
-    /* v226: the presentation sequence runs BEFORE the original guest boots.  The real-device
-     * core dumps proved why the old order could never show anything: rt_boot_start launches the
-     * guest main thread, that thread faults inside the SDK's static initialisation, and the fault
-     * kills the whole process -- so the flow screens, the CG and the menu never got a single frame
-     * even though every one of their own steps had succeeded (pack read, four textures validated).
-     * Presenting first separates the two failure domains: the original assets reach the screen on
-     * their own, and the guest boot afterwards can fail without taking the picture with it.  It is
-     * also the better memory order -- the menu and the CG allocate, run and FREE everything before
-     * the guest asks for its pools, so the guest sees the whole budget. */
-    /* The original boot order, on the original data: the legal-warning / logo screens first,
-     * each shown for its own clock, then the opening CG (the full v16-accepted video+audio
-     * pipeline, to the clip end or until L+R+START), then the operable title menu.  Every step
-     * is data-driven and deliberately NOT fatal: a missing pack or store, a refused stream and
-     * any SDK failure log their own reason once and the sequence moves on.  The guest has not
-     * been started yet, so nothing here can be taken down by a guest fault. */
-    for (unsigned int stage = 0u; stage < AOT_FLOW_STAGES; stage++) {
-        const char *screen = aot_flow_screens[stage];
-        GxmMenuStatus st = gxm_menu_show_ui_timed(screen, AOT_FLOW_STAGE_FRAMES);
-        if (st != GXM_MENU_SHOWN) {
-            aot_log("[aot-main] flow screen %u unavailable (status=%d, %s): that screen was "
-                    "not shown; continuing to the next screen (not fatal)\n", stage, (int)st,
-                    screen);
-            continue; /* one honest line per screen; a missing pack does not stop the others */
-        }
-        aot_log("[aot-main] flow screen %u shown on the full-show path: %s\n", stage, screen);
-    }
-    {
-        NativeCgStatus cg = native_cg_play(AOT_OPENING_CG, "opening");
-
-        if (cg == NATIVE_CG_OK) {
-            aot_log("[aot-main] opening CG played to the clip end (video display order + audio "
-                    "drain): %s; showing the title-menu frame next\n", AOT_OPENING_CG);
-        } else if (cg == NATIVE_CG_CANCELLED) {
-            aot_log("[aot-main] opening CG cancelled by L+R+START (normal user cancel, not an "
-                    "error): %s; showing the title-menu frame next\n", AOT_OPENING_CG);
-        } else {
-            aot_log("[aot-main] opening CG unavailable (status=%d, %s): the opening did not "
-                    "complete as video+audio; continuing to the title-menu frame "
-                    "(this is not a fatal result)\n",
-                    (int)cg, AOT_OPENING_CG);
-        }
-    }
-    /* The operable title menu: the last step of the presentation sequence and the last thing
-     * that runs before the original guest is started.  It borrows the GXM context, draws the
-     * pack, takes real input and returns on L+R+START or its frame budget, releasing every
-     * block it owns.  Deliberately NOT fatal: a missing pack, a pack this reader refuses and a
-     * GXM failure all return GXM_MENU_UNAVAILABLE with the reason already logged. */
-    {
-        GxmMenuStatus menu = gxm_menu_show_ui(AOT_MENU_PACK);
-
-        if (menu == GXM_MENU_SHOWN) {
-            aot_log("[aot-main] native title-menu pack drawn and dismissed (L+R+START or frame "
-                    "budget): %s; starting the original Guest boot next\n",
-                    AOT_MENU_PACK);
-        } else {
-            aot_log("[aot-main] native title-menu pack not deployed or failed (status=%d, %s): "
-                    "no menu frame was presented; starting the original Guest boot next "
-                    "(this is not a fatal result)\n",
-                    (int)menu, AOT_MENU_PACK);
-        }
-    }
-    /* The presentation is over and every block it owned is released: now the original guest
-     * boots, with the whole memory budget to itself, and the supervisor below waits on it. */
-    aot_log("[aot-main] presentation sequence finished; starting the original Guest boot\n");
-    /* v227: the guest NSO is a deployment file, and its absence is NOT a crash.  Measured on
-     * the device: the menu exited, rt_boot_start could not load ux0:/data/mhxx/data/main, and
-     * fatal_exit's trap turned a missing file into a system error dialog -- which is what the
-     * user saw as "crashed after pressing the buttons".  The presentation has already done its
-     * job by this point, so a missing NSO is reported once and the process ends cleanly. */
-    /* v229: the guest boot is OPT-IN.  The presentation now works on the device end to end
-     * (four flow screens, the CG, 3201 presented menu frames, dismissed on the original B
-     * button), and the very next step -- the original SDK's static initialisation -- still
-     * faults and takes the process down with a system error dialog.  Auto-booting turned a
-     * finished, working presentation into a crash, so the guest is started only when the
-     * deployment explicitly asks for it with this marker file.  Absent by default: the
-     * sequence ends cleanly after the menu, and the log says the guest was NOT booted. */
-    {
-        SceIoStat gate_st;
-        if (sceIoGetstat(AOT_EXEFS "/native/boot_guest.flag", &gate_st) < 0) {
-            aot_log("[aot-main] guest boot not requested (no %s/native/boot_guest.flag): the "
-                    "flow screens, the opening CG and the operable title menu ran on the "
-                    "original data; the original Guest was NOT booted, because its SDK static "
-                    "initialisation still faults on this device.  Ending cleanly\n",
-                    AOT_EXEFS);
-            fflush(stderr);
-            return 0;
-        }
-    }
-    {
-        SceIoStat nso_st;
-        if (sceIoGetstat(AOT_EXEFS "/main", &nso_st) < 0) {
-            aot_log("[aot-main] original Guest NSO not deployed at %s/main: the CG and the "
-                    "title menu ran on their own data, and the original game cannot be booted "
-                    "without it.  Deploy main/sdk/main.npdm next to the data root to continue "
-                    "past this point.  Ending cleanly (not a fatal result)\n", AOT_EXEFS);
-            fflush(stderr);
-            return 0; /* the CRT exit ends the process; no trap, no error dialog */
-        }
-    }
+    /* Production entry: the original AOT owns the boot flow and every screen.  This supervisor
+     * calls rt_boot_start directly -- no host-timed flow screen, opening CG or offline menu and
+     * no boot_guest.flag gate; a missing guest NSO is a real rt_boot_start failure, not a
+     * successful presentation.  Nothing here claims UI/GameScene/provider readiness. */
+    aot_log("[aot-main] production entry: the original AOT owns the boot flow and all UI; "
+            "starting rt_boot_start directly (no host-timed screen/CG/menu, no boot_guest.flag); "
+            "not UI-ready and not a GameScene/provider readiness claim\n");
     r = rt_boot_start(&paths);
     if (r.status != MHGU_AOT_OK) {
         record_result("rt_boot_start failed", r);

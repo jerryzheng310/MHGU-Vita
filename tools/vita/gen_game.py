@@ -148,16 +148,16 @@ AOT_HEADERS = ('runtime/cpu.h', 'runtime/vfp.h', 'runtime/neon_rt.h', 'runtime/g
 # save/SD filesystem (fs.c) and the ETC1 store (etc1_store.c).  These are runtime inputs, not generated
 # C: they stay out of GAMELIB_SRCS and are recorded by their real bytes/paths in
 # the archive manifest.  Never stubbed.
+# The production entry calls rt_boot_start directly and presents no host-timed flow screen, opening
+# CG or offline menu, so gxm_menu.c, native_cg.c, avc_probe_video.c and avc_probe_audio.c are not
+# part of this archive (nor NATIVE_STRICT/RUNTIME_HEADERS below).  Their sources and standalone
+# probe tools are untouched; gxm_scene/res_screen diagnostics and the shared movie/audio HLE stay.
 NATIVE_SRCS = ('src/platform/vita/aot_memory.c', 'src/platform/vita/native_mutex.c',
                'src/platform/vita/native_gxm.c',
                'src/platform/vita/resource_check.c',
                'src/platform/vita/res_screen.c',
-               'src/platform/vita/gxm_menu.c',
                'src/platform/vita/gxm_scene.c',
                'src/platform/vita/movie_store.c',
-               'src/platform/vita/avc_probe_video.c',
-               'src/platform/vita/avc_probe_audio.c',
-               'src/platform/vita/native_cg.c',
                'src/platform/vita/native_aac.c',
                'src/platform/vita/native_avc.c',
                'src/platform/vita/movie_video.c',
@@ -201,12 +201,8 @@ NATIVE_CFLAGS = ('-Wall', '-Wextra', '-Werror', '-femulated-tls')
 NATIVE_STRICT = ('src/platform/vita/aot_memory.c', 'src/platform/vita/native_gxm.c',
                  'src/platform/vita/resource_check.c',
                  'src/platform/vita/res_screen.c',
-                 'src/platform/vita/gxm_menu.c',
                  'src/platform/vita/gxm_scene.c',
                  'src/platform/vita/movie_store.c',
-                 'src/platform/vita/avc_probe_video.c',
-                 'src/platform/vita/avc_probe_audio.c',
-                 'src/platform/vita/native_cg.c',
                  'src/platform/vita/native_aac.c',
                  'src/platform/vita/native_avc.c',
                  'src/platform/vita/movie_video.c',
@@ -266,9 +262,6 @@ RUNTIME_HEADERS = ('src/aot/include/rt.h', 'src/aot/include/kernel.h', 'src/aot/
                    'src/platform/vita/native_gxm.h',
                    'src/platform/vita/gxm_scene.h',
                    'src/platform/vita/movie_store.h',
-                   'src/platform/vita/avc_probe_video.h',
-                   'src/platform/vita/avc_probe_audio.h',
-                   'src/platform/vita/native_cg.h',
                    'src/platform/vita/native_aac.h',
                    'src/platform/vita/native_avc.h',
                    'src/platform/vita/movie_video.h',
@@ -279,7 +272,6 @@ RUNTIME_HEADERS = ('src/aot/include/rt.h', 'src/aot/include/kernel.h', 'src/aot/
                    'src/platform/vita/res_screen.h',
                    'src/platform/vita/res_screen_image.h',
                    'src/platform/vita/res_screen_font.h',
-                   'src/platform/vita/gxm_menu.h',
                    'src/platform/vita/render_config.h',
                    'src/platform/vita/debug_ui_gxp.h',
                    'src/aot/include/boot.h',
