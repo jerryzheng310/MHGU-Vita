@@ -148,16 +148,13 @@ static void aot_log_prepare(void)
 // be silenced by any mkdir/open/write failure.
 static void aot_log_file(const char *buf, size_t len);
 
-static void aot_log(const char *fmt, ...)
+static void aot_log_va(const char *fmt, va_list ap)
 {
     char buf[512];
-    va_list ap;
     size_t len;
     int n;
 
-    va_start(ap, fmt);
     n = sceClibVsnprintf(buf, sizeof buf, fmt, ap);
-    va_end(ap);
     if (n < 0)
         return;
     len = 0u;
@@ -165,6 +162,15 @@ static void aot_log(const char *fmt, ...)
     if (len >= sizeof buf) len = sizeof buf - 1u;
     (void)sceClibPrintf("%s", buf);
     aot_log_file(buf, len);
+}
+
+static void aot_log(const char *fmt, ...)
+{
+    va_list ap;
+
+    va_start(ap, fmt);
+    aot_log_va(fmt, ap);
+    va_end(ap);
 }
 
 /* Append one already-formatted record to the log file.  Split out of aot_log so the runtime's
@@ -216,6 +222,21 @@ static void aot_runtime_log_sink(const char *line)
 #endif
 
 #if defined(MHGU_DIAGNOSTIC_SCENE_LINK) && MHGU_DIAGNOSTIC_SCENE_LINK
+/* native_gxm.o references the runtime's LOG sink.  Defining the real rt_log_emit here satisfies
+ * that reference without extracting dispatch.o from the archive just for this one symbol; the
+ * same extraction would also bring dispatch.o's rt_fatal_trace, which conflicts with the
+ * non-returning native-only stub below.  Console formatting and the one-shot aot.log file/reset
+ * are exactly aot_log's. */
+__attribute__((format(printf, 1, 2)))
+void rt_log_emit(const char *fmt, ...)
+{
+    va_list ap;
+
+    va_start(ap, fmt);
+    aot_log_va(fmt, ap);
+    va_end(ap);
+}
+
 /* This link carries native code only: no guest CPU runtime, so there is no guest context to
  * unwind for a trace.  A native fatal ends the process here instead of dragging dispatch, the
  * game tables and every generated TU into the diagnostic image just to report the failure. */
