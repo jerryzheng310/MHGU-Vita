@@ -67,6 +67,7 @@
 #include <psp2/kernel/threadmgr/eventflag.h>
 
 #include "hle.h"
+#include "title_gui_capture.h"
 
 // NVN sampler value state (64 bytes): 8 u32 (min/mag/wrap[3]/compare mode/compare func/reduction), 4 float
 // (lod min/max/bias/max anisotropy) and 16 raw border bytes.  The bytes are the source's; no enum is rewritten.
@@ -8238,6 +8239,11 @@ static void nvn_draw_note(const char *what, uint32_t a0, uint32_t a1, uint32_t a
 
 HLE_FUNC("nvnCommandBufferDrawArrays", nvn_command_buffer_draw_arrays) {
     nvn_draw_note("DrawArrays", ARG(0), ARG(1), ARG(2), ARG(3));
+    /* The original consumer reaches this entry through 0xdc014c blx r7, so only that exact
+     * return address is observed.  R11 is the command body; R5 is already reused by then.
+     * The observer is pure: it cannot change this entry's RET or its draw tally. */
+    if (c->r[14] == 0xDC0150u)
+        title_gui_capture_observe_draw_arrays(c->r[0], c->r[1], c->r[2], c->r[3], c->r[11]);
     RET(0u);
 }
 
