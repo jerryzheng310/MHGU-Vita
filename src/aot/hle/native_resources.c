@@ -45,11 +45,12 @@
  * guard, and only its exact Load call creates the original low texture from the
  * verified single-level TTX probe (source_mips == 1) and associates the exact
  * probe metadata before that Load returns success.  The factory's returned R0
- * is accepted only after its rTexture vptr and +d0 low prove the same exact
- * live binding; a proven abnormal rTexture reference is consumed through the
- * original rResource manager release trampoline a87660, and an unknown vptr or
- * unreadable field is retained, never freed by guess.  Every other TEX shape
- * and every other type stays refused.
+ * is accepted only after its rTexture vptr and +d0 low prove the same live
+ * binding; a cache hit with no scoped Load may name that same member at another
+ * ARC offset (one raw-key tail word only).  A proven abnormal rTexture
+ * reference is consumed through the original rResource manager release
+ * trampoline a87660, and an unknown vptr or unreadable field is retained, never
+ * freed by guess.  Every other TEX shape and every other type stays refused.
  *
  * This is not an ARC parser and not a second HLE provider: there is no runtime
  * decompression, no virtual RomFS, no new namespace, no RootReady and no
@@ -1047,12 +1048,17 @@ zero:
 
 /* Never trust a nonzero factory R0.  A returned object is accepted only when it
  * is really the reviewed rTexture (vptr 0x19936dc), its +d0 low is readable and
- * the binding reports the exact live pair/key/info.  A proven rTexture that is
- * not that exact live binding is an abnormal cache/duplicate object: consume
- * exactly the one reference the factory returned with the original rResource
- * manager release trampoline a87660.  An unknown vptr or unreadable field is
- * only reported and retained, never released by guess. */
-static bool nr_tex_accept_factory_result(Cpu *work, const NrTexScope *scope) {
+ * the binding reports the exact live pair/key/info.  When this invocation ran
+ * no scoped original Load (scope->load_seen false), that is a real factory
+ * cache/name hit: the returned pair may name the same member from another ARC,
+ * so key comparison may ignore the final 4-byte payload offset only.  A scoped
+ * Load return always requires its own associated low and exact key.  A proven
+ * rTexture that is not that live binding is an abnormal cache/duplicate object:
+ * consume exactly the one reference the factory returned with the original
+ * rResource manager release trampoline a87660.  An unknown vptr or unreadable
+ * field is only reported and retained, never released by guess. */
+static bool nr_tex_accept_factory_result(Cpu *work, const NrTexScope *scope,
+                                         bool allow_same_member_at_other_offset) {
     uint32_t object = work->r[0];
     uint32_t vptr = 0u;
     uint32_t low = 0u;
@@ -1074,8 +1080,14 @@ static bool nr_tex_accept_factory_result(Cpu *work, const NrTexScope *scope) {
             "unreadable: retained, not released\n", object);
         return false;
     }
-    if (low != 0u) {
+    if (!allow_same_member_at_other_offset &&
+        (!scope->associated || low != scope->low)) {
+        LOG("[native_resources] original TEX factory returned rTexture %08x low %08x, not "
+            "the scoped Load low %08x: rejected, no cache alias accepted\n",
+            object, low, scope->low);
+    } else if (low != 0u) {
         match = title_texture_binding_matches(object, low, scope->key, &scope->info,
+                                              allow_same_member_at_other_offset,
                                               &matched);
         if (match.status != TITLE_TEXTURE_BINDING_OK) {
             LOG("[native_resources] returned rTexture %08x low %08x binding match failed: "
@@ -1084,8 +1096,9 @@ static bool nr_tex_accept_factory_result(Cpu *work, const NrTexScope *scope) {
             return false;
         }
         if (matched) {
-            LOG("[native_resources] returned rTexture %08x low %08x is the exact live "
-                "binding: accepted\n", object, low);
+            LOG("[native_resources] returned rTexture %08x low %08x is the live binding%s: "
+                "accepted\n", object, low,
+                allow_same_member_at_other_offset ? " (same member other offset)" : "");
             return true;
         }
     }
@@ -1093,7 +1106,7 @@ static bool nr_tex_accept_factory_result(Cpu *work, const NrTexScope *scope) {
         Cpu release = *work;
         uint32_t release_ret = nr_guest_call(&release, NR_RRES_RELEASE_GUEST, object, 0u,
                                              0u, 0u);
-        LOG("[native_resources] returned rTexture %08x low %08x is not an exact live "
+        LOG("[native_resources] returned rTexture %08x low %08x is not the accepted live "
             "binding: original %08x consumed one factory reference -> %08x; rejected\n",
             object, low, NR_RRES_RELEASE_GUEST, release_ret);
     }
@@ -1178,7 +1191,10 @@ static bool nr_tex_factory(Cpu *work, const uint8_t key[NATIVE_CPU_STORE_KEY_BYT
     LOG("[native_resources] original TEX factory returned %08x (stream %08x load_seen %d "
         "associated %d low %08x)\n", work->r[0], stream, result_scope.load_seen ? 1 : 0,
         result_scope.associated ? 1 : 0, result_scope.low);
-    if (!nr_tex_accept_factory_result(work, &result_scope)) {
+    /* Only a factory cache/name hit (no scoped Load this invocation) may match
+     * the same member at another ARC offset. */
+    if (!nr_tex_accept_factory_result(work, &result_scope,
+                                      !result_scope.load_seen)) {
         if (result_scope.associated && result_scope.low != 0u) {
             TitleTextureBindingResult retired =
                 title_texture_binding_retire_low(result_scope.low);

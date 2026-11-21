@@ -105,12 +105,18 @@ TitleTextureBindingResult title_texture_binding_associate(
 
 /* Exact live identity predicate, no GXM and no load.  Under the mutex this
  * reports true only for an associated entry with this exact pair, key and full
- * info, not retired and not load-failed.  Unknown pair/identity returns OK with
- * *matches = false; lock failure returns LOCK. */
+ * info, not retired and not load-failed.  With
+ * allow_same_member_at_other_offset set (cache-only: the caller must pass false
+ * after a scoped original Load), a live entry also matches when the raw keys
+ * agree through byte 75 and differ only in the final 4-byte payload offset,
+ * while the complete metadata and payload SHA stay identical; that flag never
+ * changes the stored key, lookup, or lazy load.  Unknown pair/identity returns
+ * OK with *matches = false; lock failure returns LOCK. */
 TitleTextureBindingResult title_texture_binding_matches(
     uint32_t guest_rtexture, uint32_t guest_low,
     const uint8_t key[TITLE_TEXTURE_KEY_BYTES],
-    const TitleTextureInfo *info, bool *matches);
+    const TitleTextureInfo *info, bool allow_same_member_at_other_offset,
+    bool *matches);
 
 TitleTextureBindingResult title_texture_binding_acquire(
     uint32_t guest_rtexture, uint32_t guest_low, TitleTextureLease *lease,

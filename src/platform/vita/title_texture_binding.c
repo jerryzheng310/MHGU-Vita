@@ -67,6 +67,15 @@ static bool tb_identity_equal(const TitleTextureBindingEntry *e,
            tb_info_equal(&e->info, info);
 }
 
+/* Cache-only same-member identity: the first 76 raw-key bytes and every probe
+ * field/SHA agree; only the final 4-byte ARC payload offset may differ. */
+static bool tb_identity_same_member(const TitleTextureBindingEntry *e,
+                                    const uint8_t key[TITLE_TEXTURE_KEY_BYTES],
+                                    const TitleTextureInfo *info) {
+    return memcmp(e->key, key, TITLE_TEXTURE_KEY_BYTES - 4u) == 0 &&
+           tb_info_equal(&e->info, info);
+}
+
 static bool tb_entry_live(const TitleTextureBindingEntry *e) {
     return e->used && !e->retired && !e->load_failed;
 }
@@ -162,7 +171,8 @@ TitleTextureBindingResult title_texture_binding_associate(
 TitleTextureBindingResult title_texture_binding_matches(
     uint32_t guest_rtexture, uint32_t guest_low,
     const uint8_t key[TITLE_TEXTURE_KEY_BYTES],
-    const TitleTextureInfo *info, bool *matches) {
+    const TitleTextureInfo *info, bool allow_same_member_at_other_offset,
+    bool *matches) {
     TitleTextureBindingResult r;
     TitleTextureBindingEntry *e;
     bool conflict;
@@ -175,7 +185,11 @@ TitleTextureBindingResult title_texture_binding_matches(
     if (r.status != TITLE_TEXTURE_BINDING_OK) return r;
     e = tb_lookup_locked(guest_rtexture, guest_low, &conflict);
     (void)conflict;
-    if (e != NULL && tb_entry_live(e) && tb_identity_equal(e, key, info)) *matches = true;
+    if (e != NULL && tb_entry_live(e) &&
+        (tb_identity_equal(e, key, info) ||
+         (allow_same_member_at_other_offset &&
+          tb_identity_same_member(e, key, info))))
+        *matches = true;
     r = tb_ok();
     return tb_unlock(r);
 }
