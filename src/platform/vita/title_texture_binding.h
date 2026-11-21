@@ -9,8 +9,9 @@
  * before that Load returns success to the factory: guest_rtexture is that exact
  * original object, guest_low is the nonzero low handle just constructed, key is
  * the exact 80-byte raw ARC table entry the factory matched, and info is the
- * complete title_texture_probe result for that key (width/height/format/
- * source_mips/payload_bytes and verified payload SHA-256).  Nothing is derived
+ * complete title_texture_probe result for that key (version/width/height/
+ * format/source_mips/level0_bytes/payload_bytes and verified whole-payload
+ * SHA-256).  Nothing is derived
  * from a file name, GUI order, colour or a guessed key.  This layer does not
  * read guest memory; the caller owns that proof.  key and info are copied and
  * need not stay valid.  The pair is one-to-one: the same low with another
@@ -19,8 +20,11 @@
  * load-failed), keeps its lease generation and never revives a retired or failed
  * entry.  No owner is created for an unproven pair.  The caller must establish
  * the TEX type before associate (title_texture_probe is the no-GXM check) and
- * only source_mips == 1 is a complete chain; this layer never rebuilds or
- * substitutes a TEX.
+ * only a complete chain associates: v1 source_mips == 1, or a v2 square
+ * RGBA8 power-of-two chain complete to 1x1 with exact level0/payload lengths
+ * and whole-chain SHA-256.  A v1 source_mips > 1 record is mip0-only and is
+ * refused here too; this layer never rebuilds, downgrades or substitutes a
+ * TEX.
  *
  * ACQUIRE: exactly one lease per entry (texture) per native frame.  A second
  * acquire for the same pair while that lease is live returns BUSY; the entry's
@@ -32,8 +36,10 @@
  * that sceGxmInitialize completed (ngx_query snapshot_valid + global_init_owned).
  * It loads the exact associated key through title_texture_load(TITLE_TEXTURE_ROOT,
  * key, info) on first use: that call re-checks the saved complete probe
- * metadata (key type TEX plus dimensions/format/source_mips/payload/SHA) against
- * the same fd's header before allocating, and still hashes the payload itself.
+ * metadata (key type TEX plus version/dimensions/format/source_mips/level0/
+ * payload/SHA) against the same fd's header before allocating, and still hashes
+ * the entire payload itself.  For a complete v2 chain the returned GXM
+ * descriptor carries source_mips levels; v1 cannot carry more than one.
  * It never copies crypto, guesses colour or invents a descriptor.  A failure
  * before allocation leaves the pair retryable; after allocation/mapping no
  * lease or texture is exposed, that owner is retained with the live identity

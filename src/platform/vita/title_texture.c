@@ -24,7 +24,6 @@
 #define TITLE_TEXTURE_OFF_PAYLOAD 0x6cu
 #define TITLE_TEXTURE_OFF_SHA 0x70u
 #define TITLE_TEXTURE_MAGIC 0x00585454u /* b'TTX\0' little endian */
-#define TITLE_TEXTURE_VERSION 1u
 
 static uint32_t rd_u32(const uint8_t *p)
 {
@@ -85,6 +84,75 @@ static bool expected_bytes(uint32_t width, uint32_t height, uint32_t format,
     return true;
 }
 
+/* v2 whole chain: square RGBA8 2^n, every stored level down to 1x1, GXM
+ * swizzled levels tightly concatenated.  All arithmetic is 64-bit and the
+ * whole chain is capped by the same payload bound as v1. */
+static bool rgba8_chain_bytes(uint32_t width, uint32_t height, uint32_t mips,
+                              uint64_t *out_bytes)
+{
+    uint64_t total = 0u;
+    uint32_t dim;
+    uint32_t levels = 1u;
+
+    if (width == 0u || height == 0u || width != height ||
+        width > TITLE_TEXTURE_MAX_DIM ||
+        (width & (width - 1u)) != 0u) {
+        return false;
+    }
+    if (mips < 1u || mips > TITLE_TEXTURE_MAX_MIPS) {
+        return false;
+    }
+    for (dim = width; dim > 1u; dim >>= 1) {
+        levels++;
+    }
+    if (levels != mips) {
+        return false; /* not complete to 1x1 */
+    }
+    for (dim = width; dim > 0u; dim >>= 1) {
+        total += (uint64_t)dim * (uint64_t)dim * 4u;
+        if (total > TITLE_TEXTURE_MAX_PAYLOAD_BYTES) {
+            return false;
+        }
+    }
+    if (total == 0u) {
+        return false;
+    }
+    *out_bytes = total;
+    return true;
+}
+
+bool title_texture_info_complete_chain(const TitleTextureInfo *info)
+{
+    uint32_t level0;
+    uint64_t chain;
+
+    if (info == NULL) {
+        return false;
+    }
+    if (info->version == TITLE_TEXTURE_VERSION_V1) {
+        if (info->source_mips != 1u) {
+            return false; /* historical mip0-only record: never downgraded */
+        }
+        if (!expected_bytes(info->width, info->height, info->format, &level0)) {
+            return false;
+        }
+        return info->level0_bytes == level0 && info->payload_bytes == level0;
+    }
+    if (info->version == TITLE_TEXTURE_VERSION_V2) {
+        if (info->format != TITLE_TEXTURE_FORMAT_RGBA8) {
+            return false;
+        }
+        if (!rgba8_chain_bytes(info->width, info->height, info->source_mips,
+                               &chain)) {
+            return false;
+        }
+        return (uint64_t)info->level0_bytes ==
+                   (uint64_t)info->width * (uint64_t)info->height * 4u &&
+               (uint64_t)info->payload_bytes == chain;
+    }
+    return false;
+}
+
 static SceGxmTextureFormat gxm_format(uint32_t format)
 {
     if (format == TITLE_TEXTURE_FORMAT_BC1) {
@@ -123,15 +191,19 @@ static TitleTextureStatus parse_header(const uint8_t *header,
                                        const uint8_t key[TITLE_TEXTURE_KEY_BYTES],
                                        TitleTexture *out)
 {
-    uint32_t need;
+    uint32_t version = rd_u32(header + TITLE_TEXTURE_OFF_VERSION);
+    uint32_t level0 = 0u;
+    uint64_t chain = 0u;
 
     if (rd_u32(header + TITLE_TEXTURE_OFF_MAGIC) != TITLE_TEXTURE_MAGIC ||
-        rd_u32(header + TITLE_TEXTURE_OFF_VERSION) != TITLE_TEXTURE_VERSION) {
+        (version != TITLE_TEXTURE_VERSION_V1 &&
+         version != TITLE_TEXTURE_VERSION_V2)) {
         return TITLE_TEXTURE_FORMAT;
     }
     if (memcmp(header + TITLE_TEXTURE_OFF_KEY, key, TITLE_TEXTURE_KEY_BYTES) != 0) {
         return TITLE_TEXTURE_KEY;
     }
+    out->version = version;
     out->width = rd_u32(header + TITLE_TEXTURE_OFF_WIDTH);
     out->height = rd_u32(header + TITLE_TEXTURE_OFF_HEIGHT);
     out->format = rd_u32(header + TITLE_TEXTURE_OFF_FORMAT);
@@ -140,12 +212,31 @@ static TitleTextureStatus parse_header(const uint8_t *header,
     out->payload_bytes = rd_u32(header + TITLE_TEXTURE_OFF_PAYLOAD);
     memcpy(out->key, header + TITLE_TEXTURE_OFF_KEY, TITLE_TEXTURE_KEY_BYTES);
     memcpy(out->sha256, header + TITLE_TEXTURE_OFF_SHA, TITLE_TEXTURE_SHA_BYTES);
-    if (!expected_bytes(out->width, out->height, out->format, &need) ||
-        out->source_mips < 1u || out->source_mips > 15u ||
-        out->level0_bytes != need || out->payload_bytes != need) {
+
+    if (version == TITLE_TEXTURE_VERSION_V1) {
+        /* Historical v1: only level 0 is stored.  source_mips > 1 is a real
+         * mip0-only record, not a complete chain; never reinterpret it. */
+        if (!expected_bytes(out->width, out->height, out->format, &level0) ||
+            out->source_mips < 1u ||
+            out->source_mips > TITLE_TEXTURE_MAX_SOURCE_MIPS ||
+            out->level0_bytes != level0 || out->payload_bytes != level0) {
+            return TITLE_TEXTURE_FORMAT;
+        }
+        out->mip0_only = out->source_mips > 1u;
+        return TITLE_TEXTURE_OK;
+    }
+
+    /* v2: square RGBA8 2^n, every level through 1x1, exact whole-chain
+     * lengths.  A v2 record that is not complete is malformed, not a mip0
+     * file, and is refused outright. */
+    if (out->format != TITLE_TEXTURE_FORMAT_RGBA8 ||
+        !rgba8_chain_bytes(out->width, out->height, out->source_mips, &chain) ||
+        (uint64_t)out->level0_bytes !=
+            (uint64_t)out->width * (uint64_t)out->height * 4u ||
+        (uint64_t)out->payload_bytes != chain) {
         return TITLE_TEXTURE_FORMAT;
     }
-    out->mip0_only = out->source_mips > 1u;
+    out->mip0_only = false;
     return TITLE_TEXTURE_OK;
 }
 
@@ -166,7 +257,8 @@ TitleTextureStatus title_texture_load(const char *root,
     SceUID uid;
     void *base = NULL;
     SceSize block_bytes;
-    uint32_t expected_len = 0u;
+    TitleTextureInfo want;
+    uint64_t rounded;
     uint32_t done = 0u;
     int rc;
 
@@ -177,12 +269,12 @@ TitleTextureStatus title_texture_load(const char *root,
         root[0] == '\0') {
         return TITLE_TEXTURE_INVALID;
     }
-    /* expected is the probe's complete metadata: one reviewed complete
-     * single-level TEX, never a mip0-only sheet. */
-    if (!expected_bytes(expected->width, expected->height, expected->format,
-                        &expected_len) ||
-        expected->source_mips != 1u ||
-        expected->payload_bytes != expected_len) {
+    /* expected is the probe's complete metadata.  Copy it before clearing
+     * *out; only a complete v1 single-level or v2 whole-chain record may pass.
+     * A v1 source_mips > 1 record is mip0-only and is refused here, never
+     * downgraded or reinterpreted as v2. */
+    want = *expected;
+    if (!title_texture_info_complete_chain(&want)) {
         return TITLE_TEXTURE_INVALID;
     }
     if (out->uid_owned || out->mapped) {
@@ -228,25 +320,36 @@ TitleTextureStatus title_texture_load(const char *root,
         goto done;
     }
     /* Same fd, parsed header, before any CDRAM allocation: the file must be
-     * the exact probed TEX and a complete single-level chain. */
+     * the exact probed TEX and every one of its metadata fields must still
+     * match the complete-chain identity. */
     if (rd_u32(expected_key + TITLE_TEXTURE_KEY_TYPE_OFF) != TITLE_TEXTURE_TYPE_TEX) {
         status = TITLE_TEXTURE_KEY;
         goto done;
     }
-    if (out->width != expected->width || out->height != expected->height ||
-        out->format != expected->format ||
-        out->source_mips != expected->source_mips ||
-        out->payload_bytes != expected->payload_bytes) {
+    if (out->version != want.version ||
+        out->width != want.width || out->height != want.height ||
+        out->format != want.format ||
+        out->source_mips != want.source_mips ||
+        out->level0_bytes != want.level0_bytes ||
+        out->payload_bytes != want.payload_bytes) {
         status = TITLE_TEXTURE_FORMAT;
         goto done;
     }
-    if (memcmp(out->sha256, expected->sha256, TITLE_TEXTURE_SHA_BYTES) != 0) {
+    if (memcmp(out->sha256, want.sha256, TITLE_TEXTURE_SHA_BYTES) != 0) {
         status = TITLE_TEXTURE_HASH;
         goto done;
     }
 
-    block_bytes = (SceSize)((out->payload_bytes + (TITLE_TEXTURE_CDRAM_ALIGN - 1u)) &
-                            ~(TITLE_TEXTURE_CDRAM_ALIGN - 1u));
+    /* The 256 KiB rounding covers the whole chain, in 64 bits, before the
+     * SceSize cast.  The payload cap above bounds it well below 2^32. */
+    rounded = ((uint64_t)out->payload_bytes +
+               (uint64_t)(TITLE_TEXTURE_CDRAM_ALIGN - 1u)) &
+              ~(uint64_t)(TITLE_TEXTURE_CDRAM_ALIGN - 1u);
+    if (rounded == 0u || rounded > 0xffffffffu) {
+        status = TITLE_TEXTURE_FORMAT;
+        goto done;
+    }
+    block_bytes = (SceSize)rounded;
     memset(&opt, 0, sizeof opt);
     opt.size = (SceSize)sizeof opt;
     uid = sceKernelAllocMemBlock("mhgu_title_tex",
@@ -310,8 +413,13 @@ TitleTextureStatus title_texture_load(const char *root,
     }
     out->mapped = true;
     memset(&out->texture, 0, sizeof out->texture);
+    /* mipCount is a level count: v2 passes source_mips (complete chain),
+     * v1 passes 1.  mip0-only v1 never reaches this point. */
     rc = sceGxmTextureInitSwizzled(&out->texture, base, gxm_format(out->format),
-                                   out->width, out->height, 1u);
+                                   out->width, out->height,
+                                   out->version == TITLE_TEXTURE_VERSION_V2
+                                       ? out->source_mips
+                                       : 1u);
     if (rc < 0) {
         if (native_error != NULL) {
             *native_error = rc;
@@ -440,10 +548,12 @@ done:
         }
     }
     if (status == TITLE_TEXTURE_OK) {
+        info->version = scratch.version;
         info->width = scratch.width;
         info->height = scratch.height;
         info->format = scratch.format;
         info->source_mips = scratch.source_mips;
+        info->level0_bytes = scratch.level0_bytes;
         info->payload_bytes = scratch.payload_bytes;
         memcpy(info->sha256, scratch.sha256, TITLE_TEXTURE_SHA_BYTES);
     }

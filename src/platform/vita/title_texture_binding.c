@@ -54,8 +54,10 @@ static void tb_clear(TitleTextureBindingEntry *e) {
 }
 
 static bool tb_info_equal(const TitleTextureInfo *a, const TitleTextureInfo *b) {
-    return a->width == b->width && a->height == b->height &&
-           a->format == b->format && a->source_mips == b->source_mips &&
+    return a->version == b->version && a->width == b->width &&
+           a->height == b->height && a->format == b->format &&
+           a->source_mips == b->source_mips &&
+           a->level0_bytes == b->level0_bytes &&
            a->payload_bytes == b->payload_bytes &&
            memcmp(a->sha256, b->sha256, TITLE_TEXTURE_SHA_BYTES) == 0;
 }
@@ -67,8 +69,9 @@ static bool tb_identity_equal(const TitleTextureBindingEntry *e,
            tb_info_equal(&e->info, info);
 }
 
-/* Cache-only same-member identity: the first 76 raw-key bytes and every probe
- * field/SHA agree; only the final 4-byte ARC payload offset may differ. */
+/* Cache-only same-member identity: the first 76 raw-key bytes and every
+ * TitleTextureInfo field (version/dimensions/format/mips/level0/payload/SHA)
+ * agree; only the final 4-byte ARC payload offset may differ. */
 static bool tb_identity_same_member(const TitleTextureBindingEntry *e,
                                     const uint8_t key[TITLE_TEXTURE_KEY_BYTES],
                                     const TitleTextureInfo *info) {
@@ -124,8 +127,7 @@ TitleTextureBindingResult title_texture_binding_associate(
     unsigned int i;
 
     if (guest_rtexture == 0u || guest_low == 0u || key == NULL || info == NULL ||
-        info->width == 0u || info->height == 0u || info->payload_bytes == 0u ||
-        info->source_mips != 1u)
+        !title_texture_info_complete_chain(info))
         return tb_result(TITLE_TEXTURE_BINDING_INVALID, TITLE_TEXTURE_OK, 0);
     r = tb_lock();
     if (r.status != TITLE_TEXTURE_BINDING_OK) return r;

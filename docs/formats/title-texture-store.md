@@ -1,4 +1,4 @@
-# 标题 TEX 直读：TTX v1 / 离线 v2
+# 标题 TEX 直读：TTX v1 / v2
 
 适用输入：MHGU 1.4.0 Switch `warning_eng.arc`、`title_eng.arc`。`tools/mhxx/stage_title_textures.py` 复用 `Arc.member_data` 严格解压。身份不是文件名或 GUI 顺序，而是**原 80 字节 ARC 表条目**。文件名 `<sha256(key)>.ttx`；同键不同内容拒绝。只消费本机原件，不更改原 ARC 或部署 ARC 原压缩体。
 
@@ -14,7 +14,9 @@ python3 -B tools/mhxx/evidence_run.py --out "$R/evidence/title-textures-new" -- 
 
 加 `--full-mips` 时，20 个单级文件与 v1 逐字节相同；三份 `HD_dl00/01/02_HQ` 用相同 144 字节头、`version=2`，只接受已核实的方形 RGBA8 完整链（1024²/1024²/256²，11/11/9 级）。`level0Bytes` 保持首级字节数，`payloadBytes` 和 SHA 改为整条链的长度和散列。按原 TEX `+0x14` 表逐级取 `max(w*h*4,512)`，去原 GOB/sector 排列和 padding，逐级 GXM swizzle 后紧接拼接；没有重新生成 mip 或更改像素。父验证 `title-textures-native-full-v2/` 的全部 31 级逆置后的纹素与独立 GOB 解析原源一致。整链分别 5,592,404／5,592,404／349,524 字节。
 
-离线 v2 的紧排列与 Vita3K 公开 `renderer/src/texture/cache.cpp` 的方形 RGBA8 路径一致，仅作为辅助；**尚未验证 Vita 实机采样**。端上 factory 仍只启单级，原 `0xd51540…0xd517e8` 受资源 priority 和质量槽控制的 base/level 选择不能直接用 `sourceMips` 冒充。
+离线 v2 的紧排列与 Vita3K `renderer/src/texture/cache.cpp` 的方形 RGBA8 路径一致，仅作为辅助。Vita 直读层已支持 v2：probe 验整链 SHA，lazy load 再核版本、尺寸、级数、首级及整链长度和 SHA，分配按整链向上对齐至 256 KiB，再向 `sceGxmTextureInitSwizzled` 传入级数（Vita3K 实现编码为 `mipCount - 1`）。v1 历史 mip0-only 文件可识别但不能装载，不把它当完整链。这部分通过严格 ARM 编译，**尚未验证 Vita 实机采样**。
+
+原版 `rTexture` factory 仍只启单级：`0xd51540…0xd517e8` 依据优先级和质量槽选择 base／级数，`+0xe4` 是头部解出的原深度，`+0xe8` 由头部尺寸移位量加跳过的首级数得到，不是 mipCount。`0xd51a84` 的读取／临时 mip 指针不能并入现有的无像素低层构造分支。整链支持不等于原版已使用三份多级纹理。
 
 ## 绑定原版对象与提交点（静态，不是设备运行证据）
 
@@ -35,4 +37,4 @@ python3 -B tools/mhxx/evidence_run.py --out "$R/evidence/title-textures-new" -- 
 
 另有精确的原 cache 命中：`warning_eng` 和 `title_eng` 各有相同的四个法律／厂牌纹理。两 ARC 的 raw key 前 76 字节相同，只有最后的 payload offset 不同；原 TEX 解压数据及 TTX 实体各自逐字相同。未进入 scoped Load 的原工厂返回允许该 offset 差异，但仍须匹配同一活 pair、完整元数据与 SHA；新建仍用完整 80 字节 key，后续文件直读也不会改为另一 key。
 
-证据：`build/native-title-v243/evidence/{title-textures-native-stage,title-texture-source-compare,title-tex-original-ctor-review,title-single-tex-link-inspect-v3,title-cross-arc-texture-identities,title-tex-cache-alias-arm,title-source-mip-texels-v2,title-textures-native-full-inspect,title-runtime-begin-end-binding,title-gui-original-queue-sort,title-gui-original-blend-writer}/`。前两次 ELF 审查脚本分别错用 manifest 字段名、把生产 `--whole-archive` 的符号存在当作安装，记录保留；v3 检查了归档实际引用和 Boot 调用。GUI capture 不安装、纹理 GXM acquire 尚无调用方、两个 ARC 索引仍 inactive；不声明出画。
+证据：`build/native-title-v243/evidence/{title-textures-native-stage,title-texture-source-compare,title-tex-original-ctor-review,title-single-tex-link-inspect-v3,title-cross-arc-texture-identities,title-tex-cache-alias-arm,title-source-mip-texels-v2,title-textures-native-full-inspect,title-full-mips-runtime-arm-v1,title-tex-load-quality-branch-exact,title-runtime-begin-end-binding,title-gui-original-queue-sort,title-gui-original-blend-writer}/`。前两次 ELF 审查脚本分别错用 manifest 字段名、把生产 `--whole-archive` 的符号存在当作安装，记录保留；v3 检查了归档实际引用和 Boot 调用。GUI capture 不安装、纹理 GXM acquire 尚无调用方、两个 ARC 索引仍 inactive；不声明出画。
