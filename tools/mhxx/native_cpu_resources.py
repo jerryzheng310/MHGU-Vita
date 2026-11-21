@@ -9,11 +9,14 @@ structure check.  The source platform is not inferred from the container format;
 the intended pipeline is MHGU Switch CPU data.  Only original ARC0 version 0x11
 members whose type hash matches a reviewed CPU profile are copied, byte for byte
 after strict zlib inflate, to content-addressed ``members/<sha256>.cpu`` files:
-type hash 0x76820d81 must really be an LMT container, while type hash 0x02358e1a
-is staged as exact SPK CPU bytes with no GPU-instruction or payload-structure
-decode.  A legacy parse_lmt structural gap is reported as an unsupported member,
-not as absence of an original AOT reader.  Track semantics are not decoded here;
-the original AOT CPU reader remains responsible for them.
+type hash 0x76820d81 must really be an LMT container; 0x02358e1a is exact SPK
+CPU bytes; 0x22948394 must have at least the 0x130-byte GUI header with GUI\0 and
+version 0x00022715; 0x242bb29a must have at least the 40-byte GMD header with
+GMD\0 and version 0x00010302.  SPK, GUI and GMD payloads are otherwise
+unmodified and no GPU-instruction or payload-structure decode is claimed.  A
+legacy parse_lmt structural gap is reported as an unsupported member, not as
+absence of an original AOT reader.  Track semantics are not decoded here; the
+original AOT CPU reader remains responsible for them.
 
 A source archive gets an active metadata-only ARC0 index at its relative path only
 when all N (N > 0) original entries are supported and staged.  Mixed or otherwise
@@ -60,8 +63,20 @@ MAX_ARC_COMPRESSED = 32 * 1024 * 1024
 ABI_POLICY = 'ORIGINAL_AARCH32_LE_CPU_MEMBER_BYTES_UNMODIFIED'
 KIND_LMT_CPU_ORIGINAL_ABI = 1
 KIND_SPK_CPU_ORIGINAL_ABI = 2
+KIND_GUI_CPU_ORIGINAL_ABI = 3
+KIND_GMD_CPU_ORIGINAL_ABI = 4
 SPK_TYPE_HASH = 0x02358E1A
 SPK_MAX_BYTES = 64 * 1024 * 1024
+GUI_TYPE_HASH = 0x22948394
+GUI_MAX_BYTES = LMT_MAX_BYTES
+GUI_MAGIC = b'GUI\0'
+GUI_VERSION = 0x00022715
+GUI_MIN_HEADER_BYTES = 0x130
+GMD_TYPE_HASH = 0x242BB29A
+GMD_MAX_BYTES = LMT_MAX_BYTES
+GMD_MAGIC = b'GMD\0'
+GMD_VERSION = 0x00010302
+GMD_MIN_HEADER_BYTES = 40
 
 MRSC_MAGIC = b'MRSC'
 MRSC_VERSION = 1
@@ -255,6 +270,7 @@ def new_archive_result(requested: str, relative: str, source: Path) -> dict:
         'unstagedSupportedEntryIndices': [],
         'stagedMemberCount': 0,
         'stagedMemberBytes': 0,
+        'stagedKinds': {},
         'active': False,
         'indexOnly': False,
         'payloadBytes': 0,
@@ -310,6 +326,14 @@ def process_entry(entry, raw: bytes, arc, result: dict,
         member_kind = KIND_SPK_CPU_ORIGINAL_ABI
         member_max_bytes = SPK_MAX_BYTES
         too_large_reason = 'SPK_TOO_LARGE'
+    elif entry.type_hash == GUI_TYPE_HASH:
+        member_kind = KIND_GUI_CPU_ORIGINAL_ABI
+        member_max_bytes = GUI_MAX_BYTES
+        too_large_reason = 'GUI_TOO_LARGE'
+    elif entry.type_hash == GMD_TYPE_HASH:
+        member_kind = KIND_GMD_CPU_ORIGINAL_ABI
+        member_max_bytes = GMD_MAX_BYTES
+        too_large_reason = 'GMD_TOO_LARGE'
     else:
         mark_unsupported(result, record, ctx, 'UNSUPPORTED_TYPE_HASH')
         return
@@ -371,7 +395,7 @@ def process_entry(entry, raw: bytes, arc, result: dict,
                 'trackSchemaDecodedByHost': False,
             },
         })
-    else:
+    elif member_kind == KIND_SPK_CPU_ORIGINAL_ABI:
         # SPK members are exactly the inflated original bytes: no magic,
         # GPU-instruction or payload-structure decoding is part of this stage.
         record.update({
@@ -387,6 +411,65 @@ def process_entry(entry, raw: bytes, arc, result: dict,
             'spk': {
                 'byteForByteInflated': True,
                 'strictDeclaredSize': True,
+                'gpuInstructionsDecodedByHost': False,
+                'payloadStructureDecodedByHost': False,
+            },
+        })
+    else:
+        if member_kind == KIND_GUI_CPU_ORIGINAL_ABI:
+            kind_name = 'gui'
+            magic = GUI_MAGIC
+            version = GUI_VERSION
+            min_header = GUI_MIN_HEADER_BYTES
+            header_reason = 'GUI'
+        else:
+            kind_name = 'gmd'
+            magic = GMD_MAGIC
+            version = GMD_VERSION
+            min_header = GMD_MIN_HEADER_BYTES
+            header_reason = 'GMD'
+        record['kind'] = kind_name
+        if len(payload) < min_header:
+            mark_unsupported(result, record, ctx,
+                             f'{header_reason}_HEADER_TOO_SHORT',
+                             f'{len(payload)} < {min_header}')
+            return
+        if payload[:4] != magic:
+            mark_unsupported(result, record, ctx,
+                             f'{header_reason}_MAGIC_MISMATCH',
+                             f'{payload[:4]!r} != {magic!r}')
+            return
+        actual_version = struct.unpack_from('<I', payload, 4)[0]
+        if actual_version != version:
+            mark_unsupported(result, record, ctx,
+                             f'{header_reason}_VERSION_MISMATCH',
+                             f'0x{actual_version:08x} != 0x{version:08x}')
+            return
+        observed_kind = kind_of(payload[:4], entry.type_hash)
+        if observed_kind != kind_name:
+            mark_unsupported(result, record, ctx,
+                             f'{header_reason}_KIND_MISMATCH',
+                             f'kind={observed_kind!r}')
+            return
+        record.update({
+            'supported': True,
+            'kind': kind_name,
+            'abiPolicy': ABI_POLICY,
+            'nativeSha256': digest,
+            'nativeBytes': len(payload),
+            'nativeCpuFile': f'members/{digest}.cpu',
+            'notDecodedByHost': True,
+            'originalAOTReaderRequired': True,
+            'functionalPlaybackClaimed': False,
+            kind_name: {
+                'byteForByteInflated': True,
+                'strictDeclaredSize': True,
+                'magicHex': magic.hex(),
+                'version': f'0x{version:08x}',
+                'minimumHeaderBytes': min_header,
+                'headerValidated': True,
+                'payloadModified': False,
+                'gpuReady': False,
                 'gpuInstructionsDecodedByHost': False,
                 'payloadStructureDecodedByHost': False,
             },
@@ -415,6 +498,9 @@ def process_entry(entry, raw: bytes, arc, result: dict,
     record['deduplicated'] = deduplicated
     result['stagedMemberCount'] += 1
     result['stagedMemberBytes'] += len(payload)
+    kind_label = record.get('kind', str(member_kind))
+    result['stagedKinds'][kind_label] = (
+        result['stagedKinds'].get(kind_label, 0) + 1)
     prior = ctx.content_files.get(digest)
     if prior is None:
         ctx.content_files[digest] = {
@@ -438,6 +524,7 @@ def process_entry(entry, raw: bytes, arc, result: dict,
     ctx.journal.event('entry_staged', relativeArc=result['relativeArc'],
                       entryIndex=entry.index, sha256=digest,
                       bytes=len(payload), path=rel,
+                      kind=record.get('kind'), kindId=member_kind,
                       deduplicated=deduplicated)
 
 
@@ -539,7 +626,8 @@ def process_archive(requested: str, source: Path, relative: str,
                           active=False, activeIndex=None, sidecar=None,
                           supportedEntries=len(result['supportedEntryIndices']),
                           unsupportedEntries=len(unsupported),
-                          unstagedSupportedEntries=len(unstaged))
+                          unstagedSupportedEntries=len(unstaged),
+                          stagedKinds=result['stagedKinds'])
         return
     if count > 0 and not unsupported and not unstaged:
         try:
@@ -601,7 +689,8 @@ def process_archive(requested: str, source: Path, relative: str,
                       sidecar=(result['inactiveMetadataSidecar'] or {}).get('path'),
                       supportedEntries=len(result['supportedEntryIndices']),
                       unsupportedEntries=len(unsupported),
-                      unstagedSupportedEntries=len(unstaged))
+                      unstagedSupportedEntries=len(unstaged),
+                      stagedKinds=result['stagedKinds'])
 
 
 def write_catalog(ctx: RunContext) -> dict:
@@ -678,10 +767,17 @@ def write_catalog(ctx: RunContext) -> dict:
         'flagsMeaning': 'STAGED_CPU_DATA',
         'rootReadyFlag': False,
         'kinds': kinds,
+        'kindIds': {
+            'LMT_CPU_ORIGINAL_ABI': KIND_LMT_CPU_ORIGINAL_ABI,
+            'SPK_CPU_ORIGINAL_ABI': KIND_SPK_CPU_ORIGINAL_ABI,
+            'GUI_CPU_ORIGINAL_ABI': KIND_GUI_CPU_ORIGINAL_ABI,
+            'GMD_CPU_ORIGINAL_ABI': KIND_GMD_CPU_ORIGINAL_ABI,
+        },
         'kind': (None if len(kinds) > 1 else
                  (kinds[0] if kinds else KIND_LMT_CPU_ORIGINAL_ABI)),
         'kindMeaning': ('kind 1 LMT_CPU_ORIGINAL_ABI, kind 2 '
-                        'SPK_CPU_ORIGINAL_ABI; None when mixed'),
+                        'SPK_CPU_ORIGINAL_ABI, kind 3 GUI_CPU_ORIGINAL_ABI, '
+                        'kind 4 GMD_CPU_ORIGINAL_ABI; None when mixed'),
         'rowFlags': 0,
         'sort': 'raw 80-byte original entry metadata, memcmp ascending',
         'count': count,
@@ -770,21 +866,41 @@ def build_manifest(ctx: RunContext, catalog: dict) -> dict:
             'sourceModified': False,
         },
         'cpuPolicy': {
-            'supportedKind': 'LMT_OR_SPK_PER_ENTRY',
-            'supportedKinds': ['LMT', 'SPK'],
+            'supportedKind': 'LMT_SPK_GUI_GMD_PER_ENTRY',
+            'supportedKinds': ['LMT', 'SPK', 'GUI', 'GMD'],
             'typeHashCandidates': {
                 'LMT': f'{LMT_TYPE_HASH:08x}',
                 'SPK': f'{SPK_TYPE_HASH:08x}',
+                'GUI': f'{GUI_TYPE_HASH:08x}',
+                'GMD': f'{GMD_TYPE_HASH:08x}',
             },
             'candidateIsNotEnough': ('LMT magic/kind and parse_lmt bounds are '
                                      'checked after inflate; SPK is exact '
-                                     'inflated bytes with no GPU decode'),
+                                     'inflated bytes with no GPU decode; '
+                                     'GUI/GMD require their minimum header, '
+                                     'magic and version and are not GPU-ready'),
+            'guiHeader': {
+                'magicHex': GUI_MAGIC.hex(),
+                'version': f'0x{GUI_VERSION:08x}',
+                'minimumHeaderBytes': GUI_MIN_HEADER_BYTES,
+                'payloadModified': False,
+                'gpuReady': False,
+            },
+            'gmdHeader': {
+                'magicHex': GMD_MAGIC.hex(),
+                'version': f'0x{GMD_VERSION:08x}',
+                'minimumHeaderBytes': GMD_MIN_HEADER_BYTES,
+                'payloadModified': False,
+                'gpuReady': False,
+            },
             'lmtStructuralParseFailures': ('reported as unsupported entries; '
                                            'not evidence that original AOT has '
                                            'no LMT reader'),
             'maxMemberBytes': {
                 'LMT': LMT_MAX_BYTES,
                 'SPK': SPK_MAX_BYTES,
+                'GUI': GUI_MAX_BYTES,
+                'GMD': GMD_MAX_BYTES,
             },
             'memberOutput': 'members/<sha256ofpayload>.cpu, original bytes',
             'abiPolicy': ABI_POLICY,
@@ -995,9 +1111,9 @@ def run(input_root: Path, out_abs: Path, sources: list[tuple]) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog='python3 -m tools.mhxx.native_cpu_resources',
-        description='Stage original-AArch32-LE LMT CPU members for the intended '
-                    'MHGU Switch ARC0/v17 CPU-data pipeline; reuses the shared '
-                    'ARC reader.')
+        description='Stage original-AArch32-LE LMT/SPK/GUI/GMD CPU members for '
+                    'the intended MHGU Switch ARC0/v17 CPU-data pipeline; reuses '
+                    'the shared ARC reader.')
     parser.add_argument('--input-root', required=True,
                         help='absolute RomFS root; archives must resolve inside it')
     parser.add_argument('--archive', required=True, action='append',

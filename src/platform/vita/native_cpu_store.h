@@ -10,16 +10,20 @@
  *               sizeFlags u32 at +72, payloadOffset u32 at +76)
  *     +80..111 native member SHA-256 (32 bytes)
  *     +112..119 nativeBytes u64 little-endian
- *     +120..123 kind u32 = 1 (LMT_ORIGINAL_CPU_ABI) or 2 (SPK_ORIGINAL_CPU_ABI)
+ *     +120..123 kind u32 = 1 (LMT_ORIGINAL_CPU_ABI), 2 (SPK_ORIGINAL_CPU_ABI),
+ *              3 (GUI_ORIGINAL_CPU_ABI) or 4 (GMD_ORIGINAL_CPU_ABI)
  *     +124..127 row flags u32 = 0
- *   Rows are strictly ascending and unique by raw 80-byte memcmp, and both
- *   kinds keep this MRSC v1 128-byte record and the exact 80-byte original ARC
+ *   Rows are strictly ascending and unique by raw 80-byte memcmp, and every
+ *   kind keeps this MRSC v1 128-byte record and the exact 80-byte original ARC
  *   entry key. The provider accepts per-kind profiles: kind 1 requires
  *   typeHash 0x76820d81 and 1..16 MiB; kind 2 requires typeHash 0x02358e1a and
- *   1..64 MiB. Both require row flags 0 and
+ *   1..64 MiB; kinds 3/4 require typeHash 0x22948394/0x242bb29a and 1..16 MiB.
+ *   Every kind requires row flags 0 and
  *   (sizeFlags & 0x1fffffff) == nativeBytes. Catalog flags 1 is
  *   STAGED CPU data for individual files only: it never means an active index,
  *   RootReady, resource factory completion, GPU data or a complete game.
+ *   Kind 3 GUI and kind 4 GMD are strict-inflated original CPU members for the
+ *   original parsers; they are not GPU-ready and imply no host UI/render path.
  *   Members are only <root>/members/<64 lower-case digest hex>.cpu. There is no
  *   guest path, container/image parser or decompression fallback.
  *
@@ -61,9 +65,11 @@
 #define NATIVE_CPU_STORE_MAX_SPK_MEMBER_BYTES (64u * 1024u * 1024u)
 #define NATIVE_CPU_STORE_KIND_LMT 1u
 #define NATIVE_CPU_STORE_KIND_SPK 2u
+#define NATIVE_CPU_STORE_KIND_GUI 3u
+#define NATIVE_CPU_STORE_KIND_GMD 4u
 
 _Static_assert(NATIVE_CPU_STORE_MAX_MEMBER_BYTES == 16u * 1024u * 1024u,
-               "LMT native member cap must stay 16 MiB");
+               "small native member cap (LMT/GUI/GMD) must stay 16 MiB");
 _Static_assert(NATIVE_CPU_STORE_MAX_SPK_MEMBER_BYTES == 64u * 1024u * 1024u,
                "SPK native member cap is 64 MiB");
 

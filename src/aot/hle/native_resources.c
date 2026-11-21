@@ -1,11 +1,12 @@
-/* Original ARC resource-factory entry bridge for native CPU LMT members.
+/* Original ARC resource-factory entry bridge for native CPU LMT/GUI/GMD members.
  *
  * The hook is installed only by native_resources_install() from boot, after
  * dispatch_init() and before the game's main thread.  Inside the detour:
  *   - every call whose LR is not the original ARC loader return address
  *     0xd3a7c0 is run through the untouched original factory;
  *   - a matched call reads exactly the original 80-byte entry key from r3 and
- *     accepts only the native LMT type hash;
+ *     accepts the reviewed LMT/GUI/GMD type hashes on the shared memory-stream
+ *     path, plus SPK on its separate borrowed-stream path;
  *   - the reviewed native_cpu_store provider supplies the complete, SHA-256
  *     verified member; the guest destination is the game's own _Znwj buffer;
  *   - an original MtMemoryStream is created, its default owned 4 KiB buffer is
@@ -32,10 +33,18 @@
  * guest write or progress failure latches 0 and is never written to the guest.
  * SPK creates no _Znwj temp, MtMemoryStream, cleanup, attach or fifth argument.
  *
- * This is not an ARC parser and not a second HLE provider: there is no
+ * LMT, GUI and GMD share that memory-stream branch; the only difference is the
+ * expected store kind.  GUI/GMD members were strict-inflated and header-checked
+ * by the host stage, then their original parsers consume the attached stream
+ * synchronously through Size/Read and copy or parse into their own storage.  The
+ * bridge neither parses nor changes the payload and does not call GUI/GMD
+ * GPU-ready or a new menu/render implementation; TEX and every other type stay
+ * unsupported.
+ *
+ * This is not an ARC parser and not a second HLE provider: there is no runtime
  * decompression, no virtual RomFS, no new namespace, no RootReady and no
- * GPU/queue/present claim.  Only the reviewed LMT and SPK native CPU profiles
- * are accepted.
+ * GPU/queue/present claim.  Only the reviewed LMT/SPK/GUI/GMD native CPU
+ * profiles are accepted.
  */
 #include "native_resources.h"
 
@@ -68,6 +77,8 @@
 
 #define NR_LMT_TYPE_HASH 0x76820D81u
 #define NR_SPK_TYPE_HASH 0x02358E1Au
+#define NR_GUI_TYPE_HASH 0x22948394u
+#define NR_GMD_TYPE_HASH 0x242BB29Au
 #define NR_DECLARED_MASK 0x1FFFFFFFu
 #define NR_CHUNK_BYTES 16384u
 #define NR_CONTEXTS 64u
@@ -120,6 +131,33 @@ static void nr_unlock(void) {
 static uint32_t nr_rd32(const uint8_t *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
            ((uint32_t)p[3] << 24);
+}
+
+static const char *nr_kind_name(uint32_t kind) {
+    switch (kind) {
+    case NATIVE_CPU_STORE_KIND_LMT: return "LMT";
+    case NATIVE_CPU_STORE_KIND_SPK: return "SPK";
+    case NATIVE_CPU_STORE_KIND_GUI: return "GUI";
+    case NATIVE_CPU_STORE_KIND_GMD: return "GMD";
+    default: return "unknown";
+    }
+}
+
+/* LMT/GUI/GMD share the original MtMemoryStream path; SPK does not. */
+static bool nr_small_kind_for_type(uint32_t type_hash, uint32_t *out_kind) {
+    if (type_hash == NR_LMT_TYPE_HASH) {
+        *out_kind = NATIVE_CPU_STORE_KIND_LMT;
+        return true;
+    }
+    if (type_hash == NR_GUI_TYPE_HASH) {
+        *out_kind = NATIVE_CPU_STORE_KIND_GUI;
+        return true;
+    }
+    if (type_hash == NR_GMD_TYPE_HASH) {
+        *out_kind = NATIVE_CPU_STORE_KIND_GMD;
+        return true;
+    }
+    return false;
 }
 
 static bool nr_require_entry(uint32_t addr, const char *name) {
@@ -301,6 +339,12 @@ static bool nr_check_info(const NativeCpuStoreInfo *info,
     } else if (kind == NATIVE_CPU_STORE_KIND_SPK) {
         type_hash = NR_SPK_TYPE_HASH;
         max_bytes = (uint64_t)NATIVE_CPU_STORE_MAX_SPK_MEMBER_BYTES;
+    } else if (kind == NATIVE_CPU_STORE_KIND_GUI) {
+        type_hash = NR_GUI_TYPE_HASH;
+        max_bytes = (uint64_t)NATIVE_CPU_STORE_MAX_MEMBER_BYTES;
+    } else if (kind == NATIVE_CPU_STORE_KIND_GMD) {
+        type_hash = NR_GMD_TYPE_HASH;
+        max_bytes = (uint64_t)NATIVE_CPU_STORE_MAX_MEMBER_BYTES;
     } else {
         return false;
     }
@@ -679,6 +723,7 @@ static void native_resources_detour(Cpu *c) {
     uint8_t key[NATIVE_CPU_STORE_KEY_BYTES];
     uint8_t fifth[4];
     uint32_t declared;
+    uint32_t kind = 0u;
     uint32_t temp = 0u;
     uint32_t stream = 0u;
     NativeCpuStore *store = NULL;
@@ -708,10 +753,11 @@ static void native_resources_detour(Cpu *c) {
         *c = work;
         return;
     }
-    if (nr_rd32(key + 64u) != NR_LMT_TYPE_HASH || declared == 0u ||
+    if (!nr_small_kind_for_type(nr_rd32(key + 64u), &kind) || declared == 0u ||
         declared > NATIVE_CPU_STORE_MAX_MEMBER_BYTES) {
-        LOG("[native_resources] entry key type hash/size is not a reviewed LMT/SPK "
-            "profile: NOTREADY; no compressed ARC/inflate/RomFS fallback\n");
+        LOG("[native_resources] entry key type hash/size is not a reviewed "
+            "LMT/GUI/GMD profile: NOTREADY; no compressed ARC/inflate/RomFS "
+            "fallback\n");
         goto zero;
     }
     if (!nr_api_resolve(&api)) goto zero;
@@ -737,10 +783,10 @@ static void native_resources_detour(Cpu *c) {
 
     status = native_cpu_store_get_info(store, &info);
     if (status != NATIVE_CPU_STORE_STATUS_OK ||
-        !nr_check_info(&info, key, declared, NATIVE_CPU_STORE_KIND_LMT)) {
-        LOG("[native_resources] native store metadata is not the exact LMT row: status %d "
+        !nr_check_info(&info, key, declared, kind)) {
+        LOG("[native_resources] native store metadata is not the exact %s row: status %d "
             "kind %u type %08x expected %llu declared %u verified %d: NOTREADY\n",
-            (int)status, info.kind, info.type_hash,
+            nr_kind_name(kind), (int)status, info.kind, info.type_hash,
             (unsigned long long)info.expected_bytes, info.declared_size,
             info.verified ? 1 : 0);
         goto fail_close_temp;
@@ -855,8 +901,8 @@ static void native_resources_detour(Cpu *c) {
     work = entry;
     work.r[1] = stream;
     fnhook_call_original(&work, NR_FACTORY_GUEST);
-    LOG("[native_resources] original factory returned %08x for LMT %u bytes stream %08x\n",
-        work.r[0], declared, stream);
+    LOG("[native_resources] original factory returned %08x for %s %u bytes stream %08x\n",
+        work.r[0], nr_kind_name(kind), declared, stream);
 
     {
         /* Cleanup guest calls use the caller's known stack and save/restore this copy; the original
