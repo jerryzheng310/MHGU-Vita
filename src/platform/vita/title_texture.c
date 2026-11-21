@@ -11,6 +11,8 @@
 
 #define TITLE_TEXTURE_PATH_MAX 192u
 #define TITLE_TEXTURE_READ_CHUNK 0x10000u
+#define TITLE_TEXTURE_PROBE_CHUNK 0x1000u /* fixed stack scan, no CDRAM block */
+#define TITLE_TEXTURE_KEY_TYPE_OFF 0x40u /* typeHash in the raw 80-byte ARC key */
 #define TITLE_TEXTURE_OFF_MAGIC 0x00u
 #define TITLE_TEXTURE_OFF_VERSION 0x04u
 #define TITLE_TEXTURE_OFF_KEY 0x08u
@@ -149,6 +151,7 @@ static TitleTextureStatus parse_header(const uint8_t *header,
 
 TitleTextureStatus title_texture_load(const char *root,
                                       const uint8_t key[TITLE_TEXTURE_KEY_BYTES],
+                                      const TitleTextureInfo *expected,
                                       TitleTexture *out, int *native_error)
 {
     char path[TITLE_TEXTURE_PATH_MAX];
@@ -163,13 +166,23 @@ TitleTextureStatus title_texture_load(const char *root,
     SceUID uid;
     void *base = NULL;
     SceSize block_bytes;
+    uint32_t expected_len = 0u;
     uint32_t done = 0u;
     int rc;
 
     if (native_error != NULL) {
         *native_error = 0;
     }
-    if (root == NULL || key == NULL || out == NULL || root[0] == '\0') {
+    if (root == NULL || key == NULL || expected == NULL || out == NULL ||
+        root[0] == '\0') {
+        return TITLE_TEXTURE_INVALID;
+    }
+    /* expected is the probe's complete metadata: one reviewed complete
+     * single-level TEX, never a mip0-only sheet. */
+    if (!expected_bytes(expected->width, expected->height, expected->format,
+                        &expected_len) ||
+        expected->source_mips != 1u ||
+        expected->payload_bytes != expected_len) {
         return TITLE_TEXTURE_INVALID;
     }
     if (out->uid_owned || out->mapped) {
@@ -212,6 +225,23 @@ TitleTextureStatus title_texture_load(const char *root,
     if ((uint64_t)st.st_size !=
         (uint64_t)TITLE_TEXTURE_HEADER_BYTES + (uint64_t)out->payload_bytes) {
         status = TITLE_TEXTURE_FORMAT;
+        goto done;
+    }
+    /* Same fd, parsed header, before any CDRAM allocation: the file must be
+     * the exact probed TEX and a complete single-level chain. */
+    if (rd_u32(expected_key + TITLE_TEXTURE_KEY_TYPE_OFF) != TITLE_TEXTURE_TYPE_TEX) {
+        status = TITLE_TEXTURE_KEY;
+        goto done;
+    }
+    if (out->width != expected->width || out->height != expected->height ||
+        out->format != expected->format ||
+        out->source_mips != expected->source_mips ||
+        out->payload_bytes != expected->payload_bytes) {
+        status = TITLE_TEXTURE_FORMAT;
+        goto done;
+    }
+    if (memcmp(out->sha256, expected->sha256, TITLE_TEXTURE_SHA_BYTES) != 0) {
+        status = TITLE_TEXTURE_HASH;
         goto done;
     }
 
@@ -298,6 +328,124 @@ done:
             *native_error = rc;
         }
         status = TITLE_TEXTURE_IO;
+    }
+    return status;
+}
+
+/* No GXM call, no CDRAM block: only this frame's fixed header/chunk buffers. */
+TitleTextureStatus title_texture_probe(const char *root,
+                                      const uint8_t key[TITLE_TEXTURE_KEY_BYTES],
+                                      TitleTextureInfo *info, int *native_error)
+{
+    char path[TITLE_TEXTURE_PATH_MAX];
+    uint8_t header[TITLE_TEXTURE_HEADER_BYTES];
+    uint8_t expected_key[TITLE_TEXTURE_KEY_BYTES];
+    uint8_t chunk[TITLE_TEXTURE_PROBE_CHUNK];
+    uint8_t digest[TITLE_TEXTURE_SHA_BYTES];
+    TitleTexture scratch; /* parse_header scratch only; never mapped or initialized */
+    TitleTextureStatus status;
+    gr_sha256_ctx hash;
+    SceIoStat st;
+    SceUID fd = (SceUID)-1;
+    uint32_t done = 0u;
+    int rc;
+
+    if (native_error != NULL) {
+        *native_error = 0;
+    }
+    if (info == NULL) {
+        return TITLE_TEXTURE_INVALID;
+    }
+    /* Copy before clearing info: the caller may overlap info with key. */
+    if (key != NULL) {
+        memcpy(expected_key, key, TITLE_TEXTURE_KEY_BYTES);
+    }
+    memset(info, 0, sizeof *info);
+    if (root == NULL || key == NULL || root[0] == '\0') {
+        return TITLE_TEXTURE_INVALID;
+    }
+    if (!build_path(path, root, expected_key)) {
+        return TITLE_TEXTURE_INVALID;
+    }
+
+    memset(&st, 0, sizeof st);
+    rc = sceIoGetstat(path, &st);
+    if (rc < 0) {
+        if (native_error != NULL) {
+            *native_error = rc;
+        }
+        return TITLE_TEXTURE_IO;
+    }
+    if (!SCE_S_ISREG(st.st_mode) || st.st_size < (SceOff)TITLE_TEXTURE_HEADER_BYTES) {
+        return TITLE_TEXTURE_FORMAT;
+    }
+    fd = sceIoOpen(path, SCE_O_RDONLY, 0);
+    if (fd < 0) {
+        if (native_error != NULL) {
+            *native_error = fd;
+        }
+        return TITLE_TEXTURE_IO;
+    }
+    memset(&scratch, 0, sizeof scratch);
+    scratch.uid = (SceUID)-1;
+    status = read_exact(fd, header, TITLE_TEXTURE_HEADER_BYTES, 0u, native_error);
+    if (status != TITLE_TEXTURE_OK) {
+        goto done;
+    }
+    status = parse_header(header, expected_key, &scratch);
+    if (status != TITLE_TEXTURE_OK) {
+        goto done;
+    }
+    if (rd_u32(expected_key + TITLE_TEXTURE_KEY_TYPE_OFF) != TITLE_TEXTURE_TYPE_TEX) {
+        status = TITLE_TEXTURE_KEY;
+        goto done;
+    }
+    if ((uint64_t)st.st_size !=
+        (uint64_t)TITLE_TEXTURE_HEADER_BYTES + (uint64_t)scratch.payload_bytes) {
+        status = TITLE_TEXTURE_FORMAT;
+        goto done;
+    }
+
+    gr_sha256_init(&hash);
+    while (done < scratch.payload_bytes) {
+        uint32_t bytes = scratch.payload_bytes - done;
+        if (bytes > TITLE_TEXTURE_PROBE_CHUNK) {
+            bytes = TITLE_TEXTURE_PROBE_CHUNK;
+        }
+        status = read_exact(fd, chunk, bytes,
+                            (uint64_t)TITLE_TEXTURE_HEADER_BYTES + done,
+                            native_error);
+        if (status != TITLE_TEXTURE_OK) {
+            goto done;
+        }
+        gr_sha256_update(&hash, chunk, (size_t)bytes);
+        done += bytes;
+    }
+    gr_sha256_final(&hash, digest);
+    if (memcmp(digest, scratch.sha256, TITLE_TEXTURE_SHA_BYTES) != 0) {
+        status = TITLE_TEXTURE_HASH;
+        goto done;
+    }
+
+    status = TITLE_TEXTURE_OK;
+
+done:
+    rc = sceIoClose(fd);
+    if (rc < 0) {
+        if (native_error != NULL && *native_error == 0) {
+            *native_error = rc;
+        }
+        if (status == TITLE_TEXTURE_OK) {
+            status = TITLE_TEXTURE_IO;
+        }
+    }
+    if (status == TITLE_TEXTURE_OK) {
+        info->width = scratch.width;
+        info->height = scratch.height;
+        info->format = scratch.format;
+        info->source_mips = scratch.source_mips;
+        info->payload_bytes = scratch.payload_bytes;
+        memcpy(info->sha256, scratch.sha256, TITLE_TEXTURE_SHA_BYTES);
     }
     return status;
 }

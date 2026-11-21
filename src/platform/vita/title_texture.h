@@ -28,13 +28,23 @@
  * mip0-only: it is not a complete mip chain and must not be called complete or
  * active.  source_mips == 1 is that texture's complete chain.
  *
- * Load checks the name derived from the caller's key, header magic/version, the
- * exact key, format and power-of-two dimensions, the exact payload length the
- * dimensions demand, and SHA-256(payload), all before mapping or initializing
- * GXM.  The payload is copied into a 256 KiB-rounded USER_CDRAM_RW block, mapped
- * READ, and bound with sceGxmTextureInitSwizzled (BC1 UBC1_ABGR, BC3
- * UBC3_ABGR, RGBA8 A8B8G8R8 == U8U8U8U8_ABGR, the same format the existing
- * gxm_menu/gxm_scene ABGR paths use).  This layer issues no draw or present.
+ * Load checks the name derived from the caller's key, the expected probe
+ * metadata (dimensions/format/source_mips/payload_bytes/SHA-256), header
+ * magic/version, the exact key, format and power-of-two dimensions, the exact
+ * payload length the dimensions demand, and SHA-256(payload), all before
+ * mapping or initializing GXM.  The payload is copied into a 256 KiB-rounded
+ * USER_CDRAM_RW block, mapped READ, and bound with sceGxmTextureInitSwizzled
+ * (BC1 UBC1_ABGR, BC3 UBC3_ABGR, RGBA8 A8B8G8R8 == U8U8U8U8_ABGR, the same
+ * format the existing gxm_menu/gxm_scene ABGR paths use).  This layer issues no
+ * draw or present.
+ *
+ * Probe performs the same pre-GXM validation with no GXM call and no CDRAM
+ * block: the key's raw ARC type hash must be TEX (0x241f5deb), the header key
+ * must match, the whole file must be exactly header + payload_bytes, and
+ * SHA-256(payload) is scanned through a fixed 4 KiB sceIo buffer.  It fills
+ * TitleTextureInfo, including the verified payload SHA-256, only on
+ * TITLE_TEXTURE_OK; failure returns its real status.  It never rebuilds or
+ * substitutes a TEX on the host.
  *
  * OWNERSHIP:
  *   - Initialize TitleTexture with {0}; load sets uid to -1.
@@ -67,6 +77,7 @@
 #define TITLE_TEXTURE_FORMAT_BC1 0u
 #define TITLE_TEXTURE_FORMAT_BC3 1u
 #define TITLE_TEXTURE_FORMAT_RGBA8 2u
+#define TITLE_TEXTURE_TYPE_TEX 0x241f5debu /* raw ARC entry type hash for TEX */
 #define TITLE_TEXTURE_ROOT "ux0:/data/mhxx/data/native/title"
 
 typedef enum TitleTextureStatus {
@@ -81,6 +92,15 @@ typedef enum TitleTextureStatus {
     TITLE_TEXTURE_TRUNCATED = 8,
     TITLE_TEXTURE_STATE = 9
 } TitleTextureStatus;
+
+typedef struct TitleTextureInfo {
+    uint32_t width;
+    uint32_t height;
+    uint32_t format;             /* TITLE_TEXTURE_FORMAT_* */
+    uint32_t source_mips;
+    uint32_t payload_bytes;
+    uint8_t sha256[TITLE_TEXTURE_SHA_BYTES]; /* verified SHA-256(payload) */
+} TitleTextureInfo;
 
 typedef struct TitleTexture {
     SceUID uid;                  /* owned block, -1 while none */
@@ -100,12 +120,29 @@ typedef struct TitleTexture {
     SceGxmTexture texture;
 } TitleTexture;
 
-/* root/<sha256(key)>.ttx is opened with real sceIo.  native_error receives the
+/* Lazy load is called only by title_texture_binding, with the complete probe
+ * metadata it saved at associate time.  expected must describe one complete
+ * single-level texture (source_mips == 1) and its verified payload SHA.  After
+ * reading the TTX header from the same fd and before any CDRAM allocation, the
+ * loader rejects a key whose raw ARC type is not TEX and any header whose
+ * dimensions/format/source_mips/payload_bytes/SHA differ from expected.  It
+ * still hashes the payload itself; probe metadata never replaces that check.
+ * root/<sha256(key)>.ttx is opened with real sceIo.  native_error receives the
  * real negative SceIo/SceKernel/sceGxm rc for IO/ALLOC/GXM failures and 0
  * otherwise (NULL is allowed). */
 TitleTextureStatus title_texture_load(const char *root,
                                       const uint8_t key[TITLE_TEXTURE_KEY_BYTES],
+                                      const TitleTextureInfo *expected,
                                       TitleTexture *out, int *native_error);
+
+/* Verify root/<sha256(key)>.ttx without GXM or a CDRAM allocation.  The key
+ * must carry raw ARC type 0x241f5deb, the header key must match, the file must
+ * be exactly header + payload, and SHA-256(payload) must match.  info is
+ * zeroed on every failure; native_error receives the real negative SceIo rc
+ * for IO/close failures and 0 otherwise (NULL is allowed). */
+TitleTextureStatus title_texture_probe(const char *root,
+                                      const uint8_t key[TITLE_TEXTURE_KEY_BYTES],
+                                      TitleTextureInfo *info, int *native_error);
 
 /* Call only after the caller's real GPU finish.  false is refused without
  * touching any owner. */

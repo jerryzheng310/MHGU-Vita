@@ -22,7 +22,8 @@
  * cleanup failure the concrete root stays in its used context slot: it is not
  * freed, dropped, reused or retried.  Pre-factory failures return 0 and log
  * NOTREADY.  Post-factory cleanup never fabricates an error from a no-status
- * original destructor, and the original factory R0 is propagated unchanged.
+ * original destructor, and on the LMT/GUI/GMD and SPK paths the original
+ * factory R0 is propagated unchanged.
  *
  * For the reviewed SPK CPU profile (key type hash 0x02358e1a) a separate branch
  * runs before the LMT allocation path: the native member is preverified into a
@@ -38,13 +39,22 @@
  * by the host stage, then their original parsers consume the attached stream
  * synchronously through Size/Read and copy or parse into their own storage.  The
  * bridge neither parses nor changes the payload and does not call GUI/GMD
- * GPU-ready or a new menu/render implementation; TEX and every other type stay
- * unsupported.
+ * GPU-ready or a new menu/render implementation.  A raw TEX key at the loader
+ * return address takes a separate seam: the caller's original MtArc stream is
+ * kept, the real original rTexture factory runs untouched under a scoped TLS
+ * guard, and only its exact Load call creates the original low texture from the
+ * verified single-level TTX probe (source_mips == 1) and associates the exact
+ * probe metadata before that Load returns success.  The factory's returned R0
+ * is accepted only after its rTexture vptr and +d0 low prove the same exact
+ * live binding; a proven abnormal rTexture reference is consumed through the
+ * original rResource manager release trampoline a87660, and an unknown vptr or
+ * unreadable field is retained, never freed by guess.  Every other TEX shape
+ * and every other type stays refused.
  *
  * This is not an ARC parser and not a second HLE provider: there is no runtime
  * decompression, no virtual RomFS, no new namespace, no RootReady and no
  * GPU/queue/present claim.  Only the reviewed LMT/SPK/GUI/GMD native CPU
- * profiles are accepted.
+ * profiles and the reviewed single-level TEX seam above are accepted.
  */
 #include "native_resources.h"
 
@@ -54,6 +64,8 @@
 #include <string.h>
 
 #include "../../platform/vita/native_cpu_store.h"
+#include "../../platform/vita/title_texture.h"
+#include "../../platform/vita/title_texture_binding.h"
 #include "rt.h"
 
 #define NR_FACTORY_GUEST 0xDCA65Cu
@@ -83,6 +95,37 @@
 #define NR_CHUNK_BYTES 16384u
 #define NR_CONTEXTS 64u
 
+/* Single-level original rTexture TEX seam.  The raw ARC key type selects it;
+ * the caller-owned MtArc stream, the original rTexture object and the real
+ * low texture are all validated against their original ABI identities before
+ * anything guest-visible is written. */
+#define NR_TEX_TYPE_HASH 0x241F5DEBu
+#define NR_STREAM_VPTR 0x1992740u
+#define NR_STREAM_SIZE_SLOT 0x4Cu
+#define NR_STREAM_SIZE_FN 0xD3AB94u
+#define NR_STREAM_DECLARED 0x1Cu
+#define NR_RTEXTURE_VPTR 0x19936DCu
+#define NR_RTEXTURE_DECLARED 0x54u
+#define NR_RTEXTURE_LOW 0xD0u
+#define NR_METADATA_WORDS 7u
+#define NR_METADATA_BYTES (NR_METADATA_WORDS * 4u)
+#define NR_LOW_VPTR 0x19914A8u
+#define NR_LOW_ALLOC_GUEST 0xD0804Cu
+#define NR_LOW_ALLOC_BYTES 0x210u
+#define NR_LOW_ALLOC_ALIGN 0x10u
+#define NR_LOW_INIT_GUEST 0xD09098u
+#define NR_LOW_DELETE_GUEST 0xD096A4u
+#define NR_LOW_FINAL_DTOR_GUEST 0xD093ECu
+#define NR_TEXTURE_LOAD_GUEST 0xD51464u
+#define NR_LOAD_RET_LR 0xDCAC84u
+#define NR_RRES_RELEASE_GUEST 0xA87660u /* original rResource manager release trampoline */
+#define NR_LOW_STACK_WORDS 8u
+#define NR_LOW_STACK_BYTES (NR_LOW_STACK_WORDS * 4u)
+#define NR_TEX_LOW_FORMAT_BC1 0x13u
+#define NR_TEX_LOW_FORMAT_BC3 0x17u
+#define NR_TEX_LOW_FORMAT_RGBA8 0x7u
+#define NR_TEX_LOW_SCRATCH 16u
+
 typedef struct NrRoot {
     bool used;
     bool busy;
@@ -107,6 +150,21 @@ typedef struct NrReadBinding {
     uint32_t epoch;
 } NrReadBinding;
 
+/* Per-thread guard for exactly one original factory invocation and its exact
+ * caller-owned MtArc stream.  Only the TEX factory branch publishes it, and
+ * only around the untouched original factory call. */
+typedef struct NrTexScope {
+    bool active;
+    bool load_seen;
+    bool associated;
+    uint32_t stream;
+    uint32_t declared;
+    TitleTextureInfo info;
+    uint32_t format;
+    uint32_t low;
+    uint8_t key[NATIVE_CPU_STORE_KEY_BYTES];
+} NrTexScope;
+
 typedef struct NrApi {
     uint32_t znew;
     uint32_t zdel;
@@ -116,6 +174,7 @@ static NrRoot g_nr_roots[NR_CONTEXTS];
 static pthread_mutex_t g_nr_lock = PTHREAD_MUTEX_INITIALIZER;
 static bool g_nr_installed;
 static __thread NrReadBinding g_nr_binding;
+static __thread NrTexScope g_nr_tex_scope;
 static uint32_t g_nr_epoch;
 
 static void nr_lock(void) {
@@ -271,18 +330,18 @@ static uint32_t nr_guest_call(Cpu *c, uint32_t fn, uint32_t a0, uint32_t a1, uin
     return ret;
 }
 
-static bool nr_guest_rw_span(uint32_t guest, uint32_t bytes) {
+static bool nr_guest_rw_span(uint64_t guest, uint32_t bytes) {
     mhgu_aot_region_info info;
     mhgu_aot_result result;
 
     if (guest == 0u || bytes == 0u || bytes > NATIVE_CPU_STORE_MAX_MEMBER_BYTES) return false;
-    if ((uint64_t)guest + (uint64_t)bytes > MHGU_AOT_GUEST_LIMIT) return false;
-    result = mhgu_aot_query(guest, &info);
+    if (guest > 0xffffffffu || (uint64_t)bytes > MHGU_AOT_GUEST_LIMIT - guest) return false;
+    result = mhgu_aot_query((uint32_t)guest, &info);
     if (result.status != MHGU_AOT_OK) return false;
     if ((info.perm & (MHGU_AOT_PERM_R | MHGU_AOT_PERM_W)) !=
         (MHGU_AOT_PERM_R | MHGU_AOT_PERM_W))
         return false;
-    if ((uint64_t)guest + (uint64_t)bytes >
+    if (guest + (uint64_t)bytes >
         (uint64_t)info.guest + (uint64_t)info.size)
         return false;
     return true;
@@ -716,6 +775,423 @@ static void native_resources_read_detour(Cpu *c) {
     c->r[0] = done;
 }
 
+/* ---- real single-level original rTexture TEX seam ----------------------- */
+
+static bool nr_guest_read_u32(uint64_t guest, uint32_t *out) {
+    mhgu_aot_result result;
+
+    if (guest == 0u || guest > 0xffffffffu - 3u) return false;
+    result = mhgu_aot_read((uint32_t)guest, 4u, (uint8_t *)out);
+    return result.status == MHGU_AOT_OK && result.bytes_completed == 4u;
+}
+
+static uint32_t nr_float_bits(float value) {
+    uint32_t bits;
+
+    memcpy(&bits, &value, sizeof bits);
+    return bits;
+}
+
+static bool nr_tex_low_format(uint32_t format, uint32_t *code) {
+    switch (format) {
+    case TITLE_TEXTURE_FORMAT_BC1:
+        *code = NR_TEX_LOW_FORMAT_BC1;
+        return true;
+    case TITLE_TEXTURE_FORMAT_BC3:
+        *code = NR_TEX_LOW_FORMAT_BC3;
+        return true;
+    case TITLE_TEXTURE_FORMAT_RGBA8:
+        *code = NR_TEX_LOW_FORMAT_RGBA8;
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* The low constructor's stack words live below the caller's real guest sp:
+ * one checked scratch block for an 8-word ARM call, never a host pointer. */
+static bool nr_tex_stack_ok(uint32_t sp) {
+    uint32_t base;
+
+    if (sp < NR_LOW_STACK_BYTES) return false;
+    base = (sp - NR_LOW_STACK_BYTES) & ~7u;
+    return nr_guest_rw_span(base, NR_LOW_STACK_BYTES);
+}
+
+static bool nr_guest_call_stack(Cpu *c, uint32_t fn, uint32_t a0, uint32_t a1,
+                                uint32_t a2, uint32_t a3, const uint32_t *args,
+                                uint32_t words, uint32_t *out_ret) {
+    Cpu saved = *c;
+    uint32_t bytes = words * 4u;
+    uint32_t sp;
+    mhgu_aot_result write;
+
+    if (words == 0u || args == NULL || saved.r[13] < bytes) return false;
+    sp = (saved.r[13] - bytes) & ~7u;
+    if (!nr_guest_rw_span(sp, bytes)) return false;
+    write = mhgu_aot_write(sp, bytes, (const uint8_t *)args);
+    if (write.status != MHGU_AOT_OK || write.bytes_completed != bytes) return false;
+
+    c->r[0] = a0;
+    c->r[1] = a1;
+    c->r[2] = a2;
+    c->r[3] = a3;
+    c->r[13] = sp;
+    c->r[14] = 0u;
+    c->pc = fn;
+    fnhook_call_original(c, fn);
+    if (out_ret != NULL) *out_ret = c->r[0];
+    *c = saved;
+    return true;
+}
+
+/* Original final low destructor d093ec: mark the binding retired first, under
+ * the binding mutex and with no GXM work, then run the untouched destructor. */
+static void native_resources_low_dtor_detour(Cpu *c) {
+    uint32_t low = c->r[0];
+
+    if (low != 0u) {
+        TitleTextureBindingResult result = title_texture_binding_retire_low(low);
+        if (result.status != TITLE_TEXTURE_BINDING_OK) {
+            LOG("[native_resources] low %08x retire before original final destructor "
+                "returned status %d\n", low, (int)result.status);
+        }
+    }
+    fnhook_call_original(c, NR_LOW_FINAL_DTOR_GUEST);
+}
+
+/* Original rTexture virtual Load d51464.  Only the factory's exact call site
+ * (LR dcac84) for the guarded stream is handled; every other call stays the
+ * original function.  A scoped validation failure never falls back to the
+ * compressed ARC parser: it returns Load failure and leaves the factory to
+ * refuse the entry. */
+static void native_resources_tex_load_detour(Cpu *c) {
+    Cpu saved = *c;
+    NrTexScope *scope = &g_nr_tex_scope;
+    uint32_t object = saved.r[0];
+    uint32_t stream = saved.r[1];
+    uint32_t vptr = 0u;
+    uint32_t size_field = 0u;
+    uint32_t low_field = 0u;
+    uint32_t low = 0u;
+    uint32_t ctor_ret = 0u;
+    uint32_t low_vptr = 0u;
+    uint32_t args[NR_LOW_STACK_WORDS];
+    uint32_t metadata[NR_METADATA_WORDS];
+    uint64_t metadata_guest;
+    mhgu_aot_result write;
+    TitleTextureBindingResult bind;
+    Cpu work;
+
+    if (!scope->active || saved.r[14] != NR_LOAD_RET_LR || stream != scope->stream) {
+        fnhook_call_original(c, NR_TEXTURE_LOAD_GUEST);
+        return;
+    }
+    if (scope->load_seen) {
+        LOG("[native_resources] TEX Load %08x stream %08x already hit this exact scoped "
+            "factory: duplicate rejected, no cache success claimed\n", object, stream);
+        goto zero;
+    }
+    scope->load_seen = true;
+    if (object == 0u || !nr_guest_read_u32(object, &vptr) ||
+        vptr != NR_RTEXTURE_VPTR) {
+        LOG("[native_resources] TEX Load object %08x vptr %08x is not %08x: scoped "
+            "NOTREADY; no compressed ARC fallback\n", object, vptr, NR_RTEXTURE_VPTR);
+        goto zero;
+    }
+    if (!nr_guest_read_u32((uint64_t)object + NR_RTEXTURE_DECLARED, &size_field) ||
+        size_field != scope->declared) {
+        LOG("[native_resources] TEX Load object %08x +54 size %u is not declared %u: "
+            "scoped NOTREADY\n", object, size_field, scope->declared);
+        goto zero;
+    }
+    if (!nr_guest_read_u32((uint64_t)object + NR_RTEXTURE_LOW, &low_field) ||
+        low_field != 0u) {
+        LOG("[native_resources] TEX Load object %08x initial low %08x is not 0: scoped "
+            "NOTREADY\n", object, low_field);
+        goto zero;
+    }
+    metadata_guest = (uint64_t)object + NR_RTEXTURE_LOW;
+    if (metadata_guest > 0xffffffffu ||
+        !nr_guest_rw_span(metadata_guest, NR_METADATA_BYTES)) {
+        LOG("[native_resources] TEX Load metadata %08x+d0..+eb is not one guest RW view: "
+            "scoped NOTREADY\n", object);
+        goto zero;
+    }
+    if (!nr_tex_stack_ok(saved.r[13])) {
+        LOG("[native_resources] TEX Load guest scratch stack below sp=%08x is not RW: "
+            "scoped NOTREADY\n", saved.r[13]);
+        goto zero;
+    }
+
+    work = saved;
+    low = nr_guest_call(&work, NR_LOW_ALLOC_GUEST, NR_LOW_ALLOC_BYTES, NR_LOW_ALLOC_ALIGN,
+                        0u, 0u);
+    if (low == 0u) {
+        LOG("[native_resources] original low allocate(%#x,%#x) returned NULL: scoped "
+            "NOTREADY\n", NR_LOW_ALLOC_BYTES, NR_LOW_ALLOC_ALIGN);
+        goto zero;
+    }
+    if (!nr_guest_rw_span(low, NR_LOW_ALLOC_BYTES)) {
+        LOG("[native_resources] original low %08x full %#x-byte span is not guest RW: "
+            "retained, no unsafe destructor\n", low, NR_LOW_ALLOC_BYTES);
+        goto retain;
+    }
+    /* One normal 2D low init with the real original format code and the same
+     * absent pixel input the original dynamic caller passes. */
+    args[0] = 1u;
+    args[1] = scope->format;
+    args[2] = 0u;
+    args[3] = 0u;
+    args[4] = 0u;
+    args[5] = 0u;
+    args[6] = 0u;
+    args[7] = NR_TEX_LOW_SCRATCH;
+    if (!nr_guest_call_stack(&work, NR_LOW_INIT_GUEST, low, scope->info.width,
+                             scope->info.height, 1u, args, NR_LOW_STACK_WORDS,
+                             &ctor_ret)) {
+        LOG("[native_resources] original low init(%08x,%u,%u) stack call setup failed: "
+            "low retained, no unsafe destructor\n", low, scope->info.width,
+            scope->info.height);
+        goto retain;
+    }
+    if (ctor_ret != low || !nr_guest_read_u32(low, &low_vptr) || low_vptr != NR_LOW_VPTR) {
+        LOG("[native_resources] original low init returned %08x vptr %08x (want %08x/%08x): "
+            "retained, no unsafe destructor\n", ctor_ret, low_vptr, low, NR_LOW_VPTR);
+        goto retain;
+    }
+    bind = title_texture_binding_associate(object, low, scope->key, &scope->info);
+    if (bind.status != TITLE_TEXTURE_BINDING_OK) {
+        LOG("[native_resources] title_texture_binding_associate(%08x,%08x) failed: status "
+            "%d texture %d native %d\n", object, low, (int)bind.status,
+            (int)bind.texture_status, bind.native_error);
+        goto abort_low;
+    }
+    metadata[0] = low;
+    metadata[1] = nr_float_bits(1.0f / (float)scope->info.width);
+    metadata[2] = nr_float_bits(1.0f / (float)scope->info.height);
+    metadata[3] = scope->info.width;
+    metadata[4] = scope->info.height;
+    metadata[5] = 1u;
+    metadata[6] = 0u;
+    /* Re-check the complete d0..eb span as one RW view at the actual write
+     * point, and that the first-field low pointer still names its full low
+     * object: the guest will own that pointer. */
+    if (metadata_guest > 0xffffffffu ||
+        !nr_guest_rw_span(metadata_guest, NR_METADATA_BYTES) ||
+        !nr_guest_rw_span(low, NR_LOW_ALLOC_BYTES)) {
+        LOG("[native_resources] TEX metadata %08x+d0..+eb or first-field low %08x is no "
+            "longer guest RW before write: aborting without publishing low\n",
+            object, low);
+        goto abort_low;
+    }
+    write = mhgu_aot_write((uint32_t)metadata_guest, sizeof metadata,
+                           (const uint8_t *)metadata);
+    if (write.status != MHGU_AOT_OK || write.bytes_completed != sizeof metadata) {
+        LOG("[native_resources] TEX metadata write at %08x+d0 failed: status %d copied %u "
+            "of %u\n", object, (int)write.status, write.bytes_completed,
+            (unsigned)sizeof metadata);
+        if (write.bytes_completed == 0u) goto abort_low;
+        /* The guest may already hold low through the first d0 word (ERR_UNLOCK
+         * can follow a completed copy).  Never delete it under that guest
+         * reference: retire the identity, retain the low and let the original
+         * factory's own a87660 failure release handle it.  No second write. */
+        bind = title_texture_binding_retire_low(low);
+        if (bind.status != TITLE_TEXTURE_BINDING_OK) {
+            LOG("[native_resources] partial metadata write retire returned status %d; low "
+                "%08x retained\n", (int)bind.status, low);
+            goto retain;
+        }
+        LOG("[native_resources] partial metadata write (%u of %u bytes) published low %08x; "
+            "retired and retained for the original factory a87660 release\n",
+            write.bytes_completed, (unsigned)sizeof metadata, low);
+        goto retain;
+    }
+    scope->low = low;
+    scope->associated = true;
+    *c = saved;
+    c->r[0] = 1u;
+    LOG("[native_resources] TEX Load %08x associated original low %08x and wrote d0..eb; "
+        "R0=1\n", object, low);
+    return;
+
+abort_low:
+    /* The low was fully constructed and its vptr re-checked below, so the
+     * original deleting destructor is the only sanctioned cleanup.  Retire the
+     * binding first; any uncertainty retains the low instead of guessing. */
+    bind = title_texture_binding_retire_low(low);
+    if (bind.status != TITLE_TEXTURE_BINDING_OK) {
+        LOG("[native_resources] retire before abort returned status %d; low %08x "
+            "retained\n", (int)bind.status, low);
+        goto retain;
+    }
+    if (!nr_guest_read_u32(low, &low_vptr) || low_vptr != NR_LOW_VPTR) {
+        LOG("[native_resources] low %08x vptr is now %08x; retained, no guess "
+            "destructor\n", low, low_vptr);
+        goto retain;
+    }
+    {
+        Cpu cleanup = saved;
+        (void)nr_guest_call(&cleanup, NR_LOW_DELETE_GUEST, low, 0u, 0u, 0u);
+    }
+    LOG("[native_resources] original low deleting destructor released %08x after retire\n",
+        low);
+    goto zero;
+
+retain:
+    LOG("[native_resources] TEX low %08x retained: no proven original cleanup\n", low);
+zero:
+    *c = saved;
+    c->r[0] = 0u;
+}
+
+/* Never trust a nonzero factory R0.  A returned object is accepted only when it
+ * is really the reviewed rTexture (vptr 0x19936dc), its +d0 low is readable and
+ * the binding reports the exact live pair/key/info.  A proven rTexture that is
+ * not that exact live binding is an abnormal cache/duplicate object: consume
+ * exactly the one reference the factory returned with the original rResource
+ * manager release trampoline a87660.  An unknown vptr or unreadable field is
+ * only reported and retained, never released by guess. */
+static bool nr_tex_accept_factory_result(Cpu *work, const NrTexScope *scope) {
+    uint32_t object = work->r[0];
+    uint32_t vptr = 0u;
+    uint32_t low = 0u;
+    TitleTextureBindingResult match;
+    bool matched = false;
+
+    if (object == 0u) {
+        LOG("[native_resources] original TEX factory returned NULL: rejected, no cache "
+            "success fabricated\n");
+        return false;
+    }
+    if (!nr_guest_read_u32(object, &vptr) || vptr != NR_RTEXTURE_VPTR) {
+        LOG("[native_resources] original TEX factory returned %08x vptr %08x is not rTexture "
+            "%08x: retained, not released\n", object, vptr, NR_RTEXTURE_VPTR);
+        return false;
+    }
+    if (!nr_guest_read_u32((uint64_t)object + NR_RTEXTURE_LOW, &low)) {
+        LOG("[native_resources] original TEX factory returned rTexture %08x whose +d0 low is "
+            "unreadable: retained, not released\n", object);
+        return false;
+    }
+    if (low != 0u) {
+        match = title_texture_binding_matches(object, low, scope->key, &scope->info,
+                                              &matched);
+        if (match.status != TITLE_TEXTURE_BINDING_OK) {
+            LOG("[native_resources] returned rTexture %08x low %08x binding match failed: "
+                "status %d native %d; retained, not released\n", object, low,
+                (int)match.status, match.native_error);
+            return false;
+        }
+        if (matched) {
+            LOG("[native_resources] returned rTexture %08x low %08x is the exact live "
+                "binding: accepted\n", object, low);
+            return true;
+        }
+    }
+    {
+        Cpu release = *work;
+        uint32_t release_ret = nr_guest_call(&release, NR_RRES_RELEASE_GUEST, object, 0u,
+                                             0u, 0u);
+        LOG("[native_resources] returned rTexture %08x low %08x is not an exact live "
+            "binding: original %08x consumed one factory reference -> %08x; rejected\n",
+            object, low, NR_RRES_RELEASE_GUEST, release_ret);
+    }
+    return false;
+}
+
+/* Original factory branch for one raw TEX key.  Probe and stream identity are
+ * checked before the factory runs; the untouched factory is called with the
+ * caller's real MtArc stream and publishes the result itself. */
+static bool nr_tex_factory(Cpu *work, const uint8_t key[NATIVE_CPU_STORE_KEY_BYTES],
+                           uint32_t declared) {
+    TitleTextureInfo info;
+    TitleTextureStatus probe;
+    int native_error = 0;
+    NrTexScope scope;
+    NrTexScope saved_scope;
+    NrTexScope result_scope;
+    uint32_t stream = work->r[1];
+    uint32_t vptr = 0u;
+    uint32_t slot = 0u;
+    uint32_t stream_declared = 0u;
+    uint32_t format_code = 0u;
+
+    memset(&info, 0, sizeof info);
+    if (stream == 0u || declared == 0u ||
+        declared > TITLE_TEXTURE_MAX_PAYLOAD_BYTES) {
+        LOG("[native_resources] TEX entry declared %u / stream %08x is outside the reviewed "
+            "scope: NOTREADY\n", declared, stream);
+        return false;
+    }
+    probe = title_texture_probe(TITLE_TEXTURE_ROOT, key, &info, &native_error);
+    if (probe != TITLE_TEXTURE_OK) {
+        LOG("[native_resources] TEX probe " TITLE_TEXTURE_ROOT " failed: status %d native "
+            "%d; NOTREADY; no compressed ARC fallback\n", (int)probe, native_error);
+        return false;
+    }
+    if (info.source_mips != 1u) {
+        LOG("[native_resources] TEX source_mips %u is mip0-only: NOTREADY; never marked "
+            "ready, no downgrade\n", info.source_mips);
+        return false;
+    }
+    if (!nr_tex_low_format(info.format, &format_code)) {
+        LOG("[native_resources] TEX format %u has no reviewed original low code: NOTREADY\n",
+            info.format);
+        return false;
+    }
+    if (info.width == 0u || info.height == 0u || info.payload_bytes == 0u) {
+        LOG("[native_resources] TEX probe returned empty dimensions/payload (%ux%u, %u): "
+            "NOTREADY\n", info.width, info.height, info.payload_bytes);
+        return false;
+    }
+    if (!nr_guest_read_u32(stream, &vptr) || vptr != NR_STREAM_VPTR) {
+        LOG("[native_resources] ARC stream %08x vptr %08x is not the original MtArc stream "
+            "%08x: NOTREADY\n", stream, vptr, NR_STREAM_VPTR);
+        return false;
+    }
+    if (!nr_guest_read_u32(NR_STREAM_VPTR + NR_STREAM_SIZE_SLOT, &slot) ||
+        slot != NR_STREAM_SIZE_FN) {
+        LOG("[native_resources] ARC stream vtable +%#x is %08x, not original Size %08x: "
+            "NOTREADY\n", NR_STREAM_SIZE_SLOT, slot, NR_STREAM_SIZE_FN);
+        return false;
+    }
+    if (!nr_guest_read_u32((uint64_t)stream + NR_STREAM_DECLARED, &stream_declared) ||
+        stream_declared != declared) {
+        LOG("[native_resources] ARC stream %08x declared %u is not the entry declared %u: "
+            "NOTREADY\n", stream, stream_declared, declared);
+        return false;
+    }
+
+    memset(&scope, 0, sizeof scope);
+    scope.active = true;
+    scope.stream = stream;
+    scope.declared = declared;
+    scope.info = info;
+    scope.format = format_code;
+    memcpy(scope.key, key, NATIVE_CPU_STORE_KEY_BYTES);
+    saved_scope = g_nr_tex_scope;
+    g_nr_tex_scope = scope;
+    fnhook_call_original(work, NR_FACTORY_GUEST);
+    result_scope = g_nr_tex_scope;
+    g_nr_tex_scope = saved_scope;
+    LOG("[native_resources] original TEX factory returned %08x (stream %08x load_seen %d "
+        "associated %d low %08x)\n", work->r[0], stream, result_scope.load_seen ? 1 : 0,
+        result_scope.associated ? 1 : 0, result_scope.low);
+    if (!nr_tex_accept_factory_result(work, &result_scope)) {
+        if (result_scope.associated && result_scope.low != 0u) {
+            TitleTextureBindingResult retired =
+                title_texture_binding_retire_low(result_scope.low);
+            if (retired.status != TITLE_TEXTURE_BINDING_OK) {
+                LOG("[native_resources] failed factory retire of low %08x returned status "
+                    "%d; identity retained\n", result_scope.low, (int)retired.status);
+            }
+        }
+        return false;
+    }
+    return true;
+}
+
 static void native_resources_detour(Cpu *c) {
     Cpu entry = *c;
     NrApi api;
@@ -750,6 +1226,17 @@ static void native_resources_detour(Cpu *c) {
         }
         work = entry;
         if (!nr_spk_bridge(&work, key, declared)) goto zero;
+        *c = work;
+        return;
+    }
+    if (nr_rd32(key + 64u) == NR_TEX_TYPE_HASH) {
+        if (declared == 0u || declared > TITLE_TEXTURE_MAX_PAYLOAD_BYTES) {
+            LOG("[native_resources] TEX entry declared %u is outside 1..%u: NOTREADY\n",
+                declared, TITLE_TEXTURE_MAX_PAYLOAD_BYTES);
+            goto zero;
+        }
+        work = entry;
+        if (!nr_tex_factory(&work, key, declared)) goto zero;
         *c = work;
         return;
     }
@@ -942,38 +1429,65 @@ zero:
     c->r[0] = 0u;
 }
 
+static bool nr_tex_require_entries(void) {
+    return nr_require_entry(NR_LOW_ALLOC_GUEST, "rTexture low allocate") &&
+           nr_require_entry(NR_LOW_INIT_GUEST, "rTexture low init") &&
+           nr_require_entry(NR_LOW_DELETE_GUEST, "rTexture low deleting destructor") &&
+           nr_require_entry(NR_LOW_FINAL_DTOR_GUEST, "rTexture low final destructor") &&
+           nr_require_entry(NR_TEXTURE_LOAD_GUEST, "rTexture Load") &&
+           nr_require_entry(NR_RRES_RELEASE_GUEST, "rResource manager release");
+}
+
 bool native_resources_install(void) {
     NrApi api;
-    uint32_t detour;
-    uint32_t read_detour;
+    uint32_t read_detour = 0u;
+    uint32_t factory_detour = 0u;
+    uint32_t tex_load_detour = 0u;
+    uint32_t low_dtor_detour = 0u;
+    bool read_hooked = false;
+    bool factory_hooked = false;
+    bool tex_load_hooked = false;
+    bool low_dtor_hooked = false;
 
     if (g_nr_installed) return true;
     if (!nr_api_resolve(&api)) {
         LOG("[native_resources] installation preflight failed: no hook installed\n");
         return false;
     }
+    if (!nr_tex_require_entries()) {
+        LOG("[native_resources] rTexture TEX preflight failed: no hook installed\n");
+        return false;
+    }
     read_detour = hle_register("<native_resources_read>", native_resources_read_detour);
-    if (read_detour == 0u) {
-        LOG("[native_resources] Read HLE registration failed: no hook installed\n");
-        return false;
-    }
-    if (!fnhook_set(NR_READ_GUEST, read_detour)) {
-        LOG("[native_resources] fnhook_set(%08x) failed: factory hook is not installed\n",
-            NR_READ_GUEST);
-        return false;
-    }
-    detour = hle_register("<native_resources_factory>", native_resources_detour);
-    if (detour == 0u) {
-        LOG("[native_resources] HLE registration failed: factory hook is not installed\n");
-        return false;
-    }
-    if (!fnhook_set(NR_FACTORY_GUEST, detour)) {
-        LOG("[native_resources] fnhook_set(%08x) failed: factory hook is not installed\n",
-            NR_FACTORY_GUEST);
-        return false;
-    }
+    if (read_detour == 0u) goto fail;
+    if (!fnhook_set(NR_READ_GUEST, read_detour)) goto fail;
+    read_hooked = true;
+    factory_detour = hle_register("<native_resources_factory>", native_resources_detour);
+    if (factory_detour == 0u) goto fail;
+    if (!fnhook_set(NR_FACTORY_GUEST, factory_detour)) goto fail;
+    factory_hooked = true;
+    tex_load_detour =
+        hle_register("<native_resources_tex_load>", native_resources_tex_load_detour);
+    if (tex_load_detour == 0u) goto fail;
+    if (!fnhook_set(NR_TEXTURE_LOAD_GUEST, tex_load_detour)) goto fail;
+    tex_load_hooked = true;
+    low_dtor_detour =
+        hle_register("<native_resources_low_dtor>", native_resources_low_dtor_detour);
+    if (low_dtor_detour == 0u) goto fail;
+    if (!fnhook_set(NR_LOW_FINAL_DTOR_GUEST, low_dtor_detour)) goto fail;
+    low_dtor_hooked = true;
     g_nr_installed = true;
-    LOG("[native_resources] installed Read hook %08x -> HLE %08x and factory hook "
-        "%08x -> HLE %08x\n", NR_READ_GUEST, read_detour, NR_FACTORY_GUEST, detour);
+    LOG("[native_resources] installed Read %08x, factory %08x, TEX Load %08x and low "
+        "destructor %08x hooks\n", NR_READ_GUEST, NR_FACTORY_GUEST, NR_TEXTURE_LOAD_GUEST,
+        NR_LOW_FINAL_DTOR_GUEST);
     return true;
+
+fail:
+    if (low_dtor_hooked) (void)fnhook_set(NR_LOW_FINAL_DTOR_GUEST, 0u);
+    if (tex_load_hooked) (void)fnhook_set(NR_TEXTURE_LOAD_GUEST, 0u);
+    if (factory_hooked) (void)fnhook_set(NR_FACTORY_GUEST, 0u);
+    if (read_hooked) (void)fnhook_set(NR_READ_GUEST, 0u);
+    LOG("[native_resources] installation failed after partial setup: cleared every installed "
+        "hook; no hook active\n");
+    return false;
 }
