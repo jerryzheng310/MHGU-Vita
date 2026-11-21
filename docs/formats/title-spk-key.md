@@ -18,4 +18,27 @@ MHGU 1.4.0 Switch 的 `AppShaderPackage.mfx` 是名字、技术和参数的记�
 
 `tools/mhxx/inspect_title_spk.py --spk <root.cpu> --key 0x8ab7e000 0xf9b22454` 验证了 bucket 0 → record `6176` → program `6175` → VS `6175`、PS `6167`。另两个已核样本 `0xfb48fcfc:0x62a40ffa` 和 `0x8992ad6c:0x62c2aa39` 分别指向 program `2424`、`2428`，各自的两阶段来自**同一个 program**，不能跨样本拼配。工具也接收显式有序 `--key-words`，只报告元数据和 SHA，不输出代码段。查表通过不等于原 TGUI 已在设备上选择或执行该程序。
 
-证据：`build/native-title-v243/evidence/{title-spk-original-key-path,title-spk-original-key-inputs,title-mfx-table-original-init,title-spk-gui-texture-word,title-spk-key-table-census-v2,title-spk-inspector-verify-v1}/`。首个 census 把 bucket 0 误作空，少找到一个 key；失败记录保留。
+## 已命中的 TGUI Texture 2D 程序
+
+`0xd361ac` 把 `IAGUI` (`0xfc6e2051`) 放入 stage override 0 `[draw+0x1c8]`；`0xd366e8` 把默认 `FGUICalcPosition` 换成其 2D 实现，key 贡献 `0x30c10000`。给定其它 override 与 flags 为 0，原 sampler 对应 `0x7419e4` 的 wrap/​clamp 函数替换，且 `tGUIBaseMap` 低位 flags 为 0，以下**有序 word** 确实命中 root SPK。公共前缀为 `fc6e2000 00000000 c6617000 30c10000 e2da1000`。
+
+| 后缀（hex） | key lo:hi | program | VS／PS 描述符 |
+|---|---|---:|---|
+| `5be8c000` | `1d3c7246:960f97f8` | 3688 | 3688／3685 |
+| `36b67000 5be8c000`（wrap） | `91096496:77b35083` | 2952 | 2952／2952 |
+| `c4571000 5be8c000`（clamp） | `2668b51f:67dee14d` | 2550 | 2550／2550 |
+| `36b67000 5be8c000 adf08000`（wrap＋颜色缩放） | `93711a03:a39f04c2` | 4035 | 4035／4031 |
+
+前 3 个样本的 VS 指令区逐字一致（480B，起于各块 `+0x8e8`，终止在 `EXIT`）。PS 分别是 176／304／216B，颜色缩放 wrap 为 384B。`0xee25bc…0xee25dc` 将 program `+4` 指到 metadata `+0` 的 8B 绑定描述数组、`+0x40` 指到 metadata `+4` 的 u32 MFX ID 数组。wrap／clamp 对的 VS 常量 `c3`..`c6` 按 ID 为 `CBGUIMatrix`（`0x2d7`）、`CBGUIGlobal`（`0x2d6`）、`CBViewProjection`（`0x16f`）、`CBGUICoord`（`0x2db`）；PS 的 `c3` 为 `CBGUICoord`，颜色缩放变体还取 `c4` 为 `CBGUIColor`（`0x2d9`）。这证明原 2D shader 的二进制身份，尚未证明某次设备帧的完整状态，也未启用 GXM draw。
+
+### 2D 数学语义
+
+用 `M=fGUIMatrix` 的 16 个原顺序浮点数、`G=fGUIWMatrix` 前四个浮点数、`P=CBViewProjection`（下标为**字节**偏移）。`VS 0x104fe38` 的位置是：
+
+- `x' = x*M[0] + y*M[4] + z*M[8] + M[12]`，`y' = x*M[1] + y*M[5] + z*M[9] + M[13]`。
+- `pos.xy = (x'*G[0]+G[2], y'*G[1]+G[3])`，`pos.z = min((P[0x128]-M[14]*P[0x118])/(P[0x12c]-M[14]*P[0x11c]),1)`，`pos.w = 1`。这是原 clip 坐标；Vita 的 viewport 方向另按实机证据处理。
+- 三个输入语义依次是 position XYZ、color XYZW、UV；shader 不交换颜色通道，不能从 SASS 推断输入布局如何拆 packed color。UV 在 VS 逐分量乘原 `fGUIInvTextureSize`，颜色直接插值。
+
+原 `0x742d08…0x742dcc` 写 `CBGUICoord` 首四项 `lo_u,lo_v,hi_u,hi_v`（由 entry 的像素字段乘原尺寸倒数），`+0x10/+0x14` 写两个倒数。PS 默认路径采样已归一化的 UV；wrap 对每轴取 `P=hi−lo`，采样 `lo+uv−P*floor(uv/P)`（`0x28c89e8+0x48/+0x50` 的 FADD **negB=1**，不是相加）；clamp 采样 `max(lo,min(uv+lo,hi))`。PS 采样结果逐通道乘插值颜色；已核的颜色缩放 wrap 在乘积上再做 `color*scale+ambient`。不同原变体（遮罩、3D、字形、Blend/Polygon）不由这些结论覆盖。
+
+证据：`build/native-title-v243/evidence/{title-spk-original-key-path,title-mfx-table-original-init,title-spk-key-table-census-v2,title-spk-inspector-verify-v1,title-gui-original-ia-binding,title-spk-textured-key-candidates-v2-ia,title-spk-textured-verified-keys,title-spk-real-gui-opcodes,title-spk-program-buffer-reloc,title-spk-gui-uniform-identity-v3,title-gui-coord-cbuffer-writer,title-spk-gui-formula-signs}/`。首个 census 把 bucket 0 误作空，少找到一个 key；第一轮 TGUI key 少了 IAGUI，未命中；uniform 表首轮把所有 ordinal 当成连续、第二轮漏设 Python 路径；原失败记录保留。
