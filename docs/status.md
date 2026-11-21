@@ -3,7 +3,16 @@
 本页只写当前盘面：有什么、缺什么、哪些没验收。目标见[要求](requirements.md)，队列见[计划](plan.md)，
 v64 实机证据见[验收记录](evidence/vita-native-scene-accepted-v64-v1/README.md)；独立 v16 CG 已获用户确认，见[CG 技术基线](native-movie-playback.md)与[主线续接](mainline-resume.md)。
 
-## 1. 当前盘面
+## 1. 当前盘面：原版启动入口（2026-11-21，v243 构建工作目录）
+
+- **生产入口已移除宿主四屏、独立 CG、离线菜单和 `boot_guest.flag`。** 直接启动原版 `main`/`sdk` 的 AOT 线程。旧菜单的光标只是遍历贴图 quad；原版五项光标、确认、帮助文案由游戏 `0x87b544` 状态机执行，不在 Vita 主程序里重造。原二进制的调用点、实际 GUI/GMD/TEX 加载器及绘制接缝见 [格式 §14](formats/switch-arc-tex-mod-gui.md#14-原版标题运行期接缝mhgu-140arm32)。
+- **已从空 `build/` 重建**：`build/native-title-v243/generated/`（main+sdk，GAMELIB_ID `6e1647509944eb7e`）、`archive/libmhgugame.a`（425 个目标对象）和 `production/mhgugame-native.elf`（160,269,964 字节，SHA-256 `3294096f9d606b83146acefa28958bb10ab3b4ad96e5c1936afa86d3ff584155`）。生产 VitaSDK 链接 rc0，无 strong U；实际入口 `main` 通过 SDK 链接器的 ARM/Thumb veneer 调 `rt_boot_start`；不含宿主菜单/独立 CG/AVC probe 入口。参照现有 v242 历史命令重建，`references/MHGURecomp` 实盘为 `555f067`，本轮未切换参考树，生成 ID 与历史 v242 一致。
+- **资源进展**：`build/native-title-v243/native-cpu/` 有 25 条原 80 字节 key 的 MRSC v1 记录；与 ARC 的严格解压内容逐项相等（SPK 1、GUI 11、GMD 13）。原 `rGUI`/`rGUIMessage` 加载器复用原 `MtMemoryStream` ABI，不另写布局／菜单；`warning_eng` 和 `title_eng` 尚有 23 个 TEX 成员不受该桥接支持，索引保持 inactive。`movie00-media-v2/` 已生成单片 `catalog.bin` 和 `clips/`，6,780 视频 AU、10,603 音频包，索引和流 SHA 已独立核对。[重建命令](native-media.md#从原片重建单片-movie00)。旧 store 因输出父目录缺失的失败仍在 `evidence/movie00-store/`；新结果仅为媒体子树，未组装完整资源 ZIP。
+- **CG 源码链接检查点 `4f4c80e`，未上机**：原 `uMovie` 已选槽和原全屏 quad 经 `0xa6a30c` 的已验证 present 分支提交给原生 GXM。只覆盖该 YUV 分支，不在 Decoder 提交时抢先显示；同线程和同对象校验失败不提交。使用[原版 `FYUVDecoder` 常量](formats/movie-fyuvdecoder.md)。`build/native-title-v243/cg-connected-v1/` 429 对象，生产及 v64 VitaSDK 链接 rc0；符号检查确认生产 `rt_boot_start` 调用该桥、诊断不拉入该桥或 guest AOT。旧 `title-render-cg-strict-v2` 编译失败保留。新的生产 ELF 未发 VPK、未做实际画面、音画同步或首播可达验收。
+- **厂牌和菜单仍未闭合**：23 张[原 TEX](formats/title-texture-store.md)已转 GXM mip0 并与源逐块比对；原 `rTexture` 身份的加载、所有 GUI 分支的原生绘制及[标题音频](formats/title-audio-source.md)未接通。新 CG 消费者不代替这些功能，`warning_eng` 和 `title_eng` 仍 inactive。
+- **旧包不是交付**：`vpk-v1/` 中的 v243 VPK 和资源 ZIP 是上述 CG 接入前的启动构建，只有启动模块和部分准备资源；不要安装它来验收黑屏。原 Git v64 诊断实机验收与独立 v16 `movie05` 验收各守原范围，不计入原版流程。
+
+## 原记录：v184 集成与独立诊断（非当前构建指引）
 
 | 项 | 状态 |
 | --- | --- |
