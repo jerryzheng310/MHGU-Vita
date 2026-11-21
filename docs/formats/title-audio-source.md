@@ -22,3 +22,9 @@ python3 -B tools/mhxx/evidence_run.py --out "$R/evidence/title-audio-pcm-new" --
 `tools/mhxx/stage_title_audio.py` 需要宿主 `libopus.so.0`（已验证 1.6.1）；不带进 PSV。生成 70 个 `<sha256(原 80B ARC key)>.wav` 和 `bgm_title.wav`、源与输出身份清单。已逐项重读 WAV 与来源，PCM 共 19,362,656 字节，未重采样。验证脚本第一次取错 ARC 头大小、第二次错误把静音视为损坏，均保留；`title-audio-pcm-inspect-v3` 验证了静音成员的原编码。
 
 证据：`build/native-title-v243/evidence/{title-audio-source-identities,title-bgm-libopus-verify-v2,title-adpcm-original-load-v2,title-sfx-dsp-census,title-audio-pcm-stage,title-audio-pcm-inspect-v3}/`。这些 WAV 本轮只作离线产物，未进入资源包。`audout:u` 的真实 AudioOut 不表示原 bank/request/mix 已接通，不在标题流程外放这些声音冒充验收。
+
+## 原引擎音频接缝（静态）
+
+原 `main` 在 `0xdfce1c/2c/3c` 创建三个 `nn::codec::OpusDecoder`；`sdk` 软件类的 `Initialize 0x252b5e8` 经真实 `opus_decoder_init`，`DecodeInterleaved 0x252b678` 从 8 字节包头后传包给原 `opus_decode`。两条 PLT 分别 `0x28430f4 → 0x2c5535c` 与 `0x28434a8 → 0x2c55498`，由 `R_ARM_JUMP_SLOT` 确认。这里没看到这条路径依赖硬件 Opus 服务；优先保留原解码和 stream request，不以离线 WAV 替换原 BGM 状态。该静态证据不是 `bgm_title` 已经实际打开或播放。
+
+`0xdfe04c` 调原 `InitializeAudioRendererParameter`，其后写 48,000 Hz、每 renderer 帧 240 样本、182 voice、1 sink，再经过 `0xdfe088` 的配置虚调用，`0xdfe090` 查询 work size，按其真实长度和 0x1000 对齐分配后 `0xdfe0d8` 打开原 renderer。最后 wire 值不能用调用前常量外推。240 帧不是 Vita AudioOut 的 64 帧粒度；不能把每次原 5 ms 渲染步直接作为 240 帧 `sceAudioOutOutput` 块，或把事件节拍改成 1024 帧。端上 `audren:u`／`IAudioRenderer` 尚未接入，后续复用基准 `runtime/services/audio.c` 的 voice/mix 与 Update 协议，适配真实 Vita 内存、输出与事件。证据：`build/native-title-v243/evidence/{title-opus-sdk-and-audren-abi-v2,title-audio-original-config}/`。
