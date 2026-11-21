@@ -1,0 +1,16 @@
+// MHGU-Vita native title/menu/CG RGBA frame fragment stage.
+//
+// The vertex stage forwards the original per-vertex colour as TEXCOORD1.
+// The texture is a caller-owned real SceGxmTexture; this shader only samples
+// it and multiplies by the straight-alpha vertex colour.  No tint, clamp,
+// matrix or channel order is invented here.
+//
+// Compile offline with SceShaccCg 3.0, entry "main", fragment profile
+// (shacc_host.py --stage fragment).
+void main(float2 in_uv : TEXCOORD0,
+          float4 in_color : TEXCOORD1,
+          uniform sampler2D tex,
+          out float4 out_color : COLOR)
+{
+    out_color = tex2D(tex, in_uv) * in_color;
+}

@@ -162,6 +162,8 @@ NATIVE_SRCS = ('src/platform/vita/aot_memory.c', 'src/platform/vita/native_mutex
                'src/platform/vita/native_avc.c',
                'src/platform/vita/movie_video.c',
                'src/platform/vita/movie_catalog.c',
+               'src/platform/vita/title_frame.c',
+               'src/platform/vita/title_texture.c',
                'src/platform/vita/native_cpu_store.c',
                'src/runtime/sha256.c',
                'src/aot/runtime/loader.c', 'src/aot/runtime/gamelib_static.c',
@@ -176,6 +178,8 @@ NATIVE_SRCS = ('src/platform/vita/aot_memory.c', 'src/platform/vita/native_mutex
                'src/aot/hle/ngc.c',
                'src/aot/hle/vi.c',
                'src/aot/hle/movie.c',
+               'src/aot/hle/title_movie_capture.c',
+               'src/aot/hle/title_movie_present.c',
                'src/aot/hle/audio.c',
                'src/aot/hle/nvn.c',
                'src/aot/hle/lm.c',
@@ -207,6 +211,8 @@ NATIVE_STRICT = ('src/platform/vita/aot_memory.c', 'src/platform/vita/native_gxm
                  'src/platform/vita/native_avc.c',
                  'src/platform/vita/movie_video.c',
                  'src/platform/vita/movie_catalog.c',
+                 'src/platform/vita/title_frame.c',
+                 'src/platform/vita/title_texture.c',
                  'src/platform/vita/native_cpu_store.c',
                  'src/runtime/sha256.c',
                  'src/aot/runtime/loader.c',
@@ -221,6 +227,8 @@ NATIVE_STRICT = ('src/platform/vita/aot_memory.c', 'src/platform/vita/native_gxm
                  'src/aot/hle/ngc.c',
                  'src/aot/hle/vi.c',
                  'src/aot/hle/movie.c',
+                 'src/aot/hle/title_movie_capture.c',
+                 'src/aot/hle/title_movie_present.c',
                  'src/aot/hle/audio.c',
                  'src/aot/hle/nvn.c',
                  'src/aot/hle/lm.c',
@@ -266,6 +274,9 @@ RUNTIME_HEADERS = ('src/aot/include/rt.h', 'src/aot/include/kernel.h', 'src/aot/
                    'src/platform/vita/native_avc.h',
                    'src/platform/vita/movie_video.h',
                    'src/platform/vita/movie_catalog.h',
+                   'src/platform/vita/title_frame.h',
+                   'src/platform/vita/title_frame_gxp.h',
+                   'src/platform/vita/title_texture.h',
                    'src/platform/vita/native_cpu_store.h',
                    'src/runtime/sha256.h',
                    'src/platform/vita/resource_check.h',
@@ -275,7 +286,9 @@ RUNTIME_HEADERS = ('src/aot/include/rt.h', 'src/aot/include/kernel.h', 'src/aot/
                    'src/platform/vita/render_config.h',
                    'src/platform/vita/debug_ui_gxp.h',
                    'src/aot/include/boot.h',
-                   'src/aot/include/native_resources.h')
+                   'src/aot/include/native_resources.h',
+                   'src/aot/include/title_movie_capture.h',
+                   'src/aot/include/title_movie_present.h')
 
 # The link stage is not part of the archive/GID source set: it binds the accepted archive to the
 # separate production Native entry and the real VitaSDK CRT/libs.  These are the real SDK start/end

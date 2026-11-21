@@ -12,6 +12,7 @@
 #include "kernel.h"
 #include "native_resources.h"
 #include "rt.h"
+#include "title_movie_present.h"
 
 #define RT_BOOT_PATH_MAX 1024u
 #define RT_BOOT_NPDM_BYTES 0x40u
@@ -37,6 +38,28 @@ typedef struct BootState {
     bool apputil_init_succeeded;
     int apputil_init_rc;
 } BootState;
+
+/* Original uMovie FYUVDecoder YUV->RGB policy for the reviewed native CG seam.
+ * Evidence, parent-verified from
+ * build/native-title-v243/evidence/movie-shader-source-binding/stdout.bin:
+ *   0xb5b3c0  movw r0, #0x4c08
+ *   0xb5b3c4  movw r4, #0x4981
+ *   0xb5b3d0  movt r4, #0x4568
+ *   0xb5b3d8  movw r0, #0x2290
+ *   0xb5b3dc  str  r4, [r7, r0]   ; selected fragment descriptor ctx+0x2290 = 0x45684981
+ * The descriptor's low 12 bits are AppShaderPackage index 0x981 (0x981*8 = 0x4c08,
+ * the ctx+0x10 table offset); that index is FYUVDecoder and 0x3cd/0x3ce/0x3cf are
+ * its tYUVDecoderY/U/V slices.  Its literals are Y offset 16/256, chroma offset
+ * 0.5, gain 1.164, RV 1.596, GU -0.391, GV -0.813, BU 2.018.  The biases below
+ * are those literals, not a generic BT.709 guess. */
+static const float kBootTitleMovieCsc[3][4] = {
+    {1.164f, 0.0f, 1.596f,
+     -1.164f * (16.0f / 256.0f) - 1.596f * 0.5f},
+    {1.164f, -0.391f, -0.813f,
+     -1.164f * (16.0f / 256.0f) + 0.391f * 0.5f + 0.813f * 0.5f},
+    {1.164f, 2.018f, 0.0f,
+     -1.164f * (16.0f / 256.0f) - 2.018f * 0.5f},
+};
 
 static BootState g_boot = {
     .stage = RT_BOOT_IDLE,
@@ -212,6 +235,15 @@ mhgu_aot_result rt_boot_start(const RtBootPaths *paths) {
      * entry hook is either fully preflighted and installed, or boot fails closed. */
     if (!native_resources_install())
         return boot_fail_result(boot_result(MHGU_AOT_ERR_PRECONDITION, 0, 0u));
+    /* Scoped CG seam: install only the reviewed present hook and capture sink here;
+     * title_frame/GXM and the staging CDRAM block start lazily on the first
+     * verified original present, so a boot without a movie never claims them.
+     * A refused install is a real NOTREADY with this unit's last_error and leaves
+     * the original launch, audio/GUI WIP and every other boot step unchanged; no
+     * fake frame or promoted status is produced. */
+    if (!title_movie_present_install(kBootTitleMovieCsc))
+        LOG("[boot] title_movie_present NOTREADY: %s; original boot continues\n",
+            title_movie_present_last_error());
     /* No boot-time instrumentation: the fntrace windows (v204-v206) and the call profiler (v207-v213)
      * both closed their questions and are gone.  The profiler's answer, from the ObserveQ run: the top
      * callers are the SDK's mutex pair and the hid vibration mixer -- the game is waiting, not spinning --

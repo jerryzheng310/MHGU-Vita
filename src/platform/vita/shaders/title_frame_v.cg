@@ -1,0 +1,21 @@
+// MHGU-Vita native title/menu/CG frame vertex stage.
+//
+// The caller supplies vertices already transformed into final clip space:
+//   in_pos   float4 clip-space position (no matrix is applied here)
+//   in_uv    float2 original texture coordinate
+//   in_color float4 original per-vertex straight-alpha colour
+//
+// Compile offline with SceShaccCg 3.0, entry "main", vertex profile
+// (shacc_host.py --stage vertex).  This source does not include or generate a
+// GXP header; title_frame.c receives the compiled program from its caller.
+void main(float4 in_pos : POSITION,
+          float2 in_uv : TEXCOORD0,
+          float4 in_color : COLOR0,
+          out float4 out_pos : POSITION,
+          out float2 out_uv : TEXCOORD0,
+          out float4 out_color : TEXCOORD1)
+{
+    out_pos = in_pos;
+    out_uv = in_uv;
+    out_color = in_color;
+}

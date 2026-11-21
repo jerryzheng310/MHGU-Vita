@@ -1,0 +1,1517 @@
+/* title_frame.c -- native GXM frame boundary for decoded original title input.
+ *
+ * See title_frame.h for the caller contract.  This file owns only the GPU
+ * resources listed below; the caller owns the program bytes, the textures and
+ * the four vertices.  No generated GXP header, no guest hook and no decoder is
+ * referenced here.
+ *
+ * The hard edges preserved from the accepted v64 scene path:
+ *   - native_gxm owns sceGxmInitialize and the context rings; this unit only
+ *     borrows the context, exactly like gxm_scene.c.
+ *   - two colour blocks are CDRAM and 256 KiB-granular; each is a real
+ *     SceGxmColorSurface.  Only the block that is not the verified front is
+ *     ever cleared or rendered.
+ *   - depth is a real tiled S8D24 surface; the UI state is CULL_NONE, depth
+ *     func ALWAYS and depth write disabled on both faces.
+ *   - the shader patcher owns private host/UBUF/VUSSE/FUSSE blocks.  Each draw
+ *     binds its vertex/fragment program; the NV12 fragment path reserves one
+ *     fragment default uniform buffer per draw and writes the caller's three
+ *     rows.  A reserved buffer is never re-bound with Set*DefaultUniformBuffer.
+ *   - EndScene -> sceGxmFinish -> SetFrameBuf(NEXTFRAME) -> WaitSetFrameBuf ->
+ *     GetFrameBuf(IMMEDIATE) is the only present sequence.  A mismatch stops
+ *     the backend without swapping the front/back indices.
+ *
+ * This source has not been compiled or run here.  A zero return from an SDK
+ * call is never reported as a device, visual or original-flow acceptance.
+ */
+#include "title_frame.h"
+#include "native_gxm.h"
+#include "render_config.h"
+
+#include <psp2/display.h>
+#include <psp2/gxm.h>
+#include <psp2/kernel/clib.h>
+#include <psp2/kernel/sysmem.h>
+
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define TF_W TITLE_FRAME_WIDTH
+#define TF_H TITLE_FRAME_HEIGHT
+#define TF_COLOR_BYTES (TF_W * TF_H * 4u)
+/* LCD scanout needs one physically continuous varange; CDRAM allocates in
+ * 256 KiB units, so the real allocation is 0x200000 for the 0x1FE000 payload. */
+#define TF_COLOR_ALLOC_BYTES ((TF_COLOR_BYTES + 0x3FFFFu) & ~0x3FFFFu)
+#define TF_DEPTH_W ((TF_W + SCE_GXM_TILE_SIZEX - 1u) & ~(SCE_GXM_TILE_SIZEX - 1u))
+#define TF_DEPTH_H ((TF_H + SCE_GXM_TILE_SIZEY - 1u) & ~(SCE_GXM_TILE_SIZEY - 1u))
+#define TF_DEPTH_BYTES (TF_DEPTH_W * TF_DEPTH_H * 4u)
+#define TF_UBUF_BYTES 0x4000u
+#define TF_USSE_BYTES 0x10000u
+#define TF_HOST_BYTES 0x10000u
+#define TF_GEO_BYTES 0x10000u
+#define TF_VERTICES 4u
+#define TF_INDICES 6u
+#define TF_GEO_VERTEX_BYTES (TITLE_FRAME_MAX_DRAWS * TF_VERTICES * TITLE_FRAME_VERTEX_STRIDE)
+#define TF_GEO_INDEX_OFFSET TF_GEO_VERTEX_BYTES
+#define TF_GEO_INDEX_BYTES (TITLE_FRAME_MAX_DRAWS * TF_INDICES * 2u)
+#define TF_GEO_NEED (TF_GEO_INDEX_OFFSET + TF_GEO_INDEX_BYTES)
+
+
+typedef char TfVertexSizeCheck[(sizeof(TitleFrameVertex) == TITLE_FRAME_VERTEX_STRIDE) ? 1 : -1];
+typedef char TfGeoSizeCheck[(TF_GEO_NEED <= TF_GEO_BYTES) ? 1 : -1];
+
+typedef enum TfPhase {
+    TF_PHASE_EMPTY = 0,
+    TF_PHASE_READY,
+    TF_PHASE_IN_FRAME,
+    TF_PHASE_FAILED,
+    TF_PHASE_CLOSED
+} TfPhase;
+
+typedef enum TfBlockKind {
+    TF_BLK_NONE = 0,
+    TF_BLK_GXM,
+    TF_BLK_VUSSE,
+    TF_BLK_FUSSE
+} TfBlockKind;
+
+typedef struct TfBlock {
+    SceUID uid;
+    void *base;
+    SceSize bytes;
+    unsigned int usse_offset;
+    TfBlockKind kind;
+    bool owned;
+    bool mapped;
+    bool map_uncertain; /* Map/USSEMap returned nonzero; unmap is still attempted. */
+} TfBlock;
+
+typedef struct TfHostAlloc {
+    unsigned char *base;
+    size_t size;
+    size_t used;
+} TfHostAlloc;
+
+typedef struct TfState {
+    TfPhase phase;
+    bool borrowed;
+    bool retain_gpu; /* EndScene failed: GPU/driver ownership is unknown. */
+
+    SceGxmContext *ctx;
+    SceGxmShaderPatcher *patcher;
+    SceGxmRenderTarget *rt;
+    SceGxmVertexProgram *vp;
+    SceGxmFragmentProgram *fp_rgba[2]; /* [0] opaque, [1] src-alpha */
+    SceGxmFragmentProgram *fp_yuv[2];
+
+    TfBlock color[2];
+    TfBlock depth;
+    TfBlock host;
+    TfBlock ubuf;
+    TfBlock vusse;
+    TfBlock fusse;
+    TfBlock geo;
+
+    SceGxmColorSurface color_surface[2];
+    SceGxmDepthStencilSurface depth_surface;
+
+    const SceGxmProgramParameter *yuv_row[3];
+    unsigned int yuv_default_bytes;
+    unsigned int rgba_tex_index;
+    unsigned int yuv_tex_y_index;
+    unsigned int yuv_tex_uv_index;
+
+    unsigned int front;
+    unsigned int back;
+    bool front_valid;
+    bool display_published;
+    bool claim_scanout;
+    bool claim_base_valid;
+    void *claim_base; /* foreign front observed at the first Begin */
+
+    unsigned int draw_count;
+    bool clip_valid;
+    TitleFrameClip clip;
+
+    char detail[192];
+} TfState;
+
+static TfState s_tf;
+static TfHostAlloc s_host;
+
+static void tf_detail_clear(void)
+{
+    s_tf.detail[0] = '\0';
+}
+
+static void tf_detailf(const char *fmt, ...)
+{
+    va_list ap;
+
+    va_start(ap, fmt);
+    (void)sceClibVsnprintf(s_tf.detail, sizeof s_tf.detail, fmt, ap);
+    va_end(ap);
+    s_tf.detail[sizeof s_tf.detail - 1u] = '\0';
+}
+
+static void tf_detail_appendf(const char *fmt, ...)
+{
+    SceSize used = sceClibStrnlen(s_tf.detail, sizeof s_tf.detail);
+    va_list ap;
+
+    if (used >= sizeof s_tf.detail - 1u) {
+        return;
+    }
+    va_start(ap, fmt);
+    (void)sceClibVsnprintf(s_tf.detail + used, (SceSize)(sizeof s_tf.detail - used), fmt, ap);
+    va_end(ap);
+    s_tf.detail[sizeof s_tf.detail - 1u] = '\0';
+}
+
+static TitleFrameResult tf_make(TitleFrameStatus status, int native_error)
+{
+    TitleFrameResult result;
+
+    result.status = status;
+    result.native_error = native_error;
+    return result;
+}
+
+static void tf_display_queue_cb(const void *cb_data)
+{
+    (void)cb_data;
+}
+
+static int tf_block_alloc(TfBlock *block, const char *name, SceSize bytes,
+                          SceKernelMemBlockType type, int *native_error)
+{
+    SceKernelAllocMemBlockOpt opt;
+    SceUID uid;
+    int rc;
+
+    if (native_error != NULL) {
+        *native_error = 0;
+    }
+    sceClibMemset(block, 0, sizeof *block);
+    block->uid = -1;
+    sceClibMemset(&opt, 0, sizeof opt);
+    opt.size = (SceSize)sizeof opt;
+    uid = sceKernelAllocMemBlock(name, type, bytes, &opt);
+    if (uid < 0) {
+        if (native_error != NULL) {
+            *native_error = uid;
+        }
+        tf_detailf("alloc %s type=0x%08x bytes=%u rc=0x%08x", name, (unsigned)type,
+                   (unsigned)bytes, (unsigned)uid);
+        return -1;
+    }
+    block->uid = uid;
+    block->bytes = bytes;
+    block->owned = true;
+    rc = sceKernelGetMemBlockBase(uid, &block->base);
+    if (rc != 0 || block->base == NULL) {
+        if (native_error != NULL) {
+            *native_error = rc;
+        }
+        tf_detailf("getbase %s uid=%d rc=0x%08x base=%08x", name, (int)uid,
+                   (unsigned)rc, (unsigned)(uintptr_t)block->base);
+        return -1;
+    }
+    return 0;
+}
+
+static int tf_block_map(TfBlock *block, const char *name, SceGxmMemoryAttribFlags attrib,
+                        TfBlockKind kind)
+{
+    int rc;
+
+    block->kind = kind;
+    rc = sceGxmMapMemory(block->base, block->bytes, attrib);
+    if (rc != 0) {
+        block->map_uncertain = true;
+        tf_detailf("map %s base=%08x bytes=%u rc=0x%08x", name,
+                   (unsigned)(uintptr_t)block->base, (unsigned)block->bytes,
+                   (unsigned)rc);
+        return rc;
+    }
+    block->mapped = true;
+    block->map_uncertain = false;
+    return 0;
+}
+
+static int tf_block_map_usse(TfBlock *block, const char *name, bool vertex_stage)
+{
+    int rc;
+
+    block->kind = vertex_stage ? TF_BLK_VUSSE : TF_BLK_FUSSE;
+    rc = vertex_stage
+             ? sceGxmMapVertexUsseMemory(block->base, block->bytes, &block->usse_offset)
+             : sceGxmMapFragmentUsseMemory(block->base, block->bytes, &block->usse_offset);
+    if (rc != 0) {
+        block->map_uncertain = true;
+        tf_detailf("map-usse %s base=%08x bytes=%u rc=0x%08x", name,
+                   (unsigned)(uintptr_t)block->base, (unsigned)block->bytes,
+                   (unsigned)rc);
+        return rc;
+    }
+    block->mapped = true;
+    block->map_uncertain = false;
+    return 0;
+}
+
+static bool tf_block_release(TfBlock *block, const char *name, int *first_error)
+{
+    int rc;
+
+    if (!block->owned) {
+        return true;
+    }
+    if (block->mapped || block->map_uncertain) {
+        if (block->kind == TF_BLK_VUSSE) {
+            rc = sceGxmUnmapVertexUsseMemory(block->base);
+        } else if (block->kind == TF_BLK_FUSSE) {
+            rc = sceGxmUnmapFragmentUsseMemory(block->base);
+        } else {
+            rc = sceGxmUnmapMemory(block->base);
+        }
+        if (rc != 0) {
+            if (*first_error == 0) {
+                *first_error = rc;
+            }
+            tf_detail_appendf(" %s unmap rc=0x%08x", name, (unsigned)rc);
+            return false;
+        }
+        block->mapped = false;
+        block->map_uncertain = false;
+        block->kind = TF_BLK_NONE;
+    }
+    if (block->uid >= 0) {
+        rc = sceKernelFreeMemBlock(block->uid);
+        if (rc != 0) {
+            if (*first_error == 0) {
+                *first_error = rc;
+            }
+            tf_detail_appendf(" %s free uid=%d rc=0x%08x", name, (int)block->uid,
+                              (unsigned)rc);
+            return false;
+        }
+        block->owned = false;
+        block->uid = -1;
+        block->base = NULL;
+        block->bytes = 0;
+    }
+    return true;
+}
+
+static void *tf_host_alloc(void *user, SceSize size)
+{
+    TfHostAlloc *host = (TfHostAlloc *)user;
+    size_t aligned;
+
+    if (host->base == NULL) {
+        return NULL;
+    }
+    aligned = (host->used + 15u) & ~(size_t)15u;
+    if (aligned + size > host->size) {
+        return NULL;
+    }
+    host->used = aligned + size;
+    return host->base + aligned;
+}
+
+static void tf_host_free(void *user, void *mem)
+{
+    (void)user;
+    (void)mem;
+}
+
+static int tf_get_current(SceDisplayFrameBuf *current)
+{
+    sceClibMemset(current, 0, sizeof *current);
+    current->size = (SceSize)sizeof *current;
+    return sceDisplayGetFrameBuf(current, SCE_DISPLAY_SETBUF_IMMEDIATE);
+}
+
+static bool tf_is_our_base(const void *base)
+{
+    return base != NULL &&
+           (base == s_tf.color[0].base || base == s_tf.color[1].base);
+}
+
+static TitleFrameResult tf_abort_scene(TitleFrameStatus status, int native_error,
+                                       const char *fmt, ...)
+{
+    va_list ap;
+
+    va_start(ap, fmt);
+    (void)sceClibVsnprintf(s_tf.detail, sizeof s_tf.detail, fmt, ap);
+    va_end(ap);
+    s_tf.detail[sizeof s_tf.detail - 1u] = '\0';
+
+    if (s_tf.phase == TF_PHASE_IN_FRAME && s_tf.ctx != NULL) {
+        int end_rc = sceGxmEndScene(s_tf.ctx, NULL, NULL);
+
+        if (end_rc != 0) {
+            s_tf.retain_gpu = true;
+            tf_detail_appendf(" end-scene rc=0x%08x", (unsigned)end_rc);
+        }
+        sceGxmFinish(s_tf.ctx);
+    }
+    s_tf.phase = TF_PHASE_FAILED;
+    return tf_make(status, native_error);
+}
+
+static bool tf_clip_valid(const TitleFrameClip *clip)
+{
+    return clip->x0 < clip->x1 && clip->y0 < clip->y1 &&
+           clip->x1 <= TF_W && clip->y1 <= TF_H;
+}
+
+static void tf_apply_clip(const TitleFrameClip *clip)
+{
+    if (s_tf.clip_valid &&
+        s_tf.clip.x0 == clip->x0 && s_tf.clip.y0 == clip->y0 &&
+        s_tf.clip.x1 == clip->x1 && s_tf.clip.y1 == clip->y1) {
+        return;
+    }
+    /* The SDK header documents INSIDE as "clip tiles outside the region".
+     * GXM's xMax/yMax are inclusive (the default-region helper maps xMax to the
+     * last pixel), so the caller's exclusive x1/y1 become x1-1/y1-1 here. */
+    sceGxmSetRegionClip(s_tf.ctx, SCE_GXM_REGION_CLIP_INSIDE,
+                        clip->x0, clip->y0, clip->x1 - 1u, clip->y1 - 1u);
+    s_tf.clip = *clip;
+    s_tf.clip_valid = true;
+}
+
+static bool tf_y_format_ok(const SceGxmTexture *texture)
+{
+    SceGxmTextureFormat format = sceGxmTextureGetFormat(texture);
+
+    /* All four put the stored U8 byte in .x; the canonical NV12 Y descriptor is
+     * SCE_GXM_TEXTURE_FORMAT_U8_R.  A format whose .x is constant (000R/111R)
+     * is refused instead of sampling a fabricated 0/1. */
+    return format == SCE_GXM_TEXTURE_FORMAT_U8_R ||
+           format == SCE_GXM_TEXTURE_FORMAT_U8_RRRR ||
+           format == SCE_GXM_TEXTURE_FORMAT_U8_R000 ||
+           format == SCE_GXM_TEXTURE_FORMAT_U8_R111;
+}
+
+static bool tf_uv_format_ok(const SceGxmTexture *texture)
+{
+    SceGxmTextureFormat format = sceGxmTextureGetFormat(texture);
+
+    /* All four present the two stored bytes in .x/.y (GR and GRRR keep the
+     * memory order; RGGG swaps it; GRGR also keeps .x/.y).  The 00GR/00RG
+     * formats put constants in .x/.y and are refused. */
+    return format == SCE_GXM_TEXTURE_FORMAT_U8U8_GR ||
+           format == SCE_GXM_TEXTURE_FORMAT_U8U8_GRRR ||
+           format == SCE_GXM_TEXTURE_FORMAT_U8U8_RGGG ||
+           format == SCE_GXM_TEXTURE_FORMAT_U8U8_GRGR;
+}
+
+static bool tf_find_attribute(const SceGxmProgram *program, const char *name,
+                              unsigned int components, unsigned int *reg)
+{
+    const SceGxmProgramParameter *parameter =
+        sceGxmProgramFindParameterByName(program, name);
+
+    if (parameter == NULL) {
+        tf_detailf("vertex program has no %s", name);
+        return false;
+    }
+    if (sceGxmProgramParameterGetCategory(parameter) != SCE_GXM_PARAMETER_CATEGORY_ATTRIBUTE ||
+        sceGxmProgramParameterGetType(parameter) != SCE_GXM_PARAMETER_TYPE_F32 ||
+        sceGxmProgramParameterGetComponentCount(parameter) != components) {
+        tf_detailf("vertex parameter %s is not F32 x %u", name, components);
+        return false;
+    }
+    *reg = sceGxmProgramParameterGetResourceIndex(parameter);
+    if (*reg >= SCE_GXM_MAX_VERTEX_ATTRIBUTES) {
+        tf_detailf("vertex parameter %s resource=%u exceeds %u", name, *reg,
+                   (unsigned)SCE_GXM_MAX_VERTEX_ATTRIBUTES);
+        return false;
+    }
+    return true;
+}
+
+static bool tf_find_sampler(const SceGxmProgram *program, const char *name,
+                            unsigned int *index)
+{
+    const SceGxmProgramParameter *parameter =
+        sceGxmProgramFindParameterByName(program, name);
+    unsigned int resource;
+
+    if (parameter == NULL) {
+        tf_detailf("fragment program has no %s", name);
+        return false;
+    }
+    if (sceGxmProgramParameterGetCategory(parameter) != SCE_GXM_PARAMETER_CATEGORY_SAMPLER) {
+        tf_detailf("fragment parameter %s is not a sampler", name);
+        return false;
+    }
+    resource = sceGxmProgramParameterGetResourceIndex(parameter);
+    if (resource >= SCE_GXM_MAX_TEXTURE_UNITS) {
+        tf_detailf("fragment sampler %s resource=%u exceeds %u", name, resource,
+                   (unsigned)SCE_GXM_MAX_TEXTURE_UNITS);
+        return false;
+    }
+    *index = resource;
+    return true;
+}
+
+static bool tf_find_uniform_row(const SceGxmProgram *program, const char *name,
+                                const SceGxmProgramParameter **out)
+{
+    const SceGxmProgramParameter *parameter =
+        sceGxmProgramFindParameterByName(program, name);
+
+    if (parameter == NULL) {
+        tf_detailf("fragment program has no %s", name);
+        return false;
+    }
+    if (sceGxmProgramParameterGetCategory(parameter) != SCE_GXM_PARAMETER_CATEGORY_UNIFORM ||
+        sceGxmProgramParameterGetType(parameter) != SCE_GXM_PARAMETER_TYPE_F32 ||
+        sceGxmProgramParameterGetComponentCount(parameter) != 4u) {
+        tf_detailf("fragment uniform %s is not a float4", name);
+        return false;
+    }
+    *out = parameter;
+    return true;
+}
+
+static void tf_init_geometry_indices(void)
+{
+    static const unsigned short pattern[TF_INDICES] = {0u, 1u, 2u, 0u, 2u, 3u};
+    unsigned char *base = (unsigned char *)s_tf.geo.base;
+    unsigned int i;
+
+    for (i = 0u; i < TITLE_FRAME_MAX_DRAWS; i++) {
+        sceClibMemcpy(base + TF_GEO_INDEX_OFFSET + i * (TF_INDICES * 2u),
+                      pattern, TF_INDICES * 2u);
+    }
+}
+
+static TitleFrameResult tf_programs_init(const TitleFrameConfig *config)
+{
+    SceGxmShaderPatcherId vs_id = NULL;
+    SceGxmShaderPatcherId rgba_id = NULL;
+    SceGxmShaderPatcherId yuv_id = NULL;
+    SceGxmVertexAttribute attrs[3];
+    SceGxmVertexStream stream;
+    SceGxmBlendInfo opaque;
+    SceGxmBlendInfo src_alpha;
+    unsigned int pos_reg;
+    unsigned int uv_reg;
+    unsigned int color_reg;
+    unsigned int vs_default;
+    unsigned int rgba_default;
+    unsigned int yuv_default;
+    int rc;
+
+    /* Validate the raw GXP bytes before any parameter-table walk. */
+    rc = sceGxmProgramCheck(config->vertex_program);
+    if (rc != 0) {
+        tf_detailf("program check vertex rc=0x%08x", (unsigned)rc);
+        return tf_make(TITLE_FRAME_GXM, rc);
+    }
+    rc = sceGxmProgramCheck(config->rgba_fragment_program);
+    if (rc != 0) {
+        tf_detailf("program check rgba rc=0x%08x", (unsigned)rc);
+        return tf_make(TITLE_FRAME_GXM, rc);
+    }
+    rc = sceGxmProgramCheck(config->yuv_fragment_program);
+    if (rc != 0) {
+        tf_detailf("program check yuv rc=0x%08x", (unsigned)rc);
+        return tf_make(TITLE_FRAME_GXM, rc);
+    }
+    if (sceGxmProgramGetType(config->vertex_program) != SCE_GXM_VERTEX_PROGRAM ||
+        sceGxmProgramGetType(config->rgba_fragment_program) != SCE_GXM_FRAGMENT_PROGRAM ||
+        sceGxmProgramGetType(config->yuv_fragment_program) != SCE_GXM_FRAGMENT_PROGRAM) {
+        tf_detailf("program stage mismatch (want vertex, fragment, fragment)");
+        return tf_make(TITLE_FRAME_UNSUPPORTED, 0);
+    }
+
+    vs_default = sceGxmProgramGetDefaultUniformBufferSize(config->vertex_program);
+    rgba_default = sceGxmProgramGetDefaultUniformBufferSize(config->rgba_fragment_program);
+    yuv_default = sceGxmProgramGetDefaultUniformBufferSize(config->yuv_fragment_program);
+    if (vs_default != 0u) {
+        tf_detailf("vertex shader has an unexpected default uniform block (%u bytes)",
+                   vs_default);
+        return tf_make(TITLE_FRAME_UNSUPPORTED, 0);
+    }
+    if (rgba_default != 0u) {
+        tf_detailf("RGBA fragment shader has an unexpected default uniform block (%u bytes)",
+                   rgba_default);
+        return tf_make(TITLE_FRAME_UNSUPPORTED, 0);
+    }
+    if (yuv_default < 3u * 4u * (unsigned int)sizeof(float)) {
+        tf_detailf("YUV fragment default uniform block is %u bytes, need at least %u",
+                   yuv_default, (unsigned)(3u * 4u * sizeof(float)));
+        return tf_make(TITLE_FRAME_UNSUPPORTED, 0);
+    }
+    s_tf.yuv_default_bytes = yuv_default;
+
+    /* The generated title_frame_v GXP reflects in_uv as ATTRIBUTE/F32 with 4
+     * components (reg PA4) although the .cg source declares float2.  Evidence:
+     * build/native-title-v243/evidence/title-frame-gxp-reflection/stdout.bin
+     * ("in_uv", category 0, F32, 4 components, reg 4).  Only this gate accepts
+     * that exact reflected width; the active buffer stream keeps 2 components at
+     * offset 16 (attrs[1] below) and every other check is unchanged. */
+    if (!tf_find_attribute(config->vertex_program, "in_pos", 4u, &pos_reg) ||
+        !tf_find_attribute(config->vertex_program, "in_uv", 4u, &uv_reg) ||
+        !tf_find_attribute(config->vertex_program, "in_color", 4u, &color_reg)) {
+        return tf_make(TITLE_FRAME_UNSUPPORTED, 0);
+    }
+    if (!tf_find_sampler(config->rgba_fragment_program, "tex", &s_tf.rgba_tex_index) ||
+        !tf_find_sampler(config->yuv_fragment_program, "tex_y", &s_tf.yuv_tex_y_index) ||
+        !tf_find_sampler(config->yuv_fragment_program, "tex_uv", &s_tf.yuv_tex_uv_index) ||
+        !tf_find_uniform_row(config->yuv_fragment_program, "yuv_row0", &s_tf.yuv_row[0]) ||
+        !tf_find_uniform_row(config->yuv_fragment_program, "yuv_row1", &s_tf.yuv_row[1]) ||
+        !tf_find_uniform_row(config->yuv_fragment_program, "yuv_row2", &s_tf.yuv_row[2])) {
+        return tf_make(TITLE_FRAME_UNSUPPORTED, 0);
+    }
+    if (s_tf.yuv_tex_y_index == s_tf.yuv_tex_uv_index) {
+        tf_detailf("YUV samplers share texture resource %u", s_tf.yuv_tex_y_index);
+        return tf_make(TITLE_FRAME_UNSUPPORTED, 0);
+    }
+
+    rc = sceGxmShaderPatcherRegisterProgram(s_tf.patcher, config->vertex_program, &vs_id);
+    if (rc != 0) {
+        tf_detailf("register vertex rc=0x%08x", (unsigned)rc);
+        return tf_make(TITLE_FRAME_GXM, rc);
+    }
+    if (vs_id == NULL) {
+        tf_detailf("register vertex rc=0 id=NULL (local refusal)");
+        return tf_make(TITLE_FRAME_LOCAL, 0);
+    }
+    rc = sceGxmShaderPatcherRegisterProgram(s_tf.patcher, config->rgba_fragment_program,
+                                            &rgba_id);
+    if (rc != 0) {
+        tf_detailf("register rgba rc=0x%08x", (unsigned)rc);
+        return tf_make(TITLE_FRAME_GXM, rc);
+    }
+    if (rgba_id == NULL) {
+        tf_detailf("register rgba rc=0 id=NULL (local refusal)");
+        return tf_make(TITLE_FRAME_LOCAL, 0);
+    }
+    rc = sceGxmShaderPatcherRegisterProgram(s_tf.patcher, config->yuv_fragment_program,
+                                            &yuv_id);
+    if (rc != 0) {
+        tf_detailf("register yuv rc=0x%08x", (unsigned)rc);
+        return tf_make(TITLE_FRAME_GXM, rc);
+    }
+    if (yuv_id == NULL) {
+        tf_detailf("register yuv rc=0 id=NULL (local refusal)");
+        return tf_make(TITLE_FRAME_LOCAL, 0);
+    }
+
+    sceClibMemset(attrs, 0, sizeof attrs);
+    attrs[0].streamIndex = 0u;
+    attrs[0].offset = 0u;
+    attrs[0].format = SCE_GXM_ATTRIBUTE_FORMAT_F32;
+    attrs[0].componentCount = 4u;
+    attrs[0].regIndex = (uint16_t)pos_reg;
+    attrs[1].streamIndex = 0u;
+    attrs[1].offset = 16u;
+    attrs[1].format = SCE_GXM_ATTRIBUTE_FORMAT_F32;
+    attrs[1].componentCount = 2u;
+    attrs[1].regIndex = (uint16_t)uv_reg;
+    attrs[2].streamIndex = 0u;
+    attrs[2].offset = 24u;
+    attrs[2].format = SCE_GXM_ATTRIBUTE_FORMAT_F32;
+    attrs[2].componentCount = 4u;
+    attrs[2].regIndex = (uint16_t)color_reg;
+    stream.stride = TITLE_FRAME_VERTEX_STRIDE;
+    stream.indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
+    rc = sceGxmShaderPatcherCreateVertexProgram(s_tf.patcher, vs_id, attrs, 3u, &stream, 1u,
+                                                &s_tf.vp);
+    if (rc != 0) {
+        tf_detailf("create vertex program rc=0x%08x", (unsigned)rc);
+        return tf_make(TITLE_FRAME_GXM, rc);
+    }
+    if (s_tf.vp == NULL) {
+        tf_detailf("create vertex program rc=0 ptr=NULL (local refusal)");
+        return tf_make(TITLE_FRAME_LOCAL, 0);
+    }
+
+    sceClibMemset(&opaque, 0, sizeof opaque);
+    opaque.colorMask = SCE_GXM_COLOR_MASK_ALL;
+    opaque.colorFunc = SCE_GXM_BLEND_FUNC_NONE;
+    opaque.alphaFunc = SCE_GXM_BLEND_FUNC_NONE;
+    opaque.colorSrc = SCE_GXM_BLEND_FACTOR_ZERO;
+    opaque.colorDst = SCE_GXM_BLEND_FACTOR_ZERO;
+    opaque.alphaSrc = SCE_GXM_BLEND_FACTOR_ZERO;
+    opaque.alphaDst = SCE_GXM_BLEND_FACTOR_ZERO;
+
+    sceClibMemset(&src_alpha, 0, sizeof src_alpha);
+    src_alpha.colorMask = SCE_GXM_COLOR_MASK_ALL;
+    src_alpha.colorFunc = SCE_GXM_BLEND_FUNC_ADD;
+    src_alpha.alphaFunc = SCE_GXM_BLEND_FUNC_ADD;
+    src_alpha.colorSrc = SCE_GXM_BLEND_FACTOR_SRC_ALPHA;
+    src_alpha.colorDst = SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    src_alpha.alphaSrc = SCE_GXM_BLEND_FACTOR_ONE;
+    src_alpha.alphaDst = SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+
+    rc = sceGxmShaderPatcherCreateFragmentProgram(
+        s_tf.patcher, rgba_id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, MHGU_RENDER_MSAA,
+        &opaque, sceGxmVertexProgramGetProgram(s_tf.vp), &s_tf.fp_rgba[0]);
+    if (rc != 0) {
+        tf_detailf("create rgba opaque rc=0x%08x", (unsigned)rc);
+        return tf_make(TITLE_FRAME_GXM, rc);
+    }
+    if (s_tf.fp_rgba[0] == NULL) {
+        tf_detailf("create rgba opaque rc=0 ptr=NULL (local refusal)");
+        return tf_make(TITLE_FRAME_LOCAL, 0);
+    }
+    rc = sceGxmShaderPatcherCreateFragmentProgram(
+        s_tf.patcher, rgba_id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, MHGU_RENDER_MSAA,
+        &src_alpha, sceGxmVertexProgramGetProgram(s_tf.vp), &s_tf.fp_rgba[1]);
+    if (rc != 0) {
+        tf_detailf("create rgba src-alpha rc=0x%08x", (unsigned)rc);
+        return tf_make(TITLE_FRAME_GXM, rc);
+    }
+    if (s_tf.fp_rgba[1] == NULL) {
+        tf_detailf("create rgba src-alpha rc=0 ptr=NULL (local refusal)");
+        return tf_make(TITLE_FRAME_LOCAL, 0);
+    }
+    rc = sceGxmShaderPatcherCreateFragmentProgram(
+        s_tf.patcher, yuv_id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, MHGU_RENDER_MSAA,
+        &opaque, sceGxmVertexProgramGetProgram(s_tf.vp), &s_tf.fp_yuv[0]);
+    if (rc != 0) {
+        tf_detailf("create yuv opaque rc=0x%08x", (unsigned)rc);
+        return tf_make(TITLE_FRAME_GXM, rc);
+    }
+    if (s_tf.fp_yuv[0] == NULL) {
+        tf_detailf("create yuv opaque rc=0 ptr=NULL (local refusal)");
+        return tf_make(TITLE_FRAME_LOCAL, 0);
+    }
+    rc = sceGxmShaderPatcherCreateFragmentProgram(
+        s_tf.patcher, yuv_id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, MHGU_RENDER_MSAA,
+        &src_alpha, sceGxmVertexProgramGetProgram(s_tf.vp), &s_tf.fp_yuv[1]);
+    if (rc != 0) {
+        tf_detailf("create yuv src-alpha rc=0x%08x", (unsigned)rc);
+        return tf_make(TITLE_FRAME_GXM, rc);
+    }
+    if (s_tf.fp_yuv[1] == NULL) {
+        tf_detailf("create yuv src-alpha rc=0 ptr=NULL (local refusal)");
+        return tf_make(TITLE_FRAME_LOCAL, 0);
+    }
+
+    /* Re-read the default block size from the patched RGBA/YUV programs.  The
+     * RGBA path has no uniforms; the YUV path needs at least its three rows.
+     * This catches a patcher layout that differs from the registered GXP. */
+    if (sceGxmProgramGetDefaultUniformBufferSize(sceGxmFragmentProgramGetProgram(s_tf.fp_rgba[0])) != 0u) {
+        tf_detailf("patched RGBA program gained a default uniform block");
+        return tf_make(TITLE_FRAME_UNSUPPORTED, 0);
+    }
+    {
+        unsigned int patched_yuv_default =
+            sceGxmProgramGetDefaultUniformBufferSize(
+                sceGxmFragmentProgramGetProgram(s_tf.fp_yuv[0]));
+
+        if (patched_yuv_default < 3u * 4u * (unsigned int)sizeof(float)) {
+            tf_detailf("patched YUV default block is %u bytes, need at least %u",
+                       patched_yuv_default, (unsigned)(3u * 4u * sizeof(float)));
+            return tf_make(TITLE_FRAME_UNSUPPORTED, 0);
+        }
+        s_tf.yuv_default_bytes = patched_yuv_default;
+    }
+
+    return tf_make(TITLE_FRAME_OK, 0);
+}
+
+TitleFrameResult title_frame_init(const TitleFrameConfig *config)
+{
+    NgxConfig ngx;
+    mhgu_aot_result nr;
+    SceGxmShaderPatcherParams pp;
+    SceGxmRenderTargetParams rt;
+    int rc;
+    unsigned int i;
+
+    if (s_tf.phase != TF_PHASE_EMPTY && s_tf.phase != TF_PHASE_CLOSED) {
+        tf_detail_clear();
+        tf_detailf("init while phase=%d", (int)s_tf.phase);
+        return tf_make(TITLE_FRAME_STATE, 0);
+    }
+    sceClibMemset(&s_tf, 0, sizeof s_tf);
+    sceClibMemset(&s_host, 0, sizeof s_host);
+    s_tf.phase = TF_PHASE_FAILED; /* provisional: every early return is stopped */
+    tf_detail_clear();
+
+    if (config == NULL) {
+        tf_detailf("config is NULL");
+        return tf_make(TITLE_FRAME_INVALID, 0);
+    }
+    if (config->vertex_program == NULL || config->rgba_fragment_program == NULL ||
+        config->yuv_fragment_program == NULL) {
+        tf_detailf("one or more program pointers are NULL");
+        return tf_make(TITLE_FRAME_INVALID, 0);
+    }
+    if ((((uintptr_t)config->vertex_program) & 3u) != 0u ||
+        (((uintptr_t)config->rgba_fragment_program) & 3u) != 0u ||
+        (((uintptr_t)config->yuv_fragment_program) & 3u) != 0u) {
+        tf_detailf("a GXP pointer is not 4-byte aligned");
+        return tf_make(TITLE_FRAME_INVALID, 0);
+    }
+    s_tf.claim_scanout = config->claim_scanout;
+
+    /* 1. The provider owns sceGxmInitialize and the context rings.  ALREADY is
+     * accepted only as provider-owned; borrow_begin remains the real gate. */
+    sceClibMemset(&ngx, 0, sizeof ngx);
+    ngx.init.flags = (unsigned int)SCE_GXM_INITIALIZE_FLAG_DEFAULT;
+    ngx.init.displayQueueMaxPendingCount = 2u;
+    ngx.init.displayQueueCallback = tf_display_queue_cb;
+    ngx.init.displayQueueCallbackDataSize = sizeof(void *);
+    ngx.init.parameterBufferSize = 0x100000;
+    ngx.blocks[NGX_BLOCK_HOST].bytes = 0x1000u;
+    ngx.blocks[NGX_BLOCK_HOST].type = SCE_KERNEL_MEMBLOCK_TYPE_USER_RW;
+    ngx.blocks[NGX_BLOCK_VDM].bytes = SCE_GXM_DEFAULT_VDM_RING_BUFFER_SIZE;
+    ngx.blocks[NGX_BLOCK_VDM].type = SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE;
+    ngx.blocks[NGX_BLOCK_VERTEX].bytes = SCE_GXM_DEFAULT_VERTEX_RING_BUFFER_SIZE;
+    ngx.blocks[NGX_BLOCK_VERTEX].type = SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE;
+    ngx.blocks[NGX_BLOCK_FRAGMENT].bytes = SCE_GXM_DEFAULT_FRAGMENT_RING_BUFFER_SIZE;
+    ngx.blocks[NGX_BLOCK_FRAGMENT].type = SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE;
+    ngx.blocks[NGX_BLOCK_USSE].bytes = SCE_GXM_DEFAULT_FRAGMENT_USSE_RING_BUFFER_SIZE;
+    ngx.blocks[NGX_BLOCK_USSE].type = SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE;
+    for (i = 0u; i < 3u; i++) {
+        ngx.attrs[i] = (SceGxmMemoryAttribFlags)(SCE_GXM_MEMORY_ATTRIB_READ |
+                                                 SCE_GXM_MEMORY_ATTRIB_WRITE);
+    }
+    nr = ngx_start(&ngx);
+    if (nr.status != MHGU_AOT_OK && nr.status != MHGU_AOT_ERR_ALREADY) {
+        tf_detailf("ngx_start status=%d rc=0x%08x", (int)nr.status,
+                   (unsigned)nr.platform_error);
+        return tf_make(nr.platform_error != 0 ? TITLE_FRAME_GXM : TITLE_FRAME_STATE,
+                       nr.platform_error);
+    }
+    nr = ngx_borrow_begin(&s_tf.ctx);
+    if (nr.status != MHGU_AOT_OK || s_tf.ctx == NULL) {
+        if (nr.status == MHGU_AOT_OK && s_tf.ctx == NULL) {
+            /* Provider contract says OK writes a real context.  If it did not,
+             * release the borrow it just granted instead of leaking the pin. */
+            (void)ngx_borrow_end();
+        }
+        tf_detailf("ngx_borrow_begin status=%d rc=0x%08x ctx=%d", (int)nr.status,
+                   (unsigned)nr.platform_error, s_tf.ctx != NULL);
+        return tf_make(nr.platform_error != 0 ? TITLE_FRAME_GXM : TITLE_FRAME_STATE,
+                       nr.platform_error);
+    }
+    s_tf.borrowed = true;
+
+    /* 2. Two CDRAM scanouts and a real tiled depth surface.  Only the back
+     * colour is ever cleared/rendered; the front is whatever was latched. */
+    if (tf_block_alloc(&s_tf.color[0], "tf_color0", (SceSize)TF_COLOR_ALLOC_BYTES,
+                       SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, &rc) != 0) {
+        return tf_make(TITLE_FRAME_ALLOC, rc);
+    }
+    rc = tf_block_map(&s_tf.color[0], "color0",
+                      (SceGxmMemoryAttribFlags)(SCE_GXM_MEMORY_ATTRIB_READ |
+                                                SCE_GXM_MEMORY_ATTRIB_WRITE),
+                      TF_BLK_GXM);
+    if (rc != 0) {
+        return tf_make(TITLE_FRAME_GXM, rc);
+    }
+    if (tf_block_alloc(&s_tf.color[1], "tf_color1", (SceSize)TF_COLOR_ALLOC_BYTES,
+                       SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, &rc) != 0) {
+        return tf_make(TITLE_FRAME_ALLOC, rc);
+    }
+    rc = tf_block_map(&s_tf.color[1], "color1",
+                      (SceGxmMemoryAttribFlags)(SCE_GXM_MEMORY_ATTRIB_READ |
+                                                SCE_GXM_MEMORY_ATTRIB_WRITE),
+                      TF_BLK_GXM);
+    if (rc != 0) {
+        return tf_make(TITLE_FRAME_GXM, rc);
+    }
+    if (tf_block_alloc(&s_tf.depth, "tf_depth", (SceSize)TF_DEPTH_BYTES,
+                       SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, &rc) != 0) {
+        return tf_make(TITLE_FRAME_ALLOC, rc);
+    }
+    rc = tf_block_map(&s_tf.depth, "depth",
+                      (SceGxmMemoryAttribFlags)(SCE_GXM_MEMORY_ATTRIB_READ |
+                                                SCE_GXM_MEMORY_ATTRIB_WRITE),
+                      TF_BLK_GXM);
+    if (rc != 0) {
+        return tf_make(TITLE_FRAME_GXM, rc);
+    }
+    if (tf_block_alloc(&s_tf.geo, "tf_geo", (SceSize)TF_GEO_BYTES,
+                       SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, &rc) != 0) {
+        return tf_make(TITLE_FRAME_ALLOC, rc);
+    }
+    rc = tf_block_map(&s_tf.geo, "geometry",
+                      (SceGxmMemoryAttribFlags)SCE_GXM_MEMORY_ATTRIB_READ, TF_BLK_GXM);
+    if (rc != 0) {
+        return tf_make(TITLE_FRAME_GXM, rc);
+    }
+    tf_init_geometry_indices();
+
+    if (tf_block_alloc(&s_tf.ubuf, "tf_ubuf", (SceSize)TF_UBUF_BYTES,
+                       SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, &rc) != 0) {
+        return tf_make(TITLE_FRAME_ALLOC, rc);
+    }
+    rc = tf_block_map(&s_tf.ubuf, "ubuf",
+                      (SceGxmMemoryAttribFlags)SCE_GXM_MEMORY_ATTRIB_READ, TF_BLK_GXM);
+    if (rc != 0) {
+        return tf_make(TITLE_FRAME_GXM, rc);
+    }
+    if (tf_block_alloc(&s_tf.vusse, "tf_vusse", (SceSize)TF_USSE_BYTES,
+                       SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, &rc) != 0) {
+        return tf_make(TITLE_FRAME_ALLOC, rc);
+    }
+    rc = tf_block_map_usse(&s_tf.vusse, "vusse", true);
+    if (rc != 0) {
+        return tf_make(TITLE_FRAME_GXM, rc);
+    }
+    if (tf_block_alloc(&s_tf.fusse, "tf_fusse", (SceSize)TF_USSE_BYTES,
+                       SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, &rc) != 0) {
+        return tf_make(TITLE_FRAME_ALLOC, rc);
+    }
+    rc = tf_block_map_usse(&s_tf.fusse, "fusse", false);
+    if (rc != 0) {
+        return tf_make(TITLE_FRAME_GXM, rc);
+    }
+    if (tf_block_alloc(&s_tf.host, "tf_host", (SceSize)TF_HOST_BYTES,
+                       SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, &rc) != 0) {
+        return tf_make(TITLE_FRAME_ALLOC, rc);
+    }
+    s_host.base = (unsigned char *)s_tf.host.base;
+    s_host.size = s_tf.host.bytes;
+    s_host.used = 0u;
+
+    for (i = 0u; i < 2u; i++) {
+        rc = sceGxmColorSurfaceInit(&s_tf.color_surface[i], SCE_GXM_COLOR_FORMAT_A8B8G8R8,
+                                    SCE_GXM_COLOR_SURFACE_LINEAR,
+                                    SCE_GXM_COLOR_SURFACE_SCALE_NONE,
+                                    SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, TF_W, TF_H, TF_W,
+                                    s_tf.color[i].base);
+        if (rc != 0) {
+            tf_detailf("color surface %u rc=0x%08x", i, (unsigned)rc);
+            return tf_make(TITLE_FRAME_GXM, rc);
+        }
+        if (sceGxmColorSurfaceGetData(&s_tf.color_surface[i]) != s_tf.color[i].base ||
+            sceGxmColorSurfaceGetStrideInPixels(&s_tf.color_surface[i]) != TF_W) {
+            tf_detailf("color surface %u data/stride mismatch (local guard)", i);
+            return tf_make(TITLE_FRAME_LOCAL, 0);
+        }
+    }
+    rc = sceGxmDepthStencilSurfaceInit(&s_tf.depth_surface, SCE_GXM_DEPTH_STENCIL_FORMAT_S8D24,
+                                       SCE_GXM_DEPTH_STENCIL_SURFACE_TILED, TF_DEPTH_W,
+                                       s_tf.depth.base, NULL);
+    if (rc != 0) {
+        tf_detailf("depth surface rc=0x%08x", (unsigned)rc);
+        return tf_make(TITLE_FRAME_GXM, rc);
+    }
+    sceGxmDepthStencilSurfaceSetBackgroundDepth(&s_tf.depth_surface, 1.0f);
+    sceGxmDepthStencilSurfaceSetForceLoadMode(&s_tf.depth_surface,
+                                              SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_DISABLED);
+
+    sceClibMemset(&rt, 0, sizeof rt);
+    rt.width = (uint16_t)TF_W;
+    rt.height = (uint16_t)TF_H;
+    rt.scenesPerFrame = 1u;
+    rt.multisampleMode = MHGU_RENDER_MSAA;
+    rt.driverMemBlock = (SceUID)-1;
+    rc = sceGxmCreateRenderTarget(&rt, &s_tf.rt);
+    if (rc != 0 || s_tf.rt == NULL) {
+        tf_detailf("create render target rc=0x%08x ptr=%d", (unsigned)rc,
+                   s_tf.rt != NULL);
+        return tf_make(rc != 0 ? TITLE_FRAME_GXM : TITLE_FRAME_LOCAL, rc);
+    }
+
+    /* 3. Patcher with private blocks.  The context ring is not re-created or
+     * re-bound; these are this consumer's UBUF/VUSSE/FUSSE allocations. */
+    sceClibMemset(&pp, 0, sizeof pp);
+    pp.userData = &s_host;
+    pp.hostAllocCallback = tf_host_alloc;
+    pp.hostFreeCallback = tf_host_free;
+    pp.bufferMem = s_tf.ubuf.base;
+    pp.bufferMemSize = s_tf.ubuf.bytes;
+    pp.vertexUsseMem = s_tf.vusse.base;
+    pp.vertexUsseMemSize = s_tf.vusse.bytes;
+    pp.vertexUsseOffset = s_tf.vusse.usse_offset;
+    pp.fragmentUsseMem = s_tf.fusse.base;
+    pp.fragmentUsseMemSize = s_tf.fusse.bytes;
+    pp.fragmentUsseOffset = s_tf.fusse.usse_offset;
+    rc = sceGxmShaderPatcherCreate(&pp, &s_tf.patcher);
+    if (rc != 0 || s_tf.patcher == NULL) {
+        tf_detailf("create patcher rc=0x%08x ptr=%d", (unsigned)rc,
+                   s_tf.patcher != NULL);
+        return tf_make(rc != 0 ? TITLE_FRAME_GXM : TITLE_FRAME_LOCAL, rc);
+    }
+
+    {
+        TitleFrameResult program_result = tf_programs_init(config);
+
+        if (program_result.status != TITLE_FRAME_OK) {
+            return program_result;
+        }
+    }
+
+    s_tf.front = 0u;
+    s_tf.back = 0u;
+    s_tf.front_valid = false;
+    s_tf.display_published = false;
+    s_tf.draw_count = 0u;
+    s_tf.clip_valid = false;
+    s_tf.phase = TF_PHASE_READY;
+    tf_detail_clear();
+    return tf_make(TITLE_FRAME_OK, 0);
+}
+
+TitleFrameResult title_frame_begin(void)
+{
+    SceDisplayFrameBuf current;
+    unsigned int back;
+    int rc;
+
+    tf_detail_clear();
+    if (s_tf.phase != TF_PHASE_READY) {
+        tf_detailf("begin while phase=%d", (int)s_tf.phase);
+        return tf_make(TITLE_FRAME_STATE, 0);
+    }
+
+    /* No second writer: after one latched present, the front this backend
+     * published must still be the display's current base. */
+    if (s_tf.front_valid) {
+        rc = tf_get_current(&current);
+        if (rc != 0) {
+            s_tf.phase = TF_PHASE_FAILED;
+            tf_detailf("begin GetFrameBuf rc=0x%08x", (unsigned)rc);
+            return tf_make(TITLE_FRAME_GXM, rc);
+        }
+        if (current.base != s_tf.color[s_tf.front].base) {
+            s_tf.phase = TF_PHASE_FAILED;
+            tf_detailf("begin scanout foreign current=%08x front=%08x",
+                       (unsigned)(uintptr_t)current.base,
+                       (unsigned)(uintptr_t)s_tf.color[s_tf.front].base);
+            return tf_make(TITLE_FRAME_SCANOUT_FOREIGN, 0);
+        }
+    } else {
+        rc = tf_get_current(&current);
+        if (rc != 0) {
+            s_tf.phase = TF_PHASE_FAILED;
+            tf_detailf("begin GetFrameBuf rc=0x%08x", (unsigned)rc);
+            return tf_make(TITLE_FRAME_GXM, rc);
+        }
+        if (current.base != NULL && !tf_is_our_base(current.base) &&
+            !s_tf.claim_scanout) {
+            s_tf.phase = TF_PHASE_FAILED;
+            tf_detailf("begin first present foreign current=%08x; claim_scanout=0",
+                       (unsigned)(uintptr_t)current.base);
+            return tf_make(TITLE_FRAME_SCANOUT_FOREIGN, 0);
+        }
+        s_tf.claim_base = current.base;
+        s_tf.claim_base_valid = true;
+    }
+
+    back = s_tf.front_valid ? (s_tf.front ^ 1u) : 0u;
+    /* The previous end, if any, already finished the GPU before this clear. */
+    sceClibMemset(s_tf.color[back].base, 0, TF_COLOR_BYTES);
+    rc = sceGxmBeginScene(s_tf.ctx, 0u, s_tf.rt, NULL, NULL, NULL,
+                          &s_tf.color_surface[back], &s_tf.depth_surface);
+    if (rc != 0) {
+        s_tf.phase = TF_PHASE_FAILED;
+        tf_detailf("begin scene rc=0x%08x back=%u", (unsigned)rc, back);
+        return tf_make(TITLE_FRAME_GXM, rc);
+    }
+    s_tf.back = back;
+    s_tf.draw_count = 0u;
+    s_tf.clip_valid = false;
+    s_tf.phase = TF_PHASE_IN_FRAME;
+
+    sceGxmSetVertexProgram(s_tf.ctx, s_tf.vp);
+    sceGxmSetCullMode(s_tf.ctx, SCE_GXM_CULL_NONE);
+    sceGxmSetFrontDepthFunc(s_tf.ctx, SCE_GXM_DEPTH_FUNC_ALWAYS);
+    sceGxmSetBackDepthFunc(s_tf.ctx, SCE_GXM_DEPTH_FUNC_ALWAYS);
+    sceGxmSetFrontDepthWriteEnable(s_tf.ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
+    sceGxmSetBackDepthWriteEnable(s_tf.ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
+    sceGxmSetViewport(s_tf.ctx, 480.0f, 480.0f, 272.0f, 272.0f, 0.5f, 0.5f);
+    return tf_make(TITLE_FRAME_OK, 0);
+}
+
+static TitleFrameResult tf_draw(const TitleFrameVertex vertices[4],
+                                const SceGxmTexture *texture0,
+                                const SceGxmTexture *texture1,
+                                const float yuv_to_rgb[3][4],
+                                bool yuv, TitleFrameBlend blend,
+                                const TitleFrameClip *clip)
+{
+    SceGxmFragmentProgram *program;
+    const void *indices;
+    const void *stream;
+    TitleFrameClip full;
+    const TitleFrameClip *use_clip;
+    unsigned int draw;
+    void *uniform = NULL;
+    bool blended;
+    int rc;
+
+    if (s_tf.phase != TF_PHASE_IN_FRAME) {
+        tf_detailf("draw while phase=%d", (int)s_tf.phase);
+        return tf_make(TITLE_FRAME_STATE, 0);
+    }
+    if (vertices == NULL || texture0 == NULL || (yuv && (texture1 == NULL || yuv_to_rgb == NULL))) {
+        return tf_abort_scene(TITLE_FRAME_INVALID, 0, "draw argument is NULL (yuv=%d)",
+                              yuv ? 1 : 0);
+    }
+    if (blend != TITLE_FRAME_BLEND_OPAQUE && blend != TITLE_FRAME_BLEND_SRC_ALPHA) {
+        return tf_abort_scene(TITLE_FRAME_INVALID, 0, "draw blend=%d", (int)blend);
+    }
+    if (s_tf.draw_count >= TITLE_FRAME_MAX_DRAWS) {
+        return tf_abort_scene(TITLE_FRAME_FULL, 0, "draw limit %u reached",
+                              (unsigned)TITLE_FRAME_MAX_DRAWS);
+    }
+    if (clip == NULL) {
+        full.x0 = 0u;
+        full.y0 = 0u;
+        full.x1 = TF_W;
+        full.y1 = TF_H;
+        use_clip = &full;
+    } else {
+        if (!tf_clip_valid(clip)) {
+            return tf_abort_scene(TITLE_FRAME_INVALID, 0,
+                                  "clip %u,%u-%u,%u outside panel", clip->x0, clip->y0,
+                                  clip->x1, clip->y1);
+        }
+        use_clip = clip;
+    }
+
+    if (yuv) {
+        if (!tf_y_format_ok(texture0) || !tf_uv_format_ok(texture1)) {
+            return tf_abort_scene(TITLE_FRAME_UNSUPPORTED, 0,
+                                  "YUV formats y=0x%08x uv=0x%08x (need U8 .x / U8U8 .xy)",
+                                  (unsigned)sceGxmTextureGetFormat(texture0),
+                                  (unsigned)sceGxmTextureGetFormat(texture1));
+        }
+        rc = sceGxmTextureValidate(texture0);
+        if (rc != 0) {
+            return tf_abort_scene(TITLE_FRAME_GXM, rc, "texture validate y rc=0x%08x",
+                                  (unsigned)rc);
+        }
+        rc = sceGxmTextureValidate(texture1);
+        if (rc != 0) {
+            return tf_abort_scene(TITLE_FRAME_GXM, rc, "texture validate uv rc=0x%08x",
+                                  (unsigned)rc);
+        }
+    } else {
+        rc = sceGxmTextureValidate(texture0);
+        if (rc != 0) {
+            return tf_abort_scene(TITLE_FRAME_GXM, rc, "texture validate rgba rc=0x%08x",
+                                  (unsigned)rc);
+        }
+    }
+
+    draw = s_tf.draw_count;
+    tf_apply_clip(use_clip);
+    blended = blend == TITLE_FRAME_BLEND_SRC_ALPHA;
+    program = yuv ? s_tf.fp_yuv[blended ? 1u : 0u] : s_tf.fp_rgba[blended ? 1u : 0u];
+    if (program == NULL) {
+        return tf_abort_scene(TITLE_FRAME_LOCAL, 0, "draw program is NULL");
+    }
+    sceGxmSetFragmentProgram(s_tf.ctx, program);
+
+    if (yuv) {
+        rc = sceGxmReserveFragmentDefaultUniformBuffer(s_tf.ctx, &uniform);
+        if (rc != 0) {
+            return tf_abort_scene(TITLE_FRAME_GXM, rc, "reserve yuv uniform rc=0x%08x",
+                                  (unsigned)rc);
+        }
+        if (uniform == NULL) {
+            return tf_abort_scene(TITLE_FRAME_LOCAL, 0,
+                                  "reserve yuv uniform rc=0 buffer=NULL (local refusal)");
+        }
+        sceClibMemset(uniform, 0, s_tf.yuv_default_bytes);
+        rc = sceGxmSetUniformDataF(uniform, s_tf.yuv_row[0], 0u, 4u, yuv_to_rgb[0]);
+        if (rc == 0) {
+            rc = sceGxmSetUniformDataF(uniform, s_tf.yuv_row[1], 0u, 4u, yuv_to_rgb[1]);
+        }
+        if (rc == 0) {
+            rc = sceGxmSetUniformDataF(uniform, s_tf.yuv_row[2], 0u, 4u, yuv_to_rgb[2]);
+        }
+        if (rc != 0) {
+            return tf_abort_scene(TITLE_FRAME_GXM, rc, "set yuv uniform rc=0x%08x",
+                                  (unsigned)rc);
+        }
+    }
+
+    sceClibMemcpy((unsigned char *)s_tf.geo.base + draw * (TF_VERTICES * TITLE_FRAME_VERTEX_STRIDE),
+                  vertices, TF_VERTICES * TITLE_FRAME_VERTEX_STRIDE);
+    stream = (const void *)((const unsigned char *)s_tf.geo.base +
+                            draw * (TF_VERTICES * TITLE_FRAME_VERTEX_STRIDE));
+    indices = (const void *)((const unsigned char *)s_tf.geo.base + TF_GEO_INDEX_OFFSET +
+                             draw * (TF_INDICES * 2u));
+
+    rc = sceGxmSetVertexStream(s_tf.ctx, 0u, stream);
+    if (rc != 0) {
+        return tf_abort_scene(TITLE_FRAME_GXM, rc, "set vertex stream rc=0x%08x",
+                              (unsigned)rc);
+    }
+    if (yuv) {
+        rc = sceGxmSetFragmentTexture(s_tf.ctx, s_tf.yuv_tex_y_index, texture0);
+        if (rc == 0) {
+            rc = sceGxmSetFragmentTexture(s_tf.ctx, s_tf.yuv_tex_uv_index, texture1);
+        }
+        if (rc != 0) {
+            return tf_abort_scene(TITLE_FRAME_GXM, rc, "set yuv texture rc=0x%08x",
+                                  (unsigned)rc);
+        }
+    } else {
+        rc = sceGxmSetFragmentTexture(s_tf.ctx, s_tf.rgba_tex_index, texture0);
+        if (rc != 0) {
+            return tf_abort_scene(TITLE_FRAME_GXM, rc, "set rgba texture rc=0x%08x",
+                                  (unsigned)rc);
+        }
+    }
+    rc = sceGxmDraw(s_tf.ctx, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
+                    indices, TF_INDICES);
+    if (rc != 0) {
+        return tf_abort_scene(TITLE_FRAME_GXM, rc, "draw rc=0x%08x draw=%u",
+                              (unsigned)rc, draw);
+    }
+    s_tf.draw_count++;
+    return tf_make(TITLE_FRAME_OK, 0);
+}
+
+TitleFrameResult title_frame_draw_rgba(const TitleFrameVertex vertices[4],
+                                       const SceGxmTexture *texture,
+                                       TitleFrameBlend blend,
+                                       const TitleFrameClip *clip)
+{
+    tf_detail_clear();
+    return tf_draw(vertices, texture, NULL, NULL, false, blend, clip);
+}
+
+TitleFrameResult title_frame_draw_yuv(const TitleFrameVertex vertices[4],
+                                      const SceGxmTexture *y_plane,
+                                      const SceGxmTexture *uv_plane,
+                                      const float yuv_to_rgb[3][4],
+                                      TitleFrameBlend blend,
+                                      const TitleFrameClip *clip)
+{
+    tf_detail_clear();
+    return tf_draw(vertices, y_plane, uv_plane, yuv_to_rgb, true, blend, clip);
+}
+
+TitleFrameResult title_frame_end(void)
+{
+    SceDisplayFrameBuf fb;
+    SceDisplayFrameBuf current;
+    unsigned int draw;
+    int rc;
+    int wait_rc;
+
+    tf_detail_clear();
+    if (s_tf.phase != TF_PHASE_IN_FRAME) {
+        tf_detailf("end while phase=%d", (int)s_tf.phase);
+        return tf_make(TITLE_FRAME_STATE, 0);
+    }
+
+    rc = sceGxmEndScene(s_tf.ctx, NULL, NULL);
+    if (rc != 0) {
+        s_tf.retain_gpu = true;
+        s_tf.phase = TF_PHASE_FAILED;
+        tf_detailf("end scene rc=0x%08x (GPU owner retained)", (unsigned)rc);
+        return tf_make(TITLE_FRAME_GXM, rc);
+    }
+    /* sceGxmFinish is void; no rc is fabricated for it. */
+    sceGxmFinish(s_tf.ctx);
+    draw = s_tf.back;
+
+    rc = tf_get_current(&current);
+    if (rc != 0) {
+        s_tf.phase = TF_PHASE_FAILED;
+        tf_detailf("end GetFrameBuf rc=0x%08x", (unsigned)rc);
+        return tf_make(TITLE_FRAME_GXM, rc);
+    }
+    if (s_tf.front_valid) {
+        if (current.base != s_tf.color[s_tf.front].base) {
+            s_tf.phase = TF_PHASE_FAILED;
+            tf_detailf("end scanout foreign current=%08x front=%08x",
+                       (unsigned)(uintptr_t)current.base,
+                       (unsigned)(uintptr_t)s_tf.color[s_tf.front].base);
+            return tf_make(TITLE_FRAME_SCANOUT_FOREIGN, 0);
+        }
+    } else if (current.base != NULL && !tf_is_our_base(current.base)) {
+        if (!s_tf.claim_scanout) {
+            s_tf.phase = TF_PHASE_FAILED;
+            tf_detailf("end first present foreign current=%08x; claim_scanout=0",
+                       (unsigned)(uintptr_t)current.base);
+            return tf_make(TITLE_FRAME_SCANOUT_FOREIGN, 0);
+        }
+        if (!s_tf.claim_base_valid || current.base != s_tf.claim_base) {
+            s_tf.phase = TF_PHASE_FAILED;
+            tf_detailf("end scanout changed during frame current=%08x begin=%08x",
+                       (unsigned)(uintptr_t)current.base,
+                       (unsigned)(uintptr_t)s_tf.claim_base);
+            return tf_make(TITLE_FRAME_SCANOUT_FOREIGN, 0);
+        }
+    }
+
+    sceClibMemset(&fb, 0, sizeof fb);
+    fb.size = (SceSize)sizeof fb;
+    fb.base = s_tf.color[draw].base;
+    fb.pitch = TF_W;
+    fb.width = TF_W;
+    fb.height = TF_H;
+    fb.pixelformat = SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;
+    rc = sceDisplaySetFrameBuf(&fb, SCE_DISPLAY_SETBUF_NEXTFRAME);
+    if (rc != 0) {
+        s_tf.phase = TF_PHASE_FAILED;
+        tf_detailf("SetFrameBuf rc=0x%08x base=%08x pitch=%u", (unsigned)rc,
+                   (unsigned)(uintptr_t)fb.base, (unsigned)fb.pitch);
+        return tf_make(TITLE_FRAME_GXM, rc);
+    }
+    s_tf.display_published = true;
+
+    wait_rc = sceDisplayWaitSetFrameBuf();
+    if (wait_rc != 0) {
+        s_tf.phase = TF_PHASE_FAILED;
+        tf_detailf("WaitSetFrameBuf rc=0x%08x requested=%08x", (unsigned)wait_rc,
+                   (unsigned)(uintptr_t)fb.base);
+        return tf_make(TITLE_FRAME_GXM, wait_rc);
+    }
+    rc = tf_get_current(&current);
+    if (rc != 0) {
+        s_tf.phase = TF_PHASE_FAILED;
+        tf_detailf("GetFrameBuf after wait rc=0x%08x requested=%08x", (unsigned)rc,
+                   (unsigned)(uintptr_t)fb.base);
+        return tf_make(TITLE_FRAME_GXM, rc);
+    }
+    if (current.base != fb.base) {
+        int wait2_rc = sceDisplayWaitVblankStartMulti(1u);
+
+        if (wait2_rc != 0) {
+            s_tf.phase = TF_PHASE_FAILED;
+            tf_detailf("latch retry wait rc=0x%08x requested=%08x",
+                       (unsigned)wait2_rc, (unsigned)(uintptr_t)fb.base);
+            return tf_make(TITLE_FRAME_GXM, wait2_rc);
+        }
+        rc = tf_get_current(&current);
+        if (rc != 0) {
+            s_tf.phase = TF_PHASE_FAILED;
+            tf_detailf("latch requery rc=0x%08x requested=%08x", (unsigned)rc,
+                       (unsigned)(uintptr_t)fb.base);
+            return tf_make(TITLE_FRAME_GXM, rc);
+        }
+        if (current.base != fb.base) {
+            s_tf.phase = TF_PHASE_FAILED;
+            tf_detailf("latch mismatch requested=%08x current=%08x after retry (local refusal)",
+                       (unsigned)(uintptr_t)fb.base, (unsigned)(uintptr_t)current.base);
+            /* No SDK call failed here; rc 0 is not fabricated as an SDK rc. */
+            return tf_make(TITLE_FRAME_LATCH, 0);
+        }
+    }
+
+    s_tf.front = draw;
+    s_tf.front_valid = true;
+    s_tf.back = draw ^ 1u;
+    s_tf.claim_base_valid = false;
+    s_tf.claim_base = NULL;
+    s_tf.phase = TF_PHASE_READY;
+    return tf_make(TITLE_FRAME_OK, 0);
+}
+
+TitleFrameResult title_frame_shutdown(void)
+{
+    bool retain_gpu;
+    bool retain_patcher = false;
+    bool retain_color = false;
+    bool blocks_clean = true;
+    bool clean;
+    int first_error = 0;
+    int rc;
+    mhgu_aot_result nr;
+
+    tf_detail_clear();
+    if (s_tf.phase == TF_PHASE_EMPTY || s_tf.phase == TF_PHASE_CLOSED) {
+        s_tf.phase = TF_PHASE_CLOSED;
+        return tf_make(TITLE_FRAME_OK, 0);
+    }
+
+    retain_gpu = s_tf.retain_gpu;
+    if (s_tf.phase == TF_PHASE_IN_FRAME && s_tf.ctx != NULL) {
+        rc = sceGxmEndScene(s_tf.ctx, NULL, NULL);
+        if (rc != 0) {
+            retain_gpu = true;
+            s_tf.retain_gpu = true;
+            first_error = rc;
+            tf_detailf("shutdown end-scene rc=0x%08x", (unsigned)rc);
+        }
+    }
+    if (s_tf.ctx != NULL) {
+        sceGxmFinish(s_tf.ctx);
+    }
+
+    if (retain_gpu) {
+        if (s_tf.detail[0] == '\0') {
+            tf_detailf("shutdown retained GPU owner after an incomplete scene");
+        } else {
+            tf_detail_appendf(" (GPU owner retained)");
+        }
+        s_tf.phase = TF_PHASE_FAILED;
+        return tf_make(TITLE_FRAME_RETAINED, first_error);
+    }
+
+    /* Never free a surface before the display has accepted and waited on a
+     * NULL NEXTFRAME request.  A failed request keeps both colour blocks. */
+    if (s_tf.display_published) {
+        int black_rc = sceDisplaySetFrameBuf(NULL, SCE_DISPLAY_SETBUF_NEXTFRAME);
+
+        if (black_rc != 0) {
+            retain_color = true;
+            first_error = black_rc;
+            tf_detailf("blackout SetFrameBuf rc=0x%08x; colour blocks retained",
+                       (unsigned)black_rc);
+        } else {
+            int black_wait_rc = sceDisplayWaitSetFrameBuf();
+
+            if (black_wait_rc != 0) {
+                retain_color = true;
+                first_error = black_wait_rc;
+                tf_detailf("blackout WaitSetFrameBuf rc=0x%08x; colour blocks retained",
+                           (unsigned)black_wait_rc);
+            } else {
+                s_tf.display_published = false;
+            }
+        }
+    }
+
+    if (s_tf.fp_yuv[1] != NULL) {
+        rc = sceGxmShaderPatcherReleaseFragmentProgram(s_tf.patcher, s_tf.fp_yuv[1]);
+        if (rc != 0) {
+            retain_patcher = true;
+            first_error = first_error != 0 ? first_error : rc;
+            tf_detail_appendf(" release yuv blend rc=0x%08x", (unsigned)rc);
+        } else {
+            s_tf.fp_yuv[1] = NULL;
+        }
+    }
+    if (s_tf.fp_yuv[0] != NULL) {
+        rc = sceGxmShaderPatcherReleaseFragmentProgram(s_tf.patcher, s_tf.fp_yuv[0]);
+        if (rc != 0) {
+            retain_patcher = true;
+            first_error = first_error != 0 ? first_error : rc;
+            tf_detail_appendf(" release yuv opaque rc=0x%08x", (unsigned)rc);
+        } else {
+            s_tf.fp_yuv[0] = NULL;
+        }
+    }
+    if (s_tf.fp_rgba[1] != NULL) {
+        rc = sceGxmShaderPatcherReleaseFragmentProgram(s_tf.patcher, s_tf.fp_rgba[1]);
+        if (rc != 0) {
+            retain_patcher = true;
+            first_error = first_error != 0 ? first_error : rc;
+            tf_detail_appendf(" release rgba blend rc=0x%08x", (unsigned)rc);
+        } else {
+            s_tf.fp_rgba[1] = NULL;
+        }
+    }
+    if (s_tf.fp_rgba[0] != NULL) {
+        rc = sceGxmShaderPatcherReleaseFragmentProgram(s_tf.patcher, s_tf.fp_rgba[0]);
+        if (rc != 0) {
+            retain_patcher = true;
+            first_error = first_error != 0 ? first_error : rc;
+            tf_detail_appendf(" release rgba opaque rc=0x%08x", (unsigned)rc);
+        } else {
+            s_tf.fp_rgba[0] = NULL;
+        }
+    }
+    if (s_tf.vp != NULL) {
+        rc = sceGxmShaderPatcherReleaseVertexProgram(s_tf.patcher, s_tf.vp);
+        if (rc != 0) {
+            retain_patcher = true;
+            first_error = first_error != 0 ? first_error : rc;
+            tf_detail_appendf(" release vertex program rc=0x%08x", (unsigned)rc);
+        } else {
+            s_tf.vp = NULL;
+        }
+    }
+
+    if (s_tf.rt != NULL) {
+        rc = sceGxmDestroyRenderTarget(s_tf.rt);
+        if (rc != 0) {
+            first_error = first_error != 0 ? first_error : rc;
+            tf_detail_appendf(" destroy render target rc=0x%08x", (unsigned)rc);
+        } else {
+            s_tf.rt = NULL;
+        }
+    }
+    if (s_tf.patcher != NULL) {
+        if (retain_patcher) {
+            tf_detail_appendf(" patcher retained");
+        } else {
+            rc = sceGxmShaderPatcherDestroy(s_tf.patcher);
+            if (rc != 0) {
+                retain_patcher = true;
+                first_error = first_error != 0 ? first_error : rc;
+                tf_detail_appendf(" destroy patcher rc=0x%08x", (unsigned)rc);
+            } else {
+                s_tf.patcher = NULL;
+            }
+        }
+    }
+
+    if (!retain_patcher) {
+        if (!tf_block_release(&s_tf.fusse, "fusse", &first_error)) {
+            blocks_clean = false;
+        }
+        if (!tf_block_release(&s_tf.vusse, "vusse", &first_error)) {
+            blocks_clean = false;
+        }
+        if (!tf_block_release(&s_tf.ubuf, "ubuf", &first_error)) {
+            blocks_clean = false;
+        }
+        if (!tf_block_release(&s_tf.host, "host", &first_error)) {
+            blocks_clean = false;
+        }
+    } else {
+        blocks_clean = false;
+        tf_detail_appendf(" host/ubuf/vusse/fusse retained");
+    }
+    if (!tf_block_release(&s_tf.geo, "geometry", &first_error)) {
+        blocks_clean = false;
+    }
+    if (!tf_block_release(&s_tf.depth, "depth", &first_error)) {
+        blocks_clean = false;
+    }
+    if (!retain_color) {
+        if (!tf_block_release(&s_tf.color[1], "color1", &first_error)) {
+            blocks_clean = false;
+        }
+        if (!tf_block_release(&s_tf.color[0], "color0", &first_error)) {
+            blocks_clean = false;
+        }
+    } else {
+        blocks_clean = false;
+        tf_detail_appendf(" colour blocks retained");
+    }
+
+    if (s_tf.borrowed) {
+        nr = ngx_borrow_end();
+        if (nr.status != MHGU_AOT_OK) {
+            blocks_clean = false;
+            first_error = first_error != 0 ? first_error : nr.platform_error;
+            tf_detail_appendf(" borrow_end status=%d rc=0x%08x", (int)nr.status,
+                              (unsigned)nr.platform_error);
+        } else {
+            s_tf.borrowed = false;
+        }
+    }
+
+    clean = s_tf.rt == NULL && s_tf.patcher == NULL && !retain_color &&
+            !s_tf.display_published && blocks_clean && !s_tf.borrowed;
+    s_tf.phase = clean ? TF_PHASE_CLOSED : TF_PHASE_FAILED;
+    if (clean) {
+        return tf_make(TITLE_FRAME_OK, 0);
+    }
+    if (s_tf.detail[0] == '\0') {
+        tf_detailf("shutdown retained an owner");
+    }
+    return tf_make(TITLE_FRAME_RETAINED, first_error);
+}
+
+const char *title_frame_last_error(void)
+{
+    return s_tf.detail[0] != '\0' ? s_tf.detail : "title_frame: no error recorded";
+}
