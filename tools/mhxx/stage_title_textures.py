@@ -35,7 +35,7 @@ Output naming and identity:
 File layout (little endian, 144-byte header, then the payload):
 
     +0x00  4s   b'TTX\\0'
-    +0x04  u32  version = 1
+    +0x04  u32  version (1, or 2 for the --full-mips RGBA8 chains)
     +0x08  80s  exact raw ARC entry key (name[64], typeHash, compressedSize,
                 sizeFlags, payloadOffset)
     +0x58  u32  width
@@ -43,17 +43,30 @@ File layout (little endian, 144-byte header, then the payload):
     +0x60  u32  format (0 BC1, 1 BC3, 2 RGBA8)
     +0x64  u32  level0_bytes  converted GXM-swizzled level-0 length
     +0x68  u32  source_mips   original TEX mip count
-    +0x6c  u32  payload_bytes must equal level0_bytes; nothing follows it
+    +0x6c  u32  payload_bytes (v1 equals level0_bytes; v2 sums the chain)
     +0x70  32s  SHA-256(payload)
     =0x90
 
-Only level 0 is stored.  The real census is 23 textures: 11 BC1, 7 BC3 and
-5 RGBA8; 20 have source_mips == 1 (their complete chain) and the 3 RGBA8 files
-HD_dl00_HQ/HD_dl01_HQ/HD_dl02_HQ have 11/11/9 source mips.  Those three records
-are mip0-only: they are not a complete chain and must not be called complete or
-active.  The other 20 are single-level sources, not truncated chains.
+By default only level 0 is stored (TTX v1).  The real census is 23 textures:
+11 BC1, 7 BC3 and 5 RGBA8; 20 have source_mips == 1 (their complete chain) and
+the 3 RGBA8 files HD_dl00_HQ/HD_dl01_HQ/HD_dl02_HQ have 11/11/9 source mips.
+Those three v1 records are mip0-only: they are not a complete chain and must not
+be called complete or active.  The other 20 are single-level sources, not
+truncated chains.
 
-Run: python3 tools/mhxx/stage_title_textures.py --romfs <updated/romfs> --out <new dir>
+With ``--full-mips`` those 20 single-level textures stay byte-identical TTX v1
+and only the three real square RGBA8 chains become TTX v2.  The 144-byte header
+keeps the same struct: version 2, the same exact key, format 2, the converted
+level-0 length, source_mips N, payload_bytes = sum((width >> i) ** 2 * 4) for
+lod 0..N-1, and SHA-256 of that whole chain.  Every stored source level (slice
+max(width*height*4, 512)) is decoded by ``rgba8_to_row_major`` and separately
+GXM-swizzled, then tightly concatenated with no Tegra floor padding or offset
+table.  A v2 source must be square with N == log2(width) + 1 and one of those
+three exact original names; any other multi-level format is refused.  The
+payload layout is offline address algebra, not an on-device result.
+
+Run: python3 tools/mhxx/stage_title_textures.py --romfs <updated/romfs>
+     --out <new dir> [--full-mips]
 """
 from __future__ import annotations
 
@@ -78,6 +91,7 @@ ARCS = (
 )
 MAGIC = b'TTX\0'
 VERSION = 1
+VERSION_FULL_MIPS = 2
 HEADER = struct.Struct('<4sI80sIIIIII32s')
 HEADER_BYTES = HEADER.size
 KEY_BYTES = 80
@@ -201,10 +215,54 @@ def read_tex_level0(data: bytes, label: str) -> dict:
         raise StageError(f'{label}: converted level 0 is {len(row_major)} B, '
                          f'expected {tight} B')
     return {'width': width, 'height': height, 'format': fmt, 'mips': mips,
-            'level0_bytes': sizes[0], 'row_major': row_major}
+            'level0_bytes': sizes[0], 'header_bytes': header,
+            'level_offsets': offsets, 'level_sizes': sizes,
+            'row_major': row_major}
 
 
-def stage(romfs: Path, out: Path) -> dict:
+def swizzled_mip_chain(data: bytes, info: dict, label: str) -> bytes:
+    """TTX v2 payload: every stored RGBA8 level decoded, swizzled and tightly joined.
+
+    ``read_tex_level0`` already matched the original mip table against the
+    per-level slices max(w*h*4, 512).  Each slice goes through
+    ``rgba8_to_row_major`` and then ``tex_gxm.swizzle_level``; the GXM result is
+    w*h*4 bytes, so lod0..lodN-1 follow with no Tegra floor padding and no table.
+    """
+    width, height, mips = info['width'], info['height'], info['mips']
+    if info['format'] != 'RGBA8':
+        raise StageError(f'{label}: a {info["format"]} multi-level chain is not supported')
+    if width != height or mips != width.bit_length():
+        raise StageError(f'{label}: {width}x{height} with {mips} levels is not a '
+                         f'complete square chain')
+    payload = data[info['header_bytes']:]
+    parts = []
+    for level, (offset, size) in enumerate(zip(info['level_offsets'],
+                                               info['level_sizes'], strict=True)):
+        dim = max(1, width >> level)
+        try:
+            row_major = rgba8_to_row_major(payload[offset:offset + size], dim, dim)
+            parts.append(tex_gxm.swizzle_level(row_major, dim, dim, 'RGBA8'))
+        except (StageError, tex_gxm.TexGxmError) as exc:
+            raise StageError(f'{label}: mip {level}: {exc}') from exc
+    chain = b''.join(parts)
+    expected = sum(max(1, width >> level) ** 2 * 4 for level in range(mips))
+    if len(chain) != expected:
+        raise StageError(f'{label}: mip chain is {len(chain)} B, expected {expected} B')
+    return chain
+
+
+def pack_ttx(info: dict, key: bytes, payload: bytes,
+             chain: bytes | None = None) -> bytes:
+    """One finished TTX file: v1 level 0 only, or v2 with the complete mip chain."""
+    body = payload if chain is None else chain
+    header = HEADER.pack(
+        MAGIC, VERSION if chain is None else VERSION_FULL_MIPS, key,
+        info['width'], info['height'], FORMAT_CODE[info['format']],
+        len(payload), info['mips'], len(body), hashlib.sha256(body).digest())
+    return header + body
+
+
+def stage(romfs: Path, out: Path, full_mips: bool = False) -> dict:
     if not romfs.is_dir():
         raise StageError(f'--romfs is not a directory: {romfs}')
     if os.path.lexists(out):
@@ -225,50 +283,58 @@ def stage(romfs: Path, out: Path) -> dict:
             if data[:4] != b'TEX\0':
                 continue
             key = raw_key(arc, entry)
-            info = read_tex_level0(data, f'{rel}:{entry.index}({entry.name})')
+            label = f'{rel}:{entry.index}({entry.name})'
+            info = read_tex_level0(data, label)
             try:
                 payload = tex_gxm.swizzle_level(info['row_major'], info['width'],
                                                 info['height'], info['format'])
             except tex_gxm.TexGxmError as exc:
-                raise StageError(f'{rel}:{entry.index}({entry.name}): {exc}') from exc
+                raise StageError(f'{label}: {exc}') from exc
             previous = seen.get(key)
             if previous is not None:
                 if previous != (data, payload):
-                    raise StageError(f'{rel}:{entry.index}({entry.name}): duplicate '
-                                     f'80-byte key with different content')
+                    raise StageError(f'{label}: duplicate 80-byte key with '
+                                     f'different content')
                 continue
             seen[key] = (data, payload)
+            chain = None
+            if full_mips and info['mips'] > 1:
+                if (entry.name, info['mips'], info['format']) not in EXPECTED_MULTI:
+                    raise StageError(f'{label}: {info["mips"]}-level '
+                                     f'{info["format"]} is not one of the three known '
+                                     f'RGBA8 full chains')
+                chain = swizzled_mip_chain(data, info, label)
+                if chain[:len(payload)] != payload:
+                    raise StageError(f'{label}: v2 level 0 differs from the v1 payload')
             counts[info['format']] += 1
-            records.append((entry, info, key, payload))
+            records.append((entry, info, key, payload, chain))
             if info['mips'] > 1:
                 multi.append((entry.name, info['mips'], info['format']))
 
     if (sum(counts.values()) != EXPECTED_TOTAL or dict(counts) != EXPECTED_COUNTS or
-            sum(1 for _e, info, _k, _p in records if info['mips'] == 1) !=
+            sum(1 for _e, info, _k, _p, _c in records if info['mips'] == 1) !=
             EXPECTED_SINGLE_LEVEL or set(multi) != EXPECTED_MULTI):
         raise StageError(f'real ARC census changed: {dict(counts)}, '
                          f'{len(records)} records, multi={sorted(multi)}')
 
     out.mkdir(parents=True)
     written = []
-    for _entry, info, key, payload in records:
-        digest = hashlib.sha256(payload).digest()
-        header = HEADER.pack(MAGIC, VERSION, key, info['width'], info['height'],
-                             FORMAT_CODE[info['format']], len(payload),
-                             info['mips'], len(payload), digest)
+    for _entry, info, key, payload, chain in records:
+        blob = pack_ttx(info, key, payload, chain)
         target = out / (hashlib.sha256(key).hexdigest() + '.ttx')
         with target.open('xb') as stream:
-            stream.write(header)
-            stream.write(payload)
+            stream.write(blob)
         written.append(target)
         # Read the finished file back: the key, header and hash must be exact.
+        body = blob[HEADER_BYTES:]
         finished = target.read_bytes()
-        if (len(finished) != HEADER_BYTES + len(payload) or
-                finished[:HEADER_BYTES] != header or
-                hashlib.sha256(finished[HEADER_BYTES:]).digest() != digest):
+        if (len(finished) != HEADER_BYTES + len(body) or
+                finished[:HEADER_BYTES] != blob[:HEADER_BYTES] or
+                hashlib.sha256(finished[HEADER_BYTES:]).digest() !=
+                hashlib.sha256(body).digest()):
             raise StageError(f'{target}: written file does not verify')
     return {'out': out_abs, 'written': written, 'counts': dict(counts),
-            'records': records, 'multi': multi}
+            'records': records, 'multi': multi, 'full_mips': full_mips}
 
 
 def main() -> int:
@@ -278,15 +344,19 @@ def main() -> int:
                         help='updated ROMFS root (contains nativeNX/eng/arc)')
     parser.add_argument('--out', type=Path, required=True,
                         help='new output directory; an existing path is refused')
+    parser.add_argument('--full-mips', action='store_true',
+                        help='write the three real RGBA8 chains as complete TTX v2 '
+                             '(default stores TTX v1 level 0 for every record)')
     args = parser.parse_args()
     try:
-        summary = stage(args.romfs, args.out)
+        summary = stage(args.romfs, args.out, args.full_mips)
     except (StageError, arc_module.ArcError, OSError, struct.error) as exc:
         parser.error(str(exc))
+    multi_note = 'full TTX v2 chains' if args.full_mips else 'mip0-only'
     print(f'wrote {len(summary["written"])} textures to {summary["out"]}: '
           f'{summary["counts"]["BC1"]} BC1, {summary["counts"]["BC3"]} BC3, '
           f'{summary["counts"]["RGBA8"]} RGBA8; '
-          f'{EXPECTED_SINGLE_LEVEL} single-level, {len(summary["multi"])} mip0-only '
+          f'{EXPECTED_SINGLE_LEVEL} single-level, {len(summary["multi"])} {multi_note} '
           f'(source mips {", ".join(str(m) for _n, m, _f in summary["multi"])})')
     return 0
 
