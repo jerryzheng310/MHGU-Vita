@@ -1,0 +1,123 @@
+/* title_gui_present -- frame-owner queue from the already-proven original GUI
+ * Texture 2D consumption receipt to title_frame_draw_gui_2d.
+ *
+ * STATUS.  This unit is built but NOT installed: no hook, no capture sink and
+ * no runtime caller is registered by this file or by its .c.  The issue sink
+ * below exists so a future installer can hand it to
+ * title_gui_capture_install(..., title_gui_present_issue_sink, user); until
+ * then nothing here runs inside the game.  This unit never calls
+ * title_frame_begin/end, never touches SetFrameBuf/scanout, creates no second
+ * display writer, and makes no "connected", "presented", "on screen" or
+ * device-acceptance claim.
+ *
+ * WHAT IT DOES.  Inside the synchronous TitleGuiIssue borrow it applies the
+ * exact acceptance rules below to one original GUI quad, and on success
+ * enqueues one draw request: four caller-decoded vertices, the original
+ * Texture 2D uniforms copied verbatim, the proven blend, the proven primitive
+ * and one lease on the already-associated rTexture low.  A later call,
+ * between the caller's own title_frame_begin and title_frame_end, emits the
+ * queue through title_frame_draw_gui_2d and returns how many draws were
+ * really issued.  The only GXM calls this unit makes are
+ * title_frame_draw_gui_2d and sceGxmTextureSetMinFilter/SetMagFilter/
+ * SetMipFilter/SetUAddrMode/SetVAddrMode on the descriptor it already leases.
+ *
+ * SAMPLER AND PRIMITIVE.  The sampler value state is mapped with the reference
+ * renderer's own semantics (references/MHGURecomp/runtime/nvn/vulkan/
+ * textures.c:912-917 create_sampler): min filter word 0..5 and mag filter word
+ * 0..1 are accepted, mag == 1 is LINEAR else NEAREST, min in {1,3,5} is LINEAR
+ * else NEAREST, and the mip part is ENABLED only for min in {4,5}.  GXM has no
+ * separate min/mip sub-filter (only a single mip enable bit), so the reference
+ * mipmap mode collapses to SCE_GXM_TEXTURE_MIP_FILTER_ENABLED/DISABLED; this
+ * mapping follows the reference Vulkan semantics, not a GXM equivalence proof.
+ * The four original GUI sampler presets (wrap/linear = min 5 / mag 1, wrap/point
+ * = min 2 / mag 0, wrap words 1 or 7; title-gui-original-sampler-presets-v2)
+ * all pass this rule.  lod_bias == 0, max_aniso <= 1 and compare_mode == 0 stay
+ * required; any other filter/wrap/aniso/bias word is refused.  The primitive is
+ * a whitelist of the NVN quad topologies: issue->mode 5 (TRIANGLE_STRIP) ->
+ * STRIP, 6 (TRIANGLE_FAN) -> FAN, 7 (QUADS, whose 4-vertex triangle set equals
+ * the fan) -> FAN; every other mode is refused.  The actual runtime mode value
+ * has not been confirmed by a device log, so these three are a whitelist, not
+ * an inference.
+ *
+ * LEASE-DESCRIPTOR WRITE PREMISE.  The sampler writes below modify the
+ * descriptor returned by title_texture_binding_acquire().  That is only legal
+ * because the binding grants exactly one lease per texture entry per native
+ * frame and this unit is called by a single frame-owner thread: at any moment
+ * this unit holds at most one lease per entry, no other frame or thread can
+ * see that descriptor, and every write happens immediately before the draw
+ * that consumes it.  If that premise is broken (a second holder, a second
+ * thread, a cross-frame lease) the descriptor must be treated as const and
+ * this module must not be used.
+ *
+ * FRAME / THREAD LIFECYCLE.  The caller must:
+ *   1. title_frame_begin();
+ *   2. let the original frame reach this unit's issue sink (same thread);
+ *   3. if title_gui_present_pending(), call title_gui_present_draw_queued()
+ *      on that same thread and use its return as the issued-draw count;
+ *   4. title_frame_end();
+ *   5. call title_gui_present_frame_done(gpu_quiesced) or
+ *      title_gui_present_drop(gpu_quiesced) exactly once for that frame.
+ * The first issue after step 5 opens the next frame.  draw_queued on a thread
+ * other than the enqueue thread drops the whole frame (nothing is drawn) and
+ * the queue is never carried into the next frame.  A queue overflow (more
+ * than TITLE_GUI_PRESENT_MAX_DRAWS accepted draws) degrades the frame and
+ * drops it entirely; a frame is never half-drawn.
+ *
+ * REJECTION SEMANTICS.  Every refused quad is skipped on its own (the rest of
+ * the frame may still be drawn) with a readable reason retained by
+ * title_gui_present_last_error() and counted.  Four cases drop the whole
+ * frame instead: a queue overflow, an issue from another thread, a
+ * draw_queued call from another thread, and a title_frame_draw_gui_2d refusal
+ * (title_frame has already closed that scene, so no further draw is issued).
+ * Accepted-but-never-issued queue entries are discarded, never replayed.
+ *
+ * STILL UNPROVEN.  No installer, no real device run (so the runtime primitive
+ * mode and sampler values are not device-confirmed), no full-screen-only
+ * scissor (any other scissor is refused, never widened), no glyph/font,
+ * Polygon/Blend/Dev/3D or movie path coverage, and no handling of a frame
+ * whose original present was skipped by [renderer+0x3baf9] != 0.  See
+ * docs/formats/title-gui-frame-owner.md.
+ */
+#ifndef MHGU_VITA_TITLE_GUI_PRESENT_H
+#define MHGU_VITA_TITLE_GUI_PRESENT_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "title_gui_capture.h"
+
+/* One original GUI frame's queue is bounded: more accepted quads than this
+ * degrade and drop the frame instead of drawing a partial frame. */
+#define TITLE_GUI_PRESENT_MAX_DRAWS 64u
+
+/* Future installer entry point.  `user` is the same pointer that would be
+ * passed to title_gui_capture_install(); this unit owns one fixed queue, so
+ * it is recorded only to keep the sink ABI and is not dereferenced.  The
+ * issue pointer is borrowed for this call only and is never retained.
+ * Must be called on the frame-owner thread, synchronously inside the
+ * original consume scope; title_gui_capture_texture2d() is called here. */
+void title_gui_present_issue_sink(void *user, const TitleGuiIssue *issue);
+
+/* True when the current frame holds at least one accepted-but-not-yet-issued
+ * draw (never true for a degraded frame). */
+bool title_gui_present_pending(void);
+
+/* Requires an open frame and the caller's own title_frame_begin().  Emits the
+ * queued draws through title_frame_draw_gui_2d on the enqueue thread and
+ * returns the number of draws really issued (0 for an empty, degraded or
+ * foreign-thread frame).  The queue is consumed; a second call returns 0. */
+uint32_t title_gui_present_draw_queued(void);
+
+/* Release every lease of this frame exactly once, then call
+ * title_texture_binding_collect(gpu_quiesced), then clear the queue.  Legal
+ * with or without a preceding draw_queued. */
+void title_gui_present_frame_done(bool gpu_quiesced);
+
+/* Same release/collect path with no drawing at all (an aborted or refused
+ * frame).  Never presents anything. */
+void title_gui_present_drop(bool gpu_quiesced);
+
+/* Readable reason of the most recent refusal; never NULL and never empty. */
+const char *title_gui_present_last_error(void);
+
+#endif /* MHGU_VITA_TITLE_GUI_PRESENT_H */

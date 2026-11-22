@@ -190,6 +190,7 @@ NATIVE_SRCS = ('src/platform/vita/aot_memory.c', 'src/platform/vita/native_mutex
                'src/aot/hle/os_mem.c',
                'src/aot/hle/native_resources.c',
                'src/aot/hle/title_gui_capture.c',
+               'src/aot/hle/title_gui_present.c',
                'src/aot/runtime/boot.c')
 # This project's own bridge/loader/static-binder/kernel/dispatch C gets no warning suppression at all:
 # -Wall -Wextra -Werror, no -Wno-*, no NDEBUG.  platform_vita.c and native_mutex.c keep the plain flags
@@ -241,6 +242,7 @@ NATIVE_STRICT = ('src/platform/vita/aot_memory.c', 'src/platform/vita/native_gxm
                  'src/aot/hle/set.c',
                  'src/aot/hle/native_resources.c',
                  'src/aot/hle/title_gui_capture.c',
+                 'src/aot/hle/title_gui_present.c',
                  'src/aot/runtime/boot.c')
 GAMELIB_STATIC = 'src/aot/runtime/gamelib_static.c'
 # The SDK's real bits/posix_opt.h, pre-included before the first header of every native TU.  The SDK
@@ -295,6 +297,7 @@ RUNTIME_HEADERS = ('src/aot/include/rt.h', 'src/aot/include/kernel.h', 'src/aot/
                    'src/aot/include/boot.h',
                    'src/aot/include/native_resources.h',
                    'src/aot/include/title_gui_capture.h',
+                   'src/aot/include/title_gui_present.h',
                    'src/aot/include/title_movie_capture.h',
                    'src/aot/include/title_movie_present.h')
 
