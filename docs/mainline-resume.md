@@ -1,6 +1,8 @@
-# 主线续接：从已验收 CG 后端回到原游戏
+# 历史记录：从已验收 CG 后端回到原游戏（至 v185）
 
-## 当前停点
+> **当前续接请看 [原版启动主线交接](mainline-handoff.md)。** 下文保留当时的进度、产物与判断，不是当前操作指南。旧 NVN 翻译路线已撤回。
+
+## 当时的停点
 
 独立 movie05 CG 音画播放已获用户确认，技术基线见 [原片 CG 播放](native-movie-playback.md)。v153 已在原 AVC／AAC HLE 接入显式 EOS flags4 和四个 guest EventType 通知，全量交叉编译／双链接通过，并生成 [主线集成候选 VPK](evidence/vita-mainline-movie-v1/mainline-integration-v153.md)。**候选包未就绪、未实机，不是原 CG→菜单可玩版**；原 game Draw／Present 现仅有 v181 源码检查点（未实机／未接成原版流程）。audout:u／IAudioOut→真实 AudioOut 已有源码与交叉编译检查；菜单 BGM／音效、其它音频协议及原流程未闭合、未实机。原 LMT 已源接；root SPK（rShaderPackage）已源接并在宿主机按字节精确 stage（v182–v184，见下），其它必需类型／完整资源根仍未闭合。Scene64 仍是已验收图形基线。
 
