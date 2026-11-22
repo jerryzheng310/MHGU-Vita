@@ -18,6 +18,31 @@ python3 -B tools/mhxx/evidence_run.py --out "$R/evidence/title-textures-new" -- 
 
 原版 `rTexture` factory 仍只启单级：`0xd51540…0xd517e8` 依据优先级和质量槽选择 base／级数，`+0xe4` 是头部解出的原深度，`+0xe8` 由头部尺寸移位量加跳过的首级数得到，不是 mipCount。`0xd51a84` 的读取／临时 mip 指针不能并入现有的无像素低层构造分支。整链支持不等于原版已使用三份多级纹理。
 
+## 多级 TEX：原版选级与实际消费的字节（静态已核，native 注入边界）
+
+**质量槽来源是 BSS 静态指针，不是每个 `rTexture` 的字段。** `0xd51540 ldr r0,[pc,#0x5a0]`（字面量 `0xd51ae8=0xce780c`）与 `0xd51710 ldr r0,[pc,#0x3d4]`（`0xd51aec=0xce7644`）分别在 `0xd51550`／`0xd51718` 以 `ldr r0,[pc,r0]` 取到**同一个** GOT `0x1a38d64` → `0x2326ad0`，该地址落在 BSS（`bss_start…bss_end` 内），静态值为 NULL。
+
+- NULL 分支（`0xd5155c beq 0xd51580`、`0xd51724 beq 0xd51748`）：base level `q=0`、跳过级数 `g=1`（`0xd51748 mov r0,#1`），于是 `count = mips - q - max(g,0) = mips-1`，三份 HD 分别是 10／10／8 级。
+- 非 NULL 分支：`q = clamp(vtbl+0x48(rTexture+8) + 2 - (([rTexture+0x50] >> 8) & 7), 0..5)`（`0xd51560…0xd5159c`，其中 `0xd51578 ubfx r1,r1,#8,#3` 就是 factory 在 `0xdca968 bfi r0,r1,#8,#3` 写入的优先级位）；`g = vtbl+0x4c(rTexture+8)`，`g>=1` 时按 `0xd51750…0xd5175c` 清位。约束是 `N >= q+8` 且 `mips >= q+1`（`N = log2(max(W,H))+1`），所以 11 级纹理 `q<=3`、9 级纹理 `q<=1`。
+- **运行期未定**：谁初始化 `0x2326ad0`、两个虚调用（`+0x48`／`+0x4c`）的实际返回值、以及 `[0x2326998+0x29]` 都未静态闭合，因此 `q`／`g` 的真实运行值未证；不能把 NULL 分支的 `q=0,g=1` 当成设备结论。
+
+**原低级构造消费的是原 Tegra 布局的连续 span，不是我们的 GXM 链。** `0xd51a84`（另一路 `0xd51a34`）以 `(low, W>>q, H>>q, count)` 加栈上 `{1, format, src@+0x18, 0x10@+0x1c}` 调 `0xd09098`；`0xd084a4` 按 `[low+0x14]` 从临时 src 复制到 `low+0x1c4`，随后 `0xd51a38…0xd51aa0` 经分配器 vtable `+0x34` 释放该 src——即 low 只保留一份原布局的 CPU 拷贝。span 取 `offset[q+count] - offset[q]`，offset 表在原 TEX 头 `+0x14`（`u32[mips]`，头长 `20+4*mips`）。
+
+实测原 span 与本项目 TTX v2 GXM 链**长度和字节都不同**（`title-tex-multilevel-original-span-v4`）：
+
+| 成员 | 尺寸／格式／级数 | 原 header | 原 span（q=0,count=mips-1） | TTX v2 GXM 链 |
+|---|---|---|---|---|
+| `HD_dl00_HQ` | 1024² RGBA8 11 | 64 B | 5,594,112 B | 5,592,404 B |
+| `HD_dl01_HQ` | 1024² RGBA8 11 | 64 B | 5,594,112 B | 5,592,404 B |
+| `HD_dl02_HQ` | 256² RGBA8 9 | 56 B | 351,232 B | 349,524 B |
+| `font_festa_00/01_HQ` | 1024² RGBA8 11 | 64 B | 各 5,594,112 B | 未生成 |
+
+**因此的合同（不是可选实现细节）**：native store 只索引 `source_mips == 1` 的成员；三份 HD 与 10 张 `font_festa_*_HQ` 字体页必须**拒绝 native 注入**——不建 low、不写 `rTexture+0xd0`，保留原 `Load`／ARC 路径。要支持多级，只有两条合法路线：离线同时保留**原 offset 表＋原 Tegra span**（含 floor-512 填充）交给原构造，或者另建独立 GXM 接缝并明确它不是原 span。任何情况下都不得把 TTX 的 `source_mips` 冒充 `+0xe4`／`+0xe8`、不得强制 mip0、不得把 GXM-swizzled 字节传给 `0xd09098`。未来的 detour 还必须原样保留 `+0x50` bits8..10 优先级、`+0xd0`、`+0xd4/+0xd8`、`+0xdc/+0xe0`。
+
+历史失败保留：`title-tex-quality-dti-vslot` 把 `0x5e9ce0` 当成质量 vtable，实际指向字符串 `FestaScene`，该结论作废。
+
+证据：`build/native-title-v243/evidence/{title-tex-quality-slot-parent-verify-v2,title-tex-multilevel-original-span-v4,title-tex-load-quality-branch-exact,title-tex-original-ctor-review}/`（`…-span-v1/v2/v3` 与 `…-verify-v1` 是本轮失败的归档路径／引号／前缀错误，原样保留）。
+
 ## 绑定原版对象与提交点（静态，不是设备运行证据）
 
 以下地址是 guest 地址，原 NSO raw 减 `0x200000`。
