@@ -42,6 +42,45 @@
 
 **消费侧与 2D 共用同一队列**：glyph 经 `0xa83f74` 把 `{sort_key,cmd}` 写 `[ctx+0x3c]+ctx+0x40*8`（`0xa84154..0xa84194`），最终同样走 `0xdbe9c8` 排序与 `0xdc014c`（LR `0xdc0150`）。因此现有 `title_gui_capture` 会先因 `ctx+0x1d8 != 0xd7376b18`／selector≠1 就拒掉 glyph；即使放宽，也会因 program 不在 `{3688,2952,2550,4035}`、IA 16 word 非 IAGUI 布局、以及 24B/96B 顶点与 `vb_size` 不符而拒。要支持 glyph 必须新增一套**独立于 2D 白名单**的观察点（`0xa83f74` 或 `0xd9488c`）、technique/IA/variant 接受、真实 key 解析、粒子 IA/stride/顶点与 CB、四纹理槽身份。
 
-**静态不可判定**：完整 key（缺上述运行期值）；`IAGPUParticle` 每元素的 format/offset/stride（可用与 IAGUI 相同的方法静态推：读 MFX 记录 `0x53` 的元素三元组，再过 `0xd02c48` 分组 + `0xd03070` 写入器）；四槽资源身份（需读 `[ctx+0x1e0]` 表，其填写点 `0xa7beac`←`0xa7bdd4` arg1←`0xd8a99c`，资源名未定位）；glyph CB 名与内容。
+### IAGPUParticle 的运行期 IA 布局（静态已推完）
+
+MFX 按名字索引是 `0x52`，记录偏移 `0x4c8c`（头 w3 = `0x530000`）。8 个 source triple 经 `0xd02c48` 分组后合并为 **5 个 runtime element**（四个相邻 U16 合并为一项），stride = **32**，stream0 divisor=0，stream1..3 = `0/0`：
+
+| byte offset | source elem | NVN format | 参考语义（`vulkan/exec.c` `vertex_format`） | packed word |
+|---:|---|---|---|---|
+| 0 | `0x61` | `0x22` | R32G32B32_SFLOAT | `0x22` |
+| 12 | `0xc008a` | `0x25` | R8G8B8A8_UNORM | `0x18025` |
+| 16 | `0x100084` | `0x2c` | R16G16B16A16_UINT | `0x2002c` |
+| 24 | `0x180045` | `0x13` | R16G16_SNORM | `0x30013` |
+| 28 | `0x1c0021` | `0x0a` | R32_SFLOAT | `0x3800a` |
+
+16 个 attribute word = 上表 5 个 + 11 个 0。source triples 依次是 `(1,3,0) (14,1,12) (4,1,16) (4,1,18) (4,1,20) (4,1,22) (5,2,24) (1,1,28)`；type1/14 走 `0xd03214`/`0xd032d4` 写者，type4/5 走公共 `0xd030d8`（count4 在 `0xd03108` 置 `r6=0x80`，count2 置 `0x40`）；二段 format 写者 `0xddc5bc` 族分别写 `0x22/0x25/0x2c/0x13/0x0a`。无未证 case。注意这与 IAGUI 的 `{0x22,0x18025,0x20016,0…}` **不同**：stride 32 而非 24，且多了 `0x2002c/0x30013/0x3800a` 三项。
+
+### glyph 的 draw 入口是 DrawElementsBaseVertex（不是 DrawArrays）
+
+- glyph/particle 回调 `0xdb71dc` 逐字写 IB `{i,i+1,i+2,i+3,0xffff}`（`0xdb72fc`/`0xdb7320`），并调 `0xa8454c` 建 **command kind 1**（`0xa8476c bfi …#0x10,#4`）。
+- 消费侧 kind1 → `0xdbf1a8`；flush 在 `0xdbf734 blx r6`（LR `0xdbf738`）或合并路径 `0xdc039c blx r7`（LR `0xdc03a0`），GOT `0x1a41810` → cell `0x1b1fcd8` = `nvnCommandBufferDrawElementsBaseVertex`。普通 `DrawElements`（cell `0x1b1fcd4`，GOT `0x1a4180c`）在该 consumer 中**从未装载**。
+- 命令体：`+0xc` mode、`+0x10` IB record、`+0x14` count、`+0x18` first index、`+0x1c` baseVertex；IB 地址 = `BufferGetAddress([+0x10]→+0x28→+0x20) + ([+0x18]<<1)`，indexType=1（u16），baseVertex 走栈第三参。
+- 易误认的邻居：`0xdc0168/0xdc018c` 分支实际是 **CopyTextureToTexture**（GOT `0x1a418bc` → cell `0x1b1fd84`，LR `0xdc0190`），不是 draw。
+
+因此 glyph 观察点不能沿用 `0xdc0150`（DrawArrays LR），必须是 `0xdbf738`／`0xdc03a0`，且需要索引缓冲与 primitive restart（`0xffff`）语义——本项目 HLE 目前既无索引解码也无 restart 处理。
+
+### 候选 program 与 CB（需完整 key 才能定）
+
+IA 键 `0x77562000` 的 8 个候选全部 `+0xc=0x401002`，但**没有一个** `+8 == 0x01000004`（与 2D 四变体不同，不能沿用那组判据）：
+
+| program | `+8` | `+0x44` | VS/PS 下标 | 特征 |
+|---:|---|---:|---|---|
+| 547 | `0x800002` | 5 | `0x223/0x223` | 最小 VS，无 BlendFog |
+| 6240 | `0x800002` | 5 | `0x1860/0x1858` | 与 547 同 desc，代码不同 |
+| 731 / 2120 / 2500 | `0xc00003` | 6 | `0x2db/0x848/0x9c4` | 多一个 `CBBlendFog` |
+| 4551 / 5027 | `0xc00003` | 6 | `0x11c7/0x13a3` | 多一个 `CBBlendFog` |
+| 1118 | `0xc01004` | 7 | `0x45e/0x45e` | VS 也 `TEXS=1`，`tFogTableVTF` |
+
+SASS 最小判读：8 个 PS 均 `TEXS=1`、`FMUL_cbuf=3` 并有颜色乘算。可能性排序 **547 ≈ 6240 > 731/2120/2500/4551/5027 > 1118**；547 与 6240 仅凭 SASS 无法区分，必须拿到完整 key。
+
+CB 集合依赖于命中的 program：`0xa80108` 把技术侧绑定块写进命令体 `+0xc`，`0xa808a8` 以 `[body+0xc]` 调 `0xa86cbc`，后者从 `[r1+8]` 取 8B desc 数组（`+4` 数组、`+8` 计数）。候选 547/6240 的 desc：`0x300000` idx0/len48 → `CBGPUParticleLvCorrection`（`0x2f6`）、`0x1b00041` idx1/len432 → `CBScreen`（`0x16f`）、`0x100080` idx2/len16 → `CBROPTest`（`0x177`）、`0x400c0` idx3/len4 → `SSAnisotorpic`（`0x17b`，采样器）、`0x1b00000` idx0/len432 → `tCubeMap`（`0x33c`）；731 组额外有 `0x500082` idx2/len80 → `CBBlendFog`（`0x215`）与 `0x50100` idx4/len5 → `SSLinear`（`0x17a`）。运行期最小可行顺序：`0xee1ba4` 查表得 program → 读 `meta+0x4028+0x48*p` 的 `+4/+0x40/+0x44` → desc = `meta+u32(0x2c)+8*(p+4)`、ID = `meta+u32(0x30)+4*(p+0x40)` → 用 MFX `0x18` 表反查名字。
+
+**静态不可判定与建议断点**：完整 key 与最终 program；`0xdb71dc` 到 glyph 的静态指针链（vtable 运行期填充）；实际 primitive mode；live desc 槽是否非空；CB 内容。建议断点：`0xee1ba4` 返回读 program；`0xa8454c` 入口读 `ctx/r3/count`；`0xdbf734` 读 `fp+0xc/0x10/0x14/0x18/0x1c` 与 IB 的 64 位地址；`0xa808a8` 读 r1 绑定块与 `[r1+8]` 的 desc 指针/计数；`0xa86cf8` 逐条读 desc w0。四槽资源身份仍需读 `[ctx+0x1e0]` 表（填写点 `0xa7beac`←`0xa7bdd4` arg1←`0xd8a99c`，资源名未定位）。
 
 本文件只描述主机转换与源码接缝，不声称字体已可加载、菜单文字已出画或 resident 整体已满足游戏。原解析器接入、字体多级选页、glyph draw 与菜单文字仍是端上待办；多级 TEX 与字体页运行期内容的两个硬冲突见 [title-texture-store.md](title-texture-store.md) 的“多级 TEX”小节。证据：`build/native-title-v243/evidence/{title-font-resident-cpu-schema-v1,title-font-original-loader-identity,title-font-original-page-resolver,title-font-original-page-resolver-dti,title-original-mip-header-shape,title-font-factory-payload-bounds-v1,title-font-predictive-shape-v1}/`。
