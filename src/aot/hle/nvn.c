@@ -77,6 +77,7 @@ typedef struct {
     uint32_t border[4];
 } NvnSamplerState;
 typedef char nvn_sampler_state_size[(sizeof(NvnSamplerState) == 64u) ? 1 : -1];
+typedef char title_gui_sampler_state_size[(sizeof(TitleGuiSamplerState) == sizeof(NvnSamplerState)) ? 1 : -1];
 
 // platform.h is deliberately not included here (see rt.h's note); the host clock is asked for by number,
 // exactly as kernel.c does through its own include.
@@ -400,6 +401,20 @@ typedef struct {
     uint32_t ib_resolved;  // whether that recorded address is a readable 32-bit guest span
     int32_t viewport[4], scissor[4];
     bool viewport_set, scissor_set;
+    // Current recording's sampler observation.  Host-side protocol state only: no sampler
+    // descriptor is compiled and no guest memory is touched by these fields.  The pool
+    // identity is revalidated under g_lock when stored and again when the draw copies it;
+    // the combined handle is the exact stage 1 / index 0 NVNtextureHandle value, not a
+    // preset or a GXM sampler.
+    uint32_t sampler_pool_valid;      // 1 only while the bound pool and parent are live
+    uint32_t sampler_pool_guest;      // NVNsamplerPool guest object at SetSamplerPool
+    uint32_t sampler_pool_handle;     // host sampler-pool handle at that observation
+    uint64_t sampler_pool_generation; // pool generation at that observation
+    uint64_t sampler_pool_id;         // pool lifetime id at that observation
+    uint32_t samplerreg_index;        // 0 = not found; else g_samplerregs[index-1]
+    uint64_t samplerreg_revision;     // entry_revision captured with that index
+    uint32_t frag_sampler_valid;      // authoritative stage 1 / index 0 BindTexture(s)
+    uint64_t frag_sampler_handle;     // exact combined NVNtextureHandle
 } NvnCmdBuf;
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -6373,6 +6388,85 @@ static NvnCmdBuf *cmd_live_locked(uint32_t handle, uint32_t guest) {
     return cb;
 }
 
+// A sampler pool identity is usable only while its parent memory pool is the same live lifetime
+// recorded at Initialize.  Called with g_lock held; reads host fields only, never guest memory.
+static bool sampler_pool_parent_live_locked(const NvnSamplerPool *sp) {
+    NvnPool *parent;
+
+    if (sp == NULL || !sp->used || sp->generation == 0u) return false;
+    if (sp->parent_memory_pool_handle == 0u || sp->parent_memory_pool_guest == 0u) return false;
+    if (sp->count == 0u || sp->count > NVN_SAMPLERPOOL_MAX_COUNT) return false;
+    parent = pool_of(sp->parent_memory_pool_handle);
+    if (parent == NULL || !parent->used || parent->guest != sp->parent_memory_pool_guest ||
+        parent->id != sp->parent_memory_pool_id)
+        return false;
+    if (parent->storage == 0u || parent->size == 0u || sp->offset >= parent->size) return false;
+    if ((uint64_t)sp->count * 32u > (uint64_t)parent->size - (uint64_t)sp->offset) return false;
+    if ((uint64_t)parent->storage + (uint64_t)sp->offset != sp->descriptor_va) return false;
+    return true;
+}
+
+static void cmd_sampler_clear_locked(NvnCmdBuf *cb) {
+    cb->sampler_pool_valid = 0u;
+    cb->sampler_pool_guest = 0u;
+    cb->sampler_pool_handle = 0u;
+    cb->sampler_pool_generation = 0u;
+    cb->sampler_pool_id = 0u;
+    cb->samplerreg_index = 0u;
+    cb->samplerreg_revision = 0u;
+    cb->frag_sampler_valid = 0u;
+    cb->frag_sampler_handle = 0u;
+}
+
+// Cache at most one live registration for the handle/pool already observed.  This is a bounded
+// search on bind/pool change only; the draw revalidates the cached index, key, revision and
+// lifetime instead of scanning the 4096-entry table per draw.  Called with g_lock held.
+static void cmd_sampler_cache_locked(NvnCmdBuf *cb) {
+    uint32_t id;
+
+    cb->samplerreg_index = 0u;
+    cb->samplerreg_revision = 0u;
+    if (!cb->sampler_pool_valid || !cb->frag_sampler_valid) return;
+    if (cb->frag_sampler_handle > 0xFFFFFFFFull) return;
+    id = (uint32_t)((cb->frag_sampler_handle >> 20) & 0xFFFu);
+    for (uint32_t i = 0u; i < NVN_MAX_SAMPLERREGS; i++) {
+        const NvnSamplerRegistration *r = &g_samplerregs[i];
+        if (r->used && r->pool_handle == cb->sampler_pool_handle && r->id == (int32_t)id) {
+            cb->samplerreg_index = i + 1u;
+            cb->samplerreg_revision = r->entry_revision;
+            return;
+        }
+    }
+}
+
+static void cmd_sampler_bind_handle_locked(NvnCmdBuf *cb, uint64_t handle) {
+    cb->frag_sampler_valid = 1u;
+    cb->frag_sampler_handle = handle;
+    cmd_sampler_cache_locked(cb);
+}
+
+static void cmd_sampler_bind_pool_locked(NvnCmdBuf *cb, uint32_t pool_guest, uint32_t pool_handle,
+                                         bool readable) {
+    NvnSamplerPool *sp;
+
+    cb->sampler_pool_valid = 0u;
+    cb->sampler_pool_guest = 0u;
+    cb->sampler_pool_handle = 0u;
+    cb->sampler_pool_generation = 0u;
+    cb->sampler_pool_id = 0u;
+    cb->samplerreg_index = 0u;
+    cb->samplerreg_revision = 0u;
+    if (pool_guest == 0u || !readable) return;
+    sp = samplerpool_of(pool_handle);
+    if (sp == NULL || sp->guest != pool_guest || !sampler_pool_parent_live_locked(sp)) return;
+    cb->sampler_pool_valid = 1u;
+    cb->sampler_pool_guest = sp->guest;
+    cb->sampler_pool_handle = sp->handle;
+    cb->sampler_pool_generation = sp->generation;
+    cb->sampler_pool_id = sp->id;
+    cmd_sampler_cache_locked(cb);
+}
+
 // ---- source fixed-function state objects (reference objects.c:683-805) --------------------------------
 // These objects live in the guest's own blob; every access is a full checked span read/write.  SetDefaults writes
 // the reference's exact packed defaults, and every setter is a read-modify-write of the source byte offsets.  No
@@ -7309,6 +7403,7 @@ HLE_FUNC("nvnCommandBufferBeginRecording", nvn_command_buffer_begin_recording) {
         cb->recording_failed = false;
         cb->mem_used = 0u;
         cb->start = 0u;
+        cmd_sampler_clear_locked(cb);
     }
     pthread_mutex_unlock(&g_lock);
     if (NVN_ONCE())
@@ -8026,8 +8121,8 @@ HLE_FUNC("nvnCommandBufferSetTexturePool", nvn_command_buffer_set_texture_pool) 
 
 
 // void nvnCommandBufferSetSamplerPool(NVNcommandBuffer *, const NVNsamplerPool *): the command buffer and the
-// sampler pool's opaque +0 word are read; this build keeps no sampler-binding table, so the call is a protocol
-// no-op.
+// sampler pool's opaque +0 word are read; the call still encodes no command stream.  This build keeps only the
+// reviewed recording observation of that pool's live guest/handle/generation identity and parent lifetime.
 HLE_FUNC("nvnCommandBufferSetSamplerPool", nvn_command_buffer_set_sampler_pool) {
     uint32_t guest = ARG(0), pool_guest = ARG(1), pool_handle = 0u, cmd_handle = 0u;
     bool readable = pool_guest == 0u || guest_u32(pool_guest, &pool_handle);
@@ -8036,7 +8131,14 @@ HLE_FUNC("nvnCommandBufferSetSamplerPool", nvn_command_buffer_set_sampler_pool) 
     tally(FAM_CMDBUF);
     if (guest_u32(guest, &cmd_handle)) {
         pthread_mutex_lock(&g_lock);
-        live = cmd_live_locked(cmd_handle, guest) != NULL;
+        NvnCmdBuf *cb = cmd_live_locked(cmd_handle, guest);
+        if (cb != NULL) {
+            // Store only a fully checked pool identity.  A null, unreadable, non-live or
+            // parent-dead pool clears it; the fragment handle is left to be resolved
+            // against the new pool or rejected as unknown.
+            cmd_sampler_bind_pool_locked(cb, pool_guest, pool_handle, readable);
+            live = true;
+        }
         pthread_mutex_unlock(&g_lock);
     }
     if (!live) {
@@ -8107,7 +8209,8 @@ HLE_FUNC("nvnCommandBufferSetRenderTargets", nvn_command_buffer_set_render_targe
 
 // void nvnCommandBufferBindTexture(NVNcommandBuffer *, NVNshaderStage, int, NVNtextureHandle): one 64-bit
 // handle after three packed arguments, so it is the first stacked argument.  The stage/index bounds and the
-// command buffer are checked; this build keeps no texture-binding table, so the call is a protocol no-op.
+// command buffer are checked; the call is still a protocol no-op, but the reviewed fragment stage 1 / index 0
+// combined handle is observed for the sampler receipt.
 HLE_FUNC("nvnCommandBufferBindTexture", nvn_command_buffer_bind_texture) {
     uint32_t guest = ARG(0), stage = ARG(1), index_raw = ARG(2), cmd_handle = 0u;
     uint64_t handle = ((uint64_t)STK(1) << 32) | STK(0);
@@ -8126,7 +8229,13 @@ HLE_FUNC("nvnCommandBufferBindTexture", nvn_command_buffer_bind_texture) {
     }
     if (guest_u32(guest, &cmd_handle)) {
         pthread_mutex_lock(&g_lock);
-        live = cmd_live_locked(cmd_handle, guest) != NULL;
+        NvnCmdBuf *cb = cmd_live_locked(cmd_handle, guest);
+        if (cb != NULL) {
+            live = true;
+            // Only the reviewed fragment slot is observed.  The handle is the original
+            // combined NVNtextureHandle; it is not decoded or turned into a GXM sampler.
+            if (stage == 1u && index == 0) cmd_sampler_bind_handle_locked(cb, handle);
+        }
         pthread_mutex_unlock(&g_lock);
     }
     if (!live) {
@@ -8147,7 +8256,8 @@ HLE_FUNC("nvnCommandBufferBindTexture", nvn_command_buffer_bind_texture) {
 // the reference's five arguments (exec.c:695 tex[6][32], cmdbuf.c:146), with r0..r3 carrying cb/stage/first/count
 // and the handles pointer as the first stacked argument.  stage is the 6x32 array's first index, NOT a mask.
 // Every count*8 handle byte is read through the bridge into one bounded local array; the call then returns as a
-// protocol no-op.
+// protocol no-op.  An array that covers stage 1 / index 0 is the authoritative source of that one observation;
+// an empty or non-overlapping array leaves it untouched.
 HLE_FUNC("nvnCommandBufferBindTextures", nvn_command_buffer_bind_textures) {
     uint32_t guest = ARG(0), stage = ARG(1), first_raw = ARG(2), count_raw = ARG(3);
     int32_t first_index = (int32_t)first_raw, count = (int32_t)count_raw;
@@ -8185,7 +8295,14 @@ HLE_FUNC("nvnCommandBufferBindTextures", nvn_command_buffer_bind_textures) {
     }
     if (guest_u32(guest, &cmd_handle)) {
         pthread_mutex_lock(&g_lock);
-        live = cmd_live_locked(cmd_handle, guest) != NULL;
+        NvnCmdBuf *cb = cmd_live_locked(cmd_handle, guest);
+        if (cb != NULL) {
+            live = true;
+            // Only an authoritative array that actually covers stage 1 / index 0 replaces the
+            // observed fragment handle.  An empty or non-overlapping array leaves it alone.
+            if (stage == 1u && first_index == 0 && count > 0)
+                cmd_sampler_bind_handle_locked(cb, handles[0]);
+        }
         pthread_mutex_unlock(&g_lock);
     }
     if (!live) {
@@ -8203,8 +8320,32 @@ HLE_FUNC("nvnCommandBufferBindTextures", nvn_command_buffer_bind_textures) {
 }
 
 
+// void nvnCommandBufferBindSeparateSamplers(...): the reference drops this call (cmdbuf.c no-op) and its
+// argument ABI is not reviewed here.  A separate sampler binding could replace the fragment stage 1 / index 0
+// slot, so the observation of that one slot is cleared conservatively.  This is not support for separate
+// samplers: no handle is decoded, no other slot changes and the guest return/poison behavior is unchanged.
+HLE_FUNC("nvnCommandBufferBindSeparateSamplers", nvn_command_buffer_bind_separate_samplers) {
+    uint32_t guest = ARG(0), cmd_handle = 0u;
+
+    tally(FAM_CMDBUF);
+    if (guest_u32(guest, &cmd_handle)) {
+        pthread_mutex_lock(&g_lock);
+        NvnCmdBuf *cb = cmd_live_locked(cmd_handle, guest);
+        if (cb != NULL) {
+            cb->frag_sampler_valid = 0u;
+            cb->frag_sampler_handle = 0u;
+            cb->samplerreg_index = 0u;
+            cb->samplerreg_revision = 0u;
+        }
+        pthread_mutex_unlock(&g_lock);
+    }
+    RET(0u);
+}
+
+
 // CallCommands and CopyCommands both take a count and a complete 8-byte guest command-handle array.  The array
-// is validated as a readable span and the call returns; no list is decoded or executed in this build.
+// is validated as a readable span and the call returns; no list is decoded or executed in this build.  A
+// nonempty call clears the recording's sampler observation because the called list can change its bindings.
 static void nvn_command_buffer_call_common(Cpu *c, uint32_t guest, uint32_t count, uint32_t handles_guest) {
     uint32_t cmd_handle = 0u;
 
@@ -8217,6 +8358,15 @@ static void nvn_command_buffer_call_common(Cpu *c, uint32_t guest, uint32_t coun
         }
     }
     (void)guest_u32(guest, &cmd_handle);
+    if (count != 0u) {
+        // A nonempty Call/Copy can change the current recording's bindings, so no sampler
+        // observation from before the call may be applied to a later draw.  An empty call
+        // is explicitly not a reset.
+        pthread_mutex_lock(&g_lock);
+        NvnCmdBuf *cb = cmd_live_locked(cmd_handle, guest);
+        if (cb != NULL) cmd_sampler_clear_locked(cb);
+        pthread_mutex_unlock(&g_lock);
+    }
     if (NVN_ONCE())
         LOG("[nvn] nvnCommandBufferCall/CopyCommands(%08x, count %u, handles %08x): protocol no-op\n",
             (unsigned)guest, (unsigned)count, (unsigned)handles_guest);
@@ -8245,12 +8395,34 @@ static void nvn_draw_note(const char *what, uint32_t a0, uint32_t a1, uint32_t a
             (unsigned)a0, (unsigned)a1, (unsigned)a2, (unsigned)a3);
 }
 
+// Field-by-field value copy.  The public typed struct deliberately mirrors the host value
+// state, so the assignment direction is explicit rather than a host-pointer or handle copy.
+static void title_gui_sampler_state_copy(TitleGuiSamplerState *dst, const NvnSamplerState *src) {
+    dst->min_filter = src->min_filter;
+    dst->mag_filter = src->mag_filter;
+    dst->wrap[0] = src->wrap[0];
+    dst->wrap[1] = src->wrap[1];
+    dst->wrap[2] = src->wrap[2];
+    dst->compare_mode = src->compare_mode;
+    dst->compare_func = src->compare_func;
+    dst->reduction = src->reduction;
+    dst->lod_min = src->lod_min;
+    dst->lod_max = src->lod_max;
+    dst->lod_bias = src->lod_bias;
+    dst->max_aniso = src->max_aniso;
+    dst->border[0] = src->border[0];
+    dst->border[1] = src->border[1];
+    dst->border[2] = src->border[2];
+    dst->border[3] = src->border[3];
+}
+
 // Value-only live command-buffer state for the exact title GUI consumer call.  The guest
 // cmd-buffer handle and the command's stream-0 geometry chain are read before the lock; every
-// NvnCmdBuf/NvnProgram/NvnBuffer table read and identity check happens under g_lock, and no
-// guest memory is touched while the lock is held.  A missing/finalized buffer leaves
-// state->valid 0 rather than suppressing the candidate observation.  No NvnCmdBuf/NvnBuffer
-// address, table pointer or opaque handle is copied out.
+// NvnCmdBuf/NvnProgram/NvnBuffer/NvnSamplerPool/NvnSamplerRegistration table read and identity
+// check happens under g_lock, and no guest memory is touched while the lock is held.  A
+// missing/finalized buffer leaves state->valid 0 rather than suppressing the candidate
+// observation.  No NvnCmdBuf/NvnBuffer address, table pointer, opaque handle or sampler host
+// pointer is copied out.
 static void nvn_title_gui_live_state(uint32_t guest, uint32_t command, TitleGuiLiveState *out) {
     uint32_t cmd_handle = 0u, program_guest = 0u, program_handle = 0u;
     uint32_t geom = 0u, record = 0u, source = 0u, source_handle = 0u;
@@ -8318,6 +8490,35 @@ static void nvn_title_gui_live_state(uint32_t guest, uint32_t command, TitleGuiL
                     out->vb_source = source;
                     out->vb_base = buf->address;
                     out->vb_source_size = buf->size;
+                }
+            }
+            // The optional sampler receipt is independent of geometry/program validity.  The
+            // cached registration is only a hint: its key, revision, pool generation and
+            // parent lifetime are all revalidated here.  Any doubt leaves valid=0; no table
+            // scan and no guest/HLE/log call happens in this block.
+            if (cb->sampler_pool_valid && cb->frag_sampler_valid && cb->samplerreg_index != 0u &&
+                cb->frag_sampler_handle <= 0xFFFFFFFFull) {
+                NvnSamplerPool *sp = samplerpool_of(cb->sampler_pool_handle);
+                if (sp != NULL && sp->guest == cb->sampler_pool_guest &&
+                    sp->generation == cb->sampler_pool_generation &&
+                    sp->id == cb->sampler_pool_id && sampler_pool_parent_live_locked(sp)) {
+                    uint32_t sid = (uint32_t)((cb->frag_sampler_handle >> 20) & 0xFFFu);
+                    uint32_t idx = cb->samplerreg_index - 1u;
+                    if (sid < sp->count && idx < NVN_MAX_SAMPLERREGS) {
+                        NvnSamplerRegistration *reg = &g_samplerregs[idx];
+                        if (reg->used && reg->pool_handle == sp->handle &&
+                            reg->id == (int32_t)sid &&
+                            reg->entry_revision == cb->samplerreg_revision &&
+                            reg->sampler_guest != 0u) {
+                            out->sampler.valid = 1u;
+                            out->sampler.pool_guest = sp->guest;
+                            out->sampler.pool_generation = sp->generation;
+                            out->sampler.sampler_id = sid;
+                            out->sampler.sampler_guest = reg->sampler_guest;
+                            out->sampler.combined_handle = cb->frag_sampler_handle;
+                            title_gui_sampler_state_copy(&out->sampler.state, &reg->state);
+                        }
+                    }
                 }
             }
         }
@@ -8400,7 +8601,6 @@ NVN_CB_NOOP(nvn_command_buffer_bind_transform_feedback_buffers, "nvnCommandBuffe
 NVN_CB_NOOP(nvn_command_buffer_draw_transform_feedback, "nvnCommandBufferDrawTransformFeedback", "")
 // coverage modulation / bindless pairs (cmdbuf.c: no-op plurals)
 NVN_CB_NOOP(nvn_command_buffer_bind_coverage_modulation_table, "nvnCommandBufferBindCoverageModulationTable", "")
-NVN_CB_NOOP(nvn_command_buffer_bind_separate_samplers, "nvnCommandBufferBindSeparateSamplers", "")
 // debug markers and groups (cmdbuf.c:384-391)
 NVN_CB_NOOP(nvn_command_buffer_insert_debug_marker, "nvnCommandBufferInsertDebugMarker", "")
 NVN_CB_NOOP(nvn_command_buffer_insert_debug_marker_dynamic, "nvnCommandBufferInsertDebugMarkerDynamic", "")

@@ -58,6 +58,34 @@
  * state.valid = 0 and the issue candidate is still emitted.  These flags are live protocol
  * observations, not device acceptance.
  *
+ * Sampler observation.  The same live NvnCmdBuf copy also carries the current recording's
+ * validated sampler-pool identity (guest object, host handle, monotonic generation and
+ * parent memory-pool lifetime id) and the exact fragment-stage 1 / index 0 combined
+ * NVNtextureHandle.  The pool is accepted only while that same parent memory pool is still
+ * live; a null, unreadable or non-live pool clears the identity.  Accepted BeginRecording
+ * and a nonempty CallCommands/CopyCommands clear every sampler observation; an empty or
+ * non-overlapping BindTextures leaves it untouched.  The combined 32-bit value is not
+ * interpreted as a preset, a GXM sampler or a GPU descriptor.  nvnCommandBufferBindSeparateSamplers
+ * is not decoded: because its argument ABI is unreviewed and it could replace stage 1 slot 0,
+ * the port conservatively clears that one slot's observation rather than retaining a stale
+ * value.
+ *
+ * Sampler receipt.  At the draw the live registration in the same bound pool is found by
+ * (pool handle, 12-bit samplerID); its entry revision, active pool generation and parent
+ * memory-pool lifetime are revalidated under g_lock and its 64-byte value state is copied
+ * field by field into TitleGuiSamplerReceipt.  No sampler-table scan happens per draw: the
+ * bind or pool-change observation caches at most one registration index/revision, and the
+ * draw either validates that entry or leaves the receipt invalid.  The receipt carries
+ * the guest pool pointer, generation, 12-bit id, registered sampler guest pointer, combined
+ * handle and typed value state; it never carries a host pointer or the opaque NVNsampler HLE
+ * handle.  In title_gui_capture_texture2d()/title_gui_capture_quad_sources() a present
+ * receipt is copied only when the raw low-record +0x34 and sampler-record +0x30 words have
+ * the exact 20/12-bit widths, their GetTextureHandle formula equals the observed combined
+ * handle, and sampler_record+0x38 is exactly the registered sampler guest pointer.  A
+ * missing or mismatched receipt leaves source.sampler.valid = 0 and does not fail the
+ * existing geometry/uniform receipt.  Valid means the draw-time NVN descriptor value was
+ * found; it is not the chosen preset, a real GXM sampler, a GPU bind or a draw.
+ *
  * Texture 2D side.  title_gui_capture_texture2d() is valid only while the issue sink is
  * borrowing the exact TitleGuiIssue pointer it received.  It re-reads that command, follows
  * the live original record/program and root SPK metadata, accepts only the four reviewed
@@ -67,8 +95,9 @@
  * NVNprogram argument the original passes at 0xdc17d4 is wrapper+8; it must equal the
  * state's program.  The guest word at wrapper+8 itself is the opaque HLE handle, not an
  * identity.  [program+0x3c] live IA table at +0 (16 raw attribute words) and +0x40 (4 raw
- * stride/divisor pairs) must equal the copied NVN state exactly; stream 0 must be stride 24 /
- * divisor 0 and streams 1..3 must be idle.  The original geometry record command+0x10 must
+ * stride/divisor pairs) must equal the copied NVN state exactly, and the live 16 attribute
+ * words must also equal the reviewed IAGUI layout {0x22, 0x18025, 0x20016, 0, ...}; stream 0
+ * must be stride 24 / divisor 0 and streams 1..3 must be idle.  The original geometry record command+0x10 must
  * still be the same guest pointer the state resolved at the draw, and must still name the
  * same first-stream buffer record; its stride byte must be 24, its +0x20 must still be the
  * same NVNbuffer guest pointer, [record+0x14] must not exceed that live buffer's checked
@@ -100,7 +129,9 @@
 #define TITLE_GUI_STREAM_COUNT 4u
 
 /* The original 24-byte GUI vertex: x/y/z, packed colour, u/v.  packed_color and the float
- * bit patterns are copied verbatim. */
+ * bit patterns are copied verbatim.  The reviewed IAGUI layout makes packed_color a
+ * little-endian R8G8B8A8_UNORM word (low byte R .. high byte A); this header records that
+ * static mapping only and does not unpack it. */
 typedef struct TitleGuiVertex {
     float x;
     float y;
@@ -144,12 +175,39 @@ typedef struct TitleGuiSnapshot {
     uint32_t sequence;       /* +1 per published snapshot (wraps modulo 2^32) */
 } TitleGuiSnapshot;
 
+/* The 64-byte NVNsampler value state, copied field by field from a live registration.  This is
+ * a typed value copy only: no host pointer, opaque NVNsampler HLE handle, GPU-compiled
+ * descriptor or GXM sampler is present. */
+typedef struct TitleGuiSamplerState {
+    uint32_t min_filter, mag_filter, wrap[3], compare_mode, compare_func, reduction;
+    float lod_min, lod_max, lod_bias, max_aniso;
+    uint32_t border[4];
+} TitleGuiSamplerState;
+
+/* Optional draw-time sampler receipt.  `valid = 1` only when the current recording had a live,
+ * parent-checked sampler pool and the authoritative stage=1/index=0 bind resolved to a live
+ * registration in that same pool with a matching generation/entry revision.  The fields are
+ * guest values or a by-value state copy; no NVNsampler HLE handle is exported.  `sampler_id`
+ * is the 12-bit half of `combined_handle`, whose low 20 bits are the textureID.  A missing or
+ * unproven value leaves every field zero and is not by itself a geometry/uniform failure. */
+typedef struct TitleGuiSamplerReceipt {
+    uint32_t valid;
+    uint32_t pool_guest;        /* live NVNsamplerPool guest object */
+    uint64_t pool_generation;   /* active pool generation at the draw */
+    uint32_t sampler_id;        /* 12-bit samplerID from combined_handle */
+    uint32_t sampler_guest;     /* registration's sampler guest pointer */
+    uint64_t combined_handle;   /* (textureID & 0xfffff) | ((samplerID & 0xfff) << 20) */
+    TitleGuiSamplerState state; /* registered 64-byte value copy */
+} TitleGuiSamplerReceipt;
+
 /* Value-only live NVN command-buffer state copied under g_lock at the exact 0xdc0150 draw.
  * `valid` is 1 only when the same guest command buffer was still live and not finalize
  * pending; when it is 0 every other field is zero and the issue remains only a candidate.
  * `attrib_words` is live only in [0, attrib_count); `stream_*`, `vb_address`, `vb_size` and
  * `vb_resolved` cover streams 0..3 only, matching the reviewed four-stream GUI bind.  The
- * vb_geometry/vb_record/vb_source/vb_base/vb_source_size source receipt covers stream 0. */
+ * vb_geometry/vb_record/vb_source/vb_base/vb_source_size source receipt covers stream 0.
+ * `sampler` is the optional registration value receipt; its valid flag is independent of
+ * the geometry fields. */
 typedef struct TitleGuiLiveState {
     uint32_t valid;
     uint32_t program;          /* validated cb->program guest pointer (the original's
@@ -173,6 +231,7 @@ typedef struct TitleGuiLiveState {
     uint32_t vb_source;        /* [vb_record+0x20], the NVNbuffer guest pointer */
     uint64_t vb_base;          /* checked NvnBuffer.address at the draw */
     uint64_t vb_source_size;   /* checked NvnBuffer.size at the draw */
+    TitleGuiSamplerReceipt sampler; /* optional registration value; valid=0 when unavailable */
 } TitleGuiLiveState;
 
 /* A consumer-side candidate observation of the original draw command.  It is emitted on the
@@ -209,7 +268,7 @@ typedef struct TitleGuiConsumedSource {
     uint32_t nvn_program;      /* wrapper+8, must equal issue->state.program */
     uint32_t ia;               /* [spk_program+0x3c], live original IA table */
     uint32_t attrib_count;     /* exactly 16 */
-    uint32_t attrib_words[TITLE_GUI_ATTRIB_COUNT]; /* raw IA+0 words */
+    uint32_t attrib_words[TITLE_GUI_ATTRIB_COUNT]; /* raw IA+0; exact IAGUI layout */
     uint32_t stream_count;     /* exactly 4 */
     uint32_t stream_stride[TITLE_GUI_STREAM_COUNT]; /* raw IA+0x40 pairs */
     uint32_t stream_divisor[TITLE_GUI_STREAM_COUNT];
@@ -230,6 +289,7 @@ typedef struct TitleGuiConsumedSource {
     uint32_t sampler_record;   /* [record+0xc+4*sampler_index], actual binding slot */
     uint32_t low_id;           /* [low_record+0x34], unmodified */
     uint32_t sampler_id;       /* [sampler_record+0x30], unmodified */
+    TitleGuiSamplerReceipt sampler; /* optional: raw id/formula/guest proof plus typed value */
     TitleGuiVertex vertices[4]; /* exact 96 bytes at stream0_address; no unpacking */
 } TitleGuiConsumedSource;
 
@@ -287,11 +347,15 @@ void title_gui_capture_observe_draw_arrays(uint32_t cmd_buffer, uint32_t mode, u
  * pointer that sink received.  Rejects a copied or stale issue, an unknown key/program, a
  * non-reviewed NVN state, a non-recording/failed/stale command buffer, and every other
  * original GUI path.  It also requires the live [program+0x38]/+0x3c source table, the
- * command+0x10 geometry record and the last descriptor's low/sampler slots to match the
- * copied state and the reviewed stream-0 layout.  On success writes a complete own-value
- * copy (uniform fields plus the raw source sub-receipt) to *out; on failure *out is
- * untouched.  Never writes guest memory, never retains a pointer after the sink returns,
- * and is not a draw or GPU-bind claim. */
+ * command+0x10 geometry record, the exact IAGUI 16-word IA layout and the last descriptor's
+ * low/sampler slots to match the copied state and the reviewed stream-0 layout.  The optional
+ * sampler sub-receipt is copied only when the raw low/sampler words reproduce the observed
+ * combined handle under GetTextureHandle's exact 20/12-bit formula and sampler_record+0x38
+ * is the registered sampler guest pointer; otherwise sampler.valid stays 0 and the geometry
+ * and uniform result is unchanged.  On success writes a complete own-value copy (uniform
+ * fields plus the raw source sub-receipt) to *out; on failure *out is untouched.  Never
+ * writes guest memory, never retains a pointer after the sink returns, and is not a draw or
+ * GPU-bind claim. */
 bool title_gui_capture_texture2d(const TitleGuiIssue *issue, TitleGuiTexture2D *out);
 
 /* Same borrow and variant proof as title_gui_capture_texture2d(), but returns only the

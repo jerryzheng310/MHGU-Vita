@@ -148,8 +148,23 @@
 #define TGC_LOW_VPTR 0x19914A8u
 #define TGC_LOW_ID_OFF 0x34u
 #define TGC_SAMPLER_ID_OFF 0x30u
+#define TGC_SAMPLER_GUEST_OFF 0x38u
 
 typedef char tgc_vertex_size[(sizeof(TitleGuiVertex) == 24u) ? 1 : -1];
+typedef char tgc_sampler_state_size[(sizeof(TitleGuiSamplerState) == 64u) ? 1 : -1];
+
+/* Exact live IAGUI runtime IA layout, not merely equality with the draw-time copy.  MFX type 9
+ * (IAGUI name key 0xfc6e2, slot 0x50, record 0x4c1c) -> 0xdd74e4..0xdd7504 -> 0xd02c48 /
+ * 0xd03070 packs source elements {0x61,0xc008a,0x100041}; the 0xddc5bc..0xddc6b0 writer
+ * cases (0xddc5d8/0xddc5d0/0xddc6bc, the last at case entry 0xddc6b0) write NVN formats
+ * 0x22/0x16/0x25; 0xddc768..0xddc7a0 keeps stream 0 with byte offsets {0,12,16}.  The
+ * packed words are exactly {0x22,0x18025,0x20016,0,...}.  The static LE reading is
+ * 0x22=R32G32B32_SFLOAT, 0x25=R8G8B8A8_UNORM and 0x16=R32G32_SFLOAT; the RGBA8 bytes stay
+ * raw, low-to-high, and are not unpacked here. */
+static const uint32_t t_iagui_attrib_words[TITLE_GUI_ATTRIB_COUNT] = {
+    0x00000022u, 0x00018025u, 0x00020016u, 0u, 0u, 0u, 0u, 0u,
+    0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u,
+};
 
 /* Exact instruction words checked before any hook is installed.  These are the original BLs
  * into the three entries plus the original BLX r7 at 0xdc014c; the two entry words are the
@@ -710,7 +725,8 @@ static bool tgc_consumed_source(const TitleGuiIssue *issue, uint32_t record, uin
     uint32_t owner, buffer_size, buffer_source;
     uint32_t texture_w0, low_index, sampler_index;
     uint32_t low_record, sampler_record, low_vptr, low_id, sampler_id;
-    uint64_t offset, span;
+    uint32_t sampler_guest_addr;
+    uint64_t offset, span, expected_handle;
     unsigned i;
 
     memset(&source, 0, sizeof source);
@@ -740,6 +756,9 @@ static bool tgc_consumed_source(const TitleGuiIssue *issue, uint32_t record, uin
     if (!tgc_read(ia, (uint32_t)sizeof ia_words, ia_words)) return false;
     for (i = 0u; i < TITLE_GUI_ATTRIB_COUNT; i++) {
         if (ia_words[i] != issue->state.attrib_words[i]) return false;
+        /* The exact IAGUI layout is required in addition to the draw-time equality: an
+         * unrelated IA that happened to match the copied state is not this source. */
+        if (ia_words[i] != t_iagui_attrib_words[i]) return false;
     }
     for (i = 0u; i < TITLE_GUI_STREAM_COUNT; i++) {
         if (ia_words[TITLE_GUI_ATTRIB_COUNT + 2u * i] != issue->state.stream_stride[i] ||
@@ -805,6 +824,9 @@ static bool tgc_consumed_source(const TitleGuiIssue *issue, uint32_t record, uin
      * copied unchanged and no GXM sampler is inferred. */
     if (variant->desc_count == 0u) return false;
     texture_w0 = desc_words[2u * (uint32_t)(variant->desc_count - 1u)];
+    /* 0x50100/0x60140 both have low six bits 0: that is the original BindTexture
+     * index, so this source can only describe the observed stage1/index0 slot. */
+    if ((texture_w0 & 0x3Fu) != 0u) return false;
     low_index = texture_w0 >> 16;
     sampler_index = (texture_w0 >> 6) & 1023u;
     if (low_index >= w44 || sampler_index >= w44) return false;
@@ -815,6 +837,30 @@ static bool tgc_consumed_source(const TitleGuiIssue *issue, uint32_t record, uin
     if (!tgc_rd32(low_record, 0u, &low_vptr) || low_vptr != TGC_LOW_VPTR) return false;
     if (!tgc_rd32(low_record, TGC_LOW_ID_OFF, &low_id)) return false;
     if (!tgc_rd32(sampler_record, TGC_SAMPLER_ID_OFF, &sampler_id)) return false;
+
+    /* Optional sampler sub-receipt.  GetTextureHandle packs exactly
+     * (textureID & 0xfffff) | ((samplerID & 0xfff) << 20), so the raw low/sampler
+     * words must fit those widths before masking, and their formula must equal the
+     * combined handle observed at this draw.  The constructor 0xecc380 passes
+     * sampler_record+0x38 as the registered sampler guest, so that address must be
+     * exactly the registration's guest pointer.  A missing/mismatched sampler receipt
+     * leaves only source.sampler zero: it must not make the existing geometry and
+     * uniform receipt fail.  This is the draw-time NVN descriptor value, never a
+     * chosen preset or a real GXM sampler; the four preset tuples are static
+     * documentation only and are never selected here. */
+    if (issue->state.sampler.valid) {
+        expected_handle = (uint64_t)(low_id & 0xFFFFFu) |
+                          ((uint64_t)(sampler_id & 0xFFFu) << 20);
+        if (low_id <= 0xFFFFFu && sampler_id <= 0xFFFu &&
+            issue->state.sampler.combined_handle == expected_handle &&
+            issue->state.sampler.sampler_id == (sampler_id & 0xFFFu) &&
+            issue->state.sampler.sampler_guest != 0u &&
+            tgc_add_u32(sampler_record, TGC_SAMPLER_GUEST_OFF, &sampler_guest_addr) &&
+            sampler_guest_addr == issue->state.sampler.sampler_guest) {
+            source.sampler = issue->state.sampler;
+            source.sampler.valid = 1u;
+        }
+    }
 
     source.program_index = variant->program_index;
     source.wrapper = wrapper;
