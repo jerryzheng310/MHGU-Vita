@@ -447,6 +447,10 @@ typedef struct {
     uint32_t ib_resolved;  // whether that recorded address is a readable 32-bit guest span
     int32_t viewport[4], scissor[4];
     bool viewport_set, scissor_set;
+    // Separate fixed-function value receipt for the title draw.  The two fields above keep their
+    // original behavior; this copy is only exported through TitleGuiLiveState and never decodes
+    // the raw state blobs into GXM state.
+    TitleGuiFixedState fixed;
     // Current recording's sampler observation.  Host-side protocol state only: no sampler
     // descriptor is compiled and no guest memory is touched by these fields.  The pool
     // identity is revalidated under g_lock when stored and again when the draw copies it;
@@ -472,8 +476,11 @@ static uint64_t g_window_acquire_seq;                // guarded by g_lock; 0/nev
 // Process-lifetime raw source device modes, guarded by g_lock.  references/MHGURecomp/runtime/nvn/objects.c:57-63
 // has two plain static uint32_t values: C initializes both to 0, Set stores the raw r1 word, Get returns it, and
 // device Initialize/Finalize do not reset it.  The reference has no per-device copy, so neither does this port.
+// The `_set` words are this port's own observation of whether the setter ever ran; they do not alter either mode.
 static uint32_t g_window_origin_mode;
+static uint32_t g_window_origin_mode_set;
 static uint32_t g_depth_mode;
+static uint32_t g_depth_mode_set;
 
 // ---- the per-kind tables and their two accessors --------------------------------------------------------
 // FN(handle) validates kind, slot and identity and returns the record or NULL: a bad handle never reaches a
@@ -1410,6 +1417,7 @@ HLE_FUNC("nvnDeviceSetWindowOriginMode", nvn_device_set_window_origin_mode) {
     tally(FAM_DEVICE);
     pthread_mutex_lock(&g_lock);
     g_window_origin_mode = mode;
+    g_window_origin_mode_set = 1u;
     pthread_mutex_unlock(&g_lock);
     if (NVN_ONCE()) LOG("[nvn] window origin mode %u (raw, process lifetime)\n", (unsigned)mode);
     RET(0u);  // void in NVN; r0 would still hold the device argument, so it is cleared
@@ -1430,6 +1438,7 @@ HLE_FUNC("nvnDeviceSetDepthMode", nvn_device_set_depth_mode) {
     tally(FAM_DEVICE);
     pthread_mutex_lock(&g_lock);
     g_depth_mode = mode;
+    g_depth_mode_set = 1u;
     pthread_mutex_unlock(&g_lock);
     if (NVN_ONCE()) LOG("[nvn] depth mode %u (raw, process lifetime)\n", (unsigned)mode);
     RET(0u);  // void in NVN
@@ -6519,6 +6528,14 @@ static void nvn_title_gui_rt_clear_locked(NvnCmdBuf *cb) {
     if (cb != NULL) memset(&cb->rt, 0, sizeof cb->rt);
 }
 
+// The fixed-function receipt belongs to one recording exactly like the RT receipt: an accepted
+// BeginRecording and a nonempty Call/Copy clear every value, so a bind from a previous recording
+// can never be attributed to a later draw.  Host-only; caller holds g_lock.  A zero valid flag is
+// "not bound", not an NVN default.
+static void nvn_title_gui_fixed_clear_locked(NvnCmdBuf *cb) {
+    if (cb != NULL) memset(&cb->fixed, 0, sizeof cb->fixed);
+}
+
 // Cache at most one live registration for the handle/pool already observed.  This is a bounded
 // search on bind/pool change only; the draw revalidates the cached index, key, revision and
 // lifetime instead of scanning the 4096-entry table per draw.  Called with g_lock held.
@@ -7174,79 +7191,378 @@ HLE_FUNC("nvnVertexStreamStateGetDivisor", nvn_vertex_stream_state_get_divisor) 
 }
 
 HLE_FUNC("nvnCommandBufferBindBlendState", nvn_command_buffer_bind_blend_state) {
-    uint32_t guest = ARG(0), src = ARG(1);
-    uint8_t b[8];
+    uint32_t guest = ARG(0), src = ARG(1), cmd_handle = 0u;
+    uint8_t b[TITLE_GUI_BLEND_BYTES];
     tally(FAM_CMDBUF);
-    if (!source_state_read(src, b, 8u) || b[0] >= 8u) {
+    if (!source_state_read(src, b, sizeof b) || b[0] >= 8u) {
         cmd_mark_failed_guest(guest);
         RET(0u);
         return;
+    }
+    // The original NVNblendState blob is target, srcC, dstC, srcA, dstA, eqC, eqA, advanced.
+    // Only the RT0 record is kept; a bind for another target leaves this receipt untouched, and
+    // an absent receipt is unknown rather than a default blend.  The existing range check above
+    // is unchanged, and a missing live command buffer stores nothing without adding poison.
+    if (b[0] == 0u && guest_u32(guest, &cmd_handle)) {
+        pthread_mutex_lock(&g_lock);
+        {
+            NvnCmdBuf *cb = cmd_live_locked(cmd_handle, guest);
+            if (cb != NULL) {
+                cb->fixed.blend_valid = 1u;
+                cb->fixed.blend_src_color = b[1];
+                cb->fixed.blend_dst_color = b[2];
+                cb->fixed.blend_src_alpha = b[3];
+                cb->fixed.blend_dst_alpha = b[4];
+                cb->fixed.blend_eq_color = b[5];
+                cb->fixed.blend_eq_alpha = b[6];
+                cb->fixed.blend_advanced = b[7];
+            }
+        }
+        pthread_mutex_unlock(&g_lock);
     }
     RET(0u);
 }
 
 
 HLE_FUNC("nvnCommandBufferBindChannelMaskState", nvn_command_buffer_bind_channel_mask_state) {
-    uint32_t guest = ARG(0), src = ARG(1);
-    uint8_t b[4];
+    uint32_t guest = ARG(0), src = ARG(1), cmd_handle = 0u;
+    uint8_t b[TITLE_GUI_CHANNEL_MASK_BYTES];
     tally(FAM_CMDBUF);
-    if (!source_state_read(src, b, 4u)) {
+    if (!source_state_read(src, b, sizeof b)) {
         cmd_mark_failed_guest(guest);
         RET(0u);
         return;
+    }
+    if (guest_u32(guest, &cmd_handle)) {
+        pthread_mutex_lock(&g_lock);
+        {
+            NvnCmdBuf *cb = cmd_live_locked(cmd_handle, guest);
+            if (cb != NULL) {
+                cb->fixed.channel_mask_valid = 1u;
+                cb->fixed.channel_mask = (uint32_t)b[0] | ((uint32_t)b[1] << 8) |
+                                         ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
+            }
+        }
+        pthread_mutex_unlock(&g_lock);
     }
     RET(0u);
 }
 
 
 HLE_FUNC("nvnCommandBufferBindColorState", nvn_command_buffer_bind_color_state) {
-    uint32_t guest = ARG(0), src = ARG(1);
-    uint8_t b[4];
+    uint32_t guest = ARG(0), src = ARG(1), cmd_handle = 0u;
+    uint8_t b[TITLE_GUI_COLOR_STATE_BYTES];
     tally(FAM_CMDBUF);
-    if (!source_state_read(src, b, 4u)) {
+    if (!source_state_read(src, b, sizeof b)) {
         cmd_mark_failed_guest(guest);
         RET(0u);
         return;
+    }
+    // Byte 0 is the per-target blend-enable mask, byte 1 the logic op and byte 2 the alpha test.
+    // Those raw bytes are kept as they are; no GXM mapping or enable interpretation happens here.
+    if (guest_u32(guest, &cmd_handle)) {
+        pthread_mutex_lock(&g_lock);
+        {
+            NvnCmdBuf *cb = cmd_live_locked(cmd_handle, guest);
+            if (cb != NULL) {
+                cb->fixed.color_valid = 1u;
+                cb->fixed.color_blend_enable = b[0];
+                cb->fixed.color_logic_op = b[1];
+                cb->fixed.color_alpha_test = b[2];
+            }
+        }
+        pthread_mutex_unlock(&g_lock);
     }
     RET(0u);
 }
 
 
 HLE_FUNC("nvnCommandBufferBindDepthStencilState", nvn_command_buffer_bind_depth_stencil_state) {
-    uint32_t guest = ARG(0), src = ARG(1);
-    uint8_t b[8];
+    uint32_t guest = ARG(0), src = ARG(1), cmd_handle = 0u;
+    uint8_t b[TITLE_GUI_DEPTH_STENCIL_BYTES];
     tally(FAM_CMDBUF);
-    if (!source_state_read(src, b, 8u)) {
+    if (!source_state_read(src, b, sizeof b)) {
         cmd_mark_failed_guest(guest);
         RET(0u);
         return;
+    }
+    if (guest_u32(guest, &cmd_handle)) {
+        pthread_mutex_lock(&g_lock);
+        {
+            NvnCmdBuf *cb = cmd_live_locked(cmd_handle, guest);
+            if (cb != NULL) {
+                cb->fixed.depth_stencil_valid = 1u;
+                memcpy(cb->fixed.depth_stencil, b, sizeof b);
+            }
+        }
+        pthread_mutex_unlock(&g_lock);
     }
     RET(0u);
 }
 
 
 HLE_FUNC("nvnCommandBufferBindMultisampleState", nvn_command_buffer_bind_multisample_state) {
-    uint32_t guest = ARG(0), src = ARG(1);
-    uint8_t b[24];
+    uint32_t guest = ARG(0), src = ARG(1), cmd_handle = 0u;
+    uint8_t b[TITLE_GUI_MULTISAMPLE_BYTES];
     tally(FAM_CMDBUF);
-    if (!source_state_read(src, b, 24u)) {
+    if (!source_state_read(src, b, sizeof b)) {
         cmd_mark_failed_guest(guest);
         RET(0u);
         return;
+    }
+    if (guest_u32(guest, &cmd_handle)) {
+        pthread_mutex_lock(&g_lock);
+        {
+            NvnCmdBuf *cb = cmd_live_locked(cmd_handle, guest);
+            if (cb != NULL) {
+                cb->fixed.multisample_valid = 1u;
+                memcpy(cb->fixed.multisample, b, sizeof b);
+            }
+        }
+        pthread_mutex_unlock(&g_lock);
     }
     RET(0u);
 }
 
 
 HLE_FUNC("nvnCommandBufferBindPolygonState", nvn_command_buffer_bind_polygon_state) {
-    uint32_t guest = ARG(0), src = ARG(1);
-    uint8_t b[4];
+    uint32_t guest = ARG(0), src = ARG(1), cmd_handle = 0u;
+    uint8_t b[TITLE_GUI_POLYGON_BYTES];
     tally(FAM_CMDBUF);
-    if (!source_state_read(src, b, 4u)) {
+    if (!source_state_read(src, b, sizeof b)) {
         cmd_mark_failed_guest(guest);
         RET(0u);
         return;
     }
+    if (guest_u32(guest, &cmd_handle)) {
+        pthread_mutex_lock(&g_lock);
+        {
+            NvnCmdBuf *cb = cmd_live_locked(cmd_handle, guest);
+            if (cb != NULL) {
+                cb->fixed.polygon_valid = 1u;
+                memcpy(cb->fixed.polygon, b, sizeof b);
+            }
+        }
+        pthread_mutex_unlock(&g_lock);
+    }
+    RET(0u);
+}
+
+
+// ---- original mandatory void command-buffer protocol setters (reference cmdbuf.c:217-230) ----
+// SetBlendColor (4 floats), SetAlphaRef (1 float), SetPolygonOffsetClamp (3 floats),
+// SetDepthClamp (raw u32), SetStencilRef/Mask/ValueMask (face, value).  The reference stores these
+// values without masking them.  The original call site passes face in r1 and the value in r2
+// (0xdc1600/0xdc1618/0xdc1638 through GOT cells 0x1a4187c/0x1a41880/0x1a41884); face 1/2/3
+// selects the front/back fields and every value stays raw.  SetDepthClamp's original argument is
+// the byte XOR 1 at 0xdc1708/0xdc170c, so any u32 is representable and is stored raw.  This HLE
+// poisons only SetBlendColor's unreadable 16-byte array; non-finite float values are stored raw
+// with valid=0 (unknown), and a stencil face outside 1..3 stores nothing without poisoning the
+// recording.  Values are stored even when the title observer is not installed.  These are CPU
+// protocol values: they do not imply rasterization, GPU support, a present or activation.
+static bool nvn_float_finite(float v) {
+    uint32_t bits;
+    memcpy(&bits, &v, sizeof bits);
+    return (bits & 0x7F800000u) != 0x7F800000u;
+}
+
+// Face 1 is front, 2 back and 3 both, exactly the reference's stencil-face bit test.  Each face
+// keeps its own value and valid bit, so a later call for one face never invents the other.
+static void nvn_fixed_stencil_store(uint32_t face, uint32_t value, uint32_t *valid,
+                                    uint32_t *front, uint32_t *back) {
+    if ((face & 1u) != 0u) {
+        *front = value;
+        *valid |= 1u;
+    }
+    if ((face & 2u) != 0u) {
+        *back = value;
+        *valid |= 2u;
+    }
+}
+
+HLE_FUNC("nvnCommandBufferSetBlendColor", nvn_command_buffer_set_blend_color) {
+    uint32_t guest = ARG(0), src = ARG(1), cmd_handle = 0u;
+    uint8_t raw[4u * 4u];
+    float color[4];
+    bool finite = true;
+    tally(FAM_CMDBUF);
+    if (!source_state_read(src, raw, sizeof raw)) {
+        cmd_mark_failed_guest(guest);
+        if (NVN_ONCE())
+            LOG("[nvn] nvnCommandBufferSetBlendColor(%08x, %08x): the 16-byte array is unreadable; "
+                "refused and the recording is poisoned\n", (unsigned)guest, (unsigned)src);
+        RET(0u);
+        return;
+    }
+    for (uint32_t i = 0u; i < 4u; i++) {
+        memcpy(&color[i], raw + i * 4u, 4u);
+        if (!nvn_float_finite(color[i])) finite = false;
+    }
+    if (guest_u32(guest, &cmd_handle)) {
+        pthread_mutex_lock(&g_lock);
+        {
+            NvnCmdBuf *cb = cmd_live_locked(cmd_handle, guest);
+            if (cb != NULL) {
+                memcpy(cb->fixed.blend_color, color, sizeof color);
+                cb->fixed.blend_color_valid = finite ? 1u : 0u;
+            }
+        }
+        pthread_mutex_unlock(&g_lock);
+    }
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferSetBlendColor(%08x, %08x): four raw float values stored as protocol "
+            "state only; finite=%u\n", (unsigned)guest, (unsigned)src, finite ? 1u : 0u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnCommandBufferSetAlphaRef", nvn_command_buffer_set_alpha_ref) {
+    uint32_t guest = ARG(0), cmd_handle = 0u;
+    float alpha = ARGF(0);
+    bool finite = nvn_float_finite(alpha);
+    tally(FAM_CMDBUF);
+    if (guest_u32(guest, &cmd_handle)) {
+        pthread_mutex_lock(&g_lock);
+        {
+            NvnCmdBuf *cb = cmd_live_locked(cmd_handle, guest);
+            if (cb != NULL) {
+                cb->fixed.alpha_ref = alpha;
+                cb->fixed.alpha_ref_valid = finite ? 1u : 0u;
+            }
+        }
+        pthread_mutex_unlock(&g_lock);
+    }
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferSetAlphaRef(%08x, %f): one raw float stored as protocol state only; "
+            "finite=%u\n", (unsigned)guest, (double)alpha, finite ? 1u : 0u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnCommandBufferSetPolygonOffsetClamp", nvn_command_buffer_set_polygon_offset_clamp) {
+    uint32_t guest = ARG(0), cmd_handle = 0u;
+    float factor = ARGF(0), units = ARGF(1), clamp = ARGF(2);
+    bool finite = nvn_float_finite(factor) && nvn_float_finite(units) && nvn_float_finite(clamp);
+    tally(FAM_CMDBUF);
+    if (guest_u32(guest, &cmd_handle)) {
+        pthread_mutex_lock(&g_lock);
+        {
+            NvnCmdBuf *cb = cmd_live_locked(cmd_handle, guest);
+            if (cb != NULL) {
+                cb->fixed.polygon_offset_factor = factor;
+                cb->fixed.polygon_offset_units = units;
+                cb->fixed.polygon_offset_clamp = clamp;
+                cb->fixed.polygon_offset_valid = finite ? 1u : 0u;
+            }
+        }
+        pthread_mutex_unlock(&g_lock);
+    }
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferSetPolygonOffsetClamp(%08x, %f, %f, %f): three raw floats stored as "
+            "protocol state only; finite=%u\n", (unsigned)guest, (double)factor, (double)units,
+            (double)clamp, finite ? 1u : 0u);
+    RET(0u);
+}
+
+HLE_FUNC("nvnCommandBufferSetDepthClamp", nvn_command_buffer_set_depth_clamp) {
+    uint32_t guest = ARG(0), clamp = ARG(1), cmd_handle = 0u;
+    tally(FAM_CMDBUF);
+    // The original call passes (byte ^ 1) as the boolean at 0xdc1708/0xdc170c; the reference
+    // PLAIN body records the word unchanged.  Store any u32 raw instead of rejecting values > 1.
+    if (guest_u32(guest, &cmd_handle)) {
+        pthread_mutex_lock(&g_lock);
+        {
+            NvnCmdBuf *cb = cmd_live_locked(cmd_handle, guest);
+            if (cb != NULL) {
+                cb->fixed.depth_clamp_valid = 1u;
+                cb->fixed.depth_clamp = clamp;
+            }
+        }
+        pthread_mutex_unlock(&g_lock);
+    }
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferSetDepthClamp(%08x, %u): raw word stored as protocol state only\n",
+            (unsigned)guest, (unsigned)clamp);
+    RET(0u);
+}
+
+HLE_FUNC("nvnCommandBufferSetStencilRef", nvn_command_buffer_set_stencil_ref) {
+    uint32_t guest = ARG(0), face = ARG(1), value = ARG(2), cmd_handle = 0u;
+    tally(FAM_CMDBUF);
+    if (face == 0u || face > 3u) {
+        // The reference records the face word unchanged; values outside 1..3 match neither
+        // front nor back, so this call stores nothing.  Do not poison the recording and do not
+        // change either face's stored value or valid bit.
+        if (NVN_ONCE())
+            LOG("[nvn] nvnCommandBufferSetStencilRef(%08x, face %u, %u): face is outside 1..3; ignored, "
+                "nothing stored\n", (unsigned)guest, (unsigned)face, (unsigned)value);
+        RET(0u);
+        return;
+    }
+    if (guest_u32(guest, &cmd_handle)) {
+        pthread_mutex_lock(&g_lock);
+        {
+            NvnCmdBuf *cb = cmd_live_locked(cmd_handle, guest);
+            if (cb != NULL)
+                nvn_fixed_stencil_store(face, value, &cb->fixed.stencil_ref_valid,
+                                        &cb->fixed.stencil_ref_front, &cb->fixed.stencil_ref_back);
+        }
+        pthread_mutex_unlock(&g_lock);
+    }
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferSetStencilRef(%08x, face %u, %u): raw value stored as protocol state "
+            "only\n", (unsigned)guest, (unsigned)face, (unsigned)value);
+    RET(0u);
+}
+
+HLE_FUNC("nvnCommandBufferSetStencilMask", nvn_command_buffer_set_stencil_mask) {
+    uint32_t guest = ARG(0), face = ARG(1), value = ARG(2), cmd_handle = 0u;
+    tally(FAM_CMDBUF);
+    if (face == 0u || face > 3u) {
+        if (NVN_ONCE())
+            LOG("[nvn] nvnCommandBufferSetStencilMask(%08x, face %u, %u): face is outside 1..3; ignored, "
+                "nothing stored\n", (unsigned)guest, (unsigned)face, (unsigned)value);
+        RET(0u);
+        return;
+    }
+    if (guest_u32(guest, &cmd_handle)) {
+        pthread_mutex_lock(&g_lock);
+        {
+            NvnCmdBuf *cb = cmd_live_locked(cmd_handle, guest);
+            if (cb != NULL)
+                nvn_fixed_stencil_store(face, value, &cb->fixed.stencil_mask_valid,
+                                        &cb->fixed.stencil_mask_front, &cb->fixed.stencil_mask_back);
+        }
+        pthread_mutex_unlock(&g_lock);
+    }
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferSetStencilMask(%08x, face %u, %u): raw value stored as protocol state "
+            "only\n", (unsigned)guest, (unsigned)face, (unsigned)value);
+    RET(0u);
+}
+
+HLE_FUNC("nvnCommandBufferSetStencilValueMask", nvn_command_buffer_set_stencil_value_mask) {
+    uint32_t guest = ARG(0), face = ARG(1), value = ARG(2), cmd_handle = 0u;
+    tally(FAM_CMDBUF);
+    if (face == 0u || face > 3u) {
+        if (NVN_ONCE())
+            LOG("[nvn] nvnCommandBufferSetStencilValueMask(%08x, face %u, %u): face is outside 1..3; "
+                "ignored, nothing stored\n", (unsigned)guest, (unsigned)face, (unsigned)value);
+        RET(0u);
+        return;
+    }
+    if (guest_u32(guest, &cmd_handle)) {
+        pthread_mutex_lock(&g_lock);
+        {
+            NvnCmdBuf *cb = cmd_live_locked(cmd_handle, guest);
+            if (cb != NULL)
+                nvn_fixed_stencil_store(face, value, &cb->fixed.stencil_value_mask_valid,
+                                        &cb->fixed.stencil_value_mask_front,
+                                        &cb->fixed.stencil_value_mask_back);
+        }
+        pthread_mutex_unlock(&g_lock);
+    }
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferSetStencilValueMask(%08x, face %u, %u): raw value stored as protocol "
+            "state only\n", (unsigned)guest, (unsigned)face, (unsigned)value);
     RET(0u);
 }
 
@@ -7506,6 +7822,7 @@ HLE_FUNC("nvnCommandBufferBeginRecording", nvn_command_buffer_begin_recording) {
         cb->start = 0u;
         cmd_sampler_clear_locked(cb);
         nvn_title_gui_rt_clear_locked(cb);
+        nvn_title_gui_fixed_clear_locked(cb);
     }
     pthread_mutex_unlock(&g_lock);
     if (NVN_ONCE())
@@ -7745,6 +8062,13 @@ HLE_FUNC("nvnCommandBufferSetViewport", nvn_command_buffer_set_viewport) {
             cb->viewport[2] = w;
             cb->viewport[3] = h;
             cb->viewport_set = true;
+            // The existing fields keep their original behavior; the fixed receipt uses its own
+            // validity and the named int arguments, with no conversion or substitution.
+            cb->fixed.viewport_valid = 1u;
+            cb->fixed.viewport_x = x;
+            cb->fixed.viewport_y = y;
+            cb->fixed.viewport_w = w;
+            cb->fixed.viewport_h = h;
             found = true;
         }
         pthread_mutex_unlock(&g_lock);
@@ -7774,6 +8098,11 @@ HLE_FUNC("nvnCommandBufferSetScissor", nvn_command_buffer_set_scissor) {
             cb->scissor[2] = w;
             cb->scissor[3] = h;
             cb->scissor_set = true;
+            cb->fixed.scissor_valid = 1u;
+            cb->fixed.scissor_x = x;
+            cb->fixed.scissor_y = y;
+            cb->fixed.scissor_w = w;
+            cb->fixed.scissor_h = h;
             found = true;
         }
         pthread_mutex_unlock(&g_lock);
@@ -8718,6 +9047,7 @@ static void nvn_command_buffer_call_common(Cpu *c, uint32_t guest, uint32_t coun
                 {
                     NvnCmdBuf *cb = cmd_live_locked(cmd_handle, guest);
                     nvn_title_gui_rt_clear_locked(cb);
+                    nvn_title_gui_fixed_clear_locked(cb);
                 }
                 pthread_mutex_unlock(&g_lock);
             }
@@ -8735,6 +9065,7 @@ static void nvn_command_buffer_call_common(Cpu *c, uint32_t guest, uint32_t coun
         if (cb != NULL) {
             cmd_sampler_clear_locked(cb);
             nvn_title_gui_rt_clear_locked(cb);
+            nvn_title_gui_fixed_clear_locked(cb);
         }
         pthread_mutex_unlock(&g_lock);
     }
@@ -8793,8 +9124,8 @@ static void title_gui_sampler_state_copy(TitleGuiSamplerState *dst, const NvnSam
 // check happens under g_lock, and no guest memory is touched while the lock is held.  A
 // missing/finalized buffer leaves state->valid 0 rather than suppressing the candidate
 // observation.  No NvnCmdBuf/NvnBuffer address, table pointer, opaque handle or sampler host
-// pointer is copied out.  The recording's RT receipt and the acquired-window candidate's live
-// resolution share the same final g_lock section; all owner/slot/low/window guest reads are
+// pointer is copied out.  The recording's RT/fixed receipts and the acquired-window candidate's
+// live resolution share the same final g_lock section; all owner/slot/low/window guest reads are
 // done beforehand in the value-only candidate helper, never while the lock is held.
 static void nvn_title_gui_live_state(uint32_t guest, uint32_t command, TitleGuiLiveState *out) {
     uint32_t cmd_handle = 0u, program_guest = 0u, program_handle = 0u;
@@ -8829,6 +9160,12 @@ static void nvn_title_gui_live_state(uint32_t guest, uint32_t command, TitleGuiL
     pthread_mutex_lock(&g_lock);
     {
         NvnCmdBuf *cb = cmd_read ? cmd_live_locked(cmd_handle, guest) : NULL;
+        // The process-lifetime device modes are not command-buffer fields; report their raw values
+        // and whether the original setter ever ran even when the command-buffer state is unavailable.
+        out->window_origin_mode = g_window_origin_mode;
+        out->window_origin_mode_set = g_window_origin_mode_set ? 1u : 0u;
+        out->depth_mode = g_depth_mode;
+        out->depth_mode_set = g_depth_mode_set ? 1u : 0u;
         if (cb != NULL) {
             uint32_t i;
             NvnProgram *p = NULL;
@@ -8836,6 +9173,10 @@ static void nvn_title_gui_live_state(uint32_t guest, uint32_t command, TitleGuiL
             out->valid = 1u;
             out->recording = cb->recording ? 1u : 0u;
             out->recording_failed = cb->recording_failed ? 1u : 0u;
+            // Value-only fixed-function receipt from this same recording.  The whole struct is a
+            // plain value copy; its per-feature valid flags stay independent and zero means the
+            // original never bound that state in this recording, not an NVN default.
+            out->fixed = cb->fixed;
             if (program_guest != 0u && program_handle_read && cb->program == program_guest) {
                 p = prog_of(program_handle);
                 if (p != NULL && p->used && p->guest == program_guest &&
@@ -8952,9 +9293,17 @@ HLE_FUNC("nvnCommandBufferDrawElements", nvn_command_buffer_draw_elements) {
 
 // void nvnCommandBufferSetViewports/SetScissors(NVNcommandBuffer *, int first, size_t count, const void *):
 // protocol no-ops.  The guest array is only probed for readability so a malformed argument is visible in the
-// log; no byte is copied and no state is recorded.
+// log; no byte is copied and no state is recorded.  The separate fixed receipt cannot decode those arrays:
+// when the interval can cover index 0 it clears only that receipt slot rather than guessing values.  A
+// singular SetDepthRange/SetDepthRanges is unhandled and does not overlap x/y/w/h, so it leaves them intact.
+static bool nvn_title_gui_plural_covers_zero(uint32_t first, uint32_t count) {
+    int64_t f = (int64_t)(int32_t)first;
+    int64_t n = (int64_t)count;
+    return n > 0 && f <= 0 && f + n > 0;
+}
+
 HLE_FUNC("nvnCommandBufferSetViewports", nvn_command_buffer_set_viewports) {
-    uint32_t guest = ARG(0), first = ARG(1), count = ARG(2), array = ARG(3);
+    uint32_t guest = ARG(0), first = ARG(1), count = ARG(2), array = ARG(3), cmd_handle = 0u;
     uint32_t bytes = (count > 64u) ? 0u : count * 16u;
     tally(FAM_CMDBUF);
     if (bytes != 0u && array != 0u && !guest_span(array, bytes, MHGU_AOT_PERM_R) && NVN_ONCE())
@@ -8964,11 +9313,25 @@ HLE_FUNC("nvnCommandBufferSetViewports", nvn_command_buffer_set_viewports) {
     else if (NVN_ONCE())
         LOG("[nvn] nvnCommandBufferSetViewports(%08x, first %u, count %u, array %08x): protocol no-op\n",
             (unsigned)guest, (unsigned)first, (unsigned)count, (unsigned)array);
+    if (nvn_title_gui_plural_covers_zero(first, count) && guest_u32(guest, &cmd_handle)) {
+        pthread_mutex_lock(&g_lock);
+        {
+            NvnCmdBuf *cb = cmd_live_locked(cmd_handle, guest);
+            if (cb != NULL) {
+                cb->fixed.viewport_valid = 0u;
+                cb->fixed.viewport_x = 0;
+                cb->fixed.viewport_y = 0;
+                cb->fixed.viewport_w = 0;
+                cb->fixed.viewport_h = 0;
+            }
+        }
+        pthread_mutex_unlock(&g_lock);
+    }
     RET(0u);
 }
 
 HLE_FUNC("nvnCommandBufferSetScissors", nvn_command_buffer_set_scissors) {
-    uint32_t guest = ARG(0), first = ARG(1), count = ARG(2), array = ARG(3);
+    uint32_t guest = ARG(0), first = ARG(1), count = ARG(2), array = ARG(3), cmd_handle = 0u;
     uint32_t bytes = (count > 64u) ? 0u : count * 16u;
     tally(FAM_CMDBUF);
     if (bytes != 0u && array != 0u && !guest_span(array, bytes, MHGU_AOT_PERM_R) && NVN_ONCE())
@@ -8978,6 +9341,20 @@ HLE_FUNC("nvnCommandBufferSetScissors", nvn_command_buffer_set_scissors) {
     else if (NVN_ONCE())
         LOG("[nvn] nvnCommandBufferSetScissors(%08x, first %u, count %u, array %08x): protocol no-op\n",
             (unsigned)guest, (unsigned)first, (unsigned)count, (unsigned)array);
+    if (nvn_title_gui_plural_covers_zero(first, count) && guest_u32(guest, &cmd_handle)) {
+        pthread_mutex_lock(&g_lock);
+        {
+            NvnCmdBuf *cb = cmd_live_locked(cmd_handle, guest);
+            if (cb != NULL) {
+                cb->fixed.scissor_valid = 0u;
+                cb->fixed.scissor_x = 0;
+                cb->fixed.scissor_y = 0;
+                cb->fixed.scissor_w = 0;
+                cb->fixed.scissor_h = 0;
+            }
+        }
+        pthread_mutex_unlock(&g_lock);
+    }
     RET(0u);
 }
 

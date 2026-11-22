@@ -58,6 +58,21 @@
  * state.valid = 0 and the issue candidate is still emitted.  These flags are live protocol
  * observations, not device acceptance.
  *
+ * Fixed-function receipt.  The same live copy also carries the small original state objects and
+ * the mandatory protocol setters as value-only state: the exact bytes the existing
+ * BindBlendState/BindChannelMaskState/BindColorState/BindDepthStencilState/BindPolygonState/
+ * BindMultisampleState HLE reads, the named int viewport/scissor of the single setters, and the
+ * raw blend-color/alpha-ref/polygon-offset/depth-clamp/stencil-ref/mask/value-mask values.
+ * Each feature has its own valid flag; a zero flag means "not bound / not a usable value", never
+ * an NVN default.  A non-finite float is still copied raw but its valid flag is 0; an unreadable
+ * SetBlendColor array keeps the existing poison, while an out-of-range stencil face stores
+ * nothing and does not poison.  Stencil values are front/back independent under the reference
+ * face bits 1/2/3.
+ * The receipt is a CPU protocol value copy only: it does not imply rasterization, a GXM/NVN
+ * object, a GPU bind, a present or device acceptance.  Accepted BeginRecording and a nonempty
+ * Call/Copy clear it; a plural SetViewports/SetScissors clears only the viewport/scissor receipt
+ * it can overlap (index 0), and the unhandled depth range does not rewrite x/y/w/h.
+ *
  * Sampler observation.  The same live NvnCmdBuf copy also carries the current recording's
  * validated sampler-pool identity (guest object, host handle, monotonic generation and
  * parent memory-pool lifetime id) and the exact fragment-stage 1 / index 0 combined
@@ -147,6 +162,16 @@
  * those reviewed bounds are carried here. */
 #define TITLE_GUI_ATTRIB_COUNT 16u
 #define TITLE_GUI_STREAM_COUNT 4u
+
+/* Raw byte counts of the original small state blobs, exactly the spans the existing HLE reads
+ * (reference objects.c:683-805 and cmdbuf.c:114-119).  They are object sizes, not a guessed
+ * private layout. */
+#define TITLE_GUI_BLEND_BYTES 8u
+#define TITLE_GUI_CHANNEL_MASK_BYTES 4u
+#define TITLE_GUI_COLOR_STATE_BYTES 4u
+#define TITLE_GUI_DEPTH_STENCIL_BYTES 8u
+#define TITLE_GUI_POLYGON_BYTES 4u
+#define TITLE_GUI_MULTISAMPLE_BYTES 0x18u
 
 /* The original 24-byte GUI vertex: x/y/z, packed colour, u/v.  packed_color and the float
  * bit patterns are copied verbatim.  The reviewed IAGUI layout makes packed_color a
@@ -299,16 +324,91 @@ typedef struct {
     TitleGuiTextureMeta texture;
 } TitleGuiWindowReceipt;
 
+/* Value-only fixed-function state of the current recording.  Each `*_valid` flag is independent
+ * and zero means the original did not bind that state in this recording; it is never replaced by
+ * an NVN default.  Blend keeps the RT0 record only (blob target byte 0 == 0); its other fields
+ * are that blob's srcC/dstC/srcA/dstA/eqC/eqA/advanced bytes.  The title's observed GUI preset is
+ * color src5/dst6, alpha src2/dst6, eqC/eqA=1, advanced=0 with a full channel mask; that is static
+ * evidence, not a default written by this module, and only ColorState byte 0 bit 0 can make the
+ * RT0 blend "known disabled".  Channel mask is the 32-bit word (4 bits per target).  Color state
+ * keeps byte 0 (one blend-enable bit per target), byte 1 logic op and byte 2 alpha test.  The
+ * depth-stencil, polygon and multisample blobs are kept verbatim as raw bytes.  Viewport/scissor
+ * are the named int arguments of the single setters; the plural
+ * setters do not decode their arrays.  The protocol fields below are the exact raw setter
+ * values; a float field's valid flag is 1 only when every float in that call was finite, and
+ * depth_clamp has no value restriction because the original passes a byte XOR 1.  Stencil valid
+ * masks use bit 0 = front and bit 1 = back (reference face values 1/2/3); a face outside 1..3
+ * stores nothing and does not poison.  There is no guest pointer, host handle, GPU descriptor or
+ * GXM state here.  A zero valid flag is unknown, so e.g. blend_valid == 0 must not be read as
+ * "blend disabled". */
+typedef struct TitleGuiFixedState {
+    uint32_t blend_valid;           /* RT0 blend record, blob byte 0 == 0 */
+    uint32_t blend_src_color;
+    uint32_t blend_dst_color;
+    uint32_t blend_src_alpha;
+    uint32_t blend_dst_alpha;
+    uint32_t blend_eq_color;
+    uint32_t blend_eq_alpha;
+    uint32_t blend_advanced;
+
+    uint32_t channel_mask_valid;
+    uint32_t channel_mask;          /* 4 bits per color target, raw word */
+
+    uint32_t color_valid;
+    uint32_t color_blend_enable;    /* byte 0: bit t enables blend on target t */
+    uint32_t color_logic_op;        /* byte 1 */
+    uint32_t color_alpha_test;      /* byte 2 */
+
+    uint32_t depth_stencil_valid;
+    uint8_t depth_stencil[TITLE_GUI_DEPTH_STENCIL_BYTES];
+
+    uint32_t polygon_valid;
+    uint8_t polygon[TITLE_GUI_POLYGON_BYTES];
+
+    uint32_t multisample_valid;
+    uint8_t multisample[TITLE_GUI_MULTISAMPLE_BYTES];
+
+    uint32_t viewport_valid;
+    int32_t viewport_x, viewport_y, viewport_w, viewport_h;
+
+    uint32_t scissor_valid;
+    int32_t scissor_x, scissor_y, scissor_w, scissor_h;
+
+    uint32_t blend_color_valid;
+    float blend_color[4];           /* exact four raw float arguments */
+
+    uint32_t alpha_ref_valid;
+    float alpha_ref;                /* exact raw float argument */
+
+    uint32_t polygon_offset_valid;
+    float polygon_offset_factor;
+    float polygon_offset_units;
+    float polygon_offset_clamp;
+
+    uint32_t depth_clamp_valid;
+    uint32_t depth_clamp;           /* raw u32 setter word; any value is representable */
+
+    uint32_t stencil_ref_valid;     /* bit 0 front, bit 1 back */
+    uint32_t stencil_ref_front;
+    uint32_t stencil_ref_back;
+    uint32_t stencil_mask_valid;
+    uint32_t stencil_mask_front;
+    uint32_t stencil_mask_back;
+    uint32_t stencil_value_mask_valid;
+    uint32_t stencil_value_mask_front;
+    uint32_t stencil_value_mask_back;
+} TitleGuiFixedState;
+
 /* Value-only live NVN command-buffer state copied under g_lock at the exact 0xdc0150 draw.
  * `valid` is 1 only when the same guest command buffer was still live and not finalize
- * pending; when it is 0 every command-buffer field below is zero and the issue remains only a
- * candidate.  The optional `rt`/`window` sub-receipts keep their own valid flags and may be
- * independently unavailable even when `valid` is 1.  `attrib_words` is live only in [0,
- * attrib_count); `stream_*`, `vb_address`, `vb_size` and `vb_resolved` cover streams 0..3 only,
- * matching the reviewed four-stream GUI bind.  The
- * vb_geometry/vb_record/vb_source/vb_base/vb_source_size source receipt covers stream 0.
- * `sampler` is the optional registration value receipt; its valid flag is independent of
- * the geometry fields. */
+ * pending; when it is 0 every command-buffer field below is zero (the process-lifetime device
+ * mode values are still reported) and the issue remains only a candidate.  The optional
+ * `rt`/`window` sub-receipts keep their own valid flags and may be independently unavailable
+ * even when `valid` is 1.  `attrib_words` is live only in [0, attrib_count); `stream_*`,
+ * `vb_address`, `vb_size` and `vb_resolved` cover streams 0..3 only, matching the reviewed
+ * four-stream GUI bind.  The vb_geometry/vb_record/vb_source/vb_base/vb_source_size source
+ * receipt covers stream 0.  `sampler` is the optional registration value receipt; its valid
+ * flag is independent of the geometry fields. */
 typedef struct TitleGuiLiveState {
     uint32_t valid;
     uint32_t program;          /* validated cb->program guest pointer (the original's
@@ -340,6 +440,14 @@ typedef struct TitleGuiLiveState {
      * acceptance above. */
     TitleGuiRenderTarget rt;
     TitleGuiWindowReceipt window;
+    /* Fixed-function value receipt from the same recording; every sub-valid flag is independent.
+     * `window_origin_mode`/`depth_mode` are the process-lifetime raw device words and their
+     * `*_set` flags say whether the original setter ran; no off-by-one conversion is applied. */
+    TitleGuiFixedState fixed;
+    uint32_t window_origin_mode;
+    uint32_t window_origin_mode_set;
+    uint32_t depth_mode;
+    uint32_t depth_mode_set;
 } TitleGuiLiveState;
 
 /* A consumer-side candidate observation of the original draw command.  It is emitted on the
