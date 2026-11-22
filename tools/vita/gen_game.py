@@ -182,6 +182,7 @@ NATIVE_SRCS = ('src/platform/vita/aot_memory.c', 'src/platform/vita/native_mutex
                'src/aot/hle/title_movie_capture.c',
                'src/aot/hle/title_movie_present.c',
                'src/aot/hle/audio.c',
+               'src/aot/hle/audio_renderer.c',
                'src/aot/hle/nvn.c',
                'src/aot/hle/lm.c',
                'src/aot/hle/am.c', 'src/aot/hle/misc.c',
@@ -233,6 +234,7 @@ NATIVE_STRICT = ('src/platform/vita/aot_memory.c', 'src/platform/vita/native_gxm
                  'src/aot/hle/title_movie_capture.c',
                  'src/aot/hle/title_movie_present.c',
                  'src/aot/hle/audio.c',
+                 'src/aot/hle/audio_renderer.c',
                  'src/aot/hle/nvn.c',
                  'src/aot/hle/lm.c',
                  'src/aot/hle/am.c', 'src/aot/hle/misc.c',
@@ -841,7 +843,7 @@ def stage_archive(a: argparse.Namespace) -> None:
                               'loader.c': 1, 'gamelib_static.c': 1, 'platform_vita.c': 1,
                               'kernel.c': 1, 'boot.c': 1, 'dispatch.c': 1, 'simd_int.c': 1, 'neon.c': 1,
                               'ipc.c': 1, 'time.c': 1, 'fs.c': 1, 'etc1_store.c': 1, 'libc.c': 1,
-                              'abort.c': 1, 'input.c': 1, 'audio.c': 1, 'movie.c': 1, 'lm.c': 1, 'am.c': 1, 'misc.c': 1, 'trace.c': 1,
+                              'abort.c': 1, 'input.c': 1, 'audio.c': 1, 'audio_renderer.c': 1, 'movie.c': 1, 'lm.c': 1, 'am.c': 1, 'misc.c': 1, 'trace.c': 1,
                               'native_cpu_store.c': 1, 'sha256.c': 1, 'native_resources.c': 1},
         'native_sources': list(NATIVE_SRCS),
         'native_source_sha256': {rel_src: sha256_file(native_path(rel_src)) for rel_src in NATIVE_SRCS},
@@ -867,10 +869,12 @@ def stage_archive(a: argparse.Namespace) -> None:
                 'tables, hooks and profiler; a known original Nintendo media subsdk0 is recognized by its '
                 'full 32-byte id but is NOT mapped or executed, and native media HLE is still required; '
                 'unknown mod/subsdk/NRO inputs are rejected, with no interpreter; there is no boot/main '
-                'caller and no hid/audio/AM service: input.c is a real nn::hid HLE provider on the VitaSDK '
-                'SceCtrl port 0 (the builtin pad and its FullKey style only, with no sensor, actuator, '
-                'touch or external device, no HID service and no hid shared-memory page), so the game hid '
-                'imports bind to it and to nothing else while any SDK-side init stays unproven; '
+                'caller and no SDK service run: the archive links real HLE providers for hid (input.c), '
+                'audio (audio.c audout:u and audio_renderer.c audren:u) and am/apm (am.c), but no '
+                'SDK-side init or device/service run is claimed; input.c is a real nn::hid HLE provider on '
+                'the VitaSDK SceCtrl port 0 (the builtin pad and its FullKey style only, with no sensor, '
+                'actuator, touch or external device, no HID service and no hid shared-memory page), so the '
+                'game hid imports bind to it and to nothing else while any SDK-side init stays unproven; '
                 'time.c is a real RTC/RNG/steady provider, but its '
                 'shared clock is published only after the local, steady and genuine network contexts were '
                 'all initialized from native samples, so offline Network time is not claimed and the local/'
