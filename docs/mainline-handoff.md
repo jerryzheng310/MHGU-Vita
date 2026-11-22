@@ -22,15 +22,15 @@
 
 详细格式及原指令索引：[CG](formats/movie-fyuvdecoder.md)、[TEX/TTX](formats/title-texture-store.md)、[字体](formats/title-font-resident.md)、[音频](formats/title-audio-source.md)、[原排序消费](formats/title-gui-consumption.md)、[SPK 与四个 shader 的数学](formats/title-spk-key.md)。
 
-## 手头正在接的 GXM 后端：先修审查项再接 caller
+## GXM 后端已链接：待接原 draw caller
 
-子任务 `2e0331a4-f35d-4d73-940b-496b91d290b3` 改动仅 `src/platform/vita/title_frame.[ch]`，**记录时未提交**。原意是可选 `title_frame_enable_gui_2d` 加 `title_frame_draw_gui_2d`，在 CG 现有的同一 context/patcher/RT 和 per-draw 几何槽上绑定 GUI program。逐 draw ReserveVertex/Fragment 后按反射上传，不重绑 uniform ring；退回旧 RGBA/YUV 顶点程序。当前只接 caller 证实的 full/tile-aligned clip、OPAQUE 或精确 SRC_ALPHA 两类固定混合、原始 strip/fan。0 draw 拒绝发布。子任务的严格 ARM 对象通过，不表示运行可用。
+`8da8f0c` 的 `src/platform/vita/title_frame.[ch]` 提供可选 `title_frame_enable_gui_2d` 和 `title_frame_draw_gui_2d`，复用 CG 同一 context/patcher/RT 和 per-draw 几何槽。逐 draw ReserveVertex/Fragment 后按反射上传，不重绑 uniform ring；绘制后恢复旧 RGBA/YUV 顶点程序。只接 caller 证实的全屏／tile 对齐 clip、OPAQUE 或精确 SRC_ALPHA 两类固定混合、原始 strip/fan。0 draw 拒绝发布。该 API 已完成生产链接但目前没有原游戏 caller，未注册两支 GUI GXP，不能宣称设备已经出画。
 
-父会话接手审查发现以下源码修复仍待做：
+初稿 `2e0331a4-f35d-4d73-940b-496b91d290b3` 的三项父审问题由 `48dbd0ed-cf4d-4885-8af0-a33c9d0d9807` 修复并纳入上述提交：
 
-1. **GXP 长度口径不一致。** 片元实际文件与 C 数组为 628B，但 GXP `u32@+8` 声明逻辑 program size 为 626B，末尾是文件对齐；顶元两者均为 532B。`title_frame_enable_gui_2d` 用 `sceGxmProgramGetSize()` 硬比 628，按现有 SDK 包格式／辅助实现会拒绝项目自己的片元 GXP。区分逻辑 size 与容器存储长度；不能仅看文件长度。
-2. **GUI/CG 共用索引槽有跨帧污染。** `tf_init_geometry_indices` 只在 init 填 `{0,1,2,0,2,3}`，GUI 改了同槽的前 4 个 u16 为 `{0,1,2,3}`。下一帧同位置若是 RGBA/YUV，旧路径不重写，就可能读 `{0,1,2,3,2,3}`，第二个三角形退化。必须使索引不可变／相互隔离，或每条路径都在本次自己的槽重写完整列表，完成前不能覆盖 GPU 正在用的数据。
-3. **反射 span 的单位。** GXP `resource_index`、default block 相应大小都应按 32-bit float slot；对本组合，matrix 要检查连续 16，inv_size 要检查 2，而不是用 `elements*ceil(components/4)` 算 vec4 数。按真实上传量核验两种 patched fragment；不因 `-Werror` 通过而跳过。
+1. **GXP 长度。** 片元文件／C 数组 628B，GXP `u32@+8` 逻辑 program size 626B；顶元两者均 532B。`sceGxmProgramGetSize()` 以逻辑大小校验，不把末尾对齐误作程序长度。
+2. **索引生命周期。** 初稿 GUI 写进 CG 槽第一段，下一帧 YUV 可能读到退化三角形。现在一个 geo 块中有两个 4B 对齐、初始化后不再写的 u16 索引：RGBA/YUV `{0,1,2,0,2,3}`，GUI `{0,1,2,3}`，各 draw 的顶点仍独占 160B 槽。
+3. **反射 span。** 按 `resource_index` 的 32-bit float slot 和真实上传量验界；matrix 16、inv_size 2；两种 patched fragment 都核对 56B default block，VS 104B。此处是静态、反射与目标链接证据，并非 GPU 结果。
 
 ### 消费数据接入的已知路径与边界
 
@@ -42,13 +42,13 @@
 
 ## 在新会话续接（按优先级）
 
-1. 完成上述 `title_frame` P0 检查与严格 ARM 编译，做受限源码提交；接消费侧 real geometry/texture/sampler/RT0/固定态与统一帧边界。在确认需要精确像素 clip 时实现原边界，不用整 tile 放宽。尤其验证 CG 先画／GUI 后画及反序，不能出现两个显示写者或跨帧借用。编译／链接与实机 GPU 内容／latch 分开记。
+1. 接消费侧实际 geometry/texture/sampler/RT0/固定态与统一帧边界，再调用上述 GXM API。在确认需要精确像素 clip 时实现原边界，不用整 tile 放宽。尤其验证 CG 先画／GUI 后画及反序，不能出现两个显示写者或跨帧借用。编译／链接与实机 GPU 内容／latch 分开记。
 2. 继续原资源：接 TEX 真实质量槽选级（`0xd51550/0xd51718`）及 source mip 下标；`rTexture+0xe4` 是 depth、`+0xe8` 是原尺寸移位＋首级跳过数，非 mipCount。把 resident/font atlas 和 glyph 进原 GPU 消费链，接 bank/request，优先原 `sdk opus_decode`，不生造 UI/音频信号。`resident.arc`/`warning_eng.arc`/`title_eng.arc` 及所需散文件必须全部有已审核支持路径才激活，不能让 `catalogWritten` 冒充整套资源 ready。
 3. 主线正常节点互相依赖，不只完成一个 bug 就打包。准备新独占 build/ 目录，出**配套** VPK＋资源 ZIP；验原厂牌/法律画面、`movie00` 音画及 transition、标题文字/五项/按键/音效，再继续选档／建角／进村。失败证据保留，未验收一律不写通过。
 
 ## 已完成的正式构建与复现入口
 
-- `build/native-title-v243/title-rev4-font-v1/` 是本文记录时最近的正式全归档／双链接，**早于** `83b08d4` 的消费取值与 `title_frame` 草稿。432 个 ARM 对象、`GAMELIB_ID 6e1647509944eb7e`，生产无 strong U，`audren:u` 在生产服务表。生产 ELF 160370748B，SHA-256 `daae32aa07aba604eaa4a73564f41a14b6b3279b28561d55b7878b41dca17c82`；Scene64 ELF 19549784B，`fa2ba84961a693ee8ff00fc97bed8d83015d27534e2812c9e08f8a170ba141d6`，与上一基线逐字节相同。
-- 命令原文与结果在 `build/native-title-v243/evidence/title-rev4-font-{archive,production-link,scene64-link,link-inspect}-v1/`。另外 `title-gui-live-uniform-arm-v1` 是 `83b08d4` 局部严格对象；GXP 在 `title-gui-2d-gxp-v3`、`title-gui-2d-gxp-inspect-v3`，字体在 `title-font-mrsc-stage-v2`、`title-font-mrsc-inspect-v2`、`title-font-mrsc-arm-v1`。这些都不是设备运行证据。
+- `build/native-title-v243/title-gui-frame-v1/`：最近的正式全归档／双链接，包含 `83b08d4` 消费取值和 `8da8f0c` GXM API。432 个 ARM 对象、`GAMELIB_ID 6e1647509944eb7e`，生产和诊断均 no strong U；生产服务表保留 `audren:u`。生产 ELF 160375512B，SHA-256 `363657bbbc1ef6c2da5274afa49a8c088fa00bfa54d2f490d9724dfb914c1fa3`；Scene64 ELF 19549784B，`fa2ba84961a693ee8ff00fc97bed8d83015d27534e2812c9e08f8a170ba141d6`，逐字节不变。GUI API 在 ELF 中，但 GXP 未引用、未接 caller。
+- 命令与结果在 `build/native-title-v243/evidence/title-gui-frame-{archive,production-link,scene64-link,inspect}-v1/`；此前 REV4 与字体验证在 `title-rev4-font-{archive,production-link,scene64-link,link-inspect}-v1/`。GXP 在 `title-gui-2d-gxp-v3`、`title-gui-2d-gxp-inspect-v3`，字体在 `title-font-mrsc-stage-v2`、`title-font-mrsc-inspect-v2`、`title-font-mrsc-arm-v1`。这些都不是设备运行证据。
 - 重建从 `tools/vita/gen_game.py archive/link` 进入；已有 `build/native-title-v243/generated/` 经 pinned 原 `gen.py` 产生 main/sdk 307/74 chunks。正式命令由父会话用 `python3 -B tools/mhxx/evidence_run.py --out <fresh> -- ...`，传 `/usr/local/vitasdk`、`/usr/bin/clang`、项目局部 newlib `build/vita-local-deps/vita-newlib-headers-0da3cb1dbdb8`、局部 `lz4==4.4.5` 的 `PYTHONPATH=$PWD/build/vita-aot-deps/python-v1`，不设超时，不重用失败目录。GXP replay 使用 `/root/test/WineVita/toolchains/shacc_host.py`，工具源码和生成头在正常 Git 跟踪位置。
 - 编辑已有文件前先按实际磁盘字节／SHA/mtime 建快照；本轮 `mainline-handoff-before-v1` 保存 `title_frame` 草稿与文档原样。用户的原件、`references/`、`debug/`、暂停代码及其它 WIP 不删不回滚。精确范围单项提交，作者 `JerryZheng <501950452@qq.com>`；禁止清理旧失败或整树暂存。运行日志按每进程首次写入先删旧、再建新；构建 evidence 不套用日志删除规则。
