@@ -1,9 +1,10 @@
 # 标题 GUI 帧队列归属（title_gui_present）
 
-以下是 MHGU 1.4.0 Switch `main` 的 guest 地址（NSO raw + `0x200000`）。本文件记录一个**尚未安装**的
-frame-owner 队列模块：它只把已经证过的原版 GUI Texture 2D 消费回执映射成 `title_frame_draw_gui_2d`
-调用，不注册任何钩子、不创建帧/显示写者、不做任何 present。模块存在不改变生产行为；下述内容都是静态源码
-接缝，不表示设备画面已发布。
+以下是 MHGU 1.4.0 Switch `main` 的 guest 地址（NSO raw + `0x200000`）。本文件记录一个 frame-owner
+队列模块：它把已经证过的原版 GUI Texture 2D 消费回执映射成 `title_frame_draw_gui_2d` 调用。B2 已把它
+接进原帧边界（`boot.c` 安装观察器，`title_movie_present.c` 是唯一帧写者），但本模块自己仍然不创建帧、
+不调用 `title_frame_begin/end`、不碰 `SetFrameBuf`、不做任何 present。下述内容都是静态源码接缝与接线路
+径，**仍无实机证据，未验像素**，不表示设备画面已发布。
 
 状态、API 与逐条判据也写在 `src/aot/include/title_gui_present.h` 与 `src/aot/hle/title_gui_present.c`
 的头注释里；本文件是两者的来源说明与未证边界。
@@ -38,20 +39,36 @@ frame 调用者）必须在这个顺序下工作：issue 只会在 `0xdbe9c8` �
 
 ## 每帧时序与线程前提
 
-调用方（未来接线时）必须按顺序：
+唯一帧写者 `title_movie_present.c` 的 `tmp_present_after_original()` 必须按顺序：
 
 1. `title_frame_begin()`（本模块从不调用 `title_frame_begin/end`，也不碰 `SetFrameBuf`）；
-2. 让原帧跑到本模块的 issue sink（`title_gui_present_issue_sink`，由未来 installer 传给
-   `title_gui_capture_install`，本任务不注册）；
-3. 若 `title_gui_present_pending()`，在**同一线程**调用 `title_gui_present_draw_queued()`，返回值就是
-   实际发出的 draw 数；
+2. 若 `title_gui_present_pending()`，在**同一线程**调用 `title_gui_present_draw_queued()`，返回值就是
+   实际发出的 draw 数；`title_gui_present_draw_failed()` 为真时该 scene 已被 `title_frame` 关闭，
+   不得再发 movie draw、也不得再调 `title_frame_end`；
+3. 若该帧还有 movie pending，再 `title_frame_draw_yuv(...)`（GUI 先、movie 后）；
 4. `title_frame_end()`（present 仍由 `title_frame` 的既有实现负责，本模块没有第二个显示写者）；
 5. 该帧恰好调用一次 `title_gui_present_frame_done(gpu_quiesced)` 或
-   `title_gui_present_drop(gpu_quiesced)`。
+   `title_gui_present_drop(gpu_quiesced)`：end 成功 → `true`；begin/end/任一 draw 失败 → `false`
+   （不得把 lease 当成已 quiesce）。
+6. 同一帧同时出现 GUI 与 movie 属于预期外：记一条限频 LOG 后仍按上述顺序画。
 
 第一次 issue 打开下一帧。`draw_queued` 不在入队线程 → 整帧 drop（一条都不画）；`draw_queued` 之后未被
 发出的队列条目在 `frame_done` 时丢弃，绝不带到下一帧。队列上限 64 条 accepted draw；溢出即标记本帧
 degraded 并 drop 全部（不画半帧）。
+
+## 帧身份（`queue_begin`）与陈旧队列
+
+`TitleGuiIssue.queue_begin` 是原一帧排序队列的基址，本模块用它做帧身份：
+
+- 一帧的第一条 issue 记录 `queue_begin`。同一帧内它必须一致。
+- 若已存在**未绘制**（accepted 但还没 `draw_queued`）的队列，而新 issue 的 `queue_begin` 不同（例如原
+  present 被 `[renderer+0x3baf9]!=0` 跳过，或该帧根本没走到 present），先整帧 drop：每个 lease **恰好
+  释放一次**并 `title_texture_binding_collect`；因为这一帧从未提交任何 GPU 工作，`gpu_quiesced` 传
+  `true` 是诚实的，随后用新的 `queue_begin` 开新帧，并记原因与计数。
+- 若本帧队列已经发出去（`draw_queued` 已跑）但 `frame_done` 还没到，新 `queue_begin` 只**拒该 issue**：
+  旧 lease 可能仍被已提交的 GPU 工作引用，不能提前释放，也不开第二帧。
+- `draw_queued` 之后、`frame_done` 之前到达的同帧 issue 一律拒绝（原因可见、计数）。
+- `frame_done`/`drop` 清空帧身份；下一次 issue 重新记录。
 
 ## 逐条接受判据（全部满足才入队一条 draw）
 
@@ -105,6 +122,8 @@ uniform 直接用 `tex` 的 matrix/world/proj/inv_size/uv_rect/scale/ambient 与
 - 单条 quad 不满足 1..10 中任何一条 → **只跳过该 draw**，`title_gui_present_last_error()` 给出可读原因，
   每个原因有自己的计数器；同一帧其它合格的 quad 仍可被画出。
 - 队列溢出（>64 条 accepted）或 issue/draw_queued 跨线程 → 整帧 degraded 并 drop 全部，不画半帧。
+- `queue_begin` 变化时：未绘制的整帧被 drop（`gpu_quiesced=true`，从未提交 GPU 工作）；已绘制未
+  `frame_done` 的帧只拒新 issue（旧 lease 不提前释放）。两者都有可读原因与独立计数。
 - `title_frame_draw_gui_2d` 返回非 OK → 该次绘制所在的 scene 已由 `title_frame` 关闭，停止后续 draw；已画出的不回退。
 - 已接受但未被发出的条目在 `frame_done` 丢弃，绝不重放到下一帧。
 - `frame_done`/`drop` 对每个 lease **恰好释放一次**，随后 `title_texture_binding_collect`；重复调用不会
@@ -122,14 +141,28 @@ const 处理，本模块不得使用。
 
 ## 仍未证 / 不覆盖的事项
 
-- **无 installer**：本模块没有注册 hook、没有调用 `title_gui_capture_install`，也没有任何生产调用者。
-- **无实机**：没有设备、视觉或原流程验收；不声称接线完成、画面发布、present 成功或设备接受。
+- **安装是 fail-closed 的**：`boot.c` 在 `title_movie_present_install` 之后调用
+  `title_gui_capture_install(NULL, title_gui_present_issue_sink, NULL)`；安装失败只 LOG NOTREADY，
+  不 abort、不伪造成功，原启动与既有步骤顺序不变。安装成功也不代表本模块已经画过任何一帧。
+- **无实机证据、未验像素**：没有设备、视觉或原流程验收；不声称画面发布、present 成功或设备接受。
+- **纯 GUI 帧不分配 staging**：`title_frame_init` 在 movie 或 GUI 任一 pending 时懒执行；883 KiB 的
+  movie YUV staging CDRAM 块只在 movie pending 时分配，纯 GUI 帧不付这份 CDRAM。
+- **GXP 首次 enable 的失败语义**：GUI 首次需要时只调一次
+  `title_frame_enable_gui_2d(title_gui_2d_v_gxp, title_gui_2d_f_gxp)`；失败即进入 blocked（不重试、
+  不发布），已取得的 `title_frame`/GXM owner 全部保留，原因写入 `title_frame_last_error()` 并 LOG。
+- **GUI 帧在本单元的其它不发布路径**：`g_tmp_present_blocked`/`g_tmp_gpu_busy` 时、`title_frame_init`
+  或 staging 分配失败时、`title_frame_enable_gui_2d` 失败时，GUI 队列被 `drop`。`gpu_quiesced` 只在
+  能证明没有未完成 GPU 工作时才为 true（blocked/busy 路径用 `g_tmp_gpu_dirty`，未 begin 的失败路径
+  与 begin/end/draw 失败路径保守传 false，只保留不回收）；`title_frame_begin`/`end`/movie draw 失败后
+  整单元 fail-closed，保留 owner。若 GUI 队列 pending 但 `draw_queued` 一条都没发出（例如所有 sampler
+  setter 都被 GXM 拒），`title_frame_end` 会因“0 draw”拒绝该帧，同样进入 fail-closed。
 - **非整屏 scissor 不支持**：只有等于整张 RT 的 scissor 才接受，其它一律拒绝，不近似。
 - **glyph/font、Polygon/Blend/Dev/3D、movie 路径都不覆盖**；只覆盖四个已审 GUI Texture 2D variant 的
   单 quad（first=0、count=4）。
 - **present 被跳过时本模块不发布**：原版 `0xdc0524` 在 `[renderer+0x3baf9]!=0` 时跳过 present
-  （`0xdc0574..0xdc0584`）。本模块不读这个字节、不据此present，也没有任何发布动作；这种帧只是不会在本
-  模块里被画出来，绝不把“未 present 的帧”当成已发布。
+  （`0xdc0574..0xdc0584`），present wrapper `0xa6a30c` 不会被调用，因此本模块的绘制入口根本不会运行；
+  该帧的 GUI 队列保持“未绘制”，在下一次不同 `queue_begin` 的 issue 到来时按帧身份规则整帧 drop
+  （`gpu_quiesced=true`）。本模块不读这个字节、不据此 present，也绝不把“未 present 的帧”当成已发布。
 - GXM 没有独立的 min/mip 细分：参考的 minFilter/mipmapMode 只能分别落到 GXM 的 min filter 与单一 mip
   开关位（`SCE_GXM_TEXTURE_MIP_FILTER_ENABLED/DISABLED`），这是按参考 Vulkan 语义
   （`references/MHGURecomp/runtime/nvn/vulkan/textures.c:912-917`）映射，不是 GXM 等价性证明；wrap 的 0
@@ -138,5 +171,7 @@ const 处理，本模块不得使用。
   bits 21..28 实际取值未在本层读取，设备日志也未证实实际运行的 mode 值，因此 5/6/7 是三元素白名单
   （都能由 4 顶点 first=0 表达为 quad），不是“已观测到本次 GUI 就是这个值”。
 
-本模块不改变 `src/aot/runtime/boot.c`、`title_movie_present.*`、`title_frame.*`、`nvn.c`、
-`title_gui_capture.*`、`title_texture_binding.*` 的任何行为，也不注册第二个显示写者。
+B2 只改 `src/aot/runtime/boot.c`（安装）、`src/aot/hle/title_movie_present.c`（唯一帧写者的懒初始化
+与绘制顺序）、`src/aot/hle/title_gui_present.c`/`.h`（帧身份、`draw_failed`）、`tools/vita/gen_game.py`
+（`title_gui_2d_gxp.h` 进 RUNTIME_HEADERS）与本文件；`title_frame.*`、`nvn.c`、`title_gui_capture.*`、
+`title_texture_binding.*` 的行为不变，也没有第二个显示写者。

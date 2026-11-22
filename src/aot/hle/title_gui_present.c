@@ -108,6 +108,7 @@
 #include "../../platform/vita/title_texture_binding.h"
 
 #include "aot_memory.h"
+#include "rt.h"
 #include "title_gui_capture.h"
 
 /* Exact guest identities re-read immediately before the acquire. */
@@ -145,6 +146,8 @@ typedef enum TgpRefusal {
     TGP_REFUSE_DRAW,        /* title_frame_draw_gui_2d refused */
     TGP_REFUSE_RELEASE,     /* title_texture_binding_release refused */
     TGP_REFUSE_COLLECT,     /* title_texture_binding_collect refused */
+    TGP_REFUSE_QUEUE_IDENTITY, /* a new queue_begin arrived for an emitted, not yet done frame */
+    TGP_DROP_QUEUE_REPLACED,   /* whole undrawn frame dropped when queue_begin changed */
     TGP_REFUSE_COUNT
 } TgpRefusal;
 
@@ -180,14 +183,31 @@ static uint32_t g_lease_count;
 static bool g_frame_open;
 static bool g_frame_degraded;
 static bool g_frame_issued;
+static bool g_frame_draw_refused;
 static bool g_thread_recorded;
 static pthread_t g_frame_thread;
+/* Original single-frame identity: the sorted queue base of the frame whose
+ * issues are being collected.  A new value means another original frame. */
+static uint32_t g_frame_queue_begin;
+static bool g_frame_queue_known;
 
 static uint32_t g_refused[TGP_REFUSE_COUNT];
 static uint32_t g_queued_total;
 static uint32_t g_issued_total;
 static uint32_t g_dropped_draws;
+static uint32_t g_log_count;
 static char g_last_error[224] = "title_gui_present: no failure recorded";
+
+static void tgp_release_all(bool gpu_quiesced);
+static void tgp_reset_frame(void);
+
+/* New diagnostics are rate-limited: the first four and every 64th event, so a
+ * game that keeps replaying the same bad frame cannot flood the log. */
+static void tgp_log(const char *what) {
+    g_log_count++;
+    if (g_log_count <= 4u || (g_log_count & 63u) == 0u)
+        LOG("[title_gui_present] %s\n", what);
+}
 
 static void tgp_note(TgpRefusal code, const char *what) {
     uint32_t n = ++g_refused[code];
@@ -529,6 +549,25 @@ static uint32_t tgp_lease_for(const TitleGuiTexture2D *tex, SceGxmTexture **out_
     return slot;
 }
 
+static void tgp_open_frame(uint32_t queue_begin) {
+    g_frame_open = true;
+    g_thread_recorded = true;
+    g_frame_thread = pthread_self();
+    g_frame_queue_begin = queue_begin;
+    g_frame_queue_known = true;
+    g_frame_draw_refused = false;
+}
+
+/* Drop one whole frame: release every lease exactly once, collect, then clear
+ * the queue and the frame identity.  The caller states whether the GPU is
+ * known quiesced; a frame that was never begun/drawn has submitted no GPU work,
+ * so true is the honest value for that case (see the queue_begin drop below). */
+static void tgp_abandon_frame(bool gpu_quiesced, TgpRefusal code, const char *reason) {
+    tgp_note(code, reason);
+    tgp_release_all(gpu_quiesced);
+    tgp_reset_frame();
+}
+
 static void tgp_enqueue(const TitleGuiIssue *issue) {
     TitleGuiTexture2D tex;
     TgpDraw draw;
@@ -574,14 +613,37 @@ void title_gui_present_issue_sink(void *user, const TitleGuiIssue *issue) {
         return;
     }
     if (!g_frame_open) {
-        g_frame_open = true;
-        g_thread_recorded = true;
-        g_frame_thread = pthread_self();
+        tgp_open_frame(issue->queue_begin);
     } else if (!g_thread_recorded || !pthread_equal(pthread_self(), g_frame_thread)) {
         tgp_degrade(TGP_REFUSE_THREAD, "issue arrived on a thread other than the frame owner");
         return;
+    } else if (!g_frame_queue_known || issue->queue_begin != g_frame_queue_begin) {
+        if (!g_frame_issued) {
+            /* Another original frame's sorted queue is being filled while this
+             * frame's accepted draws were never emitted (the original present
+             * was skipped, or the frame never reached this unit).  Drop the
+             * whole undrawn frame first.  None of its draws was submitted to
+             * the GPU, so gpu_quiesced=true is the honest claim and every lease
+             * is released exactly once here, before the new frame opens. */
+            tgp_log("queue_begin changed before draw_queued: dropped the undrawn frame");
+            tgp_abandon_frame(true, TGP_DROP_QUEUE_REPLACED,
+                              "new queue_begin before draw_queued: undrawn frame dropped");
+            tgp_open_frame(issue->queue_begin);
+        } else {
+            /* The emitted frame has not been frame_done'd yet, so its leases may
+             * still be named by submitted GPU work: never release them early.
+             * Refuse only this issue instead of opening a second frame. */
+            tgp_note(TGP_REFUSE_QUEUE_IDENTITY,
+                     "queue_begin changed before frame_done of the emitted frame");
+            tgp_log("refused an issue from a new queue_begin while the emitted frame awaited frame_done");
+            return;
+        }
     }
     tgp_enqueue(issue);
+}
+
+bool title_gui_present_draw_failed(void) {
+    return g_frame_draw_refused;
 }
 
 bool title_gui_present_pending(void) {
@@ -654,7 +716,10 @@ uint32_t title_gui_present_draw_queued(void) {
                            "title_frame_draw_gui_2d refused (status %ld native %d)",
                            (long)result.status, result.native_error);
             tgp_note(TGP_REFUSE_DRAW, what);
-            /* title_frame has already closed that scene: no further draw. */
+            tgp_log(what);
+            /* title_frame has already closed that scene: no further draw, and
+             * the caller must not issue its own draw into this frame. */
+            g_frame_draw_refused = true;
             g_dropped_draws += g_draw_count - i;
             break;
         }
@@ -699,7 +764,10 @@ static void tgp_reset_frame(void) {
     g_frame_open = false;
     g_frame_degraded = false;
     g_frame_issued = false;
+    g_frame_draw_refused = false;
     g_thread_recorded = false;
+    g_frame_queue_begin = 0u;
+    g_frame_queue_known = false;
     memset(g_draws, 0, sizeof g_draws);
     memset(g_leases, 0, sizeof g_leases);
 }

@@ -1,14 +1,14 @@
 /* title_gui_present -- frame-owner queue from the already-proven original GUI
  * Texture 2D consumption receipt to title_frame_draw_gui_2d.
  *
- * STATUS.  This unit is built but NOT installed: no hook, no capture sink and
- * no runtime caller is registered by this file or by its .c.  The issue sink
- * below exists so a future installer can hand it to
- * title_gui_capture_install(..., title_gui_present_issue_sink, user); until
- * then nothing here runs inside the game.  This unit never calls
- * title_frame_begin/end, never touches SetFrameBuf/scanout, creates no second
- * display writer, and makes no "connected", "presented", "on screen" or
- * device-acceptance claim.
+ * STATUS.  The reviewed consume hook and this unit's issue sink are installed
+ * once by src/aot/runtime/boot.c right after title_movie_present_install, with
+ * title_gui_capture_install(NULL, title_gui_present_issue_sink, NULL).  A
+ * refused install is only logged as NOTREADY and the original boot continues;
+ * nothing here presents by itself.  The single display writer stays
+ * title_movie_present.c: this unit never calls title_frame_begin/end, never
+ * touches SetFrameBuf/scanout, creates no second display writer, and makes no
+ * "connected", "presented", "on screen" or device-acceptance claim.
  *
  * WHAT IT DOES.  Inside the synchronous TitleGuiIssue borrow it applies the
  * exact acceptance rules below to one original GUI quad, and on success
@@ -49,6 +49,19 @@
  * thread, a cross-frame lease) the descriptor must be treated as const and
  * this module must not be used.
  *
+ * FRAME IDENTITY AND STALE QUEUES.  TitleGuiIssue.queue_begin is the original
+ * frame's sorted-queue base.  The first issue of a frame records it.  If an
+ * issue of ANOTHER queue_begin arrives while this frame's accepted draws were
+ * never emitted (the original present was skipped, or the frame never reached
+ * this unit), the whole undrawn frame is dropped first: every lease is
+ * released exactly once with gpu_quiesced=true, because none of its draws was
+ * ever submitted to the GPU, and then the new frame opens.  Once the queue of
+ * a frame has been emitted, a different queue_begin is refused (the old leases
+ * may still be named by submitted GPU work and are only released by the
+ * caller's frame_done/drop); an issue with the same queue_begin after the
+ * emission is refused as too late.  Within one frame queue_begin is therefore
+ * constant.
+ *
  * FRAME / THREAD LIFECYCLE.  The caller must:
  *   1. title_frame_begin();
  *   2. let the original frame reach this unit's issue sink (same thread);
@@ -61,7 +74,11 @@
  * other than the enqueue thread drops the whole frame (nothing is drawn) and
  * the queue is never carried into the next frame.  A queue overflow (more
  * than TITLE_GUI_PRESENT_MAX_DRAWS accepted draws) degrades the frame and
- * drops it entirely; a frame is never half-drawn.
+ * drops it entirely; a frame is never half-drawn.  When draw_queued stops on a
+ * real title_frame_draw_gui_2d refusal the caller MUST NOT issue its own draw
+ * into that frame (the scene is already closed); title_gui_present_draw_failed()
+ * reports that case so the single frame writer can skip its movie draw and end
+ * the frame with gpu_quiesced=false.
  *
  * REJECTION SEMANTICS.  Every refused quad is skipped on its own (the rest of
  * the frame may still be drawn) with a readable reason retained by
@@ -107,6 +124,13 @@ bool title_gui_present_pending(void);
  * returns the number of draws really issued (0 for an empty, degraded or
  * foreign-thread frame).  The queue is consumed; a second call returns 0. */
 uint32_t title_gui_present_draw_queued(void);
+
+/* True only when the last title_gui_present_draw_queued() stopped because
+ * title_frame_draw_gui_2d itself refused a draw.  title_frame has then already
+ * closed that scene, so the single frame writer must not issue a movie draw
+ * into it and must end the frame with gpu_quiesced=false.  Reset when the next
+ * frame opens. */
+bool title_gui_present_draw_failed(void);
 
 /* Release every lease of this frame exactly once, then call
  * title_texture_binding_collect(gpu_quiesced), then clear the queue.  Legal

@@ -284,6 +284,7 @@ RUNTIME_HEADERS = ('src/aot/include/rt.h', 'src/aot/include/kernel.h', 'src/aot/
                    'src/platform/vita/movie_catalog.h',
                    'src/platform/vita/title_frame.h',
                    'src/platform/vita/title_frame_gxp.h',
+                   'src/platform/vita/title_gui_2d_gxp.h',
                    'src/platform/vita/title_texture.h',
                    'src/platform/vita/title_texture_binding.h',
                    'src/platform/vita/native_cpu_store.h',

@@ -43,9 +43,11 @@
 
 #include "../../platform/vita/title_frame.h"
 #include "../../platform/vita/title_frame_gxp.h"
+#include "../../platform/vita/title_gui_2d_gxp.h"
 
 #include "aot_memory.h"
 #include "rt.h"
+#include "title_gui_present.h"
 #include "title_movie_capture.h"
 
 /* Reviewed original present anchor (MHGU 1.4.0 main guest addresses).
@@ -96,9 +98,17 @@ static TmpPending g_tmp_pending;
 static bool g_tmp_installed;
 static bool g_tmp_present_blocked;
 /* One lazy title_frame/staging attempt on the first verified original present;
- * a failed attempt is permanently fail-closed and retains what it acquired. */
+ * a failed attempt is permanently fail-closed and retains what it acquired.
+ * The GUI source shares this title_frame but never the staging CDRAM block:
+ * staging is allocated only for a movie frame, and the GUI 2D program pair is
+ * enabled once, on the first GUI frame. */
 static bool g_tmp_frame_attempted;
 static bool g_tmp_frame_ready;
+static bool g_tmp_gui_enabled;
+/* True while a begun frame may still own submitted, not-yet-finished GPU work.
+ * Only a successful title_frame_end clears it; it gates every gpu_quiesced=true
+ * claim made for a GUI drop. */
+static bool g_tmp_gpu_dirty;
 static bool g_tmp_context_latched;
 static bool g_tmp_gpu_busy;
 static uint32_t g_tmp_scene_context;
@@ -114,6 +124,8 @@ static uint64_t g_tmp_last_sequence;
 static uint64_t g_tmp_presented;
 static uint32_t g_tmp_sink_refused;
 static uint32_t g_tmp_other_lr;
+static uint32_t g_tmp_gui_dropped;
+static uint32_t g_tmp_gui_movie_frames;
 static char g_tmp_last_error[192] = "no failure recorded";
 
 static void tmp_lock(void) {
@@ -500,12 +512,34 @@ static void tmp_build_vertices(const float xyuv[16], TitleFrameVertex out[4]) {
     }
 }
 
-/* Called only after the original present returned, on its thread. */
+/* Drop a GUI frame this unit will not draw.  Called outside g_tmp_lock because
+ * the GUI module takes the texture-binding mutex itself.  gpu_quiesced is only
+ * true when no begun frame's GPU work can still be unfinished. */
+static void tmp_gui_drop_after_lock(bool gpu_quiesced, const char *why) {
+    g_tmp_gui_dropped++;
+    if (g_tmp_gui_dropped <= 4u || (g_tmp_gui_dropped & 63u) == 0u)
+        LOG("[title_movie_present] GUI frame not published: %s (drop #%u); "
+            "title_gui_present last_error=\"%s\"\n",
+            why, (unsigned)g_tmp_gui_dropped, title_gui_present_last_error());
+    title_gui_present_drop(gpu_quiesced);
+}
+
+/* Called only after the original present returned, on its thread.  This stays
+ * the single display writer: title_frame_begin/end are called here and nowhere
+ * else, for both sources.  GUI draws are emitted first, then the optional movie
+ * draw, matching the original intra-frame order (0xdbe714 GUI consume before
+ * 0xdbe7dc -> 0xdc0524 -> 0xdc05cc present).  The GUI module enforces its own
+ * enqueue-thread rule; the movie frame keeps its existing thread/context rule. */
 static void tmp_present_after_original(void) {
     TitleFrameVertex vertices[4];
     float xyuv[16];
     float csc[3][4];
     const char *refusal = NULL;
+    bool gui_pending;
+    bool movie_pending;
+    bool frame_closed = false;
+    bool quiesced;
+    uint32_t gui_draws = 0u;
     uint32_t width = 0u;
     uint32_t height = 0u;
     uint32_t pitch = 0u;
@@ -518,92 +552,170 @@ static void tmp_present_after_original(void) {
         tmp_unlock();
         return;
     }
-    if (!g_tmp_pending.valid) {
+    gui_pending = title_gui_present_pending();
+    movie_pending = g_tmp_pending.valid;
+    if (!movie_pending && !gui_pending) {
         tmp_unlock();
         return;
     }
     if (g_tmp_present_blocked || g_tmp_gpu_busy) {
-        tmp_pending_drop_locked();
+        /* Fail-closed: never begin a frame while blocked or while another
+         * frame's GPU work may still be in flight.  Nothing of this frame is
+         * drawn; quiescence is only claimed when no begun frame is unfinished. */
+        quiesced = !g_tmp_gpu_dirty;
+        if (movie_pending) tmp_pending_drop_locked();
         tmp_unlock();
+        if (gui_pending) tmp_gui_drop_after_lock(quiesced, "presentation is blocked or busy");
         return;
     }
-    if (g_tmp_pending.ambiguous || g_tmp_pending.callbacks != 1u)
-        refusal = "more than one verified snapshot (or another host thread) since the last "
-                  "present";
-    else if (!pthread_equal(g_tmp_pending.thread, pthread_self()))
-        refusal = "the pending frame was captured on a different host thread than this "
-                  "original present";
-    else if (g_tmp_context_latched &&
-             g_tmp_pending.guest_context != g_tmp_scene_context)
-        refusal = "the pending frame names a different guest renderer context than the "
-                  "latched single scene writer";
-    if (refusal != NULL) {
-        tmp_pending_drop_locked();
-        tmp_unlock();
-        LOG("[title_movie_present] original present refused: %s; nothing published\n",
-            refusal);
-        return;
+    if (movie_pending) {
+        if (g_tmp_pending.ambiguous || g_tmp_pending.callbacks != 1u)
+            refusal = "more than one verified snapshot (or another host thread) since the "
+                      "last present";
+        else if (!pthread_equal(g_tmp_pending.thread, pthread_self()))
+            refusal = "the pending frame was captured on a different host thread than this "
+                      "original present";
+        else if (g_tmp_context_latched &&
+                 g_tmp_pending.guest_context != g_tmp_scene_context)
+            refusal = "the pending frame names a different guest renderer context than the "
+                      "latched single scene writer";
+        if (refusal != NULL) {
+            tmp_pending_drop_locked();
+            movie_pending = false;
+            LOG("[title_movie_present] original present refused the movie frame: %s; "
+                "GUI draws, if any, still follow\n", refusal);
+            if (!gui_pending) {
+                tmp_unlock();
+                return;
+            }
+        }
     }
-    /* First verified present on the same host thread: this is the first point
-     * where the GPU/CDRAM owner may be claimed.  Without a movie this point is
-     * never reached, so boot never pays for title_frame/GXM or staging. */
+    /* Lazy owners: title_frame is needed by either source; the YUV staging
+     * CDRAM block only by a movie frame, so a GUI-only frame never pays it.
+     * Without a movie this point is never reached at boot. */
     if (!g_tmp_frame_ready) {
         if (g_tmp_frame_attempted) {
             /* Defensive: one attempt only, never retry title_frame/staging. */
             g_tmp_present_blocked = true;
-            tmp_pending_drop_locked();
+            if (movie_pending) tmp_pending_drop_locked();
             tmp_unlock();
+            if (gui_pending) tmp_gui_drop_after_lock(false, "lazy title_frame attempt used");
             return;
         }
         g_tmp_frame_attempted = true;
-        if (!tmp_title_frame_start() || !tmp_staging_alloc()) {
+        if (!tmp_title_frame_start()) {
+            g_tmp_present_blocked = true;
+            if (movie_pending) tmp_pending_drop_locked();
+            tmp_unlock();
+            if (gui_pending) tmp_gui_drop_after_lock(false, "title_frame_init failed");
+            return;
+        }
+        if (movie_pending && !tmp_staging_alloc()) {
             g_tmp_present_blocked = true;
             tmp_pending_drop_locked();
             tmp_unlock();
+            LOG("[title_movie_present] movie staging CDRAM allocation refused; neither "
+                "movie nor GUI presentation runs\n");
+            if (gui_pending) tmp_gui_drop_after_lock(false, "staging allocation failed");
             return;
         }
         g_tmp_frame_ready = true;
-        /* Report the retained CDRAM owner on the only path that acquired it. */
-        LOG("[title_movie_present] first verified original present passed the same-thread "
-            "check: lazy title_frame/staging attempt 1/1 succeeded (staging owner uid %d, "
-            "%u bytes); first GPU copy follows\n",
-            (int)g_tmp_staging_uid, (unsigned)g_tmp_staging_bytes);
+        LOG("[title_movie_present] first lazy title_frame start for a %s frame succeeded; "
+            "first GPU work follows\n", movie_pending ? "movie" : "GUI");
+        if (movie_pending)
+            LOG("[title_movie_present] movie staging CDRAM owner uid %d, %u bytes (a "
+                "GUI-only frame never allocates it)\n",
+                (int)g_tmp_staging_uid, (unsigned)g_tmp_staging_bytes);
+    }
+    if (gui_pending && !g_tmp_gui_enabled) {
+        TitleFrameResult enable = title_frame_enable_gui_2d(
+            (const SceGxmProgram *)(const void *)title_gui_2d_v_gxp,
+            (const SceGxmProgram *)(const void *)title_gui_2d_f_gxp);
+        if (enable.status != TITLE_FRAME_OK) {
+            /* One attempt only: a refused pair leaves the unit fail-closed and
+             * retains whatever title_frame already acquired. */
+            g_tmp_present_blocked = true;
+            if (movie_pending) tmp_pending_drop_locked();
+            tmp_unlock();
+            LOG("[title_movie_present] title_frame_enable_gui_2d refused status=%d "
+                "native_error=0x%08x detail=\"%s\"; GUI presentation stopped, acquired "
+                "owners retained\n",
+                (int)enable.status, (unsigned)enable.native_error, title_frame_last_error());
+            tmp_gui_drop_after_lock(false, "GUI 2D program pair could not be enabled");
+            return;
+        }
+        g_tmp_gui_enabled = true;
+        LOG("[title_movie_present] GUI 2D program pair enabled once on the frame owner "
+            "thread\n");
     }
 
-    width = g_tmp_pending.width;
-    height = g_tmp_pending.height;
-    pitch = (width + (TMP_PITCH_ALIGN - 1u)) & ~(TMP_PITCH_ALIGN - 1u);
-    context = g_tmp_pending.guest_context;
-    memcpy(xyuv, g_tmp_pending.vertex_xyuv, sizeof xyuv);
-    memcpy(csc, g_tmp_csc, sizeof csc);
-    tmp_pending_drop_locked();
-    if (!tmp_stage_copy_locked(width, height, pitch) ||
-        !tmp_textures_locked(width, height, pitch, &rc)) {
+    if (movie_pending) {
+        width = g_tmp_pending.width;
+        height = g_tmp_pending.height;
+        pitch = (width + (TMP_PITCH_ALIGN - 1u)) & ~(TMP_PITCH_ALIGN - 1u);
+        context = g_tmp_pending.guest_context;
+        memcpy(xyuv, g_tmp_pending.vertex_xyuv, sizeof xyuv);
+        memcpy(csc, g_tmp_csc, sizeof csc);
+        tmp_pending_drop_locked();
+        if (!tmp_stage_copy_locked(width, height, pitch) ||
+            !tmp_textures_locked(width, height, pitch, &rc)) {
+            /* Only the movie part is lost; an already pending GUI queue may
+             * still be drawn in this same frame. */
+            movie_pending = false;
+            LOG("[title_movie_present] movie frame not published: staging/texture setup "
+                "failed (rc=0x%08x, pitch=%u); GUI draws, if any, still follow\n",
+                (unsigned)rc, (unsigned)pitch);
+        } else if (!g_tmp_context_latched) {
+            g_tmp_context_latched = true;
+            g_tmp_scene_context = context;
+        }
+    }
+    if (!movie_pending && !gui_pending) {
         tmp_unlock();
-        LOG("[title_movie_present] original present not published: staging/texture setup "
-            "failed (rc=0x%08x, pitch=%u); no GPU work submitted\n",
-            (unsigned)rc, (unsigned)pitch);
         return;
     }
-    if (!g_tmp_context_latched) {
-        g_tmp_context_latched = true;
-        g_tmp_scene_context = context;
+    if (movie_pending && gui_pending) {
+        /* Both sources in one original frame is unexpected: record it as
+         * evidence, then draw GUI first and the movie frame second. */
+        g_tmp_gui_movie_frames++;
+        if (g_tmp_gui_movie_frames <= 4u || (g_tmp_gui_movie_frames & 63u) == 0u)
+            LOG("[title_movie_present] GUI and a movie snapshot are pending in the same "
+                "original frame (#%u, unexpected); drawing GUI first\n",
+                (unsigned)g_tmp_gui_movie_frames);
     }
     /* Staging bytes and descriptors stay untouched from here until the backend
      * has finished the GPU (title_frame_end issues Finish before display). */
     g_tmp_gpu_busy = true;
+    g_tmp_gpu_dirty = true;
     tmp_unlock();
 
-    tmp_build_vertices(xyuv, vertices);
     result = title_frame_begin();
-    if (result.status == TITLE_FRAME_OK)
+    if (result.status == TITLE_FRAME_OK && gui_pending) {
+        gui_draws = title_gui_present_draw_queued();
+        if (title_gui_present_draw_failed()) {
+            /* title_frame already closed that scene on the refused GUI draw, so
+             * neither the movie draw nor title_frame_end may follow. */
+            frame_closed = true;
+            LOG("[title_movie_present] GUI draw refused inside the frame: %s; no movie "
+                "draw follows\n", title_gui_present_last_error());
+        } else if (gui_draws == 0u) {
+            LOG("[title_movie_present] GUI queue was pending but issued 0 draws: %s\n",
+                title_gui_present_last_error());
+        }
+    }
+    if (!frame_closed && movie_pending && result.status == TITLE_FRAME_OK) {
+        tmp_build_vertices(xyuv, vertices);
         result = title_frame_draw_yuv(vertices, &g_tmp_y_tex, &g_tmp_uv_tex, csc,
                                       TITLE_FRAME_BLEND_OPAQUE, NULL);
-    if (result.status == TITLE_FRAME_OK) result = title_frame_end();
+        if (result.status != TITLE_FRAME_OK) frame_closed = true;
+    }
+    if (!frame_closed && result.status == TITLE_FRAME_OK) result = title_frame_end();
 
     tmp_lock();
     g_tmp_gpu_busy = false;
-    if (result.status == TITLE_FRAME_OK) {
+    quiesced = result.status == TITLE_FRAME_OK && !frame_closed;
+    if (quiesced) {
+        g_tmp_gpu_dirty = false;
         g_tmp_presented++;
         if ((g_tmp_presented & 63u) == 0u)
             LOG("[title_movie_present] %u frame(s) presented through title_frame\n",
@@ -613,11 +725,19 @@ static void tmp_present_after_original(void) {
     }
     tmp_unlock();
 
-    if (result.status != TITLE_FRAME_OK)
-        LOG("[title_movie_present] title_frame refused status=%d native_error=0x%08x "
-            "detail=\"%s\"; presentation stopped, staging/descriptors/owner retained\n",
-            (int)result.status, (unsigned)result.native_error,
-            title_frame_last_error());
+    /* Success means the scene really ended and the single present ran; any
+     * begin/end/draw refusal keeps the GPU un-quiesced, so the leases are not
+     * treated as finished. */
+    title_gui_present_frame_done(quiesced);
+    if (!quiesced) {
+        if (frame_closed && result.status == TITLE_FRAME_OK)
+            LOG("[title_movie_present] title_frame scene closed by a refused draw; "
+                "presentation stopped, staging/descriptors/owner retained\n");
+        else
+            LOG("[title_movie_present] title_frame refused status=%d native_error=0x%08x "
+                "detail=\"%s\"; presentation stopped, staging/descriptors/owner retained\n",
+                (int)result.status, (unsigned)result.native_error, title_frame_last_error());
+    }
 }
 
 static void tmp_present_detour(Cpu *c) {

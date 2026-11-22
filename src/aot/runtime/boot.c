@@ -12,6 +12,8 @@
 #include "kernel.h"
 #include "native_resources.h"
 #include "rt.h"
+#include "title_gui_capture.h"
+#include "title_gui_present.h"
 #include "title_movie_present.h"
 
 #define RT_BOOT_PATH_MAX 1024u
@@ -244,6 +246,16 @@ mhgu_aot_result rt_boot_start(const RtBootPaths *paths) {
     if (!title_movie_present_install(kBootTitleMovieCsc))
         LOG("[boot] title_movie_present NOTREADY: %s; original boot continues\n",
             title_movie_present_last_error());
+    /* Scoped GUI seam: install only the reviewed consume/submit/scope hooks and this
+     * unit's issue sink; no frame, no GXM owner and no staging is claimed here -- the
+     * single display writer (title_movie_present.c) begins/ends frames lazily on a
+     * verified original present, and a GUI-only frame never allocates the movie staging
+     * CDRAM.  A refused install is a real NOTREADY and leaves the original launch, the
+     * movie seam, audio/WIP and every other boot step unchanged; no fake frame or
+     * promoted status is produced and boot does not abort. */
+    if (!title_gui_capture_install(NULL, title_gui_present_issue_sink, NULL))
+        LOG("[boot] title_gui_capture NOTREADY: preflight/hook/register refused; original "
+            "boot continues\n");
     /* No boot-time instrumentation: the fntrace windows (v204-v206) and the call profiler (v207-v213)
      * both closed their questions and are gone.  The profiler's answer, from the ObserveQ run: the top
      * callers are the SDK's mutex pair and the hid vibration mixer -- the game is waiting, not spinning --
