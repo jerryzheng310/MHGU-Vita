@@ -196,6 +196,42 @@ TitleTextureBindingResult title_texture_binding_matches(
     return tb_unlock(r);
 }
 
+TitleTextureBindingResult title_texture_binding_resolve_low(
+    uint32_t guest_low, bool *found, uint32_t *guest_rtexture,
+    TitleTextureInfo *info_out) {
+    TitleTextureBindingResult r;
+    TitleTextureBindingEntry *match = NULL;
+    unsigned int i;
+
+    if (found == NULL || guest_rtexture == NULL || info_out == NULL)
+        return tb_result(TITLE_TEXTURE_BINDING_INVALID, TITLE_TEXTURE_OK, 0);
+    *found = false;
+    *guest_rtexture = 0u;
+    memset(info_out, 0, sizeof *info_out);
+    if (guest_low == 0u)
+        return tb_result(TITLE_TEXTURE_BINDING_INVALID, TITLE_TEXTURE_OK, 0);
+    r = tb_lock();
+    if (r.status != TITLE_TEXTURE_BINDING_OK) return r;
+
+    /* Lookup only: count live entries naming this low, never load or lease. */
+    for (i = 0u; i < TITLE_TEXTURE_BINDING_MAX; i++) {
+        TitleTextureBindingEntry *e = &g_entries[i];
+        if (!tb_entry_live(e) || e->guest_low != guest_low) continue;
+        if (match != NULL) {
+            r = tb_result(TITLE_TEXTURE_BINDING_CONFLICT, TITLE_TEXTURE_OK, 0);
+            return tb_unlock(r);
+        }
+        match = e;
+    }
+    if (match != NULL) {
+        *guest_rtexture = match->guest_rtexture;
+        *info_out = match->info;
+        *found = true;
+    }
+    r = tb_ok();
+    return tb_unlock(r);
+}
+
 TitleTextureBindingResult title_texture_binding_acquire(
     uint32_t guest_rtexture, uint32_t guest_low, TitleTextureLease *lease,
     const SceGxmTexture **texture) {

@@ -54,6 +54,14 @@ python3 -B tools/mhxx/evidence_run.py --out "$R/evidence/title-textures-new" -- 
 - `0xb3eff4` 增加 `ctx+0x6c` 是**录制命令**，同时写 `ctx+0x3c` 所指的 8 字节排序记录（key、命令指针）。原 `0xdbe9c8` 消费排序后的范围并可合并 draw，不能以录制回调顺序当实际绘制顺序。`0x741624` 从 `gui+0xcc` 的 selector 选 blend，但另有遮罩覆盖分支；`0x741844` 从 `gui+0x108` 的低四位选择采样（前四项 `SSWrapLinear`、`SSClampLinear`、`SSWrapPoint`、`SSClampPoint`）和 UV 函数。不能用 `ctx+0x54` 当 blend 状态。
 - 原版 acquire 实际入口 `0xa6a28c`，普通帧由 `0xdc0874` 尾跳（`0xdc0bdc`），入口在 `0x5dae28` 等处调用。其 `r0 = renderer+0x34100`，对应 `0xdc05cc` 调 present `0xa6a30c` 时传入的同一字段；初始化 `0xdbc454` 也是 acquire 调用，不是普通帧。普通路径 `0xdc0874` 先结束上一帧再 acquire；不能用 acquire 回调清掉上一帧尚待提交的数据。原 present 前有 `0xdbe66c → 0xdbe7dc → 0xdc0524`；仍须把**实际排序消费**的 draw 与该帧和目标对应，不能只因共用 wrapper 就假定录制与提交同线程。
 
+### 消费期只有 `low`：绑定反查（只查不取）
+
+GUI 消费路径在绘制期只持有 low：`0xdc1fa8` 以 `w0>>16` 取出 low，`0xdc21bc` 读 `[low+0x34]`，而 record 槽本身不回指 `rTexture`（`rTexture+0xd0` 只在 `rTexture` 侧）。因此需要一个由 low 反查同一 entry 的 `guest_rtexture` 与完整 `TitleTextureInfo` 的接口，再由调用方自行调用既有 `title_texture_binding_acquire(rtexture, low, …)`。该反查只查不取：不 acquire、不 load、不碰 GXM、不建 owner、不写 guest 内存，不是第二条 acquire 路径。
+
+该 entry 只由原 `Load`／factory 接缝以 exact key/info 建立，所以这是**同一 Load 内已证 pair 的反查**，不是录制快照、不是排序队列观测，也不构成跨帧指针配对。`title_texture_binding_resolve_low` 在同一互斥锁下只统计 `tb_entry_live()`（未 retire、未 load-failed）且 `guest_low` 相等的 entry：恰好一个返回 `OK` 并回填 `guest_rtexture` 与完整 info 值拷贝；零个返回 `OK`、`*found=false`；两个及以上返回 `CONFLICT`、`*found=false`，不回填、不标记、不改任何 entry。retired／load-failed 的 entry 不参与计数，也不会因此复活；唯一性不满足即 `CONFLICT`。
+
+调用方在使用结果前仍须自行校验当前 guest 态 `[rtexture+0xd0]==low`（`rTexture` vptr `0x19936dc`、low vptr `0x19914a8`）；本模块不读 guest 内存、不做该校验。返回 `OK` 也不代表纹理已装载、已 lease 或可绘制——acquire、live lease 与 GPU 完成仍是各自的前提。GUI 消费侧尚未接入该调用，这里不声明已接通绘制或已出画。
+
 ## 单级原版 factory 接入（已交叉编译／链接，未运行）
 
 `native_resources.c` 只在原 ARC LR `0xd3a7c0` 和原 TEX key 下启用。`title_texture_probe` 用 `sceIo` 验证 exact key、长度和 payload SHA，不初始化 GXM；缺失、错误或 `sourceMips != 1` 明确拒绝。保留 MtArc stream（`0x1992740`，Size vslot `+0x4c → 0xd3ab94` 读 `+0x1c`，即原未压缩长度）和 `0xdca65c` 原 factory。原 `Load` 仅在 `0xdcac84`、同 stream、`rTexture` vptr `0x19936dc`、`+0x54` 长度和空 `+0xd0` 一致时接管。

@@ -124,6 +124,30 @@ TitleTextureBindingResult title_texture_binding_matches(
     const TitleTextureInfo *info, bool allow_same_member_at_other_offset,
     bool *matches);
 
+/* Lookup-only reverse mapping from guest_low to the pair identity.  It never
+ * acquires, loads, allocates, calls GXM, creates an owner or writes guest
+ * memory; it is not a second acquire path.  Under the same mutex it counts
+ * only live entries (used, not retired, not load-failed) whose guest_low is
+ * equal.  Exactly one returns OK with *found = true, a complete-by-value copy
+ * of that entry's guest_rtexture and TitleTextureInfo, and changes no entry;
+ * zero returns OK with *found = false and all outputs left zeroed (a retired
+ * or load-failed entry does not count and is never revived by this call); two
+ * or more return CONFLICT with *found = false, no fill, no mark and no entry
+ * change.  NULL found/guest_rtexture/info_out or guest_low == 0 is INVALID.
+ *
+ * An entry exists only because the reviewed original Load/factory seam
+ * associated that exact key and complete info for this exact pair.  This is
+ * therefore a reverse lookup of an already-proven pair inside that same Load,
+ * not a recorded snapshot, not an observation of a sorted queue and not a
+ * cross-frame pointer pairing; if uniqueness does not hold it is CONFLICT.
+ * The caller must still verify the current guest state [rtexture+0xd0] == low
+ * (rTexture vptr 0x19936dc, low vptr 0x19914a8) before use; this module does
+ * not read guest memory and does not perform that check.  OK here does not
+ * mean the texture is loaded, leased or drawable. */
+TitleTextureBindingResult title_texture_binding_resolve_low(
+    uint32_t guest_low, bool *found, uint32_t *guest_rtexture,
+    TitleTextureInfo *info_out);
+
 TitleTextureBindingResult title_texture_binding_acquire(
     uint32_t guest_rtexture, uint32_t guest_low, TitleTextureLease *lease,
     const SceGxmTexture **texture);
