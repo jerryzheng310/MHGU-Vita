@@ -17,12 +17,19 @@
  *     binds its vertex/fragment program; the NV12 fragment path reserves one
  *     fragment default uniform buffer per draw and writes the caller's three
  *     rows.  A reserved buffer is never re-bound with Set*DefaultUniformBuffer.
+ *   - the optional GUI Texture 2D extension uses the same patcher, context and
+ *     render target.  Its programs are registered only by
+ *     title_frame_enable_gui_2d, never by title_frame_init, so the runtime
+ *     Boot/CG initialization is unchanged.  Each GUI draw reserves both
+ *     default uniform buffers and writes every slot from the caller's exact
+ *     source-size arrays; it too never calls Set*DefaultUniformBuffer.
  *   - EndScene -> sceGxmFinish -> SetFrameBuf(NEXTFRAME) -> WaitSetFrameBuf ->
  *     GetFrameBuf(IMMEDIATE) is the only present sequence.  A mismatch stops
  *     the backend without swapping the front/back indices.
  *
- * This source has not been compiled or run here.  A zero return from an SDK
- * call is never reported as a device, visual or original-flow acceptance.
+ * This source is compiled offline with the project's ARM flags but has not
+ * been run on a Vita here.  A zero return from an SDK call is never reported
+ * as a device, visual or original-flow acceptance.
  */
 #include "title_frame.h"
 #include "native_gxm.h"
@@ -33,6 +40,7 @@
 #include <psp2/kernel/clib.h>
 #include <psp2/kernel/sysmem.h>
 
+#include <float.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -52,14 +60,55 @@
 #define TF_GEO_BYTES 0x10000u
 #define TF_VERTICES 4u
 #define TF_INDICES 6u
+#define TF_GUI_INDICES 4u
 #define TF_GEO_VERTEX_BYTES (TITLE_FRAME_MAX_DRAWS * TF_VERTICES * TITLE_FRAME_VERTEX_STRIDE)
 #define TF_GEO_INDEX_OFFSET TF_GEO_VERTEX_BYTES
-#define TF_GEO_INDEX_BYTES (TITLE_FRAME_MAX_DRAWS * TF_INDICES * 2u)
+/* Two immutable u16 index sequences at the start of the index area: RGBA/YUV
+ * {0,1,2,0,2,3} and GUI strip/fan {0,1,2,3}.  tf_init_geometry_indices writes
+ * them once in init; no frame or draw order rewrites an index afterwards.
+ * Both starts are 4-byte aligned in the same uncached geometry block. */
+#define TF_GEO_INDEX_RGBA_OFFSET TF_GEO_INDEX_OFFSET
+#define TF_GEO_INDEX_GUI_OFFSET (TF_GEO_INDEX_RGBA_OFFSET + TF_INDICES * 2u)
+#define TF_GEO_INDEX_BYTES ((TF_INDICES + TF_GUI_INDICES) * 2u)
 #define TF_GEO_NEED (TF_GEO_INDEX_OFFSET + TF_GEO_INDEX_BYTES)
+/* The GUI extension packs 3+4+2 floats per vertex, 36 bytes, into the same
+ * 160-byte per-draw slot (4 * TITLE_FRAME_VERTEX_STRIDE). */
+#define TF_GUI_VERTEX_BYTES (TF_VERTICES * TITLE_FRAME_GUI_VERTEX_STRIDE)
+/* Exact offline GXP default blocks: VS 104 bytes (26 registers), FS 56 bytes
+ * (14 registers).  Evidence: title-gui-2d-gxp-inspect-v3/result.json. */
+#define TF_GUI_VS_DEFAULT_BYTES 104u
+#define TF_GUI_FS_DEFAULT_BYTES 56u
+/* sceGxmProgramGetSize returns the GXP container's logical program size (the
+ * u32 at +8), not the file/array storage length.  Evidence:
+ * docs/evidence/vita-original-shader-audit-v1/emulator-source-v1/SceGxm.cpp:3504..3508
+ * returns program->size.  The v3 VS declares 532 bytes in a 532-byte file;
+ * the v3 FS declares 626 bytes in a 628-byte file (2-byte trailing storage
+ * alignment).  Both checks stay exact; no range or mask is accepted. */
+#define TF_GUI_VS_GXP_LOGICAL_BYTES 532u
+#define TF_GUI_FS_GXP_LOGICAL_BYTES 626u
 
 
 typedef char TfVertexSizeCheck[(sizeof(TitleFrameVertex) == TITLE_FRAME_VERTEX_STRIDE) ? 1 : -1];
 typedef char TfGeoSizeCheck[(TF_GEO_NEED <= TF_GEO_BYTES) ? 1 : -1];
+typedef char TfGeoIndexAlignCheck[
+    ((TF_GEO_INDEX_RGBA_OFFSET % 4u) == 0u &&
+     (TF_GEO_INDEX_GUI_OFFSET % 4u) == 0u) ? 1 : -1];
+typedef char TfGuiVertexSizeCheck[(sizeof(TitleFrameGui2DVertex) == TITLE_FRAME_GUI_VERTEX_STRIDE) ? 1 : -1];
+typedef char TfGuiVertexLayoutCheck[
+    (offsetof(TitleFrameGui2DVertex, xyz) == 0u &&
+     offsetof(TitleFrameGui2DVertex, rgba) == 12u &&
+     offsetof(TitleFrameGui2DVertex, uv) == 28u) ? 1 : -1];
+typedef char TfGuiVertexFitsCheck[(TF_GUI_VERTEX_BYTES <= TF_VERTICES * TITLE_FRAME_VERTEX_STRIDE) ? 1 : -1];
+typedef char TfGuiUniformLayoutCheck[
+    (offsetof(TitleFrameGui2DUniforms, matrix) == 0u &&
+     offsetof(TitleFrameGui2DUniforms, world) == 64u &&
+     offsetof(TitleFrameGui2DUniforms, proj) == 80u &&
+     offsetof(TitleFrameGui2DUniforms, inv_size) == 96u &&
+     offsetof(TitleFrameGui2DUniforms, uv_mode) == 104u &&
+     offsetof(TitleFrameGui2DUniforms, rect) == 108u &&
+     offsetof(TitleFrameGui2DUniforms, scale) == 124u &&
+     offsetof(TitleFrameGui2DUniforms, ambient) == 140u &&
+     sizeof(TitleFrameGui2DUniforms) == 156u) ? 1 : -1];
 
 typedef enum TfPhase {
     TF_PHASE_EMPTY = 0,
@@ -104,6 +153,31 @@ typedef struct TfState {
     SceGxmVertexProgram *vp;
     SceGxmFragmentProgram *fp_rgba[2]; /* [0] opaque, [1] src-alpha */
     SceGxmFragmentProgram *fp_yuv[2];
+
+    /* Optional GUI Texture 2D owner.  These are registered only by
+     * title_frame_enable_gui_2d, never by title_frame_init. */
+    const SceGxmProgram *gui_vs_program; /* borrowed identity for idempotency */
+    const SceGxmProgram *gui_fs_program;
+    SceGxmShaderPatcherId gui_vs_id;
+    SceGxmShaderPatcherId gui_fs_id;
+    bool gui_vs_registered;
+    bool gui_fs_registered;
+    SceGxmVertexProgram *gui_vp;
+    SceGxmFragmentProgram *gui_fp[2]; /* [0] opaque, [1] src-alpha */
+    const SceGxmProgramParameter *gui_matrix;
+    const SceGxmProgramParameter *gui_world;
+    const SceGxmProgramParameter *gui_proj;
+    const SceGxmProgramParameter *gui_inv_size;
+    const SceGxmProgramParameter *gui_rect;
+    const SceGxmProgramParameter *gui_mode;
+    const SceGxmProgramParameter *gui_scale;
+    const SceGxmProgramParameter *gui_ambient;
+    unsigned int gui_pos_reg;
+    unsigned int gui_color_reg;
+    unsigned int gui_uv_reg;
+    unsigned int gui_tex_index;
+    unsigned int gui_vs_default_bytes;
+    unsigned int gui_fs_default_bytes;
 
     TfBlock color[2];
     TfBlock depth;
@@ -480,16 +554,144 @@ static bool tf_find_uniform_row(const SceGxmProgram *program, const char *name,
     return true;
 }
 
-static void tf_init_geometry_indices(void)
+static bool tf_gui_finite_array(const float *values, unsigned int count)
 {
-    static const unsigned short pattern[TF_INDICES] = {0u, 1u, 2u, 0u, 2u, 3u};
-    unsigned char *base = (unsigned char *)s_tf.geo.base;
     unsigned int i;
 
-    for (i = 0u; i < TITLE_FRAME_MAX_DRAWS; i++) {
-        sceClibMemcpy(base + TF_GEO_INDEX_OFFSET + i * (TF_INDICES * 2u),
-                      pattern, TF_INDICES * 2u);
+    for (i = 0u; i < count; i++) {
+        /* False for NaN and both infinities; finite negative values pass. */
+        if (!(values[i] >= -FLT_MAX && values[i] <= FLT_MAX)) {
+            return false;
+        }
     }
+    return true;
+}
+
+static bool tf_gui_vertices_finite(const TitleFrameGui2DVertex vertices[4])
+{
+    unsigned int i;
+
+    for (i = 0u; i < 4u; i++) {
+        if (!tf_gui_finite_array(vertices[i].xyz, 3u) ||
+            !tf_gui_finite_array(vertices[i].rgba, 4u) ||
+            !tf_gui_finite_array(vertices[i].uv, 2u)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool tf_gui_uniforms_finite(const TitleFrameGui2DUniforms *uniforms)
+{
+    return tf_gui_finite_array(uniforms->matrix, 16u) &&
+           tf_gui_finite_array(uniforms->world, 4u) &&
+           tf_gui_finite_array(uniforms->proj, 4u) &&
+           tf_gui_finite_array(uniforms->inv_size, 2u) &&
+           tf_gui_finite_array(uniforms->rect, 4u) &&
+           tf_gui_finite_array(uniforms->scale, 4u) &&
+           tf_gui_finite_array(uniforms->ambient, 4u);
+}
+
+static bool tf_gui_clip_ok(const TitleFrameClip *clip)
+{
+    /* GXM's region clip selects whole tiles.  A non-aligned edge would be
+     * silently widened by the hardware, so it is refused instead. */
+    return tf_clip_valid(clip) &&
+           (clip->x0 % SCE_GXM_TILE_SIZEX) == 0u &&
+           (clip->y0 % SCE_GXM_TILE_SIZEY) == 0u &&
+           (clip->x1 % SCE_GXM_TILE_SIZEX) == 0u &&
+           (clip->y1 % SCE_GXM_TILE_SIZEY) == 0u;
+}
+
+static bool tf_gui_find_attribute(const SceGxmProgram *program, const char *name,
+                                  SceGxmParameterSemantic semantic,
+                                  unsigned int expected_reg, unsigned int *reg_out)
+{
+    const SceGxmProgramParameter *parameter =
+        sceGxmProgramFindParameterByName(program, name);
+    unsigned int reg;
+
+    if (parameter == NULL) {
+        tf_detailf("GUI vertex program has no %s", name);
+        return false;
+    }
+    if (sceGxmProgramParameterGetCategory(parameter) != SCE_GXM_PARAMETER_CATEGORY_ATTRIBUTE ||
+        sceGxmProgramParameterGetType(parameter) != SCE_GXM_PARAMETER_TYPE_F32 ||
+        sceGxmProgramParameterGetComponentCount(parameter) != 4u ||
+        sceGxmProgramParameterGetArraySize(parameter) != 1u ||
+        sceGxmProgramParameterGetSemantic(parameter) != semantic ||
+        sceGxmProgramParameterGetSemanticIndex(parameter) != 0u) {
+        tf_detailf("GUI attribute %s is not reflected F32 x4 semantic %d index 0",
+                   name, (int)semantic);
+        return false;
+    }
+    reg = sceGxmProgramParameterGetResourceIndex(parameter);
+    if (reg != expected_reg || reg >= SCE_GXM_MAX_VERTEX_ATTRIBUTES) {
+        tf_detailf("GUI attribute %s resource=%u, want %u", name, reg, expected_reg);
+        return false;
+    }
+    *reg_out = reg;
+    return true;
+}
+
+static bool tf_gui_find_uniform(const SceGxmProgram *program, const char *name,
+                                unsigned int components, unsigned int elements,
+                                unsigned int expected_reg, unsigned int default_regs,
+                                const SceGxmProgramParameter **out)
+{
+    const SceGxmProgramParameter *parameter =
+        sceGxmProgramFindParameterByName(program, name);
+    unsigned int reg;
+    unsigned int span;
+
+    if (parameter == NULL) {
+        tf_detailf("GUI program has no %s", name);
+        return false;
+    }
+    if (sceGxmProgramParameterGetCategory(parameter) != SCE_GXM_PARAMETER_CATEGORY_UNIFORM ||
+        sceGxmProgramParameterGetType(parameter) != SCE_GXM_PARAMETER_TYPE_F32 ||
+        sceGxmProgramParameterGetComponentCount(parameter) != components ||
+        sceGxmProgramParameterGetArraySize(parameter) != elements) {
+        tf_detailf("GUI uniform %s is not reflected F32 x%u x%u", name, components,
+                   elements);
+        return false;
+    }
+    reg = sceGxmProgramParameterGetResourceIndex(parameter);
+    if (reg != expected_reg) {
+        tf_detailf("GUI uniform %s resource=%u, want %u", name, reg, expected_reg);
+        return false;
+    }
+    /* resource_index is the first 32-bit float slot in the default uniform
+     * buffer.  The upload is contiguous, so the bound must be the exact
+     * component count (matrix 16, inv_size 2, scalars/vectors exact), not a
+     * vec4-rounded element count.  Arrays in this GUI GXP are vec4 only. */
+    if (elements > 1u && components != 4u) {
+        tf_detailf("GUI uniform %s array is not vec4", name);
+        return false;
+    }
+    span = elements * components;
+    if (reg > default_regs || span > default_regs - reg) {
+        tf_detailf("GUI uniform %s span %u+%u exceeds %u float slots", name, reg,
+                   span, default_regs);
+        return false;
+    }
+    *out = parameter;
+    return true;
+}
+
+static void tf_init_geometry_indices(void)
+{
+    /* The only writer of the index area.  The GPU mapping is READ-only and
+     * every draw uses one of these two fixed bases, so an RGBA/YUV draw after
+     * a GUI draw (or the reverse) cannot inherit a mutated prefix. */
+    static const unsigned short rgba_indices[TF_INDICES] = {0u, 1u, 2u, 0u, 2u, 3u};
+    static const unsigned short gui_indices[TF_GUI_INDICES] = {0u, 1u, 2u, 3u};
+    unsigned char *base = (unsigned char *)s_tf.geo.base;
+
+    sceClibMemcpy(base + TF_GEO_INDEX_RGBA_OFFSET, rgba_indices,
+                  (SceSize)sizeof rgba_indices);
+    sceClibMemcpy(base + TF_GEO_INDEX_GUI_OFFSET, gui_indices,
+                  (SceSize)sizeof gui_indices);
 }
 
 static TitleFrameResult tf_programs_init(const TitleFrameConfig *config)
@@ -948,12 +1150,249 @@ TitleFrameResult title_frame_init(const TitleFrameConfig *config)
         }
     }
 
+    /* The optional GUI Texture 2D program pair is deliberately not registered
+     * here.  title_frame_enable_gui_2d is the only entry point, so a normal
+     * Boot/CG init pays no GUI patcher cost and no runtime program is
+     * auto-initialized. */
     s_tf.front = 0u;
     s_tf.back = 0u;
     s_tf.front_valid = false;
     s_tf.display_published = false;
     s_tf.draw_count = 0u;
     s_tf.clip_valid = false;
+    s_tf.phase = TF_PHASE_READY;
+    tf_detail_clear();
+    return tf_make(TITLE_FRAME_OK, 0);
+}
+
+TitleFrameResult title_frame_enable_gui_2d(const SceGxmProgram *vs,
+                                           const SceGxmProgram *fs)
+{
+    SceGxmVertexAttribute attrs[3];
+    SceGxmVertexStream stream;
+    SceGxmBlendInfo opaque;
+    SceGxmBlendInfo src_alpha;
+    unsigned int vs_default;
+    unsigned int fs_default;
+    int rc;
+
+    tf_detail_clear();
+    if (s_tf.phase != TF_PHASE_READY) {
+        tf_detailf("enable_gui_2d while phase=%d", (int)s_tf.phase);
+        return tf_make(TITLE_FRAME_STATE, 0);
+    }
+
+    /* A repeat with the exact same two borrowed objects is an explicit local
+     * no-op.  No registration field is read back on this path. */
+    if (s_tf.gui_vp != NULL || s_tf.gui_fp[0] != NULL || s_tf.gui_fp[1] != NULL ||
+        s_tf.gui_vs_registered || s_tf.gui_fs_registered) {
+        if (s_tf.gui_vp != NULL && s_tf.gui_fp[0] != NULL && s_tf.gui_fp[1] != NULL &&
+            s_tf.gui_vs_program == vs && s_tf.gui_fs_program == fs) {
+            return tf_make(TITLE_FRAME_OK, 0);
+        }
+        tf_detailf("enable_gui_2d duplicate (already enabled or partially retained)");
+        return tf_make(TITLE_FRAME_STATE, 0);
+    }
+
+    if (vs == NULL || fs == NULL) {
+        tf_detailf("enable_gui_2d program pointer is NULL");
+        return tf_make(TITLE_FRAME_INVALID, 0);
+    }
+    if ((((uintptr_t)vs) & 3u) != 0u || (((uintptr_t)fs) & 3u) != 0u) {
+        tf_detailf("enable_gui_2d GXP pointer is not 4-byte aligned");
+        return tf_make(TITLE_FRAME_INVALID, 0);
+    }
+    if (s_tf.patcher == NULL || s_tf.ctx == NULL) {
+        tf_detailf("enable_gui_2d without the owner patcher/context");
+        return tf_make(TITLE_FRAME_STATE, 0);
+    }
+
+    /* The caller passes the two arrays from the offline build material
+     * src/platform/vita/title_gui_2d_gxp.h.  This unit does not include or
+     * auto-register that header. */
+    rc = sceGxmProgramCheck(vs);
+    if (rc != 0) {
+        tf_detailf("GUI vertex program check rc=0x%08x", (unsigned)rc);
+        return tf_make(TITLE_FRAME_GXM, rc);
+    }
+    rc = sceGxmProgramCheck(fs);
+    if (rc != 0) {
+        tf_detailf("GUI fragment program check rc=0x%08x", (unsigned)rc);
+        return tf_make(TITLE_FRAME_GXM, rc);
+    }
+    if (sceGxmProgramGetType(vs) != SCE_GXM_VERTEX_PROGRAM ||
+        sceGxmProgramGetType(fs) != SCE_GXM_FRAGMENT_PROGRAM) {
+        tf_detailf("GUI program stage mismatch (want vertex, fragment)");
+        return tf_make(TITLE_FRAME_UNSUPPORTED, 0);
+    }
+    if (sceGxmProgramGetSize(vs) != TF_GUI_VS_GXP_LOGICAL_BYTES ||
+        sceGxmProgramGetSize(fs) != TF_GUI_FS_GXP_LOGICAL_BYTES) {
+        tf_detailf("GUI GXP logical size vs=%u fs=%u, want %u/%u",
+                   sceGxmProgramGetSize(vs), sceGxmProgramGetSize(fs),
+                   (unsigned)TF_GUI_VS_GXP_LOGICAL_BYTES,
+                   (unsigned)TF_GUI_FS_GXP_LOGICAL_BYTES);
+        return tf_make(TITLE_FRAME_UNSUPPORTED, 0);
+    }
+
+    vs_default = sceGxmProgramGetDefaultUniformBufferSize(vs);
+    fs_default = sceGxmProgramGetDefaultUniformBufferSize(fs);
+    if (vs_default != TF_GUI_VS_DEFAULT_BYTES || fs_default != TF_GUI_FS_DEFAULT_BYTES) {
+        tf_detailf("GUI default blocks vs=%u fs=%u, want %u/%u", vs_default, fs_default,
+                   (unsigned)TF_GUI_VS_DEFAULT_BYTES, (unsigned)TF_GUI_FS_DEFAULT_BYTES);
+        return tf_make(TITLE_FRAME_UNSUPPORTED, 0);
+    }
+
+    /* The evidence in title-gui-2d-gxp-inspect-v3/stdout.bin reflects the
+     * attributes as F32 x4 at registers 0/4/8 although the .cg source declares
+     * float3/float4/float2.  The stream below keeps the source's actual 3/4/2
+     * components at offsets 0/12/28 with stride 36. */
+    if (!tf_gui_find_attribute(vs, "in_pos", SCE_GXM_PARAMETER_SEMANTIC_POSITION, 0u,
+                               &s_tf.gui_pos_reg) ||
+        !tf_gui_find_attribute(vs, "in_color", SCE_GXM_PARAMETER_SEMANTIC_COLOR, 4u,
+                               &s_tf.gui_color_reg) ||
+        !tf_gui_find_attribute(vs, "in_uv", SCE_GXM_PARAMETER_SEMANTIC_TEXCOORD, 8u,
+                               &s_tf.gui_uv_reg)) {
+        return tf_make(TITLE_FRAME_UNSUPPORTED, 0);
+    }
+    /* Exact register positions and array spans from the compiled v3 GXP. */
+    if (!tf_gui_find_uniform(vs, "u_gui_m", 4u, 4u, 0u, vs_default / 4u,
+                             &s_tf.gui_matrix) ||
+        !tf_gui_find_uniform(vs, "u_gui_world", 4u, 1u, 16u, vs_default / 4u,
+                             &s_tf.gui_world) ||
+        !tf_gui_find_uniform(vs, "u_gui_proj", 4u, 1u, 20u, vs_default / 4u,
+                             &s_tf.gui_proj) ||
+        !tf_gui_find_uniform(vs, "u_gui_inv_size", 2u, 1u, 24u, vs_default / 4u,
+                             &s_tf.gui_inv_size) ||
+        !tf_gui_find_uniform(fs, "u_gui_uv_rect", 4u, 1u, 0u, fs_default / 4u,
+                             &s_tf.gui_rect) ||
+        !tf_gui_find_uniform(fs, "u_gui_uv_mode", 1u, 1u, 4u, fs_default / 4u,
+                             &s_tf.gui_mode) ||
+        !tf_gui_find_uniform(fs, "u_gui_color_scale", 4u, 1u, 6u, fs_default / 4u,
+                             &s_tf.gui_scale) ||
+        !tf_gui_find_uniform(fs, "u_gui_color_ambient", 4u, 1u, 10u, fs_default / 4u,
+                             &s_tf.gui_ambient)) {
+        return tf_make(TITLE_FRAME_UNSUPPORTED, 0);
+    }
+    if (!tf_find_sampler(fs, "tex", &s_tf.gui_tex_index)) {
+        return tf_make(TITLE_FRAME_UNSUPPORTED, 0);
+    }
+    if (s_tf.gui_tex_index != 0u) {
+        tf_detailf("GUI sampler tex resource=%u, want 0", s_tf.gui_tex_index);
+        return tf_make(TITLE_FRAME_UNSUPPORTED, 0);
+    }
+
+    s_tf.gui_vs_program = vs;
+    s_tf.gui_fs_program = fs;
+    s_tf.gui_vs_default_bytes = vs_default;
+    s_tf.gui_fs_default_bytes = fs_default;
+    s_tf.phase = TF_PHASE_FAILED; /* provisional once an owner can be acquired */
+
+    rc = sceGxmShaderPatcherRegisterProgram(s_tf.patcher, vs, &s_tf.gui_vs_id);
+    if (rc != 0) {
+        tf_detailf("GUI register vertex rc=0x%08x", (unsigned)rc);
+        return tf_make(TITLE_FRAME_GXM, rc);
+    }
+    s_tf.gui_vs_registered = true;
+    if (s_tf.gui_vs_id == NULL) {
+        tf_detailf("GUI register vertex rc=0 id=NULL (local refusal, patcher retained)");
+        return tf_make(TITLE_FRAME_LOCAL, 0);
+    }
+    rc = sceGxmShaderPatcherRegisterProgram(s_tf.patcher, fs, &s_tf.gui_fs_id);
+    if (rc != 0) {
+        tf_detailf("GUI register fragment rc=0x%08x", (unsigned)rc);
+        return tf_make(TITLE_FRAME_GXM, rc);
+    }
+    s_tf.gui_fs_registered = true;
+    if (s_tf.gui_fs_id == NULL) {
+        tf_detailf("GUI register fragment rc=0 id=NULL (local refusal, patcher retained)");
+        return tf_make(TITLE_FRAME_LOCAL, 0);
+    }
+
+    sceClibMemset(attrs, 0, sizeof attrs);
+    attrs[0].streamIndex = 0u;
+    attrs[0].offset = (uint16_t)offsetof(TitleFrameGui2DVertex, xyz);
+    attrs[0].format = SCE_GXM_ATTRIBUTE_FORMAT_F32;
+    attrs[0].componentCount = 3u;
+    attrs[0].regIndex = (uint16_t)s_tf.gui_pos_reg;
+    attrs[1].streamIndex = 0u;
+    attrs[1].offset = (uint16_t)offsetof(TitleFrameGui2DVertex, rgba);
+    attrs[1].format = SCE_GXM_ATTRIBUTE_FORMAT_F32;
+    attrs[1].componentCount = 4u;
+    attrs[1].regIndex = (uint16_t)s_tf.gui_color_reg;
+    attrs[2].streamIndex = 0u;
+    attrs[2].offset = (uint16_t)offsetof(TitleFrameGui2DVertex, uv);
+    attrs[2].format = SCE_GXM_ATTRIBUTE_FORMAT_F32;
+    attrs[2].componentCount = 2u;
+    attrs[2].regIndex = (uint16_t)s_tf.gui_uv_reg;
+    stream.stride = TITLE_FRAME_GUI_VERTEX_STRIDE;
+    stream.indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
+    rc = sceGxmShaderPatcherCreateVertexProgram(s_tf.patcher, s_tf.gui_vs_id, attrs, 3u,
+                                                &stream, 1u, &s_tf.gui_vp);
+    if (rc != 0) {
+        tf_detailf("GUI create vertex program rc=0x%08x", (unsigned)rc);
+        return tf_make(TITLE_FRAME_GXM, rc);
+    }
+    if (s_tf.gui_vp == NULL) {
+        tf_detailf("GUI create vertex program rc=0 ptr=NULL (patcher retained)");
+        return tf_make(TITLE_FRAME_LOCAL, 0);
+    }
+
+    sceClibMemset(&opaque, 0, sizeof opaque);
+    opaque.colorMask = SCE_GXM_COLOR_MASK_ALL;
+    opaque.colorFunc = SCE_GXM_BLEND_FUNC_NONE;
+    opaque.alphaFunc = SCE_GXM_BLEND_FUNC_NONE;
+    opaque.colorSrc = SCE_GXM_BLEND_FACTOR_ZERO;
+    opaque.colorDst = SCE_GXM_BLEND_FACTOR_ZERO;
+    opaque.alphaSrc = SCE_GXM_BLEND_FACTOR_ZERO;
+    opaque.alphaDst = SCE_GXM_BLEND_FACTOR_ZERO;
+
+    sceClibMemset(&src_alpha, 0, sizeof src_alpha);
+    src_alpha.colorMask = SCE_GXM_COLOR_MASK_ALL;
+    src_alpha.colorFunc = SCE_GXM_BLEND_FUNC_ADD;
+    src_alpha.alphaFunc = SCE_GXM_BLEND_FUNC_ADD;
+    src_alpha.colorSrc = SCE_GXM_BLEND_FACTOR_SRC_ALPHA;
+    src_alpha.colorDst = SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    src_alpha.alphaSrc = SCE_GXM_BLEND_FACTOR_ONE;
+    src_alpha.alphaDst = SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+
+    rc = sceGxmShaderPatcherCreateFragmentProgram(
+        s_tf.patcher, s_tf.gui_fs_id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+        MHGU_RENDER_MSAA, &opaque, sceGxmVertexProgramGetProgram(s_tf.gui_vp),
+        &s_tf.gui_fp[0]);
+    if (rc != 0) {
+        tf_detailf("GUI create opaque fragment rc=0x%08x", (unsigned)rc);
+        return tf_make(TITLE_FRAME_GXM, rc);
+    }
+    if (s_tf.gui_fp[0] == NULL) {
+        tf_detailf("GUI create opaque fragment rc=0 ptr=NULL (patcher retained)");
+        return tf_make(TITLE_FRAME_LOCAL, 0);
+    }
+    rc = sceGxmShaderPatcherCreateFragmentProgram(
+        s_tf.patcher, s_tf.gui_fs_id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+        MHGU_RENDER_MSAA, &src_alpha, sceGxmVertexProgramGetProgram(s_tf.gui_vp),
+        &s_tf.gui_fp[1]);
+    if (rc != 0) {
+        tf_detailf("GUI create src-alpha fragment rc=0x%08x", (unsigned)rc);
+        return tf_make(TITLE_FRAME_GXM, rc);
+    }
+    if (s_tf.gui_fp[1] == NULL) {
+        tf_detailf("GUI create src-alpha fragment rc=0 ptr=NULL (patcher retained)");
+        return tf_make(TITLE_FRAME_LOCAL, 0);
+    }
+
+    /* Re-read the patched layout instead of trusting the registered GXP.  Both
+     * fragment variants (opaque and src-alpha) must keep the exact F32
+     * default block size; neither is allowed to drift. */
+    if (sceGxmProgramGetDefaultUniformBufferSize(
+            sceGxmVertexProgramGetProgram(s_tf.gui_vp)) != vs_default ||
+        sceGxmProgramGetDefaultUniformBufferSize(
+            sceGxmFragmentProgramGetProgram(s_tf.gui_fp[0])) != fs_default ||
+        sceGxmProgramGetDefaultUniformBufferSize(
+            sceGxmFragmentProgramGetProgram(s_tf.gui_fp[1])) != fs_default) {
+        tf_detailf("GUI patched default blocks differ from the registered GXP");
+        return tf_make(TITLE_FRAME_UNSUPPORTED, 0);
+    }
+
     s_tf.phase = TF_PHASE_READY;
     tf_detail_clear();
     return tf_make(TITLE_FRAME_OK, 0);
@@ -1139,8 +1578,8 @@ static TitleFrameResult tf_draw(const TitleFrameVertex vertices[4],
                   vertices, TF_VERTICES * TITLE_FRAME_VERTEX_STRIDE);
     stream = (const void *)((const unsigned char *)s_tf.geo.base +
                             draw * (TF_VERTICES * TITLE_FRAME_VERTEX_STRIDE));
-    indices = (const void *)((const unsigned char *)s_tf.geo.base + TF_GEO_INDEX_OFFSET +
-                             draw * (TF_INDICES * 2u));
+    indices = (const void *)((const unsigned char *)s_tf.geo.base +
+                             TF_GEO_INDEX_RGBA_OFFSET);
 
     rc = sceGxmSetVertexStream(s_tf.ctx, 0u, stream);
     if (rc != 0) {
@@ -1193,6 +1632,189 @@ TitleFrameResult title_frame_draw_yuv(const TitleFrameVertex vertices[4],
     return tf_draw(vertices, y_plane, uv_plane, yuv_to_rgb, true, blend, clip);
 }
 
+TitleFrameResult title_frame_draw_gui_2d(const TitleFrameGui2DVertex vertices[4],
+                                         const SceGxmTexture *texture,
+                                         const TitleFrameGui2DUniforms *uniforms,
+                                         TitleFrameBlend blend,
+                                         TitleFrameGui2DPrimitive primitive,
+                                         const TitleFrameClip *clip)
+{
+    SceGxmFragmentProgram *program;
+    SceGxmPrimitiveType gxm_primitive;
+    TitleFrameClip full;
+    const TitleFrameClip *use_clip;
+    const void *stream;
+    const void *indices;
+    void *vuniform = NULL;
+    void *funiform = NULL;
+    float uv_mode_value;
+    unsigned int draw;
+    int rc;
+
+    tf_detail_clear();
+    if (s_tf.phase != TF_PHASE_IN_FRAME) {
+        tf_detailf("GUI draw while phase=%d", (int)s_tf.phase);
+        return tf_make(TITLE_FRAME_STATE, 0);
+    }
+    if (s_tf.gui_vp == NULL || s_tf.gui_fp[0] == NULL || s_tf.gui_fp[1] == NULL) {
+        return tf_abort_scene(TITLE_FRAME_STATE, 0,
+                              "GUI draw before a successful title_frame_enable_gui_2d");
+    }
+    if (vertices == NULL || texture == NULL || uniforms == NULL) {
+        return tf_abort_scene(TITLE_FRAME_INVALID, 0,
+                              "GUI draw argument vertices/texture/uniforms is NULL");
+    }
+    if (blend != TITLE_FRAME_BLEND_OPAQUE && blend != TITLE_FRAME_BLEND_SRC_ALPHA) {
+        return tf_abort_scene(TITLE_FRAME_INVALID, 0,
+                              "GUI draw blend=%d (only OPAQUE/SRC_ALPHA)", (int)blend);
+    }
+    if (primitive != TITLE_FRAME_GUI_STRIP && primitive != TITLE_FRAME_GUI_FAN) {
+        return tf_abort_scene(TITLE_FRAME_INVALID, 0,
+                              "GUI draw primitive=%d (only STRIP/FAN)", (int)primitive);
+    }
+    if (s_tf.draw_count >= TITLE_FRAME_MAX_DRAWS) {
+        return tf_abort_scene(TITLE_FRAME_FULL, 0, "GUI draw limit %u reached",
+                              (unsigned)TITLE_FRAME_MAX_DRAWS);
+    }
+    if (clip == NULL) {
+        full.x0 = 0u;
+        full.y0 = 0u;
+        full.x1 = TF_W;
+        full.y1 = TF_H;
+        use_clip = &full;
+    } else {
+        if (!tf_gui_clip_ok(clip)) {
+            return tf_abort_scene(TITLE_FRAME_INVALID, 0,
+                                  "GUI clip %u,%u-%u,%u is outside panel or not %ux%u "
+                                  "tile-aligned", clip->x0, clip->y0, clip->x1, clip->y1,
+                                  (unsigned)SCE_GXM_TILE_SIZEX,
+                                  (unsigned)SCE_GXM_TILE_SIZEY);
+        }
+        use_clip = clip;
+    }
+    if (!tf_gui_vertices_finite(vertices)) {
+        return tf_abort_scene(TITLE_FRAME_INVALID, 0,
+                              "GUI vertex contains NaN or infinity");
+    }
+    if (!tf_gui_uniforms_finite(uniforms)) {
+        return tf_abort_scene(TITLE_FRAME_INVALID, 0,
+                              "GUI uniform contains NaN or infinity");
+    }
+    if (uniforms->uv_mode != TITLE_FRAME_GUI_UV_BASIC &&
+        uniforms->uv_mode != TITLE_FRAME_GUI_UV_WRAP &&
+        uniforms->uv_mode != TITLE_FRAME_GUI_UV_CLAMP) {
+        return tf_abort_scene(TITLE_FRAME_INVALID, 0,
+                              "GUI uv_mode=%d (want 0 basic, 1 wrap, 2 clamp)",
+                              (int)uniforms->uv_mode);
+    }
+    if (uniforms->uv_mode == TITLE_FRAME_GUI_UV_WRAP &&
+        (uniforms->rect[2] <= uniforms->rect[0] ||
+         uniforms->rect[3] <= uniforms->rect[1])) {
+        return tf_abort_scene(TITLE_FRAME_INVALID, 0,
+                              "GUI wrap rectangle has a non-positive period");
+    }
+    rc = sceGxmTextureValidate(texture);
+    if (rc != 0) {
+        return tf_abort_scene(TITLE_FRAME_GXM, rc, "GUI texture validate rc=0x%08x",
+                              (unsigned)rc);
+    }
+
+    draw = s_tf.draw_count;
+    tf_apply_clip(use_clip);
+    program = s_tf.gui_fp[blend == TITLE_FRAME_BLEND_SRC_ALPHA ? 1u : 0u];
+    sceGxmSetVertexProgram(s_tf.ctx, s_tf.gui_vp);
+    sceGxmSetFragmentProgram(s_tf.ctx, program);
+
+    /* Reserve both default uniform buffers after binding the GUI programs.
+     * The reserved pointers are written directly; this unit never rebinds a
+     * ring buffer with sceGxmSet*DefaultUniformBuffer. */
+    rc = sceGxmReserveVertexDefaultUniformBuffer(s_tf.ctx, &vuniform);
+    if (rc != 0) {
+        return tf_abort_scene(TITLE_FRAME_GXM, rc, "GUI reserve vertex uniform rc=0x%08x",
+                              (unsigned)rc);
+    }
+    if (vuniform == NULL) {
+        return tf_abort_scene(TITLE_FRAME_LOCAL, 0,
+                              "GUI reserve vertex uniform rc=0 buffer=NULL (local refusal)");
+    }
+    rc = sceGxmReserveFragmentDefaultUniformBuffer(s_tf.ctx, &funiform);
+    if (rc != 0) {
+        return tf_abort_scene(TITLE_FRAME_GXM, rc, "GUI reserve fragment uniform rc=0x%08x",
+                              (unsigned)rc);
+    }
+    if (funiform == NULL) {
+        return tf_abort_scene(TITLE_FRAME_LOCAL, 0,
+                              "GUI reserve fragment uniform rc=0 buffer=NULL (local refusal)");
+    }
+
+    sceClibMemset(vuniform, 0, s_tf.gui_vs_default_bytes);
+    sceClibMemset(funiform, 0, s_tf.gui_fs_default_bytes);
+    uv_mode_value = (float)uniforms->uv_mode;
+    rc = sceGxmSetUniformDataF(vuniform, s_tf.gui_matrix, 0u, 16u, uniforms->matrix);
+    if (rc == 0) {
+        rc = sceGxmSetUniformDataF(vuniform, s_tf.gui_world, 0u, 4u, uniforms->world);
+    }
+    if (rc == 0) {
+        rc = sceGxmSetUniformDataF(vuniform, s_tf.gui_proj, 0u, 4u, uniforms->proj);
+    }
+    if (rc == 0) {
+        rc = sceGxmSetUniformDataF(vuniform, s_tf.gui_inv_size, 0u, 2u, uniforms->inv_size);
+    }
+    if (rc == 0) {
+        rc = sceGxmSetUniformDataF(funiform, s_tf.gui_rect, 0u, 4u, uniforms->rect);
+    }
+    if (rc == 0) {
+        rc = sceGxmSetUniformDataF(funiform, s_tf.gui_mode, 0u, 1u, &uv_mode_value);
+    }
+    if (rc == 0) {
+        rc = sceGxmSetUniformDataF(funiform, s_tf.gui_scale, 0u, 4u, uniforms->scale);
+    }
+    if (rc == 0) {
+        rc = sceGxmSetUniformDataF(funiform, s_tf.gui_ambient, 0u, 4u, uniforms->ambient);
+    }
+    if (rc != 0) {
+        return tf_abort_scene(TITLE_FRAME_GXM, rc, "GUI set uniform rc=0x%08x",
+                              (unsigned)rc);
+    }
+
+    /* Same unique 160-byte per-draw slot as the RGBA/YUV path; the GUI data is
+     * only 4 * 36 = 144 bytes, so no other draw's slot is touched.  Indices
+     * come from the shared immutable GUI base, never from this slot. */
+    sceClibMemcpy((unsigned char *)s_tf.geo.base +
+                      draw * (TF_VERTICES * TITLE_FRAME_VERTEX_STRIDE),
+                  vertices, (SceSize)TF_GUI_VERTEX_BYTES);
+    stream = (const void *)((const unsigned char *)s_tf.geo.base +
+                            draw * (TF_VERTICES * TITLE_FRAME_VERTEX_STRIDE));
+    indices = (const void *)((const unsigned char *)s_tf.geo.base +
+                             TF_GEO_INDEX_GUI_OFFSET);
+
+    rc = sceGxmSetVertexStream(s_tf.ctx, 0u, stream);
+    if (rc != 0) {
+        return tf_abort_scene(TITLE_FRAME_GXM, rc, "GUI set vertex stream rc=0x%08x",
+                              (unsigned)rc);
+    }
+    rc = sceGxmSetFragmentTexture(s_tf.ctx, s_tf.gui_tex_index, texture);
+    if (rc != 0) {
+        return tf_abort_scene(TITLE_FRAME_GXM, rc, "GUI set texture rc=0x%08x",
+                              (unsigned)rc);
+    }
+    gxm_primitive = primitive == TITLE_FRAME_GUI_FAN
+                        ? SCE_GXM_PRIMITIVE_TRIANGLE_FAN
+                        : SCE_GXM_PRIMITIVE_TRIANGLE_STRIP;
+    rc = sceGxmDraw(s_tf.ctx, gxm_primitive, SCE_GXM_INDEX_FORMAT_U16, indices,
+                    TF_GUI_INDICES);
+    if (rc != 0) {
+        return tf_abort_scene(TITLE_FRAME_GXM, rc, "GUI draw rc=0x%08x draw=%u",
+                              (unsigned)rc, draw);
+    }
+    s_tf.draw_count++;
+    /* title_frame_begin binds s_tf.vp once.  A GUI draw replaced it, so restore
+     * it for the unchanged RGBA/YUV tf_draw path.  This bind is void in the
+     * SDK and is not treated as an rc. */
+    sceGxmSetVertexProgram(s_tf.ctx, s_tf.vp);
+    return tf_make(TITLE_FRAME_OK, 0);
+}
+
 TitleFrameResult title_frame_end(void)
 {
     SceDisplayFrameBuf fb;
@@ -1205,6 +1827,12 @@ TitleFrameResult title_frame_end(void)
     if (s_tf.phase != TF_PHASE_IN_FRAME) {
         tf_detailf("end while phase=%d", (int)s_tf.phase);
         return tf_make(TITLE_FRAME_STATE, 0);
+    }
+    if (s_tf.draw_count == 0u) {
+        /* No caller draw reached the GPU.  Abort the scene before any
+         * EndScene/Finish/present so an empty frame is never published. */
+        return tf_abort_scene(TITLE_FRAME_INVALID, 0,
+                              "end with zero draws; scene aborted before publication");
     }
 
     rc = sceGxmEndScene(s_tf.ctx, NULL, NULL);
@@ -1312,6 +1940,107 @@ TitleFrameResult title_frame_end(void)
     return tf_make(TITLE_FRAME_OK, 0);
 }
 
+static bool tf_gui_release_all(int *first_error)
+{
+    bool clean = true;
+    int rc;
+
+    if (s_tf.patcher == NULL) {
+        if (s_tf.gui_vp != NULL || s_tf.gui_fp[0] != NULL || s_tf.gui_fp[1] != NULL ||
+            s_tf.gui_vs_registered || s_tf.gui_fs_registered) {
+            tf_detail_appendf(" GUI owner without a patcher");
+            return false;
+        }
+        return true;
+    }
+
+    /* After Finish: release the patched GUI programs first, then unregister
+     * their ids, then the caller may destroy the shared patcher.  A failed
+     * release keeps the object and the patcher for a later retry; nothing is
+     * reacquired or unmapped early. */
+    if (s_tf.gui_fp[1] != NULL) {
+        rc = sceGxmShaderPatcherReleaseFragmentProgram(s_tf.patcher, s_tf.gui_fp[1]);
+        if (rc != 0) {
+            clean = false;
+            if (*first_error == 0) {
+                *first_error = rc;
+            }
+            tf_detail_appendf(" GUI release blend fp rc=0x%08x", (unsigned)rc);
+        } else {
+            s_tf.gui_fp[1] = NULL;
+        }
+    }
+    if (s_tf.gui_fp[0] != NULL) {
+        rc = sceGxmShaderPatcherReleaseFragmentProgram(s_tf.patcher, s_tf.gui_fp[0]);
+        if (rc != 0) {
+            clean = false;
+            if (*first_error == 0) {
+                *first_error = rc;
+            }
+            tf_detail_appendf(" GUI release opaque fp rc=0x%08x", (unsigned)rc);
+        } else {
+            s_tf.gui_fp[0] = NULL;
+        }
+    }
+    if (s_tf.gui_vp != NULL) {
+        rc = sceGxmShaderPatcherReleaseVertexProgram(s_tf.patcher, s_tf.gui_vp);
+        if (rc != 0) {
+            clean = false;
+            if (*first_error == 0) {
+                *first_error = rc;
+            }
+            tf_detail_appendf(" GUI release vp rc=0x%08x", (unsigned)rc);
+        } else {
+            s_tf.gui_vp = NULL;
+        }
+    }
+    if (!clean) {
+        tf_detail_appendf(" GUI programs retained");
+        return false;
+    }
+
+    if (s_tf.gui_fs_registered) {
+        if (s_tf.gui_fs_id == NULL) {
+            clean = false;
+            tf_detail_appendf(" GUI fragment id is NULL");
+        } else {
+            rc = sceGxmShaderPatcherUnregisterProgram(s_tf.patcher, s_tf.gui_fs_id);
+            if (rc != 0) {
+                clean = false;
+                if (*first_error == 0) {
+                    *first_error = rc;
+                }
+                tf_detail_appendf(" GUI unregister fs rc=0x%08x", (unsigned)rc);
+            } else {
+                s_tf.gui_fs_registered = false;
+                s_tf.gui_fs_id = NULL;
+            }
+        }
+    }
+    if (s_tf.gui_vs_registered) {
+        if (s_tf.gui_vs_id == NULL) {
+            clean = false;
+            tf_detail_appendf(" GUI vertex id is NULL");
+        } else {
+            rc = sceGxmShaderPatcherUnregisterProgram(s_tf.patcher, s_tf.gui_vs_id);
+            if (rc != 0) {
+                clean = false;
+                if (*first_error == 0) {
+                    *first_error = rc;
+                }
+                tf_detail_appendf(" GUI unregister vs rc=0x%08x", (unsigned)rc);
+            } else {
+                s_tf.gui_vs_registered = false;
+                s_tf.gui_vs_id = NULL;
+            }
+        }
+    }
+    if (!clean) {
+        tf_detail_appendf(" GUI program ids retained");
+    }
+    return clean;
+}
+
 TitleFrameResult title_frame_shutdown(void)
 {
     bool retain_gpu;
@@ -1375,6 +2104,10 @@ TitleFrameResult title_frame_shutdown(void)
                 s_tf.display_published = false;
             }
         }
+    }
+
+    if (!tf_gui_release_all(&first_error)) {
+        retain_patcher = true;
     }
 
     if (s_tf.fp_yuv[1] != NULL) {
@@ -1500,7 +2233,9 @@ TitleFrameResult title_frame_shutdown(void)
     }
 
     clean = s_tf.rt == NULL && s_tf.patcher == NULL && !retain_color &&
-            !s_tf.display_published && blocks_clean && !s_tf.borrowed;
+            !s_tf.display_published && blocks_clean && !s_tf.borrowed &&
+            s_tf.gui_vp == NULL && s_tf.gui_fp[0] == NULL && s_tf.gui_fp[1] == NULL &&
+            !s_tf.gui_vs_registered && !s_tf.gui_fs_registered;
     s_tf.phase = clean ? TF_PHASE_CLOSED : TF_PHASE_FAILED;
     if (clean) {
         return tf_make(TITLE_FRAME_OK, 0);

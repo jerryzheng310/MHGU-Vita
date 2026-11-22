@@ -83,17 +83,51 @@
  *   is never freed early.  title_frame_shutdown returns TITLE_FRAME_RETAINED
  *   when something is still owned; the process may exit in that state.
  *
+ * OPTIONAL GUI TEXTURE 2D EXTENSION
+ *   title_frame_enable_gui_2d registers a caller-supplied pair of offline
+ *   SceShaccCg 3.0 programs on the same owner thread, context and shader
+ *   patcher.  It is legal only in READY; title_frame_init never registers
+ *   them, so Boot/CG are not changed by including this unit.  The extension
+ *   owns one new vertex program and two fragment programs (OPAQUE and
+ *   SRC_ALPHA) and retains every object it acquired if an SDK call fails.
+ *   title_frame_shutdown releases the GUI fragment/vertex programs, then
+ *   unregisters their program ids, then destroys the shared patcher.
+ *
+ *   title_frame_draw_gui_2d takes four caller-decoded vertices in the
+ *   original xyz[3], rgba[4], uv[2] order with no Y flip.  The caller states
+ *   whether its own evidence is a strip or a fan; only those two primitive
+ *   types exist here.  The backend uploads the caller's matrix/world/proj/
+ *   inv_size, uv rect/mode, colour scale/ambient and vertex data unchanged;
+ *   it never computes a colour or a transformed position on the CPU.  NaN
+ *   and infinity are refused, while valid negative coordinates are allowed.
+ *   Blend must be exactly OPAQUE or SRC_ALPHA; there is no default.  A null
+ *   clip means the full 960x544 panel.  GXM's region clip is tile-granular,
+ *   so a non-null clip must be inside the panel and aligned on all four
+ *   edges to the SDK tile size (32x32); any other rectangle is refused
+ *   rather than widened.  Vertex position still comes only from the GXP.
+ *   The texture is borrowed until title_frame_end()/shutdown() finishes the
+ *   GPU, exactly like the RGBA/YUV path.  GUI draws use the same per-draw
+ *   160-byte geometry slot, the immutable GUI index base {0,1,2,3}, the same
+ *   draw_count, the same one frame target and the same single present; after
+ *   a GUI draw the next RGBA/YUV draw finds the base vertex program rebound.
+ *   A frame with zero draws is aborted before publication.
+ *
  * UNSUPPORTED BY DESIGN
  *   - a single combined YUV420P2/YUV422 texture (only two-plane Y + UV);
  *   - blend modes other than OPAQUE/SRC_ALPHA, premultiplied alpha, custom
  *     colour masks or separate alpha functions;
  *   - more than TITLE_FRAME_MAX_DRAWS draws in one frame;
  *   - clip rectangles outside the 960x544 panel or with x0==x1 / y0==y1;
+ *   - GUI primitives other than triangle strip/fan, GUI clips that are not
+ *     tile-aligned (region clip cannot express an arbitrary pixel scissor),
+ *     or a second copy of the GUI program pair;
  *   - texture creation/upload, decoding, ROMFS/ARC parsing, guest hooks,
  *     display-queue/sync-object presentation, or a second GXM context.
  *
- *   This source is not compiled or run by its author and makes no device,
- *   visual or original-flow acceptance claim.
+ *   This source is compiled offline with the project's ARM flags but is not
+ *   run on a Vita here and makes no device, visual or original-flow
+ *   acceptance claim.  In particular no PSV result is asserted for the
+ *   optional GUI extension.
  */
 #ifndef MHGU_VITA_TITLE_FRAME_H
 #define MHGU_VITA_TITLE_FRAME_H
@@ -106,6 +140,7 @@
 #define TITLE_FRAME_HEIGHT 544u
 #define TITLE_FRAME_MAX_DRAWS 256u
 #define TITLE_FRAME_VERTEX_STRIDE 40u
+#define TITLE_FRAME_GUI_VERTEX_STRIDE 36u
 
 typedef enum TitleFrameStatus {
     TITLE_FRAME_OK = 0,
@@ -138,6 +173,46 @@ typedef struct TitleFrameVertex {
     float uv[2];    /* original texture coordinate */
     float color[4]; /* original per-vertex straight-alpha colour */
 } TitleFrameVertex;
+
+/* Optional GUI Texture 2D values.  The four vertices are the caller's already
+ * decoded original values in this exact order and are never Y-flipped here. */
+typedef struct TitleFrameGui2DVertex {
+    float xyz[3];  /* original caller position; negative values are valid */
+    float rgba[4]; /* original straight-alpha RGBA order */
+    float uv[2];   /* original, unflipped texture coordinate */
+} TitleFrameGui2DVertex;
+
+/* The caller supplies the primitive its own title evidence used.  No other
+ * primitive is accepted by title_frame_draw_gui_2d. */
+typedef enum TitleFrameGui2DPrimitive {
+    TITLE_FRAME_GUI_STRIP = 0,
+    TITLE_FRAME_GUI_FAN = 1
+} TitleFrameGui2DPrimitive;
+
+/* 0 basic, 1 wrap, 2 clamp, matching the fragment GXP's source checks. */
+typedef enum TitleFrameGui2DUvMode {
+    TITLE_FRAME_GUI_UV_BASIC = 0,
+    TITLE_FRAME_GUI_UV_WRAP = 1,
+    TITLE_FRAME_GUI_UV_CLAMP = 2
+} TitleFrameGui2DUvMode;
+
+/* Platform-side mirror of the compiled GXP register layout, not a guest
+ * structure and not uploaded as one block.  The vertex uploads are
+ * matrix[16] to register 0 (four vec4 array elements), world[4] to 16,
+ * proj[4] to 20 and inv_size[2] to 24.  The fragment uploads are rect[4] to
+ * 0, uv_mode to 4, scale[4] to 6 and ambient[4] to 10.  Every float is
+ * passed through unchanged.  uv_mode must be exactly a TitleFrameGui2DUvMode
+ * value; the enum has 0..2 only and no default is substituted. */
+typedef struct TitleFrameGui2DUniforms {
+    float matrix[16];
+    float world[4];
+    float proj[4];
+    float inv_size[2];
+    TitleFrameGui2DUvMode uv_mode;
+    float rect[4];
+    float scale[4];
+    float ambient[4];
+} TitleFrameGui2DUniforms;
 
 typedef struct TitleFrameConfig {
     const SceGxmProgram *vertex_program;       /* title_frame_v.cg GXP */
@@ -178,9 +253,34 @@ TitleFrameResult title_frame_draw_yuv(const TitleFrameVertex vertices[4],
                                       TitleFrameBlend blend,
                                       const TitleFrameClip *clip);
 
-/* EndScene, Finish, then the single NEXTFRAME present and latch check.  On a
- * present failure the old front/back indices are not swapped and the state is
- * FAILED. */
+/* Register the optional GUI Texture 2D program pair.  Requires READY and the
+ * same owner thread/patcher as init; the pointers must come from the offline
+ * build material src/platform/vita/title_gui_2d_gxp.h and stay alive until
+ * shutdown.  A repeated call with the exact same two pointers is an idempotent
+ * OK with no second registration; any other repeat is STATE.  A local layout
+ * refusal leaves the unit READY, but once registration starts any failure
+ * retains what was acquired and leaves the unit FAILED for shutdown. */
+TitleFrameResult title_frame_enable_gui_2d(const SceGxmProgram *vs,
+                                           const SceGxmProgram *fs);
+
+/* Inside a valid begin/end frame, after a successful enable.  Four vertices
+ * are copied into the same 160-byte per-draw geometry slot used by the other
+ * paths; the shared init-only GUI index sequence {0,1,2,3} is used and no
+ * draw rewrites an index.  A null clip means the full panel; a non-null clip
+ * must be inside the panel and tile-aligned on all four edges or it is
+ * refused.  The texture is borrowed until Finish/shutdown and is never copied
+ * or freed here. */
+TitleFrameResult title_frame_draw_gui_2d(const TitleFrameGui2DVertex vertices[4],
+                                         const SceGxmTexture *texture,
+                                         const TitleFrameGui2DUniforms *uniforms,
+                                         TitleFrameBlend blend,
+                                         TitleFrameGui2DPrimitive primitive,
+                                         const TitleFrameClip *clip);
+
+/* EndScene, Finish, then the single NEXTFRAME present and latch check.  A
+ * frame with zero draws is aborted before publication and leaves FAILED.  On
+ * a present failure the old front/back indices are not swapped and the state
+ * is FAILED. */
 TitleFrameResult title_frame_end(void);
 
 /* Strict teardown.  Legal after init failure, READY, FAILED or an abandoned
