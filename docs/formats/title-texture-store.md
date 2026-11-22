@@ -28,18 +28,35 @@ python3 -B tools/mhxx/evidence_run.py --out "$R/evidence/title-textures-new" -- 
 
 **原低级构造消费的是原 Tegra 布局的连续 span，不是我们的 GXM 链。** `0xd51a84`（另一路 `0xd51a34`）以 `(low, W>>q, H>>q, count)` 加栈上 `{1, format, src@+0x18, 0x10@+0x1c}` 调 `0xd09098`；`0xd084a4` 按 `[low+0x14]` 从临时 src 复制到 `low+0x1c4`，随后 `0xd51a38…0xd51aa0` 经分配器 vtable `+0x34` 释放该 src——即 low 只保留一份原布局的 CPU 拷贝。span 取 `offset[q+count] - offset[q]`，offset 表在原 TEX 头 `+0x14`（`u32[mips]`，头长 `20+4*mips`）。
 
-实测原 span 与本项目 TTX v2 GXM 链**长度和字节都不同**（`title-tex-multilevel-original-span-v4`）：
+实测原 span 与本项目 TTX v2 GXM 链**长度和字节都不同**。注意原代码取的是 `offsets[q+count]-offsets[q]`（`0xd51854/0xd51858`），`g=1` 会把最小的 1×1 那一级排除在外，所以实际 span 比 ARC payload 少 512 B（`title-tex-multilevel-original-span-v4`）：
 
-| 成员 | 尺寸／格式／级数 | 原 header | 原 span（q=0,count=mips-1） | TTX v2 GXM 链 |
-|---|---|---|---|---|
-| `HD_dl00_HQ` | 1024² RGBA8 11 | 64 B | 5,594,112 B | 5,592,404 B |
-| `HD_dl01_HQ` | 1024² RGBA8 11 | 64 B | 5,594,112 B | 5,592,404 B |
-| `HD_dl02_HQ` | 256² RGBA8 9 | 56 B | 351,232 B | 349,524 B |
-| `font_festa_00/01_HQ` | 1024² RGBA8 11 | 64 B | 各 5,594,112 B | 未生成 |
+| 成员 | 尺寸／格式／级数 | 原 header | 原实际 span（q=0,count=mips-1） | ARC payload | TTX v2 GXM 链 |
+|---|---|---|---|---|---|
+| `HD_dl00_HQ` | 1024² RGBA8 11 | 64 B | 5,593,600 B | 5,594,112 B | 5,592,404 B |
+| `HD_dl01_HQ` | 1024² RGBA8 11 | 64 B | 5,593,600 B | 5,594,112 B | 5,592,404 B |
+| `HD_dl02_HQ` | 256² RGBA8 9 | 56 B | 350,720 B | 351,232 B | 349,524 B |
+| `font_festa_00/01_HQ` | 1024² RGBA8 11 | 64 B | 各 5,593,600 B | 各 5,594,112 B | 未生成 |
 
 **因此的合同（不是可选实现细节）**：native store 只索引 `source_mips == 1` 的成员；三份 HD 与 10 张 `font_festa_*_HQ` 字体页必须**拒绝 native 注入**——不建 low、不写 `rTexture+0xd0`，保留原 `Load`／ARC 路径。要支持多级，只有两条合法路线：离线同时保留**原 offset 表＋原 Tegra span**（含 floor-512 填充）交给原构造，或者另建独立 GXM 接缝并明确它不是原 span。任何情况下都不得把 TTX 的 `source_mips` 冒充 `+0xe4`／`+0xe8`、不得强制 mip0、不得把 GXM-swizzled 字节传给 `0xd09098`。未来的 detour 还必须原样保留 `+0x50` bits8..10 优先级、`+0xd0`、`+0xd4/+0xd8`、`+0xdc/+0xe0`。
 
-历史失败保留：`title-tex-quality-dti-vslot` 把 `0x5e9ce0` 当成质量 vtable，实际指向字符串 `FestaScene`，该结论作废。
+历史失败保留：`title-tex-quality-dti-vslot` 把 `0x5e9ce0` 当成质量 vtable，实际指向字符串 `FestaScene`，该结论作废。本文件早先一度把“原 span”写成整个 ARC payload（5,594,112／351,232），已按 `offsets[q+count]-offsets[q]` 纠正为上表的 5,593,600／350,720。
+
+### 无像素 low 能否用于多级（静态已核）
+
+结论：**同一个 Load 接缝就能拦多级，且无像素 low 不会缺数据崩溃**，但两个硬冲突使它目前仍不得开启。
+
+- 接缝：factory `0xdcac80 blx r2`（= vtable+0x2c = `0xd51464`）返回 LR `0xdcac84`；选级全部在 Load 体内（`0xd51540…0xd51ae0`），入口 detour 令 R0=1 返回即可绕过 `0xd51a84`，不需第二个接缝。
+- 无像素 low 仍有全尺寸缓冲：`0xd084a4` 先由 `0xd08a5c` 取得 storage size 写入 `low+0x14`（`0xd08a74`），再由 `0xd08b28` 调 `0xa6a4c4(size=[low+0x14])` 分配到 `low+0x1c4`（buffer 头 `low+0x1c0` 由 `0xa6a44c` 清 `+0x1c4/+0x1c8/+0x1d0`，`0xa6a480` 析构时按 `+0x1c8` 决定是否释放 `+0x1c4`）。`src==0` 时 `0xd08b3c` 的 memcpy 自然跳过，`0xd08b48` 只看 `+0x1d8`（format==6 才置位，本路径 `low+0x10=0`）。原版自己就用这个 ABI：`0xb597d8` 以 `src=0` 造动态 low。
+- 两份 ABI 只差三项：`0xb5982c` 是 `(low,w,h,1)` + 栈 `{1,0x12,0,0,0,0,0,0x10}`；`0xd51a84` 是 `(low,W>>q,H>>q,count)` + 栈 `{1,fmt,0,0,0,0,src,0x10}`。`0xd09098` 只读栈字 `+0x00…+0x18`（`0xd090a4…0xd090e4`），`+0x1c` 的 `0x10` 它不读（那是兄弟 ctor `0xd0915c` 的 src/r3，见 `0xd091cc`）——所以差异只有 count、格式字节、src。
+- CPU 副本的读取面很窄：构造期 `0xd08b30/0xd08b3c/0xd08b54`（len=`[low+0x14]`）、map 助手 `0xd0ab24`（`ldr r0,[sl,#0x1c4]`）、提交 `0xd0ad08`（`0xd0ad70` 取 `[low+0x14]` → `0xa6a61c`）。`0xd093ec` 只经 `0xa6a480` 释放、`0xd096a4` 只释放自身，都不读像素。
+- NULL 质量槽下写入的元数据与现有单级路径**完全相同**：`+0xd4=1/w`（`0xd51524`）、`+0xd8=1/h`（`0xd51528`）、`+0xdc=w`（`0xd51500`）、`+0xe0=h`（`0xd51508`）、`+0xe4=depth=1`（`0xd51518`）、`+0xe8=首级跳过=0`（`0xd516d0 ubfx(lr,#0x18,#4)`→`0xd516d8`）；唯一差别是 `0xd09098` 的 count（`0xd51a5c r3=r8=mips-1`）。`+0x50` bits8..10、`+0x54`、`+0x58/+0x5c` 由 factory 写（`0xdca96c/0xdca950/0xdca938/0xdca93c`），factory 原样跑就保留。
+
+**两个硬冲突（未解决前不得开启多级注入）**：
+
+1. 仅凭 exact key + TTX v2 元数据**定不了**多级参数：`q`／`g`／`count` 来自 BSS `0x2326ad0` 的 `vtbl+0x48/+0x4c`（`0xd51540/0xd51550`、`0xd51710/0xd51718`），只有静态 NULL 时才得 `q=0,g=1,count=mips-1`。运行期若非 NULL，写死 `+0xe8=0`／`count=10` 就是错的。需对 `0x2326ad0` 与 `rTexture+0xe4/+0xe8` 下观察点才能定。
+2. **字体页不是只读预烘页**：`0xd82a7c…0xd82b54` 以 `0xd0a87c` 的 out[0]（即 `low+0x1c4`）为 dst 按 stride 逐行 memcpy（`0xd82ad4/0xd82b0c`），`0xd82bd4` 经 `0xd0ad08 → 0xa6a61c(len=[low+0x14])` 提交。无像素 low 不会崩，但本项目的 AOT NVN 完全忽略这类上传（`src/aot/hle/nvn.c:1853` “no native backend reads that storage”、`nvn.c:3919` 只记 builder 身份不读像素存储），所以这些写入进不了我们的 GXM 链；若页内容最终由这些 blit 决定，静态 TTX v2 会**内容不符（画错，不是崩溃）**。判定方法：在 `0xd82bd4` 断点读 `low+0x1c4`／`[low+0x14]`，去 NVN 布局后与 `resident.arc` 原 payload、TTX v2 分别比 SHA；同法观察 `HD_dl00/01/02` 的 low 是否被 `0xd0a87c` 映射。
+
+另：low 的级数只在 `0xd0811c` 由 count 打进 `low+0x22` bits8..15，而 AOT NVN 既不读 `low+0x22` 也不读像素存储，所以 GXM 的 11 级对原版不可见，也没有指令能比较两者。`+0xe4/+0xe8` 在已核目标区域（GUI 记录 `0xc4fe10/0x742aa0`、消费 `0xdc1fa8/0xdc21bc`、字体页 `0xd82704`、字体绘制 `0xd9488c`、low 构造／析构）均无读取，但 main 内 `ldr [rX,#0xe8]` 约 1101 处（含 pc 相对），静态无法完全排除质量／流式对象。
 
 证据：`build/native-title-v243/evidence/{title-tex-quality-slot-parent-verify-v2,title-tex-multilevel-original-span-v4,title-tex-load-quality-branch-exact,title-tex-original-ctor-review}/`（`…-span-v1/v2/v3` 与 `…-verify-v1` 是本轮失败的归档路径／引号／前缀错误，原样保留）。
 

@@ -25,4 +25,10 @@
 
 原 `main` guest 地址保持不变。`rGUIFont` DTI `0x1994d84` 的 +0x08 创建 `0xd81384`；构造实际实例 vptr `0x1994d10`，+0x2c 的 Load 是 `0xd814b8`。它包装传入 stream 后读原 GFD magic 和版本，通过 `0xa2710c` 等原读函数填表。分页状态机 `0xd82704` 等待加载；`0xd82850` 使用原 `%s_%02d%s` 组名，`0xd8287c` 取 rTexture DTI GOT `0x1a3f6e0 → 0x23255d0`，`0xd82880` 调原资源解析器虚槽 +0x30（最后参数为 2）。页引用仍由原资源系统解析，不用字幕名、字符串或现成图替代原表。`rGUIIconInfo` 的 raw DTI 首地址见 `0xd8371c`；`0xd82e7c` 构造实际 vptr `0x1994d98`，+0x2c Load `0xd83024`，使用同一类原 stream 读取 GII 头和分段内容（`0xd83054`、`0xd83108`）。
 
-本文件只描述主机转换与源码接缝，不声称字体已可加载、菜单文字已出画或 resident 整体已满足游戏。原解析器接入、字体多级选页、glyph draw 与菜单文字仍是端上待办。证据：`build/native-title-v243/evidence/{title-font-resident-cpu-schema-v1,title-font-original-loader-identity,title-font-original-page-resolver,title-font-original-page-resolver-dti,title-original-mip-header-shape,title-font-factory-payload-bounds-v1,title-font-predictive-shape-v1}/`。
+## glyph 走的是另一条 pipeline（不是已接的 TGUI Texture 2D）
+
+字形绘制入口 `0xd9488c`，在 `0xd94a84` 调 `0xa7ff38(ctx, r8, 0)`，`r8 ∈ {0x11, 0x13, 0x15}`；`0xa7ff38` 把这个 filter index 写到 `ctx+0x164`，并从 `ctx+0x1e0` 的四个槽（`+0x18/+0x1c/+0x20/+0x24`，各再取 `+0x204`）取纹理。顶点仍由 `0xa826fc`／`0xa82760` 写（调用点 `0xd96078/0xd960a8`），矩阵经 `0xa85804`（调用点 `0xd94990`），每批缓冲是 `[ctx+0x124]`／`[ctx+0x14c]`。
+
+这**不是**已经接通的 TGUI Texture 2D 四变体（那条路的特征是 `0xc4fdc8` 写 `ctx+0x1d8=0xd7376b18`、`0xc4fd88` 读 selector 1、`0xc4feb4` 录制）。因此 glyph 的 IA 布局、uniform 绑定与实际 SPK program 必须按该 filter index 另行核实，不能沿用 `docs/formats/title-spk-key.md` 的四个已证变体，也不能沿用 `title_gui_present` 的判据。这是一项独立的待办任务。
+
+本文件只描述主机转换与源码接缝，不声称字体已可加载、菜单文字已出画或 resident 整体已满足游戏。原解析器接入、字体多级选页、glyph draw 与菜单文字仍是端上待办；多级 TEX 与字体页运行期内容的两个硬冲突见 [title-texture-store.md](title-texture-store.md) 的“多级 TEX”小节。证据：`build/native-title-v243/evidence/{title-font-resident-cpu-schema-v1,title-font-original-loader-identity,title-font-original-page-resolver,title-font-original-page-resolver-dti,title-original-mip-header-shape,title-font-factory-payload-bounds-v1,title-font-predictive-shape-v1}/`。
