@@ -1,0 +1,64 @@
+// MHGU-Vita native title GUI Texture 2D vertex stage.
+//
+// Project-owned Cg, not a copy or translation of Switch shader bytecode.  It
+// implements the formal 2D formula recorded in docs/formats/title-spk-key.md:
+//   M[0..15] is the original fGUIMatrix in its original order (row-major here);
+//   x' = x*M[0] + y*M[4] + z*M[8]  + M[12]
+//   y' = x*M[1] + y*M[5] + z*M[9]  + M[13]
+//   guest clip xy = (x'*G[0]+G[2], y'*G[1]+G[3])
+//   guest clip z  = min((P[0x128]-M[14]*P[0x118]) /
+//                       (P[0x12c]-M[14]*P[0x11c]), 1)
+//   guest clip w  = 1 (non-projective)
+//
+// Vita axis: GXM's window transform puts clip +y on the panel's bottom row, so
+// this stage negates native clip.y exactly once.  The exact Y conversion is a
+// project convention of title_movie_present.c's tmp_build_vertices
+// ("clip[1] = -v[1]"), not a tested title integration; the caller passes guest
+// coordinates unflipped and must not flip again.
+//
+// Caller contract, bound explicitly per draw (not a captured frame record):
+//   u_gui_m[4]     : 16 original-order floats; M[14] is u_gui_m[3].z
+//   u_gui_world    : float4(sx, sy, tx, ty), i.e. G[0..3]
+//   u_gui_proj     : float4(P[0x118], P[0x11c], P[0x128], P[0x12c])
+//   u_gui_inv_size : float2 original fGUIInvTextureSize
+// Inputs arrive through the IA channels declared below; this shader does not
+// guess a packed vertex layout or any channel order.  GXP reflection may widen
+// a source float2/float3 to a vec4 slot; the caller must use the compiled
+// parameter's reflected register, not the source spelling, for upload size.
+//
+// Compile offline with SceShaccCg 3.0, entry "main", vertex profile
+// (shacc_host.py --stage vertex).  This source embeds no Switch bytecode.
+void main(float3 in_pos : POSITION,
+          float4 in_color : COLOR0,
+          float2 in_uv : TEXCOORD0,
+          uniform float4 u_gui_m[4],
+          uniform float4 u_gui_world,
+          uniform float4 u_gui_proj,
+          uniform float2 u_gui_inv_size,
+          out float4 out_pos : POSITION,
+          out float2 out_uv : TEXCOORD0,
+          out float4 out_color : TEXCOORD1)
+{
+    float x = in_pos.x;
+    float y = in_pos.y;
+    float z = in_pos.z;
+
+    // Row-major 16 floats: u_gui_m[0].x is M[0], u_gui_m[3].z is M[14].
+    float mx = x * u_gui_m[0].x + y * u_gui_m[1].x
+             + z * u_gui_m[2].x + u_gui_m[3].x;
+    float my = x * u_gui_m[0].y + y * u_gui_m[1].y
+             + z * u_gui_m[2].y + u_gui_m[3].y;
+    float mz = u_gui_m[3].z;
+
+    float2 world = float2(mx * u_gui_world.x + u_gui_world.z,
+                          my * u_gui_world.y + u_gui_world.w);
+
+    float znum = u_gui_proj.z - mz * u_gui_proj.x;
+    float zden = u_gui_proj.w - mz * u_gui_proj.y;
+    float guest_z = min(znum / zden, 1.0f);
+
+    // The only Y flip: guest clip +y -> GXM native clip -y.
+    out_pos = float4(world.x, -world.y, guest_z, 1.0f);
+    out_uv = in_uv * u_gui_inv_size;
+    out_color = in_color;
+}

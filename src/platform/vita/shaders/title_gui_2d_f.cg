@@ -1,0 +1,47 @@
+// MHGU-Vita native title GUI Texture 2D fragment stage.
+//
+// Project-owned Cg, not a copy or translation of Switch shader bytecode.  The
+// UV math is per sample and follows docs/formats/title-spk-key.md:
+//   basic: sample in_uv unchanged (already scaled by inv texture size in VS)
+//   wrap : lo + uv - P*floor(uv/P), P = hi - lo
+//   clamp: max(lo, min(uv + lo, hi))
+// The original CBGUICoord writer 0x742d08..0x742dcc stores lo_u, lo_v, hi_u,
+// hi_v and the two reciprocals; wrap/clamp stay in this stage, never in the
+// vertex stage.
+//
+// Caller contract, bound explicitly per draw (not a captured frame record):
+//   tex                : real SceGxmTexture owned by the caller
+//   u_gui_uv_rect      : float4(lo_u, lo_v, hi_u, hi_v), normalized UV space
+//   u_gui_uv_mode      : finite enum 0 basic, 1 wrap, 2 clamp
+//   u_gui_color_scale  : float4 colour scale, identity (1,1,1,1) when unused
+//   u_gui_color_ambient: float4 colour ambient, identity (0,0,0,0) when unused
+// Colour is (tex2D * interpolated vertex colour) * scale + ambient.  No scale,
+// ambient, wrap or clamp constant is embedded in this source.  GXP reflection
+// may widen a scalar/float2 source to a vec4 slot; the caller must use the
+// compiled parameter's reflected register for upload size.
+//
+// Compile offline with SceShaccCg 3.0, entry "main", fragment profile
+// (shacc_host.py --stage fragment).  This source embeds no Switch bytecode.
+void main(float2 in_uv : TEXCOORD0,
+          float4 in_color : TEXCOORD1,
+          uniform sampler2D tex,
+          uniform float4 u_gui_uv_rect,
+          uniform float u_gui_uv_mode,
+          uniform float4 u_gui_color_scale,
+          uniform float4 u_gui_color_ambient,
+          out float4 out_color : COLOR)
+{
+    float2 uv = in_uv;
+    float2 lo = u_gui_uv_rect.xy;
+    float2 hi = u_gui_uv_rect.zw;
+
+    if (u_gui_uv_mode > 1.5f) {
+        uv = max(lo, min(in_uv + lo, hi));
+    } else if (u_gui_uv_mode > 0.5f) {
+        float2 period = hi - lo;
+        uv = lo + in_uv - period * floor(in_uv / period);
+    }
+
+    out_color = tex2D(tex, uv) * in_color * u_gui_color_scale
+              + u_gui_color_ambient;
+}
