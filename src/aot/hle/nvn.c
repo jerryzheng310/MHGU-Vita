@@ -151,6 +151,10 @@ typedef char nvn_sync_slot_bits_match[(1u << NVN_SYNC_SLOT_BITS) > NVN_MAX_SYNCS
 #define NVN_PROGRAM_HEADER_BYTES 0x80u  // 0x30 marker + 0x50 SPH, the only source header bytes read here
 #define NVN_UBO_STAGES 6u   // reference exec.c:694 ubuf[6][18]
 #define NVN_UBO_SLOTS 18u   // slot 0..17, not a program stage mask
+#define NVN_SBO_SLOTS 16u   // reference exec.c:698 sbuf[6][16]: storage-buffer slots per shader stage
+#define NVN_IMG_SLOTS 8u    // reference exec.c:699 img[6][8]: image slots per shader stage
+#define NVN_TEXTUREVIEW_BYTES 0x28u  // reference nvn.h: NvnTextureView is 0x28 bytes (our guest view layout)
+#define NVN_COPY_REGION_BYTES 24u    // reference nvn.h: TexRef.region is int32_t[6] = 24 bytes
 #define NVN_RT_COLORS 8u
 
 // Original title frame seams: the SetRenderTargets BLX returns to 0xdc1204, and the exact
@@ -9426,6 +9430,986 @@ HLE_FUNC("nvnCommandBufferResetCounter", nvn_command_buffer_reset_counter) {
         seen |= 1u << ty;
         LOG("[nvn] nvnCommandBufferResetCounter(type %u): once per type, as in the reference\n", (unsigned)ty);
     }
+    RET(0u);
+}
+
+// ---- the reference's command-buffer entries this slice had not bound -------------------------------------
+// The 36 entries below are exactly the nvnCommandBuffer* names the protocol-gap audit found unbound: each was
+// absent from this file and from nvn_cb_source_noop_name(), so it landed on nvn_unimplemented(), whose
+// command-buffer rule poisons the recording; EndRecording then answered 0 and every title GUI receipt was
+// invalidated by recording_failed.  Each entry now validates its arguments like its existing neighbours,
+// counts one call, logs once and returns as the void NVN entry it is.  No entry writes guest command memory,
+// an NvnCmdBuf field, a queue/window/sync value or a receipt: this build has no NVN renderer, the visible
+// picture comes only from the GXM path, so every accepted call is a protocol no-op.
+//
+// POLICY: because this build executes no NVN command, it never reads or interprets a payload.  An unreadable
+// payload span is therefore only logged, never fatal: poisoning has no upside here (the payload is not
+// consumed), and one false positive would fail the whole original frame (recording_failed -> EndRecording
+// answers 0 -> every title GUI receipt is invalid).  Only two classes remain fatal, both source-backed:
+//   (a) the command-buffer handle itself is unreadable or not live;
+//   (b) a range leaves the reference's own tables or enums: stage < 6 and first+count inside the cited
+//       table, storage-buffer index < 16 (exec.c:698 sbuf[6][16]), image index < 8 (exec.c:699 img[6][8]),
+//       separate-texture index < 32 (exec.c:699 tex[6][32]), and a negative draw count/first/instanceCount.
+// This does not conflict with nvn_cb_source_noop_name() (unchanged: those names have no implementation and
+// the shared stub still answers 0 without poisoning them) nor with the existing DrawElements/BindTextures
+// entries (not modified: they keep their own permissive payload handling).  Every entry below still
+// validates its command buffer, counts the call, logs once and returns a protocol no-op.
+//
+// ABI source: the signature strings and argument order are the ones in
+// references/MHGURecomp/runtime/nvn/cmdbuf.c (line named per entry).  Where that file uses NVN(...) with no
+// signature string, every argument is 32-bit (nvn.h: NVN(name) is NVNS(name, NULL); nvn_args.c:8-11 loads
+// every argument as one 32-bit word), so arguments after the fourth are stack words 0, 1, ... in order.  A
+// 64-bit quantity after three packed 32-bit arguments is the first stack pair, read
+// ((uint64_t)STK(1) << 32) | STK(0), exactly like nvn_command_buffer_bind_texture's "iiil"; in "iil" (two
+// 32-bit arguments, then one 64-bit) it is the even/odd pair r2:r3, as nvnSyncWait reads its timeout.
+
+// The new entries' one live-command-buffer check: guest +0 must name a used record with this same guest
+// identity that is not pending Finalize.  cmd_mark_failed_guest() repeats that check itself.
+static bool nvn_cb_live(uint32_t guest) {
+    uint32_t handle = 0u;
+    bool live = false;
+
+    if (guest_u32(guest, &handle)) {
+        pthread_mutex_lock(&g_lock);
+        live = cmd_live_locked(handle, guest) != NULL;
+        pthread_mutex_unlock(&g_lock);
+    }
+    return live;
+}
+
+// Refuse a command whose command-buffer handle is not live or whose stage/slot range leaves the reference's
+// own tables.  Those are the only two fatal classes for the new entries; a payload span miss goes through
+// nvn_cb_span_note() instead.  cmd_mark_failed_guest() is itself a no-op for a non-live handle.
+static void nvn_cb_refuse(uint32_t guest, const char *what) {
+    cmd_mark_failed_guest(guest);
+    if (spend(&g_bad_handle, 8u))
+        LOG("[nvn] %s: refused; malformed command (a live recording is poisoned)\n", what);
+}
+
+// A payload span this build never reads: log it once per entry name and continue.  See the POLICY paragraph
+// above; this is deliberately not a poisoning path.
+static void nvn_cb_span_note(bool log_now, const char *what) {
+    if (log_now)
+        LOG("[nvn] %s: payload span not readable; ignored because this build executes no NVN command\n", what);
+}
+
+// Rate gate for the five new draw entries: the existing nvn_draw_note rate (first call and every 1000th).
+static bool nvn_cb_draw_log(uint32_t n) { return n == 1u || (n % 1000u) == 0u; }
+
+// ---- binds the reference records but this build had not implemented --------------------------------------
+// Every bind below validates the stage/slot window the reference's own execution tables use (exec.c:698-699:
+// sbuf[6][16], tex[6][32], img[6][8]); leaving those tables is fatal (class (b) above).  A handle-array
+// payload is only probed for readability, and a miss is logged and ignored.  No handle is decoded and no
+// binding is stored: the GXM path is the only renderer here, so an NVN image/storage/separate-texture
+// binding changes nothing this build displays.
+
+// nvnCommandBufferBindStorageBuffer(cmd, stage, index, address, size): NVNS "iiili" at cmdbuf.c:139.  Three
+// packed arguments are r0..r2; the 64-bit address is the first stack pair and the 32-bit size is stack word
+// 2, the same layout as the existing BindUniformBuffer.  The stage bound is the reference's six shader
+// stages and the slot bound is exec.c:698's sbuf[6][16] (class (b): an out-of-table stage/index is fatal).
+// A non-empty range is only probed for readability; a miss is logged and ignored because nothing is read,
+// and no descriptor is stored.
+HLE_FUNC("nvnCommandBufferBindStorageBuffer", nvn_command_buffer_bind_storage_buffer) {
+    uint32_t guest = ARG(0), stage = ARG(1);
+    int32_t index = (int32_t)ARG(2);
+    uint64_t address = ((uint64_t)STK(1) << 32) | STK(0);
+    uint64_t size = (uint64_t)STK(2);
+
+    tally(FAM_CMDBUF);
+    if (stage >= NVN_PROG_STAGES || index < 0 || index >= (int32_t)NVN_SBO_SLOTS) {
+        nvn_cb_refuse(guest, "nvnCommandBufferBindStorageBuffer: stage/index out of range");
+        RET(0u);
+        return;
+    }
+    if (!nvn_cb_live(guest)) {
+        nvn_cb_refuse(guest, "nvnCommandBufferBindStorageBuffer: command buffer is not live");
+        RET(0u);
+        return;
+    }
+    if (size != 0u && !vertex_span_resolved(address, size))
+        nvn_cb_span_note(NVN_ONCE(), "nvnCommandBufferBindStorageBuffer(address/size)");
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferBindStorageBuffer(%08x, stage %u, index %d, address %016llx, size %llu): "
+            "validated; protocol no-op; this build has no NVN renderer\n", (unsigned)guest, (unsigned)stage,
+            (int)index, (unsigned long long)address, (unsigned long long)size);
+    RET(0u);
+}
+
+// nvnCommandBufferBindStorageBuffers(cmd, stage, first, count, const NVNbufferRange *): NVN (no signature,
+// all 32-bit) at cmdbuf.c:138; the reference copies count*16 bytes of {u64 address, u64 size} from A(4) =
+// stack word 0.  The whole array is only probed; a miss is logged and ignored.  sbuf[6][16] (exec.c:698)
+// bounds stage/first/count, and leaving that table is fatal (class (b)).
+HLE_FUNC("nvnCommandBufferBindStorageBuffers", nvn_command_buffer_bind_storage_buffers) {
+    uint32_t guest = ARG(0), stage = ARG(1), ranges = STK(0);
+    int32_t first = (int32_t)ARG(2), count = (int32_t)ARG(3);
+
+    tally(FAM_CMDBUF);
+    if (stage >= NVN_PROG_STAGES || first < 0 || count < 0 ||
+        (uint64_t)(uint32_t)first + (uint64_t)(uint32_t)count > (uint64_t)NVN_SBO_SLOTS) {
+        nvn_cb_refuse(guest, "nvnCommandBufferBindStorageBuffers: stage/first/count out of range");
+        RET(0u);
+        return;
+    }
+    if (!nvn_cb_live(guest)) {
+        nvn_cb_refuse(guest, "nvnCommandBufferBindStorageBuffers: command buffer is not live");
+        RET(0u);
+        return;
+    }
+    if (count != 0 && (ranges == 0u || !guest_span(ranges, (uint32_t)count * 16u, MHGU_AOT_PERM_R)))
+        nvn_cb_span_note(NVN_ONCE(), "nvnCommandBufferBindStorageBuffers(range array)");
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferBindStorageBuffers(%08x, stage %u, first %d, count %d, ranges %08x): "
+            "validated; protocol no-op; this build has no NVN renderer\n", (unsigned)guest, (unsigned)stage,
+            (int)first, (int)count, (unsigned)ranges);
+    RET(0u);
+}
+
+// nvnCommandBufferBindImage(cmd, stage, index, NVNimageHandle): NVNS "iiil" at cmdbuf.c:155 (bind_one at
+// 148-153); the 64-bit handle is the first stack pair after the three packed arguments.  img[6][8]
+// (exec.c:699) bounds stage/index.  The handle is opaque and is not decoded.
+HLE_FUNC("nvnCommandBufferBindImage", nvn_command_buffer_bind_image) {
+    uint32_t guest = ARG(0), stage = ARG(1);
+    int32_t index = (int32_t)ARG(2);
+    uint64_t handle = ((uint64_t)STK(1) << 32) | STK(0);
+
+    tally(FAM_CMDBUF);
+    if (stage >= NVN_PROG_STAGES || index < 0 || index >= (int32_t)NVN_IMG_SLOTS) {
+        nvn_cb_refuse(guest, "nvnCommandBufferBindImage: stage/index out of range");
+        RET(0u);
+        return;
+    }
+    if (!nvn_cb_live(guest)) {
+        nvn_cb_refuse(guest, "nvnCommandBufferBindImage: command buffer is not live");
+        RET(0u);
+        return;
+    }
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferBindImage(%08x, stage %u, index %d, handle %016llx): validated; protocol "
+            "no-op; this build has no NVN renderer\n", (unsigned)guest, (unsigned)stage, (int)index,
+            (unsigned long long)handle);
+    RET(0u);
+}
+
+// nvnCommandBufferBindImages(cmd, stage, first, count, const NVNimageHandle *): NVN (all 32-bit) at
+// cmdbuf.c:154; the reference copies count*8 handle bytes from A(4) = stack word 0.  img[6][8]
+// (exec.c:699) bounds stage/first/count (leaving it is fatal, class (b)); the array itself is only probed.
+HLE_FUNC("nvnCommandBufferBindImages", nvn_command_buffer_bind_images) {
+    uint32_t guest = ARG(0), stage = ARG(1), handles_guest = STK(0);
+    int32_t first = (int32_t)ARG(2), count = (int32_t)ARG(3);
+
+    tally(FAM_CMDBUF);
+    if (stage >= NVN_PROG_STAGES || first < 0 || count < 0 ||
+        (uint64_t)(uint32_t)first + (uint64_t)(uint32_t)count > (uint64_t)NVN_IMG_SLOTS) {
+        nvn_cb_refuse(guest, "nvnCommandBufferBindImages: stage/first/count out of range");
+        RET(0u);
+        return;
+    }
+    if (!nvn_cb_live(guest)) {
+        nvn_cb_refuse(guest, "nvnCommandBufferBindImages: command buffer is not live");
+        RET(0u);
+        return;
+    }
+    if (count != 0 &&
+        (handles_guest == 0u || !guest_span(handles_guest, (uint32_t)count * 8u, MHGU_AOT_PERM_R)))
+        nvn_cb_span_note(NVN_ONCE(), "nvnCommandBufferBindImages(handle array)");
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferBindImages(%08x, stage %u, first %d, count %d, handles %08x): validated; "
+            "protocol no-op; this build has no NVN renderer\n", (unsigned)guest, (unsigned)stage, (int)first,
+            (int)count, (unsigned)handles_guest);
+    RET(0u);
+}
+
+// nvnCommandBufferBindSeparateTexture(cmd, stage, index, NVNtextureHandle): NVNS "iiil" at cmdbuf.c:157
+// (bind_one at 148-153); the 64-bit handle is the first stack pair.  The reference stores it in the same
+// tex[6][32] table (exec.c:699), so NVN_TEX_SLOTS and the six stages bound it here.
+HLE_FUNC("nvnCommandBufferBindSeparateTexture", nvn_command_buffer_bind_separate_texture) {
+    uint32_t guest = ARG(0), stage = ARG(1);
+    int32_t index = (int32_t)ARG(2);
+    uint64_t handle = ((uint64_t)STK(1) << 32) | STK(0);
+
+    tally(FAM_CMDBUF);
+    if (stage >= NVN_PROG_STAGES || index < 0 || index >= (int32_t)NVN_TEX_SLOTS) {
+        nvn_cb_refuse(guest, "nvnCommandBufferBindSeparateTexture: stage/index out of range");
+        RET(0u);
+        return;
+    }
+    if (!nvn_cb_live(guest)) {
+        nvn_cb_refuse(guest, "nvnCommandBufferBindSeparateTexture: command buffer is not live");
+        RET(0u);
+        return;
+    }
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferBindSeparateTexture(%08x, stage %u, index %d, handle %016llx): validated; "
+            "protocol no-op; this build has no NVN renderer\n", (unsigned)guest, (unsigned)stage, (int)index,
+            (unsigned long long)handle);
+    RET(0u);
+}
+
+// nvnCommandBufferBindSeparateTextures(cmd, stage, first, count, const NVNtextureHandle *): NVN (all
+// 32-bit) at cmdbuf.c:156; count*8 handle bytes from A(4) = stack word 0, stored in tex[6][32]
+// (exec.c:699; leaving that table is fatal, class (b)); the array itself is only probed.
+HLE_FUNC("nvnCommandBufferBindSeparateTextures", nvn_command_buffer_bind_separate_textures) {
+    uint32_t guest = ARG(0), stage = ARG(1), handles_guest = STK(0);
+    int32_t first = (int32_t)ARG(2), count = (int32_t)ARG(3);
+
+    tally(FAM_CMDBUF);
+    if (stage >= NVN_PROG_STAGES || first < 0 || count < 0 ||
+        (uint64_t)(uint32_t)first + (uint64_t)(uint32_t)count > (uint64_t)NVN_TEX_SLOTS) {
+        nvn_cb_refuse(guest, "nvnCommandBufferBindSeparateTextures: stage/first/count out of range");
+        RET(0u);
+        return;
+    }
+    if (!nvn_cb_live(guest)) {
+        nvn_cb_refuse(guest, "nvnCommandBufferBindSeparateTextures: command buffer is not live");
+        RET(0u);
+        return;
+    }
+    if (count != 0 &&
+        (handles_guest == 0u || !guest_span(handles_guest, (uint32_t)count * 8u, MHGU_AOT_PERM_R)))
+        nvn_cb_span_note(NVN_ONCE(), "nvnCommandBufferBindSeparateTextures(handle array)");
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferBindSeparateTextures(%08x, stage %u, first %d, count %d, handles %08x): "
+            "validated; protocol no-op; this build has no NVN renderer\n", (unsigned)guest, (unsigned)stage,
+            (int)first, (int)count, (unsigned)handles_guest);
+    RET(0u);
+}
+
+// ---- fixed-function setters the reference records but this build does not consume -------------------------
+// These are scalar protocol values.  Each one validates the live command buffer and logs the raw value once;
+// none is stored, because no NVN renderer reads it and this round deliberately adds no receipt field.
+
+// void nvnCommandBufferSetPrimitiveRestart(NVNcommandBuffer *, NVNboolean, uint32_t): PLAIN at cmdbuf.c:221,
+// so both arguments are plain 32-bit words: enable r1, index r2.  The glyph path reaches this call together
+// with DrawElementsBaseVertex and a 0xffff restart index, but no renderer consumes the setting today and no
+// receipt field is added this round; a future glyph receipt may need this value.
+HLE_FUNC("nvnCommandBufferSetPrimitiveRestart", nvn_command_buffer_set_primitive_restart) {
+    uint32_t guest = ARG(0), enable = ARG(1), index = ARG(2);
+
+    tally(FAM_CMDBUF);
+    if (!nvn_cb_live(guest)) {
+        nvn_cb_refuse(guest, "nvnCommandBufferSetPrimitiveRestart: command buffer is not live");
+        RET(0u);
+        return;
+    }
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferSetPrimitiveRestart(%08x, enable %u, index %#x): validated; protocol "
+            "no-op; this build has no NVN renderer (a future glyph receipt may need this value)\n",
+            (unsigned)guest, (unsigned)enable, (unsigned)index);
+    RET(0u);
+}
+
+// void nvnCommandBufferSetDepthBounds(NVNcommandBuffer *, NVNboolean, float, float): PLAINS "iiff" at
+// cmdbuf.c:223; enable is r1 and the two floats are s0/s1 (ARGF 0/1).  The values are only validated and
+// logged; nothing is stored or clamped.
+HLE_FUNC("nvnCommandBufferSetDepthBounds", nvn_command_buffer_set_depth_bounds) {
+    uint32_t guest = ARG(0), enable = ARG(1);
+    float zmin = ARGF(0), zmax = ARGF(1);
+    bool finite = nvn_float_finite(zmin) && nvn_float_finite(zmax);
+    bool ordered = zmin <= zmax;
+
+    tally(FAM_CMDBUF);
+    if (!nvn_cb_live(guest)) {
+        nvn_cb_refuse(guest, "nvnCommandBufferSetDepthBounds: command buffer is not live");
+        RET(0u);
+        return;
+    }
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferSetDepthBounds(%08x, enable %u, zmin %f, zmax %f): validated (finite %u, "
+            "ordered %u); protocol no-op; this build has no NVN renderer\n", (unsigned)guest, (unsigned)enable,
+            (double)zmin, (double)zmax, finite ? 1u : 0u, ordered ? 1u : 0u);
+    RET(0u);
+}
+
+// void nvnCommandBufferSetPointSize(NVNcommandBuffer *, float): PLAINS "if" at cmdbuf.c:226; size is s0.
+// Validated (finite, positive) and logged only.
+HLE_FUNC("nvnCommandBufferSetPointSize", nvn_command_buffer_set_point_size) {
+    uint32_t guest = ARG(0);
+    float size = ARGF(0);
+    bool valid = nvn_float_finite(size) && size > 0.0f;
+
+    tally(FAM_CMDBUF);
+    if (!nvn_cb_live(guest)) {
+        nvn_cb_refuse(guest, "nvnCommandBufferSetPointSize: command buffer is not live");
+        RET(0u);
+        return;
+    }
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferSetPointSize(%08x, size %f): validated (finite+positive %u); protocol "
+            "no-op; this build has no NVN renderer\n", (unsigned)guest, (double)size, valid ? 1u : 0u);
+    RET(0u);
+}
+
+// void nvnCommandBufferSetLineWidth(NVNcommandBuffer *, float): PLAINS "if" at cmdbuf.c:225; width is s0.
+// Validated (finite, positive) and logged only.
+HLE_FUNC("nvnCommandBufferSetLineWidth", nvn_command_buffer_set_line_width) {
+    uint32_t guest = ARG(0);
+    float width = ARGF(0);
+    bool valid = nvn_float_finite(width) && width > 0.0f;
+
+    tally(FAM_CMDBUF);
+    if (!nvn_cb_live(guest)) {
+        nvn_cb_refuse(guest, "nvnCommandBufferSetLineWidth: command buffer is not live");
+        RET(0u);
+        return;
+    }
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferSetLineWidth(%08x, width %f): validated (finite+positive %u); protocol "
+            "no-op; this build has no NVN renderer\n", (unsigned)guest, (double)width, valid ? 1u : 0u);
+    RET(0u);
+}
+
+// void nvnCommandBufferSetSampleMask(NVNcommandBuffer *, uint32_t): PLAIN at cmdbuf.c:227; the mask is r1.
+// Logged only; no sample state exists in this build.
+HLE_FUNC("nvnCommandBufferSetSampleMask", nvn_command_buffer_set_sample_mask) {
+    uint32_t guest = ARG(0), mask = ARG(1);
+
+    tally(FAM_CMDBUF);
+    if (!nvn_cb_live(guest)) {
+        nvn_cb_refuse(guest, "nvnCommandBufferSetSampleMask: command buffer is not live");
+        RET(0u);
+        return;
+    }
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferSetSampleMask(%08x, mask %#x): validated; protocol no-op; this build has "
+            "no NVN renderer\n", (unsigned)guest, (unsigned)mask);
+    RET(0u);
+}
+
+// void nvnCommandBufferSetRenderEnable(NVNcommandBuffer *, NVNboolean): PLAIN at cmdbuf.c:228; enable is r1.
+// Logged only; the raw word is accepted unchanged, as the reference body records it.
+HLE_FUNC("nvnCommandBufferSetRenderEnable", nvn_command_buffer_set_render_enable) {
+    uint32_t guest = ARG(0), enable = ARG(1);
+
+    tally(FAM_CMDBUF);
+    if (!nvn_cb_live(guest)) {
+        nvn_cb_refuse(guest, "nvnCommandBufferSetRenderEnable: command buffer is not live");
+        RET(0u);
+        return;
+    }
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferSetRenderEnable(%08x, enable %u): validated; protocol no-op; this build "
+            "has no NVN renderer\n", (unsigned)guest, (unsigned)enable);
+    RET(0u);
+}
+
+// void nvnCommandBufferSetCopyRowStride(NVNcommandBuffer *, int): NVN (all 32-bit) at cmdbuf.c:250; stride
+// is r1.  The reference keeps this in a static only so its own recorder can encode CMD_SET_COPY_STRIDES
+// (lines 249-262); this build encodes no copy command, so the value is logged and not stored.
+HLE_FUNC("nvnCommandBufferSetCopyRowStride", nvn_command_buffer_set_copy_row_stride) {
+    uint32_t guest = ARG(0);
+    int32_t stride = (int32_t)ARG(1);
+
+    tally(FAM_CMDBUF);
+    if (!nvn_cb_live(guest)) {
+        nvn_cb_refuse(guest, "nvnCommandBufferSetCopyRowStride: command buffer is not live");
+        RET(0u);
+        return;
+    }
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferSetCopyRowStride(%08x, stride %d): validated; protocol no-op; this build "
+            "has no NVN renderer\n", (unsigned)guest, (int)stride);
+    RET(0u);
+}
+
+// void nvnCommandBufferSetCopyImageStride(NVNcommandBuffer *, int): NVN (all 32-bit) at cmdbuf.c:255; stride
+// is r1.  As above, the reference's static exists only for its recorder; nothing is stored here.
+HLE_FUNC("nvnCommandBufferSetCopyImageStride", nvn_command_buffer_set_copy_image_stride) {
+    uint32_t guest = ARG(0);
+    int32_t stride = (int32_t)ARG(1);
+
+    tally(FAM_CMDBUF);
+    if (!nvn_cb_live(guest)) {
+        nvn_cb_refuse(guest, "nvnCommandBufferSetCopyImageStride: command buffer is not live");
+        RET(0u);
+        return;
+    }
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferSetCopyImageStride(%08x, stride %d): validated; protocol no-op; this "
+            "build has no NVN renderer\n", (unsigned)guest, (int)stride);
+    RET(0u);
+}
+
+// void nvnCommandBufferReportCounter(NVNcommandBuffer *, NVNcounterType, NVNbufferAddress): PLAINS "iil" at
+// cmdbuf.c:375; type is r1 and the 64-bit address is the even/odd pair r2:r3.  The reference's executor
+// writes a 16-byte {0, GPU ticks} pair at that address (exec.c:4926-4927); this build has no GPU counter, so
+// it writes nothing and the counter semantics remain unimplemented.  A non-null address is only probed for
+// readability; a miss is logged and ignored.  A future receipt may need this counter, but no receipt field
+// is added now.
+HLE_FUNC("nvnCommandBufferReportCounter", nvn_command_buffer_report_counter) {
+    uint32_t guest = ARG(0), type = ARG(1);
+    uint64_t address = ARG64(2);
+
+    tally(FAM_CMDBUF);
+    if (!nvn_cb_live(guest)) {
+        nvn_cb_refuse(guest, "nvnCommandBufferReportCounter: command buffer is not live");
+        RET(0u);
+        return;
+    }
+    if (address != 0u && !vertex_span_resolved(address, 16u))
+        nvn_cb_span_note(NVN_ONCE(), "nvnCommandBufferReportCounter(address)");
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferReportCounter(%08x, type %u, address %016llx): validated; protocol no-op; "
+            "this build has no NVN renderer (counter semantics are not implemented)\n", (unsigned)guest,
+            (unsigned)type, (unsigned long long)address);
+    RET(0u);
+}
+
+// ---- copies, clears and uniform updates: discarded NVN-side data movement ---------------------------------
+// The guest CPU memory these commands read or write is memory the original code already prepared; our GXM
+// path is the only renderer in this build and it does not consume NVN command lists, so dropping the NVN-side
+// copy, clear or upload cannot lose any content this build would display.  Each entry only probes its
+// descriptors; a miss is logged once and ignored, because nothing is read, written or synchronized here.
+
+// void nvnCommandBufferCopyBufferToTexture(NVNcommandBuffer *, NVNbufferAddress, NVNtexture *,
+// const NVNtextureView *, const NVNcopyRegion *, NVNflags): NVNS "iliiii" at cmdbuf.c:324.  r0 is the command
+// buffer; the 64-bit source address is r2:r3; the four 32-bit arguments are stack words 0..3 (destination
+// texture, view, region, flags).  The texture's +0 word, the 0x28-byte view (nvn.h: NvnTextureView is 0x28
+// bytes) and the 24-byte region (nvn.h: TexRef.region is int32_t[6]) are only probed when present; a miss is
+// logged and ignored.  Because the transfer length depends on the texture format and copy strides, which
+// this build does not decode, the source address is only probed as a 4-byte guest word.
+HLE_FUNC("nvnCommandBufferCopyBufferToTexture", nvn_command_buffer_copy_buffer_to_texture) {
+    uint32_t guest = ARG(0), dst = STK(0), dst_view = STK(1), dst_region = STK(2), flags = STK(3);
+    uint32_t tex_handle = 0u;
+    uint64_t src = ARG64(2);
+
+    tally(FAM_CMDBUF);
+    if (!nvn_cb_live(guest)) {
+        nvn_cb_refuse(guest, "nvnCommandBufferCopyBufferToTexture: command buffer is not live");
+        RET(0u);
+        return;
+    }
+    bool payload_ok = src != 0u && vertex_span_resolved(src, 4u) && dst != 0u &&
+                      guest_u32(dst, &tex_handle) &&
+                      (dst_view == 0u || guest_span(dst_view, NVN_TEXTUREVIEW_BYTES, MHGU_AOT_PERM_R)) &&
+                      (dst_region == 0u || guest_span(dst_region, NVN_COPY_REGION_BYTES, MHGU_AOT_PERM_R));
+    if (!payload_ok && NVN_ONCE())
+        nvn_cb_span_note(true, "nvnCommandBufferCopyBufferToTexture(src/dst/view/region)");
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferCopyBufferToTexture(%08x, src %016llx, dst %08x, dstView %08x, "
+            "dstRegion %08x, flags %#x): validated; protocol no-op; this build has no NVN renderer (discarding "
+            "the NVN copy loses no displayed content)\n", (unsigned)guest, (unsigned long long)src,
+            (unsigned)dst, (unsigned)dst_view, (unsigned)dst_region, (unsigned)flags);
+    RET(0u);
+}
+
+// void nvnCommandBufferCopyTextureToBuffer(NVNcommandBuffer *, NVNtexture *, const NVNtextureView *,
+// const NVNcopyRegion *, NVNbufferAddress, NVNflags): NVNS "iiiili" at cmdbuf.c:331.  r0/r1/r2/r3 are
+// cmd/source texture/sourceView/sourceRegion; the 64-bit destination address is stack words 0:1 and flags
+// is stack word 2.  The same view/region sizes as the previous entry are probed; the destination buffer is
+// only probed as a 4-byte guest word because the transfer length needs the texture format.  A miss is logged
+// and ignored.
+HLE_FUNC("nvnCommandBufferCopyTextureToBuffer", nvn_command_buffer_copy_texture_to_buffer) {
+    uint32_t guest = ARG(0), src = ARG(1), src_view = ARG(2), src_region = ARG(3), flags = STK(2);
+    uint32_t tex_handle = 0u;
+    uint64_t dst = ((uint64_t)STK(1) << 32) | STK(0);
+
+    tally(FAM_CMDBUF);
+    if (!nvn_cb_live(guest)) {
+        nvn_cb_refuse(guest, "nvnCommandBufferCopyTextureToBuffer: command buffer is not live");
+        RET(0u);
+        return;
+    }
+    bool payload_ok = src != 0u && guest_u32(src, &tex_handle) &&
+                      (src_view == 0u || guest_span(src_view, NVN_TEXTUREVIEW_BYTES, MHGU_AOT_PERM_R)) &&
+                      (src_region == 0u || guest_span(src_region, NVN_COPY_REGION_BYTES, MHGU_AOT_PERM_R)) &&
+                      dst != 0u && vertex_span_resolved(dst, 4u);
+    if (!payload_ok && NVN_ONCE())
+        nvn_cb_span_note(true, "nvnCommandBufferCopyTextureToBuffer(src/view/region/dst)");
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferCopyTextureToBuffer(%08x, src %08x, srcView %08x, srcRegion %08x, dst "
+            "%016llx, flags %#x): validated; protocol no-op; this build has no NVN renderer (discarding the "
+            "NVN copy loses no displayed content)\n", (unsigned)guest, (unsigned)src, (unsigned)src_view,
+            (unsigned)src_region, (unsigned long long)dst, (unsigned)flags);
+    RET(0u);
+}
+
+// void nvnCommandBufferCopyTextureToTexture(NVNcommandBuffer *, NVNtexture *, const NVNtextureView *,
+// const NVNcopyRegion *, NVNtexture *, const NVNtextureView *, const NVNcopyRegion *, NVNflags): NVN (all
+// 32-bit) at cmdbuf.c:338; r0..r3 are cmd/source texture/sourceView/sourceRegion and stack words 0..3 are
+// destination texture/destinationView/destinationRegion/flags.  Both texture +0 words and every present
+// view/region are probed with the reference's sizes; any miss is logged and ignored.
+HLE_FUNC("nvnCommandBufferCopyTextureToTexture", nvn_command_buffer_copy_texture_to_texture) {
+    uint32_t guest = ARG(0), src = ARG(1), src_view = ARG(2), src_region = ARG(3);
+    uint32_t dst = STK(0), dst_view = STK(1), dst_region = STK(2), flags = STK(3);
+    uint32_t src_handle = 0u, dst_handle = 0u;
+
+    tally(FAM_CMDBUF);
+    if (!nvn_cb_live(guest)) {
+        nvn_cb_refuse(guest, "nvnCommandBufferCopyTextureToTexture: command buffer is not live");
+        RET(0u);
+        return;
+    }
+    bool payload_ok = src != 0u && guest_u32(src, &src_handle) && dst != 0u &&
+                      guest_u32(dst, &dst_handle) &&
+                      (src_view == 0u || guest_span(src_view, NVN_TEXTUREVIEW_BYTES, MHGU_AOT_PERM_R)) &&
+                      (src_region == 0u || guest_span(src_region, NVN_COPY_REGION_BYTES, MHGU_AOT_PERM_R)) &&
+                      (dst_view == 0u || guest_span(dst_view, NVN_TEXTUREVIEW_BYTES, MHGU_AOT_PERM_R)) &&
+                      (dst_region == 0u || guest_span(dst_region, NVN_COPY_REGION_BYTES, MHGU_AOT_PERM_R));
+    if (!payload_ok && NVN_ONCE())
+        nvn_cb_span_note(true, "nvnCommandBufferCopyTextureToTexture(src/dst/view/region)");
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferCopyTextureToTexture(%08x, src %08x, srcView %08x, srcRegion %08x, dst "
+            "%08x, dstView %08x, dstRegion %08x, flags %#x): validated; protocol no-op; this build has no NVN "
+            "renderer (discarding the NVN copy loses no displayed content)\n", (unsigned)guest, (unsigned)src,
+            (unsigned)src_view, (unsigned)src_region, (unsigned)dst, (unsigned)dst_view, (unsigned)dst_region,
+            (unsigned)flags);
+    RET(0u);
+}
+
+// void nvnCommandBufferCopyBufferToBuffer(NVNcommandBuffer *, NVNbufferAddress, NVNbufferAddress, size_t,
+// NVNflags): PLAINS "illii" at cmdbuf.c:346.  r0 is the command buffer; the source address is r2:r3; the
+// destination address is stack words 0:1; size and flags are stack words 2 and 3.  Both size-byte ranges
+// are probed as readable guest spans; a miss is logged and ignored, and nothing is copied.
+HLE_FUNC("nvnCommandBufferCopyBufferToBuffer", nvn_command_buffer_copy_buffer_to_buffer) {
+    uint32_t guest = ARG(0), size = STK(2), flags = STK(3);
+    uint64_t src = ARG64(2);
+    uint64_t dst = ((uint64_t)STK(1) << 32) | STK(0);
+
+    tally(FAM_CMDBUF);
+    if (!nvn_cb_live(guest)) {
+        nvn_cb_refuse(guest, "nvnCommandBufferCopyBufferToBuffer: command buffer is not live");
+        RET(0u);
+        return;
+    }
+    if (size != 0u &&
+        (src == 0u || !vertex_span_resolved(src, size) || dst == 0u || !vertex_span_resolved(dst, size)) &&
+        NVN_ONCE())
+        nvn_cb_span_note(true, "nvnCommandBufferCopyBufferToBuffer(src/dst)");
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferCopyBufferToBuffer(%08x, src %016llx, dst %016llx, size %u, flags %#x): "
+            "validated; protocol no-op; this build has no NVN renderer (discarding the NVN copy loses no "
+            "displayed content)\n", (unsigned)guest, (unsigned long long)src, (unsigned long long)dst,
+            (unsigned)size, (unsigned)flags);
+    RET(0u);
+}
+
+// void nvnCommandBufferClearBuffer(NVNcommandBuffer *, NVNbufferAddress, size_t, uint32_t): PLAINS "ilii" at
+// cmdbuf.c:282.  r0 is the command buffer; the address is r2:r3; size and value are stack words 0 and 1.
+// The reference rounds the size down to a multiple of four and writes that many bytes (exec.c:4915); this
+// build only probes that rounded range, logs a miss and writes nothing.
+HLE_FUNC("nvnCommandBufferClearBuffer", nvn_command_buffer_clear_buffer) {
+    uint32_t guest = ARG(0), size = STK(0), value = STK(1);
+    uint64_t address = ARG64(2);
+    uint64_t bytes = (uint64_t)(size & ~3u);
+
+    tally(FAM_CMDBUF);
+    if (!nvn_cb_live(guest)) {
+        nvn_cb_refuse(guest, "nvnCommandBufferClearBuffer: command buffer is not live");
+        RET(0u);
+        return;
+    }
+    if (bytes != 0u && (address == 0u || !vertex_span_resolved(address, bytes)) && NVN_ONCE())
+        nvn_cb_span_note(true, "nvnCommandBufferClearBuffer(address/size)");
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferClearBuffer(%08x, address %016llx, size %u, value %#x): validated; protocol "
+            "no-op; this build has no NVN renderer (nothing is cleared)\n", (unsigned)guest,
+            (unsigned long long)address, (unsigned)size, (unsigned)value);
+    RET(0u);
+}
+
+// The three ClearTexture forms are NVN(...) with no signature string at cmdbuf.c:279-281 (clear_texture at
+// 269-278): (cmd, texture, view, region, color, mask) = r0..r3 and stack words 0 and 1.  The texture's +0
+// word and any present view (0x28 bytes)/region (24 bytes)/color (16 bytes) are only probed; a miss is
+// logged and ignored.  Nothing is cleared or written; kind is only the reference's float/int/uint selector.
+static void nvn_cb_clear_texture(const char *sym, uint32_t guest, uint32_t texture, uint32_t view,
+                                 uint32_t region, uint32_t color, uint32_t mask, uint32_t kind,
+                                 bool first) {
+    uint32_t tex_handle = 0u;
+
+    if (!nvn_cb_live(guest)) {
+        nvn_cb_refuse(guest, "ClearTexture: command buffer is not live");
+        return;
+    }
+    bool payload_ok = texture != 0u && guest_u32(texture, &tex_handle) &&
+                      (view == 0u || guest_span(view, NVN_TEXTUREVIEW_BYTES, MHGU_AOT_PERM_R)) &&
+                      (region == 0u || guest_span(region, NVN_COPY_REGION_BYTES, MHGU_AOT_PERM_R)) &&
+                      (color == 0u || guest_span(color, 16u, MHGU_AOT_PERM_R));
+    if (!payload_ok) nvn_cb_span_note(first, "ClearTexture(texture/view/region/color)");
+    if (first && payload_ok)
+        LOG("[nvn] %s(%08x, texture %08x, view %08x, region %08x, color %08x, mask %#x, kind %u): validated; "
+            "protocol no-op; this build has no NVN renderer (nothing is cleared)\n", sym, (unsigned)guest,
+            (unsigned)texture, (unsigned)view, (unsigned)region, (unsigned)color, (unsigned)mask,
+            (unsigned)kind);
+}
+
+HLE_FUNC("nvnCommandBufferClearTexture", nvn_command_buffer_clear_texture) {
+    tally(FAM_CMDBUF);
+    nvn_cb_clear_texture("nvnCommandBufferClearTexture", ARG(0), ARG(1), ARG(2), ARG(3), STK(0), STK(1), 0u,
+                         NVN_ONCE());
+    RET(0u);
+}
+
+HLE_FUNC("nvnCommandBufferClearTexturei", nvn_command_buffer_clear_texturei) {
+    tally(FAM_CMDBUF);
+    nvn_cb_clear_texture("nvnCommandBufferClearTexturei", ARG(0), ARG(1), ARG(2), ARG(3), STK(0), STK(1), 1u,
+                         NVN_ONCE());
+    RET(0u);
+}
+
+HLE_FUNC("nvnCommandBufferClearTextureui", nvn_command_buffer_clear_textureui) {
+    tally(FAM_CMDBUF);
+    nvn_cb_clear_texture("nvnCommandBufferClearTextureui", ARG(0), ARG(1), ARG(2), ARG(3), STK(0), STK(1), 2u,
+                         NVN_ONCE());
+    RET(0u);
+}
+
+// void nvnCommandBufferUpdateUniformBuffer(NVNcommandBuffer *, NVNbufferAddress, size_t, size_t, size_t,
+// const void *): NVNS "iliiii" at cmdbuf.c:367, whose comment at 366 names (cmd, buffer address, buffer size,
+// update offset, update size, data).  r0 is the command buffer; the 64-bit address is r2:r3; stack words 0..3
+// are buffer size, offset, update size and data pointer.  These checks are advisory only: an out-of-range
+// update and any unreadable data/destination span are logged and ignored, because nothing is copied (the
+// data is already in guest CPU memory, and the GXM path is the only renderer).
+HLE_FUNC("nvnCommandBufferUpdateUniformBuffer", nvn_command_buffer_update_uniform_buffer) {
+    uint32_t guest = ARG(0);
+    uint64_t address = ARG64(2);
+    uint32_t buffer_size = STK(0);
+    uint64_t offset = (uint64_t)STK(1);
+    uint64_t update_size = (uint64_t)STK(2);
+    uint32_t data = STK(3);
+
+    tally(FAM_CMDBUF);
+    if (!nvn_cb_live(guest)) {
+        nvn_cb_refuse(guest, "nvnCommandBufferUpdateUniformBuffer: command buffer is not live");
+        RET(0u);
+        return;
+    }
+    bool range_ok = offset + update_size <= (uint64_t)buffer_size;
+    bool payload_ok = update_size == 0u ||
+                      ((data != 0u && vertex_span_resolved(data, update_size)) &&
+                       address <= (uint64_t)UINT32_MAX && offset <= (uint64_t)UINT32_MAX &&
+                       address + offset <= (uint64_t)UINT32_MAX &&
+                       vertex_span_resolved(address + offset, update_size));
+
+    if (!range_ok && NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferUpdateUniformBuffer(range outside declared buffer): ignored because this "
+            "build executes no NVN command\n");
+    if (!payload_ok && NVN_ONCE())
+        nvn_cb_span_note(true, "nvnCommandBufferUpdateUniformBuffer(data/buffer span)");
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferUpdateUniformBuffer(%08x, address %016llx, buffer size %u, offset %llu, "
+            "update size %llu, data %08x): validated; protocol no-op; this build has no NVN renderer (nothing "
+            "is uploaded)\n", (unsigned)guest, (unsigned long long)address, (unsigned)buffer_size,
+            (unsigned long long)offset, (unsigned long long)update_size, (unsigned)data);
+    RET(0u);
+}
+
+// ---- draws and dispatches: counted, never submitted ------------------------------------------------------
+// The five draw forms count in FAM_DRAW at nvn_draw_note's rate (first call and every 1000th).  The indexed
+// forms use the reference's own size rule (exec.c:4285: type 0 -> 1 byte, type 1 -> 2 bytes, anything else
+// -> 4 bytes) to probe the index-buffer span; a miss is logged and ignored.  The indirect forms and the two
+// dispatches have no executor in the reference at all (exec.c has no CMD_DRAW_*_INDIRECT or
+// CMD_DISPATCH_INDIRECT case), so only a conservative leading prefix of the block is probed and nothing is
+// decoded: 16 bytes for an indirect draw (the first four u32 fields common to both NVN indirect blocks) and
+// 12 bytes for a compute dispatch indirect (its three group counts).  Only a negative count/first/
+// instanceCount is fatal (class (b): NVN's int draw inputs cannot represent it; cmdbuf.c:295/300/304).
+
+// void nvnCommandBufferDrawElementsBaseVertex(NVNcommandBuffer *, NVNdrawPrimitives, NVNindexType, int,
+// NVNbufferAddress, int): NVNS "iiiili" at cmdbuf.c:300.  r0..r3 are cmd/mode/type/count; the 64-bit index
+// buffer address is stack words 0:1; baseVertex is stack word 2.  The reference's draw reads
+// st.x[0]=mode, x[1]=type, x[2]=count, x[3]=index buffer, x[4]=baseVertex (exec.c:4276-4290).  A negative
+// count is fatal; an unreadable index-buffer span is only logged and ignored.
+HLE_FUNC("nvnCommandBufferDrawElementsBaseVertex", nvn_command_buffer_draw_elements_base_vertex) {
+    uint32_t guest = ARG(0), mode = ARG(1), type = ARG(2);
+    int32_t count = (int32_t)ARG(3);
+    uint64_t index_buffer = ((uint64_t)STK(1) << 32) | STK(0);
+    int32_t base_vertex = (int32_t)STK(2);
+    uint32_t isz = type == 0u ? 1u : type == 1u ? 2u : 4u;  // reference exec.c:4285
+    uint32_t n = tally(FAM_DRAW);
+
+    if (!nvn_cb_live(guest)) {
+        nvn_cb_refuse(guest, "nvnCommandBufferDrawElementsBaseVertex: command buffer is not live");
+        RET(0u);
+        return;
+    }
+    if (count < 0) {
+        nvn_cb_refuse(guest, "nvnCommandBufferDrawElementsBaseVertex: count is negative");
+        RET(0u);
+        return;
+    }
+    {
+        bool index_ok = count == 0 ||
+                        (index_buffer != 0u &&
+                         vertex_span_resolved(index_buffer, (uint64_t)(uint32_t)count * isz));
+        if (!index_ok)
+            nvn_cb_span_note(NVN_ONCE(), "nvnCommandBufferDrawElementsBaseVertex(index buffer)");
+        if (index_ok && nvn_cb_draw_log(n))
+            LOG("[nvn] draw %u DrawElementsBaseVertex(%08x, mode %u, type %u, count %d, index buffer "
+                "%016llx, base vertex %d): protocol no-op; this build has no NVN renderer\n", (unsigned)n,
+                (unsigned)guest, (unsigned)mode, (unsigned)type, (int)count,
+                (unsigned long long)index_buffer, (int)base_vertex);
+    }
+    RET(0u);
+}
+
+// void nvnCommandBufferDrawArraysInstanced(NVNcommandBuffer *, NVNdrawPrimitives, int, int, int, int): NVN
+// (all 32-bit) at cmdbuf.c:295; r0..r3 are cmd/mode/first/count and stack words 0 and 1 are baseInstance and
+// instanceCount (the reference comment there names mode, first, count, baseInst, n).  Negative first, count
+// or instanceCount is fatal (class (b)); there is no payload span in this form.
+HLE_FUNC("nvnCommandBufferDrawArraysInstanced", nvn_command_buffer_draw_arrays_instanced) {
+    uint32_t guest = ARG(0), mode = ARG(1);
+    int32_t first = (int32_t)ARG(2), count = (int32_t)ARG(3), base_instance = (int32_t)STK(0);
+    int32_t instance_count = (int32_t)STK(1);
+    uint32_t n = tally(FAM_DRAW);
+
+    if (!nvn_cb_live(guest)) {
+        nvn_cb_refuse(guest, "nvnCommandBufferDrawArraysInstanced: command buffer is not live");
+        RET(0u);
+        return;
+    }
+    if (first < 0 || count < 0 || instance_count < 0) {
+        nvn_cb_refuse(guest, "nvnCommandBufferDrawArraysInstanced: first/count/instance count is negative");
+        RET(0u);
+        return;
+    }
+    if (nvn_cb_draw_log(n))
+        LOG("[nvn] draw %u DrawArraysInstanced(%08x, mode %u, first %d, count %d, base instance %d, "
+            "instances %d): protocol no-op; this build has no NVN renderer\n", (unsigned)n, (unsigned)guest,
+            (unsigned)mode, (int)first, (int)count, (int)base_instance, (int)instance_count);
+    RET(0u);
+}
+
+// void nvnCommandBufferDrawElementsInstanced(NVNcommandBuffer *, NVNdrawPrimitives, NVNindexType, int,
+// NVNbufferAddress, int, int, int): PLAINS "iiiiliii" at cmdbuf.c:304.  r0..r3 are cmd/mode/type/count; the
+// index buffer is stack words 0:1; baseVertex, baseInstance and instanceCount are stack words 2, 3 and 4.
+HLE_FUNC("nvnCommandBufferDrawElementsInstanced", nvn_command_buffer_draw_elements_instanced) {
+    uint32_t guest = ARG(0), mode = ARG(1), type = ARG(2);
+    int32_t count = (int32_t)ARG(3);
+    uint64_t index_buffer = ((uint64_t)STK(1) << 32) | STK(0);
+    int32_t base_vertex = (int32_t)STK(2), base_instance = (int32_t)STK(3);
+    int32_t instance_count = (int32_t)STK(4);
+    uint32_t isz = type == 0u ? 1u : type == 1u ? 2u : 4u;  // reference exec.c:4285
+    uint32_t n = tally(FAM_DRAW);
+
+    if (!nvn_cb_live(guest)) {
+        nvn_cb_refuse(guest, "nvnCommandBufferDrawElementsInstanced: command buffer is not live");
+        RET(0u);
+        return;
+    }
+    if (count < 0 || instance_count < 0) {
+        nvn_cb_refuse(guest, "nvnCommandBufferDrawElementsInstanced: count/instance count is negative");
+        RET(0u);
+        return;
+    }
+    {
+        bool index_ok = count == 0 ||
+                        (index_buffer != 0u &&
+                         vertex_span_resolved(index_buffer, (uint64_t)(uint32_t)count * isz));
+        if (!index_ok)
+            nvn_cb_span_note(NVN_ONCE(), "nvnCommandBufferDrawElementsInstanced(index buffer)");
+        if (index_ok && nvn_cb_draw_log(n))
+            LOG("[nvn] draw %u DrawElementsInstanced(%08x, mode %u, type %u, count %d, index buffer "
+                "%016llx, base vertex %d, base instance %d, instances %d): protocol no-op; this build has "
+                "no NVN renderer\n", (unsigned)n, (unsigned)guest, (unsigned)mode, (unsigned)type, (int)count,
+                (unsigned long long)index_buffer, (int)base_vertex, (int)base_instance, (int)instance_count);
+    }
+    RET(0u);
+}
+
+// void nvnCommandBufferDrawArraysIndirect(NVNcommandBuffer *, NVNdrawPrimitives, const void *): PLAINS "iil"
+// at cmdbuf.c:305; r0/r1 are cmd/mode and the 64-bit indirect address is r2:r3.  No executor case exists in
+// the reference, so the 16-byte four-u32 prefix is only probed; a miss is logged and ignored.
+HLE_FUNC("nvnCommandBufferDrawArraysIndirect", nvn_command_buffer_draw_arrays_indirect) {
+    uint32_t guest = ARG(0), mode = ARG(1);
+    uint64_t indirect = ARG64(2);
+    uint32_t n = tally(FAM_DRAW);
+
+    if (!nvn_cb_live(guest)) {
+        nvn_cb_refuse(guest, "nvnCommandBufferDrawArraysIndirect: command buffer is not live");
+        RET(0u);
+        return;
+    }
+    bool indirect_ok = indirect != 0u && vertex_span_resolved(indirect, 16u);
+
+    if (!indirect_ok) nvn_cb_span_note(NVN_ONCE(), "nvnCommandBufferDrawArraysIndirect(indirect block)");
+    if (indirect_ok && nvn_cb_draw_log(n))
+        LOG("[nvn] draw %u DrawArraysIndirect(%08x, mode %u, indirect %016llx): protocol no-op; this build has "
+            "no NVN renderer\n", (unsigned)n, (unsigned)guest, (unsigned)mode,
+            (unsigned long long)indirect);
+    RET(0u);
+}
+
+// void nvnCommandBufferDrawElementsIndirect(NVNcommandBuffer *, NVNdrawPrimitives, NVNindexType,
+// NVNbufferAddress, const void *): PLAINS "iiill" at cmdbuf.c:306.  r0..r2 are cmd/mode/type; the 64-bit
+// index buffer is stack words 0:1 and the 64-bit indirect address is stack words 2:3.  The index count lives
+// in the undecoded indirect block, so the index buffer is only probed as a 4-byte word, and the indirect
+// block is only probed for its 16-byte four-u32 prefix (no executor case in the reference); a miss is
+// logged and ignored.
+HLE_FUNC("nvnCommandBufferDrawElementsIndirect", nvn_command_buffer_draw_elements_indirect) {
+    uint32_t guest = ARG(0), mode = ARG(1), type = ARG(2);
+    uint64_t index_buffer = ((uint64_t)STK(1) << 32) | STK(0);
+    uint64_t indirect = ((uint64_t)STK(3) << 32) | STK(2);
+    uint32_t n = tally(FAM_DRAW);
+
+    if (!nvn_cb_live(guest)) {
+        nvn_cb_refuse(guest, "nvnCommandBufferDrawElementsIndirect: command buffer is not live");
+        RET(0u);
+        return;
+    }
+    bool pointers_ok = index_buffer != 0u && vertex_span_resolved(index_buffer, 4u) &&
+                       indirect != 0u && vertex_span_resolved(indirect, 16u);
+
+    if (!pointers_ok)
+        nvn_cb_span_note(NVN_ONCE(), "nvnCommandBufferDrawElementsIndirect(index/indirect)");
+    if (pointers_ok && nvn_cb_draw_log(n))
+        LOG("[nvn] draw %u DrawElementsIndirect(%08x, mode %u, type %u, index buffer %016llx, indirect "
+            "%016llx): protocol no-op; this build has no NVN renderer\n", (unsigned)n, (unsigned)guest,
+            (unsigned)mode, (unsigned)type, (unsigned long long)index_buffer,
+            (unsigned long long)indirect);
+    RET(0u);
+}
+
+// void nvnCommandBufferDispatchCompute(NVNcommandBuffer *, int, int, int): PLAIN at cmdbuf.c:311; r0..r3
+// are cmd and the three group counts.  There is no compute hardware path in this build, so the counts are
+// validated as plain words and counted in FAM_CMDBUF (a dispatch is a command-buffer command, not a draw;
+// counting it in FAM_DRAW would inflate nvn_report's "draw(s) seen" line).
+HLE_FUNC("nvnCommandBufferDispatchCompute", nvn_command_buffer_dispatch_compute) {
+    uint32_t guest = ARG(0), groups_x = ARG(1), groups_y = ARG(2), groups_z = ARG(3);
+
+    tally(FAM_CMDBUF);
+    if (!nvn_cb_live(guest)) {
+        nvn_cb_refuse(guest, "nvnCommandBufferDispatchCompute: command buffer is not live");
+        RET(0u);
+        return;
+    }
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferDispatchCompute(%08x, groups %u x %u x %u): validated; protocol no-op; "
+            "this build has no NVN renderer\n", (unsigned)guest, (unsigned)groups_x, (unsigned)groups_y,
+            (unsigned)groups_z);
+    RET(0u);
+}
+
+// void nvnCommandBufferDispatchComputeIndirect(NVNcommandBuffer *, const void *): PLAINS "il" at
+// cmdbuf.c:312; r0 is cmd and the 64-bit indirect address is r2:r3.  No executor case exists in the
+// reference; only the 12-byte three-group-count block is probed; a miss is logged and ignored.
+HLE_FUNC("nvnCommandBufferDispatchComputeIndirect", nvn_command_buffer_dispatch_compute_indirect) {
+    uint32_t guest = ARG(0);
+    uint64_t indirect = ARG64(2);
+
+    tally(FAM_CMDBUF);
+    if (!nvn_cb_live(guest)) {
+        nvn_cb_refuse(guest, "nvnCommandBufferDispatchComputeIndirect: command buffer is not live");
+        RET(0u);
+        return;
+    }
+    if (indirect == 0u || !vertex_span_resolved(indirect, 12u))
+        nvn_cb_span_note(NVN_ONCE(), "nvnCommandBufferDispatchComputeIndirect(indirect block)");
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferDispatchComputeIndirect(%08x, indirect %016llx): validated; protocol "
+            "no-op; this build has no NVN renderer\n", (unsigned)guest, (unsigned long long)indirect);
+    RET(0u);
+}
+
+// ---- synchronization commands: protocol no-ops that do not fake GPU completion ----------------------------
+// None of these touches the SceEventFlag-backed state of NvnSync, its signal_revision/proof fields, or the
+// queue/window bookkeeping: nvnSyncWait's live event-flag proof and nvnWindowAcquireTexture's existing
+// validation path are exactly as before.  A command-buffer fence/event is a GPU-list operation, this build
+// records no list and has no GPU fence, so marking a sync signalled here (or writing a made-up value into a
+// guest event) would claim completion that never happened.
+
+// void nvnCommandBufferFenceSync(NVNcommandBuffer *, NVNsync *, NVNsyncCondition, int): NVN (all 32-bit) at
+// cmdbuf.c:370; sync/condition/fence value are r1/r2/r3.  The reference's executor gives the sync its
+// sequence once the list has run (exec.c:4921-4923, nvn_sync_set_seq); no fence exists here, so this entry
+// writes no seq, no signal_revision and no guest word -- a made-up handle or value would falsely claim GPU
+// completion.  A non-null sync object is only probed for a readable +0 word; a miss is logged and ignored.
+HLE_FUNC("nvnCommandBufferFenceSync", nvn_command_buffer_fence_sync) {
+    uint32_t guest = ARG(0), sync = ARG(1), condition = ARG(2), value = ARG(3), sync_handle = 0u;
+
+    tally(FAM_CMDBUF);
+    if (!nvn_cb_live(guest)) {
+        nvn_cb_refuse(guest, "nvnCommandBufferFenceSync: command buffer is not live");
+        RET(0u);
+        return;
+    }
+    if (sync != 0u && !guest_u32(sync, &sync_handle))
+        nvn_cb_span_note(NVN_ONCE(), "nvnCommandBufferFenceSync(sync)");
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferFenceSync(%08x, sync %08x, condition %u, value %d): validated; protocol "
+            "no-op; this build has no NVN renderer (no fence is marked satisfied)\n", (unsigned)guest,
+            (unsigned)sync, (unsigned)condition, (int)value);
+    RET(0u);
+}
+
+// void nvnCommandBufferWaitSync(NVNcommandBuffer *, NVNsync *): PLAIN at cmdbuf.c:371; sync is r1.  The
+// reference records the call but the executor does not wait on a CPU event; this entry likewise does not
+// poll or set any SceEventFlag and leaves NvnSync's own event-flag semantics untouched.  The sync object is
+// only probed; a miss is logged and ignored.
+HLE_FUNC("nvnCommandBufferWaitSync", nvn_command_buffer_wait_sync) {
+    uint32_t guest = ARG(0), sync = ARG(1), sync_handle = 0u;
+
+    tally(FAM_CMDBUF);
+    if (!nvn_cb_live(guest)) {
+        nvn_cb_refuse(guest, "nvnCommandBufferWaitSync: command buffer is not live");
+        RET(0u);
+        return;
+    }
+    if (sync != 0u && !guest_u32(sync, &sync_handle))
+        nvn_cb_span_note(NVN_ONCE(), "nvnCommandBufferWaitSync(sync)");
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferWaitSync(%08x, sync %08x): validated; protocol no-op; this build has no "
+            "NVN renderer\n", (unsigned)guest, (unsigned)sync);
+    RET(0u);
+}
+
+// void nvnCommandBufferBarrier(NVNcommandBuffer *, ...): PLAIN at cmdbuf.c:372, which records the raw
+// argument words and names none of them; this entry reads only the command buffer and executes no memory or
+// cache barrier.
+HLE_FUNC("nvnCommandBufferBarrier", nvn_command_buffer_barrier) {
+    uint32_t guest = ARG(0);
+
+    tally(FAM_CMDBUF);
+    if (!nvn_cb_live(guest)) {
+        nvn_cb_refuse(guest, "nvnCommandBufferBarrier: command buffer is not live");
+        RET(0u);
+        return;
+    }
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferBarrier(%08x): validated; protocol no-op; this build has no NVN renderer\n",
+            (unsigned)guest);
+    RET(0u);
+}
+
+// void nvnCommandBufferSignalEvent(NVNcommandBuffer *, NVNevent *, NVNeventSignalMode, uint32_t): PLAIN at
+// cmdbuf.c:373; event/mode/value are r1/r2/r3.  NVNevent itself has no implementation in this build (its
+// Initialize is still one of the unbound non-command-buffer names), so nothing is written to a guest event
+// and no SceEventFlag or NvnSync state is touched.  A non-null event object is only probed; a miss is logged
+// and ignored.
+HLE_FUNC("nvnCommandBufferSignalEvent", nvn_command_buffer_signal_event) {
+    uint32_t guest = ARG(0), event = ARG(1), mode = ARG(2), value = ARG(3), event_handle = 0u;
+
+    tally(FAM_CMDBUF);
+    if (!nvn_cb_live(guest)) {
+        nvn_cb_refuse(guest, "nvnCommandBufferSignalEvent: command buffer is not live");
+        RET(0u);
+        return;
+    }
+    if (event != 0u && !guest_u32(event, &event_handle))
+        nvn_cb_span_note(NVN_ONCE(), "nvnCommandBufferSignalEvent(event)");
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferSignalEvent(%08x, event %08x, mode %u, value %u): validated; protocol "
+            "no-op; this build has no NVN renderer (no event is signalled)\n", (unsigned)guest,
+            (unsigned)event, (unsigned)mode, (unsigned)value);
+    RET(0u);
+}
+
+// void nvnCommandBufferWaitEvent(NVNcommandBuffer *, NVNevent *, NVNeventWaitMode, uint32_t): PLAIN at
+// cmdbuf.c:374; event/mode/value are r1/r2/r3.  As with SignalEvent, no guest event and no SceEventFlag is
+// read or waited on; NvnSync's own event-flag semantics and the window acquire path are unaffected.  The
+// event object is only probed; a miss is logged and ignored.
+HLE_FUNC("nvnCommandBufferWaitEvent", nvn_command_buffer_wait_event) {
+    uint32_t guest = ARG(0), event = ARG(1), mode = ARG(2), value = ARG(3), event_handle = 0u;
+
+    tally(FAM_CMDBUF);
+    if (!nvn_cb_live(guest)) {
+        nvn_cb_refuse(guest, "nvnCommandBufferWaitEvent: command buffer is not live");
+        RET(0u);
+        return;
+    }
+    if (event != 0u && !guest_u32(event, &event_handle))
+        nvn_cb_span_note(NVN_ONCE(), "nvnCommandBufferWaitEvent(event)");
+    if (NVN_ONCE())
+        LOG("[nvn] nvnCommandBufferWaitEvent(%08x, event %08x, mode %u, value %u): validated; protocol "
+            "no-op; this build has no NVN renderer (nothing is waited on)\n", (unsigned)guest,
+            (unsigned)event, (unsigned)mode, (unsigned)value);
     RET(0u);
 }
 
