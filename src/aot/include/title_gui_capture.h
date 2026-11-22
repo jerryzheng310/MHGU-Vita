@@ -43,13 +43,46 @@
  * recorded-snapshot, GUI or texture association and does not claim a match.  It is not by
  * itself GUI success or a GPU draw.
  *
+ * Consumed NVN state.  At the exact 0xdc0150 nvnCommandBufferDrawArrays entry, nvn.c copies
+ * the live, guest-identity-checked NvnCmdBuf protocol state into the typed TitleGuiLiveState
+ * under g_lock: the current bound program's validated guest pointer, recording and
+ * recording_failed, the active attribute count plus all 16 raw packed attribute words, the
+ * active stream count plus the four raw stride/divisor pairs this GUI path binds, and the
+ * full 64-bit vertex-buffer address/size plus the bind-resolved flag of those four streams.
+ * It also resolves the exact stream-0 source chain command+0x10 -> geometry[0] ->
+ * bufferRecord+0x20, reads that NVNbuffer guest object's handle word, and, under g_lock,
+ * looks it up with buf_of and requires its guest identity to match; only the guest pointers
+ * and the checked NvnBuffer.address/size are copied, never a host pointer or opaque handle.
+ * No NvnCmdBuf host address, table pointer or handle enters the struct.  The observer is
+ * called after the lock is released; a state that cannot be read is reported with
+ * state.valid = 0 and the issue candidate is still emitted.  These flags are live protocol
+ * observations, not device acceptance.
+ *
  * Texture 2D side.  title_gui_capture_texture2d() is valid only while the issue sink is
  * borrowing the exact TitleGuiIssue pointer it received.  It re-reads that command, follows
  * the live original record/program and root SPK metadata, accepts only the four reviewed
  * GUI Texture 2D variants, and copies their original constant-buffer values into the
- * caller's own TitleGuiTexture2D.  A rejected call leaves the output untouched.  It does
- * not write guest memory, install a hook, create GXM/NVN objects, translate a draw, or
- * claim that a live NVN shader bind or GPU draw was verified.
+ * caller's own TitleGuiTexture2D.  Before publishing, it also requires the exact original
+ * source table: [program+0x38] wrapper, and 0xdc17cc adds 8 to that address, so the
+ * NVNprogram argument the original passes at 0xdc17d4 is wrapper+8; it must equal the
+ * state's program.  The guest word at wrapper+8 itself is the opaque HLE handle, not an
+ * identity.  [program+0x3c] live IA table at +0 (16 raw attribute words) and +0x40 (4 raw
+ * stride/divisor pairs) must equal the copied NVN state exactly; stream 0 must be stride 24 /
+ * divisor 0 and streams 1..3 must be idle.  The original geometry record command+0x10 must
+ * still be the same guest pointer the state resolved at the draw, and must still name the
+ * same first-stream buffer record; its stride byte must be 24, its +0x20 must still be the
+ * same NVNbuffer guest pointer, [record+0x14] must not exceed that live buffer's checked
+ * size, the checked NvnBuffer.address plus [geom+0x14] must equal the captured stream-0
+ * BindVertexBuffer address exactly in u64 with no overflow, and [record+0x14] minus
+ * [geom+0x14] must equal the captured stream-0 BindVertexBuffer length.  A same-size bind
+ * alone is not accepted.  The last binding-record descriptor
+ * (0xdc1f9c..0xdc21f0) supplies the actual low/sampler record slots; the low record's vptr
+ * must be 0x19914a8, and [low+0x34] / [sampler+0x30] are copied unmodified.  A rejected call
+ * leaves the output untouched.  It does not write guest memory, install a hook, create
+ * GXM/NVN objects, translate a draw, infer a GXM sampler, unpack a colour, or claim that a
+ * live NVN shader bind or GPU draw was verified.  title_gui_capture_quad_sources() applies
+ * the same borrow/variant/source proof but returns only TitleGuiConsumedSource, without
+ * reading the constant buffers.
  */
 #ifndef MHGU_VITA_TITLE_GUI_CAPTURE_H
 #define MHGU_VITA_TITLE_GUI_CAPTURE_H
@@ -60,6 +93,11 @@
 /* The original command body is allocated as 0x20 bytes; only the reviewed first 0x1c bytes
  * are read and checked, because the command ABI ends at command+0x18. */
 #define TITLE_GUI_COMMAND_WORDS 7u
+
+/* The original GUI path binds exactly 16 packed attribute words and 4 vertex streams; only
+ * those reviewed bounds are carried here. */
+#define TITLE_GUI_ATTRIB_COUNT 16u
+#define TITLE_GUI_STREAM_COUNT 4u
 
 /* The original 24-byte GUI vertex: x/y/z, packed colour, u/v.  packed_color and the float
  * bit patterns are copied verbatim. */
@@ -106,6 +144,37 @@ typedef struct TitleGuiSnapshot {
     uint32_t sequence;       /* +1 per published snapshot (wraps modulo 2^32) */
 } TitleGuiSnapshot;
 
+/* Value-only live NVN command-buffer state copied under g_lock at the exact 0xdc0150 draw.
+ * `valid` is 1 only when the same guest command buffer was still live and not finalize
+ * pending; when it is 0 every other field is zero and the issue remains only a candidate.
+ * `attrib_words` is live only in [0, attrib_count); `stream_*`, `vb_address`, `vb_size` and
+ * `vb_resolved` cover streams 0..3 only, matching the reviewed four-stream GUI bind.  The
+ * vb_geometry/vb_record/vb_source/vb_base/vb_source_size source receipt covers stream 0. */
+typedef struct TitleGuiLiveState {
+    uint32_t valid;
+    uint32_t program;          /* validated cb->program guest pointer (the original's
+                                * wrapper+8), 0 if unavailable */
+    uint32_t recording;        /* cb->recording at the draw, raw 0/1 */
+    uint32_t recording_failed; /* cb->recording_failed at the draw, raw 0/1 */
+    uint32_t attrib_count;     /* 0..16; 16 is the reviewed GUI bind */
+    uint32_t attrib_words[TITLE_GUI_ATTRIB_COUNT];
+    uint32_t stream_count;     /* 0..16; 4 is the reviewed GUI bind */
+    uint32_t stream_stride[TITLE_GUI_STREAM_COUNT];
+    uint32_t stream_divisor[TITLE_GUI_STREAM_COUNT];
+    uint64_t vb_address[TITLE_GUI_STREAM_COUNT]; /* complete BindVertexBuffer address */
+    uint64_t vb_size[TITLE_GUI_STREAM_COUNT];    /* complete BindVertexBuffer size */
+    uint32_t vb_resolved[TITLE_GUI_STREAM_COUNT]; /* full span was readable at bind */
+    /* Stream-0 source identity resolved from the same draw's command+0x10 -> geometry[0]
+     * -> bufferRecord+0x20 chain.  vb_geometry, vb_record and vb_source are raw guest
+     * pointers; vb_base/vb_source_size are the matching live NvnBuffer.address/size read
+     * under g_lock.  No NvnBuffer host pointer or opaque handle is copied. */
+    uint32_t vb_geometry;      /* [command+0x10], the geometry record at the draw */
+    uint32_t vb_record;        /* [vb_geometry+0], the first-stream buffer record */
+    uint32_t vb_source;        /* [vb_record+0x20], the NVNbuffer guest pointer */
+    uint64_t vb_base;          /* checked NvnBuffer.address at the draw */
+    uint64_t vb_source_size;   /* checked NvnBuffer.size at the draw */
+} TitleGuiLiveState;
+
 /* A consumer-side candidate observation of the original draw command.  It is emitted on the
  * consuming host thread from the reviewed LR only; it is not matched to a snapshot and is
  * not evidence of GUI success or a GPU draw. */
@@ -120,6 +189,7 @@ typedef struct TitleGuiIssue {
     uint32_t serial_low;     /* command word 0 bits 0..14 */
     uint32_t queue_begin;    /* [renderer+0x43bb10+slot*4], original one-frame queue base */
     uint32_t queue_end;      /* queue_begin + item_count*8, computed in u64; nonempty */
+    TitleGuiLiveState state; /* copied under g_lock at nvnCommandBufferDrawArrays; never a pointer */
     uint32_t sequence;       /* +1 per emitted issue (wraps modulo 2^32) */
 } TitleGuiIssue;
 
@@ -129,9 +199,44 @@ typedef struct TitleGuiIssue {
 #define TITLE_GUI_UV_WRAP 1u
 #define TITLE_GUI_UV_CLAMP 2u
 
+/* The immutable original source receipt for one consumed GUI quad.  Every field is a raw
+ * guest value or a checked copy: no host pointer, NvnCmdBuf address, GXM sampler or colour
+ * unpack is present.  It is produced only from the exact borrowed TitleGuiIssue and the
+ * live original record/IA/geometry chain; failure leaves it untouched. */
+typedef struct TitleGuiConsumedSource {
+    uint32_t program_index;    /* reviewed SPK index: 3688, 2952, 2550 or 4035 */
+    uint32_t wrapper;          /* [spk_program+0x38], live original wrapper */
+    uint32_t nvn_program;      /* wrapper+8, must equal issue->state.program */
+    uint32_t ia;               /* [spk_program+0x3c], live original IA table */
+    uint32_t attrib_count;     /* exactly 16 */
+    uint32_t attrib_words[TITLE_GUI_ATTRIB_COUNT]; /* raw IA+0 words */
+    uint32_t stream_count;     /* exactly 4 */
+    uint32_t stream_stride[TITLE_GUI_STREAM_COUNT]; /* raw IA+0x40 pairs */
+    uint32_t stream_divisor[TITLE_GUI_STREAM_COUNT];
+    uint64_t stream0_address;  /* captured BindVertexBuffer address at the original draw */
+    uint64_t stream0_size;     /* [buffer_record+0x14] - [geom+0x14], equals the captured size */
+    uint32_t stream0_resolved; /* captured bind-resolved flag */
+    uint32_t geom;             /* command+0x10 original geometry record */
+    uint32_t buffer_record;    /* [geom+0], first-stream owner; must equal state.vb_record */
+    uint32_t geom_stride;      /* byte geom+0x10, exactly 24 */
+    uint32_t geom_offset;      /* [geom+0x14] */
+    uint32_t buffer_size;      /* [buffer_record+0x14] */
+    uint32_t buffer_source;    /* [buffer_record+0x20], nonzero; must equal state.vb_source */
+    uint32_t record;           /* [command+0xc], actual SPK binding record */
+    uint32_t texture_group_word; /* last descriptor w0: low index / sampler index */
+    uint32_t low_index;        /* texture_group_word >> 16, checked < program+0x44 */
+    uint32_t sampler_index;    /* (texture_group_word >> 6) & 1023, checked < +0x44 */
+    uint32_t low_record;       /* [record+0xc+4*low_index], actual binding slot */
+    uint32_t sampler_record;   /* [record+0xc+4*sampler_index], actual binding slot */
+    uint32_t low_id;           /* [low_record+0x34], unmodified */
+    uint32_t sampler_id;       /* [sampler_record+0x30], unmodified */
+    TitleGuiVertex vertices[4]; /* exact 96 bytes at stream0_address; no unpacking */
+} TitleGuiConsumedSource;
+
 /* An owned, value-only copy of the original GUI Texture 2D constants.  It is produced only
  * by title_gui_capture_texture2d() from the exact live issue; it is not a draw, a GPU
- * binding, or a texture record. */
+ * binding, or a texture record.  The uniform fields keep their original meaning; `source`
+ * is the separately proven immutable source receipt for the same issue. */
 typedef struct TitleGuiTexture2D {
     uint32_t program_id;    /* reviewed SPK program index: 3688, 2952, 2550 or 4035 */
     uint32_t uv_mode;       /* TITLE_GUI_UV_BASIC / WRAP / CLAMP */
@@ -142,6 +247,7 @@ typedef struct TitleGuiTexture2D {
     float uv_rect[4];       /* CBGUICoord +0x0,+0x4,+0x8,+0xc: lo_u,lo_v,hi_u,hi_v */
     float scale[4];         /* CBGUIColor fGUIColorScale; unity when no colour variant */
     float ambient[4];       /* CBGUIColor fGUIAmbientColor; zero when no colour variant */
+    TitleGuiConsumedSource source; /* raw consumed IA/geometry/low/sampler/vertex receipt */
 } TitleGuiTexture2D;
 
 /* Called on the original submit's host thread, after the original returned.  Must not write
@@ -168,18 +274,30 @@ void title_gui_capture_set_issue_sink(TitleGuiIssueSink issue_sink);
 bool title_gui_capture_installed(void);
 
 /* Called only from the nvnCommandBufferDrawArrays HLE when its guest LR is exactly 0xdc0150.
- * Arguments are guest cmd buffer, mode, first, count and the original command pointer R11.
+ * Arguments are guest cmd buffer, mode, first, count, the original command pointer R11 and
+ * the value-only live state that nvn.c copied under g_lock (NULL/valid=0 when unavailable).
  * This function only reads guest memory and reports that candidate; it never matches it to a
  * snapshot, never writes guest memory and never changes the caller's return value or
- * counters. */
+ * counters.  A missing state does not suppress the candidate issue. */
 void title_gui_capture_observe_draw_arrays(uint32_t cmd_buffer, uint32_t mode, uint32_t first,
-                                           uint32_t count, uint32_t command);
+                                           uint32_t count, uint32_t command,
+                                           const TitleGuiLiveState *state);
 
 /* Called only synchronously from inside the issue sink, passing the exact TitleGuiIssue
  * pointer that sink received.  Rejects a copied or stale issue, an unknown key/program, a
- * non-reviewed NVN state, and every other original GUI path.  On success writes a complete
- * own-value copy to *out; on failure *out is untouched.  Never writes guest memory, never
- * retains a pointer after the sink returns, and is not a draw or GPU-bind claim. */
+ * non-reviewed NVN state, a non-recording/failed/stale command buffer, and every other
+ * original GUI path.  It also requires the live [program+0x38]/+0x3c source table, the
+ * command+0x10 geometry record and the last descriptor's low/sampler slots to match the
+ * copied state and the reviewed stream-0 layout.  On success writes a complete own-value
+ * copy (uniform fields plus the raw source sub-receipt) to *out; on failure *out is
+ * untouched.  Never writes guest memory, never retains a pointer after the sink returns,
+ * and is not a draw or GPU-bind claim. */
 bool title_gui_capture_texture2d(const TitleGuiIssue *issue, TitleGuiTexture2D *out);
+
+/* Same borrow and variant proof as title_gui_capture_texture2d(), but returns only the
+ * immutable source receipt.  It does not read the constant buffers, does not depend on the
+ * uniform values, and leaves *out untouched on every refusal.  It is optional: the same
+ * receipt is embedded in TitleGuiTexture2D.source. */
+bool title_gui_capture_quad_sources(const TitleGuiIssue *issue, TitleGuiConsumedSource *out);
 
 #endif /* MHGU_VITA_TITLE_GUI_CAPTURE_H */

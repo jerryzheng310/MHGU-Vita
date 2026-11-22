@@ -43,6 +43,42 @@
  * under the nvnCommandBufferDrawArrays name, and dc014c is its reviewed blx r7.  The issue is
  * only a candidate observation of that original call; it is not matched to a snapshot and is
  * not by itself GUI success or a GPU draw.
+ *
+ * Consumed state.  For that exact LR, nvn.c first reads the guest command-buffer handle and
+ * the command's stream-0 source chain (command+0x10 -> geometry[0] -> bufferRecord+0x20),
+ * then copies the live NvnCmdBuf protocol state under g_lock: recording/recording_failed,
+ * the bound program's guest pointer resolved by guest_u32(cb->program) -> prog_of(handle),
+ * .guest match and source_metadata_accepted (no program-table scan, no guest call), the
+ * attribute count and all 16 raw packed words, the stream count and the four raw
+ * stride/divisor pairs, the four full 64-bit BindVertexBuffer spans with their resolved
+ * flags, and the stream-0 geometry/record/source guest pointers plus the checked
+ * NvnBuffer.address/size.  No NvnCmdBuf/NvnBuffer host address, table pointer or opaque
+ * handle is copied.  The observer is called after the lock is released; an unavailable
+ * state is carried as valid=0 and still emits the candidate issue.  These values are
+ * protocol observations, not device acceptance.
+ *
+ * Source provenance.  title_gui_capture_texture2d() only accepts the four root variants and
+ * then compares the original source chain against that copied state.  At 0xdc17b8 the
+ * original loads [spk_program+0x38] (wrapper), and 0xdc17cc adds 8, so the NVNprogram
+ * argument passed at 0xdc17d4 is wrapper+8; the guest word at wrapper+8 is the opaque HLE
+ * handle and is not this identity.  [spk_program+0x3c] is the live IA table whose +0 16 raw
+ * words and +0x40 four raw stride/divisor pairs must equal the state exactly.  Stream 0 is
+ * pinned to stride 24 / divisor 0 and streams 1..3 to zero, so no other active geometry is
+ * inferred.  command+0x10 is the original geometry record: [geom+0] is the first-stream
+ * buffer record, geom+0x10 is its stride byte, and [geom+0x14] is its offset.  The
+ * geometry, record and [buffer_record+0x20] NVNbuffer guest pointers must all still match
+ * the state; [buffer_record+0x14] must fit the live NvnBuffer.size and its offset span must
+ * equal the captured stream-0 length, be at least the 96 consumed bytes, and not underflow.
+ * The live checked NvnBuffer.address + [geom+0x14] must be exactly the captured 64-bit
+ * BindVertexBuffer address (no overflow), not merely the same length.  The 96 bytes are
+ * copied from that captured address as four raw 24-byte TitleGuiVertex values; no colour is
+ * unpacked.  The last descriptor from 0xdc1f9c..0xdc21f0 supplies the actual binding slots:
+ * low index = w0>>16 and sampler index = (w0>>6)&1023, both must be less than program+0x44;
+ * [record+0xc+4*index] must be nonzero, the low record's vptr must be exactly 0x19914a8, and
+ * [low+0x34] / [sampler+0x30] are copied as unmodified id words.  A zero vertex record, a
+ * first/count mismatch, a non-recording or failed recording, a stale/finalized command
+ * buffer, an unknown format or any mismatch rejects the whole receipt rather than assuming
+ * equivalence.  No GXM sampler is inferred.
  */
 #include "title_gui_capture.h"
 
@@ -95,6 +131,25 @@
 #define TGC_META_KEY_POOL 0xC6760u
 #define TGC_PROGRAM_TABLE 0x4028u
 #define TGC_PROGRAM_STRIDE 0x48u
+
+/* Original SPK program source links and the consumed binding record.  [program+0x38] is the
+ * live wrapper; 0xdc17cc adds 8 to that address, so the NVNprogram passed to
+ * nvnCommandBufferBindProgram at 0xdc17d4 is wrapper+8 (its +0 word is the opaque HLE
+ * handle, not an identity).  [program+0x3c] is the live IA table read by 0xdc17dc/0xdc1808
+ * (16 attribute words at +0, four stride/divisor pairs at +0x40).  command+0x10 is the
+ * geometry record consumed by 0xdc0048..0xdc00ec.  The last binding-record descriptor's low
+ * index is w0>>16 and its sampler index is (w0>>6)&1023 (0xdc1f9c..0xdc21f0). */
+#define TGC_SPK_WRAPPER_OFF 0x38u
+#define TGC_SPK_IA_OFF 0x3Cu
+#define TGC_GEOM_BYTES 0x24u
+#define TGC_BUFFER_SIZE_OFF 0x14u
+#define TGC_BUFFER_SOURCE_OFF 0x20u
+#define TGC_QUAD_VERTEX_BYTES 96u
+#define TGC_LOW_VPTR 0x19914A8u
+#define TGC_LOW_ID_OFF 0x34u
+#define TGC_SAMPLER_ID_OFF 0x30u
+
+typedef char tgc_vertex_size[(sizeof(TitleGuiVertex) == 24u) ? 1 : -1];
 
 /* Exact instruction words checked before any hook is installed.  These are the original BLs
  * into the three entries plus the original BLX r7 at 0xdc014c; the two entry words are the
@@ -440,7 +495,8 @@ static void tgc_consumer_detour(Cpu *c) {
 }
 
 void title_gui_capture_observe_draw_arrays(uint32_t cmd_buffer, uint32_t mode, uint32_t first,
-                                           uint32_t count, uint32_t command) {
+                                           uint32_t count, uint32_t command,
+                                           const TitleGuiLiveState *state) {
     const TgcConsumer *scope;
     TitleGuiIssue issue;
     TitleGuiIssueSink sink;
@@ -465,7 +521,8 @@ void title_gui_capture_observe_draw_arrays(uint32_t cmd_buffer, uint32_t mode, u
     if (words[5] != 4u || words[6] != 0u) return;
 
     /* Independent original-semantic candidate: the queue interval is the original frame's
-     * sort input, not a match against a snapshot. */
+     * sort input, not a match against a snapshot.  state is a value copy; its valid flag is 0
+     * when nvn.c could not read the live command buffer, and the issue is still emitted. */
     memset(&issue, 0, sizeof issue);
     issue.renderer = scope->renderer;
     issue.cmd_buffer = cmd_buffer;
@@ -477,6 +534,7 @@ void title_gui_capture_observe_draw_arrays(uint32_t cmd_buffer, uint32_t mode, u
     issue.serial_low = words[0] & 0x7FFFu;
     issue.queue_begin = scope->queue_begin;
     issue.queue_end = scope->queue_end;
+    if (state != NULL) issue.state = *state;
     issue.sequence = atomic_fetch_add_explicit(&g_issue_sequence, 1u, memory_order_relaxed) + 1u;
 
     /* The issue sink is the only window in which title_gui_capture_texture2d() may see the
@@ -641,9 +699,160 @@ static bool tgc_texture2d_read_cb(uint32_t record, uint32_t binding_bound, uint3
     return tgc_read(addr, bytes, dst);
 }
 
-bool title_gui_capture_texture2d(const TitleGuiIssue *issue, TitleGuiTexture2D *out) {
+static bool tgc_consumed_source(const TitleGuiIssue *issue, uint32_t record, uint32_t prog,
+                                uint32_t w44, const TgcTexture2DVariant *variant,
+                                const uint32_t *desc_words, uint32_t geometry,
+                                TitleGuiConsumedSource *out) {
+    TitleGuiConsumedSource source;
+    uint32_t wrapper, nvn_program, ia;
+    uint32_t ia_words[TITLE_GUI_ATTRIB_COUNT + 2u * TITLE_GUI_STREAM_COUNT];
+    uint32_t geom_words[TGC_GEOM_BYTES / 4u];
+    uint32_t owner, buffer_size, buffer_source;
+    uint32_t texture_w0, low_index, sampler_index;
+    uint32_t low_record, sampler_record, low_vptr, low_id, sampler_id;
+    uint64_t offset, span;
+    unsigned i;
+
+    memset(&source, 0, sizeof source);
+    memset(ia_words, 0, sizeof ia_words);
+    memset(geom_words, 0, sizeof geom_words);
+
+    /* Live protocol state from the exact draw.  Not recording, a poisoned recording or an
+     * unavailable command buffer is a stale source: refuse instead of treating the last
+     * binds as this draw's input. */
+    if (!issue->state.valid || issue->state.recording == 0u ||
+        issue->state.recording_failed != 0u)
+        return false;
+    if (issue->state.program == 0u ||
+        issue->state.attrib_count != TITLE_GUI_ATTRIB_COUNT ||
+        issue->state.stream_count != TITLE_GUI_STREAM_COUNT)
+        return false;
+
+    /* Original source table: 0xdc17b8 loads [program+0x38] into r0 and 0xdc17cc adds 8, so
+     * the NVNprogram argument passed at 0xdc17d4 is wrapper+8.  The guest word at wrapper+8
+     * is the opaque HLE handle and is not this identity. */
+    if (!tgc_rd32(prog, TGC_SPK_WRAPPER_OFF, &wrapper) || wrapper == 0u) return false;
+    if (!tgc_add_u32(wrapper, 8u, &nvn_program)) return false;
+    if (nvn_program != issue->state.program) return false;
+
+    /* 0xdc17dc/0xdc1808 pass exactly 16 attributes from IA+0 and 4 streams from IA+0x40. */
+    if (!tgc_rd32(prog, TGC_SPK_IA_OFF, &ia) || ia == 0u) return false;
+    if (!tgc_read(ia, (uint32_t)sizeof ia_words, ia_words)) return false;
+    for (i = 0u; i < TITLE_GUI_ATTRIB_COUNT; i++) {
+        if (ia_words[i] != issue->state.attrib_words[i]) return false;
+    }
+    for (i = 0u; i < TITLE_GUI_STREAM_COUNT; i++) {
+        if (ia_words[TITLE_GUI_ATTRIB_COUNT + 2u * i] != issue->state.stream_stride[i] ||
+            ia_words[TITLE_GUI_ATTRIB_COUNT + 2u * i + 1u] != issue->state.stream_divisor[i])
+            return false;
+    }
+    /* Only the reviewed stream 0 is active: 24-byte vertices, no instancing.  Streams 1..3
+     * must be idle, so no other active geometry is inferred from a leftover slot. */
+    if (issue->state.stream_stride[0] != 24u || issue->state.stream_divisor[0] != 0u)
+        return false;
+    for (i = 1u; i < TITLE_GUI_STREAM_COUNT; i++) {
+        if (issue->state.stream_stride[i] != 0u || issue->state.stream_divisor[i] != 0u)
+            return false;
+    }
+
+    /* command+0x10 is the original geometry record: four owner pointers at +0, four stride
+     * bytes at +0x10 and four u32 offsets at +0x14.  0xdc0048..0xdc00ec uses only the stream
+     * 0 owner/stride/offset to bind the source. */
+    if (geometry == 0u) return false;
+    if (!tgc_read(geometry, (uint32_t)sizeof geom_words, geom_words)) return false;
+    owner = geom_words[0];
+    if (owner == 0u || ((geom_words[4] >> 0) & 0xFFu) != 24u) return false;
+    /* 0xdc0048 skips a null owner before reading its stride byte, so only owners 1..3 are
+     * required to be idle; their stride bytes are not consumed and are not constrained. */
+    for (i = 1u; i < TITLE_GUI_STREAM_COUNT; i++) {
+        if (geom_words[i] != 0u) return false;
+    }
+    if (!tgc_rd32(owner, TGC_BUFFER_SIZE_OFF, &buffer_size)) return false;
+    if (!tgc_rd32(owner, TGC_BUFFER_SOURCE_OFF, &buffer_source) || buffer_source == 0u)
+        return false;
+    /* The exact chain the live state resolved at the draw must still be here:
+     * command+0x10, geometry[0], and [geometry[0]+0x20] are all guest pointers. */
+    if (issue->state.vb_geometry != geometry || issue->state.vb_record != owner ||
+        issue->state.vb_source != buffer_source)
+        return false;
+    offset = geom_words[5];
+    if (offset > (uint64_t)buffer_size) return false;
+    span = (uint64_t)buffer_size - offset;
+    if (span < (uint64_t)TGC_QUAD_VERTEX_BYTES) return false;
+    /* The original 0xdc0084..0xdc00ec path took BufferGetAddress([record+0x20]) and added
+     * [geom+0x14]; this module reuses only the checked NvnBuffer.address/size prefix from
+     * the live table, without calling the guest HLE.  A matching length is not source
+     * proof: the record's declared size must fit the live buffer, and the live base plus
+     * this geometry offset must be exactly the observed 64-bit bind address. */
+    if ((uint64_t)buffer_size > issue->state.vb_source_size) return false;
+    if (issue->state.vb_base == 0u) return false;
+    if ((uint64_t)offset > UINT64_MAX - issue->state.vb_base) return false;
+    if (issue->state.vb_base + (uint64_t)offset != issue->state.vb_address[0]) return false;
+    if (issue->state.vb_size[0] != span) return false;
+    if (issue->state.vb_address[0] == 0u || issue->state.vb_address[0] > 0xFFFFFFFFull)
+        return false;
+    if (issue->state.vb_resolved[0] == 0u) return false;
+    if (issue->state.vb_address[0] + (uint64_t)TGC_QUAD_VERTEX_BYTES > 0x100000000ull)
+        return false;
+    if (!tgc_read((uint32_t)issue->state.vb_address[0], TGC_QUAD_VERTEX_BYTES,
+                  source.vertices))
+        return false;
+
+    /* 0xdc1f9c..0xdc21f0: the last descriptor is the texture-group descriptor.  Its w0 high
+     * 16 bits are the low record index and bits 6..15 the sampler record index; both are
+     * bounded by the program's binding count w44.  [record+0xc+4*idx] is the actual binding
+     * slot, not a snapshot guess.  The low vptr is the reviewed class; the two id words are
+     * copied unchanged and no GXM sampler is inferred. */
+    if (variant->desc_count == 0u) return false;
+    texture_w0 = desc_words[2u * (uint32_t)(variant->desc_count - 1u)];
+    low_index = texture_w0 >> 16;
+    sampler_index = (texture_w0 >> 6) & 1023u;
+    if (low_index >= w44 || sampler_index >= w44) return false;
+    if (!tgc_rd32(record, 0xCu + 4u * low_index, &low_record) || low_record == 0u)
+        return false;
+    if (!tgc_rd32(record, 0xCu + 4u * sampler_index, &sampler_record) || sampler_record == 0u)
+        return false;
+    if (!tgc_rd32(low_record, 0u, &low_vptr) || low_vptr != TGC_LOW_VPTR) return false;
+    if (!tgc_rd32(low_record, TGC_LOW_ID_OFF, &low_id)) return false;
+    if (!tgc_rd32(sampler_record, TGC_SAMPLER_ID_OFF, &sampler_id)) return false;
+
+    source.program_index = variant->program_index;
+    source.wrapper = wrapper;
+    source.nvn_program = nvn_program;
+    source.ia = ia;
+    source.attrib_count = TITLE_GUI_ATTRIB_COUNT;
+    memcpy(source.attrib_words, ia_words, sizeof source.attrib_words);
+    source.stream_count = TITLE_GUI_STREAM_COUNT;
+    for (i = 0u; i < TITLE_GUI_STREAM_COUNT; i++) {
+        source.stream_stride[i] = ia_words[TITLE_GUI_ATTRIB_COUNT + 2u * i];
+        source.stream_divisor[i] = ia_words[TITLE_GUI_ATTRIB_COUNT + 2u * i + 1u];
+    }
+    source.stream0_address = issue->state.vb_address[0];
+    source.stream0_size = span;
+    source.stream0_resolved = issue->state.vb_resolved[0];
+    source.geom = geometry;
+    source.buffer_record = owner;
+    source.geom_stride = (geom_words[4] >> 0) & 0xFFu;
+    source.geom_offset = geom_words[5];
+    source.buffer_size = buffer_size;
+    source.buffer_source = buffer_source;
+    source.record = record;
+    source.texture_group_word = texture_w0;
+    source.low_index = low_index;
+    source.sampler_index = sampler_index;
+    source.low_record = low_record;
+    source.sampler_record = sampler_record;
+    source.low_id = low_id;
+    source.sampler_id = sampler_id;
+    *out = source;
+    return true;
+}
+
+static bool tgc_texture2d_common(const TitleGuiIssue *issue, TitleGuiTexture2D *tex_out,
+                                 TitleGuiConsumedSource *src_out) {
     const TgcTexture2DVariant *variant;
     TitleGuiTexture2D result;
+    TitleGuiConsumedSource source;
     uint32_t words[TITLE_GUI_COMMAND_WORDS];
     uint32_t cell, manager, root, meta;
     uint32_t desc_pool, id_pool, key_pool, expected;
@@ -660,7 +869,10 @@ bool title_gui_capture_texture2d(const TitleGuiIssue *issue, TitleGuiTexture2D *
     double wrap_u, wrap_v, denom, numer;
     unsigned i;
 
-    if (!g_installed || out == NULL || issue == NULL || issue != t_live_issue) return false;
+    memset(&result, 0, sizeof result);
+    memset(&source, 0, sizeof source);
+    if (!g_installed || issue == NULL || issue != t_live_issue) return false;
+    if (tex_out == NULL && src_out == NULL) return false;
     if (issue->command == 0u || issue->first != 0u || issue->count != 4u) return false;
     if (!tgc_read(issue->command, (uint32_t)sizeof words, words)) return false;
     if (memcmp(words, issue->command_words, sizeof words) != 0) return false;
@@ -705,9 +917,10 @@ bool title_gui_capture_texture2d(const TitleGuiIssue *issue, TitleGuiTexture2D *
     if (key[0] != variant->key_lo || key[1] != variant->key_hi) return false;
     if ((key[3] & 0x7FFFFFFFu) != index) return false;
 
-    /* program+0x20, +0x24 and +0x3c are live relocated code pointers, not raw file
-     * indices; they are deliberately not compared.  Only the reviewed immutable words and
-     * the two relocated pool pointers below are checked. */
+    /* program+0x20/+0x24 are live relocated code pointers; +0x38 and +0x3c are the live
+     * wrapper and IA pointers (raw file indices before relocation).  They are not compared
+     * with their file values.  Only the reviewed immutable words and the two relocated pool
+     * pointers below are checked. */
     if (!tgc_rd32(prog, 8u, &w8) || w8 != 0x01000004u) return false;
     if (!tgc_rd32(prog, 0xCu, &w12) || w12 != variant->program_code) return false;
     if (!tgc_rd32(prog, 0x44u, &w44) || w44 != variant->binding_bound) return false;
@@ -729,7 +942,8 @@ bool title_gui_capture_texture2d(const TitleGuiIssue *issue, TitleGuiTexture2D *
             return false;
     }
     /* The last descriptor is the known texture-group descriptor (0x50100 for basic /
-     * wrap / clamp and 0x60140 for 4035).  It is validated above but never read as a UBO. */
+     * wrap / clamp and 0x60140 for 4035).  It is validated above and is the actual
+     * low/sampler binding record used by the source check below, never a UBO read. */
 
     memset(ids, 0, sizeof ids);
     if (!tgc_read(id_ptr, (uint32_t)variant->id_count * 4u, ids)) return false;
@@ -737,70 +951,89 @@ bool title_gui_capture_texture2d(const TitleGuiIssue *issue, TitleGuiTexture2D *
         if (ids[i] != variant->ids[i]) return false;
     }
 
-    memset(&result, 0, sizeof result);
-    result.program_id = variant->program_index;
-    result.uv_mode = variant->uv_mode;
-
-    /* CBGUIMatrix is all 64 bytes; CBGUIGlobal only the first 16 bytes are consumed by the
-     * reviewed VS.  The view-projection prefix reaches +0x12c; CBGUICoord is the first 24
-     * bytes; CBGUIColor is 16 bytes scale followed by 16 bytes ambient. */
-    if (!tgc_texture2d_read_cb(record, w44, desc_words[0], 0u, 64u, result.matrix))
+    /* The original source chain must exactly match the live state copied at the draw. */
+    if (!tgc_consumed_source(issue, record, prog, w44, variant, desc_words, words[4], &source))
         return false;
-    if (!tgc_texture2d_read_cb(record, w44, desc_words[2], 1u, 16u, result.world))
-        return false;
-    if (!tgc_texture2d_read_cb(record, w44, desc_words[4], 2u, 0x130u, proj_bytes))
-        return false;
-    if (!tgc_texture2d_read_cb(record, w44, desc_words[6], 3u, 24u, coord)) return false;
 
-    memcpy(&result.proj[0], proj_bytes + 0x118u, sizeof result.proj[0]);
-    memcpy(&result.proj[1], proj_bytes + 0x11Cu, sizeof result.proj[1]);
-    memcpy(&result.proj[2], proj_bytes + 0x128u, sizeof result.proj[2]);
-    memcpy(&result.proj[3], proj_bytes + 0x12Cu, sizeof result.proj[3]);
-    result.uv_rect[0] = coord[0];
-    result.uv_rect[1] = coord[1];
-    result.uv_rect[2] = coord[2];
-    result.uv_rect[3] = coord[3];
-    result.inv_size[0] = coord[4];
-    result.inv_size[1] = coord[5];
+    if (tex_out != NULL) {
+        result.program_id = variant->program_index;
+        result.uv_mode = variant->uv_mode;
 
-    if (variant->has_color) {
-        if (!tgc_texture2d_read_cb(record, w44, desc_words[10], 5u, 32u, color))
+        /* CBGUIMatrix is all 64 bytes; CBGUIGlobal only the first 16 bytes are consumed by the
+         * reviewed VS.  The view-projection prefix reaches +0x12c; CBGUICoord is the first 24
+         * bytes; CBGUIColor is 16 bytes scale followed by 16 bytes ambient. */
+        if (!tgc_texture2d_read_cb(record, w44, desc_words[0], 0u, 64u, result.matrix))
             return false;
-        memcpy(result.scale, color, sizeof result.scale);
-        memcpy(result.ambient, color + 4u, sizeof result.ambient);
-    } else {
-        for (i = 0u; i < 4u; i++) {
-            result.scale[i] = 1.0f;
-            result.ambient[i] = 0.0f;
+        if (!tgc_texture2d_read_cb(record, w44, desc_words[2], 1u, 16u, result.world))
+            return false;
+        if (!tgc_texture2d_read_cb(record, w44, desc_words[4], 2u, 0x130u, proj_bytes))
+            return false;
+        if (!tgc_texture2d_read_cb(record, w44, desc_words[6], 3u, 24u, coord))
+            return false;
+
+        memcpy(&result.proj[0], proj_bytes + 0x118u, sizeof result.proj[0]);
+        memcpy(&result.proj[1], proj_bytes + 0x11Cu, sizeof result.proj[1]);
+        memcpy(&result.proj[2], proj_bytes + 0x128u, sizeof result.proj[2]);
+        memcpy(&result.proj[3], proj_bytes + 0x12Cu, sizeof result.proj[3]);
+        result.uv_rect[0] = coord[0];
+        result.uv_rect[1] = coord[1];
+        result.uv_rect[2] = coord[2];
+        result.uv_rect[3] = coord[3];
+        result.inv_size[0] = coord[4];
+        result.inv_size[1] = coord[5];
+
+        if (variant->has_color) {
+            if (!tgc_texture2d_read_cb(record, w44, desc_words[10], 5u, 32u, color))
+                return false;
+            memcpy(result.scale, color, sizeof result.scale);
+            memcpy(result.ambient, color + 4u, sizeof result.ambient);
+        } else {
+            for (i = 0u; i < 4u; i++) {
+                result.scale[i] = 1.0f;
+                result.ambient[i] = 0.0f;
+            }
         }
-    }
 
-    /* Reject non-finite values before publishing any of them. */
-    if (!tgc_texture2d_finite(result.matrix, 16u) ||
-        !tgc_texture2d_finite(result.world, 4u) || !tgc_texture2d_finite(result.proj, 4u) ||
-        !tgc_texture2d_finite(result.inv_size, 2u) ||
-        !tgc_texture2d_finite(result.uv_rect, 4u) ||
-        !tgc_texture2d_finite(result.scale, 4u) ||
-        !tgc_texture2d_finite(result.ambient, 4u))
-        return false;
-    if (!(result.inv_size[0] > 0.0f) || !(result.inv_size[1] > 0.0f)) return false;
-
-    wrap_u = (double)result.uv_rect[2] - (double)result.uv_rect[0];
-    wrap_v = (double)result.uv_rect[3] - (double)result.uv_rect[1];
-    if (variant->uv_mode == TITLE_GUI_UV_WRAP) {
-        if (!(wrap_u > 0.0) || !(wrap_v > 0.0) || !isfinite(wrap_u) || !isfinite(wrap_v))
+        /* Reject non-finite values before publishing any of them. */
+        if (!tgc_texture2d_finite(result.matrix, 16u) ||
+            !tgc_texture2d_finite(result.world, 4u) ||
+            !tgc_texture2d_finite(result.proj, 4u) ||
+            !tgc_texture2d_finite(result.inv_size, 2u) ||
+            !tgc_texture2d_finite(result.uv_rect, 4u) ||
+            !tgc_texture2d_finite(result.scale, 4u) ||
+            !tgc_texture2d_finite(result.ambient, 4u))
             return false;
-    } else if (variant->uv_mode == TITLE_GUI_UV_CLAMP) {
-        /* Clamp needs a finite, non-inverted rect; equality is allowed (a degenerate but
-         * still defined clamp window), while basic has no reviewed rect range condition. */
-        if (!(wrap_u >= 0.0) || !(wrap_v >= 0.0)) return false;
+        if (!(result.inv_size[0] > 0.0f) || !(result.inv_size[1] > 0.0f)) return false;
+
+        wrap_u = (double)result.uv_rect[2] - (double)result.uv_rect[0];
+        wrap_v = (double)result.uv_rect[3] - (double)result.uv_rect[1];
+        if (variant->uv_mode == TITLE_GUI_UV_WRAP) {
+            if (!(wrap_u > 0.0) || !(wrap_v > 0.0) || !isfinite(wrap_u) || !isfinite(wrap_v))
+                return false;
+        } else if (variant->uv_mode == TITLE_GUI_UV_CLAMP) {
+            /* Clamp needs a finite, non-inverted rect; equality is allowed (a degenerate but
+             * still defined clamp window), while basic has no reviewed rect range condition. */
+            if (!(wrap_u >= 0.0) || !(wrap_v >= 0.0)) return false;
+        }
+
+        /* The reviewed VS depth denominator: P[0x12c] - M[14]*P[0x11c]. */
+        denom = (double)result.proj[3] - (double)result.matrix[14] * (double)result.proj[1];
+        numer = (double)result.proj[2] - (double)result.matrix[14] * (double)result.proj[0];
+        if (!isfinite(denom) || denom == 0.0 || !isfinite(numer)) return false;
+
+        result.source = source;
+        *tex_out = result;
     }
-
-    /* The reviewed VS depth denominator: P[0x12c] - M[14]*P[0x11c]. */
-    denom = (double)result.proj[3] - (double)result.matrix[14] * (double)result.proj[1];
-    numer = (double)result.proj[2] - (double)result.matrix[14] * (double)result.proj[0];
-    if (!isfinite(denom) || denom == 0.0 || !isfinite(numer)) return false;
-
-    *out = result;
+    if (src_out != NULL) *src_out = source;
     return true;
+}
+
+bool title_gui_capture_texture2d(const TitleGuiIssue *issue, TitleGuiTexture2D *out) {
+    if (out == NULL) return false;
+    return tgc_texture2d_common(issue, out, NULL);
+}
+
+bool title_gui_capture_quad_sources(const TitleGuiIssue *issue, TitleGuiConsumedSource *out) {
+    if (out == NULL) return false;
+    return tgc_texture2d_common(issue, NULL, out);
 }

@@ -385,7 +385,7 @@ typedef struct {
     bool recording_failed;  // an unsupported/malformed/write-failed command poisoned this recording
     bool finalize_pending;  // Finalize asked while a memory callback pinned this record
     uint32_t pins;          // callback pins; a pinned record is never cleared or reused
-    uint32_t program;           // last bound program, as a handle
+    uint32_t program;           // last bound program guest pointer, validated at BindProgram
     // Authoritative vertex state.  BindVertexAttribState and BindVertexStreamState replace the whole
     // [0,count) range and clear the historical slots above count; BindVertexBuffer(s) keep the complete
     // 64-bit address and size per stream.  The raw words are never decoded into a guessed layout.
@@ -740,6 +740,14 @@ static bool guest_u32(uint32_t guest, uint32_t *out) {
     if (!guest_span(guest, 4u, MHGU_AOT_PERM_R)) return false;
     *out = LD32(guest);
     return true;
+}
+
+// base+off as a checked 64-bit sum: a 32-bit pointer that would wrap above 4 GiB must fail
+// instead of becoming a readable low address in guest_u32().
+static bool guest_u32_add(uint32_t base, uint32_t off, uint32_t *out) {
+    uint64_t addr = (uint64_t)base + (uint64_t)off;
+    if (addr > (uint64_t)UINT32_MAX) return false;
+    return guest_u32((uint32_t)addr, out);
 }
 
 // ---- queue records and opaque handles -------------------------------------------------------------------
@@ -8237,13 +8245,97 @@ static void nvn_draw_note(const char *what, uint32_t a0, uint32_t a1, uint32_t a
             (unsigned)a0, (unsigned)a1, (unsigned)a2, (unsigned)a3);
 }
 
+// Value-only live command-buffer state for the exact title GUI consumer call.  The guest
+// cmd-buffer handle and the command's stream-0 geometry chain are read before the lock; every
+// NvnCmdBuf/NvnProgram/NvnBuffer table read and identity check happens under g_lock, and no
+// guest memory is touched while the lock is held.  A missing/finalized buffer leaves
+// state->valid 0 rather than suppressing the candidate observation.  No NvnCmdBuf/NvnBuffer
+// address, table pointer or opaque handle is copied out.
+static void nvn_title_gui_live_state(uint32_t guest, uint32_t command, TitleGuiLiveState *out) {
+    uint32_t cmd_handle = 0u, program_guest = 0u, program_handle = 0u;
+    uint32_t geom = 0u, record = 0u, source = 0u, source_handle = 0u;
+    bool cmd_read, program_handle_read = false, source_handle_read = false;
+
+    memset(out, 0, sizeof *out);
+    cmd_read = guest_u32(guest, &cmd_handle);
+
+    // command+0x10 -> geometry[0] -> bufferRecord+0x20 is the original stream-0 source
+    // chain.  Only guest reads happen here; the NVNbuffer table lookup and .guest match are
+    // done under g_lock below.
+    if (command != 0u && guest_u32_add(command, 0x10u, &geom) && geom != 0u &&
+        guest_u32_add(geom, 0u, &record) && record != 0u &&
+        guest_u32_add(record, 0x20u, &source) && source != 0u)
+        source_handle_read = guest_u32(source, &source_handle);
+
+    // cb->program is the guest pointer BindProgram accepted (the original's wrapper+8), not
+    // the opaque handle at that address.  Copy it under g_lock, read its handle outside the
+    // lock, then re-identify the same cb/program pair under g_lock.  This is the exact
+    // handle->prog_of path, not a table scan.
+    pthread_mutex_lock(&g_lock);
+    {
+        NvnCmdBuf *cb = cmd_read ? cmd_live_locked(cmd_handle, guest) : NULL;
+        if (cb != NULL) program_guest = cb->program;
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (program_guest != 0u) program_handle_read = guest_u32(program_guest, &program_handle);
+
+    pthread_mutex_lock(&g_lock);
+    {
+        NvnCmdBuf *cb = cmd_read ? cmd_live_locked(cmd_handle, guest) : NULL;
+        if (cb != NULL) {
+            uint32_t i;
+            NvnProgram *p = NULL;
+
+            out->valid = 1u;
+            out->recording = cb->recording ? 1u : 0u;
+            out->recording_failed = cb->recording_failed ? 1u : 0u;
+            if (program_guest != 0u && program_handle_read && cb->program == program_guest) {
+                p = prog_of(program_handle);
+                if (p != NULL && p->used && p->guest == program_guest &&
+                    p->source_metadata_accepted)
+                    out->program = program_guest;
+            }
+            if (cb->attribs <= NVN_MAX_VSTREAMS) {
+                out->attrib_count = cb->attribs;
+                memcpy(out->attrib_words, cb->attrib_state, sizeof out->attrib_words);
+            }
+            if (cb->stream_count <= NVN_MAX_VSTREAMS) out->stream_count = cb->stream_count;
+            for (i = 0u; i < TITLE_GUI_STREAM_COUNT; i++) {
+                out->stream_stride[i] = cb->stream[i].stride;
+                out->stream_divisor[i] = cb->stream[i].divisor;
+                out->vb_address[i] = cb->vb[i].address;
+                out->vb_size[i] = cb->vb[i].size;
+                out->vb_resolved[i] = cb->vb[i].resolved;
+            }
+            // Record the exact stream-0 source chain and the checked NvnBuffer prefix.  The
+            // geometry/record/source values stay guest pointers; no NvnBuffer host pointer or
+            // opaque handle is copied.
+            if (source_handle_read) {
+                NvnBuffer *buf = buf_of(source_handle);
+                if (buf != NULL && buf->used && buf->guest == source) {
+                    out->vb_geometry = geom;
+                    out->vb_record = record;
+                    out->vb_source = source;
+                    out->vb_base = buf->address;
+                    out->vb_source_size = buf->size;
+                }
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
 HLE_FUNC("nvnCommandBufferDrawArrays", nvn_command_buffer_draw_arrays) {
     nvn_draw_note("DrawArrays", ARG(0), ARG(1), ARG(2), ARG(3));
     /* The original consumer reaches this entry through 0xdc014c blx r7, so only that exact
      * return address is observed.  R11 is the command body; R5 is already reused by then.
-     * The observer is pure: it cannot change this entry's RET or its draw tally. */
-    if (c->r[14] == 0xDC0150u)
-        title_gui_capture_observe_draw_arrays(c->r[0], c->r[1], c->r[2], c->r[3], c->r[11]);
+     * The observer is pure: it cannot change this entry's RET or its draw tally.  The live
+     * state is copied under g_lock here and the observer is called only after unlocking. */
+    if (c->r[14] == 0xDC0150u && title_gui_capture_installed()) {
+        TitleGuiLiveState state;
+        nvn_title_gui_live_state(c->r[0], c->r[11], &state);
+        title_gui_capture_observe_draw_arrays(c->r[0], c->r[1], c->r[2], c->r[3], c->r[11], &state);
+    }
     RET(0u);
 }
 
