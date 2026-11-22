@@ -39,4 +39,24 @@ CMIF `audren:u` cmd 1（`0x25af0b0 → 0x25afb60`）发送 52 字节参数，返
 - `0x25a7444/74d4` 对未用 channel/voice 只写 active flag；`0x25a3fbc/4310` 对未用 mix 也只保证 `+0xc`，按原 0x930 槽位更新，不能拿未初始化的 ID 覆盖 mix 0。原 `0x25a41b0` 的无目标 `0x7fffffff` 归一为内部 `-1`。
 - proxy `0x2c397d8` 的 `+0x20/+0x38` 分别调用 `0x25af6dc/0x25af758`（cmd 4/10），缓冲顺序是状态 out、performance out、参数 in。REV4 状态回复含 0x10 performance 状态段、0xb0 behavior 段；当前配置不写 performance 数据，非空的第二个输出缓冲明确拒绝。启用但未支持的 Delay（type 3）和未知 effect 返回非零结果，不作空处理后报成功。
 
+## 标题 BGM 与菜单音效的实际链（静态已核）
+
+BGM 与 SE 是两条独立链，都落到 audren voice，**不经 `audout:u`**（main 不导入 audout；movie 的 AAC 才走那条）。
+
+**BGM**：`title.arc`（2,021,385 B，SHA `ab8acf08…`）成员 74 `sound\bgm\title\bgm_title` 是 961 B 的 STQR v8，与散文件 `nativeNX/sound/bgm/title/bgm_title.stqr` 相同；它的 3 个 stream 中第 0 个是 `sound\bgm\title\wav\bgm_title`（783,768 B opus，SHA `ed79aa5d…`，48 kHz stereo，loop `[639742,2942501)`）。main 里没有 `bgm_title` 字符串，唯一的静态名字引用是 data `0x1818ca8–0x1819378` 表里的 `(0x16e1f83a, type 0x167dbbff)@0x1819090`（同表 `0x1819088` 是 `snd_title` SRQR，`0xcefcc086/0x1bcc4966`），hash 规则仍是 `crc32(name)^0xffffffff`。
+
+声音系统全局 `0x1a3cd18`、vtable `0x1969750`、构造 `0xdff548`（由 mode2 路径 `0xdea2c0` 调用）；`0xdfe57c` 建 8 个 `0x378` 字节的 stream player，每个由 `0xdfcd80` 建 3 个 `nn::codec::OpusDecoder`（`0xdfce1c/2c/3c`）并 `0xdfce4c Initialize(48000,2)`；`0xdfee70` 解码、`0xdff0cc` 经 `CopyMemoryPoolData` 入池、`0xdff104` `AppendWaveBuffer`；voice 的 SampleFormat=2（`0xdfc3ac`）。**即 Opus 由原 sdk 解成 PCM 再送 fmt2 voice，audren 不接 Opus voice**。sdk AOT：`Initialize 0x252b5e8 → opus_decoder_init 0x251d044`、`DecodeInterleaved 0x252b678 → opus_decode 0x251eb9c`，无 HLE codec。audren 命令入口：Open cmd0 `0xdfe0d8`、GetWork cmd1 `0xdfe090`、RequestUpdate cmd4/10 `0x15f10cc`（调 `0xdf8634/8a3c/8b40/9130`）、Start/Stop `0xdfe24c/0xdfe2b0`。
+
+**SE**：`title.arc` 成员 13/14 是 `sound\se\title\snd_title` 的 SBKR（13 个 source，type `0x79c47b59`）与 SRQR（14 个 entry）；72/73 是 `snd_sys_lb`；0–12 与 15–71 是 70 个 `rSoundSourceADPCM`。`snd_title` 包含 `menu_cursor_1/2/3`、`color`、`sys_kettei`、`sys_cancel` 等，bank entry 自带 ID（menu_cursor_1/2/3 = 1/2/3、color = 5、sys_kettei = 6、sys_cancel = 11），SRQR 按这些 ID 引用；实际取用由运行期 request ID 决定。ADPCM **不在 CPU 侧解码**：loader `0xd6ad4c` 读 `0x18/0x60` 头（`0xd6ae58/0xd6af54`），`0xd6b8f0` 只用 `0x15efe30` 按 256 B 去交织并保留 ADPCM 原字节；sdk 无 adpcm 符号；播放请求 SampleFormat=6（`0xdfcc34`），解码在 audren voice 侧（本项目 `ar_adpcm_next` 读 `ds_addr` 38 B 与 `wb->ctx` 6 B）。
+
+**静态不可定**：标题状态机 `0x87ba80/0x87bd54/0x87c25c` 与光标 `0x74ee98` 内都没有到声音系统（`0x6da…`/`0xdef…`）的 BL，所以 BGM/SE 的触发点与具体 request ID 需运行期 hook `0x1a3cd18` vtable／`0xdfcd80`／`0xdff104` 才能定。
+
+## 距“菜单有声音”的具体缺口
+
+1. **部署（目前 0 件到设备）**：需要 `ux0:/data/mhxx/data` 下出现 `nativeNX/sound/bgm/title/bgm_title.stqr`（961 B）与 `.../wav/bgm_title.opus`（783,768 B），以及 `title.arc` 的 70 ADPCM + 2 SBKR + 2 SRQR + 1 STQR（或对应 store 行）。现状：`stage_title_audio.py` 只产宿主侧 70 个 WAV 与 `bgm_title.wav`（文档已写明未进资源包）；`native_cpu_resources.py` 只支持 LMT/SPK/GUI/GMD/GFD/GII，不跑 `title.arc`，无 sound profile（catalog 25 行 = GUI11+GMD13+SPK1，sound 0）；`pack_v243_boot_resources.py` 只打 root.arc 92 B index+1 SPK+serial+shader+media，两个标题 ARC 显式 inactive、`menuAudioSupported:false`。
+2. **类型放行**：`native_resources.c` 只接受 `0x76820d81/0x02358e1a/0x22948394/0x242bb29a/0x2d462600/0x07f768af/0x241f5deb`；sound 的 `0x79c47b59`（SBKR）/`0x15d782fb`/`0x1bcc4966`（SRQR）/`0x167dbbff`（STQR）/`0x15542770` 全走原 factory 而 store 无对应行。
+3. **HLE**：`audio_renderer.c` 已有 REV4/混音/splitter/voice 状态回写与 fmt 2/3/6 解码，但 effect type 3（Delay）与未知 effect 仍明确拒绝（会使 Update 失败）；`IAudioDevice` 只实现 0/3/5/6/8/10，而原有四处 `SetAudioDeviceOutputVolume`（`0xdfd97c/0xdfd9a8/0xdfd9d4/0xdff49c`）落到未实现命令，且 HLE 不应用 device volume；memory pool 仅 ack，映射语义未实现/未验。movie 的 `audout:u` MAIN（1024 帧）与 audren MAIN（128 帧）并存仍未验。
+
+上述都是静态事实与缺口清单，不是“已能出声”；任何一项未闭合前不得声称标题 BGM 或菜单音效可用。
+
 `title-rev4-font-archive-v1`、`title-rev4-font-production-link-v1`、`title-rev4-font-scene64-link-v1`、`title-rev4-font-link-inspect-v1`：432 个 ARM 对象，生产和 Scene64 ELF 均完成链接、无强未定义符号，生产服务表包含 `audren:u`，Scene64 ELF 字节未变。这只验证接入与链接。原 bank/request 仍待接入；pool 目前仅状态确认，完整映射语义、IAudioDevice 部分命令、两 MAIN port 并存、实机首帧 Update/事件、音质和时序仍未验。原写端证据：`build/native-title-v243/evidence/{title-audren-sdk-pool-and-splitter-capacity,title-audren-sdk-splitter-input-actual,title-audren-rev4-update-writers-v1,title-audren-rev4-proxy-record-v1,title-audren-rev4-buffer-order-v1}/`。
