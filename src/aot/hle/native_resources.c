@@ -1,12 +1,13 @@
-/* Original ARC resource-factory entry bridge for native CPU LMT/GUI/GMD members.
+/* Original ARC resource-factory entry bridge for native CPU LMT/SPK/GUI/GMD/GFD/
+ * GII members.
  *
  * The hook is installed only by native_resources_install() from boot, after
  * dispatch_init() and before the game's main thread.  Inside the detour:
  *   - every call whose LR is not the original ARC loader return address
  *     0xd3a7c0 is run through the untouched original factory;
  *   - a matched call reads exactly the original 80-byte entry key from r3 and
- *     accepts the reviewed LMT/GUI/GMD type hashes on the shared memory-stream
- *     path, plus SPK on its separate borrowed-stream path;
+ *     accepts the reviewed LMT/GUI/GMD/GFD/GII type hashes on the shared
+ *     memory-stream path, plus SPK on its separate borrowed-stream path;
  *   - the reviewed native_cpu_store provider supplies the complete, SHA-256
  *     verified member; the guest destination is the game's own _Znwj buffer;
  *   - an original MtMemoryStream is created, its default owned 4 KiB buffer is
@@ -22,7 +23,7 @@
  * cleanup failure the concrete root stays in its used context slot: it is not
  * freed, dropped, reused or retried.  Pre-factory failures return 0 and log
  * NOTREADY.  Post-factory cleanup never fabricates an error from a no-status
- * original destructor, and on the LMT/GUI/GMD and SPK paths the original
+ * original destructor, and on the LMT/GUI/GMD/GFD/GII and SPK paths the original
  * factory R0 is propagated unchanged.
  *
  * For the reviewed SPK CPU profile (key type hash 0x02358e1a) a separate branch
@@ -34,12 +35,15 @@
  * guest write or progress failure latches 0 and is never written to the guest.
  * SPK creates no _Znwj temp, MtMemoryStream, cleanup, attach or fifth argument.
  *
- * LMT, GUI and GMD share that memory-stream branch; the only difference is the
- * expected store kind.  GUI/GMD members were strict-inflated and header-checked
- * by the host stage, then their original parsers consume the attached stream
- * synchronously through Size/Read and copy or parse into their own storage.  The
- * bridge neither parses nor changes the payload and does not call GUI/GMD
- * GPU-ready or a new menu/render implementation.  A raw TEX key at the loader
+ * LMT, GUI, GMD, GFD and GII share that memory-stream branch; the only
+ * difference is the expected store kind.  GUI/GMD/GFD/GII members were
+ * strict-inflated and structurally checked by the host stage, then their
+ * original parsers consume the attached stream synchronously through Size/Read
+ * and copy or parse into their own storage.  GFD/GII enter the same original
+ * generic factory DTI/Load path; the bridge constructs no rGUIFont/rGUIIconInfo,
+ * updates no guest layout and writes no resource route.  The bridge neither
+ * parses nor changes the payload and does not call GUI/GMD/GFD/GII GPU-ready or
+ * a new menu/render implementation.  A raw TEX key at the loader
  * return address takes a separate seam: the caller's original MtArc stream is
  * kept, the real original rTexture factory runs untouched under a scoped TLS
  * guard, and only its exact Load call creates the original low texture from the
@@ -54,7 +58,7 @@
  *
  * This is not an ARC parser and not a second HLE provider: there is no runtime
  * decompression, no virtual RomFS, no new namespace, no RootReady and no
- * GPU/queue/present claim.  Only the reviewed LMT/SPK/GUI/GMD native CPU
+ * GPU/queue/present claim.  Only the reviewed LMT/SPK/GUI/GMD/GFD/GII native CPU
  * profiles and the reviewed single-level TEX seam above are accepted.
  */
 #include "native_resources.h"
@@ -92,6 +96,8 @@
 #define NR_SPK_TYPE_HASH 0x02358E1Au
 #define NR_GUI_TYPE_HASH 0x22948394u
 #define NR_GMD_TYPE_HASH 0x242BB29Au
+#define NR_GFD_TYPE_HASH 0x2D462600u
+#define NR_GII_TYPE_HASH 0x07F768AFu
 #define NR_DECLARED_MASK 0x1FFFFFFFu
 #define NR_CHUNK_BYTES 16384u
 #define NR_CONTEXTS 64u
@@ -199,11 +205,13 @@ static const char *nr_kind_name(uint32_t kind) {
     case NATIVE_CPU_STORE_KIND_SPK: return "SPK";
     case NATIVE_CPU_STORE_KIND_GUI: return "GUI";
     case NATIVE_CPU_STORE_KIND_GMD: return "GMD";
+    case NATIVE_CPU_STORE_KIND_GFD: return "GFD";
+    case NATIVE_CPU_STORE_KIND_GII: return "GII";
     default: return "unknown";
     }
 }
 
-/* LMT/GUI/GMD share the original MtMemoryStream path; SPK does not. */
+/* LMT/GUI/GMD share the original MtMemoryStream path with GFD/GII; SPK does not. */
 static bool nr_small_kind_for_type(uint32_t type_hash, uint32_t *out_kind) {
     if (type_hash == NR_LMT_TYPE_HASH) {
         *out_kind = NATIVE_CPU_STORE_KIND_LMT;
@@ -217,7 +225,30 @@ static bool nr_small_kind_for_type(uint32_t type_hash, uint32_t *out_kind) {
         *out_kind = NATIVE_CPU_STORE_KIND_GMD;
         return true;
     }
+    if (type_hash == NR_GFD_TYPE_HASH) {
+        *out_kind = NATIVE_CPU_STORE_KIND_GFD;
+        return true;
+    }
+    if (type_hash == NR_GII_TYPE_HASH) {
+        *out_kind = NATIVE_CPU_STORE_KIND_GII;
+        return true;
+    }
     return false;
+}
+
+static uint64_t nr_small_max_bytes(uint32_t kind) {
+    switch (kind) {
+    case NATIVE_CPU_STORE_KIND_LMT:
+    case NATIVE_CPU_STORE_KIND_GUI:
+    case NATIVE_CPU_STORE_KIND_GMD:
+        return (uint64_t)NATIVE_CPU_STORE_MAX_MEMBER_BYTES;
+    case NATIVE_CPU_STORE_KIND_GFD:
+        return (uint64_t)NATIVE_CPU_STORE_MAX_GFD_MEMBER_BYTES;
+    case NATIVE_CPU_STORE_KIND_GII:
+        return (uint64_t)NATIVE_CPU_STORE_MAX_GII_MEMBER_BYTES;
+    default:
+        return 0u;
+    }
 }
 
 static bool nr_require_entry(uint32_t addr, const char *name) {
@@ -405,6 +436,12 @@ static bool nr_check_info(const NativeCpuStoreInfo *info,
     } else if (kind == NATIVE_CPU_STORE_KIND_GMD) {
         type_hash = NR_GMD_TYPE_HASH;
         max_bytes = (uint64_t)NATIVE_CPU_STORE_MAX_MEMBER_BYTES;
+    } else if (kind == NATIVE_CPU_STORE_KIND_GFD) {
+        type_hash = NR_GFD_TYPE_HASH;
+        max_bytes = (uint64_t)NATIVE_CPU_STORE_MAX_GFD_MEMBER_BYTES;
+    } else if (kind == NATIVE_CPU_STORE_KIND_GII) {
+        type_hash = NR_GII_TYPE_HASH;
+        max_bytes = (uint64_t)NATIVE_CPU_STORE_MAX_GII_MEMBER_BYTES;
     } else {
         return false;
     }
@@ -1257,9 +1294,9 @@ static void native_resources_detour(Cpu *c) {
         return;
     }
     if (!nr_small_kind_for_type(nr_rd32(key + 64u), &kind) || declared == 0u ||
-        declared > NATIVE_CPU_STORE_MAX_MEMBER_BYTES) {
+        declared > nr_small_max_bytes(kind)) {
         LOG("[native_resources] entry key type hash/size is not a reviewed "
-            "LMT/GUI/GMD profile: NOTREADY; no compressed ARC/inflate/RomFS "
+            "LMT/GUI/GMD/GFD/GII profile: NOTREADY; no compressed ARC/inflate/RomFS "
             "fallback\n");
         goto zero;
     }

@@ -12,11 +12,16 @@ after strict zlib inflate, to content-addressed ``members/<sha256>.cpu`` files:
 type hash 0x76820d81 must really be an LMT container; 0x02358e1a is exact SPK
 CPU bytes; 0x22948394 must have at least the 0x130-byte GUI header with GUI\0 and
 version 0x00022715; 0x242bb29a must have at least the 40-byte GMD header with
-GMD\0 and version 0x00010302.  SPK, GUI and GMD payloads are otherwise
-unmodified and no GPU-instruction or payload-structure decode is claimed.  A
-legacy parse_lmt structural gap is reported as an unsupported member, not as
-absence of an original AOT reader.  Track semantics are not decoded here; the
-original AOT CPU reader remains responsible for them.
+GMD\0 and version 0x00010302; 0x2d462600 must be a GFD\0 rGUIFont with version
+0x00010f06, flags 0, 1..10 pages and the exact name/20-byte-record extent; and
+0x07f768af must be a GII\0 rGUIIconInfo with version 0x00010000 and the exact
+count/string-table extent.  SPK, GUI, GMD, GFD and GII payloads are otherwise
+unmodified and no GPU-instruction, glyph, icon-code or text decode is claimed.
+The GFD/GII bytes are only input for the original generic resource factory; the
+host constructs no rGUIFont/rGUIIconInfo and updates no guest layout.  A legacy
+parse_lmt structural gap is reported as an unsupported member, not as absence of
+an original AOT reader.  Track semantics are not decoded here; the original AOT
+CPU reader remains responsible for them.
 
 A source archive gets an active metadata-only ARC0 index at its relative path only
 when all N (N > 0) original entries are supported and staged.  Mixed or otherwise
@@ -65,6 +70,10 @@ KIND_LMT_CPU_ORIGINAL_ABI = 1
 KIND_SPK_CPU_ORIGINAL_ABI = 2
 KIND_GUI_CPU_ORIGINAL_ABI = 3
 KIND_GMD_CPU_ORIGINAL_ABI = 4
+KIND_GFD_CPU_ORIGINAL_ABI = 5
+KIND_GII_CPU_ORIGINAL_ABI = 6
+# Diagnostics stream; the local stub lacks sys.stderr, so the ignore is explicit.
+_STDERR = sys.stderr  # type: ignore[attr-defined]
 SPK_TYPE_HASH = 0x02358E1A
 SPK_MAX_BYTES = 64 * 1024 * 1024
 GUI_TYPE_HASH = 0x22948394
@@ -77,6 +86,18 @@ GMD_MAX_BYTES = LMT_MAX_BYTES
 GMD_MAGIC = b'GMD\0'
 GMD_VERSION = 0x00010302
 GMD_MIN_HEADER_BYTES = 40
+GFD_TYPE_HASH = 0x2D462600
+GFD_MAX_BYTES = 1 * 1024 * 1024
+GFD_MAGIC = b'GFD\0'
+GFD_VERSION = 0x00010F06
+GFD_FIXED_HEADER_BYTES = 0x38
+GFD_MAX_PAGES = 10
+GFD_RECORD_BYTES = 20
+GII_TYPE_HASH = 0x07F768AF
+GII_MAX_BYTES = 1 * 1024 * 1024
+GII_MAGIC = b'GII\0'
+GII_VERSION = 0x00010000
+GII_MIN_HEADER_BYTES = 16
 
 MRSC_MAGIC = b'MRSC'
 MRSC_VERSION = 1
@@ -97,6 +118,127 @@ class CliError(Exception):
 
 class OutputError(Exception):
     pass
+
+
+class ProfileBoundsError(Exception):
+    """One deterministic GFD/GII shape rejection with a stable reason code."""
+
+    def __init__(self, reason: str, detail: str | None = None):
+        super().__init__(reason if detail is None else f'{reason}: {detail}')
+        self.reason = reason
+        self.detail = detail
+
+
+def gfd_bounds(payload: bytes, entry_name: str) -> dict:
+    """Validate the reviewed GFD extent without interpreting any glyph record."""
+    if len(payload) < GFD_FIXED_HEADER_BYTES + 4:
+        raise ProfileBoundsError(
+            'GFD_HEADER_TOO_SHORT',
+            f'{len(payload)} < {GFD_FIXED_HEADER_BYTES + 4}')
+    if payload[:4] != GFD_MAGIC:
+        raise ProfileBoundsError('GFD_MAGIC_MISMATCH', payload[:4].hex())
+    version = struct.unpack_from('<I', payload, 4)[0]
+    if version != GFD_VERSION:
+        raise ProfileBoundsError('GFD_VERSION_MISMATCH', f'0x{version:08x}')
+    flags = struct.unpack_from('<I', payload, 8)[0]
+    if flags != 0:
+        raise ProfileBoundsError('GFD_SHAPE_FLAGS_UNSUPPORTED', f'{flags:#x}')
+    pages = struct.unpack_from('<I', payload, 0x18)[0]
+    if not 1 <= pages <= GFD_MAX_PAGES:
+        raise ProfileBoundsError('GFD_PAGE_COUNT_RANGE', str(pages))
+    count0 = struct.unpack_from('<I', payload, 0x1c)[0]
+    count1 = struct.unpack_from('<I', payload, 0x20)[0]
+    name_count = struct.unpack_from('<I', payload, 0x24)[0]
+    if name_count > (len(payload) - GFD_FIXED_HEADER_BYTES) // 4:
+        raise ProfileBoundsError('GFD_NAME_TABLE_BOUNDS', str(name_count))
+    name_offset = GFD_FIXED_HEADER_BYTES + 4 * name_count
+    if name_offset > len(payload) - 4:
+        raise ProfileBoundsError('GFD_NAME_LENGTH_BOUNDS', f'{name_offset:#x}')
+    name_length = struct.unpack_from('<I', payload, name_offset)[0]
+    body = name_offset + 4 + name_length + 1
+    if body > len(payload):
+        raise ProfileBoundsError(
+            'GFD_NAME_LENGTH_BOUNDS',
+            f'{name_length} bytes at {name_offset + 4:#x}')
+    try:
+        expected_name = entry_name.encode('ascii') + b'\0'
+    except UnicodeEncodeError as exc:
+        raise ProfileBoundsError('GFD_ENTRY_NAME_NOT_ASCII', str(exc)) from exc
+    if payload[name_offset + 4:body] != expected_name:
+        raise ProfileBoundsError(
+            'GFD_NAME_MISMATCH',
+            f'{name_length} bytes at {name_offset + 4:#x}')
+    record_bytes = GFD_RECORD_BYTES * (count0 + count1)
+    if body + record_bytes != len(payload):
+        raise ProfileBoundsError(
+            'GFD_RECORD_BYTES_MISMATCH',
+            f'{body:#x}+{record_bytes} != {len(payload)}')
+    return {
+        'byteForByteInflated': True,
+        'strictDeclaredSize': True,
+        'magicHex': GFD_MAGIC.hex(),
+        'version': f'0x{GFD_VERSION:08x}',
+        'flags': flags,
+        'pages': pages,
+        'fixedHeaderBytes': GFD_FIXED_HEADER_BYTES,
+        'recordCount0': count0,
+        'recordCount1': count1,
+        'nameTableEntries': name_count,
+        'nameLength': name_length,
+        'recordBytes': record_bytes,
+        'payloadModified': False,
+        'glyphSemanticsDecodedByHost': False,
+        'gpuReady': False,
+        'rGUIFontConstructedByHost': False,
+        'guestLayoutUpdated': False,
+        'resourceRoutingWritten': False,
+    }
+
+
+def gii_bounds(payload: bytes) -> dict:
+    """Validate the reviewed GII extent without interpreting key codes or text."""
+    if len(payload) < GII_MIN_HEADER_BYTES:
+        raise ProfileBoundsError(
+            'GII_HEADER_TOO_SHORT', f'{len(payload)} < {GII_MIN_HEADER_BYTES}')
+    if payload[:4] != GII_MAGIC:
+        raise ProfileBoundsError('GII_MAGIC_MISMATCH', payload[:4].hex())
+    version = struct.unpack_from('<I', payload, 4)[0]
+    if version != GII_VERSION:
+        raise ProfileBoundsError('GII_VERSION_MISMATCH', f'0x{version:08x}')
+    count = struct.unpack_from('<I', payload, 8)[0]
+    if count == 0:
+        raise ProfileBoundsError('GII_ITEM_COUNT_EMPTY')
+    if count > (len(payload) - GII_MIN_HEADER_BYTES) // 4:
+        raise ProfileBoundsError('GII_CODE_TABLE_BOUNDS', str(count))
+    string_offset = 12 + 4 * count
+    string_bytes = struct.unpack_from('<I', payload, string_offset)[0]
+    if string_offset + 4 + string_bytes != len(payload):
+        raise ProfileBoundsError(
+            'GII_STRING_BYTES_MISMATCH',
+            f'{string_offset:#x}+4+{string_bytes} != {len(payload)}')
+    parts = payload[string_offset + 4:].split(b'\0')
+    if (len(parts) != count + 1 or parts[-1] != b'' or
+            any(not part for part in parts[:-1])):
+        raise ProfileBoundsError(
+            'GII_STRING_SHAPE',
+            f'{len(parts)} parts for {count} non-empty NUL strings')
+    return {
+        'byteForByteInflated': True,
+        'strictDeclaredSize': True,
+        'magicHex': GII_MAGIC.hex(),
+        'version': f'0x{GII_VERSION:08x}',
+        'itemCount': count,
+        'codeTableBytes': 4 * count,
+        'stringTableBytes': string_bytes,
+        'stringsNonEmptyNulTerminated': True,
+        'payloadModified': False,
+        'keyCodesDecodedByHost': False,
+        'textDecodedByHost': False,
+        'gpuReady': False,
+        'rGUIIconInfoConstructedByHost': False,
+        'guestLayoutUpdated': False,
+        'resourceRoutingWritten': False,
+    }
 
 
 def sha256_hex(data: bytes) -> str:
@@ -334,6 +476,14 @@ def process_entry(entry, raw: bytes, arc, result: dict,
         member_kind = KIND_GMD_CPU_ORIGINAL_ABI
         member_max_bytes = GMD_MAX_BYTES
         too_large_reason = 'GMD_TOO_LARGE'
+    elif entry.type_hash == GFD_TYPE_HASH:
+        member_kind = KIND_GFD_CPU_ORIGINAL_ABI
+        member_max_bytes = GFD_MAX_BYTES
+        too_large_reason = 'GFD_TOO_LARGE'
+    elif entry.type_hash == GII_TYPE_HASH:
+        member_kind = KIND_GII_CPU_ORIGINAL_ABI
+        member_max_bytes = GII_MAX_BYTES
+        too_large_reason = 'GII_TOO_LARGE'
     else:
         mark_unsupported(result, record, ctx, 'UNSUPPORTED_TYPE_HASH')
         return
@@ -414,6 +564,36 @@ def process_entry(entry, raw: bytes, arc, result: dict,
                 'gpuInstructionsDecodedByHost': False,
                 'payloadStructureDecodedByHost': False,
             },
+        })
+    elif member_kind in (KIND_GFD_CPU_ORIGINAL_ABI,
+                         KIND_GII_CPU_ORIGINAL_ABI):
+        if member_kind == KIND_GFD_CPU_ORIGINAL_ABI:
+            kind_name = 'gfd'
+            record['kind'] = kind_name
+            try:
+                bounds = gfd_bounds(payload, entry.name)
+            except ProfileBoundsError as exc:
+                mark_unsupported(result, record, ctx, exc.reason, exc.detail)
+                return
+        else:
+            kind_name = 'gii'
+            record['kind'] = kind_name
+            try:
+                bounds = gii_bounds(payload)
+            except ProfileBoundsError as exc:
+                mark_unsupported(result, record, ctx, exc.reason, exc.detail)
+                return
+        record.update({
+            'supported': True,
+            'kind': kind_name,
+            'abiPolicy': ABI_POLICY,
+            'nativeSha256': digest,
+            'nativeBytes': len(payload),
+            'nativeCpuFile': f'members/{digest}.cpu',
+            'notDecodedByHost': True,
+            'originalAOTReaderRequired': True,
+            'functionalPlaybackClaimed': False,
+            kind_name: bounds,
         })
     else:
         if member_kind == KIND_GUI_CPU_ORIGINAL_ABI:
@@ -766,18 +946,26 @@ def write_catalog(ctx: RunContext) -> dict:
         'flags': MRSC_FLAG_STAGED_CPU_DATA,
         'flagsMeaning': 'STAGED_CPU_DATA',
         'rootReadyFlag': False,
+        'residentReadyFlag': False,
+        'residentReadyPolicy': ('never set by this CPU catalog; unsupported '
+                                'entries or a missing GFD/GII profile keep '
+                                'resident readiness false'),
         'kinds': kinds,
         'kindIds': {
             'LMT_CPU_ORIGINAL_ABI': KIND_LMT_CPU_ORIGINAL_ABI,
             'SPK_CPU_ORIGINAL_ABI': KIND_SPK_CPU_ORIGINAL_ABI,
             'GUI_CPU_ORIGINAL_ABI': KIND_GUI_CPU_ORIGINAL_ABI,
             'GMD_CPU_ORIGINAL_ABI': KIND_GMD_CPU_ORIGINAL_ABI,
+            'GFD_CPU_ORIGINAL_ABI': KIND_GFD_CPU_ORIGINAL_ABI,
+            'GII_CPU_ORIGINAL_ABI': KIND_GII_CPU_ORIGINAL_ABI,
         },
         'kind': (None if len(kinds) > 1 else
                  (kinds[0] if kinds else KIND_LMT_CPU_ORIGINAL_ABI)),
         'kindMeaning': ('kind 1 LMT_CPU_ORIGINAL_ABI, kind 2 '
                         'SPK_CPU_ORIGINAL_ABI, kind 3 GUI_CPU_ORIGINAL_ABI, '
-                        'kind 4 GMD_CPU_ORIGINAL_ABI; None when mixed'),
+                        'kind 4 GMD_CPU_ORIGINAL_ABI, kind 5 '
+                        'GFD_CPU_ORIGINAL_ABI, kind 6 GII_CPU_ORIGINAL_ABI; '
+                        'None when mixed'),
         'rowFlags': 0,
         'sort': 'raw 80-byte original entry metadata, memcmp ascending',
         'count': count,
@@ -833,6 +1021,34 @@ def write_catalog(ctx: RunContext) -> dict:
     return info
 
 
+def resident_readiness(ctx: RunContext, supported: int, unsupported: int,
+                       catalog: dict) -> dict:
+    required = {
+        'GFD_CPU_ORIGINAL_ABI': KIND_GFD_CPU_ORIGINAL_ABI,
+        'GII_CPU_ORIGINAL_ABI': KIND_GII_CPU_ORIGINAL_ABI,
+    }
+    required_kinds = set(required.values())
+    observed = {occ['kind'] for occ in ctx.occurrences
+                if occ['kind'] in required_kinds}
+    missing = sorted(required_kinds - observed)
+    shape_eligible = bool(catalog['written'] and supported > 0 and
+                          unsupported == 0 and not missing)
+    return {
+        'requiredProfiles': required,
+        'observedProfileKinds': sorted(observed),
+        'missingProfileKinds': missing,
+        'supportedEntries': supported,
+        'unsupportedEntries': unsupported,
+        'catalogWritten': catalog['written'],
+        'shapeEligible': shape_eligible,
+        'ready': False,
+        'readyPolicy': ('never true from this converter; unsupported entries '
+                        'or a missing GFD/GII profile keep resident readiness '
+                        'false, and even an eligible shape is only staged CPU '
+                        'bytes, not an active ARC or a drawn font'),
+    }
+
+
 def build_manifest(ctx: RunContext, catalog: dict) -> dict:
     dependencies = []
     for role, module in (('arc', arc_module), ('lmt', lmt_module),
@@ -866,19 +1082,23 @@ def build_manifest(ctx: RunContext, catalog: dict) -> dict:
             'sourceModified': False,
         },
         'cpuPolicy': {
-            'supportedKind': 'LMT_SPK_GUI_GMD_PER_ENTRY',
-            'supportedKinds': ['LMT', 'SPK', 'GUI', 'GMD'],
+            'supportedKind': 'LMT_SPK_GUI_GMD_GFD_GII_PER_ENTRY',
+            'supportedKinds': ['LMT', 'SPK', 'GUI', 'GMD', 'GFD', 'GII'],
             'typeHashCandidates': {
                 'LMT': f'{LMT_TYPE_HASH:08x}',
                 'SPK': f'{SPK_TYPE_HASH:08x}',
                 'GUI': f'{GUI_TYPE_HASH:08x}',
                 'GMD': f'{GMD_TYPE_HASH:08x}',
+                'GFD': f'{GFD_TYPE_HASH:08x}',
+                'GII': f'{GII_TYPE_HASH:08x}',
             },
             'candidateIsNotEnough': ('LMT magic/kind and parse_lmt bounds are '
                                      'checked after inflate; SPK is exact '
                                      'inflated bytes with no GPU decode; '
                                      'GUI/GMD require their minimum header, '
-                                     'magic and version and are not GPU-ready'),
+                                     'magic and version; GFD/GII require exact '
+                                     'magic, version, name and record/string '
+                                     'bounds; none are GPU-ready'),
             'guiHeader': {
                 'magicHex': GUI_MAGIC.hex(),
                 'version': f'0x{GUI_VERSION:08x}',
@@ -893,6 +1113,48 @@ def build_manifest(ctx: RunContext, catalog: dict) -> dict:
                 'payloadModified': False,
                 'gpuReady': False,
             },
+            'gfdBounds': {
+                'magicHex': GFD_MAGIC.hex(),
+                'version': f'0x{GFD_VERSION:08x}',
+                'flagsOffset': 8,
+                'acceptedFlags': 0,
+                'pagesOffset': 0x18,
+                'pagesMin': 1,
+                'pagesMax': GFD_MAX_PAGES,
+                'fixedHeaderBytes': GFD_FIXED_HEADER_BYTES,
+                'recordCountOffsets': [0x1c, 0x20],
+                'recordBytes': GFD_RECORD_BYTES,
+                'nameTableCountOffset': 0x24,
+                'nameLengthField': '0x38 + 4*nameTableCount',
+                'nameBytes': ('u32 length (NUL excluded), then original '
+                              'entry name ASCII+NUL'),
+                'bodyRule': 'body = nameField + 4 + nameLength + 1',
+                'exactExtent': 'body + 20*(recordCount0+recordCount1) == payloadBytes',
+                'payloadModified': False,
+                'rGUIFontConstructedByHost': False,
+                'guestLayoutUpdated': False,
+                'resourceRoutingWritten': False,
+                'glyphSemanticsDecodedByHost': False,
+                'gpuReady': False,
+            },
+            'giiBounds': {
+                'magicHex': GII_MAGIC.hex(),
+                'version': f'0x{GII_VERSION:08x}',
+                'itemCountOffset': 8,
+                'itemCountMin': 1,
+                'codeTableBytesPerItem': 4,
+                'stringTableOffset': '12 + 4*itemCount',
+                'stringTableLength': 'u32 byte count at stringTableOffset',
+                'exactExtent': ('stringTableOffset + 4 + stringTableBytes '
+                                '== payloadBytes'),
+                'strings': 'itemCount non-empty NUL-terminated strings, no extra tail',
+                'payloadModified': False,
+                'keyCodeOrTextDecodedByHost': False,
+                'rGUIIconInfoConstructedByHost': False,
+                'guestLayoutUpdated': False,
+                'resourceRoutingWritten': False,
+                'gpuReady': False,
+            },
             'lmtStructuralParseFailures': ('reported as unsupported entries; '
                                            'not evidence that original AOT has '
                                            'no LMT reader'),
@@ -901,6 +1163,8 @@ def build_manifest(ctx: RunContext, catalog: dict) -> dict:
                 'SPK': SPK_MAX_BYTES,
                 'GUI': GUI_MAX_BYTES,
                 'GMD': GMD_MAX_BYTES,
+                'GFD': GFD_MAX_BYTES,
+                'GII': GII_MAX_BYTES,
             },
             'memberOutput': 'members/<sha256ofpayload>.cpu, original bytes',
             'abiPolicy': ABI_POLICY,
@@ -933,10 +1197,16 @@ def build_manifest(ctx: RunContext, catalog: dict) -> dict:
         'completeCPUConversionUnits': ctx.complete_units,
         'archiveCount': len(ctx.archives),
         'catalogWritten': catalog['written'],
+        'residentReadiness': resident_readiness(ctx, supported, unsupported,
+                                                catalog),
         'failures': ctx.failures,
         'fatalOutputError': ctx.fatal,
         'claims': {
             'nativeRootReady': False,
+            'residentFontReady': False,
+            'rGUIFontConstructedByHost': False,
+            'guestLayoutUpdated': False,
+            'resourceRoutingWritten': False,
             'cgMenuReady': False,
             'runtimePlaybackVerified': False,
             'nativeGpuConversion': False,
@@ -1017,13 +1287,13 @@ def run(input_root: Path, out_abs: Path, sources: list[tuple]) -> int:
         os.makedirs(os.fspath(out_abs), mode=0o755, exist_ok=False)
     except OSError as exc:
         print(f'ERROR: cannot create fresh output root {out_abs}: {exc}',
-              file=sys.stderr)
+              file=_STDERR)
         return 1
     try:
         out_root = out_abs.resolve(strict=True)
     except OSError as exc:
         print(f'ERROR: output root does not resolve after creation: {exc}',
-              file=sys.stderr)
+              file=_STDERR)
         return 1
     journal = Journal(out_root / 'events.ndjson')
     layout = OutputLayout(out_root, journal)
@@ -1084,8 +1354,8 @@ def run(input_root: Path, out_abs: Path, sources: list[tuple]) -> int:
             except Exception as journal_exc:
                 print(f'WARN: could not append manifest failure receipt: '
                       f'{type(journal_exc).__name__}: {journal_exc}',
-                      file=sys.stderr)
-            print(f'ERROR: final manifest write failed: {exc}', file=sys.stderr)
+                      file=_STDERR)
+            print(f'ERROR: final manifest write failed: {exc}', file=_STDERR)
             return 1
         ctx.journal.event('manifest_written', path=written['path'],
                           sha256=written['sha256'], bytes=written['bytes'])
@@ -1111,7 +1381,7 @@ def run(input_root: Path, out_abs: Path, sources: list[tuple]) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog='python3 -m tools.mhxx.native_cpu_resources',
-        description='Stage original-AArch32-LE LMT/SPK/GUI/GMD CPU members for '
+        description='Stage original-AArch32-LE LMT/SPK/GUI/GMD/GFD/GII CPU members for '
                     'the intended MHGU Switch ARC0/v17 CPU-data pipeline; reuses '
                     'the shared ARC reader.')
     parser.add_argument('--input-root', required=True,
@@ -1125,12 +1395,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         input_root, out_abs, sources = validate_cli(args)
     except CliError as exc:
-        print(f'error: {exc}', file=sys.stderr)
+        print(f'error: {exc}', file=_STDERR)
         return 2
     try:
         return run(input_root, out_abs, sources)
     except Exception as exc:
-        print(f'ERROR: {type(exc).__name__}: {exc}', file=sys.stderr)
+        print(f'ERROR: {type(exc).__name__}: {exc}', file=_STDERR)
         return 1
 
 

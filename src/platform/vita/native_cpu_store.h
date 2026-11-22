@@ -11,19 +11,23 @@
  *     +80..111 native member SHA-256 (32 bytes)
  *     +112..119 nativeBytes u64 little-endian
  *     +120..123 kind u32 = 1 (LMT_ORIGINAL_CPU_ABI), 2 (SPK_ORIGINAL_CPU_ABI),
- *              3 (GUI_ORIGINAL_CPU_ABI) or 4 (GMD_ORIGINAL_CPU_ABI)
+ *              3 (GUI_ORIGINAL_CPU_ABI), 4 (GMD_ORIGINAL_CPU_ABI),
+ *              5 (GFD_ORIGINAL_CPU_ABI) or 6 (GII_ORIGINAL_CPU_ABI)
  *     +124..127 row flags u32 = 0
  *   Rows are strictly ascending and unique by raw 80-byte memcmp, and every
  *   kind keeps this MRSC v1 128-byte record and the exact 80-byte original ARC
  *   entry key. The provider accepts per-kind profiles: kind 1 requires
  *   typeHash 0x76820d81 and 1..16 MiB; kind 2 requires typeHash 0x02358e1a and
- *   1..64 MiB; kinds 3/4 require typeHash 0x22948394/0x242bb29a and 1..16 MiB.
+ *   1..64 MiB; kinds 3/4 require typeHash 0x22948394/0x242bb29a and 1..16 MiB;
+ *   kinds 5/6 require typeHash 0x2d462600/0x07f768af and 1..1 MiB each.
  *   Every kind requires row flags 0 and
  *   (sizeFlags & 0x1fffffff) == nativeBytes. Catalog flags 1 is
  *   STAGED CPU data for individual files only: it never means an active index,
  *   RootReady, resource factory completion, GPU data or a complete game.
- *   Kind 3 GUI and kind 4 GMD are strict-inflated original CPU members for the
- *   original parsers; they are not GPU-ready and imply no host UI/render path.
+ *   Kinds 3/4 GUI/GMD and 5/6 GFD/GII are strict-inflated original CPU members
+ *   for the original parsers/factory; they are not GPU-ready and imply no host
+ *   UI/render path, no rGUIFont/rGUIIconInfo construction, no guest-layout
+ *   update and no resource routing.
  *   Members are only <root>/members/<64 lower-case digest hex>.cpu. There is no
  *   guest path, container/image parser or decompression fallback.
  *
@@ -63,10 +67,14 @@
 #define NATIVE_CPU_STORE_MAX_ROWS 16384u
 #define NATIVE_CPU_STORE_MAX_MEMBER_BYTES (16u * 1024u * 1024u)
 #define NATIVE_CPU_STORE_MAX_SPK_MEMBER_BYTES (64u * 1024u * 1024u)
+#define NATIVE_CPU_STORE_MAX_GFD_MEMBER_BYTES (1u * 1024u * 1024u)
+#define NATIVE_CPU_STORE_MAX_GII_MEMBER_BYTES (1u * 1024u * 1024u)
 #define NATIVE_CPU_STORE_KIND_LMT 1u
 #define NATIVE_CPU_STORE_KIND_SPK 2u
 #define NATIVE_CPU_STORE_KIND_GUI 3u
 #define NATIVE_CPU_STORE_KIND_GMD 4u
+#define NATIVE_CPU_STORE_KIND_GFD 5u
+#define NATIVE_CPU_STORE_KIND_GII 6u
 
 _Static_assert(NATIVE_CPU_STORE_MAX_MEMBER_BYTES == 16u * 1024u * 1024u,
                "small native member cap (LMT/GUI/GMD) must stay 16 MiB");
