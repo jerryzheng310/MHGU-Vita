@@ -42,6 +42,14 @@
  * mode/first/count and that interval, plus its own sequence counter.  It carries no
  * recorded-snapshot, GUI or texture association and does not claim a match.  It is not by
  * itself GUI success or a GPU draw.
+ *
+ * Texture 2D side.  title_gui_capture_texture2d() is valid only while the issue sink is
+ * borrowing the exact TitleGuiIssue pointer it received.  It re-reads that command, follows
+ * the live original record/program and root SPK metadata, accepts only the four reviewed
+ * GUI Texture 2D variants, and copies their original constant-buffer values into the
+ * caller's own TitleGuiTexture2D.  A rejected call leaves the output untouched.  It does
+ * not write guest memory, install a hook, create GXM/NVN objects, translate a draw, or
+ * claim that a live NVN shader bind or GPU draw was verified.
  */
 #ifndef MHGU_VITA_TITLE_GUI_CAPTURE_H
 #define MHGU_VITA_TITLE_GUI_CAPTURE_H
@@ -115,6 +123,27 @@ typedef struct TitleGuiIssue {
     uint32_t sequence;       /* +1 per emitted issue (wraps modulo 2^32) */
 } TitleGuiIssue;
 
+/* The UV interpretation of the original PS_GUI_Texture variant.  These are the only three
+ * modes the reviewed GUI evidence covers. */
+#define TITLE_GUI_UV_BASIC 0u
+#define TITLE_GUI_UV_WRAP 1u
+#define TITLE_GUI_UV_CLAMP 2u
+
+/* An owned, value-only copy of the original GUI Texture 2D constants.  It is produced only
+ * by title_gui_capture_texture2d() from the exact live issue; it is not a draw, a GPU
+ * binding, or a texture record. */
+typedef struct TitleGuiTexture2D {
+    uint32_t program_id;    /* reviewed SPK program index: 3688, 2952, 2550 or 4035 */
+    uint32_t uv_mode;       /* TITLE_GUI_UV_BASIC / WRAP / CLAMP */
+    float matrix[16];       /* CBGUIMatrix fGUIMatrix, all 64 original bytes */
+    float world[4];         /* CBGUIGlobal fGUIWMatrix first 16 bytes */
+    float proj[4];          /* CBViewProjection bytes +0x118,+0x11c,+0x128,+0x12c */
+    float inv_size[2];      /* CBGUICoord +0x10,+0x14 */
+    float uv_rect[4];       /* CBGUICoord +0x0,+0x4,+0x8,+0xc: lo_u,lo_v,hi_u,hi_v */
+    float scale[4];         /* CBGUIColor fGUIColorScale; unity when no colour variant */
+    float ambient[4];       /* CBGUIColor fGUIAmbientColor; zero when no colour variant */
+} TitleGuiTexture2D;
+
 /* Called on the original submit's host thread, after the original returned.  Must not write
  * guest memory.  The snapshot and its pointers are borrowed only for the callback. */
 typedef void (*TitleGuiCaptureSink)(void *user, const TitleGuiSnapshot *snapshot);
@@ -145,5 +174,12 @@ bool title_gui_capture_installed(void);
  * counters. */
 void title_gui_capture_observe_draw_arrays(uint32_t cmd_buffer, uint32_t mode, uint32_t first,
                                            uint32_t count, uint32_t command);
+
+/* Called only synchronously from inside the issue sink, passing the exact TitleGuiIssue
+ * pointer that sink received.  Rejects a copied or stale issue, an unknown key/program, a
+ * non-reviewed NVN state, and every other original GUI path.  On success writes a complete
+ * own-value copy to *out; on failure *out is untouched.  Never writes guest memory, never
+ * retains a pointer after the sink returns, and is not a draw or GPU-bind claim. */
+bool title_gui_capture_texture2d(const TitleGuiIssue *issue, TitleGuiTexture2D *out);
 
 #endif /* MHGU_VITA_TITLE_GUI_CAPTURE_H */

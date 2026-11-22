@@ -46,6 +46,7 @@
  */
 #include "title_gui_capture.h"
 
+#include <math.h>
 #include <stdatomic.h>
 #include <stddef.h>
 #include <string.h>
@@ -78,6 +79,22 @@
 #define TGC_SELECTOR_CELL 0x1992628u
 #define TGC_MATRIX_WRITER_Z 0xC4EB9Cu
 #define TGC_MATRIX_WRITER_NO_Z 0xC3E3B0u
+
+/* Live root SPK anchor reviewed for the title GUI (title-gui-root-spk-* and
+ * title-gui-root-key-and-ps-layout-v1).  [0x1a41b88] is the 0x2326afc cell, [cell] is the
+ * technique manager, [manager+0x4313c] is the root SPK object loaded from
+ * "sc\\%s\\root" and [root+0x90] is its metadata header.  The header offsets below are
+ * metadata-relative; the evidence also prints them as SPK-file offsets, which are these
+ * values plus the 0x2c file header. */
+#define TGC_TECH_MANAGER_GOT 0x1A41B88u
+#define TGC_TECH_MANAGER_CELL 0x2326AFCu
+#define TGC_ROOT_SPK_MANAGER_OFF 0x4313Cu
+#define TGC_ROOT_SPK_META_OFF 0x90u
+#define TGC_META_DESC_POOL 0x72F20u
+#define TGC_META_ID_POOL 0x77BC0u
+#define TGC_META_KEY_POOL 0xC6760u
+#define TGC_PROGRAM_TABLE 0x4028u
+#define TGC_PROGRAM_STRIDE 0x48u
 
 /* Exact instruction words checked before any hook is installed.  These are the original BLs
  * into the three entries plus the original BLX r7 at 0xdc014c; the two entry words are the
@@ -132,6 +149,10 @@ static void *g_user;
 static bool g_installed;
 static atomic_uint g_sequence;
 static atomic_uint g_issue_sequence;
+
+/* Exact live issue borrowed by the issue sink.  It is set only around the synchronous sink
+ * call and cleared immediately afterwards; no pointer is retained across callbacks. */
+static __thread const TitleGuiIssue *t_live_issue;
 
 static bool tgc_add_u32(uint32_t a, uint32_t b, uint32_t *out) {
     uint64_t v = (uint64_t)a + (uint64_t)b;
@@ -457,7 +478,14 @@ void title_gui_capture_observe_draw_arrays(uint32_t cmd_buffer, uint32_t mode, u
     issue.queue_begin = scope->queue_begin;
     issue.queue_end = scope->queue_end;
     issue.sequence = atomic_fetch_add_explicit(&g_issue_sequence, 1u, memory_order_relaxed) + 1u;
+
+    /* The issue sink is the only window in which title_gui_capture_texture2d() may see the
+     * borrow, and it must be the exact pointer, not a copy.  Nested issue calls are refused
+     * rather than replacing the live pointer. */
+    if (t_live_issue != NULL) return;
+    t_live_issue = &issue;
     sink(user, &issue);
+    t_live_issue = NULL;
 }
 
 static bool tgc_word_is(uint32_t guest, uint32_t expected) {
@@ -534,4 +562,245 @@ void title_gui_capture_set_issue_sink(TitleGuiIssueSink issue_sink) {
 
 bool title_gui_capture_installed(void) {
     return g_installed;
+}
+
+/* The four GUI Texture 2D variants that are actually covered by the reviewed root-SPK key,
+ * descriptor and opcode evidence.  The descriptor words are the exact 8-byte entries in the
+ * metadata desc pool; the ID words are the exact u32 MFX parameter IDs at the relocated
+ * [program+0x40] array.  The IDs are ordered matrix, global, view-projection, coord,
+ * [colour], SSGUI, tGUIBaseMap, while the descriptors are ordered matrix, global,
+ * view-projection, coord, SSGUI, [colour], texture-group, so the colour descriptor is
+ * ordinal 5 only for the 4035 variant. */
+typedef struct {
+    uint32_t program_index;
+    uint32_t key_lo;
+    uint32_t key_hi;
+    uint32_t program_code;  /* [program+0xc] */
+    uint32_t binding_bound; /* [program+0x44], also the idx upper bound */
+    uint32_t desc_index;    /* static [program+4] desc-pool index */
+    uint32_t id_index;      /* static [program+0x40] ID-pool index */
+    uint32_t uv_mode;
+    uint8_t desc_count;     /* descriptors actually used by this original variant */
+    uint8_t id_count;
+    bool has_color;
+    uint32_t desc_words[7];
+    uint32_t ids[7];
+} TgcTexture2DVariant;
+
+static const TgcTexture2DVariant t_texture2d_variants[] = {
+    {3688u, 0x1D3C7246u, 0x960F97F8u, 0x1001u, 6u, 0x8ABu, 0x90Eu, TITLE_GUI_UV_BASIC,
+     5u, 6u, false,
+     {0x00400000u, 0x00400041u, 0x01B00082u, 0x002000C3u, 0x00050100u, 0u, 0u},
+     {0x2D7u, 0x2D6u, 0x16Fu, 0x2DBu, 0x2DEu, 0x3CAu, 0u}},
+    {2952u, 0x91096496u, 0x77B35083u, 0x401002u, 6u, 0x521u, 0x90Eu, TITLE_GUI_UV_WRAP,
+     6u, 6u, false,
+     {0x00400000u, 0x00400041u, 0x01B00082u, 0x002000C3u, 0x002000C0u, 0x00050100u, 0u},
+     {0x2D7u, 0x2D6u, 0x16Fu, 0x2DBu, 0x2DEu, 0x3CAu, 0u}},
+    {2550u, 0x2668B51Fu, 0x67DEE14Du, 0x401002u, 6u, 0x521u, 0x90Eu, TITLE_GUI_UV_CLAMP,
+     6u, 6u, false,
+     {0x00400000u, 0x00400041u, 0x01B00082u, 0x002000C3u, 0x002000C0u, 0x00050100u, 0u},
+     {0x2D7u, 0x2D6u, 0x16Fu, 0x2DBu, 0x2DEu, 0x3CAu, 0u}},
+    {4035u, 0x93711A03u, 0xA39F04C2u, 0x801003u, 7u, 0x8C2u, 0x822u, TITLE_GUI_UV_WRAP,
+     7u, 7u, true,
+     {0x00400000u, 0x00400041u, 0x01B00082u, 0x002000C3u, 0x002000C0u, 0x00200101u, 0x00060140u},
+     {0x2D7u, 0x2D6u, 0x16Fu, 0x2DBu, 0x2D9u, 0x2DEu, 0x3CAu}},
+};
+
+static const TgcTexture2DVariant *tgc_texture2d_variant(uint32_t program_index) {
+    size_t i;
+    for (i = 0u; i < sizeof t_texture2d_variants / sizeof t_texture2d_variants[0]; i++) {
+        if (t_texture2d_variants[i].program_index == program_index) return &t_texture2d_variants[i];
+    }
+    return NULL;
+}
+
+static bool tgc_texture2d_finite(const float *values, size_t count) {
+    size_t i;
+    for (i = 0u; i < count; i++) {
+        if (!isfinite(values[i])) return false;
+    }
+    return true;
+}
+
+/* A descriptor's w0 carries the binding index in bits 6..15 and the byte length in bits
+ * 16..31.  [record+0xc+4*idx] is the original binding slot; the original clears its low
+ * four bits before using it.  Only the needed prefix is read, and its end is stated by
+ * `bytes` against the descriptor's own length. */
+static bool tgc_texture2d_read_cb(uint32_t record, uint32_t binding_bound, uint32_t desc_w0,
+                                  uint32_t ordinal, uint32_t bytes, void *dst) {
+    uint32_t idx, off, addr_word, addr, length;
+    if (ordinal >= binding_bound) return false;
+    idx = (desc_w0 >> 6) & 1023u;
+    if (idx >= binding_bound) return false;
+    off = 0xCu + idx * 4u;
+    if (!tgc_rd32(record, off, &addr_word)) return false;
+    addr = addr_word & ~0xFu;
+    if (addr == 0u) return false;
+    length = desc_w0 >> 16;
+    if (length < bytes) return false;
+    return tgc_read(addr, bytes, dst);
+}
+
+bool title_gui_capture_texture2d(const TitleGuiIssue *issue, TitleGuiTexture2D *out) {
+    const TgcTexture2DVariant *variant;
+    TitleGuiTexture2D result;
+    uint32_t words[TITLE_GUI_COMMAND_WORDS];
+    uint32_t cell, manager, root, meta;
+    uint32_t desc_pool, id_pool, key_pool, expected;
+    uint32_t record, prog, prog_table, desc_ptr, id_ptr;
+    uint32_t w8, w12, w44, keybase;
+    uint32_t desc_words[14];
+    uint32_t ids[7];
+    uint32_t key[4];
+    uint32_t index;
+    uint64_t delta, key_off;
+    uint8_t proj_bytes[0x130];
+    float coord[6];
+    float color[8];
+    double wrap_u, wrap_v, denom, numer;
+    unsigned i;
+
+    if (!g_installed || out == NULL || issue == NULL || issue != t_live_issue) return false;
+    if (issue->command == 0u || issue->first != 0u || issue->count != 4u) return false;
+    if (!tgc_read(issue->command, (uint32_t)sizeof words, words)) return false;
+    if (memcmp(words, issue->command_words, sizeof words) != 0) return false;
+    if ((words[0] & 0x000F0000u) != 0u || words[5] != 4u || words[6] != 0u) return false;
+    if (issue->serial_low != (words[0] & 0x7FFFu)) return false;
+
+    if (!tgc_rd32(TGC_TECH_MANAGER_GOT, 0u, &cell) || cell != TGC_TECH_MANAGER_CELL)
+        return false;
+    if (!tgc_rd32(cell, 0u, &manager) || manager == 0u) return false;
+    if (!tgc_rd32(manager, TGC_ROOT_SPK_MANAGER_OFF, &root) || root == 0u) return false;
+    if (!tgc_rd32(root, TGC_ROOT_SPK_META_OFF, &meta) || meta == 0u) return false;
+
+    /* The live loader has already relocated the three metadata bases to absolute pointers.
+     * A raw file offset here means this is not the reviewed live root SPK. */
+    if (!tgc_add_u32(meta, TGC_META_DESC_POOL, &expected)) return false;
+    if (!tgc_rd32(meta, 0u, &desc_pool) || desc_pool != expected) return false;
+    if (!tgc_add_u32(meta, TGC_META_ID_POOL, &expected)) return false;
+    if (!tgc_rd32(meta, 4u, &id_pool) || id_pool != expected) return false;
+    if (!tgc_add_u32(meta, TGC_META_KEY_POOL, &expected)) return false;
+    if (!tgc_rd32(meta, 0x24u, &key_pool) || key_pool != expected) return false;
+
+    /* The actual consumption record is [R11 command+0xc]; its +8 is the SPK program. */
+    if (!tgc_rd32(issue->command, 0xCu, &record) || record == 0u) return false;
+    if (!tgc_rd32(record, 8u, &prog) || prog == 0u) return false;
+
+    if (!tgc_add_u32(meta, TGC_PROGRAM_TABLE, &prog_table)) return false;
+    if ((uint64_t)prog < (uint64_t)prog_table) return false;
+    delta = (uint64_t)prog - (uint64_t)prog_table;
+    if ((delta % (uint64_t)TGC_PROGRAM_STRIDE) != 0u) return false;
+    if ((delta / (uint64_t)TGC_PROGRAM_STRIDE) > 0xFFFFFFFFull) return false;
+    index = (uint32_t)(delta / (uint64_t)TGC_PROGRAM_STRIDE);
+    variant = tgc_texture2d_variant(index);
+    if (variant == NULL) return false;
+
+    /* Key record index+1 is the whole 16-byte {lo, hi, next, program} entry.  The program
+     * field is the index used by the original lookup; the next field is a hash-chain link
+     * and is intentionally not interpreted here. */
+    if (!tgc_rd32(meta, 0x24u, &keybase) || keybase != key_pool) return false;
+    key_off = ((uint64_t)index + 1u) * 16u;
+    if ((uint64_t)keybase + key_off + 16u > 0x100000000ull) return false;
+    if (!tgc_read((uint32_t)((uint64_t)keybase + key_off), 16u, key)) return false;
+    if (key[0] != variant->key_lo || key[1] != variant->key_hi) return false;
+    if ((key[3] & 0x7FFFFFFFu) != index) return false;
+
+    /* program+0x20, +0x24 and +0x3c are live relocated code pointers, not raw file
+     * indices; they are deliberately not compared.  Only the reviewed immutable words and
+     * the two relocated pool pointers below are checked. */
+    if (!tgc_rd32(prog, 8u, &w8) || w8 != 0x01000004u) return false;
+    if (!tgc_rd32(prog, 0xCu, &w12) || w12 != variant->program_code) return false;
+    if (!tgc_rd32(prog, 0x44u, &w44) || w44 != variant->binding_bound) return false;
+
+    /* [program+4] and [program+0x40] are live relocated pointers, not raw indices.  Their
+     * metadata-relative values are the evidence's SPK-file offsets minus the 0x2c header:
+     *   basic desc 0x774a4 -> meta+0x77478, ids 0x7a024 -> meta+0x79ff8;
+     *   wrap/clamp desc 0x75854 -> meta+0x75828, ids as basic;
+     *   4035 desc 0x7755c -> meta+0x77530, ids 0x79c74 -> meta+0x79c48. */
+    if (!tgc_add_u32(desc_pool, 8u * variant->desc_index, &expected)) return false;
+    if (!tgc_rd32(prog, 4u, &desc_ptr) || desc_ptr != expected) return false;
+    if (!tgc_add_u32(id_pool, 4u * variant->id_index, &expected)) return false;
+    if (!tgc_rd32(prog, 0x40u, &id_ptr) || id_ptr != expected) return false;
+
+    memset(desc_words, 0, sizeof desc_words);
+    if (!tgc_read(desc_ptr, (uint32_t)variant->desc_count * 8u, desc_words)) return false;
+    for (i = 0u; i < variant->desc_count; i++) {
+        if (desc_words[2u * i] != variant->desc_words[i] || desc_words[2u * i + 1u] != 0u)
+            return false;
+    }
+    /* The last descriptor is the known texture-group descriptor (0x50100 for basic /
+     * wrap / clamp and 0x60140 for 4035).  It is validated above but never read as a UBO. */
+
+    memset(ids, 0, sizeof ids);
+    if (!tgc_read(id_ptr, (uint32_t)variant->id_count * 4u, ids)) return false;
+    for (i = 0u; i < variant->id_count; i++) {
+        if (ids[i] != variant->ids[i]) return false;
+    }
+
+    memset(&result, 0, sizeof result);
+    result.program_id = variant->program_index;
+    result.uv_mode = variant->uv_mode;
+
+    /* CBGUIMatrix is all 64 bytes; CBGUIGlobal only the first 16 bytes are consumed by the
+     * reviewed VS.  The view-projection prefix reaches +0x12c; CBGUICoord is the first 24
+     * bytes; CBGUIColor is 16 bytes scale followed by 16 bytes ambient. */
+    if (!tgc_texture2d_read_cb(record, w44, desc_words[0], 0u, 64u, result.matrix))
+        return false;
+    if (!tgc_texture2d_read_cb(record, w44, desc_words[2], 1u, 16u, result.world))
+        return false;
+    if (!tgc_texture2d_read_cb(record, w44, desc_words[4], 2u, 0x130u, proj_bytes))
+        return false;
+    if (!tgc_texture2d_read_cb(record, w44, desc_words[6], 3u, 24u, coord)) return false;
+
+    memcpy(&result.proj[0], proj_bytes + 0x118u, sizeof result.proj[0]);
+    memcpy(&result.proj[1], proj_bytes + 0x11Cu, sizeof result.proj[1]);
+    memcpy(&result.proj[2], proj_bytes + 0x128u, sizeof result.proj[2]);
+    memcpy(&result.proj[3], proj_bytes + 0x12Cu, sizeof result.proj[3]);
+    result.uv_rect[0] = coord[0];
+    result.uv_rect[1] = coord[1];
+    result.uv_rect[2] = coord[2];
+    result.uv_rect[3] = coord[3];
+    result.inv_size[0] = coord[4];
+    result.inv_size[1] = coord[5];
+
+    if (variant->has_color) {
+        if (!tgc_texture2d_read_cb(record, w44, desc_words[10], 5u, 32u, color))
+            return false;
+        memcpy(result.scale, color, sizeof result.scale);
+        memcpy(result.ambient, color + 4u, sizeof result.ambient);
+    } else {
+        for (i = 0u; i < 4u; i++) {
+            result.scale[i] = 1.0f;
+            result.ambient[i] = 0.0f;
+        }
+    }
+
+    /* Reject non-finite values before publishing any of them. */
+    if (!tgc_texture2d_finite(result.matrix, 16u) ||
+        !tgc_texture2d_finite(result.world, 4u) || !tgc_texture2d_finite(result.proj, 4u) ||
+        !tgc_texture2d_finite(result.inv_size, 2u) ||
+        !tgc_texture2d_finite(result.uv_rect, 4u) ||
+        !tgc_texture2d_finite(result.scale, 4u) ||
+        !tgc_texture2d_finite(result.ambient, 4u))
+        return false;
+    if (!(result.inv_size[0] > 0.0f) || !(result.inv_size[1] > 0.0f)) return false;
+
+    wrap_u = (double)result.uv_rect[2] - (double)result.uv_rect[0];
+    wrap_v = (double)result.uv_rect[3] - (double)result.uv_rect[1];
+    if (variant->uv_mode == TITLE_GUI_UV_WRAP) {
+        if (!(wrap_u > 0.0) || !(wrap_v > 0.0) || !isfinite(wrap_u) || !isfinite(wrap_v))
+            return false;
+    } else if (variant->uv_mode == TITLE_GUI_UV_CLAMP) {
+        /* Clamp needs a finite, non-inverted rect; equality is allowed (a degenerate but
+         * still defined clamp window), while basic has no reviewed rect range condition. */
+        if (!(wrap_u >= 0.0) || !(wrap_v >= 0.0)) return false;
+    }
+
+    /* The reviewed VS depth denominator: P[0x12c] - M[14]*P[0x11c]. */
+    denom = (double)result.proj[3] - (double)result.matrix[14] * (double)result.proj[1];
+    numer = (double)result.proj[2] - (double)result.matrix[14] * (double)result.proj[0];
+    if (!isfinite(denom) || denom == 0.0 || !isfinite(numer)) return false;
+
+    *out = result;
+    return true;
 }
