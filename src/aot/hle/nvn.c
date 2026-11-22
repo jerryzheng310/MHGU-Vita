@@ -153,6 +153,20 @@ typedef char nvn_sync_slot_bits_match[(1u << NVN_SYNC_SLOT_BITS) > NVN_MAX_SYNCS
 #define NVN_UBO_SLOTS 18u   // slot 0..17, not a program stage mask
 #define NVN_RT_COLORS 8u
 
+// Original title frame seams: the SetRenderTargets BLX returns to 0xdc1204, and the exact
+// nvnWindowAcquireTexture BLX at 0xa6a2e4 returns to 0xa6a2e8.  The owner layout offsets are
+// read only as checked guest fields; no native pointer is involved.
+#define NVN_TITLE_GUI_RT_LR 0xDC1204u
+#define NVN_TITLE_GUI_ACQUIRE_LR 0xA6A2E8u
+#define NVN_TITLE_GUI_OWNER_OFF 0x34100u
+#define NVN_TITLE_GUI_WINDOW_OFF 0x4740u
+#define NVN_TITLE_GUI_SYNC_OFF 0x4700u
+#define NVN_TITLE_GUI_SLOT_OFF 0x46FCu
+#define NVN_TITLE_GUI_LOW_TABLE_OFF 0x48C0u
+#define NVN_TITLE_GUI_LOW_SAVED_OFF 0x48CCu
+#define NVN_TITLE_GUI_SLOT_SAVED_OFF 0x48D0u
+#define NVN_TITLE_GUI_LOW_TEXTURE_OFF 0x3Cu
+
 #define NVN_NAME_MAX 64u  // a proc name buffer: the longest NVN name this title asks for is well under this
 #define NVN_PROC_MAX 256u  // the seen table: one entry per distinct proc name, no strdup
 
@@ -371,6 +385,38 @@ typedef struct {
 } NvnVertexBuffer;
 typedef char nvn_vertex_buffer_size[(sizeof(NvnVertexBuffer) == 24u) ? 1 : -1];
 
+// Per-recording observation of the exact original SetRenderTargets call.  The raw guest values
+// are recorded with the arrays; the NvnTexture handle/id pair is host-side only and is
+// revalidated through tex_of at the draw.  No public handle or host pointer leaves nvn.c.
+typedef struct {
+    uint32_t valid;       // raw count/arrays were captured and the needed arrays were read
+    uint32_t n;
+    uint32_t colors, views, depth, depth_view;
+    uint32_t first_color, first_view;
+    uint32_t first_view_valid;
+    uint8_t first_view_prefix[TITLE_GUI_VIEW_PREFIX_BYTES];
+    uint32_t depth_view_valid;
+    uint8_t depth_view_prefix[TITLE_GUI_VIEW_PREFIX_BYTES];
+    uint32_t color_handle, color_guest;
+    uint64_t color_id;
+    uint32_t depth_handle, depth_guest;
+    uint64_t depth_id;
+} NvnRtObservation;
+
+// Successful exact original nvnWindowAcquireTexture observation (window=owner+0x4740,
+// sync=owner+0x4700, out=owner+0x46fc at 0xa6a2c8..0xa6a2e4).  The opaque window/texture
+// handles and lifetime ids are retained only to revalidate the live table records at the draw;
+// the exported receipt carries guest values, slot/token and texture metadata, never a handle.
+typedef struct {
+    uint64_t token;
+    uint32_t owner, window_guest, out_guest;
+    uint32_t window_handle;
+    uint64_t window_id;
+    uint32_t slot;
+    uint32_t texture_guest, texture_handle;
+    uint64_t texture_id;
+} NvnWindowAcquireObservation;
+
 typedef struct {
     bool used;
     uint32_t handle, guest;
@@ -415,10 +461,13 @@ typedef struct {
     uint64_t samplerreg_revision;     // entry_revision captured with that index
     uint32_t frag_sampler_valid;      // authoritative stage 1 / index 0 BindTexture(s)
     uint64_t frag_sampler_handle;     // exact combined NVNtextureHandle
+    NvnRtObservation rt;              // exact 0xdc1204 SetRenderTargets receipt, cleared on Begin/Call/Copy
 } NvnCmdBuf;
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t g_next_id = 1;  // the monotonically increasing debug id every record gets (1-based)
+static NvnWindowAcquireObservation g_window_acquire;  // guarded by g_lock; zero token = unavailable
+static uint64_t g_window_acquire_seq;                // guarded by g_lock; 0/never wraps into token 0
 
 // Process-lifetime raw source device modes, guarded by g_lock.  references/MHGURecomp/runtime/nvn/objects.c:57-63
 // has two plain static uint32_t values: C initializes both to 0, Set stores the raw r1 word, Get returns it, and
@@ -4258,11 +4307,13 @@ HLE_FUNC("nvnTextureSetDebugLabel", nvn_texture_set_debug_label) {
 }
 
 // ---- texture getters (the record is the authority; every value below is one this file stored at
-// Initialize) and texture views (the reference's 0x1C-byte guest struct: setmask@0, levels@4/@6 (u16 pair),
-// layers@8/@10, format@12, swizzle@16..19, depth-stencil mode@20, target@24).  The reference's own answers
-// are followed verbatim, including its zeros: nvnTextureGetMemoryPool answers 0 (objects.c:371) and
-// GetViewOffset/GetStorageClass/GetRawStorageClass/GetSparseTileLayout/GetZCullStorageSize answer 0
-// (objects.c:372-379), so those zeros are the reference's behaviour, not a stub's.
+// Initialize) and texture views (the reference's 0x1C-byte guest struct: setmask@0, min/num levels at
+// +0x4/+0x6, min/num layers at +0x8/+0xa, format@+0xC, swizzle@+0x10..+0x13, depth-stencil mode@+0x14,
+// target@+0x18; the reference getters name the second u16 numLevels/numLayers, not an inclusive max).
+// The reference's own answers are followed verbatim, including its zeros: nvnTextureGetMemoryPool
+// answers 0 (objects.c:371) and GetViewOffset/GetStorageClass/GetRawStorageClass/GetSparseTileLayout/
+// GetZCullStorageSize answer 0 (objects.c:372-379), so those zeros are the reference's behaviour, not
+// a stub's.
 HLE_FUNC("nvnTextureGetFlags", nvn_texture_get_flags) {
     uint32_t guest = ARG(0), v = 0u;
     NvnTexture *t = guest ? tex_of(LD32(guest)) : NULL;
@@ -4438,7 +4489,8 @@ HLE_FUNC("nvnTextureViewSetDefaults", nvn_texture_view_set_defaults) {
     RET(0u);
 }
 
-// SetLevels/SetLayers each OR a bit into setmask@0 and write the u16 min/max pair (objects.c:388-389).
+// SetLevels/SetLayers each OR a bit into setmask@0 and write the min/num u16 pair (objects.c:388-389;
+// the getters call the second value numLevels/numLayers, not an inclusive maximum).
 HLE_FUNC("nvnTextureViewSetLevels", nvn_texture_view_set_levels) {
     uint32_t v = ARG(0), min = ARG(1), max = ARG(2);
     tally(FAM_TEXTURE);
@@ -4918,10 +4970,26 @@ HLE_FUNC("nvnWindowAcquireTexture", nvn_window_acquire_texture) {
     NvnSync *s = NULL;
     SceUID uid = 0;
     uint32_t slot = 0u, i, shandle = 0u, revision = 0u, active;
-    bool signal = false;
+    uint32_t owner = 0u;
+    bool signal = false, exact = false;
     int rc = 0;
 
     tally(FAM_WINDOW);
+    // The exact original call site is 0xa6a2c8 add r1,r4,#0x4700, 0xa6a2c0/0xa6a2cc
+    // window=owner+0x4740, 0xa6a2c4/0xa6a2d4 out=owner+0x46fc and 0xa6a2e4 blx r3
+    // (LR 0xa6a2e8).  Values are checked as complete u64 sums: the sync argument is the
+    // nonzero owner+0x4700, not zero.  Only a checked derivation of the full tuple enables
+    // the observation token; any other successful acquire below clears it instead.
+    if (c->r[14] == NVN_TITLE_GUI_ACQUIRE_LR && guest > NVN_TITLE_GUI_WINDOW_OFF) {
+        uint32_t candidate = guest - NVN_TITLE_GUI_WINDOW_OFF;
+        if (candidate != 0u &&
+            (uint64_t)candidate + (uint64_t)NVN_TITLE_GUI_WINDOW_OFF == (uint64_t)guest &&
+            (uint64_t)candidate + (uint64_t)NVN_TITLE_GUI_SYNC_OFF == (uint64_t)sync &&
+            (uint64_t)candidate + (uint64_t)NVN_TITLE_GUI_SLOT_OFF == (uint64_t)out) {
+            owner = candidate;
+            exact = true;
+        }
+    }
     if (guest == 0u || out == 0u || !guest_span(guest, 4u, MHGU_AOT_PERM_R) ||
         !guest_span(out, 4u, MHGU_AOT_PERM_W) || (sync != 0u && !guest_span(sync, 4u, MHGU_AOT_PERM_R))) {
         LOG("[nvn] nvnWindowAcquireTexture(%08x,%08x,%08x): invalid guest span; unsupported FATAL\n",
@@ -4996,6 +5064,26 @@ HLE_FUNC("nvnWindowAcquireTexture", nvn_window_acquire_texture) {
     w->slot_state[slot] = NVN_WINDOW_SLOT_ACQUIRED;
     w->next = (slot + 1u) % active;
     ST32(out, slot);
+    // Record the observation only while the capture observer is installed; an exact acquire
+    // without it must not leave a token for a later installed draw to consume.
+    if (exact && title_gui_capture_installed()) {
+        if (g_window_acquire_seq == UINT64_MAX) {
+            memset(&g_window_acquire, 0, sizeof g_window_acquire);
+        } else {
+            g_window_acquire.token = ++g_window_acquire_seq;
+            g_window_acquire.owner = owner;
+            g_window_acquire.window_guest = guest;
+            g_window_acquire.out_guest = out;
+            g_window_acquire.window_handle = w->handle;
+            g_window_acquire.window_id = w->id;
+            g_window_acquire.slot = slot;
+            g_window_acquire.texture_guest = w->textures[slot];
+            g_window_acquire.texture_handle = w->tex_handle[slot];
+            g_window_acquire.texture_id = w->tex_id[slot];
+        }
+    } else {
+        memset(&g_window_acquire, 0, sizeof g_window_acquire);
+    }
     nvn_queue_unlock_table();
     nvn_queue_unlock_submit();
     RET(0u);  // NVN_WINDOW_ACQUIRE_TEXTURE_RESULT_SUCCESS, the only source-backed result
@@ -5040,6 +5128,9 @@ HLE_FUNC("nvnQueueAcquireTexture", nvn_queue_acquire_texture) {
     w->slot_state[slot] = NVN_WINDOW_SLOT_ACQUIRED;
     w->next = (slot + 1u) % active;
     ST32(out, slot);
+    // nvnQueueAcquireTexture is not the exact original 0xa6a2e4 path; its successful handoff
+    // invalidates any prior exact observation instead of leaving it stale.
+    memset(&g_window_acquire, 0, sizeof g_window_acquire);
     nvn_queue_unlock_table();
     nvn_queue_unlock_submit();
     return;
@@ -5075,6 +5166,9 @@ HLE_FUNC("nvnQueuePresentTexture", nvn_queue_present_texture) {
         w == NULL || !w->used || w->guest != window || w->pending_clear || index >= w->active ||
         index >= w->num || w->slot_state[index] != NVN_WINDOW_SLOT_ACQUIRED) goto fail;
     w->slot_state[index] = NVN_WINDOW_SLOT_FREE;
+    if (g_window_acquire.token != 0u && g_window_acquire.window_guest == window &&
+        g_window_acquire.slot == index)
+        memset(&g_window_acquire, 0, sizeof g_window_acquire);
     g_present_count++;
     presented = g_present_count;
     nvn_queue_unlock_table();
@@ -6418,6 +6512,13 @@ static void cmd_sampler_clear_locked(NvnCmdBuf *cb) {
     cb->frag_sampler_handle = 0u;
 }
 
+// A recording's render-target observation belongs to that recording only: BeginRecording, any
+// later SetRenderTargets and a nonempty Call/Copy all clear it so a prior draw's targets cannot
+// be attributed to a later draw.  Host-only; caller holds g_lock.
+static void nvn_title_gui_rt_clear_locked(NvnCmdBuf *cb) {
+    if (cb != NULL) memset(&cb->rt, 0, sizeof cb->rt);
+}
+
 // Cache at most one live registration for the handle/pool already observed.  This is a bounded
 // search on bind/pool change only; the draw revalidates the cached index, key, revision and
 // lifetime instead of scanning the 4096-entry table per draw.  Called with g_lock held.
@@ -7404,6 +7505,7 @@ HLE_FUNC("nvnCommandBufferBeginRecording", nvn_command_buffer_begin_recording) {
         cb->mem_used = 0u;
         cb->start = 0u;
         cmd_sampler_clear_locked(cb);
+        nvn_title_gui_rt_clear_locked(cb);
     }
     pthread_mutex_unlock(&g_lock);
     if (NVN_ONCE())
@@ -8157,6 +8259,235 @@ HLE_FUNC("nvnCommandBufferSetSamplerPool", nvn_command_buffer_set_sampler_pool) 
 }
 
 
+// ---- exact original SetRenderTargets / acquired-window observation --------------------------------------
+// The title path reaches the NVN HLE through 0xdc1200 blx, so only LR 0xdc1204 is captured.  The
+// original register/stack mapping is: r0 command buffer, r1 raw packed nonnull count, r2 colors
+// (NVNtexture*[]), r3 views (NVNtextureView*[]), stack word 0 depth texture and word 1 depthView
+// (pin: title-gui-render-target-wire-v1: 0xdc11f4 stores depth/depthView, 0xdc11f8 builds the
+// r2 colors array at sp+0x14, 0xdc11e8 builds the r3 views array at sp+0x54, 0xdc1200 blx).
+// No acceptance, poison or return value is changed here; the existing HLE still decides both.
+
+static bool nvn_title_gui_rt_prefix(uint32_t guest, uint8_t *dst) {
+    mhgu_aot_result r;
+
+    if (guest == 0u || dst == NULL) return false;
+    if (!guest_span(guest, TITLE_GUI_VIEW_PREFIX_BYTES, MHGU_AOT_PERM_R)) return false;
+    r = mhgu_aot_read(guest, TITLE_GUI_VIEW_PREFIX_BYTES, dst);
+    return r.status == MHGU_AOT_OK && r.bytes_completed == TITLE_GUI_VIEW_PREFIX_BYTES;
+}
+
+// Read the exact call's raw values outside g_lock, resolve the guest texture handle there, then
+// store only value copies/host table identities under g_lock.  A read failure leaves valid=0 but
+// the raw n/pointers still describe the wire attempt; it does not change the HLE's refusal.
+static void nvn_title_gui_rt_observe(uint32_t guest, uint32_t cmd_handle, uint32_t n_raw,
+                                     uint32_t colors, uint32_t views,
+                                     const uint32_t *raw_colors, bool colors_read,
+                                     const uint32_t *raw_views, bool views_read,
+                                     uint32_t depth, uint32_t depth_view) {
+    NvnRtObservation obs;
+    uint32_t color_handle = 0u, depth_handle = 0u;
+    uint32_t readable = n_raw <= TITLE_GUI_RT_COLORS ? n_raw : 0u;
+    bool wire = n_raw <= TITLE_GUI_RT_COLORS;
+
+    memset(&obs, 0, sizeof obs);
+    obs.n = n_raw;
+    obs.colors = colors;
+    obs.views = views;
+    obs.depth = depth;
+    obs.depth_view = depth_view;
+    if (readable > 0u) {
+        if (colors == 0u || !colors_read) {
+            wire = false;
+        } else {
+            obs.first_color = raw_colors[0];
+        }
+        if (views != 0u) {
+            if (!views_read) wire = false;
+            else obs.first_view = raw_views[0];
+        }
+    }
+    obs.valid = wire ? 1u : 0u;
+    if (obs.first_view != 0u && nvn_title_gui_rt_prefix(obs.first_view, obs.first_view_prefix))
+        obs.first_view_valid = 1u;
+    if (depth_view != 0u && nvn_title_gui_rt_prefix(depth_view, obs.depth_view_prefix))
+        obs.depth_view_valid = 1u;
+    if (obs.first_color != 0u && guest_u32(obs.first_color, &color_handle)) { /* recorded below */ }
+    if (depth != 0u && guest_u32(depth, &depth_handle)) { /* recorded below */ }
+
+    pthread_mutex_lock(&g_lock);
+    {
+        NvnCmdBuf *cb = cmd_handle != 0u ? cmd_live_locked(cmd_handle, guest) : NULL;
+        // Only the current recording owns a RT observation.  A later SetRenderTargets without
+        // an active recording clears the old value and stores nothing (the caller already
+        // cleared it); a recording_failed view refusal still stores, because recording remains
+        // active and its raw wire receipt is reported without any draw acceptance.
+        if (cb != NULL && cb->recording) {
+            NvnRtObservation stored = obs;
+            if (color_handle != 0u) {
+                NvnTexture *t = tex_of(color_handle);
+                if (t != NULL && t->used && t->guest == obs.first_color) {
+                    stored.color_handle = color_handle;
+                    stored.color_guest = t->guest;
+                    stored.color_id = t->id;
+                }
+            }
+            if (depth_handle != 0u) {
+                NvnTexture *t = tex_of(depth_handle);
+                if (t != NULL && t->used && t->guest == depth) {
+                    stored.depth_handle = depth_handle;
+                    stored.depth_guest = t->guest;
+                    stored.depth_id = t->id;
+                }
+            }
+            cb->rt = stored;
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+static void nvn_title_gui_texture_meta_locked(TitleGuiTextureMeta *dst, const NvnTexture *t) {
+    dst->valid = 1u;
+    dst->guest = t->guest;
+    dst->lifetime = t->id;
+    dst->target = t->target;
+    dst->format = t->format;
+    dst->flags = t->flags;
+    dst->width = t->width;
+    dst->height = t->height;
+    dst->depth = t->depth;
+    dst->levels = t->levels;
+    dst->samples = t->samples;
+    dst->swizzle[0] = t->swizzle[0];
+    dst->swizzle[1] = t->swizzle[1];
+    dst->swizzle[2] = t->swizzle[2];
+    dst->swizzle[3] = t->swizzle[3];
+    dst->depth_stencil_mode = t->depth_stencil_mode;
+}
+
+// Copy the current recording's RT wire values and revalidate the NvnTexture handle/id and parent
+// lifetime under g_lock.  No guest read and no table scan happens here.
+static void nvn_title_gui_rt_copy_locked(TitleGuiRenderTarget *dst, const NvnRtObservation *src) {
+    memset(dst, 0, sizeof *dst);
+    dst->valid = src->valid;
+    dst->n = src->n;
+    dst->colors = src->colors;
+    dst->views = src->views;
+    dst->depth = src->depth;
+    dst->depth_view = src->depth_view;
+    dst->first_color = src->first_color;
+    dst->first_view = src->first_view;
+    dst->first_view_valid = src->first_view_valid;
+    memcpy(dst->first_view_prefix, src->first_view_prefix, sizeof dst->first_view_prefix);
+    dst->depth_view_valid = src->depth_view_valid;
+    memcpy(dst->depth_view_prefix, src->depth_view_prefix, sizeof dst->depth_view_prefix);
+    if (src->color_handle != 0u) {
+        NvnTexture *t = tex_of(src->color_handle);
+        if (t != NULL && t->used && t->guest == src->first_color && t->id == src->color_id &&
+            texture_parent_live_locked(t, NULL))
+            nvn_title_gui_texture_meta_locked(&dst->color, t);
+    }
+    if (src->depth_handle != 0u) {
+        NvnTexture *t = tex_of(src->depth_handle);
+        if (t != NULL && t->used && t->guest == src->depth_guest && t->id == src->depth_id &&
+            texture_parent_live_locked(t, NULL))
+            nvn_title_gui_texture_meta_locked(&dst->depth_texture, t);
+    }
+}
+
+// Draw-time owner is renderer+0x34100 from the exact 0xdbe9c8 consumer TLS scope.  Guest memory
+// is read before the lock; only live table records and the token are checked under g_lock.
+static bool nvn_title_gui_owner_for_draw(uint32_t cmd_buffer, uint32_t *owner) {
+    uint32_t renderer = 0u, scope_cmd = 0u;
+    uint64_t sum;
+
+    if (!title_gui_capture_current_consumer(&renderer, &scope_cmd)) return false;
+    if (renderer == 0u || scope_cmd != cmd_buffer) return false;
+    sum = (uint64_t)renderer + (uint64_t)NVN_TITLE_GUI_OWNER_OFF;
+    if (sum > (uint64_t)UINT32_MAX) return false;
+    *owner = (uint32_t)sum;
+    return true;
+}
+
+// Value-only guest reads for the acquired-window receipt.  No lock is held and no table
+// record is touched: this is only a candidate key for the draw's existing final g_lock
+// section.  `[low+0x3c]` must be readable and nonzero; without it the slot cannot name the
+// original acquired texture and no receipt is claimed.
+typedef struct {
+    bool valid;
+    uint32_t owner, slot, low, low_texture, window_handle;
+} NvnWindowReceiptCandidate;
+
+static void nvn_title_gui_window_candidate(uint32_t cmd_buffer, NvnWindowReceiptCandidate *cand) {
+    uint32_t owner = 0u, slot = 0u, low = 0u, saved_low = 0u, saved_slot = 0u;
+    uint32_t low_texture = 0u, window_handle = 0u;
+    bool slot_read, low_read, saved_low_read, saved_slot_read, window_read, low_texture_read = false;
+
+    memset(cand, 0, sizeof *cand);
+    if (!nvn_title_gui_owner_for_draw(cmd_buffer, &owner)) return;
+    cand->owner = owner;
+    slot_read = guest_u32_add(owner, NVN_TITLE_GUI_SLOT_OFF, &slot);
+    if (!slot_read) return;
+    cand->slot = slot;
+    if (slot >= NVN_MAX_WINDOW_TEX) return;
+    low_read = guest_u32_add(owner, NVN_TITLE_GUI_LOW_TABLE_OFF + slot * 4u, &low);
+    saved_low_read = guest_u32_add(owner, NVN_TITLE_GUI_LOW_SAVED_OFF, &saved_low);
+    saved_slot_read = guest_u32_add(owner, NVN_TITLE_GUI_SLOT_SAVED_OFF, &saved_slot);
+    window_read = guest_u32_add(owner, NVN_TITLE_GUI_WINDOW_OFF, &window_handle);
+    cand->low = low;
+    if (low_read && low != 0u)
+        low_texture_read = guest_u32_add(low, NVN_TITLE_GUI_LOW_TEXTURE_OFF, &low_texture);
+    cand->low_texture = low_texture;
+    // "same nonzero low and these indices": the collection entry, the saved low and the saved slot
+    // must all describe the same acquisition, and [low+0x3c] must be a real nonzero texture pointer.
+    if (!low_read || !saved_low_read || !saved_slot_read || !window_read || !low_texture_read ||
+        low == 0u || low_texture == 0u || saved_low != low || saved_slot != slot)
+        return;
+    cand->window_handle = window_handle;
+    cand->valid = true;
+}
+
+// Resolve a value-only candidate against the token and live tables.  Caller holds the same
+// final g_lock section that copied the RT/recording state; no guest read or lock happens here.
+// The wire receipt is independent of cb->recording/recording_failed: a refused view can still
+// leave a readable receipt, but it is never a draw or device-acceptance claim.
+static void nvn_title_gui_window_receipt_locked(const NvnWindowReceiptCandidate *cand,
+                                                TitleGuiWindowReceipt *out) {
+    const NvnWindowAcquireObservation *a = &g_window_acquire;
+    NvnWindow *w;
+    NvnTexture *t;
+
+    memset(out, 0, sizeof *out);
+    out->owner = cand->owner;
+    out->slot = cand->slot;
+    out->low = cand->low;
+    out->low_texture = cand->low_texture;
+    if (!cand->valid) return;
+    if (a->token == 0u || a->owner != cand->owner || a->slot != cand->slot ||
+        a->window_handle != cand->window_handle ||
+        (uint64_t)a->out_guest != (uint64_t)cand->owner + (uint64_t)NVN_TITLE_GUI_SLOT_OFF ||
+        (uint64_t)a->window_guest != (uint64_t)cand->owner + (uint64_t)NVN_TITLE_GUI_WINDOW_OFF ||
+        a->texture_guest == 0u || a->texture_handle == 0u)
+        return;
+    w = win_of(a->window_handle);
+    t = tex_of(a->texture_handle);
+    if (w != NULL && w->used && !w->pending_clear && w->guest == a->window_guest &&
+        w->id == a->window_id && cand->slot < w->num && cand->slot < w->active &&
+        w->slot_state[cand->slot] == NVN_WINDOW_SLOT_ACQUIRED &&
+        w->textures[cand->slot] == a->texture_guest &&
+        w->tex_handle[cand->slot] == a->texture_handle &&
+        w->tex_id[cand->slot] == a->texture_id && t != NULL && t->used &&
+        t->guest == a->texture_guest && t->id == a->texture_id &&
+        texture_parent_live_locked(t, NULL)) {
+        out->valid = 1u;
+        out->acquire_token = a->token;
+        out->window = a->window_guest;
+        out->window_lifetime = w->id;
+        out->slot = cand->slot;
+        nvn_title_gui_texture_meta_locked(&out->texture, t);
+    }
+}
+
+
 // void nvnCommandBufferSetRenderTargets(NVNcommandBuffer *, int n, const NVNtexture *const *colors,
 // const NVNtextureView *const *views, const NVNtexture *depth, const NVNtextureView *depthView): all six
 // arguments are 32-bit, so depth is stack word 0 and depthView stack word 1 (cmdbuf.c:175).  The accepted subset
@@ -8168,28 +8499,55 @@ HLE_FUNC("nvnCommandBufferSetRenderTargets", nvn_command_buffer_set_render_targe
     int32_t n = (int32_t)ARG(1);
     uint32_t raw_colors[NVN_RT_COLORS], raw_views[NVN_RT_COLORS];
     uint32_t cmd_handle = 0u, i;
-    bool ok = true;
+    bool ok = true, colors_read = false, views_read = false;
+    bool observe = title_gui_capture_installed();
 
     memset(raw_colors, 0, sizeof raw_colors);
     memset(raw_views, 0, sizeof raw_views);
     tally(FAM_CMDBUF);
+    // Any later SetRenderTargets supersedes the previous observation, including a call from a
+    // different LR or one this HLE refuses.  The clear is host-only and happens before reads;
+    // without an installed observer the original HLE path is untouched.
+    if (observe && guest_u32(guest, &cmd_handle)) {
+        pthread_mutex_lock(&g_lock);
+        {
+            NvnCmdBuf *cb = cmd_live_locked(cmd_handle, guest);
+            nvn_title_gui_rt_clear_locked(cb);
+        }
+        pthread_mutex_unlock(&g_lock);
+    }
     if (n < 0 || n > (int32_t)NVN_RT_COLORS) ok = false;
     if (ok && n != 0) {
         uint32_t bytes = (uint32_t)n * 4u;
-        if (colors != 0u &&
-            (!guest_span(colors, bytes, MHGU_AOT_PERM_R) ||
-             mhgu_aot_read(colors, bytes, raw_colors).status != MHGU_AOT_OK))
-            ok = false;
+        if (colors != 0u) {
+            if (!guest_span(colors, bytes, MHGU_AOT_PERM_R) ||
+                mhgu_aot_read(colors, bytes, raw_colors).status != MHGU_AOT_OK)
+                ok = false;
+            else
+                colors_read = true;
+        }
         if (ok && views != 0u) {
             if (!guest_span(views, bytes, MHGU_AOT_PERM_R) ||
                 mhgu_aot_read(views, bytes, raw_views).status != MHGU_AOT_OK)
                 ok = false;
-            for (i = 0u; ok && i < (uint32_t)n; i++)
-                if (raw_views[i] != 0u) ok = false;
+            else {
+                views_read = true;
+                for (i = 0u; ok && i < (uint32_t)n; i++)
+                    if (raw_views[i] != 0u) ok = false;
+            }
         }
     }
     if (ok && depth_view != 0u) ok = false;
-    if (ok) (void)guest_u32(guest, &cmd_handle);
+    if (ok && cmd_handle == 0u) (void)guest_u32(guest, &cmd_handle);
+    // Record the exact original call even when the existing validation refuses it because the
+    // views are nonempty or depthView is nonzero.  The observer does not alter ok, poison,
+    // logging or the return value.
+    if (observe && c->r[14] == NVN_TITLE_GUI_RT_LR && cmd_handle != 0u) {
+        uint32_t renderer = 0u, scope_cmd = 0u;
+        if (title_gui_capture_current_consumer(&renderer, &scope_cmd) && scope_cmd == guest)
+            nvn_title_gui_rt_observe(guest, cmd_handle, ARG(1), colors, views, raw_colors, colors_read,
+                                      raw_views, views_read, depth, depth_view);
+    }
     if (!ok) {
         cmd_mark_failed_guest(guest);
         if (NVN_ONCE() || spend(&g_bad_handle, 8u))
@@ -8353,6 +8711,16 @@ static void nvn_command_buffer_call_common(Cpu *c, uint32_t guest, uint32_t coun
     if (count != 0u) {
         uint32_t bytes = count * 8u;
         if (handles_guest == 0u || !guest_span(handles_guest, bytes, MHGU_AOT_PERM_R)) {
+            // Even a refused nonempty Call/Copy is a later command that makes a prior RT
+            // observation unsafe to reuse.  The existing sampler/poison behavior is unchanged.
+            if (guest_u32(guest, &cmd_handle)) {
+                pthread_mutex_lock(&g_lock);
+                {
+                    NvnCmdBuf *cb = cmd_live_locked(cmd_handle, guest);
+                    nvn_title_gui_rt_clear_locked(cb);
+                }
+                pthread_mutex_unlock(&g_lock);
+            }
             cmd_mark_failed_guest(guest);
             return;
         }
@@ -8364,7 +8732,10 @@ static void nvn_command_buffer_call_common(Cpu *c, uint32_t guest, uint32_t coun
         // is explicitly not a reset.
         pthread_mutex_lock(&g_lock);
         NvnCmdBuf *cb = cmd_live_locked(cmd_handle, guest);
-        if (cb != NULL) cmd_sampler_clear_locked(cb);
+        if (cb != NULL) {
+            cmd_sampler_clear_locked(cb);
+            nvn_title_gui_rt_clear_locked(cb);
+        }
         pthread_mutex_unlock(&g_lock);
     }
     if (NVN_ONCE())
@@ -8422,10 +8793,13 @@ static void title_gui_sampler_state_copy(TitleGuiSamplerState *dst, const NvnSam
 // check happens under g_lock, and no guest memory is touched while the lock is held.  A
 // missing/finalized buffer leaves state->valid 0 rather than suppressing the candidate
 // observation.  No NvnCmdBuf/NvnBuffer address, table pointer, opaque handle or sampler host
-// pointer is copied out.
+// pointer is copied out.  The recording's RT receipt and the acquired-window candidate's live
+// resolution share the same final g_lock section; all owner/slot/low/window guest reads are
+// done beforehand in the value-only candidate helper, never while the lock is held.
 static void nvn_title_gui_live_state(uint32_t guest, uint32_t command, TitleGuiLiveState *out) {
     uint32_t cmd_handle = 0u, program_guest = 0u, program_handle = 0u;
     uint32_t geom = 0u, record = 0u, source = 0u, source_handle = 0u;
+    NvnWindowReceiptCandidate window_cand;
     bool cmd_read, program_handle_read = false, source_handle_read = false;
 
     memset(out, 0, sizeof *out);
@@ -8450,6 +8824,7 @@ static void nvn_title_gui_live_state(uint32_t guest, uint32_t command, TitleGuiL
     }
     pthread_mutex_unlock(&g_lock);
     if (program_guest != 0u) program_handle_read = guest_u32(program_guest, &program_handle);
+    nvn_title_gui_window_candidate(guest, &window_cand);
 
     pthread_mutex_lock(&g_lock);
     {
@@ -8521,7 +8896,30 @@ static void nvn_title_gui_live_state(uint32_t guest, uint32_t command, TitleGuiL
                     }
                 }
             }
+            // The RT receipt is a separate value copy from the current recording.  It is not
+            // gated by program/IA/sampler acceptance; a refused SetRenderTargets can still
+            // leave its raw wire values here.
+            nvn_title_gui_rt_copy_locked(&out->rt, &cb->rt);
         }
+        // The window receipt is resolved against the same lock as the RT/recording copy.  Its
+        // wire values remain independent of cb->recording/recording_failed; only the direct
+        // match below additionally requires the candidate scope and the current recording.
+        nvn_title_gui_window_receipt_locked(&window_cand, &out->window);
+        if (out->window.low_texture != 0u && out->rt.first_color != 0u &&
+            out->window.low_texture == out->rt.first_color)
+            out->window.rt_binding_match = 1u;
+        // direct_texture_match is deliberately narrow: the acquired-window candidate is in
+        // scope, the command buffer is currently recording, there is one color target, the
+        // exact wire receipt is valid, and the same live texture guest/lifetime exists at the
+        // draw and in the acquired window slot.  It says nothing about view suitability, copy,
+        // present or device acceptance.
+        if (window_cand.valid && cb != NULL && cb->recording && out->rt.valid &&
+            out->rt.n == 1u && out->window.valid && out->window.rt_binding_match &&
+            out->rt.color.valid && out->window.texture.valid &&
+            out->rt.first_color == out->window.texture.guest &&
+            out->rt.color.guest == out->window.texture.guest &&
+            out->rt.color.lifetime == out->window.texture.lifetime)
+            out->rt.direct_texture_match = 1u;
     }
     pthread_mutex_unlock(&g_lock);
 }

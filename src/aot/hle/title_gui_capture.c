@@ -633,6 +633,17 @@ void title_gui_capture_set_issue_sink(TitleGuiIssueSink issue_sink) {
     g_issue_sink = issue_sink;
 }
 
+bool title_gui_capture_current_consumer(uint32_t *renderer, uint32_t *cmd_buffer) {
+    const TgcConsumer *scope;
+
+    if (t_consumer_overflow != 0u) return false;
+    scope = tgc_consumer_top();
+    if (scope == NULL || !scope->valid) return false;
+    if (renderer != NULL) *renderer = scope->renderer;
+    if (cmd_buffer != NULL) *cmd_buffer = scope->cmd_buffer;
+    return true;
+}
+
 bool title_gui_capture_installed(void) {
     return g_installed;
 }

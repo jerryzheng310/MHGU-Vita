@@ -86,6 +86,26 @@
  * existing geometry/uniform receipt.  Valid means the draw-time NVN descriptor value was
  * found; it is not the chosen preset, a real GXM sampler, a GPU bind or a draw.
  *
+ * Render-target and acquired-window receipt.  For the exact original SetRenderTargets call
+ * (0xdc1200 blx -> LR 0xdc1204) and a live 0xdbe9c8 consumer scope, nvn.c separately records
+ * the raw count, colors/views array pointers, depth/depthView and the first view/depthView
+ * 0x1C-byte prefixes.  The observation is stored only while cb->recording; accepted
+ * BeginRecording, any later SetRenderTargets and nonempty Call/Copy clear that recording
+ * observation.  The first color and depth NVNtexture guest +0 handles are resolved with
+ * tex_of at the bind and rechecked with the same guest, 64-bit lifetime and live parent
+ * memory pool at the draw; only guest metadata is exported.  A separate token is established
+ * only by the exact original nvnWindowAcquireTexture (0xa6a2e4 blx -> LR 0xa6a2e8,
+ * sync=owner+0x4700 (nonzero), window=owner+0x4740, out=owner+0x46fc) while the capture is
+ * installed, and is cleared by other acquires and a matching QueuePresentTexture FREE.  At
+ * the draw the owner is renderer+0x34100 from the same consumer scope; the slot/collection/
+ * low/window guest reads are a value-only candidate before g_lock, and the token and live
+ * NvnWindow ACQUIRED slot are matched under the same final g_lock section as the RT copy.
+ * `direct_texture_match` additionally requires that candidate scope and current
+ * cb->recording.  The receipt never
+ * enables a view, creates GXM state, calls the device or claims a draw/present; a nonempty
+ * view can still be refused by the existing HLE and its raw wire values are still reported.
+ * The eventual present at 0xdc05cc is not consumed by this module.
+ *
  * Texture 2D side.  title_gui_capture_texture2d() is valid only while the issue sink is
  * borrowing the exact TitleGuiIssue pointer it received.  It re-reads that command, follows
  * the live original record/program and root SPK metadata, accepts only the four reviewed
@@ -200,11 +220,92 @@ typedef struct TitleGuiSamplerReceipt {
     TitleGuiSamplerState state; /* registered 64-byte value copy */
 } TitleGuiSamplerReceipt;
 
+/* The actual number of color targets the original SetRenderTargets call passed; the reviewed
+ * title path uses one, but a raw larger value is retained only to show why no direct match is
+ * claimed. */
+#define TITLE_GUI_RT_COLORS 8u
+
+/* The original NVNtextureView guest object's first 0x1C bytes: setmask@0, the min/num u16
+ * levels pair at +0x4/+0x6, the min/num u16 layers pair at +0x8/+0xa, format@+0xC, four
+ * swizzle bytes at +0x10..+0x13, depth/stencil mode@+0x14 and target@+0x18, exactly as the
+ * nvnTextureViewSet* setters write them.  The reference getters name the second u16 of each
+ * pair numLevels/numLayers, not an inclusive maximum.  Only bytes actually read are
+ * nonzero-valid. */
+#define TITLE_GUI_VIEW_PREFIX_BYTES 0x1Cu
+
+/* Value-only NvnTexture metadata resolved through the guest +0 opaque handle and tex_of at the
+ * draw.  No opaque handle, host pointer or table pointer is exported.  `lifetime` is the
+ * NvnTexture record id; `guest` is the guest object the handle was read from. */
+typedef struct {
+    uint32_t valid;
+    uint32_t guest;
+    uint64_t lifetime;
+    uint32_t target, format, flags, width, height, depth, levels, samples;
+    uint32_t swizzle[4];
+    uint32_t depth_stencil_mode;
+} TitleGuiTextureMeta;
+
+/* Wire receipt for the exact original SetRenderTargets call at 0xdc1200 (LR 0xdc1204).
+ * `valid` means the raw count/pointers were captured and the arrays needed by that count were
+ * read; a nonempty view/depthView can still have valid=1 even though the existing HLE refuses
+ * the call and poisons the recording.  `first_view_prefix`/`depth_view_prefix` are the raw
+ * 0x1C byte prefixes of the two guest NVNtextureView objects, not decoded values.  `color`
+ * and `depth_texture` are live draw-time tex_of results and are independent of the HLE's
+ * accept/refuse result.  `direct_texture_match` is 1 only when the acquired-window candidate
+ * is in scope, cb->recording is current, n=1 and the complete pointer/lifetime and original
+ * acquired-window checks below hold; it is not a view suitability, copy, present or
+ * device-acceptance claim. */
+typedef struct {
+    uint32_t valid;
+    uint32_t n;                 /* raw r1 word; only 0..8 is a readable count */
+    uint32_t colors;            /* guest pointer to the NVNtexture pointer array */
+    uint32_t views;             /* guest pointer to the NVNtextureView pointer array */
+    uint32_t depth;             /* guest NVNtexture passed on the stack */
+    uint32_t depth_view;        /* guest NVNtextureView passed on the stack */
+    uint32_t first_color;       /* colors[0], when n > 0 and the array was read */
+    uint32_t first_view;        /* views[0], when n > 0 and the array was read */
+    uint32_t first_view_valid;
+    uint8_t first_view_prefix[TITLE_GUI_VIEW_PREFIX_BYTES];
+    uint32_t depth_view_valid;
+    uint8_t depth_view_prefix[TITLE_GUI_VIEW_PREFIX_BYTES];
+    TitleGuiTextureMeta color;
+    TitleGuiTextureMeta depth_texture;
+    uint32_t direct_texture_match;
+} TitleGuiRenderTarget;
+
+/* The original acquired-window receipt for the draw.  `acquire_token` is set only by the exact
+ * 0xa6a2e4 BLX path (LR 0xa6a2e8; sync=owner+0x4700, nonzero), on a successful
+ * nvnWindowAcquireTexture while the capture is installed, and is monotonic within one process
+ * lifetime; zero means unavailable.  `owner` is the checked renderer+0x34100 guest value,
+ * `window` is owner+0x4740, `slot` is [owner+0x46fc], `low` is the collection entry
+ * [owner+0x48c0+4*slot] (with [owner+0x48cc]/[owner+0x48d0] required to equal low/slot),
+ * `low_texture` is [low+0x3c] and must have been readable and nonzero for valid=1;
+ * `rt_binding_match` is only the equality of that raw guest value with the captured first
+ * color.  `texture` is the live NvnWindow slot's initialized texture metadata; the live
+ * window must not be pending_clear and its id/lifetime and the texture id must still match
+ * the acquisition.  valid=1 is a wire receipt, not draw or device acceptance, and can still
+ * be present when recording_failed (e.g. a refused view).  No host pointer or opaque handle
+ * is exported. */
+typedef struct {
+    uint32_t valid;
+    uint64_t acquire_token;
+    uint32_t owner;
+    uint32_t window;
+    uint64_t window_lifetime;
+    uint32_t slot;
+    uint32_t low;
+    uint32_t low_texture;
+    uint32_t rt_binding_match;
+    TitleGuiTextureMeta texture;
+} TitleGuiWindowReceipt;
+
 /* Value-only live NVN command-buffer state copied under g_lock at the exact 0xdc0150 draw.
  * `valid` is 1 only when the same guest command buffer was still live and not finalize
- * pending; when it is 0 every other field is zero and the issue remains only a candidate.
- * `attrib_words` is live only in [0, attrib_count); `stream_*`, `vb_address`, `vb_size` and
- * `vb_resolved` cover streams 0..3 only, matching the reviewed four-stream GUI bind.  The
+ * pending; when it is 0 every command-buffer field below is zero and the issue remains only a
+ * candidate.  The optional `rt`/`window` sub-receipts keep their own valid flags and may be
+ * independently unavailable even when `valid` is 1.  `attrib_words` is live only in [0,
+ * attrib_count); `stream_*`, `vb_address`, `vb_size` and `vb_resolved` cover streams 0..3 only,
+ * matching the reviewed four-stream GUI bind.  The
  * vb_geometry/vb_record/vb_source/vb_base/vb_source_size source receipt covers stream 0.
  * `sampler` is the optional registration value receipt; its valid flag is independent of
  * the geometry fields. */
@@ -232,6 +333,13 @@ typedef struct TitleGuiLiveState {
     uint64_t vb_base;          /* checked NvnBuffer.address at the draw */
     uint64_t vb_source_size;   /* checked NvnBuffer.size at the draw */
     TitleGuiSamplerReceipt sampler; /* optional registration value; valid=0 when unavailable */
+    /* The two receipts below are value copies.  `rt` is copied under g_lock from the current
+     * recording; `window` uses guest owner-field reads performed by a value-only candidate
+     * before that lock and is resolved against the live window/texture tables under the same
+     * final g_lock.  Their valid flags are independent of the geometry/sampler/uniform
+     * acceptance above. */
+    TitleGuiRenderTarget rt;
+    TitleGuiWindowReceipt window;
 } TitleGuiLiveState;
 
 /* A consumer-side candidate observation of the original draw command.  It is emitted on the
@@ -330,6 +438,12 @@ void title_gui_capture_set_sink(TitleGuiCaptureSink sink, void *user);
 
 /* Replace the issue sink without changing the shared user. */
 void title_gui_capture_set_issue_sink(TitleGuiIssueSink issue_sink);
+
+/* Returns the renderer and command buffer of the current exact 0xdbe9c8 consumer scope.  It is
+ * available only on that consumer's thread and only between the reviewed entry and return; the
+ * exact 0xdc0150/0xdc1204 LR checks stay in nvn.c.  No guest memory is read and no lock is
+ * taken.  Returns false when no reviewed consumer scope is live. */
+bool title_gui_capture_current_consumer(uint32_t *renderer, uint32_t *cmd_buffer);
 
 bool title_gui_capture_installed(void);
 
