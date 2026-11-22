@@ -7871,11 +7871,11 @@ HLE_FUNC("nvnCommandBufferBindElementBuffer", nvn_command_buffer_bind_element_bu
     RET(0u);
 }
 
-// void nvnCommandBufferBindProgram(NVNcommandBuffer *, NVNshaderStageBits, NVNprogram *): the program pointer is
-// the third argument.  The guest program identity and the live host handle are validated and stored as protocol
-// state; no host pointer enters guest memory and no shader is compiled.
+// void nvnCommandBufferBindProgram(NVNcommandBuffer *, NVNprogram *, NVNshaderStageBits): the program pointer is
+// the second argument and the stage mask is the third.  The guest program identity and the live host handle are
+// validated and stored as protocol state; no host pointer enters guest memory and no shader is compiled.
 HLE_FUNC("nvnCommandBufferBindProgram", nvn_command_buffer_bind_program) {
-    uint32_t guest = ARG(0), stage_mask = ARG(1), program = ARG(2);
+    uint32_t guest = ARG(0), program = ARG(1), stage_mask = ARG(2);
     uint32_t cmd_handle = 0u, program_handle = 0u;
     uint64_t program_id = 0u;
     NvnCmdBuf *cb = NULL;
