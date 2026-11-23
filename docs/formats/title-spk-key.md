@@ -85,4 +85,16 @@ CB 具名与 IA 覆盖已由 `tools/mhxx/spk_cb_identity.py` 闭合到静态可�
 
 最小断点集（一次原 glyph Draw 即可）：`0xd950ec` 读 [ctx+0x19b4]/[ctx+0x19b8] dump 48B；`0xb6bfbc` 读 [ctx+0xd7c] dump 432B（看 0xb0–0xc8 是否残留）；`0xacecb8` 读 [ctx+0xdbc] dump 16B；`0xd960a8`（bl 0xa82760）比对命令里 CB 基址与上述三个 cpuAddr。
 
-证据：`build/native-title-v243/evidence/{title-spk-original-key-path,title-mfx-table-original-init,title-spk-key-table-census-v2,title-spk-inspector-verify-v1,title-gui-original-ia-binding,title-spk-textured-key-candidates-v2-ia,title-spk-textured-verified-keys,title-spk-real-gui-opcodes,title-spk-program-buffer-reloc,title-spk-gui-uniform-identity-v3,title-gui-coord-cbuffer-writer,title-spk-gui-formula-signs,title-spk-sass-regress-v1,title-spk-glyph-programs-v1,title-spk-glyph-cb-identity-v1,title-spk-cb-identity-tool-verify-v1,title-glyph-cb-parent-spot-v1,title-glyph-cb-original-writer-v5,title-glyph-cb-writers-tool-verify-v1}/`。首个 census 把 bucket 0 误作空，少找到一个 key；第一轮 TGUI key 少了 IAGUI，未命中；uniform 表首轮把所有 ordinal 当成连续、第二轮漏设 Python 路径；原失败记录保留。
+## E/P 批记录的生产者（静态已核）
+
+`tools/mhxx/glyph_batch_producers.py`（已固化，重跑输出与 `title-glyph-batch-producers-v2` 逐字节相同）：
+
+- **入口**：全镜像 ARM+Thumb 扫描无直接分支到 `0xd9488c`；唯一取地址值是镜像偏移 word `0xb9488c`，只在 guest `0x199523c`（R_ARM_RELATIVE），即方法表 `0x1995228` 的 **+0x14** 槽（+0x00/+0x04=0，type_info=0 无 RTTI）。同表 +0x08=`0xd9cbc4`（记录 setter）、+0x20/+0x24=`0xd94320`/`0xd9435c`（清 E+0x24）。派发者形状同构，**身份静态不可辨，需 0xd9488c 的 LR 断点**。
+- **E 索引**：`E = arg0 + [ctx+0x50]·0x68`，索引是每次调用的 [ctx+0x50]，不是循环；quad 数被 [E+0x18] 夹住，`[E+0x20]!=1` 直接返回 0。
+- **E+0x24…0x38 唯一写入者 = `0xd9cbc4`**（排版 pass 经方法表 +0x08 调）：纯拷贝——r2=P 存 +0x24，[r3]/[r3+4]（2×s32）存 +0x28/+0x2c，三个栈 u32 存 +0x30/+0x34/+0x38。`0xd94320/0xd9435c` 把 E+0x24 清 0，这就是 CB 填法里 **P==0 分支的成因**。
+- **VB 不在 E 里**：`0xd95fd4` 经 [ctx+0xcc]→[+0x14] 取 VB 基址写 ctx+0x124，stride 0x20 写 ctx+0x134；IB 从 [ctx+0x5c] 每 quad 写 `{0,1,2,3,0xffff}`（10B/quad）。
+- **P = 图集纹理对象**（resident.arc font_festa 页的 rTexture，非字体度量对象）：全 .text 只有 `0xd4e248`/`0xd51500` 同时写 +0xd4/+0xd8 为 float、+0xdc/+0xe0 为 int：宽=描述符 ubfx bits6..18、高=>>19，宽再 <<LOD（描述符>>24&0xf）存 +0xdc/+0xe0；`1.0/size` 存 +0xd4/+0xd8。与 CB 的位拷贝／vcvt 填法及 VS 用 c3[0x8]/c3[0xc] 作倒数自洽。
+
+**数据合同**：可离线＝P 的四项度量（页宽高＋LOD 算出）；必须运行期从原排版 pass 取＝E+0x28/0x2c（单元原点）、E+0x30/0x34/0x38（单元尺寸／行除数／行上限，即 VS c3[0x18]/0x1c/0x20）、quad 数、动态 VB（stride 0x20）与 IB。字段语义名（cell 原点／尺寸／行限）系依 VS 公式推断而非指令可证；P 类名无 RTTI 佐证。最小断点集：`0xd9488c`（LR、r0..r3、[ctx+0x50]、ctx+0x124/0x134/0x14c）、`0xd948ec`、`0xd9cbc4`（LR、r2=P、[r3]、[r3+4]、[sp]/[sp+4]/[sp+8]）、`0xd951a4`、`0xd95ef0`、`0xd96094`。
+
+证据：`build/native-title-v243/evidence/{title-spk-original-key-path,title-mfx-table-original-init,title-spk-key-table-census-v2,title-spk-inspector-verify-v1,title-gui-original-ia-binding,title-spk-textured-key-candidates-v2-ia,title-spk-textured-verified-keys,title-spk-real-gui-opcodes,title-spk-program-buffer-reloc,title-spk-gui-uniform-identity-v3,title-gui-coord-cbuffer-writer,title-spk-gui-formula-signs,title-spk-sass-regress-v1,title-spk-glyph-programs-v1,title-spk-glyph-cb-identity-v1,title-spk-cb-identity-tool-verify-v1,title-glyph-cb-parent-spot-v1,title-glyph-cb-original-writer-v5,title-glyph-cb-writers-tool-verify-v1,title-glyph-batch-producers-v2,title-glyph-batch-producers-tool-verify-v1}/`。首个 census 把 bucket 0 误作空，少找到一个 key；第一轮 TGUI key 少了 IAGUI，未命中；uniform 表首轮把所有 ordinal 当成连续、第二轮漏设 Python 路径；原失败记录保留。
