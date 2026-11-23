@@ -14,19 +14,21 @@
 | 时间 | 基准时钟与等待超时语义 | `sceKernelGetProcessTimeWide`／RTC64／NetworkTick | 已实现编入（`src/aot/runtime/time.c`） |
 | 输入 | 基准输入后端（宿主 SDL3） | 真实 `sceCtrl` 采样 | 已实现编入；仅 Npad0 FullKey，无 sensor／actuator，未实机确认 |
 | 音频与影片 | 音频输出与 CG 影片路径 | VitaSDK 音频输出＋同步逻辑 | 未实现；`nn::movie` 只有侧表 HLE（不解码） |
-| 图形 | NVN 后端（原解析 477 个 proc 名） | 原生 GXM＋自写 shader；NVN 命令一律协议 no-op | 命令面已补齐：465/477 绑定，剩 12 个未绑定名仍答 0 而不毒化（4 个是参考自身即 no-op 的 CommandBuffer 名，8 个是非 CommandBuffer 名：`nvnEvent*` 六项、`nvnSyncSetDebugLabel`、`nvnProgramSetSubroutineLinkage`）；标题 GUI 消费回执→GXM 帧已接通并链接，**无实机出画证据**；旧 Scene64 诊断场景曾上真机，不代表原版流程 |
+| 图形 | NVN 后端（原解析 477 个 proc 名） | 原生 GXM＋自写 shader；NVN 命令一律协议 no-op | 命令面已补齐：**473/477 绑定**，剩 4 个未绑定名是参考自身即 no-op 的 CommandBuffer 名（答 0、不毒化）；标题 GUI 消费回执→GXM 帧已接通并链接，**无实机出画证据**；旧 Scene64 诊断场景曾上真机，不代表原版流程 |
 | OS 抽象 | `plat_*`（reserve／commit／protect、now_ns 等） | `src/platform/vita/platform_vita.c` | 已实现编入；不是唯一后端 |
 | 可选解释回退 | `runtime/interp.c` | 生产不链接 | 配置要求 |
 
 ## NVN 命令面覆盖与毒化策略
 
-原版通过 `nvnDeviceGetProcAddress` 解析的 477 个名字中，`src/aot/hle/nvn.c` 现在绑定 465 个。审计口径与清单固定在 `build/native-title-v243/evidence/nvn-protocol-gap-audit-v1/stdout.bin`（修改前）与 `nvn-protocol-gaps-inspect-v1/stdout.bin`（修改后）。
+原版通过 `nvnDeviceGetProcAddress` 解析的 477 个名字中，`src/aot/hle/nvn.c` 现在绑定 **473** 个；剩下 4 个（`nvnCommandBufferBindTransformFeedbackBuffer`、`nvnCommandBufferBindSeparateSampler`、`nvnCommandBufferSetConservativeRasterDilate`、`nvnCommandBufferSetRenderEnableConditional`）在参考 `cmdbuf.c` 里本身就是 no-op，已列入 `nvn_cb_source_noop_name()` 白名单，共享 stub 答 0 且**不毒化**。审计口径与清单固定在 `build/native-title-v243/evidence/nvn-protocol-gap-audit-v1/stdout.bin`（首轮审计：绑定 429、毒化风险 36）、`nvn-protocol-gaps-inspect-v1/stdout.bin`（36 个 CommandBuffer 入口补齐后：465／毒化 0）与 `nvn-event-family-inspect-v1/stdout.bin`（event 族补齐后：473／毒化 0）。
 
 曾经的风险：`nvn_unimplemented()` 对任何以 `nvnCommandBuffer` 开头、又不在 `nvn_cb_source_noop_name()` 白名单里的名字会 `cmd_mark_failed_guest()` **毒化整段录制**；毒化后 `EndRecording` 回 0，原版帧提交失败，且所有标题 GUI 回执因 `recording_failed` 失效。已证 glyph／粒子走 `nvnCommandBufferDrawElementsBaseVertex`（slot `0x1a41810`／cell `0x1b1fcd8`，命令 kind 1，IB 每 glyph 5×u16 `{i,i+1,i+2,i+3,0xffff}` 配 `SetPrimitiveRestart`），因此第一个字形就会打掉整帧。`41fecba` 把这 36 个名字全部按参考 `runtime/nvn/cmdbuf.c` 的 `NVN/NVNS/PLAIN/PLAINS` 签名实现为协议入口，毒化面归零。
 
 这 36 个条目遵守的取舍（源码里的 POLICY 段为准）：本构建**不执行任何 NVN 命令**，可见画面只来自 GXM 路径，所以未被读取／解释的 payload span 一律只限频记日志、不致命；仅两类仍会毒化，且都有参考依据——(a) 命令缓冲 handle 不可读或非 live（对非 live handle 本来就是 no-op），(b) 取值超出参考自己的表／枚举上限（`stage<6`、storage buffer `idx<16`、image `idx<8`、separate texture `idx<32`、`first+count` 越界、draw 计数为负）。copy／clear／`UpdateUniformBuffer`／barrier／sync／event／dispatch 都不搬运数据、不伪造完成，日志文案明确写“protocol no-op; this build has no NVN renderer”。
 
-仍未绑定的 8 个非 CommandBuffer 名答 0 而不毒化，其中 `nvnEventBuilderSetDefaults/SetStorage`、`nvnEventInitialize/Finalize/GetValue/Signal` 是一个完整未实现的对象族：原版若依赖 `nvnEventInitialize` 的真实返回值判定创建成败，这一族会是下一个阻塞点，需按参考语义单独实现（不得写伪 handle 或伪计数）。`nvnCommandBufferWaitEvent/SignalEvent` 已是协议 no-op，与此独立。
+`f389be0` 又补齐了 8 个非 CommandBuffer 名，其中 `nvnEvent*` 六项按参考 `objects.c:138-156` 实现：event 的值就住在 memory pool 的 guest 内存里（`+0` storage 地址、`+8` pool 对象指针、`+0x10` offset），**没有 host 记录表也不需要原生 event flag**；`EventInitialize` 逐步校验 event 0x18 可写、builder 0x10 可读、pool 字→`pool_of` 命中且 guest 身份一致、`storage/size` 非零、`offset<size`、`storage+offset` 不溢出且不超 `MHGU_AOT_GUEST_LIMIT`，全部成立才写三个字段并返回 true，任一不成立就诚实返回 false 且**不写任何字段、不伪造地址**（之前共享 stub 答 0 会让原版误判事件创建失败）。`EventGetValue`/`EventSignal` 只读／写该 storage 地址的 4 字节，不合法时限频日志 + 答 0／不写，不 FATAL、不毒化；`EventFinalize` 与 `nvnSyncSetDebugLabel` 按参考是 no-op；`nvnProgramSetSubroutineLinkage` 参考就是裸 `RET(1)`（`objects.c:591`），本项目保持 no-op 并只验 program handle/guest 身份，不存字段、不编译、不声称链接成功，也不改 `SetShaders`/`source_metadata_accepted` 语义。
+
+参考里同族但**原版未解析**的 getter（`nvnEventBuilderGetStorage/GetMemoryPool/GetMemoryOffset`、`nvnEventGetMemoryPool/GetMemoryOffset`）本轮未实现；它们不在 477 个解析名里，共享 stub 答 0 且不毒化，若后续发现原版改用它们再按同一参考行补齐。
 
 ## 规则
 
