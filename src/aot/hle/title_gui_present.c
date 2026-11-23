@@ -1,8 +1,8 @@
 /* title_gui_present -- queue the already-proven original GUI Texture 2D
  * consumption receipt and emit it as title_frame_draw_gui_2d calls.
  *
- * NOT INSTALLED.  This unit registers no hook and no capture sink; no caller
- * exists yet, so production behaviour is unchanged by its presence.  It owns
+ * INSTALLED.  src/aot/runtime/boot.c registers this unit's issue sink via
+ * title_gui_capture_install(NULL, title_gui_present_issue_sink, NULL).  It owns
  * no frame, no display writer, no scanout and no GXM context:
  * title_frame_begin/end, SetFrameBuf and the single present stay with the
  * caller (and with title_frame).  The only GXM entry points used here are
@@ -87,7 +87,7 @@
  * it.  If a second holder or a second thread ever exists, the descriptor must
  * be treated as const and this unit must not be used.
  *
- * NOT COVERED: an installer, a real-device run, non-full-screen scissor,
+ * NOT COVERED: a real-device run, non-full-screen scissor,
  * glyph/font, Polygon/Blend/Dev/3D or movie paths, and a frame whose original
  * present was skipped by [renderer+0x3baf9] != 0 (0xdc0574..0xdc0584 in
  * 0xdc0524).  This unit publishes nothing itself, so such a frame is simply

@@ -88,7 +88,7 @@
  * (title_frame has already closed that scene, so no further draw is issued).
  * Accepted-but-never-issued queue entries are discarded, never replayed.
  *
- * STILL UNPROVEN.  No installer, no real device run (so the runtime primitive
+ * STILL UNPROVEN.  No real device run (so the runtime primitive
  * mode and sampler values are not device-confirmed), no full-screen-only
  * scissor (any other scissor is refused, never widened), no glyph/font,
  * Polygon/Blend/Dev/3D or movie path coverage, and no handling of a frame
