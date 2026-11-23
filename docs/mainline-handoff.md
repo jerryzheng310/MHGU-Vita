@@ -1,6 +1,6 @@
 # 原版启动主线交接：v243 之后
 
-续接基线：源码 HEAD `1691707`，最新正式链接为 `nvn-event-family-v1`，尚无这一构建的实机证据。**先修冷启动首屏 GUI 与随后首个 `movie00` 帧的初始化顺序；并行闭合字体与音频的原版消费链，最后才处理打包。** [v185 与更早的记录](mainline-resume.md) 保留作历史，其中 NVN 命令翻译、旧 VPK 和旧地址判断不是当前路线。独立的用户 WIP 不应批量暂存或复位。
+续接基线：源码 HEAD `302727a`，最新正式链接为 `title-coldstart-order-v1`，尚无这一构建的实机证据。**冷启动初始化顺序修复已完成（`302727a`）；下一步闭合字体与音频的原版消费链，最后才处理打包。** [v185 与更早的记录](mainline-resume.md) 保留作历史，其中 NVN 命令翻译、旧 VPK 和旧地址判断不是当前路线。独立的用户 WIP 不应批量暂存或复位。
 
 ## 交付门槛与已验收边界
 
@@ -49,10 +49,7 @@
 
 ## 在新会话续接（按优先级）
 
-1. **第一项：修正首屏 GUI → 首个 CG 帧的初始化顺序。** 两处是已核对的源码路径，不是实机失败：
-   - `src/aot/hle/title_gui_present.c` 在首条 GUI issue 中先取纹理 lease 才入队。`title_texture_binding_acquire()` 要求 `ngx_query()` 已报告 GXM 初始化；但在冷启动无 movie pending 时，`src/aot/hle/title_movie_present.c` 的 `tmp_present_after_original()` 会在 GUI 队列空时提前返回，走不到启动 GXM 的 `title_frame_init()`。先打破这个依赖，确保首条合格 GUI 能在同一个帧 owner 下准备纹理，而不是等 CG 启动 GXM。不保留过期 issue 借用，不新增显示写者。
-   - `tmp_staging_alloc()` 目前只在 `!g_tmp_frame_ready` 内且 movie pending 时调用。GUI 若先完成帧初始化，后续首个 movie 将跳过分配，`tmp_stage_copy_locked()` 会拒绝未映射的 staging。将电影 staging 的一次性懒初始化与帧初始化解耦：纯 GUI 不分配，首次有效 movie 在复制前完成分配。源码验收覆盖 GUI→movie→GUI、movie 先到、纯 GUI 三种次序；不抢先发布、不伪造成功、不重试失败的 owner 初始化。
-   - 顺带核对限频日志：分别能看出 hook 安装、无 issue 与 issue 被拒、lease／GXP／draw／latch 停在哪一步。保留现有严格判据；非整屏 scissor 若证实必需，再实现精确语义，不放宽成全屏。不为此单发探针包。
+1. **已完成（`302727a`）：冷启动初始化顺序。** GUI 首条 issue 在任何 lease 之前，经 `title_movie_present_install()` 注册的 frame prepare owner（`title_movie_present_prepare_frame`）一次性启动 `title_frame`/GXM：不分配 staging、不 begin/end、不碰 scanout、失败不重试，被拒或缺失时整帧不打开并按 `TGP_REFUSE_FRAME_PREPARE` 独立计数。movie YUV staging 改为与帧初始化解耦的独立一次性分配，纯 GUI 永不分配。GUI→movie→GUI、movie 先到、纯 GUI 三种次序静态走查通过；正式归档＋双链接 rc0、无 strong U、Scene64 逐字节不变，生产 ELF 160,478,664 B／`33c885ba…`。证据：`title-coldstart-order-{before,archive,production-link,scene64-link,inspect,commit}-v1`。仍无实机证据；非整屏 scissor 若实机证明必需再实现精确语义，不放宽为全屏，不为此单发探针包。
 2. **可并行：闭合字体与音频的原版资源消费，先做能静态落实的部分。**
    - **多级 TEX／字体页**：先按 [TEX 合同](formats/title-texture-store.md) 接原质量选级与实际页内容；只选「原 offset 表＋原 Tegra span」或独立 GXM 接缝。现有单级注入继续拒 `source_mips>1`，不把 mipCount 填进 `+0xe4/+0xe8`、不降 mip0。原字体页有运行期写入，不能把静态 TTX v2 当已更新页；保留真实更新，按页分配并在 GPU 确认不再引用后回收。
    - **Glyph**：复用已固化的 [`spk_sass.py`](../tools/mhxx/spk_sass.py)／[`spk_cb_identity.py`](../tools/mhxx/spk_cb_identity.py) 和[数学证据](formats/title-spk-key.md)，不重复扫候选。547/6240 共享 VS，`c3=CBGPUParticleTex`、`c4=CBViewProjection`，13 个 ALD 是四个属性槽的分量，不证明有第二路顶点流。做独立于 2D 白名单的 TGPUParticle 接缝：在原 `DrawElementsBaseVertex` LR `0xdbf738`／`0xdc03a0` 同次记录选中 program、实际 VB/IB 与 IA、primitive restart `0xffff`、纹理身份、VS 常量和 PS `c3[0x0]` 的实际绑定。CB 写入来源、PS bank 具名和实际 program 未证，不写死 547/6240；只把有证据的原数学和数据接入自写 GXP，用正常实机节点的限频记录复核。
@@ -61,7 +58,8 @@
 
 ## 已完成的正式构建与复现入口
 
-- `build/native-title-v243/nvn-event-family-v1/`：最新正式全归档／双链接，**433 个 ARM 对象**，`GAMELIB_ID 6e1647509944eb7e`，无强未定义符号。先前 `title-gui-install-v1` 已验证 GUI 观察器、队列、`title_frame_enable_gui_2d` 与双 GXP 进入生产 ELF；此检查点再纳入 `41fecba`／`f389be0` 的 NVN 协议补齐。覆盖审计：解析 477、绑定 473、剩 4 个参考本身 no-op 的名称，未绑定名称不再触发毒化；不代表非法参数永不拒绝。生产 ELF 160,477,772 B，SHA-256 `59135d5a654862f9044c6bc7e618212ebe8770824d9ac82b4332ce55741c1652`；Scene64 ELF 19,549,784 B，`fa2ba84961a693ee8ff00fc97bed8d83015d27534e2812c9e08f8a170ba141d6`，与前版逐字节一致。回执在 `build/native-title-v243/evidence/nvn-event-family-{archive,production-link,scene64-link,inspect}-v1/`，未出新 VPK／ZIP，未实机。
+- `build/native-title-v243/title-coldstart-order-v1/`：最新正式全归档／双链接（源码 `302727a`），**433 个 ARM 对象**，`GAMELIB_ID 6e1647509944eb7e`，无强未定义符号；含冷启动帧 prepare 与 staging 解耦。生产 ELF 160,478,664 B，SHA-256 `33c885ba11a51c11761f2ff63723f484c550209a787688c7571c179f948b81f2`；Scene64 ELF 19,549,784 B，`fa2ba84961a693ee8ff00fc97bed8d83015d27534e2812c9e08f8a170ba141d6`，与已验收基线逐字节一致。回执在 `build/native-title-v243/evidence/title-coldstart-order-{archive,production-link,scene64-link,inspect}-v1/`，未出新 VPK／ZIP，未实机。
+- `build/native-title-v243/nvn-event-family-v1/`：上一版正式全归档／双链接，**433 个 ARM 对象**，`GAMELIB_ID 6e1647509944eb7e`，无强未定义符号。先前 `title-gui-install-v1` 已验证 GUI 观察器、队列、`title_frame_enable_gui_2d` 与双 GXP 进入生产 ELF；此检查点再纳入 `41fecba`／`f389be0` 的 NVN 协议补齐。覆盖审计：解析 477、绑定 473、剩 4 个参考本身 no-op 的名称，未绑定名称不再触发毒化；不代表非法参数永不拒绝。生产 ELF 160,477,772 B，SHA-256 `59135d5a654862f9044c6bc7e618212ebe8770824d9ac82b4332ce55741c1652`；Scene64 ELF 19,549,784 B，`fa2ba84961a693ee8ff00fc97bed8d83015d27534e2812c9e08f8a170ba141d6`，与前版逐字节一致。回执在 `build/native-title-v243/evidence/nvn-event-family-{archive,production-link,scene64-link,inspect}-v1/`，未出新 VPK／ZIP，未实机。
 - 命令与结果在 `build/native-title-v243/evidence/title-gui-install-{archive,production-link,scene64-link,inspect}-v1/`；此前各层基线 `title-gui-present-v1`、`title-binding-low-resolve-v1`、`title-gui-fixed-state-v1`、`title-gui-ia-sampler-v1`、`title-gui-frame-v1`；REV4 与字体验证在 `title-rev4-font-{archive,production-link,scene64-link,link-inspect}-v1/`。GXP 在 `title-gui-2d-gxp-v3`、`title-gui-2d-gxp-inspect-v3`，字体在 `title-font-mrsc-stage-v2`、`title-font-mrsc-inspect-v2`、`title-font-mrsc-arm-v1`。这些都不是设备运行证据。
 - 重建从 `tools/vita/gen_game.py archive/link` 进入；已有 `build/native-title-v243/generated/` 经 pinned 原 `gen.py` 产生 main/sdk 307/74 chunks。正式命令由父会话用 `python3 -B tools/mhxx/evidence_run.py --out <fresh> -- ...`，传 `/usr/local/vitasdk`、`/usr/bin/clang`、项目局部 newlib `build/vita-local-deps/vita-newlib-headers-0da3cb1dbdb8`、局部 `lz4==4.4.5` 的 `PYTHONPATH=$PWD/build/vita-aot-deps/python-v1`，不设超时，不重用失败目录。GXP replay 使用 `/root/test/WineVita/toolchains/shacc_host.py`，工具源码和生成头在正常 Git 跟踪位置。
 - 编辑已有文件前先按实际磁盘字节／SHA/mtime 建快照；本次交接更新前的文档原样在 `build/native-title-v243/evidence/mainline-next-handoff-before-v1/`。用户的原件、`references/`、`debug/`、暂停代码及其它 WIP 不删不回滚。精确范围单项提交，作者 `JerryZheng <501950452@qq.com>`；禁止清理旧失败或整树暂存。运行日志按每进程首次写入先删旧、再建新；构建 evidence 不套用日志删除规则。
