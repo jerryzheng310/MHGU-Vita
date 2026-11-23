@@ -2982,6 +2982,37 @@ HLE_FUNC("nvnProgramSetShadersExt", nvn_program_set_shaders_ext) {
     program_set_shaders_common(c, 24u);
 }
 
+// NVNboolean nvnProgramSetSubroutineLinkage(NVNprogram *, ...): the reference is a bare `RET(1)` and reads none of
+// its arguments (objects.c:591) -- subroutine linkage is driver-side state it does not model, so there is no field
+// to store and this port stores none either: nothing is compiled, no link is claimed, and SetShaders /
+// SetShadersExt / source_metadata_accepted are untouched by this entry point.  What it does keep is this port's
+// own identity rule: the program word must resolve to a live program record, or the answer is an honest false
+// rather than the reference's unconditional true.
+HLE_FUNC("nvnProgramSetSubroutineLinkage", nvn_program_set_subroutine_linkage) {
+    uint32_t guest = ARG(0), handle = 0u;
+    NvnProgram *p;
+    bool ok = false;
+
+    tally(FAM_PROGRAM);
+    if (guest_u32(guest, &handle)) {
+        pthread_mutex_lock(&g_lock);
+        p = prog_of(handle);
+        ok = p != NULL && p->used && p->guest == guest;
+        pthread_mutex_unlock(&g_lock);
+    }
+    if (ok) {
+        if (NVN_ONCE())
+            LOG("[nvn] nvnProgramSetSubroutineLinkage(%08x): reference no-op (objects.c:591); answering true, "
+                "nothing stored, nothing linked\n", (unsigned)guest);
+        RET(1u);
+        return;
+    }
+    if (spend(&g_bad_handle, 8u))
+        LOG("[nvn] nvnProgramSetSubroutineLinkage(%08x): no live program record at that guest identity; "
+            "answering false\n", (unsigned)guest);
+    RET(0u);
+}
+
 // RegisterTexture and RegisterImage are the same reference path (both call register_texture), so both are
 // implemented from one helper.  The id is int32 and must be in [0, count); the texture object pointer must be
 // a readable 4-byte guest span and its +0 word must name a live texture.  A non-NULL view is recorded only as
@@ -6402,6 +6433,15 @@ HLE_FUNC("nvnSyncFinalize", nvn_sync_finalize) {
     RET(0u);
 }
 
+// void nvnSyncSetDebugLabel(NVNsync *): the reference is `(void)c` (objects.c:130).  The label pointer is not
+// read and no name is stored, because this build keeps no debug name for any object.
+HLE_FUNC("nvnSyncSetDebugLabel", nvn_sync_set_debug_label) {
+    tally(FAM_SYNC);
+    if (NVN_ONCE())
+        LOG("[nvn] nvnSyncSetDebugLabel(%08x): reference no-op\n", (unsigned)ARG(0));
+    RET(0u);
+}
+
 // NVNsyncWaitResult nvnSyncWait(NVNsync *, uint64_t): timeout is the AAPCS even/odd r2:r3 pair.  The only
 // source-backed result is 0 = ALREADY_SIGNALED (reference objects.c:131-133); this port returns it only after a
 // live proof is revalidated and the real native event flag bit polls set.  Any unsignalled/unknown-source case,
@@ -6481,6 +6521,201 @@ HLE_FUNC("nvnSyncIncrement", nvn_sync_increment) {
     LOG("[nvn] nvnSyncIncrement(%08x): no source-backed GPU/display proof; unsupported FATAL\n",
         (unsigned)guest);
     FATAL("nvnSyncIncrement: refusing to fake completion\n");
+}
+
+// ---- events ---------------------------------------------------------------------------------------------
+// These are the reference's "sync / event" family (objects.c:128-156), so they tally under FAM_SYNC: an event is
+// a memory-resident signal, not a command-buffer object, and it takes part in no command recording.
+//
+// EventBuilder layout, from the reference: pool-object-pointer@0, memory offset@8, both u64.  Event layout:
+// storage address@0, pool-object-pointer@8, memory offset@0x10, all three u64.  Every field here is written as two
+// 32-bit stores -- the value in the low word and a real 0 in the high word -- because every address and size on
+// this guest is 32 bits (the same reasoning nvnMemoryPoolBuilderSetStorage records); a u64 field whose high word
+// was left at the guest's stale bytes would make the reference's u64 reads answer garbage.
+//
+// THE REFERENCE HAS NO EVENT RECORD TABLE, AND NEITHER DOES THIS PORT.  The signal value lives in the guest's own
+// memory, at storage+offset, so nvnEventGetValue/nvnEventSignal are one checked guest access each.  An event
+// therefore gets no host record, no handle and no write to its +0 word: the only guest bytes an event ever
+// touches are the reference's own three fields.  No host pointer is written into guest memory either -- event+0 is
+// a GUEST address (the pool's storage plus the builder's offset), exactly what the reference stores there.
+// Because there is no record, there is nothing for nvnEventFinalize to release and no pending_clear case: the
+// reference's Finalize is a no-op for the same reason.
+
+// One u64 field of an event or event builder: two 32-bit stores, the high word written explicitly rather than
+// trusted to whatever the guest's builder happened to hold.  The caller checked the span.
+static void guest_st_u64(uint32_t addr, uint64_t v) {
+    ST32(addr, (uint32_t)v);
+    ST32(addr + 4u, (uint32_t)(v >> 32));
+}
+
+// Read one u64 field, refusing an unreadable span instead of faulting: the caller decides what an honest 0 is.
+static bool guest_ld_u64(uint32_t addr, uint64_t *out) {
+    if (!guest_span(addr, 8u, MHGU_AOT_PERM_R)) return false;
+    *out = (uint64_t)LD32(addr + 4u) << 32 | (uint64_t)LD32(addr);
+    return true;
+}
+
+// void nvnEventBuilderSetDefaults(NVNeventBuilder *): the reference clears both fields (objects.c:139).  A builder
+// that is not a writable 0x10-byte span is a logged refusal with nothing written, not a bridge fault.
+HLE_FUNC("nvnEventBuilderSetDefaults", nvn_event_builder_set_defaults) {
+    uint32_t b = ARG(0);
+
+    tally(FAM_SYNC);
+    if (!guest_span(b, 0x10u, MHGU_AOT_PERM_W)) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnEventBuilderSetDefaults(%08x): not a writable 0x10-byte builder; no field written\n",
+                (unsigned)b);
+        RET(0u);
+        return;
+    }
+    guest_st_u64(b, 0u);        // +0: the NVNmemoryPool object pointer, cleared
+    guest_st_u64(b + 8u, 0u);   // +8: the memory offset, cleared
+    if (NVN_ONCE())
+        LOG("[nvn] nvnEventBuilderSetDefaults(%08x): pool and offset cleared, both halves of each written\n",
+            (unsigned)b);
+    RET(0u);
+}
+
+// void nvnEventBuilderSetStorage(NVNeventBuilder *, NVNmemoryPool *, uint32_t memoryOffset): the reference stores
+// the pool OBJECT pointer (ARG1) and the offset (ARG2) verbatim (objects.c:140).  Nothing is resolved here --
+// EventInitialize is where the pool has to name a live record, so a wrong pool cannot be hidden in a builder.
+HLE_FUNC("nvnEventBuilderSetStorage", nvn_event_builder_set_storage) {
+    uint32_t b = ARG(0), pool = ARG(1), off = ARG(2);
+
+    tally(FAM_SYNC);
+    if (!guest_span(b, 0x10u, MHGU_AOT_PERM_W)) {
+        if (spend(&g_bad_handle, 8u))
+            LOG("[nvn] nvnEventBuilderSetStorage(%08x, %08x, %u): not a writable 0x10-byte builder; no field "
+                "written\n", (unsigned)b, (unsigned)pool, (unsigned)off);
+        RET(0u);
+        return;
+    }
+    guest_st_u64(b, (uint64_t)pool);
+    guest_st_u64(b + 8u, (uint64_t)off);
+    if (NVN_ONCE())
+        LOG("[nvn] nvnEventBuilderSetStorage(%08x, pool object %08x, offset %u): stored verbatim, resolved by "
+            "nvnEventInitialize\n", (unsigned)b, (unsigned)pool, (unsigned)off);
+    RET(0u);
+}
+
+// NVNboolean nvnEventInitialize(NVNevent *, const NVNeventBuilder *): the reference (objects.c:145-150) resolves
+// the builder's pool object and writes storage+offset / pool / offset into the event, answering true.  The shared
+// stub answered 0, which the title read as "event creation failed"; that unknown is what this entry point clears.
+// Everything that cannot be proven answers an honest false and writes NO event field: the event must be a writable
+// 0x18-byte object and the builder a readable 0x10 bytes; the builder's pool word must name a guest object whose
+// +0 handle resolves to a live memory pool whose guest identity matches; and that pool's storage+offset must be a
+// real range inside the guest limit (all arithmetic in 64 bits).  No address is invented for a failed call.
+HLE_FUNC("nvnEventInitialize", nvn_event_initialize) {
+    uint32_t ev = ARG(0), builder = ARG(1), handle = 0u;
+    uint64_t pool_guest = 0u, offset = 0u, address = 0u;
+    const char *why = NULL;
+    bool ok = false;
+
+    tally(FAM_SYNC);
+    if (!guest_span(ev, 0x18u, MHGU_AOT_PERM_W)) {
+        why = "the event is not a writable 0x18-byte object";
+    } else if (!guest_span(builder, 0x10u, MHGU_AOT_PERM_R)) {
+        why = "the builder is not a readable 0x10-byte object";
+    } else if (!guest_ld_u64(builder, &pool_guest) || pool_guest > (uint64_t)UINT32_MAX) {
+        why = "the builder's pool field is not a guest object address";
+    } else if (!guest_ld_u64(builder + 8u, &offset)) {
+        why = "the builder's offset field is unreadable";
+    } else if (!guest_u32((uint32_t)pool_guest, &handle) || handle == 0u) {
+        why = "the builder's pool object has no readable +0 handle";
+    } else {
+        NvnPool *p;
+        pthread_mutex_lock(&g_lock);   // the identity check and the three writes are one step: no pool can be
+        p = pool_of(handle);           // finalized between proving it and naming its storage
+        if (p == NULL || !p->used || p->guest != (uint32_t)pool_guest) {
+            why = "the builder's pool is not a live memory pool of that guest identity";
+        } else if (p->storage == 0u || p->size == 0u) {
+            why = "that memory pool has no storage or no size";
+        } else if (offset >= (uint64_t)p->size) {
+            why = "the offset is outside that memory pool";
+        } else if (p->storage > (uint64_t)UINT32_MAX || p->storage + offset < p->storage ||
+                   p->storage + offset > MHGU_AOT_GUEST_LIMIT) {
+            why = "storage+offset overflows or leaves the guest range";
+        } else {
+            address = p->storage + offset;   // the value's address: GPU address == guest address, as everywhere
+            guest_st_u64(ev, address);
+            guest_st_u64(ev + 8u, pool_guest);
+            guest_st_u64(ev + 0x10u, offset);
+            ok = true;
+        }
+        pthread_mutex_unlock(&g_lock);
+    }
+    if (ok) {
+        if (NVN_ONCE())
+            LOG("[nvn] nvnEventInitialize(%08x, builder %08x): value at %08x (pool object %08x handle %u + offset "
+                "%llu); answering true\n", (unsigned)ev, (unsigned)builder, (unsigned)address,
+                (unsigned)pool_guest, (unsigned)handle, (unsigned long long)offset);
+        RET(1u);  // NVNboolean true, with the event's three reference fields written
+        return;
+    }
+    if (spend(&g_bad_handle, 8u))
+        LOG("[nvn] nvnEventInitialize(%08x, builder %08x): %s; answering false and writing no event field\n",
+            (unsigned)ev, (unsigned)builder, why);
+    RET(0u);
+}
+
+// void nvnEventFinalize(NVNevent *): the reference is `(void)c` (objects.c:152) -- the value lives in the guest's
+// memory and there is no record to release, so nothing is cleared here either (clearing event+0 would be inventing
+// a rule the reference does not have).
+HLE_FUNC("nvnEventFinalize", nvn_event_finalize) {
+    tally(FAM_SYNC);
+    if (NVN_ONCE())
+        LOG("[nvn] nvnEventFinalize(%08x): reference no-op, the value lives in guest memory\n", (unsigned)ARG(0));
+    RET(0u);
+}
+
+// uint32_t nvnEventGetValue(const NVNevent *): the reference reads the 4 bytes at the event's own storage address
+// (objects.c:153).  An unusable address answers 0 with a bounded reason line -- never a FATAL and never a poisoned
+// recording (this is not a nvnCommandBuffer name, so it takes part in no command recording at all).
+HLE_FUNC("nvnEventGetValue", nvn_event_get_value) {
+    uint32_t ev = ARG(0), v = 0u;
+    uint64_t addr = 0u;
+    const char *why = NULL;
+
+    tally(FAM_SYNC);
+    if (!guest_ld_u64(ev, &addr)) {
+        why = "event +0 is not a readable u64";
+    } else if (addr == 0u || addr > (uint64_t)UINT32_MAX) {
+        why = "the event's storage address is outside the 32-bit guest range";
+    } else if (!guest_span((uint32_t)addr, 4u, MHGU_AOT_PERM_R)) {
+        why = "the value's 4 bytes are not readable";
+    } else {
+        v = LD32((uint32_t)addr);
+    }
+    if (why != NULL && spend(&g_bad_handle, 8u))
+        LOG("[nvn] nvnEventGetValue(%08x): %s; answering 0\n", (unsigned)ev, why);
+    RET(v);
+}
+
+// void nvnEventSignal(NVNevent *, uint32_t handle, uint32_t value): the reference stores ARG2 at the event's
+// storage address and never uses ARG1 (objects.c:154).  Same refusal rule as GetValue: a bounded log, no write,
+// no FATAL, no poisoning -- an event signal is a store to guest memory, nothing more.
+HLE_FUNC("nvnEventSignal", nvn_event_signal) {
+    uint32_t ev = ARG(0), value = ARG(2);
+    uint64_t addr = 0u;
+    const char *why = NULL;
+
+    tally(FAM_SYNC);
+    if (!guest_ld_u64(ev, &addr)) {
+        why = "event +0 is not a readable u64";
+    } else if (addr == 0u || addr > (uint64_t)UINT32_MAX) {
+        why = "the event's storage address is outside the 32-bit guest range";
+    } else if (!guest_span((uint32_t)addr, 4u, MHGU_AOT_PERM_W)) {
+        why = "the value's 4 bytes are not writable";
+    } else {
+        ST32((uint32_t)addr, value);
+    }
+    if (why != NULL && spend(&g_bad_handle, 8u))
+        LOG("[nvn] nvnEventSignal(%08x, handle %u, value %u): %s; nothing written\n", (unsigned)ev,
+            (unsigned)ARG(1), (unsigned)value, why);
+    if (why == NULL && NVN_ONCE())
+        LOG("[nvn] nvnEventSignal(%08x, handle %u, value %u) -> %08x: reference store\n", (unsigned)ev,
+            (unsigned)ARG(1), (unsigned)value, (unsigned)addr);
+    RET(0u);
 }
 
 // ---- command buffer protocol state ----------------------------------------------------------------------
