@@ -30,13 +30,13 @@
 字形绘制入口 `0xd9488c`。它写的 technique 与 IA 已静态核实：
 
 - `0xd94b74/0xd94b80/0xd94bbc` 把 `ctx+0x1d8` 写成 `0x5f420b1a`：高 20 位是 `~crc32("TGPUParticle")&0xfffff = 0x5f420`，低 12 位是 MFX 记录 `0xb1a`。对比已接的 2D 路径写的是 `0xd7376b18`（TGUI），**两者在 `title_gui_capture` 的第一道门就分岁**。
-- `0xd94be8/0xd94bf0/0xd94c68` 把 stage override 0（`ctx+0x1c8`）写成 `0x77562053` = `IAGPUParticle`（MFX 记录 `0x53`，高 20 位 `0x77562`）；`0xd94bb8 bfc r7,#8,#8` 清 `ctx+0x168` bits8..15 使 variant=0，对应 `VS_GpuParticle`（记录 `0x9ad`）／`PS_GpuParticle`（`0x9b1`），无 GS。
+- `0xd94be8/0xd94bf0/0xd94c68` 把 stage override 0（`ctx+0x1c8`）写成 `0x77562053` = `IAGPUParticle`（名字 ID `0x53`，高 20 位 `0x77562`）；`0xd94bb8 bfc r7,#8,#8` 清 `ctx+0x168` bits8..15 使 variant=0，对应 `VS_GpuParticle`（记录 `0x9ad`）／`PS_GpuParticle`（`0x9b1`），无 GS。
 - filter index `0x11/0x13/0x15` **不进 key**：`0xa7ff48 ldr r4,[r3,#0x164]!` + `0xa7ff60 bfi r4,r1,#0,#5` + `0xa7ff64 stm` 只把它存进 `ctx+0x164` 低 5 位；`0xa7ff78 add r3,r7,r1,lsl #4` 用它选 `[ctx+0x1e0]+f*16` 的四个 texture-low 指针（`+0x18/+0x1c/+0x20/+0x24`，各再取 `[p+0x204]→[0]`），并在 `0xa82760` 选 primitive 分支。三个 filter 的 SPK key 完全相同。
 - 多纹理时 `0xa800f0 bl 0xa8487c` 绑到 `ctx+0xac..0xb8`、`ctx+0x1e4/0x1e8`，并在 `0xa84cd0` 用每个纹理 `[low+0x20]>>20` 的 4 bit 拼 `ctx+0x170`——**这个字进入 key**，而它取决于运行期绑定的纹理。
 
 **完整 SPK key 静态算不出**：有序 word 向量前缀是 `77562000, [ctx+0x170], cb561000, efed7000`（`0xdda124` 构键，`0xdda144 bfc`/`0xdda168 bfi`/`0xdda19c str`）；flags=0 时得 `lo:hi = d8a75f61:34da59c2`（bucket 3937，**不命中**），16 位 flags 全试也 0 命中。缺的是 `[ctx+0x170]`、`ctx+0x1cc/0x1d0/0x1d4` 的非零 override，以及依赖记录 word1（`[ctx+0x204+idx*8+4]`）。可重跑：`python3 -B tools/mhxx/inspect_title_spk.py --spk build/native-title-v243/native-cpu/members/7dea1d84f3e64d1a79df8f7a4d7bdf063643e996de6cfab95e7c5d782f8b795e.cpu --key-words 0x77562000 0 0xcb561000 0xefed7000`。IA 键 `0x77562000` 在 root SPK 里的候选 program 只有 `{547,731,1118,2120,2500,4551,5027,6240}`。
 
-**几何与缓冲**：glyph 在 `0xd95f84 blx [entry+0x20]` 调 per-entry 方法产生几何；`0xa826fc`／`0xa82760`（调用点 `0xd96078/0xd960a8`）只是 technique/geometry flush（`0xa82720` 取 `[ctx+0x10]+(ctx+0x1d8&0xfff)*8`，`0xa82734 bl 0xa7a8a0`，`0xa827bc` 读 `[ctx+0x1e8]`）。IA 是 `IAGPUParticle` 的 8 个元素；`0xd96014/0xd9606c` 分别写 `ctx+0x124`（VB）与 `ctx+0x14c`（IB），**IB 每 glyph 是 5×u16 `{i,i+1,i+2,i+3,0xffff}`**（带 primitive restart），所以它不是 2D 路径的 4顶点/24B/无索引形态。
+**几何与缓冲**：glyph 在 `0xd95f84 blx [entry+0x20]` 调 per-entry 方法产生几何；`0xa826fc`／`0xa82760`（调用点 `0xd96078/0xd960a8`）只是 technique/geometry flush（`0xa82720` 取 `[ctx+0x10]+(ctx+0x1d8&0xfff)*8`，`0xa82734 bl 0xa7a8a0`，`0xa827bc` 读 `[ctx+0x1e8]`）。IA 是 `IAGPUParticle` 的 8 个 source triple（运行期合并为 5 个 element）；`0xd96014/0xd9606c` 分别写 `ctx+0x124`（VB）与 `ctx+0x14c`（IB），**IB 每 glyph 是 5×u16 `{i,i+1,i+2,i+3,0xffff}`**（带 primitive restart），所以它不是 2D 路径的 4顶点/24B/无索引形态。
 
 **uniform**：`0xd94990 bl 0xa85804` 只在 CPU 算深度；2D 的 CB 写入器 `0x742aa0` 不被 glyph 调用。glyph 走 `0xa80108` → `0xa806d8 bl 0xa7a8a0`、`0xa808a8 bl 0xa86cbc`（按 8B binding desc 拷 uniform）、`0xa808b0 bl 0xa82760`；具体 CB 名必须先命中 program 才能反查。
 
@@ -44,7 +44,7 @@
 
 ### IAGPUParticle 的运行期 IA 布局（静态已推完）
 
-MFX 按名字索引是 `0x52`，记录偏移 `0x4c8c`（头 w3 = `0x530000`）。8 个 source triple 经 `0xd02c48` 分组后合并为 **5 个 runtime element**（四个相邻 U16 合并为一项），stride = **32**，stream0 divisor=0，stream1..3 = `0/0`：
+MFX 记录偏移 `0x4c8c`（头 w3 = `0x530000`），名字 ID 是 `0x53` = `IAGPUParticle`；`0x52` 是 `IATextureBlend`。8 个 source triple 经 `0xd02c48` 分组后合并为 **5 个 runtime element**（四个相邻 U16 合并为一项），stride = **32**，stream0 divisor=0，stream1..3 = `0/0`：
 
 | byte offset | source elem | NVN format | 参考语义（`vulkan/exec.c` `vertex_format`） | packed word |
 |---:|---|---|---|---|
@@ -65,7 +65,7 @@ MFX 按名字索引是 `0x52`，记录偏移 `0x4c8c`（头 w3 = `0x530000`）�
 
 因此 glyph 观察点不能沿用 `0xdc0150`（DrawArrays LR），必须是 `0xdbf738`／`0xdc03a0`，且需要索引缓冲与 primitive restart（`0xffff`）语义——本项目 HLE 目前既无索引解码也无 restart 处理。
 
-### 候选 program 与 CB（需完整 key 才能定）
+### 候选 program 与 CB 具名（完整 key 仍未定）
 
 IA 键 `0x77562000` 的 8 个候选全部 `+0xc=0x401002`，但**没有一个** `+8 == 0x01000004`（与 2D 四变体不同，不能沿用那组判据）：
 
@@ -73,13 +73,13 @@ IA 键 `0x77562000` 的 8 个候选全部 `+0xc=0x401002`，但**没有一个** 
 |---:|---|---:|---|---|
 | 547 | `0x800002` | 5 | `0x223/0x223` | 最小 VS，无 BlendFog |
 | 6240 | `0x800002` | 5 | `0x1860/0x1858` | 与 547 同 desc，代码不同 |
-| 731 / 2120 / 2500 | `0xc00003` | 6 | `0x2db/0x848/0x9c4` | 多一个 `CBBlendFog` |
-| 4551 / 5027 | `0xc00003` | 6 | `0x11c7/0x13a3` | 多一个 `CBBlendFog` |
+| 731 / 2120 / 2500 | `0xc00003` | 6 | `0x2db/0x848/0x9c4` | 多一个 `CBFog` |
+| 4551 / 5027 | `0xc00003` | 6 | `0x11c7/0x13a3` | 多一个 `CBFog` |
 | 1118 | `0xc01004` | 7 | `0x45e/0x45e` | VS 也 `TEXS=1`，`tFogTableVTF` |
 
 SASS 最小判读：8 个 PS 均 `TEXS=1`、`FMUL_cbuf=3` 并有颜色乘算。可能性排序 **547 ≈ 6240 > 731/2120/2500/4551/5027 > 1118**；547 与 6240 仅凭 SASS 无法区分，必须拿到完整 key。
 
-CB 集合依赖于命中的 program：`0xa80108` 把技术侧绑定块写进命令体 `+0xc`，`0xa808a8` 以 `[body+0xc]` 调 `0xa86cbc`，后者从 `[r1+8]` 取 8B desc 数组（`+4` 数组、`+8` 计数）。候选 547/6240 的 desc：`0x300000` idx0/len48 → `CBGPUParticleLvCorrection`（`0x2f6`）、`0x1b00041` idx1/len432 → `CBScreen`（`0x16f`）、`0x100080` idx2/len16 → `CBROPTest`（`0x177`）、`0x400c0` idx3/len4 → `SSAnisotorpic`（`0x17b`，采样器）、`0x1b00000` idx0/len432 → `tCubeMap`（`0x33c`）；731 组额外有 `0x500082` idx2/len80 → `CBBlendFog`（`0x215`）与 `0x50100` idx4/len5 → `SSLinear`（`0x17a`）。运行期最小可行顺序：`0xee1ba4` 查表得 program → 读 `meta+0x4028+0x48*p` 的 `+4/+0x40/+0x44` → desc = `meta+u32(0x2c)+8*(p+4)`、ID = `meta+u32(0x30)+4*(p+0x40)` → 用 MFX `0x18` 表反查名字。
+CB 具名已由 `tools/mhxx/spk_cb_identity.py` 复核（`title-spk-glyph-cb-identity-v1`，父会话抽查 `title-glyph-cb-parent-spot-v1`）：547/6240 共用 record `+4=1250`／`+0x40=2156`／`+0x44=5`，desc 文件 `0x7565c`、ID 文件 `0x79d9c`；项表为 `CBGPUParticleTex(48B,0x2f6)`、`CBViewProjection(432B,0x16f)`、`CBHDRFactor(16B,0x177)`、`SSLinear(4B,0x17b)`、`tBaseMap(0x33c)`。731 的 desc/ID 为 `0x7591c`/`0x7a280`，n=6，在 ord2 插入 `CBFog(80B,0x215)`。loader `0xee25ac…0xee25dc` 对全部 6311 条 record 无条件把 `+4`×8、`+0x40`×4 转成 metadata 相对偏移，不测 `+8/+0xc`，所以 `0x800002` 下反查路径与 2D 相同。VS bank 由长度唯一可行：547/6240 `c3=CBGPUParticleTex`、`c4=CBViewProjection`；731 `c5=CBFog`。**PS `c3[0x0]` 具名仍未证**（stage-local 序数，候选 CBHDRFactor 或共享 CB）。
 
 **静态不可判定与建议断点**：完整 key 与最终 program；`0xdb71dc` 到 glyph 的静态指针链（vtable 运行期填充）；实际 primitive mode；live desc 槽是否非空；CB 内容。建议断点：`0xee1ba4` 返回读 program；`0xa8454c` 入口读 `ctx/r3/count`；`0xdbf734` 读 `fp+0xc/0x10/0x14/0x18/0x1c` 与 IB 的 64 位地址；`0xa808a8` 读 r1 绑定块与 `[r1+8]` 的 desc 指针/计数；`0xa86cf8` 逐条读 desc w0。四槽资源身份仍需读 `[ctx+0x1e0]` 表（填写点 `0xa7beac`←`0xa7bdd4` arg1←`0xd8a99c`，资源名未定位）。
 
