@@ -38,7 +38,7 @@
 
 **几何与缓冲**：glyph 在 `0xd95f84 blx [entry+0x20]` 调 per-entry 方法产生几何；`0xa826fc`／`0xa82760`（调用点 `0xd96078/0xd960a8`）只是 technique/geometry flush（`0xa82720` 取 `[ctx+0x10]+(ctx+0x1d8&0xfff)*8`，`0xa82734 bl 0xa7a8a0`，`0xa827bc` 读 `[ctx+0x1e8]`）。IA 是 `IAGPUParticle` 的 8 个 source triple（运行期合并为 5 个 element）；`0xd96014/0xd9606c` 分别写 `ctx+0x124`（VB）与 `ctx+0x14c`（IB），**IB 每 glyph 是 5×u16 `{i,i+1,i+2,i+3,0xffff}`**（带 primitive restart），所以它不是 2D 路径的 4顶点/24B/无索引形态。
 
-**uniform**：`0xd94990 bl 0xa85804` 只在 CPU 算深度；2D 的 CB 写入器 `0x742aa0` 不被 glyph 调用。glyph 走 `0xa80108` → `0xa806d8 bl 0xa7a8a0`、`0xa808a8 bl 0xa86cbc`（按 8B binding desc 拷 uniform）、`0xa808b0 bl 0xa82760`；具体 CB 名必须先命中 program 才能反查。
+**uniform**：`0xd94990 bl 0xa85804` 只在 CPU 算深度；2D 的 CB 写入器 `0x742aa0` 不被 glyph 调用。glyph 走 `0xa80108` → `0xa806d8 bl 0xa7a8a0`、`0xa808a8 bl 0xa86cbc`（按 8B binding desc 拷 uniform）、`0xa808b0 bl 0xa82760`。CB 具名与原写入者已静态核实：CBGPUParticleTex 由 glyph 内联 `0xd9519c…0xd95260` 从批记录 E／图集对象 P 填 48B，CBViewProjection 矩阵由唯一发射点 `0xb6bf7c` 写（0xb0–0xc8 静态不可定），PS c3 推断为 CBHDRFactor；见 [title-spk-key.md](title-spk-key.md) 的「glyph CB 的原写入者」。
 
 **消费侧与 2D 共用同一队列**：glyph 经 `0xa83f74` 把 `{sort_key,cmd}` 写 `[ctx+0x3c]+ctx+0x40*8`（`0xa84154..0xa84194`），最终同样走 `0xdbe9c8` 排序与 `0xdc014c`（LR `0xdc0150`）。因此现有 `title_gui_capture` 会先因 `ctx+0x1d8 != 0xd7376b18`／selector≠1 就拒掉 glyph；即使放宽，也会因 program 不在 `{3688,2952,2550,4035}`、IA 16 word 非 IAGUI 布局、以及 24B/96B 顶点与 `vb_size` 不符而拒。要支持 glyph 必须新增一套**独立于 2D 白名单**的观察点（`0xa83f74` 或 `0xd9488c`）、technique/IA/variant 接受、真实 key 解析、粒子 IA/stride/顶点与 CB、四纹理槽身份。
 
