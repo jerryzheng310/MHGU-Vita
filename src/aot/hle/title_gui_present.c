@@ -20,6 +20,21 @@
  * Evidence: build/native-title-v243/evidence/title-gui-frame-order-parent-
  * verify-v1, title-runtime-begin-end-binding, title-frame-owner-original-v1.
  *
+ * COLD START / FRAME PREPARE.  Rule 8 (the texture lease) requires an
+ * initialized GXM, and this unit owns no GXM: the caller does.  So the first
+ * issue of a frame first calls the frame prepare owner
+ * (title_gui_present_set_frame_prepare; production registers
+ * title_movie_present_prepare_frame) from tgp_open_frame(), before any lease,
+ * and only opens the frame when it returns true.  Without that step a cold boot
+ * deadlocks: the first GUI issue is refused at its lease, the GUI queue stays
+ * empty, the caller's present returns early and GXM is therefore never started.
+ * A refused or missing owner refuses the whole frame with
+ * TGP_REFUSE_FRAME_PREPARE (own counter, rate-limited log, reason in
+ * title_gui_present_last_error): the frame never opens, nothing is enqueued and
+ * no lease is taken.  The per-frame prepared flag is cleared by
+ * tgp_reset_frame(), so every new frame asks once; the owner itself is one-shot
+ * and never retried.
+ *
  * ACCEPTANCE (inside the synchronous issue borrow; every rule must hold):
  *  1. title_gui_capture_texture2d(issue, &tex) is true, and
  *     issue->state.valid && state.recording && !state.recording_failed.
@@ -148,6 +163,7 @@ typedef enum TgpRefusal {
     TGP_REFUSE_COLLECT,     /* title_texture_binding_collect refused */
     TGP_REFUSE_QUEUE_IDENTITY, /* a new queue_begin arrived for an emitted, not yet done frame */
     TGP_DROP_QUEUE_REPLACED,   /* whole undrawn frame dropped when queue_begin changed */
+    TGP_REFUSE_FRAME_PREPARE,  /* frame prepare owner refused or is not installed: the whole frame never opens */
     TGP_REFUSE_COUNT
 } TgpRefusal;
 
@@ -190,6 +206,12 @@ static pthread_t g_frame_thread;
  * issues are being collected.  A new value means another original frame. */
 static uint32_t g_frame_queue_begin;
 static bool g_frame_queue_known;
+/* Frame prepare owner (title_movie_present_prepare_frame in production) and the
+ * per-frame record that it accepted this frame.  Cleared with the frame by
+ * tgp_reset_frame(), so the next frame asks again; the owner itself is
+ * one-shot on its side and never retries. */
+static bool (*g_frame_prepare)(void);
+static bool g_frame_prepared;
 
 static uint32_t g_refused[TGP_REFUSE_COUNT];
 static uint32_t g_queued_total;
@@ -549,13 +571,42 @@ static uint32_t tgp_lease_for(const TitleGuiTexture2D *tex, SceGxmTexture **out_
     return slot;
 }
 
-static void tgp_open_frame(uint32_t queue_begin) {
+/* Open a frame: the prepare owner runs first, before anything can lease a
+ * texture, because the lease requires an initialized GXM.  A missing or
+ * refusing callback means the frame never opens: no thread is recorded, nothing
+ * is enqueued, no lease is taken, and the reason is counted + rate-limited. */
+static bool tgp_open_frame(uint32_t queue_begin) {
+    char what[160];
+
+    g_frame_prepared = false;
+    if (g_frame_prepare == NULL) {
+        (void)snprintf(what, sizeof what,
+                       "no frame prepare owner is installed; frame refused (code %u)",
+                       (unsigned)TGP_REFUSE_FRAME_PREPARE);
+        tgp_note(TGP_REFUSE_FRAME_PREPARE, "frame prepare owner is not installed");
+        tgp_log(what);
+        return false;
+    }
+    if (!g_frame_prepare()) {
+        (void)snprintf(what, sizeof what,
+                       "frame prepare owner refused this frame; frame refused, no lease "
+                       "taken (code %u)", (unsigned)TGP_REFUSE_FRAME_PREPARE);
+        tgp_note(TGP_REFUSE_FRAME_PREPARE, "frame prepare owner refused to prepare the frame");
+        tgp_log(what);
+        return false;
+    }
+    g_frame_prepared = true;
     g_frame_open = true;
     g_thread_recorded = true;
     g_frame_thread = pthread_self();
     g_frame_queue_begin = queue_begin;
     g_frame_queue_known = true;
     g_frame_draw_refused = false;
+    return true;
+}
+
+void title_gui_present_set_frame_prepare(bool (*fn)(void)) {
+    g_frame_prepare = fn;
 }
 
 /* Drop one whole frame: release every lease exactly once, collect, then clear
@@ -613,7 +664,7 @@ void title_gui_present_issue_sink(void *user, const TitleGuiIssue *issue) {
         return;
     }
     if (!g_frame_open) {
-        tgp_open_frame(issue->queue_begin);
+        if (!tgp_open_frame(issue->queue_begin)) return;
     } else if (!g_thread_recorded || !pthread_equal(pthread_self(), g_frame_thread)) {
         tgp_degrade(TGP_REFUSE_THREAD, "issue arrived on a thread other than the frame owner");
         return;
@@ -628,7 +679,7 @@ void title_gui_present_issue_sink(void *user, const TitleGuiIssue *issue) {
             tgp_log("queue_begin changed before draw_queued: dropped the undrawn frame");
             tgp_abandon_frame(true, TGP_DROP_QUEUE_REPLACED,
                               "new queue_begin before draw_queued: undrawn frame dropped");
-            tgp_open_frame(issue->queue_begin);
+            if (!tgp_open_frame(issue->queue_begin)) return;
         } else {
             /* The emitted frame has not been frame_done'd yet, so its leases may
              * still be named by submitted GPU work: never release them early.
@@ -647,7 +698,11 @@ bool title_gui_present_draw_failed(void) {
 }
 
 bool title_gui_present_pending(void) {
-    return g_frame_open && !g_frame_degraded && !g_frame_issued && g_draw_count != 0u;
+    /* g_frame_prepared is only true when the frame's prepare owner accepted it
+     * (frame_open cannot be true without it); it stays in this predicate so a
+     * frame that never got its backend can never be reported as drawable. */
+    return g_frame_open && g_frame_prepared && !g_frame_degraded && !g_frame_issued &&
+           g_draw_count != 0u;
 }
 
 static bool tgp_apply_sampler(const TgpDraw *draw) {
@@ -768,6 +823,7 @@ static void tgp_reset_frame(void) {
     g_thread_recorded = false;
     g_frame_queue_begin = 0u;
     g_frame_queue_known = false;
+    g_frame_prepared = false;
     memset(g_draws, 0, sizeof g_draws);
     memset(g_leases, 0, sizeof g_leases);
 }

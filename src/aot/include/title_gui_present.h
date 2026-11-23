@@ -62,6 +62,18 @@
  * emission is refused as too late.  Within one frame queue_begin is therefore
  * constant.
  *
+ * FRAME PREPARE OWNER.  The first issue of a frame runs a caller-supplied
+ * prepare callback (title_gui_present_set_frame_prepare) BEFORE that issue's
+ * first texture lease, because title_texture_binding_acquire() requires an
+ * initialized GXM.  Without it a cold boot whose first frames carry no movie
+ * would refuse every GUI issue (the movie present is the only other place that
+ * started GXM, and it returns early while the GUI queue is empty), and the GUI
+ * queue would stay empty forever.  A refused or missing callback refuses the
+ * whole frame with its own counter and a rate-limited log: nothing is enqueued,
+ * no lease is taken, and the frame never opens (honest fail-closed, no
+ * fallback).  The callback runs on the issue/frame-owner thread and must not
+ * begin or end a frame.
+ *
  * FRAME / THREAD LIFECYCLE.  The caller must:
  *   1. title_frame_begin();
  *   2. let the original frame reach this unit's issue sink (same thread);
@@ -115,8 +127,20 @@
  * original consume scope; title_gui_capture_texture2d() is called here. */
 void title_gui_present_issue_sink(void *user, const TitleGuiIssue *issue);
 
+/* Install the frame prepare owner called once at the opening of every GUI
+ * frame, before that frame's first texture lease (NULL clears it).  The
+ * callback must return true only when the native frame backend is ready for
+ * the caller's own title_frame_begin(); a false return refuses the whole frame
+ * with its own refusal code and a rate-limited log, and this unit never calls
+ * the callback twice for one frame or retries it.  Installing NULL is legal
+ * but then every frame is refused (fail-closed), because an unprepared frame
+ * cannot lease a texture.  Set this before the first issue; the setter stores
+ * one function pointer and calls nothing. */
+void title_gui_present_set_frame_prepare(bool (*fn)(void));
+
 /* True when the current frame holds at least one accepted-but-not-yet-issued
- * draw (never true for a degraded frame). */
+ * draw (never true for a degraded frame, and never true for a frame the prepare
+ * owner refused, because such a frame never opens). */
 bool title_gui_present_pending(void);
 
 /* Requires an open frame and the caller's own title_frame_begin().  Emits the

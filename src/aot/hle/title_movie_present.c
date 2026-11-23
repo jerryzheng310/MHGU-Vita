@@ -18,10 +18,18 @@
  *   - presentation is the real title_frame API on the generated GXP constants,
  *     after the original present returned; no SetFrameBuf, no second writer, no
  *     decoder, no plate, no CPU CSC;
- *   - title_frame/GXM and the staging CDRAM block are acquired lazily on the
- *     first verified original present that passes the same-host-thread check,
- *     immediately before the first GPU copy; a boot without uMovie never
- *     claims a GPU context or CDRAM.
+ *   - title_frame/GXM is started once, lazily, by whoever reaches a frame
+ *     first: title_movie_present_prepare_frame() (registered as the GUI issue
+ *     sink's frame prepare owner, so it runs on the first GUI issue before that
+ *     issue's first texture lease) or the movie path inside
+ *     tmp_present_after_original() when no GUI issue arrived.  Both go through
+ *     the same one-attempt helper under g_tmp_lock; a failed attempt is never
+ *     retried, and a boot without uMovie and without one qualified GUI issue
+ *     never claims a GPU context;
+ *   - the movie staging CDRAM block is decoupled from that frame start: it is
+ *     allocated once, on the first frame that really has a verified movie
+ *     snapshot, immediately before the first GPU copy, even when the GUI path
+ *     already started title_frame.  A GUI-only frame never allocates it.
  *
  * Every acquired owner is retained on a failure.  Nothing is freed, unmapped,
  * re-presented or repaired after the first title_frame failure.
@@ -97,13 +105,15 @@ static const int g_tmp_sink_token;
 static TmpPending g_tmp_pending;
 static bool g_tmp_installed;
 static bool g_tmp_present_blocked;
-/* One lazy title_frame/staging attempt on the first verified original present;
- * a failed attempt is permanently fail-closed and retains what it acquired.
+/* One lazy title_frame attempt and one lazy staging attempt, each independent
+ * so that the source that arrives first cannot consume the other's one shot.
+ * A failed attempt is permanently fail-closed and retains what it acquired.
  * The GUI source shares this title_frame but never the staging CDRAM block:
  * staging is allocated only for a movie frame, and the GUI 2D program pair is
  * enabled once, on the first GUI frame. */
 static bool g_tmp_frame_attempted;
 static bool g_tmp_frame_ready;
+static bool g_tmp_staging_attempted;
 static bool g_tmp_gui_enabled;
 /* True while a begun frame may still own submitted, not-yet-finished GPU work.
  * Only a successful title_frame_end clears it; it gates every gpu_quiesced=true
@@ -285,6 +295,44 @@ static bool tmp_title_frame_start(void) {
                                (int)result.status, (unsigned)result.native_error,
                                title_frame_last_error());
     return true;
+}
+
+/* One lazy title_frame/GXM start, shared by every caller under g_tmp_lock.
+ * It never allocates staging, never begins a frame and never touches scanout:
+ * those stay with tmp_present_after_original().  Already-ready is a true no-op;
+ * an exhausted attempt or an already blocked unit is false with no retry, so a
+ * failed owner is never attempted twice by two different callers.  Running it
+ * here is what lets the first GUI issue lease a texture without waiting for a
+ * movie present to start GXM, and it is still never a boot-time GXM start. */
+static bool tmp_prepare_frame_locked(const char *source) {
+    if (g_tmp_frame_ready) return true;
+    if (g_tmp_frame_attempted || g_tmp_present_blocked) {
+        /* One attempt only, never retry title_frame.  Nothing new failed here,
+         * so nothing is logged: the real cause was logged once by the failed
+         * attempt itself, and the caller owns the rate-limited refusal log (the
+         * GUI sink re-asks for every frame it cannot open).  The install-only
+         * last_error stays untouched by a runtime path, as documented. */
+        g_tmp_present_blocked = true;
+        return false;
+    }
+    g_tmp_frame_attempted = true;
+    if (!tmp_title_frame_start()) {
+        g_tmp_present_blocked = true;
+        return false;
+    }
+    g_tmp_frame_ready = true;
+    LOG("[title_movie_present] first lazy title_frame start for a %s frame succeeded; "
+        "first GPU work follows\n", source);
+    return true;
+}
+
+bool title_movie_present_prepare_frame(void) {
+    bool ready;
+
+    tmp_lock();
+    ready = tmp_prepare_frame_locked("GUI issue");
+    tmp_unlock();
+    return ready;
 }
 
 /* Original b5b8f4 submit: the reviewed full-screen quad is written at
@@ -538,6 +586,7 @@ static void tmp_present_after_original(void) {
     bool gui_pending;
     bool movie_pending;
     bool frame_closed = false;
+    bool frame_attempt_used = false;
     bool quiesced;
     uint32_t gui_draws = 0u;
     uint32_t width = 0u;
@@ -590,27 +639,40 @@ static void tmp_present_after_original(void) {
             }
         }
     }
-    /* Lazy owners: title_frame is needed by either source; the YUV staging
-     * CDRAM block only by a movie frame, so a GUI-only frame never pays it.
-     * Without a movie this point is never reached at boot. */
+    /* Lazy owner 1 of 2: title_frame/GXM, needed by either source.  The GUI
+     * issue sink normally started it already (title_movie_present_prepare_frame
+     * runs on the first GUI issue, before that issue's first texture lease), so
+     * this point only carries a movie frame that arrived without any GUI issue.
+     * A boot with neither source never reaches it and never claims GXM. */
     if (!g_tmp_frame_ready) {
-        if (g_tmp_frame_attempted) {
-            /* Defensive: one attempt only, never retry title_frame/staging. */
-            g_tmp_present_blocked = true;
+        frame_attempt_used = g_tmp_frame_attempted || g_tmp_present_blocked;
+        if (!tmp_prepare_frame_locked(movie_pending ? "movie" : "GUI")) {
             if (movie_pending) tmp_pending_drop_locked();
             tmp_unlock();
-            if (gui_pending) tmp_gui_drop_after_lock(false, "lazy title_frame attempt used");
+            if (gui_pending)
+                tmp_gui_drop_after_lock(false,
+                                        frame_attempt_used ? "lazy title_frame attempt used"
+                                                           : "title_frame_init failed");
             return;
         }
-        g_tmp_frame_attempted = true;
-        if (!tmp_title_frame_start()) {
+    }
+    /* Lazy owner 2 of 2: the YUV staging CDRAM block, needed only by a movie
+     * frame and therefore decoupled from the frame start above.  It stays a
+     * separate one-shot attempt so a GUI frame that initialized title_frame
+     * first cannot consume the movie's only allocation, and a GUI-only frame
+     * never pays for that CDRAM at all. */
+    if (movie_pending && g_tmp_staging == NULL) {
+        if (g_tmp_staging_attempted) {
+            /* One allocation attempt only: never retry a failed owner. */
             g_tmp_present_blocked = true;
-            if (movie_pending) tmp_pending_drop_locked();
+            tmp_pending_drop_locked();
             tmp_unlock();
-            if (gui_pending) tmp_gui_drop_after_lock(false, "title_frame_init failed");
+            if (gui_pending)
+                tmp_gui_drop_after_lock(false, "staging allocation attempt used");
             return;
         }
-        if (movie_pending && !tmp_staging_alloc()) {
+        g_tmp_staging_attempted = true;
+        if (!tmp_staging_alloc()) {
             g_tmp_present_blocked = true;
             tmp_pending_drop_locked();
             tmp_unlock();
@@ -619,13 +681,9 @@ static void tmp_present_after_original(void) {
             if (gui_pending) tmp_gui_drop_after_lock(false, "staging allocation failed");
             return;
         }
-        g_tmp_frame_ready = true;
-        LOG("[title_movie_present] first lazy title_frame start for a %s frame succeeded; "
-            "first GPU work follows\n", movie_pending ? "movie" : "GUI");
-        if (movie_pending)
-            LOG("[title_movie_present] movie staging CDRAM owner uid %d, %u bytes (a "
-                "GUI-only frame never allocates it)\n",
-                (int)g_tmp_staging_uid, (unsigned)g_tmp_staging_bytes);
+        LOG("[title_movie_present] movie staging CDRAM owner uid %d, %u bytes (a "
+            "GUI-only frame never allocates it)\n",
+            (int)g_tmp_staging_uid, (unsigned)g_tmp_staging_bytes);
     }
     if (gui_pending && !g_tmp_gui_enabled) {
         TitleFrameResult enable = title_frame_enable_gui_2d(
@@ -787,9 +845,10 @@ bool title_movie_present_install(const float csc[3][4]) {
                              (unsigned)TMP_MAX_NV12_BYTES);
     }
     /* title_frame/GXM and the staging CDRAM block are deliberately not acquired
-     * here: the first verified original present on the guest render thread
-     * starts them once, immediately before the first GPU copy.  A boot without
-     * a movie therefore never claims GPU context or CDRAM. */
+     * here: GXM starts once on the first GUI issue (through the frame prepare
+     * owner registered below) or on the first verified original present, and the
+     * staging block only on a frame that really has a movie snapshot.  A boot
+     * with neither therefore never claims GPU context or CDRAM. */
     detour = hle_register("<title_movie_present_present>", tmp_present_detour);
     if (detour == 0u)
         return tmp_failf("hle_register(present detour) failed; no hook installed");
@@ -808,8 +867,15 @@ bool title_movie_present_install(const float csc[3][4]) {
     tmp_lock();
     g_tmp_installed = true;
     tmp_unlock();
+    /* Register this unit as the GUI issue sink's frame prepare owner before any
+     * issue can arrive (boot.c installs title_gui_capture after this install),
+     * so the first GUI issue starts title_frame/GXM through the same one-shot
+     * path instead of being refused at its first texture lease.  It is not a
+     * GXM start: nothing runs until an issue does. */
+    title_gui_present_set_frame_prepare(title_movie_present_prepare_frame);
     LOG("[title_movie_present] installed: present wrapper %08x with lr %08x, capture sink "
-        "attached; title_frame/staging lazy on first verified original present "
+        "attached, GUI frame prepare owner registered; title_frame is lazy on the first "
+        "GUI issue or verified movie frame, movie staging only for a movie frame "
         "(<=%ux%u, pitch<=%u)\n",
         (unsigned)TMP_PRESENT_GUEST, (unsigned)TMP_LR_PRESENT, (unsigned)TMP_MAX_WIDTH,
         (unsigned)TMP_MAX_HEIGHT,

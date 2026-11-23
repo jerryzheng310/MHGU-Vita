@@ -37,9 +37,42 @@ frame 调用者）必须在这个顺序下工作：issue 只会在 `0xdbe9c8` �
 `0xdc0bdc b 0xa6a28c`），`title-frame-owner-original-v1/stdout.bin`（`0xa6a28c`、`0xa6a30c`、
 `0xdc0524`、`0xdbe66c` 的窗口与 `0xdc05cc` 的直接调用者）。
 
+## 冷启动初始化顺序（prepare 步骤）
+
+第 8 条的 `title_texture_binding_acquire()` 要求 GXM 已初始化（`ngx_query` 的
+`global_init_owned`），而本模块不拥有 GXM。冷启动首帧若两者顺序颠倒就会死锁：GUI 的第一条
+issue 在 lease 处被拒 → GUI 队列空 → `tmp_present_after_original()` 在无 movie pending 时提前
+返回 → 唯一会调 `title_frame_init()` 的点永远走不到 → GXM 永不初始化。修法是把「准备帧后端」
+做成 issue 侧的一个显式步骤，owner 仍是唯一帧写者：
+
+1. `title_movie_present_install()` 成功后调用
+   `title_gui_present_set_frame_prepare(title_movie_present_prepare_frame)`（`boot.c` 先 install movie
+   present、后 `title_gui_capture_install`，所以第一条 issue 到达前 owner 一定已注册）。
+2. `tgp_open_frame()` 在一帧的第一条 issue 打开该帧时调用该回调一次，位置在**任何 lease 之前**；
+   返回 false 或回调为 `NULL` 都让该帧**不打开**：不入队、不 lease、按
+   `TGP_REFUSE_FRAME_PREPARE` 独立计数并限频 LOG，`title_gui_present_pending()` 也不会为真
+   （诚实 fail-closed，不回退、不放宽）。
+3. `title_movie_present_prepare_frame()` 在 `g_tmp_lock` 下走一次性 `tmp_prepare_frame_locked()` →
+   `tmp_title_frame_start()` → `title_frame_init()`（已 ready 直接 true；已 blocked 或一次性尝试已用掉则 false，**不重试**），
+   **不分配 staging、不 begin/end、不碰 scanout**，失败原因进 `tmp_frame_failf` 的 LOG（真实
+   `title_frame` status/native rc）。因此 boot 期仍不初始化 GXM，显示写者也仍只有一个。
+4. per-frame prepared 标志随 `tgp_reset_frame()` 清零，下一帧再问一次；owner 自己不重试。
+
+## staging 与帧初始化解耦
+
+`tmp_staging_alloc()` 不再嵌在 `!g_tmp_frame_ready` 块里，否则 GUI 先完成帧初始化后，首个 movie 帧
+会跳过分配，`tmp_stage_copy_locked()` 因 staging 未映射而拒绝，`movie00` 永不显示。现在两者各有
+自己的一次性标志：`g_tmp_frame_attempted`（`title_frame`/GXM）与 `g_tmp_staging_attempted`（YUV
+staging CDRAM）。`tmp_present_after_original()` 先确保帧后端 ready（owner 1），再在
+`movie_pending && g_tmp_staging == NULL` 时尝试分配一次（owner 2，`tmp_staging_alloc()` 已分配时
+直接返回 true）；失败沿用既有 blocked/drop 语义（`g_tmp_present_blocked = true`、丢 pending、
+`title_gui_present_drop(false)`）。**纯 GUI 帧绝不分配 staging**，movie 先到时行为与旧版一致。
+
 ## 每帧时序与线程前提
 
-唯一帧写者 `title_movie_present.c` 的 `tmp_present_after_original()` 必须按顺序：
+唯一帧写者 `title_movie_present.c` 的 `tmp_present_after_original()` 必须按顺序（帧后端的
+`title_frame_init` 已由上面第 1..3 步在首条 issue 或首个 movie pending 处完成，本序列不再启动
+GXM，只做 pending 判定、staging、begin/draw/end）：
 
 1. `title_frame_begin()`（本模块从不调用 `title_frame_begin/end`，也不碰 `SetFrameBuf`）；
 2. 若 `title_gui_present_pending()`，在**同一线程**调用 `title_gui_present_draw_queued()`，返回值就是
@@ -52,7 +85,8 @@ frame 调用者）必须在这个顺序下工作：issue 只会在 `0xdbe9c8` �
    （不得把 lease 当成已 quiesce）。
 6. 同一帧同时出现 GUI 与 movie 属于预期外：记一条限频 LOG 后仍按上述顺序画。
 
-第一次 issue 打开下一帧。`draw_queued` 不在入队线程 → 整帧 drop（一条都不画）；`draw_queued` 之后未被
+第一次 issue 打开下一帧（打开前先跑上面第 2 步的 prepare，被拒就不打开该帧）。`draw_queued`
+不在入队线程 → 整帧 drop（一条都不画）；`draw_queued` 之后未被
 发出的队列条目在 `frame_done` 时丢弃，绝不带到下一帧。队列上限 64 条 accepted draw；溢出即标记本帧
 degraded 并 drop 全部（不画半帧）。
 
@@ -124,6 +158,8 @@ uniform 直接用 `tex` 的 matrix/world/proj/inv_size/uv_rect/scale/ambient 与
 - 队列溢出（>64 条 accepted）或 issue/draw_queued 跨线程 → 整帧 degraded 并 drop 全部，不画半帧。
 - `queue_begin` 变化时：未绘制的整帧被 drop（`gpu_quiesced=true`，从未提交 GPU 工作）；已绘制未
   `frame_done` 的帧只拒新 issue（旧 lease 不提前释放）。两者都有可读原因与独立计数。
+- 一帧打开时的 frame prepare owner 被拒或未注册 → **整帧不打开**（`TGP_REFUSE_FRAME_PREPARE`，独立
+  计数 + 限频 LOG）：不入队、不 lease、`title_gui_present_pending()` 为假。owner 自己不重试。
 - `title_frame_draw_gui_2d` 返回非 OK → 该次绘制所在的 scene 已由 `title_frame` 关闭，停止后续 draw；已画出的不回退。
 - 已接受但未被发出的条目在 `frame_done` 丢弃，绝不重放到下一帧。
 - `frame_done`/`drop` 对每个 lease **恰好释放一次**，随后 `title_texture_binding_collect`；重复调用不会
@@ -145,8 +181,10 @@ const 处理，本模块不得使用。
   `title_gui_capture_install(NULL, title_gui_present_issue_sink, NULL)`；安装失败只 LOG NOTREADY，
   不 abort、不伪造成功，原启动与既有步骤顺序不变。安装成功也不代表本模块已经画过任何一帧。
 - **无实机证据、未验像素**：没有设备、视觉或原流程验收；不声称画面发布、present 成功或设备接受。
-- **纯 GUI 帧不分配 staging**：`title_frame_init` 在 movie 或 GUI 任一 pending 时懒执行；883 KiB 的
-  movie YUV staging CDRAM 块只在 movie pending 时分配，纯 GUI 帧不付这份 CDRAM。
+- **纯 GUI 帧不分配 staging**：`title_frame_init` 懒执行且只执行一次，入口是首条 GUI issue 的
+  prepare 步骤（`title_movie_present_prepare_frame`）或无 GUI issue 时的 movie pending；movie YUV
+  staging CDRAM 块是**独立的一次性分配**，只在该帧真的有 movie snapshot 时进行，纯 GUI 帧不付这份
+  CDRAM，GUI 先初始化帧也不影响后续首个 movie 帧拿到自己的分配。两者各自失败即 blocked，都不重试。
 - **GXP 首次 enable 的失败语义**：GUI 首次需要时只调一次
   `title_frame_enable_gui_2d(title_gui_2d_v_gxp, title_gui_2d_f_gxp)`；失败即进入 blocked（不重试、
   不发布），已取得的 `title_frame`/GXM owner 全部保留，原因写入 `title_frame_last_error()` 并 LOG。

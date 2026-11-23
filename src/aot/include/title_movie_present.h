@@ -124,6 +124,22 @@ bool title_movie_present_install(const float csc[3][4]);
 /* True only after title_movie_present_install returned true. */
 bool title_movie_present_installed(void);
 
+/* Frame prepare owner for the GUI issue sink (see
+ * title_gui_present_set_frame_prepare).  It removes the cold-start dependency
+ * in which the first GUI issue could only lease a texture after the CG present
+ * had started GXM: this unit is still the only frame owner and the only GXM
+ * starter, and GXM still never starts during boot.
+ *
+ * It performs the one lazy title_frame_init (never staging, never
+ * title_frame_begin/end, never a scanout claim) under this unit's own lock.
+ * True means the frame backend is ready to be used by the caller's frame; false
+ * means it refused or a previous attempt already failed, with no retry (a failed
+ * owner stays fail-closed).  The reason is in title_movie_present_last_error()
+ * only for the install path; a lazy failure is logged with the real
+ * title_frame status/native rc.  Calling it after a successful start is a no-op
+ * that returns true. */
+bool title_movie_present_prepare_frame(void);
+
 /* Static install diagnostic: the reason of the last failed install, or
  * "no failure recorded".  Never NULL, never mutated after a successful
  * install; runtime refusals are logged with their real status/rc instead. */
