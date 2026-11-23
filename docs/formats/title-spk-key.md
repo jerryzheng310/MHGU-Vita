@@ -41,4 +41,38 @@ MHGU 1.4.0 Switch 的 `AppShaderPackage.mfx` 是名字、技术和参数的记�
 
 原 `0x742d08…0x742dcc` 写 `CBGUICoord` 首四项 `lo_u,lo_v,hi_u,hi_v`（由 entry 的像素字段乘原尺寸倒数），`+0x10/+0x14` 写两个倒数。PS 默认路径采样已归一化的 UV；wrap 对每轴取 `P=hi−lo`，采样 `lo+uv−P*floor(uv/P)`（`0x28c89e8+0x48/+0x50` 的 FADD **negB=1**，不是相加）；clamp 采样 `max(lo,min(uv+lo,hi))`。PS 采样结果逐通道乘插值颜色；已核的颜色缩放 wrap 在乘积上再做 `color*scale+ambient`。不同原变体（遮罩、3D、字形、Blend/Polygon）不由这些结论覆盖。
 
-证据：`build/native-title-v243/evidence/{title-spk-original-key-path,title-mfx-table-original-init,title-spk-key-table-census-v2,title-spk-inspector-verify-v1,title-gui-original-ia-binding,title-spk-textured-key-candidates-v2-ia,title-spk-textured-verified-keys,title-spk-real-gui-opcodes,title-spk-program-buffer-reloc,title-spk-gui-uniform-identity-v3,title-gui-coord-cbuffer-writer,title-spk-gui-formula-signs}/`。首个 census 把 bucket 0 误作空，少找到一个 key；第一轮 TGUI key 少了 IAGUI，未命中；uniform 表首轮把所有 ordinal 当成连续、第二轮漏设 Python 路径；原失败记录保留。
+## SASS 反汇编已固化为可复现工具
+
+上述 2D 数学当初是用一次性脚本推的，脚本随 `build/` 丢失后结论一度不可复现。现在由 `tools/mhxx/spk_sass.py`（已正常跟踪，`git check-ignore --no-index` rc=1）提供：
+
+```sh
+R=build/native-title-v243
+SPK=$R/native-cpu/members/7dea1d84f3e64d1a79df8f7a4d7bdf063643e996de6cfab95e7c5d782f8b795e.cpu
+python3 -B tools/mhxx/spk_sass.py --spk "$SPK" --program 3688            # 自动取 +0x20/+0x24 的 VS/PS 块
+python3 -B tools/mhxx/spk_sass.py --spk "$SPK" --block 0x104fe38 --header-size 0 --label VS
+python3 -B tools/mhxx/spk_sass.py --reconcile references/SUYU-GURecomp/src/shader_recompiler/frontend/maxwell/maxwell.inc
+```
+
+回归结果（`title-spk-sass-regress-v1`）：对 `title-spk-real-gui-opcodes` 的 **5/5 个块、205 行逐行一致**（指令区地址、64 位原字、助记符、EXIT 段长度与 SHA-256 全同），`--reconcile` 对 `maxwell.inc` 是 `280/280 diffs=0`。工具对未识别 opcode 打印 `UNKNOWN(0x…)`而不猜助记符，未建模的操作数只出助记符。唯一修模处：初版位掩码只对 `1` 置位（漏算固定 `0` 位）导致匹配过松，改为 `0/1` 皆置位后才与基准一致。
+
+## glyph（TGPUParticle）候选程序的 VS/PS 数学
+
+IA 键 `0x77562000` 的 8 个候选中，`title-spk-glyph-programs-v1` 解了 547、6240、731 三个。字节级事实：**VS 547 与 VS 6240 逐字节相同**（1144 B，SHA `229496…`）；**PS 731 与 PS 6240 逐字节相同**；PS 547 ≠ PS 6240，VS 547 ≠ VS 731。
+
+共享 VS（547/6240）：
+
+- 位置：`pos = c4[0x00..0x2c]（列主序）· (v0.xyz + axis) + c4[0x30..0x3c]`，每分量累加顺序是 y→x→z→平移。
+- `axis = sinP·(c4[0xc0],c4[0xc4],c4[0xc8]) + cosP·(c4[0xb0],c4[0xb4],c4[0xb8])`，角 = `i2f(v2.w)·(≈2π/4096)`，半长 = `v3.xy·c3[0x18]·0.5·(i2f(v2.x)/256)`。
+- UV（**图集行列与 V 翻转都在 VS**）：`t = min(i2f(v2.y), c3[0x20])`、`k = floor(t·rcp(c3[0x1c]))`、`u = (rem·c3[0x18] + c3[0x10] + cornerU·c3[0x18])·c3[0x8]`、`v = (k·c3[0x18] + c3[0x14] + (1−cornerV)·c3[0x18])·c3[0xc]`，其中 `corner = c·0.5 + 0.5`。
+- 颜色：输出 `v0.rgb = v1.rgb(UNORM)·i2f(v2.z)/256`、`v0.a = v1.w`；并把输出 `v1` 钉为 0、`v2.xyz` 钉为 1、`v2.w` 钉为 0。
+
+PS：两者均只一次 `TEXS`（sampler 字段 = 8），无 `KIL`/`ISETP`/`FSETP`，因此**无 discard、无 alpha test、无 fog，PS 内也无 wrap/clamp**（MUFU 仅 rcp）。
+
+- 547：`rgb = sample.rgb · col.rgb · c3[0x0]`，`a = sample.a · col.a`（alpha **不**乘 `c3[0x0]`）。
+- 6240：`rgb = (sample.rgb · v0.rgb · v2.rgb + v1.rgb) · c3[0x0]`，`a = sample.a · v0.a`。
+
+**可否合并：可以。** 因为共享 VS 把 `v1.rgb` 钉为 0、`v2.rgb` 钉为 1，6240 的 PS 与 547 语义恒等，差异只剩常量（`c3[0x0]`、图集／矩阵常量、sampler 字段 8）；运行期要区分只能用 program index（547 vs 6240，PS desc 547 vs 6232）。**731 不能并入**：它的 VS 额外读 `c5[0x0..0x1c]` 并写真实的 `v1.rgb`（把 fog/blend 折进 varying），尽管它的 PS 与 6240 逐字节相同。
+
+仍未证（写 GXP 前必须先解决）：`program+0x40` 的 ID→CB 名映射未解，所以 `c3/c4/c5` 的具名身份未证；FSETP 的 compare-op 位域按 bits28..31 推断，因此 VS 内 `@P0 R0=RZ` 门控 `pos.w` 的方向未定；TEXS 的维度字段未建模；**VS 读了 13 个 attr slot（`0x80…0xb7`，跳过 `0x8c`），多于 stride-32 IA 的 5 元素/8 slot**，需确认是第二组 IA 还是未绑定读 0；`rgba8@12 → v1.xyzw` 的映射未证；设备帧实际选中哪个候选 program 未证。
+
+证据：`build/native-title-v243/evidence/{title-spk-original-key-path,title-mfx-table-original-init,title-spk-key-table-census-v2,title-spk-inspector-verify-v1,title-gui-original-ia-binding,title-spk-textured-key-candidates-v2-ia,title-spk-textured-verified-keys,title-spk-real-gui-opcodes,title-spk-program-buffer-reloc,title-spk-gui-uniform-identity-v3,title-gui-coord-cbuffer-writer,title-spk-gui-formula-signs,title-spk-sass-regress-v1,title-spk-glyph-programs-v1}/`。首个 census 把 bucket 0 误作空，少找到一个 key；第一轮 TGUI key 少了 IAGUI，未命中；uniform 表首轮把所有 ordinal 当成连续、第二轮漏设 Python 路径；原失败记录保留。
