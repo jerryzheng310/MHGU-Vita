@@ -41,10 +41,21 @@
 //   section is bounded by the SDK's effects + 4*voices nodes; splitter updates are the SDK's incremental,
 //   16-byte-aligned records and only the nodes present in a frame are replaced.  Channel-resource and
 //   active-voice ids are checked for range and duplicates before the live tables are rewritten.  Effect
-//   types 1/2/4/5 are translated; type 0 and disabled slots are accepted without touching type-specific
-//   fields.  An enabled type 3 (Delay) or unknown type is refused with a nonzero result and logged once
-//   per type before any live state changes - this HLE does not invent that DSP, and no offline PCM or
-//   silent success is substituted.
+//   types 1/2/3/4/5 are translated (type 3 is the REV4 Delay effect, DSP and parameter bounds taken from
+//   the read-only references/SUYU-GURecomp delay references); type 0 and disabled slots are accepted
+//   without touching type-specific fields.  An unknown type, or a Delay whose parameters are outside the
+//   reference's bounds, is refused with a nonzero result and logged once per type before any live state
+//   changes - this HLE does not invent DSP, and no offline PCM or silent success is substituted.
+//
+// IAudioDevice
+//   The sdk client proxies put the app-level volume API on the *Auto* commands: main's four
+//   SetAudioDeviceOutputVolume call sites (0xdfd97c/0xdfd9a8/0xdfd9d4/0xdff49c) import
+//   nn::audio::SetAudioDeviceOutputVolume(char const*, float), which calls interface slot +0x2c = cmd 7
+//   (SetAudioDeviceOutputVolumeAuto); the getter calls slot +0x30 = cmd 8 (see ar_device_io).  Both carry
+//   the device name in a 0x100-byte input buffer, so a missing or unreadable name buffer is a real error
+//   result.  The stored volume is the one active-device value the reference keeps on its output sink, and
+//   it scales the renderer's final output samples before they enter the FIFO (evidence:
+//   build/native-title-v243/evidence/title-audio-hle-gaps-setcmd-proof-v1/).
 
 #include <assert.h>
 #include <malloc.h>
@@ -74,6 +85,7 @@
 #define AR_MAX_SPLITTERS 0x100u
 #define AR_MAX_SPLITTER_DESTS 0x444u
 #define AR_MAX_SAMPLE_COUNT 4096u
+#define AR_DELAY_MS_MAX 1000u  // allocation bound for one REV4 delay line, in milliseconds
 #define AR_MAX_RATE 48000u
 #define AR_MAX_UPDATE_BYTES (16u * 1024u * 1024u)
 #define AR_MAX_WAVE_BYTES (64u * 1024u * 1024u)
@@ -195,12 +207,30 @@ typedef struct {
     float direct_fdn[4], cur_fdn[4], cur_out[4], prev_fb[4];
 } I3dl2;
 
+typedef struct {
+    uint8_t input[6], output[6];
+    uint16_t ch_max, ch;
+    uint32_t delay_time_max, delay_time;
+    int32_t sample_rate, in_gain, feedback_gain, wet_gain, dry_gain, channel_spread, lowpass_amount;
+    int32_t state;
+} DelayParam;
+
+typedef struct {
+    int ready;
+    uint8_t raw[0x38];
+    DelayParam p;
+    DelayLine dl[6];
+    float feedback, feedback_same, feedback_cross, lowpass, lowpass_feedback;
+    float lowpass_z[6];
+} DelayEffect;
+
 typedef struct Effect {
     uint8_t type, enabled;
     int32_t mix_id;
     uint32_t order;
     Reverb rv;
     I3dl2 i3;
+    DelayEffect de;
     struct { int8_t in[24], out[24]; float vol[24]; uint32_t n; } bm;
     struct { int8_t in[24], out[24]; uint32_t ch, count_max; uint32_t send, ret; } aux;
 } Effect;
@@ -277,6 +307,31 @@ typedef struct {
 static pthread_mutex_t g_ar_close_lock = PTHREAD_MUTEX_INITIALIZER;
 static Renderer *g_ar_pending;
 static void ar_retire(Renderer *r);
+
+// ---- IAudioDevice output volume ---------------------------------------------------------------
+// The reference keeps exactly one device volume, on the output sink that every renderer shares
+// (references/SUYU-GURecomp/src/audio_core/renderer/audio_device.cpp:67 SetDeviceVolumes and :71
+// GetDeviceVolume), and applies it when the finished s16 block reaches that sink
+// (src/audio_core/sink/sink_stream.cpp:35 volume = system_volume * device_volume * yuzu_volume, clamped
+// into s16 at :66-70).  This HLE owns one Vita AudioOut MAIN port, so the same single value lives here,
+// guarded on its own because the IPC thread writes it while the render thread reads it every frame.
+static const char ar_device_active[] = "AudioTvOutput";  // the only active device this HLE reports
+static pthread_mutex_t g_ar_device_lock = PTHREAD_MUTEX_INITIALIZER;
+static float g_ar_device_volume = 1.0f;
+
+static void ar_device_volume_set(float v) {
+    pthread_mutex_lock(&g_ar_device_lock);
+    g_ar_device_volume = v;
+    pthread_mutex_unlock(&g_ar_device_lock);
+}
+
+static float ar_device_volume_get(void) {
+    float v;
+    pthread_mutex_lock(&g_ar_device_lock);
+    v = g_ar_device_volume;
+    pthread_mutex_unlock(&g_ar_device_lock);
+    return v;
+}
 
 // ---- guest copies -------------------------------------------------------------------------------
 static bool ar_span(const IpcBuf *b) {
@@ -664,6 +719,13 @@ static float ar_dl_update(DelayLine *d, float v) {
     return o;
 }
 
+// The delay effect reads every channel's current sample before writing any of them, so read and write
+// need to be separable; ar_dl_update() is the fused form the reverb paths use.
+static void ar_dl_write(DelayLine *d, float v) {
+    d->buf[d->cur++] = v;
+    if (d->cur >= d->last) d->cur = 0;
+}
+
 static float ar_dl_tap_unsafe(DelayLine *d, uint32_t idx, int off) {
     int t = (int)d->cur - ((int)idx + off);
     if (t < 0) t += (int)d->count;
@@ -1043,6 +1105,102 @@ static void ar_i3dl2_process(I3dl2 *rv, float *const *in, float *const *out, uin
     }
 }
 
+// ---- DSP: delay (REV4 effect type 3) ------------------------------------------------------------
+// Parameters are the reference's DelayInfo::ParameterVersion1 (effect record +0x20): inputs[6],
+// outputs[6], channel_count_max +0x0c, channel_count +0x0e, delay_time_max +0x10, delay_time +0x14, then
+// Q14 sample_rate, in_gain, feedback_gain, wet_gain, dry_gain, channel_spread, lowpass_amount and state.
+// The gains are the same FixedPoint<18,14> values the reverb path reads with ar_q14(); the sample-rate
+// field is read exactly like ar_rv_rate() so both a kHz-sized and a Hz-sized value land on 48.
+static uint32_t ar_delay_rate(const DelayParam *p) {
+    uint32_t sr = (uint32_t)ar_q14(p->sample_rate);
+    return sr && sr <= 192u ? sr : 48u;
+}
+
+// SetDelayEffectParameter in references/SUYU-GURecomp/src/audio_core/renderer/command/effect/delay.cpp.
+static void ar_delay_update(DelayEffect *dy) {
+    float spread = ar_q14(dy->p.channel_spread);
+    dy->feedback = ar_q14(dy->p.feedback_gain) * 0.97998046875f;
+    dy->feedback_same = dy->feedback * (1.0f - spread);
+    if (dy->p.ch == 4u || dy->p.ch == 6u) spread *= 0.5f;
+    dy->feedback_cross = spread * dy->feedback;
+    dy->lowpass_feedback = ar_q14(dy->p.lowpass_amount) * 0.949951171875f;
+    dy->lowpass = 1.0f - dy->lowpass_feedback;
+}
+
+// InitializeDelayEffect in the same reference.  The reference caps the line at
+// 0.064*sample_rate*delay_time_max samples, which never binds in the kHz units this file uses, so the
+// declared maximum is the cap here: ar_dl_init() allocates delay_time_max and ar_dl_set() clamps the
+// requested delay_time to it, which is the same intent (delay_time is documented as <= delay_time_max).
+static bool ar_delay_init(DelayEffect *dy) {
+    uint32_t sr = ar_delay_rate(&dy->p);
+    uint32_t ms_max = dy->p.delay_time_max > AR_DELAY_MS_MAX ? AR_DELAY_MS_MAX : dy->p.delay_time_max;
+    for (uint32_t c = 0; c < 6u; c++) {
+        ar_dl_free(&dy->dl[c]);
+        if (c >= dy->p.ch) continue;
+        if (!ar_dl_init(&dy->dl[c], sr, (float)ms_max)) return false;
+        ar_dl_set(&dy->dl[c], (float)fmin((double)dy->p.delay_time, (double)AR_DELAY_MS_MAX));
+    }
+    memset(dy->lowpass_z, 0, sizeof dy->lowpass_z);
+    ar_delay_update(dy);
+    dy->ready = 1;
+    return true;
+}
+
+static void ar_delay_free(DelayEffect *dy) {
+    for (int i = 0; i < 6; i++) ar_dl_free(&dy->dl[i]);
+    dy->ready = 0;
+}
+
+// ApplyDelay in the same reference: one sample at a time, a channel-count feedback matrix over the
+// samples read from the lines, a one-pole lowpass in the feedback path, and a dry/wet output mix.
+// Matrix rows are the source delay line, columns the target channel, exactly as the reference writes
+// matrix[j][channel].
+static void ar_delay_process(DelayEffect *dy, float *const *in, float *const *out, uint32_t n) {
+    const int ch = dy->p.ch;
+    const float in_gain = ar_q14(dy->p.in_gain);
+    const float dry = ar_q14(dy->p.dry_gain), wet = ar_q14(dy->p.wet_gain);
+    float mtx[6][6];
+
+    if (ch < 1 || ch > 6) return;
+    memset(mtx, 0, sizeof mtx);
+    switch (ch) {
+    case 1:
+        mtx[0][0] = dy->feedback;
+        break;
+    case 2:
+        mtx[0][0] = mtx[1][1] = dy->feedback_same;
+        mtx[0][1] = mtx[1][0] = dy->feedback_cross;
+        break;
+    case 4:
+        mtx[0][0] = mtx[1][1] = mtx[2][2] = mtx[3][3] = dy->feedback_same;
+        mtx[0][1] = mtx[0][2] = mtx[1][0] = mtx[1][3] = dy->feedback_cross;
+        mtx[2][0] = mtx[2][3] = mtx[3][1] = mtx[3][2] = dy->feedback_cross;
+        break;
+    case 6:
+        mtx[0][0] = mtx[1][1] = mtx[2][2] = mtx[4][4] = mtx[5][5] = dy->feedback_same;
+        mtx[3][3] = ar_q14(dy->p.feedback_gain);  // the reference feeds L back on the raw gain
+        mtx[0][2] = mtx[0][4] = mtx[1][2] = mtx[1][5] = dy->feedback_cross;
+        mtx[2][0] = mtx[2][1] = mtx[4][0] = mtx[4][5] = dy->feedback_cross;
+        mtx[5][1] = mtx[5][4] = dy->feedback_cross;
+        break;
+    default:
+        return;
+    }
+    for (uint32_t i = 0; i < n; i++) {
+        float ins[6], dly[6];
+        for (int c = 0; c < ch; c++) ins[c] = in[c][i];
+        for (int c = 0; c < ch; c++) dly[c] = ar_dl_read(&dy->dl[c]);
+        for (int c = 0; c < ch; c++) {
+            float acc = 0.0f;
+            for (int j = 0; j < ch; j++) acc += dly[j] * mtx[j][c];
+            dy->lowpass_z[c] = (ins[c] * in_gain + acc) * dy->lowpass +
+                               dy->lowpass_z[c] * dy->lowpass_feedback;
+        }
+        for (int c = 0; c < ch; c++) ar_dl_write(&dy->dl[c], dy->lowpass_z[c]);
+        for (int c = 0; c < ch; c++) out[c][i] = ins[c] * dry + dly[c] * wet;
+    }
+}
+
 // ---- DSP: aux (the game runs the effect on its CPU) ----------------------------------------------
 static bool ar_aux_ring(uint32_t info, uint32_t base, uint32_t count_max, int32_t *smp, uint32_t n,
                         uint32_t off, uint32_t update, int write) {
@@ -1120,15 +1278,17 @@ static bool ar_effect_update(Effect *fx, const uint8_t *e) {
     if (fx->type != type) {
         ar_reverb_free(&fx->rv);
         ar_i3dl2_free(&fx->i3);
+        ar_delay_free(&fx->de);
         memset(&fx->rv.p, 0, sizeof fx->rv.p);
         memset(&fx->i3.p, 0, sizeof fx->i3.p);
+        memset(&fx->de.p, 0, sizeof fx->de.p);
     }
     fx->type = type;
     if (type == 0u) return true;
     if (e[2] == 0u) return true;
-    if (type != 1u && type != 2u && type != 4u && type != 5u) {
-        // Type 3 (Delay) and unknown types are refused by ar_parse_update before mutation.  Never
-        // report a successful pass-through if an invariant-breaking call still reaches apply.
+    if (type != 1u && type != 2u && type != 3u && type != 4u && type != 5u) {
+        // Unknown types are refused by ar_parse_update before mutation.  Never report a successful
+        // pass-through if an invariant-breaking call still reaches apply.
         return false;
     }
     memcpy(&fx->mix_id, e + 4u, 4u);
@@ -1155,6 +1315,20 @@ static bool ar_effect_update(Effect *fx, const uint8_t *e) {
         memcpy(&ret, e + 0x70u, 8u);
         fx->aux.send = (uint32_t)send;
         fx->aux.ret = (uint32_t)ret;
+        return true;
+    }
+    if (type == 3u) {
+        const uint8_t *d = e + 0x20u;
+        if (e[1] || !fx->de.ready) {
+            memcpy(fx->de.raw, d, sizeof fx->de.raw);
+            memcpy(&fx->de.p, d, sizeof fx->de.p);
+            return ar_delay_init(&fx->de);
+        }
+        if (memcmp(fx->de.raw, d, sizeof fx->de.raw) != 0) {
+            memcpy(fx->de.raw, d, sizeof fx->de.raw);
+            memcpy(&fx->de.p, d, sizeof fx->de.p);
+            ar_delay_update(&fx->de);
+        }
         return true;
     }
     {
@@ -1212,6 +1386,23 @@ static bool ar_apply_effects(Renderer *r, int32_t mix_id, Mix *m) {
                 if (!ar_aux_process(r, fx, m, n)) return false;
                 continue;
             }
+            if (fx->type == 3u) {
+                float *in[6], *out[6];
+                int ch = fx->de.p.ch > 6 ? 6 : (int)fx->de.p.ch;
+                bool ok = true;
+                if (!fx->de.ready) continue;
+                for (int c = 0; c < ch; c++) {
+                    if (fx->de.p.input[c] >= m->bufs || fx->de.p.output[c] >= m->bufs) ok = false;
+                    in[c] = m->buf + ((uint32_t)fx->de.p.input[c] % AR_MIXBUF_MAX) * n;
+                    out[c] = m->buf + ((uint32_t)fx->de.p.output[c] % AR_MIXBUF_MAX) * n;
+                }
+                if (!ok) return false;
+                if (fx->enabled) ar_delay_process(&fx->de, in, out, n);
+                else
+                    for (int c = 0; c < ch; c++)
+                        if (in[c] != out[c]) memcpy(out[c], in[c], (size_t)n * sizeof(float));
+                continue;
+            }
             if (fx->type != 4u && fx->type != 5u) continue;
             if ((fx->type == 4u && !fx->rv.ready) || (fx->type == 5u && !fx->i3.ready)) continue;
             {
@@ -1238,11 +1429,14 @@ static bool ar_apply_effects(Renderer *r, int32_t mix_id, Mix *m) {
 }
 
 // ---- DSP: frame render --------------------------------------------------------------------------
-static void ar_to_stereo(const float *sink, float *out, uint32_t n) {
+// The last stage before the FIFO and the AudioOut blocks built from it, so this is where the reference
+// applies its device volume: sink_stream.cpp:35 multiplies the finished samples by device_volume and
+// clamps them into s16 at :66-70.  gain is the active IAudioDevice volume (1.0f until Set arrives).
+static void ar_to_stereo(const float *sink, float *out, uint32_t n, float gain) {
     for (uint32_t i = 0; i < n; i++, sink += 6) {
         float c = 0.707f * sink[2] + 0.251f * sink[3];
-        out[i * 2u] = ar_clampf(sink[0] + c + 0.707f * sink[4], -1.0f, 1.0f);
-        out[i * 2u + 1u] = ar_clampf(sink[1] + c + 0.707f * sink[5], -1.0f, 1.0f);
+        out[i * 2u] = ar_clampf((sink[0] + c + 0.707f * sink[4]) * gain, -1.0f, 1.0f);
+        out[i * 2u + 1u] = ar_clampf((sink[1] + c + 0.707f * sink[5]) * gain, -1.0f, 1.0f);
     }
 }
 
@@ -1431,7 +1625,7 @@ static bool ar_render_frame_locked(Renderer *r) {
                         ch[c] = f->buf[(uint32_t)r->sink_input[c] * n + i] * f->volume / 32768.0f;
         }
     }
-    ar_to_stereo(r->sink, r->dev, n);
+    ar_to_stereo(r->sink, r->dev, n, ar_device_volume_get());
     return true;
 }
 
@@ -1709,6 +1903,7 @@ static bool ar_close_attempt(Renderer *r) {
         for (uint32_t i = 0; i < r->effects; i++) {
             ar_reverb_free(&r->fx[i].rv);
             ar_i3dl2_free(&r->fx[i].i3);
+            ar_delay_free(&r->fx[i].de);
         }
         free(r->fx);
     }
@@ -1947,9 +2142,9 @@ static uint32_t ar_validate_effect(Renderer *r, const uint8_t *e) {
     // nonzero slot may carry uninitialised type-specific bytes, so it has no active contract either.
     if (type == 0u) return 0u;
     if (e[2] == 0u) return 0u;
-    if (type != 1u && type != 2u && type != 4u && type != 5u) {
-        // REV4 type 3 is Delay, which this HLE does not implement; unknown types are equally unsupported.
-        // Refuse before mutation and log once per type, never report a successful pass-through.
+    if (type != 1u && type != 2u && type != 3u && type != 4u && type != 5u) {
+        // Unknown effect types have no reference DSP here.  Refuse before mutation and log once per
+        // type, never report a successful pass-through.
         ar_warn_unsupported_effect_locked(r, type);
         return R_INVALID_ENUM;
     }
@@ -2002,6 +2197,27 @@ static uint32_t ar_validate_effect(Renderer *r, const uint8_t *e) {
                     return R_INVALID_ENUM;
             }
         }
+        return 0u;
+    }
+    if (type == 3u) {
+        // The reference checks IsChannelCountValid on both channel fields before it touches anything
+        // (references/SUYU-GURecomp/src/audio_core/renderer/effect/delay.cpp:20-40), and its buffer
+        // indices are mix-buffer offsets like the reverb effect's.  delay_time_max drives the delay-line
+        // allocation, so both times stay inside AR_DELAY_MS_MAX; delay_time > delay_time_max is not a
+        // rejection because the reference clamps it during initialization instead.
+        const uint8_t *d = e + 0x20u;
+        uint16_t ch_max, ch;
+        uint32_t dt_max, dt;
+        memcpy(&ch_max, d + 12u, 2u);
+        memcpy(&ch, d + 14u, 2u);
+        memcpy(&dt_max, d + 0x10u, 4u);
+        memcpy(&dt, d + 0x14u, 4u);
+        if ((ch_max != 1u && ch_max != 2u && ch_max != 4u && ch_max != 6u) ||
+            (ch != 1u && ch != 2u && ch != 4u && ch != 6u) || ch > ch_max)
+            return R_INVALID_ENUM;
+        for (uint32_t c = 0; c < ch; c++)
+            if (d[c] >= AR_MIXBUF_MAX || d[6u + c] >= AR_MIXBUF_MAX) return R_INVALID_ENUM;
+        if (dt_max > AR_DELAY_MS_MAX || dt > AR_DELAY_MS_MAX) return R_INVALID_ENUM;
         return 0u;
     }
     {
@@ -2710,7 +2926,6 @@ static void ar_device_close(Service *s) {
 
 static void ar_device_name(IpcReq *req, IpcResp *resp, bool with_count) {
     IpcBuf *b = out_buf(req, 0);
-    static const char name[] = "AudioTvOutput";
     if (!ar_span(b) || b->size < 0x100u) {
         resp->result = R_INVALID_ADDRESS;
         resp_size(resp, 4);
@@ -2719,7 +2934,7 @@ static void ar_device_name(IpcReq *req, IpcResp *resp, bool with_count) {
     {
         uint8_t buf[0x100];
         memset(buf, 0, sizeof buf);
-        memcpy(buf, name, sizeof name);
+        memcpy(buf, ar_device_active, sizeof ar_device_active);  // includes the terminator
         if (!ar_guest_write(b->addr, 0x100u, buf)) {
             resp->result = R_INVALID_ADDRESS;
             resp_size(resp, 4);
@@ -2730,6 +2945,23 @@ static void ar_device_name(IpcReq *req, IpcResp *resp, bool with_count) {
         OUT(uint32_t, 0) = 1u;
         resp_size(resp, 4);
     }
+}
+
+// Reads the request's 0x100-byte device-name input buffer.  false: no usable buffer, which is a real
+// error result (the reference returns ResultInsufficientBuffer for an empty name span, and this file
+// answers a bad buffer with R_INVALID_ADDRESS as ar_device_name already does).  true with *active set
+// when the name is this HLE's active output device; any other well-formed name is simply not active.
+static bool ar_device_in_name(IpcReq *req, bool *active) {
+    IpcBuf *b = in_buf(req, 0);
+    uint8_t raw[0x100];
+    uint32_t len = 0;
+    *active = false;
+    if (!ar_span(b) || b->size < 0x100u) return false;
+    if (!ar_guest_read(b->addr, 0x100u, raw)) return false;
+    while (len < sizeof raw && raw[len] != 0u) len++;
+    *active = len == (uint32_t)(sizeof ar_device_active - 1u) &&
+              memcmp(raw, ar_device_active, len) == 0;
+    return true;
 }
 
 static void ar_device_io(Service *s, IpcReq *req, IpcResp *resp) {
@@ -2748,10 +2980,36 @@ static void ar_device_io(Service *s, IpcReq *req, IpcResp *resp) {
         OUT(uint32_t, 0) = 2u;
         resp_size(resp, 4);
         break;
-    case 8:  // GetAudioDeviceOutputVolume
-        OUT(float, 0) = 1.0f;
+    case 7: {  // SetAudioDeviceOutputVolumeAuto
+        bool active;
+        float v;
+        if (req->data_size < 4u || !ar_device_in_name(req, &active)) {
+            resp->result = R_INVALID_ADDRESS;
+            resp_size(resp, 4);
+            break;
+        }
+        memcpy(&v, req->data, 4u);
+        if (!isfinite(v)) {
+            resp->result = R_INVALID_ENUM;
+            resp_size(resp, 4);
+            break;
+        }
+        // audio_device.cpp:67 / audio_device.cpp:92-101: only the active output device owns the sink
+        // volume; another well-formed device name succeeds and changes nothing.
+        if (active) ar_device_volume_set(v);
+        break;
+    }
+    case 8: {  // GetAudioDeviceOutputVolumeAuto
+        bool active;
+        if (!ar_device_in_name(req, &active)) {
+            resp->result = R_INVALID_ADDRESS;
+            resp_size(resp, 4);
+            break;
+        }
+        OUT(float, 0) = active ? ar_device_volume_get() : 1.0f;
         resp_size(resp, 4);
         break;
+    }
     default:
         LOG("[audren] IAudioDevice cmd %u is unsupported\n", (unsigned)req->cmd);
         resp->result = R_INVALID_ENUM;

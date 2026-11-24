@@ -37,7 +37,7 @@ CMIF `audren:u` cmd 1（`0x25af0b0 → 0x25afb60`）发送 52 字节参数，返
 
 - `0x259feb8` 的 pool 槽数为 `effects+4*voices`（mode 2 是 798）；`0x25a5d4c` 只写 dirty SNDI/SNDD，`0x25a5f14/18` 末尾按 16 字节对齐。更新保留未改路由，且 `0x25c0eac/ee4` 给每 splitter 的容量是 `destination_count/splitter_count`。
 - `0x25a7444/74d4` 对未用 channel/voice 只写 active flag；`0x25a3fbc/4310` 对未用 mix 也只保证 `+0xc`，按原 0x930 槽位更新，不能拿未初始化的 ID 覆盖 mix 0。原 `0x25a41b0` 的无目标 `0x7fffffff` 归一为内部 `-1`。
-- proxy `0x2c397d8` 的 `+0x20/+0x38` 分别调用 `0x25af6dc/0x25af758`（cmd 4/10），缓冲顺序是状态 out、performance out、参数 in。REV4 状态回复含 0x10 performance 状态段、0xb0 behavior 段；当前配置不写 performance 数据，非空的第二个输出缓冲明确拒绝。启用但未支持的 Delay（type 3）和未知 effect 返回非零结果，不作空处理后报成功。
+- proxy `0x2c397d8` 的 `+0x20/+0x38` 分别调用 `0x25af6dc/0x25af758`（cmd 4/10），缓冲顺序是状态 out、performance out、参数 in。REV4 状态回复含 0x10 performance 状态段、0xb0 behavior 段；当前配置不写 performance 数据，非空的第二个输出缓冲明确拒绝。未知 effect 返回非零结果，不作空处理后报成功；type 3（Delay）自 `title-audio-hle-gaps-v1` 起按参考实现，见“距‘菜单有声音’的具体缺口”第 3 条。
 
 ## 标题 BGM 与菜单音效的实际链（静态已核）
 
@@ -55,7 +55,10 @@ BGM 与 SE 是两条独立链，都落到 audren voice，**不经 `audout:u`**�
 
 1. **部署（目前 0 件到设备）**：需要 `ux0:/data/mhxx/data` 下出现 `nativeNX/sound/bgm/title/bgm_title.stqr`（961 B）与 `.../wav/bgm_title.opus`（783,768 B），以及 `title.arc` 的 70 ADPCM + 2 SBKR + 2 SRQR + 1 STQR（或对应 store 行）。现状：`stage_title_audio.py` 只产宿主侧 70 个 WAV 与 `bgm_title.wav`（文档已写明未进资源包）；`native_cpu_resources.py` 只支持 LMT/SPK/GUI/GMD/GFD/GII，不跑 `title.arc`，无 sound profile（catalog 25 行 = GUI11+GMD13+SPK1，sound 0）；`pack_v243_boot_resources.py` 只打 root.arc 92 B index+1 SPK+serial+shader+media，两个标题 ARC 显式 inactive、`menuAudioSupported:false`。
 2. **类型放行**：`native_resources.c` 只接受 `0x76820d81/0x02358e1a/0x22948394/0x242bb29a/0x2d462600/0x07f768af/0x241f5deb`；sound 的 `0x79c47b59`（SBKR）/`0x15d782fb`/`0x1bcc4966`（SRQR）/`0x167dbbff`（STQR）/`0x15542770` 全走原 factory 而 store 无对应行。
-3. **HLE**：`audio_renderer.c` 已有 REV4/混音/splitter/voice 状态回写与 fmt 2/3/6 解码，但 effect type 3（Delay）与未知 effect 仍明确拒绝（会使 Update 失败）；`IAudioDevice` 只实现 0/3/5/6/8/10，而原有四处 `SetAudioDeviceOutputVolume`（`0xdfd97c/0xdfd9a8/0xdfd9d4/0xdff49c`）落到未实现命令，且 HLE 不应用 device volume；memory pool 仅 ack，映射语义未实现/未验。movie 的 `audout:u` MAIN（1024 帧）与 audren MAIN（128 帧）并存仍未验。
+3. **HLE**：`audio_renderer.c` 已有 REV4/混音/splitter/voice 状态回写与 fmt 2/3/6 解码。
+   - **本轮已实现（未实机）：`IAudioDevice` 音量。** 原四处 `SetAudioDeviceOutputVolume`（`0xdfd97c/0xdfd9a8/0xdfd9d4/0xdff49c`）经 PLT 导入 `nn::audio::SetAudioDeviceOutputVolume(char const*, float)`，sdk `0x1b24c4` 调接口槽 `+0x2c`，即 `IAudioDevice` 进程函数表第 7 项 = **CMIF cmd 7（SetAudioDeviceOutputVolumeAuto）**；getter 在 sdk `0x1b2648` 调 `+0x30` = cmd 8（GetAuto）。指令原文、槽表与进程函数表见 `build/native-title-v243/evidence/title-audio-hle-gaps-setcmd-proof-v1/`；只读参考 `references/SUYU-GURecomp/src/core/hle/service/audio/audio_device.cpp`（同名表 1/2/7/8）。语义：cmd 7 收 0x100 字节设备名输入缓冲＋裸 f32，缓冲缺失/不可读回 `R_INVALID_ADDRESS`，非有限值回 `R_INVALID_ENUM`，只有活动设备名（本 HLE 报告的 `AudioTvOutput`）才写音量，其它合法名成功但不改值；cmd 8 返回所存值，默认与无名时为 `1.0f`。所存音量按参考 `audio_device.cpp:67/71` 存于共享 sink、由 `sink/sink_stream.cpp:35` 以 `system_volume * device_volume * yuzu_volume` 乘入最终 s16 的方式，在本 HLE 的最终输出转换处（`ar_to_stereo`，即 FIFO/AudioOut 块的生成点）乘以该音量再钳位。
+   - **本轮已实现（未实机）：effect type 3（Delay）。** 参考 `references/SUYU-GURecomp/src/audio_core/renderer/effect/delay.{h,cpp}` 与 `command/effect/delay.{h,cpp}`：0xC0 effect 记录的参数在 `+0x20`（与 type 4/5 同型，Q14 增益），validate 按参考的 `IsChannelCountValid` 收 `channel_count_max`/`channel_count` ∈ {1,2,4,6} 且 `ch <= ch_max`、逐通道 mix 偏移 < `AR_MIXBUF_MAX`、`delay_time_max`/`delay_time` ≤ 1000 ms（分配上限）；update 照现有 reverb 模式（raw 拷贝＋变更时 init/update、type 变化时 free，复用 `ar_dl_*`，`delay_time` 被 `delay_time_max` 钳位）；`ar_apply_effects` 逐样本做参考的逐通道 feedback 矩阵（1/2/4/6 四种）、一阶 lowpass 反馈与 dry/wet 输出，未启用仍是 in→out 拷贝。未知 type 仍拒绝，type 3 不再走 `ar_warn_unsupported_effect_locked`。
+   - **仍开放**：memory pool 仅 ack，映射语义未实现/未验；movie 的 `audout:u` MAIN（1024 帧）与 audren MAIN（128 帧）并存仍未验；音量与 Delay 两条路径都只做了编译/链接验证，实机取值、时序与音质未验。
 
 上述都是静态事实与缺口清单，不是“已能出声”；任何一项未闭合前不得声称标题 BGM 或菜单音效可用。
 
