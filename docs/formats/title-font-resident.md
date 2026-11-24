@@ -65,6 +65,15 @@ MFX 记录偏移 `0x4c8c`（头 w3 = `0x530000`），名字 ID 是 `0x53` = `IAG
 
 因此 glyph 观察点不能沿用 `0xdc0150`（DrawArrays LR），必须是 `0xdbf738`／`0xdc03a0`，且需要索引缓冲与 primitive restart（`0xffff`）语义——本项目 HLE 目前既无索引解码也无 restart 处理。
 
+### glyph 观察接缝（已安装、无渲染）
+
+`src/aot/include/title_glyph_capture.h`＋`src/aot/hle/title_glyph_capture.c` 已按上述两个 LR 装上**纯观察器**：无 fnhook（观察点就是既有 `nvnCommandBufferDrawElementsBaseVertex` 入口，LR 门在 nvn.c），boot 只开计数/限频日志门（失败仅 LOG NOTREADY，boot 继续）。它不写 guest、不调 GXM、不建对象、不解索引、不做 restart、不渲染，也不改该入口的 RET/tally/span 行为；2D 接受路径与 `0xdc0150` 接缝逐字不变。
+
+- **命令体寄存器（反汇编已证，按 LR 选定，不猜）**：`0xdbf738` 用 **r11**——`0xdbf6dc ldr r0,[r11,#0xc]`／`0xdbf6e0 ldr r1,[r11,#0x10]`／`0xdbf714 ldr r2,[r11,#0x18]`／`0xdbf70c ldr r3,[r11,#0x1c]` 在同一直线块内读 +0xc/+0x10/+0x18/+0x1c 且不写 r11，块内 `0xdbf704 blx` 也按 AAPCS 保留 r11；`0xdc03a0` 用 **r6**——`0xdc02b4 ldr r0,[r6,#0xc]` 取 mode，`0xdc0344/0xdc0354/0xdc0368/0xdc0370` 读 `[r6+0x18]/[r6+0x10]/[r6+0x1c]/[r6+0x18]`。那里**不能**用 r11：`0xdc0294 ldr fp,[r5,#4]` 已把 r11 换成打破合并的下一条记录（`0xdc02a0/0xdc02a4` 先 `eor`+`tst #0xf0000` 比两者 word0 的 kind 位、`0xdc02c0..0xdc0324` 再逐字段比 `+0xc/+0x10/+8/+4/+0x1c/+0x18`，正说明 r6 与 r11 是同型、不同批的两条记录）。两者都走 nvn.c 的 `command+0x10 → +0 → record+0x20` 流 0 源链，即 VB 侧；glyph 自己取 IB 用的是同一 map 的 `+0x28`。
+- **记录字段**（前 4 条＋每 64 条一行）：`lr/cmd/mode/type/count/baseVertex/ib`，`state.valid/recording/recording_failed`、program guest、`attrib_count` 与前 5 个 IA packed word、stream0 stride/divisor、`vb_base/vb_source_size/vb_resolved[0]`、`sampler.valid`，行尾附计数器快照。
+- **计数口径**：按 LR（flush/merged/其它）、按 mode 的定长直方图（超出桶数归入 other 桶）、按 recording 是否干净（`recording!=0 && recording_failed==0`）、按 IA 是否**精确**等于 IAGPUParticle（前 5 word `{0x22,0x18025,0x2002c,0x30013,0x3800a}` ＋ 其余 11 word 为 0 ＋ stream0 stride==32）。这四项只是**分类标签**，不设任何门：不匹配也照样记录，观察器从不拒绝或丢弃 draw。日志在自己那把只保护计数器的锁释放之后才发，绝不在 NVN `g_lock` 内。
+- **仍缺什么**：本接缝只给身份与数值证据，仍**不**给出 CB 值 dump（CBGPUParticleTex／CBViewProjection／PS `c3[0x0]` 的实际内容与具名）、**不**给出 glyph 派发者 LR（`0xdb71dc`→glyph 的 vtable 运行期指针链仍未证）、也**不**定案完整 SPK key／最终 program 与 **PS bank 具名**。这些留给自写 GXP 前的一次实机定案；本观察器的限频记录就是那次定案的输入。
+
 ### 候选 program 与 CB 具名（完整 key 仍未定）
 
 IA 键 `0x77562000` 的 8 个候选全部 `+0xc=0x401002`，但**没有一个** `+8 == 0x01000004`（与 2D 四变体不同，不能沿用那组判据）：

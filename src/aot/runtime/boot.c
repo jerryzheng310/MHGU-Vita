@@ -12,6 +12,7 @@
 #include "kernel.h"
 #include "native_resources.h"
 #include "rt.h"
+#include "title_glyph_capture.h"
 #include "title_gui_capture.h"
 #include "title_gui_present.h"
 #include "title_movie_present.h"
@@ -256,6 +257,15 @@ mhgu_aot_result rt_boot_start(const RtBootPaths *paths) {
     if (!title_gui_capture_install(NULL, title_gui_present_issue_sink, NULL))
         LOG("[boot] title_gui_capture NOTREADY: preflight/hook/register refused; original "
             "boot continues\n");
+    /* Glyph observation seam: observe only.  It installs no hook (the observation point is the
+     * existing nvnCommandBufferDrawElementsBaseVertex entry at the two reviewed glyph LRs),
+     * renders nothing, writes no guest byte, claims no GXM/frame owner and never touches the 2D
+     * GUI acceptance path; it only opens a counter/rate-limited-log gate.  A refused install is a
+     * real NOTREADY and leaves the original launch, the GUI/movie seams and every other boot step
+     * unchanged, so boot does not abort. */
+    if (!title_glyph_capture_install())
+        LOG("[boot] title_glyph_capture NOTREADY: observation gate refused; original boot "
+            "continues\n");
     /* No boot-time instrumentation: the fntrace windows (v204-v206) and the call profiler (v207-v213)
      * both closed their questions and are gone.  The profiler's answer, from the ObserveQ run: the top
      * callers are the SDK's mutex pair and the hid vibration mixer -- the game is waiting, not spinning --

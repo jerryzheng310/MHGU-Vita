@@ -67,6 +67,7 @@
 #include <psp2/kernel/threadmgr/eventflag.h>
 
 #include "hle.h"
+#include "title_glyph_capture.h"
 #include "title_gui_capture.h"
 
 // NVN sampler value state (64 bytes): 8 u32 (min/mag/wrap[3]/compare mode/compare func/reduction), 4 float
@@ -10372,6 +10373,27 @@ HLE_FUNC("nvnCommandBufferDrawElementsBaseVertex", nvn_command_buffer_draw_eleme
                 "%016llx, base vertex %d): protocol no-op; this build has no NVN renderer\n", (unsigned)n,
                 (unsigned)guest, (unsigned)mode, (unsigned)type, (int)count,
                 (unsigned long long)index_buffer, (int)base_vertex);
+    }
+    /* Glyph observation at the two exact consumer LRs only (0xdbf734 blx r6 and 0xdc039c blx r7).
+     * The command-body register is proven from the disassembly, and it differs per LR, so it is
+     * selected by the LR instead of guessed:
+     *   0xdbf738 -> r11: the block 0xdbf6dc..0xdbf734 reads [r11+0xc] (mode descriptor),
+     *     [r11+0x10] (vertex/index map), [r11+0x18] (first index) and [r11+0x1c] (baseVertex) and
+     *     writes no r11; r11 is callee-saved across the 0xdbf704 blx inside that block.
+     *   0xdc03a0 -> r6: 0xdc02b4 reads [r6+0xc] for the mode and 0xdc0344/0xdc0354/0xdc0368/
+     *     0xdc0370 read [r6+0x18], [r6+0x10], [r6+0x1c] and [r6+0x18]; r6 is callee-saved across
+     *     the 0xdc0360 blx.  r11 is wrong there: 0xdc0294 ldr r11,[r5,#4] already reloaded it
+     *     with the next record that broke the merge, so it names a different batch.
+     * The observer is pure: it cannot change this entry's RET, draw tally or span note.  The live
+     * state is copied under g_lock here and observed only after unlocking, exactly as the reviewed
+     * 0xdc0150 DrawArrays seam does, and the 2D acceptance path is untouched. */
+    if ((c->r[14] == TITLE_GLYPH_LR_FLUSH || c->r[14] == TITLE_GLYPH_LR_MERGED) &&
+        title_glyph_capture_installed()) {
+        TitleGuiLiveState state;
+        uint32_t body = (c->r[14] == TITLE_GLYPH_LR_FLUSH) ? c->r[11] : c->r[6];
+        nvn_title_gui_live_state(c->r[0], body, &state);
+        title_glyph_capture_observe_draw_elements(c->r[0], mode, type, count, index_buffer,
+                                                 base_vertex, c->r[14], &state);
     }
     RET(0u);
 }
