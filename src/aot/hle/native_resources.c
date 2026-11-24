@@ -57,7 +57,21 @@
  * ARC offset (one raw-key tail word only).  A proven abnormal rTexture
  * reference is consumed through the original rResource manager release
  * trampoline a87660, and an unknown vptr or unreadable field is retained, never
- * freed by guess.  Every other TEX shape and every other type stays refused.
+ * freed by guess.  A TEX member the seam cannot supply falls through to the
+ * untouched original factory instead of returning 0: that is a multi-level store
+ * member (probe OK, source_mips > 1 - the three HD_dl00/01/02_HQ chains) or a key
+ * with no usable TTX row (the ten resident font pages), the only two TEX members
+ * without a path in build/native-title-v243/evidence/title-arc-support-audit-v1/.
+ * That is the multi-level contract of docs/formats/title-texture-store.md - refuse
+ * native injection, keep the original Load/ARC path - and it uses the same mode as
+ * the sound pass-through below: the caller's own Cpu and original MtArc stream,
+ * no scope, no binding, no release, no guest write, one rate-limited log per key
+ * digest and reason.  The original rTexture::Load keeps choosing its own q/g
+ * levels; nothing is filled in here.  The GXM side of multi-level sampling and the
+ * runtime content of the font pages remain open, and title_texture_binding still
+ * associates single-level members only.  Every other reviewed-shape TEX failure
+ * (declared size, format code, empty dimensions, stream identity) and every other
+ * type stays refused with R0 = 0.
  *
  * The four sound types are a pass-through, not a bridge.  Their original Load
  * functions take bytes from the caller's stream through the sequential Read slot
@@ -77,8 +91,8 @@
  * This is not an ARC parser and not a second HLE provider: there is no runtime
  * decompression, no virtual RomFS, no new namespace, no RootReady and no
  * GPU/queue/present claim.  Only the reviewed LMT/SPK/GUI/GMD/GFD/GII native CPU
- * profiles, the reviewed single-level TEX seam above and the four reviewed sound
- * pass-throughs are accepted.
+ * profiles, the reviewed single-level TEX seam above, the TEX fall-through above
+ * and the four reviewed sound pass-throughs are accepted.
  */
 #include "native_resources.h"
 
@@ -166,6 +180,40 @@
 #define NR_TEX_LOW_FORMAT_BC3 0x17u
 #define NR_TEX_LOW_FORMAT_RGBA8 0x7u
 #define NR_TEX_LOW_SCRATCH 16u
+
+/* Outcome of the TEX seam for one raw TEX key.
+ *
+ * NR_TEX_HANDLED is the reviewed single-level seam exactly as audited: it ran
+ * the original factory under its scope and the caller must publish `work`.
+ * NR_TEX_ORIGINAL is the multi-level / no-TTX fall-through demanded by the
+ * multi-level contract in docs/formats/title-texture-store.md ("reject native
+ * injection, keep the original Load/ARC path"): the seam supplies nothing, so
+ * the caller runs the untouched original factory with the caller's own
+ * registers and its own original MtArc stream, exactly like the four sound
+ * types below.  The store holds no usable bytes for these keys - the three
+ * HD_dl00/01/02_HQ members are multi-level TTX v2 chains whose original span is
+ * the Tegra layout, not our GXM chain
+ * (build/native-title-v243/evidence/title-tex-multilevel-original-span-v4/),
+ * and the ten resident.font_festa_*_HQ pages have no TTX row at all
+ * (build/native-title-v243/evidence/title-arc-support-audit-v1/) - while title
+ * ARC is deployed verbatim, so the original loader is a complete source.  The
+ * q/g/+0xe4/+0xe8 level selection stays the original code's own business; this
+ * seam fills in nothing.  NR_TEX_REFUSED keeps the reviewed NOTREADY rejection
+ * (R0 = 0) for every other TEX shape, including the stream-identity checks.
+ * Static only: the GXM multi-level sample and the font-page runtime content are
+ * still open, and title_texture_binding still associates single-level only. */
+typedef enum {
+    NR_TEX_HANDLED = 0,  /* single-level seam supplied the object */
+    NR_TEX_ORIGINAL = 1, /* fall through to the untouched original factory */
+    NR_TEX_REFUSED = 2   /* reviewed NOTREADY rejection, R0 = 0 */
+} NrTexOutcome;
+
+/* The two fall-through reasons keep independent counters and independent
+ * first-key log budgets so the two paths stay distinguishable in one log. */
+#define NR_TEX_PASS_MULTI_LEVEL 0u
+#define NR_TEX_PASS_NO_TTX 1u
+#define NR_TEX_PASS_REASONS 2u
+#define NR_TEX_PASS_LOG_KEYS 16u
 
 typedef struct NrRoot {
     bool used;
@@ -1184,11 +1232,24 @@ static bool nr_tex_accept_factory_result(Cpu *work, const NrTexScope *scope,
     return false;
 }
 
+/* Rate-limited evidence for one TEX fall-through.  Independent counter per
+ * reason, plus one LOG the first time a key digest is seen for that reason
+ * (bounded per-reason log budget; further distinct keys are counted silently).
+ * Like the sound pass-through it touches no store row, no borrowed-stream
+ * binding, no guest memory and no register; the state shares the file's existing
+ * context mutex and the log is emitted after that mutex is released. */
+static void nr_tex_log_first_pass(unsigned reason, uint32_t key_guest,
+                                  const uint8_t key[NATIVE_CPU_STORE_KEY_BYTES],
+                                  int value_a, int value_b);
+
 /* Original factory branch for one raw TEX key.  Probe and stream identity are
  * checked before the factory runs; the untouched factory is called with the
- * caller's real MtArc stream and publishes the result itself. */
-static bool nr_tex_factory(Cpu *work, const uint8_t key[NATIVE_CPU_STORE_KEY_BYTES],
-                           uint32_t declared) {
+ * caller's real MtArc stream and publishes the result itself.  A probe failure
+ * (no TTX row) and a multi-level probe result both return NR_TEX_ORIGINAL before
+ * any scope is published, so the caller can still hand the caller's own Cpu and
+ * MtArc stream to the untouched original factory. */
+static NrTexOutcome nr_tex_factory(Cpu *work, const uint8_t key[NATIVE_CPU_STORE_KEY_BYTES],
+                                   uint32_t declared) {
     TitleTextureInfo info;
     TitleTextureStatus probe;
     int native_error = 0;
@@ -1206,45 +1267,53 @@ static bool nr_tex_factory(Cpu *work, const uint8_t key[NATIVE_CPU_STORE_KEY_BYT
         declared > TITLE_TEXTURE_MAX_PAYLOAD_BYTES) {
         LOG("[native_resources] TEX entry declared %u / stream %08x is outside the reviewed "
             "scope: NOTREADY\n", declared, stream);
-        return false;
+        return NR_TEX_REFUSED;
     }
     probe = title_texture_probe(TITLE_TEXTURE_ROOT, key, &info, &native_error);
     if (probe != TITLE_TEXTURE_OK) {
-        LOG("[native_resources] TEX probe " TITLE_TEXTURE_ROOT " failed: status %d native "
-            "%d; NOTREADY; no compressed ARC fallback\n", (int)probe, native_error);
-        return false;
+        /* No TTX row (or an unreadable/invalid one): the native seam supplies
+         * nothing, but the verbatim title/resident ARC is still the original
+         * source, so the original Load/ARC path is kept - fall through instead
+         * of returning R0 = 0. */
+        nr_tex_log_first_pass(NR_TEX_PASS_NO_TTX, work->r[3], key, (int)probe,
+                              native_error);
+        return NR_TEX_ORIGINAL;
     }
     if (info.source_mips != 1u) {
-        LOG("[native_resources] TEX source_mips %u is mip0-only: NOTREADY; never marked "
-            "ready, no downgrade\n", info.source_mips);
-        return false;
+        /* Multi-level store member: refusing native injection is the audited
+         * contract, but refusing must not remove the original path.  Fall
+         * through with no scope, no binding, no downgrade and no filled-in
+         * q/g/+0xe4/+0xe8 (docs/formats/title-texture-store.md). */
+        nr_tex_log_first_pass(NR_TEX_PASS_MULTI_LEVEL, work->r[3], key,
+                              (int)info.source_mips, 0);
+        return NR_TEX_ORIGINAL;
     }
     if (!nr_tex_low_format(info.format, &format_code)) {
         LOG("[native_resources] TEX format %u has no reviewed original low code: NOTREADY\n",
             info.format);
-        return false;
+        return NR_TEX_REFUSED;
     }
     if (info.width == 0u || info.height == 0u || info.payload_bytes == 0u) {
         LOG("[native_resources] TEX probe returned empty dimensions/payload (%ux%u, %u): "
             "NOTREADY\n", info.width, info.height, info.payload_bytes);
-        return false;
+        return NR_TEX_REFUSED;
     }
     if (!nr_guest_read_u32(stream, &vptr) || vptr != NR_STREAM_VPTR) {
         LOG("[native_resources] ARC stream %08x vptr %08x is not the original MtArc stream "
             "%08x: NOTREADY\n", stream, vptr, NR_STREAM_VPTR);
-        return false;
+        return NR_TEX_REFUSED;
     }
     if (!nr_guest_read_u32(NR_STREAM_VPTR + NR_STREAM_SIZE_SLOT, &slot) ||
         slot != NR_STREAM_SIZE_FN) {
         LOG("[native_resources] ARC stream vtable +%#x is %08x, not original Size %08x: "
             "NOTREADY\n", NR_STREAM_SIZE_SLOT, slot, NR_STREAM_SIZE_FN);
-        return false;
+        return NR_TEX_REFUSED;
     }
     if (!nr_guest_read_u32((uint64_t)stream + NR_STREAM_DECLARED, &stream_declared) ||
         stream_declared != declared) {
         LOG("[native_resources] ARC stream %08x declared %u is not the entry declared %u: "
             "NOTREADY\n", stream, stream_declared, declared);
-        return false;
+        return NR_TEX_REFUSED;
     }
 
     memset(&scope, 0, sizeof scope);
@@ -1274,9 +1343,9 @@ static bool nr_tex_factory(Cpu *work, const uint8_t key[NATIVE_CPU_STORE_KEY_BYT
                     "%d; identity retained\n", result_scope.low, (int)retired.status);
             }
         }
-        return false;
+        return NR_TEX_REFUSED;
     }
-    return true;
+    return NR_TEX_HANDLED;
 }
 
 /* Log-only FNV-1a digest over the opaque 80-byte entry key: it names one member
@@ -1289,6 +1358,50 @@ static uint32_t nr_key_digest(const uint8_t key[NATIVE_CPU_STORE_KEY_BYTES]) {
     for (i = 0u; i < NATIVE_CPU_STORE_KEY_BYTES; i++)
         hash = (hash ^ (uint32_t)key[i]) * 16777619u;
     return hash;
+}
+
+static void nr_tex_log_first_pass(unsigned reason, uint32_t key_guest,
+                                  const uint8_t key[NATIVE_CPU_STORE_KEY_BYTES],
+                                  int value_a, int value_b) {
+    static uint32_t passes[NR_TEX_PASS_REASONS];
+    static uint32_t seen[NR_TEX_PASS_REASONS][NR_TEX_PASS_LOG_KEYS];
+    static unsigned used[NR_TEX_PASS_REASONS];
+    uint32_t digest = nr_key_digest(key);
+    uint32_t total;
+    unsigned slot;
+    bool known = false;
+    bool first = false;
+
+    if (reason >= NR_TEX_PASS_REASONS) return;
+    nr_lock();
+    passes[reason]++;
+    total = passes[reason];
+    for (slot = 0u; slot < used[reason]; slot++) {
+        if (seen[reason][slot] != digest) continue;
+        known = true;
+        break;
+    }
+    if (!known && used[reason] < NR_TEX_PASS_LOG_KEYS) {
+        seen[reason][used[reason]] = digest;
+        used[reason]++;
+        first = true;
+    }
+    nr_unlock();
+    /* A full per-reason log budget is still counted, just never logged again. */
+    if (!first) return;
+    if (reason == NR_TEX_PASS_MULTI_LEVEL) {
+        LOG("[native_resources] TEX key %08x (digest %08x) is a multi-level store member "
+            "(source_mips %d): multi-level original path, the untouched original factory "
+            "runs with the caller's registers and its own original MtArc stream; no scope, "
+            "no binding, no release, no guest write (multi-level passes %u)\n",
+            key_guest, digest, value_a, total);
+    } else {
+        LOG("[native_resources] TEX key %08x (digest %08x) has no usable TTX row (probe "
+            "status %d native %d): no TTX original path, the untouched original factory "
+            "runs with the caller's registers and its own original MtArc stream; no scope, "
+            "no binding, no release, no guest write (no-TTX passes %u)\n",
+            key_guest, digest, value_a, value_b, total);
+    }
 }
 
 /* True for the four reviewed sound type hashes only.  Every type counts its own
@@ -1360,13 +1473,29 @@ static void native_resources_detour(Cpu *c) {
         return;
     }
     if (nr_rd32(key + 64u) == NR_TEX_TYPE_HASH) {
+        NrTexOutcome tex;
+
         if (declared == 0u || declared > TITLE_TEXTURE_MAX_PAYLOAD_BYTES) {
             LOG("[native_resources] TEX entry declared %u is outside 1..%u: NOTREADY\n",
                 declared, TITLE_TEXTURE_MAX_PAYLOAD_BYTES);
             goto zero;
         }
         work = entry;
-        if (!nr_tex_factory(&work, key, declared)) goto zero;
+        tex = nr_tex_factory(&work, key, declared);
+        if (tex == NR_TEX_ORIGINAL) {
+            /* Multi-level member, or no TTX row at all: the native seam supplies
+             * nothing, so the untouched original factory runs with the caller's
+             * registers and its own original ARC entry stream, exactly like the
+             * LR-mismatch case above and the four sound types below.  `c` is
+             * still the caller's Cpu (the seam only worked on the `work` copy and
+             * published no scope, associated no binding, released nothing and
+             * wrote no guest byte), and the original loader reads/inflates the
+             * verbatim ARC member itself; the original rTexture::Load selects its
+             * own q/g levels. */
+            fnhook_call_original(c, NR_FACTORY_GUEST);
+            return;
+        }
+        if (tex != NR_TEX_HANDLED) goto zero;
         *c = work;
         return;
     }
