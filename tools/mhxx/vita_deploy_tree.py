@@ -313,8 +313,8 @@ def parse_mrsc(raw: bytes, label: str) -> dict:
         raise CliError(f'{label}: size {len(raw)} != header + {count} rows '
                        f'({expected})')
     rows = []
-    seen_keys: set[str] = set()
-    seen_shas: set[str] = set()
+    seen_keys: set[bytes] = set()
+    previous_key: bytes | None = None
     for index in range(count):
         base = MRSC_HEADER.size + index * MRSC_RECORD_SIZE
         key_raw = raw[base:base + MRSC_KEY_SIZE]
@@ -324,12 +324,18 @@ def parse_mrsc(raw: bytes, label: str) -> dict:
             raw, base + MRSC_KEY_SIZE + MRSC_SHA_SIZE)
         key = key_raw.split(b'\0', 1)[0].decode('ascii', 'replace')
         sha = sha_raw.hex()
-        if key in seen_keys:
+        # The bridge (native_cpu_store.c find_key) compares the FULL 80-byte
+        # key with memcmp and binary-searches rows sorted memcmp-ascending:
+        # variant arcs carry the same member NAME at different offsets, and
+        # several rows may share one content-addressed payload.  Uniqueness
+        # and sort order are therefore checked on the raw key bytes, never on
+        # the name or the payload sha.
+        if key_raw in seen_keys:
             raise CliError(f'{label}: duplicate row key {key!r}')
-        if sha in seen_shas:
-            raise CliError(f'{label}: duplicate row sha256 {sha}')
-        seen_keys.add(key)
-        seen_shas.add(sha)
+        if previous_key is not None and previous_key >= key_raw:
+            raise CliError(f'{label}: row {index} key is not memcmp-ascending')
+        seen_keys.add(key_raw)
+        previous_key = key_raw
         rows.append({
             'rowIndex': index,
             'key': key,
@@ -444,23 +450,35 @@ def preflight_store(store_arg: str) -> dict:
             'bytes': size,
             'stability': stability,
         })
-    rows_by_sha = {row['sha256']: row for row in catalog['rows']}
-    if len(rows_by_sha) != len(catalog['rows']):
-        raise CliError('--store catalog.mrsc: duplicate row sha256')
-    if len(members) != catalog['count']:
-        raise CliError(f'--store: members/ has {len(members)} files but '
-                       f'catalog.mrsc declares {catalog["count"]} rows')
+    # Rows may share one content-addressed payload (the stager dedups payload
+    # bytes by sha); members/ holds the UNIQUE referenced payloads.  Every row's
+    # payload must exist as a member file and every member file must be
+    # referenced by at least one row.
+    rows_by_sha: dict[str, list[dict]] = {}
+    for row in catalog['rows']:
+        rows_by_sha.setdefault(row['sha256'], []).append(row)
+    member_shas = {member['sha256'] for member in members}
+    referenced = set(rows_by_sha)
+    if referenced != member_shas:
+        missing = sorted(referenced - member_shas)
+        unreferenced = sorted(member_shas - referenced)
+        detail = []
+        if missing:
+            detail.append(f'{len(missing)} referenced payload(s) missing from '
+                          f'members/ (first {missing[0]})')
+        if unreferenced:
+            detail.append(f'{len(unreferenced)} member file(s) referenced by no '
+                          f'row (first {unreferenced[0]})')
+        raise CliError('--store: catalog rows and members/ files disagree: '
+                       + '; '.join(detail))
     for member in members:
-        row = rows_by_sha.get(member['sha256'])
-        if row is None:
-            raise CliError(f'--store members/{member["name"]}: no catalog row')
+        rows = rows_by_sha[member['sha256']]
+        row = rows[0]
         if row['bytes'] != member['bytes']:
             raise CliError(f'--store members/{member["name"]}: catalog bytes '
                            f'{row["bytes"]} != file size {member["bytes"]}')
         member['row'] = row
-    if len(rows_by_sha) != len(members):
-        raise CliError('--store: catalog rows and members/ files are not a '
-                       'one-to-one match')
+        member['sharing_rows'] = len(rows)
     try:
         extra = sorted(item.name for item in root.iterdir()
                        if item.name not in ('catalog.mrsc', 'members'))
@@ -579,6 +597,7 @@ def stage_store(layout: OutputLayout, job: dict) -> dict:
             'fileNameSha256': member['name'][:-4],
             'fileShaMatchesName': True,
             'catalogRowMatched': True,
+            'catalogRowsSharingPayload': member['sharing_rows'],
             'catalogKey': row['key'],
             'catalogBytes': row['bytes'],
             'catalogKind': row['kind'],
@@ -616,9 +635,11 @@ def stage_store(layout: OutputLayout, job: dict) -> dict:
         'members': member_receipts,
         'memberCount': len(member_receipts),
         'catalogRowCount': catalog['count'],
-        'rowCountMatchesMemberFiles': len(member_receipts) == catalog['count'],
-        'eachFileNameMatchesContentSha256': True,
-        'eachCatalogRowMatched': True,
+        'rowCount': catalog['count'],
+        'uniquePayloadFiles': len(member_receipts),
+        'everyRowPayloadPresent': True,
+        'rowsMaySharePayloads': True,
+        'memberFileNameMustEqualContentSha256': True,
         'ignoredTopLevelEntries': job['ignored_top_level'],
         'abiPolicy': STORE_ABI_POLICY,
         'isConversion': False,
@@ -686,7 +707,8 @@ def build_manifest(plan: dict, direct_receipts: list[dict],
                 'abiPolicy': STORE_ABI_POLICY,
                 'layout': ('catalog.mrsc plus members/<sha256>.cpu copied to '
                            'the deploy root'),
-                'rowCountMustEqualMemberFiles': True,
+                'rowCountKeyUniqueness': 'raw 80-byte memcmp, strictly ascending',
+                'rowsMaySharePayloads': True,
                 'memberFileNameMustEqualContentSha256': True,
                 'isConversion': False,
                 'notAConversionClaim': True,
