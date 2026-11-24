@@ -16,21 +16,30 @@ Archive layout (extract at the ux0 root, i.e. below ``ux0:/data/mhxx/data``):
     native/cpu/nativeNX/serial.srt       original direct-read bytes
     native/cpu/nativeNX/system/app_shader/AppShaderPackage.mfx
                                          original direct-read bytes
+    native/cpu/nativeNX/eng/arc/warning_eng.arc
+    native/cpu/nativeNX/eng/arc/title_eng.arc
+                                         original ARC bytes, index inactive
+    native/title/<sha256(key)>.ttx       title TTX store (--title-textures)
     native/media/catalog.bin             MVMC v1 movie catalog, byte-identical
     native/media/clips/<key-sha>/...     movie00 clip.idx/video.h264/audio.aac
     boot-resource.json                   explicit NOT_READY package statement
 
-The title ARCs (``warning_eng.arc`` and ``title_eng.arc``) are inactive in the
-CPU manifest and are not packed.  No rendering, GPU texture conversion, menu
-audio, movie decoder, MP4, ROMFS image, VPK/ELF or legacy menu replacement is
-included.  The produced manifest says ``status: NOT_READY`` and
-``playable: false``.
+The two title ARCs are packed verbatim because the original loader reads them
+from the native CPU root on device; they stay inactive in the CPU manifest, so
+this packer does not claim that any title ARC index is active.  With
+``--title-textures`` the finished TTX files of ``stage_title_textures.py`` are
+packed under ``native/title/`` (device root ``ux0:/data/mhxx/data/native/title``)
+after re-deriving the TEX key census from the same two title ARCs.  No
+rendering, GPU texture conversion, menu audio, movie decoder, MP4, ROMFS image,
+VPK/ELF or legacy menu replacement is included.  The produced manifest says
+``status: NOT_READY`` and ``playable: false``.
 
 The packer uses the generation manifest as the top-level NSO contract, the CPU
-manifest + MRSC rows as the CPU member contract, and the media manifest + MVMC
-records as the clip contract.  The two original direct-read ROMFS files are
-the only ROMFS bytes taken without a manifest entry, and only at their fixed
-whitelist paths; main.npdm is gated separately on the META header.
+manifest + MRSC rows as the CPU member contract, the media manifest + MVMC
+records as the clip contract, and the title ARC TEX table as the texture-key
+census contract.  The four original direct-read ROMFS files are the only ROMFS
+bytes taken without a manifest entry, and only at their fixed whitelist paths;
+main.npdm is gated separately on the META header.
 
 Output policy: a fresh ``<out>.partial`` is written with ZIP members STORED and
 fixed metadata; the finished archive is re-read for CRC, exact member set and
@@ -52,6 +61,11 @@ import zipfile
 from pathlib import Path, PurePosixPath
 from typing import NoReturn
 
+try:  # package form: python3 -m tools.mhxx.pack_v243_boot_resources
+    from . import arc as arc_module
+except ImportError:  # direct script form
+    import arc as arc_module  # type: ignore[no-redef]
+
 EXIT_REFUSED = 90
 EXIT_FAILED = 91
 CHUNK = 1024 * 1024
@@ -66,7 +80,7 @@ INSTALL_ROOT = "ux0:/data/mhxx/data"
 BOOT_METADATA = "boot-resource.json"
 TOP_LEVEL_NAMES = ("main", "sdk", "main.npdm")
 ZIP_ALLOWED_TOP_LEVEL = frozenset((*TOP_LEVEL_NAMES, BOOT_METADATA))
-ZIP_ALLOWED_PREFIXES = ("native/cpu/", "native/media/")
+ZIP_ALLOWED_PREFIXES = ("native/cpu/", "native/media/", "native/title/")
 ZIP_COMMENT = b"MHGU-Vita v243 boot resources NOT_READY"
 
 NSO_MAGIC = b"NSO0"
@@ -83,12 +97,48 @@ CPU_SHA_BYTES = 32
 CPU_FLAGS_STAGED = 1
 CPU_MAX_ROWS = 16384
 CPU_SIZE_MASK = 0x1FFFFFFF
+# Type hash, size ceiling and name per MRSC kind.  The GFD/GII profiles are the
+# read-only copies of GFD_TYPE_HASH/GFD_MAX_BYTES and GII_TYPE_HASH/GII_MAX_BYTES
+# in tools/mhxx/native_cpu_resources.py; that tool stays the single definition.
 CPU_PROFILES = {
     1: (0x76820D81, 16 * 1024 * 1024, "LMT"),
     2: (0x02358E1A, 64 * 1024 * 1024, "SPK"),
     3: (0x22948394, 16 * 1024 * 1024, "GUI"),
     4: (0x242BB29A, 16 * 1024 * 1024, "GMD"),
+    5: (0x2D462600, 1 * 1024 * 1024, "GFD"),
+    6: (0x07F768AF, 1 * 1024 * 1024, "GII"),
 }
+
+# Original ARC container header, as the ARC provider reads it (ARC\0/ARCS/ARCC
+# plus version 0x11 and a u16 count over an 80-byte entry table).
+ARC_MAGICS = (b"ARC\0", b"ARCS", b"ARCC")
+ARC_VERSION = 0x11
+ARC_HEADER_BYTES = 12
+ARC_ENTRY_BYTES = 80
+ARC_SIZE_MASK = 0x1FFFFFFF
+TITLE_ARC_RELATIVES = ("nativeNX/eng/arc/warning_eng.arc",
+                       "nativeNX/eng/arc/title_eng.arc")
+
+# Title texture store (docs/formats/title-texture-store.md, produced by
+# tools/mhxx/stage_title_textures.py).  144-byte little-endian header:
+# magic, version, 80-byte raw ARC key, width, height, format, level0Bytes,
+# sourceMips, payloadBytes, sha256(payload).
+TITLE_TEXTURE_ROOT = "ux0:/data/mhxx/data/native/title"
+TITLE_TEXTURE_ZIP_PREFIX = "native/title/"
+TITLE_TEXTURE_HEADER = struct.Struct("<4sI80sIIIIII32s")
+TITLE_TEXTURE_HEADER_BYTES = TITLE_TEXTURE_HEADER.size
+TITLE_TEXTURE_MAGIC = b"TTX\0"
+TITLE_TEXTURE_VERSIONS = (1, 2)
+TITLE_TEXTURE_FORMATS = (0, 1, 2)  # BC1, BC3, RGBA8
+TITLE_TEXTURE_NAME_RE = re.compile(r"[0-9a-f]{64}\.ttx\Z")
+TEX_MAGIC = b"TEX\0"
+TEX_TYPE_HASH = 0x241F5DEB
+TEX_MIPS_MASK = 0x1F
+TEX_MAX_MIPS = 15
+TEX_MAX_DIMENSION = 1 << 18
+TITLE_TEX_UNIQUE = 23
+TITLE_TEX_SINGLE = 20
+TITLE_TEX_MULTI = TITLE_TEX_UNIQUE - TITLE_TEX_SINGLE
 
 MEDIA_CATALOG_HEADER_BYTES = 16
 MEDIA_CATALOG_RECORD_BYTES = 160
@@ -282,7 +332,267 @@ def add_entry(entries: dict[str, dict], arcname: str, source: Path | None,
     entries[arcname] = {"source": source, "bytes": size, "sha256": sha256}
 
 
-def build_plan(game: Path, generation: Path, cpu: Path, media: Path) -> dict:
+def check_arc_header(relative: str, path: Path, size: int) -> int:
+    """Gate the original ARC container header that is actually in the file."""
+    header = read_prefix(path, ARC_HEADER_BYTES)
+    if header[:4] not in ARC_MAGICS:
+        refuse(f"{relative} does not start with one of "
+               f"{[magic.decode('ascii') for magic in ARC_MAGICS]}")
+    version, count = struct.unpack_from("<HH", header, 4)
+    if version != ARC_VERSION:
+        refuse(f"{relative} version 0x{version:04x} is not 0x{ARC_VERSION:04x}")
+    if count < 1:
+        refuse(f"{relative} declares no entries")
+    if ARC_HEADER_BYTES + ARC_ENTRY_BYTES * count > size:
+        refuse(f"{relative} declares {count} entries whose table does not fit in "
+               f"{size} bytes")
+    return count
+
+
+def raw_arc_key(arc: arc_module.Arc, entry: arc_module.ArcEntry) -> bytes:
+    """The exact 80 ARC entry bytes, checked field by field against the entry."""
+    start = ARC_HEADER_BYTES + entry.index * ARC_ENTRY_BYTES
+    key = arc.data[start:start + ARC_ENTRY_BYTES]
+    if len(key) != ARC_ENTRY_BYTES:
+        refuse(f"{arc.path}: entry {entry.index} raw key is short")
+    name, type_hash, compressed, size_flags, offset = arc_module.ENTRY.unpack(key)
+    if (name.split(b"\0", 1)[0] != entry.name.encode("ascii", "replace") or
+            type_hash != entry.type_hash or compressed != entry.compressed_size or
+            size_flags & ARC_SIZE_MASK != entry.declared_size or
+            size_flags >> 29 != entry.flags or offset != entry.offset):
+        refuse(f"{arc.path}: entry {entry.index} raw key does not match the table")
+    return key
+
+
+def title_texture_census(game: Path) -> dict[str, int]:
+    """Unique title TEX keys as SHA-256(80-byte ARC key) -> source mip count.
+
+    Same basis as tools/mhxx/stage_title_textures.py: every member of the two
+    title ARCs is strict-inflated by tools/mhxx/arc.py and selected by its
+    ``TEX\0`` payload magic, and the identity is the exact raw ARC entry key.
+    """
+    census: dict[str, int] = {}
+    for relative in TITLE_ARC_RELATIVES:
+        path = game / "romfs" / relative
+        info = regular_file(path, f"title ARC {relative}")
+        declared = check_arc_header(relative, path, info.st_size)
+        try:
+            arc = arc_module.Arc(path)
+            entries = arc.entries
+        except arc_module.ArcError as exc:
+            refuse(f"title ARC {relative} is not a readable ARC0 container: {exc}")
+        if len(entries) != declared:
+            refuse(f"title ARC {relative} header count {declared} != parsed "
+                   f"{len(entries)}")
+        for entry in entries:
+            try:
+                data = arc.member_data(entry)
+            except arc_module.ArcError as exc:
+                refuse(f"title ARC {relative} member {entry.index} refused: {exc}")
+            if data[:4] != TEX_MAGIC:
+                continue
+            if entry.type_hash != TEX_TYPE_HASH:
+                refuse(f"title ARC {relative} member {entry.index} has TEX magic with "
+                       f"type hash 0x{entry.type_hash:08x}")
+            mips = struct.unpack_from("<I", data, 8)[0] & TEX_MIPS_MASK
+            if not 1 <= mips <= TEX_MAX_MIPS:
+                refuse(f"title ARC {relative} member {entry.index} declares {mips} "
+                       "source mips")
+            digest = sha256_bytes(raw_arc_key(arc, entry))
+            previous = census.get(digest)
+            if previous is not None and previous != mips:
+                refuse(f"title ARC TEX key {digest} appears with two mip counts "
+                       f"({previous} and {mips})")
+            census[digest] = mips
+    single = sum(1 for value in census.values() if value == 1)
+    if (len(census) != TITLE_TEX_UNIQUE or single != TITLE_TEX_SINGLE or
+            len(census) - single != TITLE_TEX_MULTI):
+        refuse(f"title ARC TEX census is {len(census)} unique keys "
+               f"({single} single-level, {len(census) - single} multi-level), "
+               f"expected {TITLE_TEX_UNIQUE} ({TITLE_TEX_SINGLE}+{TITLE_TEX_MULTI})")
+    return census
+
+
+def read_title_texture(path: Path) -> tuple[dict, int, str, str]:
+    """Stream one TTX file once: header fields, total size, payload and file SHA."""
+    regular_file(path, "title texture")
+    payload_digest = hashlib.sha256()
+    file_digest = hashlib.sha256()
+    payload_size = 0
+    try:
+        with path.open("rb") as stream:
+            header = stream.read(TITLE_TEXTURE_HEADER_BYTES)
+            if len(header) != TITLE_TEXTURE_HEADER_BYTES:
+                refuse(f"{path} is shorter than its {TITLE_TEXTURE_HEADER_BYTES}-byte "
+                       "header")
+            file_digest.update(header)
+            while True:
+                block = stream.read(CHUNK)
+                if not block:
+                    break
+                payload_size += len(block)
+                payload_digest.update(block)
+                file_digest.update(block)
+    except OSError as exc:
+        refuse(f"cannot read title texture {path}: {exc}")
+    magic, version, key, width, height, fmt, level0, mips, payload_bytes, sha = \
+        TITLE_TEXTURE_HEADER.unpack(header)
+    fields = {
+        "magic": magic,
+        "version": version,
+        "key": key,
+        "keySha256": sha256_bytes(key),
+        "typeHash": struct.unpack_from("<I", key, 64)[0],
+        "width": width,
+        "height": height,
+        "format": fmt,
+        "level0Bytes": level0,
+        "sourceMips": mips,
+        "payloadBytes": payload_bytes,
+        "payloadSha256": sha.hex(),
+    }
+    if payload_size != payload_bytes:
+        refuse(f"{path.name} holds {payload_size} payload bytes but declares "
+               f"{payload_bytes}; the file is not {TITLE_TEXTURE_HEADER_BYTES} + "
+               f"{payload_bytes} bytes")
+    return fields, TITLE_TEXTURE_HEADER_BYTES + payload_size, \
+        payload_digest.hexdigest(), file_digest.hexdigest()
+
+
+def tight_level0_bytes(fields: dict) -> int | None:
+    """GXM level-0 length implied by width/height/format, or None if unknown."""
+    width, height = fields["width"], fields["height"]
+    if fields["format"] == 2:
+        return width * height * 4
+    blocks = ((width + 3) // 4) * ((height + 3) // 4)
+    if fields["format"] == 0:
+        return blocks * 8
+    if fields["format"] == 1:
+        return blocks * 16
+    return None
+
+
+def check_title_texture_shape(path: Path, fields: dict) -> None:
+    """One TTX header against itself: magic, version, key, shape and level 0."""
+    name = path.name
+    if fields["magic"] != TITLE_TEXTURE_MAGIC:
+        refuse(f"{name} does not start with {TITLE_TEXTURE_MAGIC!r}")
+    if fields["version"] not in TITLE_TEXTURE_VERSIONS:
+        refuse(f"{name} version {fields['version']} is not 1 or 2")
+    if fields["typeHash"] != TEX_TYPE_HASH:
+        refuse(f"{name} key type field 0x{fields['typeHash']:08x} is not TEX "
+               f"0x{TEX_TYPE_HASH:08x}")
+    if fields["keySha256"] != name[:-len(".ttx")]:
+        refuse(f"{name} is not named after SHA-256 of its embedded 80-byte key")
+    if fields["format"] not in TITLE_TEXTURE_FORMATS:
+        refuse(f"{name} format {fields['format']} is not BC1/BC3/RGBA8")
+    for label in ("width", "height"):
+        value = fields[label]
+        if value < 1 or value > TEX_MAX_DIMENSION or value & (value - 1):
+            refuse(f"{name} {label} {value} is not a power of two <= "
+                   f"{TEX_MAX_DIMENSION}")
+    if not 1 <= fields["sourceMips"] <= TEX_MAX_MIPS:
+        refuse(f"{name} declares {fields['sourceMips']} source mips")
+    expected_level0 = tight_level0_bytes(fields)
+    if fields["level0Bytes"] != expected_level0:
+        refuse(f"{name} level0Bytes {fields['level0Bytes']} != the {expected_level0} "
+               f"bytes its {fields['width']}x{fields['height']} format "
+               f"{fields['format']} requires")
+
+
+def check_title_texture_chain(path: Path, fields: dict, payload_sha: str,
+                              census: dict[str, int]) -> None:
+    """One TTX payload against the title ARC census and its declared version."""
+    name = path.name
+    width, height, mips = fields["width"], fields["height"], fields["sourceMips"]
+    source_mips = census.get(fields["keySha256"])
+    if source_mips is None:
+        refuse(f"{name} embeds a key that is not in the title ARC TEX census")
+    if source_mips != mips:
+        refuse(f"{name} declares {mips} source mips but the title ARC declares "
+               f"{source_mips}")
+    if payload_sha != fields["payloadSha256"]:
+        refuse(f"{name} payload SHA-256 {payload_sha} != the header "
+               f"{fields['payloadSha256']}")
+    if fields["version"] == 1:
+        if mips != 1:
+            refuse(f"{name} is TTX v1 with {mips} source mips; only single-level "
+                   "sources are accepted as v1")
+        if fields["payloadBytes"] != fields["level0Bytes"]:
+            refuse(f"{name} is TTX v1 with payloadBytes != level0Bytes")
+        return
+    chain = sum(max(1, width >> level) * max(1, height >> level) * 4
+                for level in range(mips))
+    if fields["format"] != 2 or width != height or mips != width.bit_length():
+        refuse(f"{name} is TTX v2 but {width}x{height} format {fields['format']} "
+               f"with {mips} levels is not a complete square RGBA8 chain")
+    if fields["payloadBytes"] != chain:
+        refuse(f"{name} is TTX v2 with payloadBytes {fields['payloadBytes']} != the "
+               f"{chain} bytes of its {mips}-level chain")
+
+
+def add_title_textures(store: Path, census: dict[str, int],
+                       entries: dict[str, dict]) -> dict:
+    """Validate the whole TTX store against the census and add native/title/."""
+    directory(store, "title texture store")
+    try:
+        with os.scandir(store) as listing:
+            names = set()
+            for item in listing:
+                path = Path(item.path)
+                if path.is_symlink():
+                    refuse(f"title texture is a symlink: {path}")
+                if not item.is_file(follow_symlinks=False):
+                    refuse(f"title texture store holds a non-regular entry: {path}")
+                names.add(path.name)
+    except OSError as exc:
+        refuse(f"cannot scan title texture store: {exc}")
+    for name in sorted(names):
+        if TITLE_TEXTURE_NAME_RE.fullmatch(name) is None:
+            refuse(f"title texture store holds a non-TTX entry: {name}")
+    expected = {f"{digest}.ttx" for digest in census}
+    if names != expected:
+        missing = sorted(expected - names)
+        extra = sorted(names - expected)
+        refuse(f"title texture store does not match the title ARC TEX census: "
+               f"missing={missing[:3]} extra={extra[:3]}")
+    versions = dict.fromkeys(TITLE_TEXTURE_VERSIONS, 0)
+    single = multi = total_bytes = 0
+    for name in sorted(names):
+        fields, size, payload_sha, file_sha = read_title_texture(store / name)
+        check_title_texture_shape(store / name, fields)
+        check_title_texture_chain(store / name, fields, payload_sha, census)
+        add_entry(entries, f"{TITLE_TEXTURE_ZIP_PREFIX}{name}", store / name,
+                  size, file_sha)
+        versions[fields["version"]] += 1
+        if fields["sourceMips"] == 1:
+            single += 1
+        else:
+            multi += 1
+        total_bytes += size
+    return {
+        "path": TITLE_TEXTURE_ZIP_PREFIX.rstrip("/"),
+        "deviceRoot": TITLE_TEXTURE_ROOT,
+        "storeRoot": display_path(store),
+        "sourceArcs": list(TITLE_ARC_RELATIVES),
+        "files": len(names),
+        "bytes": total_bytes,
+        "headerBytes": TITLE_TEXTURE_HEADER_BYTES,
+        "versions": {str(version): count for version, count in versions.items()},
+        "singleLevel": single,
+        "fullChain": multi,
+        "census": {"uniqueKeys": len(census), "singleLevel": TITLE_TEX_SINGLE,
+                   "multiLevel": TITLE_TEX_MULTI},
+        "active": False,
+        "note": ("TTX v1 stores level 0 of a single-level source and TTX v2 the "
+                 "complete square RGBA8 chain; the store is a preparation layer "
+                 "that the original loader probes by exact 80-byte key, and "
+                 "neither the title ARC indices nor a GPU load is active."),
+    }
+
+
+def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
+               title_textures: Path | None = None) -> dict:
     directory(game, "game root")
     directory(cpu, "CPU root")
     directory(media, "media root")
@@ -543,8 +853,7 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path) -> dict:
               len(root_index), root_index_sha)
 
     title_arcs: dict[str, dict] = {}
-    for rel in ("nativeNX/eng/arc/warning_eng.arc",
-                "nativeNX/eng/arc/title_eng.arc"):
+    for rel in TITLE_ARC_RELATIVES:
         item = archive_by_rel.get(rel)
         if item is None:
             refuse(f"CPU manifest has no title ARC {rel}")
@@ -558,18 +867,24 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path) -> dict:
 
     direct_files = (
         ("native/cpu/nativeNX/serial.srt",
-         "romfs/nativeNX/serial.srt", b"_CAPCOM_"),
+         "romfs/nativeNX/serial.srt", (b"_CAPCOM_",), False),
         ("native/cpu/nativeNX/system/app_shader/AppShaderPackage.mfx",
-         "romfs/nativeNX/system/app_shader/AppShaderPackage.mfx", b"MFX\0"),
+         "romfs/nativeNX/system/app_shader/AppShaderPackage.mfx", (b"MFX\0",), False),
+        ("native/cpu/nativeNX/eng/arc/warning_eng.arc",
+         "romfs/nativeNX/eng/arc/warning_eng.arc", ARC_MAGICS, True),
+        ("native/cpu/nativeNX/eng/arc/title_eng.arc",
+         "romfs/nativeNX/eng/arc/title_eng.arc", ARC_MAGICS, True),
     )
     direct_info = []
-    for arcname, relative, magic in direct_files:
+    for arcname, relative, magics, is_arc in direct_files:
         source = game / relative
         info = regular_file(source, f"original direct-read file {relative}")
-        if info.st_size < len(magic):
-            refuse(f"{relative} is shorter than its {len(magic)}-byte magic")
-        if read_prefix(source, len(magic)) != magic:
+        if info.st_size < len(magics[0]):
+            refuse(f"{relative} is shorter than its {len(magics[0])}-byte magic")
+        if read_prefix(source, len(magics[0])) not in magics:
             refuse(f"{relative} does not start with the expected original magic")
+        if is_arc:
+            check_arc_header(relative, source, info.st_size)
         size, digest = sha256_file(source)
         add_entry(entries, arcname, source, size, digest)
         direct_info.append({
@@ -578,6 +893,11 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path) -> dict:
             "bytes": size,
             "sha256": digest,
         })
+
+    title_texture_info = None
+    if title_textures is not None:
+        census = title_texture_census(game)
+        title_texture_info = add_title_textures(title_textures, census, entries)
 
     media_doc, media_raw, media_sha = read_json(media / "manifest.json", "media manifest")
     if media_doc.get("schema") != "mhgu-vita-movie-catalog/1":
@@ -735,6 +1055,38 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path) -> dict:
 
     resource_bytes = sum(entry["bytes"] for entry in entries.values())
     member_count = len(entries) + 1  # boot-resource.json is added below
+    contains = [
+        "ExeFS main, sdk and main.npdm as original bytes",
+        (f"the CPU store: catalog.mrsc with {expected_rows} MRSC v1 rows over "
+         f"{len(payloads)} unique payload members (kinds {sorted(row_kinds)}), "
+         "plus the active 92-byte nativeNX/sa/NX/root.arc index"),
+        ("four original direct-read ROMFS files as verbatim bytes: serial.srt, "
+         "system/app_shader/AppShaderPackage.mfx, eng/arc/warning_eng.arc and "
+         "eng/arc/title_eng.arc"),
+        "the movie00 MVMC v1 catalog and its three native clip files",
+    ]
+    if title_texture_info is not None:
+        contains.insert(
+            3, (f"the title texture preparation layer: "
+                f"{title_texture_info['files']} TTX files under "
+                f"{title_texture_info['path']} "
+                f"({title_texture_info['versions']['1']} v1 single-level, "
+                f"{title_texture_info['versions']['2']} v2 complete RGBA8 chains), "
+                f"validated against the {TITLE_TEX_UNIQUE}-key TEX census of the "
+                f"two title ARCs"))
+    still_missing = [
+        ("the title ARC indices are not activated: warning_eng.arc and "
+         "title_eng.arc are packed for the original loader but stay inactive in "
+         "the CPU manifest"),
+        "audio: 0 files staged or packed (no menu BGM, no sound effects)",
+        ("the font page content is not closed at runtime: the multi-level "
+         "font_festa_*_HQ pages are not in the TTX store and their page writer is "
+         "unverified"),
+        ("rendering and GXM presentation are not implemented or device-verified; "
+         "a TTX file on disk is not a loaded texture"),
+        ("the movie decoder, Extractor, A/V output and presentation are pending; "
+         "media bytes are offline data only"),
+    ]
     metadata = {
         "schema": "mhgu-vita-boot-resources/1",
         "status": "NOT_READY",
@@ -742,19 +1094,27 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path) -> dict:
         "installRoot": INSTALL_ROOT,
         "readme": (
             "NOT_READY: this ZIP is the v243 boot-resource subset, not a playable "
-            "game. The title ARCs are inactive; no rendering, menu audio, movie "
-            "playback or GPU texture conversion is included."
+            "game. The two title ARCs and the native/title TTX layer are packed as "
+            "a preparation layer only; no title ARC index is active, no texture is "
+            "loaded or drawn, no audio is included and movie playback is unverified."
         ),
+        "contains": contains,
+        "stillMissing": still_missing,
         "notReadyReasons": [
-            ("warning_eng.arc and title_eng.arc remain inactive; only the active "
-             "92-byte nativeNX/sa/NX/root.arc index is present"),
+            ("warning_eng.arc and title_eng.arc stay inactive in the CPU manifest; "
+             "their original bytes and the TTX store are packed, but only the "
+             "92-byte nativeNX/sa/NX/root.arc index is active"),
             ("the CPU members are original CPU bytes; GPU/TEX conversion and "
              "rendering are not implemented"),
             "menu BGM and sound effects are not wired",
             ("the movie catalog/media subtree is offline data only; decoder, "
              "Extractor, A/V output and GXM presentation are pending"),
+            ("the TTX store is not activated: nothing here proves a title texture "
+             "was probed, loaded, sampled or displayed on the device"),
         ],
         "titleArcsActive": False,
+        "titleArcOriginalsIncluded": True,
+        "titleTextureStoreIncluded": title_texture_info is not None,
         "rootArcIndexActive": True,
         "renderingSupported": False,
         "menuAudioSupported": False,
@@ -787,10 +1147,21 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path) -> dict:
                 "matchesOriginalRomfsFirst92Bytes": True,
             },
             "directOriginalFiles": direct_info,
+            "titleArcOriginals": [item["path"] for item in direct_info
+                                  if item["path"].endswith(".arc")],
             "note": (f"MRSC rows may share one content-addressed payload; the "
                      f"{expected_rows} rows reference {len(payloads)} unique "
                      "members, including CPU bytes from inactive title ARCs, "
-                     "but no title ARC index is active."),
+                     "but no title ARC index is active. The two title ARCs are "
+                     "packed verbatim so the original loader can reach their "
+                     "members from the native CPU root on device."),
+        },
+        "nativeTitle": {
+            "textureStore": title_texture_info,
+            "note": ("native/title is a preparation layer for the original "
+                     "rTexture Load seam: the loader probes this device root by "
+                     "exact 80-byte ARC key. It is not an activation record and "
+                     "no GPU load, sample or drawn frame is claimed."),
         },
         "nativeMedia": {
             "catalog": {
@@ -813,13 +1184,17 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path) -> dict:
         },
         "titleArcs": title_arcs,
         "excluded": [
-            ("original ROMFS image and every ROMFS file except the two fixed "
+            ("original ROMFS image and every ROMFS file except the four fixed "
              "direct-read whitelist files"),
             "legacy replacement menu resources",
             "VPK, SELF, VELF, ELF and other program archives",
             ("media manifest/status sidecars, per-clip status sidecars and MP4 "
              "wrappers (catalog.bin and the three clip files are included)"),
             "inactive ARC index sidecars and all non-catalog CPU members",
+            ("all audio: no staging output exists for menu BGM, sound effects or "
+             "title audio, so this package carries zero audio files"),
+            ("the multi-level font_festa_*_HQ font pages, which are not part of "
+             "the TTX store and stay on the original ARC path"),
         ],
         "gameRoot": display_path(game),
         "inputManifests": {
@@ -855,6 +1230,8 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path) -> dict:
         "cpu_rows": expected_rows,
         "cpu_members": len(payloads),
         "title_arcs": title_arcs,
+        "title_textures": (title_texture_info["files"]
+                           if title_texture_info is not None else 0),
         "media_clip": key.decode("ascii"),
     }
 
@@ -1008,6 +1385,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="native-cpu/ store root (default: %(default)s)")
     parser.add_argument("--media", default=str(DEFAULT_MEDIA),
                         help="movie00-media-v2/ media root (default: %(default)s)")
+    parser.add_argument("--title-textures", default=None,
+                        help="optional title TTX store (stage_title_textures.py "
+                             "output); its key set must equal the title ARC TEX "
+                             "census, and it is packed as native/title/")
     parser.add_argument("--out", required=True,
                         help="output ZIP path; must not exist and must be fresh")
     args = parser.parse_args(argv)
@@ -1016,6 +1397,8 @@ def main(argv: list[str] | None = None) -> int:
     generation = Path(args.generation).expanduser().resolve()
     cpu = Path(args.cpu).expanduser().resolve()
     media = Path(args.media).expanduser().resolve()
+    title_textures = (None if args.title_textures is None else
+                      Path(args.title_textures).expanduser().resolve())
     out = Path(args.out).expanduser().resolve()
     partial = out.with_name(out.name + ".partial")
     started = False
@@ -1027,7 +1410,7 @@ def main(argv: list[str] | None = None) -> int:
             refuse(f"refusing to reuse a partial zip: {partial}")
         if not out.parent.is_dir():
             refuse(f"output directory not found: {out.parent}")
-        plan = build_plan(game, generation, cpu, media)
+        plan = build_plan(game, generation, cpu, media, title_textures)
         started = True
         write_bundle(partial, plan)
         zip_size, zip_sha = verify_bundle(partial, plan)
@@ -1036,7 +1419,9 @@ def main(argv: list[str] | None = None) -> int:
               f"{plan['payload_bytes']} payload bytes, {zip_size} ZIP bytes, "
               f"sha256 {zip_sha}, CPU rows {plan['cpu_rows']}, "
               f"CPU unique members {plan['cpu_members']}, "
-              f"media {plan['media_clip']}, status NOT_READY")
+              f"media {plan['media_clip']}, "
+              f"title ARC originals 2, title textures {plan['title_textures']}, "
+              "status NOT_READY")
         return 0
     except PackError as exc:
         eprint(f"pack_v243_boot_resources: {exc.message}")
