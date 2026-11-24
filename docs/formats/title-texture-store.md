@@ -39,7 +39,7 @@ python3 -B tools/mhxx/evidence_run.py --out "$R/evidence/title-textures-new" -- 
 
 **因此的合同（不是可选实现细节）**：native store 只索引 `source_mips == 1` 的成员；三份 HD 与 10 张 `font_festa_*_HQ` 字体页必须**拒绝 native 注入**——不建 low、不写 `rTexture+0xd0`，保留原 `Load`／ARC 路径。要支持多级，只有两条合法路线：离线同时保留**原 offset 表＋原 Tegra span**（含 floor-512 填充）交给原构造，或者另建独立 GXM 接缝并明确它不是原 span。任何情况下都不得把 TTX 的 `source_mips` 冒充 `+0xe4`／`+0xe8`、不得强制 mip0、不得把 GXM-swizzled 字节传给 `0xd09098`。未来的 detour 还必须原样保留 `+0x50` bits8..10 优先级、`+0xd0`、`+0xd4/+0xd8`、`+0xdc/+0xe0`。
 
-**fall-through 已实现（静态，未实机）**：detour 现按该合同闭合原路径语义。`nr_tex_factory`（`src/aot/hle/native_resources.c:1251`）在 probe 失败（该 key 无 TTX 行）或 probe 成功但 `source_mips > 1` 时返回 `NR_TEX_ORIGINAL`（`:1280`／`:1289`，两处都在发布 scope 之前），TEX 分支随即用**调用者原始 `Cpu` 和它自己的原 MtArc stream** 调 `fnhook_call_original(c, 0xdca65c)`（`:1495`）——与 sound 四类 `nr_sound_passes_through`（`:1412`，调用点 `:1508`）同一模式：不建 scope、不关联 binding、不 release、不写 guest，也不代填 `q`／`g`／`+0xe4`／`+0xe8`（选级仍是原 `rTexture::Load` 自己的事）。`source_mips == 1` 的单级已审路径逐字未动，其他 TEX 形状（declared 尺寸、格式码、空尺寸／payload、stream vptr／Size／declared 身份）仍 `R0=0`，其他类型闸门与毒化策略不变。`nr_tex_log_first_pass`（`:1363`）按原因各持独立计数，并在某 key digest 首次放行时限一条 LOG（每原因 16 个 key 的日志预算，超出只计数不再打），“multi-level original path”与“no TTX original path”在日志里可分。于是“拒绝 native 注入”不再等于“该成员取不到”：`title_eng`/`warning_eng` 已 verbatim 部署，原 `Load`／ARC 路径完整可用（审计 `title-arc-support-audit-v1`：`title_eng` 41 条目中 38 有路径，缺的正是 `HD_dl00/01/02_HQ` 三条多级；字体页无 TTX 行同样落到这条路上）。**仍开放**：多级纹理的 GXM 渲染——`title_texture_binding` 只关联单级，多级 low 的采样不在已审范围；以及字体页的运行期内容（上节硬冲突 2）。本轮证据只到静态与链接：`tex-multilevel-passthrough-compile-probe-v1/v2`（严格 ARM 编译 rc0、无告警）、`-archive-v1`（434 对象）、`-production-link-v1`、`-scene64-link-v1`、`-inspect-v1`（两个 ELF 无 strong U，Scene64 诊断 ELF 仍为 `fa2ba849…41d6`，该场景根本不链接 `native_resources`，故逐字节不变），未跑设备。
+**fall-through 已实现（静态，未实机）**：detour 现按该合同闭合原路径语义。`nr_tex_factory`（`src/aot/hle/native_resources.c:1251`）在 probe 失败（该 key 无 TTX 行）或 probe 成功但 `source_mips > 1` 时返回 `NR_TEX_ORIGINAL`（`:1280`／`:1289`，两处都在发布 scope 之前），TEX 分支随即用**调用者原始 `Cpu` 和它自己的原 MtArc stream** 调 `fnhook_call_original(c, 0xdca65c)`（`:1495`）——与 sound 四类 `nr_sound_passes_through`（`:1412`，调用点 `:1508`）同一模式：不建 scope、不关联 binding、不 release、不写 guest，也不代填 `q`／`g`／`+0xe4`／`+0xe8`（选级仍是原 `rTexture::Load` 自己的事）。`source_mips == 1` 的单级已审路径逐字未动，其他 TEX 形状（declared 尺寸、格式码、空尺寸／payload、stream vptr／Size／declared 身份）仍 `R0=0`，其他类型闸门与毒化策略不变。`nr_tex_log_first_pass`（`:1363`）按原因各持独立计数，并在某 key digest 首次放行时限一条 LOG（每原因 16 个 key 的日志预算，超出只计数不再打），“multi-level original path”与“no TTX original path”在日志里可分。于是“拒绝 native 注入”不再等于“该成员取不到”：`title_eng`/`warning_eng` 已 verbatim 部署，原 `Load`／ARC 路径完整可用（审计 `title-arc-support-audit-v1`：`title_eng` 41 条目中 38 有路径，缺的正是 `HD_dl00/01/02_HQ` 三条多级；字体页无 TTX 行同样落到这条路上）。**仍开放**：多级纹理的 GXM 渲染——`title_texture_binding` 只关联单级，多级 low 的采样不在已审范围。字体页运行期内容那条（旧硬冲突 2）的前提已被下节的更正推翻，图集上传链见其后的「字体图集上传链已接」专节。本轮证据只到静态与链接：`tex-multilevel-passthrough-compile-probe-v1/v2`（严格 ARM 编译 rc0、无告警）、`-archive-v1`（434 对象）、`-production-link-v1`、`-scene64-link-v1`、`-inspect-v1`（两个 ELF 无 strong U，Scene64 诊断 ELF 仍为 `fa2ba849…41d6`，该场景根本不链接 `native_resources`，故逐字节不变），未跑设备。
 
 历史失败保留：`title-tex-quality-dti-vslot` 把 `0x5e9ce0` 当成质量 vtable，实际指向字符串 `FestaScene`，该结论作废。本文件早先一度把“原 span”写成整个 ARC payload（5,594,112／351,232），已按 `offsets[q+count]-offsets[q]` 纠正为上表的 5,593,600／350,720。
 
@@ -56,9 +56,29 @@ python3 -B tools/mhxx/evidence_run.py --out "$R/evidence/title-textures-new" -- 
 **两个硬冲突（未解决前不得开启多级注入）**：
 
 1. 仅凭 exact key + TTX v2 元数据**定不了**多级参数：`q`／`g`／`count` 来自 BSS `0x2326ad0` 的 `vtbl+0x48/+0x4c`（`0xd51540/0xd51550`、`0xd51710/0xd51718`），只有静态 NULL 时才得 `q=0,g=1,count=mips-1`。运行期若非 NULL，写死 `+0xe8=0`／`count=10` 就是错的。需对 `0x2326ad0` 与 `rTexture+0xe4/+0xe8` 下观察点才能定。
-2. **字体页不是只读预烘页**：`0xd82a7c…0xd82b54` 以 `0xd0a87c` 的 out[0]（即 `low+0x1c4`）为 dst 按 stride 逐行 memcpy（`0xd82ad4/0xd82b0c`），`0xd82bd4` 经 `0xd0ad08 → 0xa6a61c(len=[low+0x14])` 提交。无像素 low 不会崩，但本项目的 AOT NVN 完全忽略这类上传（`src/aot/hle/nvn.c:1853` “no native backend reads that storage”、`nvn.c:3919` 只记 builder 身份不读像素存储），所以这些写入进不了我们的 GXM 链；若页内容最终由这些 blit 决定，静态 TTX v2 会**内容不符（画错，不是崩溃）**。判定方法：在 `0xd82bd4` 断点读 `low+0x1c4`／`[low+0x14]`，去 NVN 布局后与 `resident.arc` 原 payload、TTX v2 分别比 SHA；同法观察 `HD_dl00/01/02` 的 low 是否被 `0xd0a87c` 映射。
+2. ~~**字体页不是只读预烘页**~~ → **前提推翻（按事实重写，见下节）**：本节早先假定 `0xd82a7c…0xd82b54` 的逐行 memcpy 以“该 low 的 `low+0x1c4`”为 dst，因而担心运行期改写 10 张预烘页、使静态 TTX v2 内容不符。逐地址复核的结果是：这段 blit 是**两个 low 之间**的搬运——源是 `font_festa` 页（`[font+0x90]+0xd0` 的页 low），目标是 `rGUIFont` 自建动态图集（`[font+0x78][slot]`），10 张常驻页本身**没有任何运行期写入**。于是“静态页会被 blit 改写”这一条不成立。
 
-另：low 的级数只在 `0xd0811c` 由 count 打进 `low+0x22` bits8..15，而 AOT NVN 既不读 `low+0x22` 也不读像素存储，所以 GXM 的 11 级对原版不可见，也没有指令能比较两者。`+0xe4/+0xe8` 在已核目标区域（GUI 记录 `0xc4fe10/0x742aa0`、消费 `0xdc1fa8/0xdc21bc`、字体页 `0xd82704`、字体绘制 `0xd9488c`、low 构造／析构）均无读取，但 main 内 `ldr [rX,#0xe8]` 约 1101 处（含 pc 相对），静态无法完全排除质量／流式对象。
+### 硬冲突 2 的更正（逐地址复核，父会话已抽查 memcpy 方向）
+
+- `0xd0a87c` 的 out[0] **未必是 `low+0x1c4`**：它是 map 助手返回的 ptr，线性时 `[low+0x1c4]+ip`（`0xd0ab24`），块线性时 `[low+0x18]`（`0xd0acd8`）。把它一律写成 `low+0x1c4` 是错的。
+- `0xd82808` 那次 map 的 out[0] 是**源**不是 dst（页侧 flags=0）；真正被逐行写的是图集侧那次 map（flags=1）的 out[0]。
+- `0xd82bd4` 只到 `nvnMemoryPoolFlushMappedRange(low+0x1c0, [low+0x14])`——cache 维护，**不是上传**；`0xa6a61c` 在那条路上，不代替 texel 上传。
+- 真正的上传在 `0xd82974/0xd82be8` 的 commit → `0xd0ad48 nvnTextureWriteTexels(low+0x3c, low+0x1f8 view, low+0x1fc region{0,0,0,W,H,1})` ＋ `0xd0ad68 nvnTextureFlushTexels`。
+- 页侧 map flags=0 走 `nvnTextureInvalidateTexels` ＋ `nvnTextureReadTexelsStrided`（GPU→CPU 下载）；图集侧 flags=1 走 commit→WriteTexels/FlushTexels。**页只读、动态图集才是写入目标。**
+- 身份链：`0xd08b74/0xd08bb0/0xd08bb4` 写 `low+0x3c = low+0x40`（NVNtexture）且 `low+0x34` = 同一地址，消费侧 `0xdc21bc` 读 `low+0x34` ⇒ 上传面＝采样面。low vptr `0x19914a8`。
+
+旧的判定方法（在 `0xd82bd4` 断点读 `low+0x1c4`／`[low+0x14]` 比 SHA）仍值得跑，但它要证的已经不是“页会不会被改写”，而是“图集 staging 的实际字节”。
+
+### 字体图集上传链已接（静态／链接，未实机）
+
+上列两条 NVN 边在本项目里由协议 no-op 变成真实传输（`src/aot/hle/nvn.c` 的 texel 小节，`nvnTextureWriteTexels` 之前的注释块给出全部地址证据）。守卫与实现的细节见 [title-font-resident.md](title-font-resident.md) 的「图集链已接」一节；本文件只记下推翻旧结论所需的事实。两点与本文件直接相关的补充：
+
+- 页侧下载的尺寸守卫是正面证明而不是猜测：用 `nvn_level_bytes`／`nvn_block_linear_bytes`（`src/aot/hle/nvn.c:1049/1067`）按 low 自身的宽／高／`low+0x22` bits8..15 级数算出的 Tegra block-linear 总长，1024² RGBA8 的 10／11 级正好是上表的 **5,593,600／5,594,112**，256² 的 8／9 级是 **350,720／351,232**，与 `title-tex-multilevel-original-span-v4` 和 ARC payload 两个实测值一一对上；紧排列会是另一个数，所以线性／块线性不会混淆。
+- 本文件旧版引用的 `nvn.c:1853` “no native backend reads that storage”与“texel 入口一律 no-op”已按事实收窄：`0xd82bd4` 那条 cache 维护仍走 `nvnMemoryPoolFlushMappedRange`（注释已改写），而 `0xd0ad48` 的上传在受审情形下是真传输。原调用者 `0xd0ad48` **只传 3 个寄存器**（`low+0x3c, low+0x1f8, low+0x1fc`），故 `nvnTextureWriteTexels` 的第 4 参 `data` 是调用者 r3 的残值，只入日志、永不解引用。
+
+其余情形（非该身份、非 RGBA8、region 非 level0 全幅、尺寸／级数越界、目的 span 或 stride 不可用）仍是 no-op，各带独立计数与原因，不假成功；once-per-name 日志语义不变。硬冲突 1（`q`／`g`／`count` 来自 BSS `0x2326ad0`）仍未解决，多级注入依旧不得开启。证据：`build/native-title-v243/evidence/font-atlas-chain-{compile-probe,archive,production-link,scene64-link,inspect}-v1..v3`（同一管道的三次运行，`-v3` 与当前工作树一致；严格 ARM 编译 rc0 无告警、435 对象、双链接 rc0、两个 ELF 无 strong U，Scene64 诊断 ELF 仍 `fa2ba849…41d6`），未跑设备。
+
+另：low 的级数只在 `0xd0811c` 由 count 打进 `low+0x22` bits8..15。原版仍然不读 `low+0x22` 去做采样，所以 GXM 的 11 级对原版不可见，也没有原版指令能比较两者；本项目的 AOT NVN 现在会在受审的字体形状下读 `low+0x22`（下载校验总长、上传要求 `count==1`）与该 low 的像素存储，但那是 `src/aot/hle/nvn.c` 的 texel 小节的守卫，不是原版的读取行为，两者不得互推。`+0xe4/+0xe8` 在已核目标区域（GUI 记录 `0xc4fe10/0x742aa0`、消费 `0xdc1fa8/0xdc21bc`、字体页 `0xd82704`、字体绘制 `0xd9488c`、low 构造／析构）均无读取，但 main 内 `ldr [rX,#0xe8]` 约 1101 处（含 pc 相对），静态无法完全排除质量／流式对象。
 
 证据：`build/native-title-v243/evidence/{title-tex-quality-slot-parent-verify-v2,title-tex-multilevel-original-span-v4,title-tex-load-quality-branch-exact,title-tex-original-ctor-review}/`（`…-span-v1/v2/v3` 与 `…-verify-v1` 是本轮失败的归档路径／引号／前缀错误，原样保留）。
 

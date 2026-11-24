@@ -69,6 +69,7 @@
 #include "hle.h"
 #include "title_glyph_capture.h"
 #include "title_gui_capture.h"
+#include "../../platform/vita/title_font_atlas.h"
 
 // NVN sampler value state (64 bytes): 8 u32 (min/mag/wrap[3]/compare mode/compare func/reduction), 4 float
 // (lod min/max/bias/max anisotropy) and 16 raw border bytes.  The bytes are the source's; no enum is rewritten.
@@ -1855,9 +1856,16 @@ HLE_FUNC("nvnMemoryPoolGetFlags", nvn_memory_pool_get_flags) {
 
 // void nvnMemoryPoolFlushMappedRange(const NVNmemoryPool *, ptrdiff_t, size_t): the reference hands the
 // range to backend_pool_written (objects.c:184).  This port has no such backend hook and none is needed:
-// every CPU write to a pool's storage went through the bridge's checked copy into native memory, and no
-// native backend reads that storage in this build, so there is no CP15 cache line this call could maintain.
-// The honest port is the accepted no-op the reference's null backend itself uses (backend_null.c:16).
+// every CPU write to a pool's storage went through the bridge's checked copy into native memory, and there
+// is no CP15 cache line this call could maintain.  The honest port is the accepted no-op the reference's
+// null backend itself uses (backend_null.c:16).
+//
+// The font blit reaches this entry point at 0xd82bd4 with (low+0x1c0, [low+0x14]) -- the CPU span the map
+// helper handed out, whole -- and that call is cache maintenance only, never an upload (see the texel
+// section at nvnTextureWriteTexels: the upload is 0xd0ad48).  One sentence of this comment used to claim
+// no native backend reads a pool's storage in this build; that was true when every texel transfer was a
+// protocol no-op.  A reviewed atlas upload now reads the low's span, which lives in this pool (low+0x1c0),
+// so the claim is scoped to what it always proved: this call itself has no cache work to do.
 HLE_FUNC("nvnMemoryPoolFlushMappedRange", nvn_memory_pool_flush_mapped_range) {
     uint32_t guest = ARG(0), offset = ARG(1), size = ARG(2);
     NvnPool *p = guest ? pool_of(LD32(guest)) : NULL;
@@ -4198,33 +4206,368 @@ HLE_FUNC("nvnTextureFinalize", nvn_texture_finalize) {
     RET(0u);
 }
 
+// ---- the original font-page blit: real texel transfer in the reviewed shape -----------------------------
+// The paging state machine 0xd82704 (caller LR 0xda1e14) copies one resident font_festa page into the
+// dynamic atlas rGUIFont builds for itself ([font+0x78][slot], built by 0xd0804c(0x210,0x10) plus 0xd09098
+// with count = 1 / src = 0 -- the same pixel-less single-level low ABI this project's TTX seam uses).  The
+// two NVN edges of that blit are the map helper 0xd0a87c (level = idx % mips, layer = idx / mips, and both
+// call sites here use idx = 0, so level 0 / layer 0; it returns {ptr, pitch, bytes} with ptr = [low+0x1c4]
+// + ip for a linear map at 0xd0ab24 and [low+0x18] otherwise at 0xd0acd8, and a per-texel pitch at
+// 0xd0ab54):
+//   * page side, map flags = 0: nvnTextureInvalidateTexels then nvnTextureReadTexelsStrided -- a GPU -> CPU
+//     download OUT of the page's storage, which is the original Tegra block-linear span the ARC payload
+//     carried (the multi-level fall-through kept it verbatim, 68a4756).  The ten resident pages themselves
+//     get no run-time write at all: the atlas is the only destination.
+//   * atlas side, map flags = 1: commit (0xd82974 / 0xd82be8) -> 0xd0ad48 nvnTextureWriteTexels(low+0x3c,
+//     low+0x1f8, low+0x1fc {0,0,0,W,H,1}) and 0xd0ad68 nvnTextureFlushTexels.  0xd82bd4 by contrast reaches
+//     only nvnMemoryPoolFlushMappedRange(low+0x1c0, [low+0x14]): cache maintenance, not an upload.
+//   * identity: 0xd08b74 / 0xd08bb0 / 0xd08bb4 write low+0x3c = low+0x40 (the NVNtexture the game passes)
+//     and low+0x34 = that same address, and the consumer 0xdc21bc reads low+0x34 -- so the surface uploaded
+//     here is the surface sampled, and both words are checked below.
+// Everything outside that shape stays the protocol no-op it was, with its own counter and its own reason.
+#define NVN_FONT_LOW_VPTR 0x19914A8u  // the original low record's vptr (the same value title_gui_capture.c
+                                      // TGC_LOW_VPTR and native_resources.c NR_LOW_VPTR prove live)
+#define NVN_LOW_TEX_OFFSET 0x40u      // the NVNtexture the game passes is low + 0x40
+#define NVN_LOW_V_SIZE 0x14u          // bytes of the CPU copy the original factory filled
+#define NVN_LOW_V_STORE 0x18u         // storage base (block-linear for a page; 0 when unused)
+#define NVN_LOW_V_WIDTH 0x1Eu         // u16
+#define NVN_LOW_V_HEIGHT 0x20u        // bits 0..13
+#define NVN_LOW_V_MIPS 0x22u          // bits 8..15, packed by 0xd0811c from the ctor's count
+#define NVN_LOW_V_OWNER 0x34u         // sampled surface id (0xd08bb0 / 0xd08bb4)
+#define NVN_LOW_V_TEX 0x3Cu           // NVNtexture id word, == low + 0x40 (0xd08b74)
+#define NVN_LOW_V_FORMAT 0x28u        // the low/TEX format code, not the NVNformat enum
+#define NVN_LOW_V_CPU 0x1C4u          // CPU-side span base (0xd0ab24's linear case)
+#define NVN_LOW_FIELDS 0x1C8u         // one past NVN_LOW_V_CPU: the whole range read here
+#define NVN_LOW_FORMAT_RGBA8 0x7u     // native_resources.c NR_TEX_LOW_FORMAT_RGBA8 (BC1 0x13, BC3 0x17)
+
+// The resident pages are 1024x1024 RGBA8 (docs/formats/title-font-resident.md).  A larger or raggeder shape
+// is refused instead of guessed, because the download below walks whole GOB rows of 64 bytes.
+#define NVN_TEXEL_MAX_DIM 1024u
+#define NVN_TEXEL_ROW_BYTES (NVN_TEXEL_MAX_DIM * 4u)
+#define NVN_TEXEL_BAND_ROWS 8u  // one GOB is 64 bytes by 8 rows
+#define NVN_GOB_BYTES 512u
+#define NVN_GOB_ROW_BYTES 64u
+#define NVN_GOB_SECTORS 4u
+#define NVN_GOB_SECTOR_BYTES 16u
+
+// The 32-entry 16-byte sector order inside a GOB row: tools/mhxx/tex_blocklinear.py SWIZZLE_TABLE (the
+// NVIDIA table yuzu/suyu use in block_linear_unswizzle_2d.comp), the table that module's block_offset()
+// indexes the same way -- row inside the GOB times 4 plus the 16-byte column inside the 64-byte GOB row,
+// giving which sector of the GOB holds that piece.
+static const uint8_t g_gob_sector[32] = {
+    0,  2,  16, 18, 1,  3,  17, 19, 4,  6,  20, 22, 5,  7,  21, 23,
+    8,  10, 24, 26, 9,  11, 25, 27, 12, 14, 28, 30, 13, 15, 29, 31,
+};
+
+typedef enum {
+    TEXEL_OK = 0,
+    TEXEL_REF_IDENTITY,  // not a low at texture - 0x40, wrong vptr, or +0x34 / +0x3c disagree
+    TEXEL_REF_FORMAT,    // the low's format code is not RGBA8
+    TEXEL_REF_REGION,    // the region is not level 0 of this texture's own full extent
+    TEXEL_REF_LAYOUT,    // dimensions, mip count or span outside the layout this decodes
+    TEXEL_REF_DST,       // destination span or row stride unusable
+    TEXEL_REF_IO,        // a bridge copy failed partway (bytes already copied stay copied)
+    TEXEL_REF_COUNT
+} TexelRefusal;
+
+static const char *const g_texel_refusal[TEXEL_REF_COUNT] = {
+    "ok",
+    "not the reviewed low identity",
+    "the low's format is not RGBA8",
+    "the region is not level 0 of the full extent",
+    "dimensions / mip count / span outside the proved layout",
+    "destination span or row stride unusable",
+    "a bridge copy failed partway",
+};
+
+// One counter per reason, exact; only the first eight lines per reason are written.  The once-per-name
+// argument line of each entry point is kept, so the file's logging policy is unchanged and a real transfer
+// adds its own capped line rather than replacing anything.
+static uint32_t g_texel_refused[TEXEL_REF_COUNT];
+static uint32_t g_texel_downloads;      // pages really decoded into the caller's staging
+static uint32_t g_texel_uploads;        // atlases really published to GXM
+static uint32_t g_texel_upload_refused; // reviewed atlases the GXM side refused
+static uint8_t g_texel_band[NVN_TEXEL_BAND_ROWS * NVN_TEXEL_ROW_BYTES];
+static uint8_t g_texel_gob[NVN_GOB_BYTES];
+// The band and the GOB scratch are one static each.  The guest renderer thread is the only caller, but the
+// lock says so instead of assuming it (the style of the queue submit lock above).
+static pthread_mutex_t g_texel_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+static void texel_lock(void) {
+    int rc = pthread_mutex_lock(&g_texel_mutex);
+    if (rc != 0) FATAL("nvn texel mutex lock failed (%d)\n", rc);
+}
+
+static void texel_unlock(void) {
+    int rc = pthread_mutex_unlock(&g_texel_mutex);
+    if (rc != 0) FATAL("nvn texel mutex unlock failed (%d)\n", rc);
+}
+
+// The reason a texture stayed a protocol no-op: an exact counter per reason, the first eight lines per
+// reason written.  The once-per-name argument line the entry point keeps is separate, so nothing that was
+// logged before is lost.
+static void texel_note(const char *name, uint32_t texture_guest, TexelRefusal why) {
+    if (why == TEXEL_OK || why >= TEXEL_REF_COUNT) return;
+    if (spend(&g_texel_refused[why], 8u))
+        LOG("[nvn] %s(%08x): no texel transfer, %s\n", name, (unsigned)texture_guest,
+            g_texel_refusal[why]);
+}
+
+// The storage rule of the reviewed shape: the map helper's own choice -- [low+0x18] when it is set and
+// [low+0x1c4] otherwise (0xd0acd8 / 0xd0ab24) -- plus the byte count this build may read from it.
+typedef enum {
+    TEXEL_STORE_PAGE = 0,  // the resident page: the span must BE the whole block-linear chain
+    TEXEL_STORE_ATLAS = 1  // the dynamic atlas: a linear span at least one tight level 0 long
+} TexelStorageKind;
+
+typedef struct {
+    uint32_t low;
+    uint32_t storage;
+    uint32_t size;
+    uint32_t width, height, mips;
+    uint64_t level0;  // block-linear level-0 bytes, from the geom below
+    NvnTexGeom geom;
+} TexelSource;
+
+// Prove the reviewed shape from the low's own fields.  Every byte is span-checked before it is read and
+// nothing is invented: a refusal names its reason and the caller keeps the counted protocol no-op.
+static TexelRefusal texel_reviewed_source(uint32_t texture_guest, const int32_t *region,
+                                          bool region_ok, TexelStorageKind kind, TexelSource *s) {
+    uint64_t tight;
+
+    memset(s, 0, sizeof *s);
+    if (texture_guest < NVN_LOW_TEX_OFFSET) return TEXEL_REF_IDENTITY;
+    s->low = texture_guest - NVN_LOW_TEX_OFFSET;
+    if (!guest_span(s->low, NVN_LOW_FIELDS, MHGU_AOT_PERM_R)) return TEXEL_REF_IDENTITY;
+    if (LD32(s->low) != NVN_FONT_LOW_VPTR) return TEXEL_REF_IDENTITY;
+    if (LD32(s->low + NVN_LOW_V_TEX) != texture_guest) return TEXEL_REF_IDENTITY;
+    if (LD32(s->low + NVN_LOW_V_OWNER) != texture_guest) return TEXEL_REF_IDENTITY;
+    if (LD32(s->low + NVN_LOW_V_FORMAT) != NVN_LOW_FORMAT_RGBA8) return TEXEL_REF_FORMAT;
+    s->width = LD16(s->low + NVN_LOW_V_WIDTH);
+    s->height = LD32(s->low + NVN_LOW_V_HEIGHT) & 0x3FFFu;
+    s->mips = (LD32(s->low + NVN_LOW_V_MIPS) >> 8) & 0xFFu;
+    if (s->width == 0u || s->height == 0u || s->mips < 1u) return TEXEL_REF_LAYOUT;
+    if (s->width > NVN_TEXEL_MAX_DIM || s->height > NVN_TEXEL_MAX_DIM) return TEXEL_REF_LAYOUT;
+    // 64 divides the row: the GOB walk below tiles a row with whole 64-byte chunks.
+    if ((s->width % (NVN_GOB_SECTORS * NVN_GOB_SECTOR_BYTES)) != 0u) return TEXEL_REF_LAYOUT;
+    // The atlas low is a single-level object (0xd09098 received count = 1); a page carries its chain.
+    if (kind == TEXEL_STORE_ATLAS && s->mips != 1u) return TEXEL_REF_LAYOUT;
+    if (!region_ok || region == NULL) return TEXEL_REF_REGION;
+    if (region[0] != 0 || region[1] != 0 || region[2] != 0 || region[5] != 1 ||
+        region[3] != (int32_t)s->width || region[4] != (int32_t)s->height)
+        return TEXEL_REF_REGION;
+    // RGBA8 in the low's code space is a 1x1-texel block of 4 bytes -- the g_formats RGBA8 shape above
+    // ([0x25]..[0x28]), NOT format id 0x7, which in the NVNenum is R16.  The geometry is therefore built by
+    // hand and then run through the Tegra arithmetic this file already had, unchanged.
+    s->geom.width = s->width;
+    s->geom.height = s->height;
+    s->geom.depth = 1u;
+    s->geom.layers = 1u;
+    s->geom.levels = s->mips;
+    s->geom.bpb = 4u;
+    s->geom.bw = 1u;
+    s->geom.bh = 1u;
+    s->geom.bh_log2 = nvn_gob_height_log2(nvn_div_up(s->height, s->geom.bh));
+    s->geom.bd_log2 = 0u;
+    s->level0 = nvn_level_bytes(&s->geom, 0u);
+    tight = (uint64_t)s->width * (uint64_t)s->height * 4u;
+    s->size = LD32(s->low + NVN_LOW_V_SIZE);
+    if (kind == TEXEL_STORE_PAGE) {
+        // The span the original factory filled must be EXACTLY the block-linear total of this
+        // (width, height, mips) chain, with mips read from this same low -- the count 0xd0811c packed and
+        // the count 0xd08a5c sized, so they agree by construction and this equality cross-checks the
+        // LAYOUT rather than the game's bookkeeping: a linear span would hold the tight sum instead.  For
+        // a 1024x1024 RGBA8 page the total is 5,593,600 at 10 levels and 5,594,112 at 11, the two figures
+        // docs/formats/title-texture-store.md measured as the original span and as the ARC payload (the
+        // static-NULL quality slot makes the constructed count mips - 1).
+        if ((uint64_t)s->size != nvn_block_linear_bytes(&s->geom)) return TEXEL_REF_LAYOUT;
+        if (s->level0 > (uint64_t)s->size) return TEXEL_REF_LAYOUT;
+    } else if ((uint64_t)s->size < tight) {
+        return TEXEL_REF_LAYOUT;
+    }
+    s->storage = LD32(s->low + NVN_LOW_V_STORE);
+    if (s->storage == 0u) s->storage = LD32(s->low + NVN_LOW_V_CPU);
+    if (s->storage == 0u) return TEXEL_REF_LAYOUT;
+    if (s->level0 > (uint64_t)UINT32_MAX || tight > (uint64_t)UINT32_MAX) return TEXEL_REF_LAYOUT;
+    if (!guest_span(s->storage, kind == TEXEL_STORE_PAGE ? (uint32_t)s->level0 : (uint32_t)tight,
+                    MHGU_AOT_PERM_R))
+        return TEXEL_REF_LAYOUT;
+    return TEXEL_OK;
+}
+
+// The destination rule: the caller's own staging, `stride` bytes per row (ARG(4) of the Strided form, or
+// the tight width * 4 the plain form implies, which is the pitch 0xd0ab54 computes for an uncompressed
+// format), must be writable as far as the last row it will receive.
+static bool texel_destination_ok(uint32_t data_guest, uint32_t stride, uint32_t width,
+                                 uint32_t height) {
+    uint64_t need;
+
+    if (data_guest == 0u || (uint64_t)stride < (uint64_t)width * 4u) return false;
+    need = (uint64_t)stride * (uint64_t)(height - 1u) + (uint64_t)width * 4u;
+    if (need > (uint64_t)UINT32_MAX) return false;
+    return guest_span(data_guest, (uint32_t)need, MHGU_AOT_PERM_W);
+}
+
+// Decode one level-0 Tegra block-linear image into the caller's linear staging.  Each GOB (64 bytes by 8
+// rows) is read once, and its four 16-byte sectors per row are placed into a band of up to 8 destination
+// rows that is then written with one checked copy per row.  The rank/sector arithmetic is
+// tools/mhxx/tex_blocklinear.py block_offset() (lines 103..121) at 16-byte granularity with the RGBA8
+// 1x1-texel block -- gx = byte column / 64, gy = row / 8, ly = row % 8,
+//   rank = ((gy >> bh) * gob_cols + gx) * (1 << bh) + (gy & ((1 << bh) - 1)),
+//   byte = rank * 512 + sector[ly * 4 + (byte column % 64) / 16] * 16 + (byte column & 15) --
+// and `bh` is the SAME level-0 block height nvn_level_bytes() uses for this level (its shrink loop at the
+// top of that function, copied below), so the bytes this walks are exactly the bytes whose total the guard
+// above compared with [low+0x14].  For a power-of-two block count that is also tex_blocklinear.py
+// _gob_height(); the two differ only when the block count is not a power of two, and the 64-byte row rule
+// above already refuses the widths where that could matter.
+static TexelRefusal texel_page_download(const TexelSource *s, uint32_t data_guest, uint32_t stride) {
+    uint32_t gob_rows = nvn_div_up(s->height, NVN_TEXEL_BAND_ROWS);
+    uint32_t gob_cols = (s->width * 4u) / NVN_GOB_ROW_BYTES;  // exact: width % 64 == 0 was required
+    uint32_t bh = s->geom.bh_log2;
+    uint32_t gy, gx, ly, sc;
+
+    while (bh > 0u && (8u << (bh - 1u)) >= s->height) bh--;  // nvn_level_bytes()'s level-0 shrink
+    for (gy = 0u; gy < gob_rows; gy++) {
+        memset(g_texel_band, 0, sizeof g_texel_band);
+        for (gx = 0u; gx < gob_cols; gx++) {
+            uint64_t rank = ((((uint64_t)gy >> bh) * (uint64_t)gob_cols) + (uint64_t)gx) *
+                                (1ull << bh) +
+                            ((uint64_t)gy & ((1ull << bh) - 1ull));
+            uint64_t goff = rank * (uint64_t)NVN_GOB_BYTES;
+
+            if (goff + (uint64_t)NVN_GOB_BYTES > (uint64_t)s->size) return TEXEL_REF_LAYOUT;
+            if (mhgu_aot_read(s->storage + (uint32_t)goff, NVN_GOB_BYTES, g_texel_gob).status !=
+                MHGU_AOT_OK)
+                return TEXEL_REF_IO;
+            for (ly = 0u; ly < NVN_TEXEL_BAND_ROWS; ly++) {
+                if ((uint64_t)gy * NVN_TEXEL_BAND_ROWS + (uint64_t)ly >= (uint64_t)s->height) break;
+                for (sc = 0u; sc < NVN_GOB_SECTORS; sc++)
+                    memcpy(&g_texel_band[(uint32_t)ly * NVN_TEXEL_ROW_BYTES +
+                                         gx * NVN_GOB_ROW_BYTES + sc * NVN_GOB_SECTOR_BYTES],
+                           &g_texel_gob[(uint32_t)g_gob_sector[ly * NVN_GOB_SECTORS + sc] *
+                                        NVN_GOB_SECTOR_BYTES],
+                           NVN_GOB_SECTOR_BYTES);
+            }
+        }
+        for (ly = 0u; ly < NVN_TEXEL_BAND_ROWS; ly++) {
+            uint64_t y = (uint64_t)gy * NVN_TEXEL_BAND_ROWS + (uint64_t)ly;
+
+            if (y >= (uint64_t)s->height) break;
+            if (mhgu_aot_write(data_guest + (uint32_t)(y * (uint64_t)stride), s->width * 4u,
+                               &g_texel_band[(uint32_t)ly * NVN_TEXEL_ROW_BYTES]).status != MHGU_AOT_OK)
+                return TEXEL_REF_IO;
+        }
+    }
+    return TEXEL_OK;
+}
+
+// The atlas module's guest window: one row at a time, one checked copy each.  That module never touches
+// guest memory itself, so the bridge stays this file's business.
+static bool texel_atlas_row(uint32_t guest, void *dst, uint32_t bytes) {
+    return mhgu_aot_read(guest, bytes, dst).status == MHGU_AOT_OK;
+}
+
+static const TitleFontAtlasIo g_texel_io = { texel_atlas_row };
+
+// The shared body of the two read entry points.  TEXEL_OK means every destination row was written; any
+// TEXEL_REF_* means this build claimed nothing -- except TEXEL_REF_IO, whose honest meaning is the bridge's
+// own bytes_completed rule: rows already copied stay copied and no transfer is reported.
+static TexelRefusal texel_read_texels(const int32_t *region, bool region_ok, uint32_t texture_guest,
+                                      uint32_t data_guest, uint32_t stride, bool tight_stride,
+                                      TexelSource *s) {
+    TexelRefusal why = texel_reviewed_source(texture_guest, region, region_ok, TEXEL_STORE_PAGE, s);
+
+    if (why != TEXEL_OK) return why;
+    if (tight_stride) stride = s->width * 4u;
+    if (!texel_destination_ok(data_guest, stride, s->width, s->height)) return TEXEL_REF_DST;
+    texel_lock();
+    why = texel_page_download(s, data_guest, stride);
+    if (why == TEXEL_OK) g_texel_downloads++;
+    texel_unlock();
+    return why;
+}
+
+// The transfer line for both read entry points: the geometry that moved, capped the same way the anomaly
+// lines are (the first four, then every 64th).
+static void texel_report_download(const char *name, uint32_t texture_guest, const TexelSource *s,
+                                  uint32_t stride) {
+    if (g_texel_downloads <= 4u || (g_texel_downloads & 63u) == 0u)
+        LOG("[nvn] %s(%08x): font page low %08x decoded %ux%u RGBA8 block-linear -> linear, "
+            "stride %u (%u download(s))\n", name, (unsigned)texture_guest, (unsigned)s->low,
+            (unsigned)s->width, (unsigned)s->height, (unsigned)stride, (unsigned)g_texel_downloads);
+}
+
+// The upload edge.  The atlas bytes, the GXM descriptor and the guest_low -> binding record live in
+// src/platform/vita/title_font_atlas.h; the binding is registered before this returns, which is what the
+// original order needs (the font update pass runs before the glyph draws that read low+0x34).
+static TexelRefusal texel_write_texels(const int32_t *region, bool region_ok, uint32_t texture_guest,
+                                       TexelSource *s, TitleFontAtlasResult *out) {
+    TexelRefusal why = texel_reviewed_source(texture_guest, region, region_ok, TEXEL_STORE_ATLAS, s);
+
+    out->status = TITLE_FONT_ATLAS_OK;
+    out->native_error = 0;
+    if (why != TEXEL_OK) return why;
+    texel_lock();
+    *out = title_font_atlas_publish(s->low, s->width, s->height, s->storage,
+                                    (uint32_t)((uint64_t)s->width * 4u * (uint64_t)s->height),
+                                    &g_texel_io, NULL);
+    if (out->status == TITLE_FONT_ATLAS_OK) g_texel_uploads++;
+    else g_texel_upload_refused++;
+    texel_unlock();
+    return TEXEL_OK;
+}
+
 // void nvnTextureWriteTexels(NVNtexture *, const NVNtextureView *, const NVNtextureRegion *, const void *):
-// the original entry point is (texture, view, region, data), region an int32[6] {x,y,z,w,h,d} and data a linear
-// source.  This build performs no texel transfer: the texture word and the region span are read for the log and
-// the call returns.  No staging copy, no budget and no guest block-linear write exists here.
+// the reference's entry point is (texture, view, region, data), region an int32[6] {x,y,z,w,h,d} and data a
+// linear source (objects.c:414).  The original caller here is the commit helper 0xd0ad48, which passes only
+// THREE registers -- (low+0x3c, low+0x1f8, low+0x1fc) -- because its source is the texture's own CPU span,
+// so the fourth word this build logs is whatever the caller's r3 happened to hold and carries no meaning:
+// it is logged for the record and never dereferenced.  For the reviewed atlas shape this call is a real
+// upload (texel_write_texels); every other texture keeps the protocol no-op below.
 HLE_FUNC("nvnTextureWriteTexels", nvn_texture_write_texels) {
     uint32_t texture_guest = ARG(0), view_guest = ARG(1), region_guest = ARG(2), data_guest = ARG(3);
     uint32_t texture_handle = 0u;
     int32_t region[6];
     bool region_ok = false;
     bool first = NVN_ONCE();
+    TexelSource s;
+    TitleFontAtlasResult upload;
+    TexelRefusal why;
 
     tally(FAM_TEXTURE);
     (void)guest_u32(texture_guest, &texture_handle);
     if (region_guest != 0u && guest_span(region_guest, 24u, MHGU_AOT_PERM_R))
         region_ok = mhgu_aot_read(region_guest, 24u, region).status == MHGU_AOT_OK;
+    why = texel_write_texels(region, region_ok, texture_guest, &s, &upload);
+    if (why == TEXEL_OK) {
+        if (upload.status == TITLE_FONT_ATLAS_OK) {
+            if (g_texel_uploads <= 4u || (g_texel_uploads & 63u) == 0u)
+                LOG("[nvn] nvnTextureWriteTexels(%08x, region %08x [%s]): font atlas low %08x %ux%u RGBA8 "
+                    "-> GXM swizzled CDRAM, binding registered (%u upload(s))\n",
+                    (unsigned)texture_guest, (unsigned)region_guest, region_ok ? "readable" : "not read",
+                    (unsigned)s.low, (unsigned)s.width, (unsigned)s.height, (unsigned)g_texel_uploads);
+        } else if (spend(&g_texel_upload_refused, 8u)) {
+            LOG("[nvn] nvnTextureWriteTexels(%08x): atlas refused, status %d native %08x: %s\n",
+                (unsigned)texture_guest, (int)upload.status, (unsigned)upload.native_error,
+                title_font_atlas_last_error());
+        }
+        RET(0u);
+        return;
+    }
+    texel_note("nvnTextureWriteTexels", texture_guest, why);
     if (first)
-        LOG("[nvn] nvnTextureWriteTexels(%08x, view %08x, region %08x [%s], data %08x): this build performs no "
-            "texel transfer; protocol no-op (texture %08x)\n", (unsigned)texture_guest, (unsigned)view_guest,
-            (unsigned)region_guest, region_ok ? "readable" : "not read", (unsigned)data_guest,
-            (unsigned)texture_handle);
+        LOG("[nvn] nvnTextureWriteTexels(%08x, view %08x, region %08x [%s], data %08x): this build performs "
+            "no texel transfer for a texture that is not the reviewed font atlas; protocol no-op "
+            "(texture %08x)\n", (unsigned)texture_guest, (unsigned)view_guest, (unsigned)region_guest,
+            region_ok ? "readable" : "not read", (unsigned)data_guest, (unsigned)texture_handle);
     RET(0u);
 }
 
 
 // void nvnTextureWriteTexelsStrided(NVNtexture *, const NVNtextureView *, const NVNtextureRegion *,
 // const void *, ptrdiff_t rowStride): the reference logs 'not implemented' and returns (objects.c:419).  This
-// build reads the arguments and returns: no texel transfer, no staging copy and no partial publish.
+// build reads the arguments and returns: no texel transfer, no staging copy and no partial publish.  The
+// original blit never calls it -- the atlas commit reaches 0xd0ad48, the plain form above.
 HLE_FUNC("nvnTextureWriteTexelsStrided", nvn_texture_write_texels_strided) {
     uint32_t texture_guest = ARG(0), view_guest = ARG(1), region_guest = ARG(2), data_guest = ARG(3);
     uint32_t row_stride = ARG(4), texture_handle = 0u;
@@ -4247,24 +4590,39 @@ HLE_FUNC("nvnTextureWriteTexelsStrided", nvn_texture_write_texels_strided) {
 
 // void nvnTextureReadTexels / nvnTextureReadTexelsStrided(const NVNtexture *, const NVNtextureView *,
 // const NVNtextureRegion *, void *[, ptrdiff_t]): the reference copies out of the guest storage it swizzled
-// into (objects.c:426 read_texels).  This build never wrote that storage, so the entry point reads its
-// arguments, leaves the destination unchanged and returns.
+// into (objects.c:426 read_texels).  This build never swizzled anything, but the original font blit asks
+// for exactly this download: the resident page's own storage is the original Tegra block-linear span and
+// the flags-0 side of the map hands back a linear destination, so for the reviewed shape the entry point
+// decodes that layout into the caller's staging row by row (texel_page_download).  The plain form implies
+// the tight stride width * 4, the pitch 0xd0ab54 computes for an uncompressed format.  Every other texture
+// keeps the protocol no-op, with a counted reason of its own.
 HLE_FUNC("nvnTextureReadTexels", nvn_texture_read_texels) {
     uint32_t texture_guest = ARG(0), view_guest = ARG(1), region_guest = ARG(2), data_guest = ARG(3);
-    uint32_t texture_handle = 0u;
+    uint32_t texture_handle = 0u, stride;
     int32_t region[6];
     bool region_ok = false;
     bool first = NVN_ONCE();
+    TexelSource s;
+    TexelRefusal why;
 
     tally(FAM_TEXTURE);
     (void)guest_u32(texture_guest, &texture_handle);
     if (region_guest != 0u && guest_span(region_guest, 24u, MHGU_AOT_PERM_R))
         region_ok = mhgu_aot_read(region_guest, 24u, region).status == MHGU_AOT_OK;
+    why = texel_read_texels(region, region_ok, texture_guest, data_guest, 0u, true, &s);
+    if (why == TEXEL_OK) {
+        stride = s.width * 4u;  // the plain form's own tight pitch, as the guard required
+        texel_report_download("nvnTextureReadTexels", texture_guest, &s, stride);
+        RET(0u);
+        return;
+    }
+    texel_note("nvnTextureReadTexels", texture_guest, why);
     if (first)
         LOG("[nvn] nvnTextureReadTexels(%08x, view %08x, region %08x [%s], data %08x): this build performs no "
-            "texel transfer and leaves the destination unchanged; protocol no-op (texture %08x)\n",
-            (unsigned)texture_guest, (unsigned)view_guest, (unsigned)region_guest,
-            region_ok ? "readable" : "not read", (unsigned)data_guest, (unsigned)texture_handle);
+            "texel transfer for a texture that is not the reviewed font page and leaves the destination "
+            "unchanged; protocol no-op (texture %08x)\n", (unsigned)texture_guest, (unsigned)view_guest,
+            (unsigned)region_guest, region_ok ? "readable" : "not read", (unsigned)data_guest,
+            (unsigned)texture_handle);
     RET(0u);
 }
 
@@ -4275,17 +4633,26 @@ HLE_FUNC("nvnTextureReadTexelsStrided", nvn_texture_read_texels_strided) {
     int32_t region[6];
     bool region_ok = false;
     bool first = NVN_ONCE();
+    TexelSource s;
+    TexelRefusal why;
 
     tally(FAM_TEXTURE);
     (void)guest_u32(texture_guest, &texture_handle);
     if (region_guest != 0u && guest_span(region_guest, 24u, MHGU_AOT_PERM_R))
         region_ok = mhgu_aot_read(region_guest, 24u, region).status == MHGU_AOT_OK;
+    why = texel_read_texels(region, region_ok, texture_guest, data_guest, out_stride, false, &s);
+    if (why == TEXEL_OK) {
+        texel_report_download("nvnTextureReadTexelsStrided", texture_guest, &s, out_stride);
+        RET(0u);
+        return;
+    }
+    texel_note("nvnTextureReadTexelsStrided", texture_guest, why);
     if (first)
         LOG("[nvn] nvnTextureReadTexelsStrided(%08x, view %08x, region %08x [%s], data %08x, stride %u): this "
-            "build performs no texel transfer and leaves the destination unchanged; protocol no-op (texture "
-            "%08x)\n", (unsigned)texture_guest, (unsigned)view_guest, (unsigned)region_guest,
-            region_ok ? "readable" : "not read", (unsigned)data_guest, (unsigned)out_stride,
-            (unsigned)texture_handle);
+            "build performs no texel transfer for a texture that is not the reviewed font page and leaves "
+            "the destination unchanged; protocol no-op (texture %08x)\n", (unsigned)texture_guest,
+            (unsigned)view_guest, (unsigned)region_guest, region_ok ? "readable" : "not read",
+            (unsigned)data_guest, (unsigned)out_stride, (unsigned)texture_handle);
     RET(0u);
 }
 

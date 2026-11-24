@@ -51,6 +51,7 @@
 
 #include "../../platform/vita/title_frame.h"
 #include "../../platform/vita/title_frame_gxp.h"
+#include "../../platform/vita/title_font_atlas.h"
 #include "../../platform/vita/title_gui_2d_gxp.h"
 
 #include "aot_memory.h"
@@ -560,6 +561,22 @@ static void tmp_build_vertices(const float xyuv[16], TitleFrameVertex out[4]) {
     }
 }
 
+/* The font-atlas side of this unit's frame-finish contract.  title_font_atlas owns
+ * the dynamic atlas generations the original paging blit uploads; a superseded one
+ * may only be unmapped/freed after the real sceGxmFinish, which is exactly when
+ * title_frame_end returned OK, so this unit passes the same gpu_quiesced it passes
+ * to title_gui_present.  It is called outside g_tmp_lock (the atlas has its own
+ * lock and the caller must not hold the frame lock over it).  A refusal keeps the
+ * block and is reported with the real rc; nothing here retries, evicts or guesses. */
+static void tmp_font_atlas_collect(bool gpu_quiesced) {
+    TitleFontAtlasResult result = title_font_atlas_collect(gpu_quiesced);
+
+    if (result.status != TITLE_FONT_ATLAS_OK)
+        LOG("[title_movie_present] font atlas collect refused status=%d native_error=0x%08x; "
+            "the retired generation is retained\n", (int)result.status,
+            (unsigned)result.native_error);
+}
+
 /* Drop a GUI frame this unit will not draw.  Called outside g_tmp_lock because
  * the GUI module takes the texture-binding mutex itself.  gpu_quiesced is only
  * true when no begun frame's GPU work can still be unfinished. */
@@ -570,6 +587,10 @@ static void tmp_gui_drop_after_lock(bool gpu_quiesced, const char *why) {
             "title_gui_present last_error=\"%s\"\n",
             why, (unsigned)g_tmp_gui_dropped, title_gui_present_last_error());
     title_gui_present_drop(gpu_quiesced);
+    /* Same finish rule, second table: a superseded font-atlas generation is freed
+     * here and nowhere else, and only when this unit can really claim the GPU is
+     * quiesced.  With nothing quiesced title_font_atlas_collect frees nothing. */
+    tmp_font_atlas_collect(gpu_quiesced);
 }
 
 /* Called only after the original present returned, on its thread.  This stays
@@ -787,6 +808,7 @@ static void tmp_present_after_original(void) {
      * begin/end/draw refusal keeps the GPU un-quiesced, so the leases are not
      * treated as finished. */
     title_gui_present_frame_done(quiesced);
+    tmp_font_atlas_collect(quiesced);
     if (!quiesced) {
         if (frame_closed && result.status == TITLE_FRAME_OK)
             LOG("[title_movie_present] title_frame scene closed by a refused draw; "
