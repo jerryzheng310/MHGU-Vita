@@ -164,12 +164,51 @@ typedef enum TgpRefusal {
     TGP_REFUSE_QUEUE_IDENTITY, /* a new queue_begin arrived for an emitted, not yet done frame */
     TGP_DROP_QUEUE_REPLACED,   /* whole undrawn frame dropped when queue_begin changed */
     TGP_REFUSE_FRAME_PREPARE,  /* frame prepare owner refused or is not installed: the whole frame never opens */
+    /* Glyph (TGPUParticle) entries have their own reasons.  None of them changes a 2D verdict,
+     * none of them degrades the frame, and only TGP_REFUSE_GLYPH_DRAW can make
+     * title_gui_present_draw_failed() true, because only a real title_frame refusal closes a
+     * scene. */
+    TGP_REFUSE_GLYPH_STATE,    /* live recording state outside a clean recording */
+    TGP_REFUSE_GLYPH_RT,       /* render-target + acquired-window receipt */
+    TGP_REFUSE_GLYPH_CLIP,     /* viewport or scissor is not the full render target */
+    TGP_REFUSE_GLYPH_COLOR,    /* ColorState logic op / alpha test / channel mask */
+    TGP_REFUSE_GLYPH_BLEND,    /* blend record is not the proven preset */
+    TGP_REFUSE_GLYPH_DEPTH,    /* depth-stencil or polygon bytes outside the proven predicate */
+    TGP_REFUSE_GLYPH_TEXTURE,  /* the consumed atlas binding or its descriptor */
+    TGP_REFUSE_GLYPH_SAMPLER,  /* sampler value state outside the proven set */
+    TGP_REFUSE_GLYPH_GUEST,    /* a copy of the bytes this draw consumed failed */
+    TGP_REFUSE_GLYPH_GEOMETRY, /* index run is not 0xffff-separated quads, or a vertex is off-span */
+    TGP_REFUSE_GLYPH_STAGING,  /* this frame's glyph staging is exhausted */
+    TGP_REFUSE_GLYPH_LIMIT,    /* more than TITLE_GUI_PRESENT_MAX_GLYPHS glyph entries */
+    TGP_SKIP_GLYPH_DISABLED,   /* emitted while the glyph program pair is not enabled */
+    TGP_REFUSE_GLYPH_DRAW,     /* title_frame_draw_glyph refused */
     TGP_REFUSE_COUNT
 } TgpRefusal;
 
+/* One queue entry is either an accepted 2D quad or an accepted glyph run.  The queue itself is
+ * single and ordered by arrival, which is the original consumption order. */
+typedef enum TgpKind {
+    TGP_KIND_GUI_2D = 0,
+    TGP_KIND_GLYPH = 1
+} TgpKind;
+
+#define TGP_GLYPH_INDEX_SEPARATOR 0xFFFFu
+
 #define TGP_LEASE_NONE 0xFFFFFFFFu
 
+/* The three glyph constant blocks of one accepted draw, verbatim, in the byte order the vertex
+ * default uniform buffer takes them in (particle at 0, view/projection at 48) plus the fragment
+ * block. */
+typedef struct TgpGlyphCb {
+    unsigned char particle[TITLE_FRAME_GLYPH_PARTICLE_BYTES];
+    unsigned char view_proj[TITLE_FRAME_GLYPH_VIEW_PROJ_BYTES];
+    unsigned char hdr[TITLE_FRAME_GLYPH_HDR_BYTES];
+} TgpGlyphCb;
+
 typedef struct TgpDraw {
+    /* TGP_KIND_GUI_2D uses vertices/uniforms/texture; TGP_KIND_GLYPH uses the glyph block and
+     * its own private texture copy.  The two never overlap in one entry. */
+    uint32_t kind;
     TitleFrameGui2DVertex vertices[4];
     TitleFrameGui2DUniforms uniforms;
     TitleFrameBlend blend;
@@ -182,6 +221,16 @@ typedef struct TgpDraw {
     SceGxmTextureMipFilter mip_filter;
     SceGxmTextureAddrMode u_addr;
     SceGxmTextureAddrMode v_addr;
+    /* Glyph run.  The vertex and index bytes live in this frame's glyph staging; the three
+     * constant blocks live in glyph_cbs; `glyph_texture` is a private copy of the font atlas
+     * descriptor, so this unit never writes a descriptor title_font_atlas owns. */
+    uint32_t glyph_vertex_off;
+    uint32_t glyph_vertex_count;
+    uint32_t glyph_index_off;
+    uint32_t glyph_index_count;
+    uint32_t glyph_base_vertex;
+    TgpGlyphCb glyph_cbs;
+    SceGxmTexture glyph_texture;
 } TgpDraw;
 
 typedef struct TgpLease {
@@ -192,8 +241,33 @@ typedef struct TgpLease {
     const SceGxmTexture *texture;
 } TgpLease;
 
-static TgpDraw g_draws[TITLE_GUI_PRESENT_MAX_DRAWS];
+/* The 2D cap and the glyph cap are counted apart, so a text-heavy frame can never degrade the
+ * 2D queue and a quad-heavy frame can never drop the glyph runs. */
+#define TGP_GLYPH_VERTEX_BYTES \
+    (TITLE_FRAME_GLYPH_MAX_VERTICES * TITLE_FRAME_GLYPH_VERTEX_STRIDE)
+/* Index bytes per frame, apart from the vertex bytes: 16 KiB is 8192 u16 indices, far above any
+ * menu frame's text and the honest bound this unit states.  Beyond it a glyph draw is refused with
+ * TGP_REFUSE_GLYPH_STAGING, never split. */
+#define TGP_GLYPH_INDEX_SLOTS 8192u
+
+static TgpDraw g_draws[TITLE_GUI_PRESENT_MAX_DRAWS + TITLE_GUI_PRESENT_MAX_GLYPHS];
 static TgpLease g_leases[TITLE_GUI_PRESENT_MAX_DRAWS];
+/* This frame's glyph staging.  The bytes are copied out of guest memory while the original
+ * consumer scope is still live, exactly like the 2D path's four vertices, and stay here until the
+ * queue is emitted.  Exhausting them refuses single draws, never the frame. */
+static unsigned char g_glyph_vertices[TGP_GLYPH_VERTEX_BYTES];
+static unsigned short g_glyph_indices[TGP_GLYPH_INDEX_SLOTS];
+static uint32_t g_glyph_vertex_used;
+static uint32_t g_glyph_index_used;
+/* Expanded glyph vertices this frame already holds (six per quad, the shape title_frame_draw_glyph
+ * expands into).  Checked before the entry is queued, so a text run longer than the frame layer's
+ * TITLE_FRAME_GLYPH_MAX_VERTICES budget is a counted skip here rather than a real title_frame
+ * refusal, which would close the scene and stop presentation. */
+static uint32_t g_glyph_expanded;
+static bool g_glyph_enabled;
+static uint32_t g_glyph_queued;
+static uint32_t g_glyph_issued;
+static uint32_t g_2d_count;
 static uint32_t g_draw_count;
 static uint32_t g_lease_count;
 static bool g_frame_open;
@@ -222,6 +296,7 @@ static char g_last_error[224] = "title_gui_present: no failure recorded";
 
 static void tgp_release_all(bool gpu_quiesced);
 static void tgp_reset_frame(void);
+static bool tgp_frame_track(uint32_t queue_begin);
 
 /* New diagnostics are rate-limited: the first four and every 64th event, so a
  * game that keeps replaying the same bad frame cannot flood the log. */
@@ -639,7 +714,7 @@ static void tgp_enqueue(const TitleGuiIssue *issue) {
         tgp_note(TGP_REFUSE_STATE, "issue arrived after draw_queued consumed this frame's queue");
         return;
     }
-    if (g_draw_count >= TITLE_GUI_PRESENT_MAX_DRAWS) {
+    if (g_2d_count >= TITLE_GUI_PRESENT_MAX_DRAWS) {
         tgp_degrade(TGP_REFUSE_QUEUE_FULL, "queue overflow: whole frame dropped");
         return;
     }
@@ -652,9 +727,321 @@ static void tgp_enqueue(const TitleGuiIssue *issue) {
     if (!tgp_accept_receipt(issue, &tex, &draw)) return;
     if (tgp_lease_for(&tex, &texture) == TGP_LEASE_NONE) return;
     draw.texture = texture;
+    draw.kind = (uint32_t)TGP_KIND_GUI_2D;
     g_draws[g_draw_count] = draw;
     g_draw_count++;
+    g_2d_count++;
     g_queued_total++;
+}
+
+/* ---------------------------------------------------------------------------
+ * Glyph (TGPUParticle) entries.
+ *
+ * Same frame, same thread rule, same ordered queue: the entries arrive in the original
+ * consumption order, because title_glyph_capture publishes them from the draw itself.
+ *
+ * What is copied.  The index run this draw consumes and exactly the vertex prefix its indices
+ * can reach (max absolute index + 1), both read out of guest memory here and now, while the
+ * original consumer scope is live.  The three constant blocks are copied verbatim, unmodified:
+ * this unit never repairs, rescales or reorders a byte of them, and title_frame_draw_glyph
+ * uploads them at the bank offsets the GXP reflects.
+ *
+ * What is judged.  The draw's own fixed-function receipt, with the same proven predicates the
+ * 2D path uses: the single direct-matched acquired window, a viewport and scissor that are
+ * exactly that render target, the proven ColorState and blend preset, the proven depth-stencil
+ * and polygon bytes, and a sampler value state inside the mapped set.  A glyph is never widened,
+ * never approximated and never drawn with an inferred state; each refusal is its own counter and
+ * skips only itself.
+ *
+ * What is written.  Nothing of the atlas: each entry carries a private 32-byte copy of the font
+ * atlas descriptor and the sampler filters are written on that copy immediately before its own
+ * draw, so title_font_atlas' own descriptor is never mutated by this unit.
+ * ------------------------------------------------------------------------- */
+static bool tgp_guest_read(uint32_t guest, uint32_t size, void *dst) {
+    mhgu_aot_result r;
+
+    if (guest == 0u || size == 0u) return false;
+    if ((uint64_t)guest + (uint64_t)size > TGP_GUEST_LIMIT) return false;
+    r = mhgu_aot_read(guest, size, dst);
+    return r.status == MHGU_AOT_OK && r.bytes_completed == size;
+}
+
+void title_gui_present_set_glyph_enabled(bool enabled) {
+    g_glyph_enabled = enabled;
+}
+
+bool title_gui_present_glyph_enabled(void) {
+    return g_glyph_enabled;
+}
+
+void title_gui_present_glyph_stats(uint32_t *queued, uint32_t *issued) {
+    if (queued != NULL) *queued = g_glyph_queued;
+    if (issued != NULL) *issued = g_glyph_issued;
+}
+
+static bool tgp_accept_glyph(const TitleGlyphIssue *issue, TgpDraw *draw) {
+    const TitleGuiLiveState *state = &issue->state;
+    const TitleGuiFixedState *fixed = &state->fixed;
+    const TitleGuiRenderTarget *rt = &state->rt;
+    const TitleGuiSamplerState *sampler = &issue->sampler.state;
+    SceGxmTextureAddrMode wrap_w;
+
+    if (!state->valid || state->recording == 0u || state->recording_failed != 0u) {
+        tgp_note(TGP_REFUSE_GLYPH_STATE,
+                 "glyph draw is not inside a clean live NVN recording");
+        return false;
+    }
+    if (rt->valid == 0u || rt->n != 1u || rt->direct_texture_match != 1u ||
+        state->window.valid == 0u || rt->color.valid == 0u) {
+        tgp_note(TGP_REFUSE_GLYPH_RT,
+                 "glyph render target is not the single direct-matched acquired window");
+        return false;
+    }
+    if (rt->color.width == 0u || rt->color.height == 0u) {
+        tgp_note(TGP_REFUSE_GLYPH_RT, "glyph render target width/height is zero");
+        return false;
+    }
+    /* The same full-target rule as the 2D path: GXM's region clip is tile-granular, so a
+     * scissor that is not the whole render target is refused rather than approximated. */
+    if (fixed->viewport_valid == 0u || fixed->viewport_x != 0 || fixed->viewport_y != 0 ||
+        (uint32_t)fixed->viewport_w != rt->color.width ||
+        (uint32_t)fixed->viewport_h != rt->color.height) {
+        tgp_note(TGP_REFUSE_GLYPH_CLIP, "glyph viewport is not (0,0,rt.width,rt.height)");
+        return false;
+    }
+    if (fixed->scissor_valid == 0u || fixed->scissor_x != 0 || fixed->scissor_y != 0 ||
+        (uint32_t)fixed->scissor_w != rt->color.width ||
+        (uint32_t)fixed->scissor_h != rt->color.height) {
+        tgp_note(TGP_REFUSE_GLYPH_CLIP, "glyph scissor is not the full render target");
+        return false;
+    }
+    if (fixed->color_valid == 0u || fixed->color_logic_op != 3u || fixed->color_alpha_test != 8u) {
+        tgp_note(TGP_REFUSE_GLYPH_COLOR, "glyph ColorState logic op / alpha test is not 3 / 8");
+        return false;
+    }
+    if (fixed->channel_mask_valid == 0u || (fixed->channel_mask & 0xFu) != 0xFu) {
+        tgp_note(TGP_REFUSE_GLYPH_COLOR, "glyph channel mask is missing or not the full RT0 mask");
+        return false;
+    }
+    if ((fixed->color_blend_enable & 1u) != 0u) {
+        draw->blend = TITLE_FRAME_BLEND_SRC_ALPHA;
+        if (fixed->blend_valid == 0u || fixed->blend_src_color != 5u ||
+            fixed->blend_dst_color != 6u || fixed->blend_src_alpha != 2u ||
+            fixed->blend_dst_alpha != 6u || fixed->blend_eq_color != 1u ||
+            fixed->blend_eq_alpha != 1u || fixed->blend_advanced != 0u) {
+            tgp_note(TGP_REFUSE_GLYPH_BLEND,
+                     "glyph blend record is not the proven 5/6 2/6 1/1 advanced 0 preset");
+            return false;
+        }
+    } else {
+        draw->blend = TITLE_FRAME_BLEND_OPAQUE;
+    }
+    if (fixed->depth_stencil_valid == 0u || fixed->depth_stencil[1] != 0u ||
+        fixed->depth_stencil[3] != 0u ||
+        !(fixed->depth_stencil[0] == 0u ||
+          (fixed->depth_stencil[0] == 1u && fixed->depth_stencil[2] == 0u))) {
+        tgp_note(TGP_REFUSE_GLYPH_DEPTH, "glyph depth-stencil bytes are outside the proven predicate");
+        return false;
+    }
+    if (fixed->polygon_valid == 0u || fixed->polygon[0] != 0u || fixed->polygon[2] != 1u ||
+        fixed->polygon[3] != 0u) {
+        tgp_note(TGP_REFUSE_GLYPH_DEPTH, "glyph polygon bytes are outside the proven predicate");
+        return false;
+    }
+    if (issue->sampler.valid == 0u) {
+        tgp_note(TGP_REFUSE_GLYPH_SAMPLER, "glyph draw has no draw-time sampler value receipt");
+        return false;
+    }
+    if (!tgp_map_min_filter(sampler->min_filter, &draw->min_filter, &draw->mip_filter)) {
+        tgp_note_value(TGP_REFUSE_GLYPH_SAMPLER, "glyph min filter is outside 0..5",
+                       (long)sampler->min_filter);
+        return false;
+    }
+    if (!tgp_map_mag_filter(sampler->mag_filter, &draw->mag_filter)) {
+        tgp_note_value(TGP_REFUSE_GLYPH_SAMPLER, "glyph mag filter is outside 0..1",
+                       (long)sampler->mag_filter);
+        return false;
+    }
+    if (!tgp_map_wrap(sampler->wrap[0], &draw->u_addr)) {
+        tgp_note_value(TGP_REFUSE_GLYPH_SAMPLER, "glyph wrap U is not repeat/clamp-to-edge",
+                       (long)sampler->wrap[0]);
+        return false;
+    }
+    if (!tgp_map_wrap(sampler->wrap[1], &draw->v_addr)) {
+        tgp_note_value(TGP_REFUSE_GLYPH_SAMPLER, "glyph wrap V is not repeat/clamp-to-edge",
+                       (long)sampler->wrap[1]);
+        return false;
+    }
+    if (!tgp_map_wrap(sampler->wrap[2], &wrap_w)) {
+        tgp_note_value(TGP_REFUSE_GLYPH_SAMPLER, "glyph wrap W is not repeat/clamp-to-edge",
+                       (long)sampler->wrap[2]);
+        return false;
+    }
+    if (sampler->lod_bias != 0.0f || !(sampler->max_aniso <= 1.0f) || sampler->compare_mode != 0u) {
+        tgp_note(TGP_REFUSE_GLYPH_SAMPLER, "glyph lod_bias/max_aniso/compare_mode is outside 0/<=1/0");
+        return false;
+    }
+    if (issue->atlas.texture == NULL || issue->atlas.guest_low != issue->low_record) {
+        tgp_note(TGP_REFUSE_GLYPH_TEXTURE, "consumed low has no live font atlas descriptor");
+        return false;
+    }
+    return true;
+}
+
+/* Copy what this draw consumed into this frame's staging.  The index run is read first, because
+ * it says how much of the vertex buffer the draw can actually reach: every segment must be four
+ * indices ending in the 0xffff separator, and the largest absolute index plus baseVertex must fit
+ * the vertex span title_glyph_capture already proved.  Anything else refuses this draw only. */
+static bool tgp_stage_glyph(const TitleGlyphIssue *issue, TgpDraw *draw) {
+    uint32_t count = issue->count;
+    uint32_t i;
+    uint32_t max_index = 0u;
+    uint32_t needed;
+    uint32_t bytes;
+    unsigned short *idx;
+
+    if (count == 0u || (count & 3u) != 0u || count > TITLE_FRAME_GLYPH_MAX_INDICES) {
+        tgp_note_value(TGP_REFUSE_GLYPH_GEOMETRY, "glyph index count is not a 4-index quad run",
+                       (long)count);
+        return false;
+    }
+    if (g_glyph_index_used + count > TGP_GLYPH_INDEX_SLOTS) {
+        tgp_note(TGP_REFUSE_GLYPH_STAGING, "this frame's glyph index staging is full");
+        return false;
+    }
+    idx = &g_glyph_indices[g_glyph_index_used];
+    if (!tgp_guest_read(issue->ib_address, count * 2u, idx)) {
+        tgp_note_value(TGP_REFUSE_GLYPH_GUEST, "reading the glyph index run failed", (long)count);
+        return false;
+    }
+    /* The reviewed run: {a,b,c,0xffff} repeated.  title_frame_draw_glyph re-checks this exactly
+     * the same way on the bytes it is given; checking here too is what bounds the vertex copy. */
+    for (i = 0u; i < count; i++) {
+        if ((i & 3u) != 3u) {
+            uint32_t absolute;
+
+            if (idx[i] == TGP_GLYPH_INDEX_SEPARATOR) {
+                tgp_note_value(TGP_REFUSE_GLYPH_GEOMETRY,
+                               "glyph separator 0xffff is not at the end of its 4-index segment",
+                               (long)i);
+                return false;
+            }
+            absolute = (uint32_t)idx[i] + issue->base_vertex;
+            if (absolute > max_index) max_index = absolute;
+        } else if (idx[i] != TGP_GLYPH_INDEX_SEPARATOR) {
+            tgp_note_value(TGP_REFUSE_GLYPH_GEOMETRY,
+                           "glyph index segment does not end in the 0xffff separator", (long)i);
+            return false;
+        }
+    }
+    needed = max_index + 1u;
+    if (needed > TITLE_FRAME_GLYPH_MAX_VERTICES) {
+        tgp_note_value(TGP_REFUSE_GLYPH_GEOMETRY, "glyph run needs more vertices than this build stages",
+                       (long)needed);
+        return false;
+    }
+    bytes = needed * TITLE_FRAME_GLYPH_VERTEX_STRIDE;
+    if ((uint64_t)bytes > (uint64_t)issue->vb_size) {
+        tgp_note_value(TGP_REFUSE_GLYPH_GEOMETRY, "glyph index reaches past the vertex span",
+                       (long)needed);
+        return false;
+    }
+    if (g_glyph_vertex_used + bytes > TGP_GLYPH_VERTEX_BYTES) {
+        tgp_note(TGP_REFUSE_GLYPH_STAGING, "this frame's glyph vertex staging is full");
+        return false;
+    }
+    if (g_glyph_expanded + (count / 4u) * 6u > TITLE_FRAME_GLYPH_MAX_VERTICES) {
+        tgp_note(TGP_REFUSE_GLYPH_STAGING, "this frame's expanded glyph vertex budget is full");
+        return false;
+    }
+    if (!tgp_guest_read(issue->vb_address, bytes, &g_glyph_vertices[g_glyph_vertex_used])) {
+        tgp_note_value(TGP_REFUSE_GLYPH_GUEST, "reading the glyph vertices failed", (long)needed);
+        return false;
+    }
+
+    draw->glyph_vertex_off = g_glyph_vertex_used;
+    draw->glyph_vertex_count = needed;
+    draw->glyph_index_off = g_glyph_index_used;
+    draw->glyph_index_count = count;
+    draw->glyph_base_vertex = issue->base_vertex;
+    memcpy(draw->glyph_cbs.particle, issue->particle, sizeof draw->glyph_cbs.particle);
+    memcpy(draw->glyph_cbs.view_proj, issue->view_proj, sizeof draw->glyph_cbs.view_proj);
+    memcpy(draw->glyph_cbs.hdr, issue->hdr, sizeof draw->glyph_cbs.hdr);
+    draw->glyph_texture = *issue->atlas.texture; /* private copy; the atlas' own stays const */
+    g_glyph_vertex_used += bytes;
+    g_glyph_index_used += count;
+    return true;
+}
+
+static void tgp_enqueue_glyph(const TitleGlyphIssue *issue) {
+    TgpDraw draw;
+
+    if (g_frame_degraded) {
+        g_refused[TGP_REFUSE_DEGRADED]++;
+        return;
+    }
+    if (g_frame_issued) {
+        tgp_note(TGP_REFUSE_GLYPH_STATE,
+                 "glyph issue arrived after draw_queued consumed this frame's queue");
+        return;
+    }
+    if (g_glyph_queued >= TITLE_GUI_PRESENT_MAX_GLYPHS) {
+        /* Unlike the 2D queue, a glyph overflow never degrades the frame: the 2D quads of this
+         * frame are still drawn in their original order. */
+        tgp_note(TGP_REFUSE_GLYPH_LIMIT, "glyph queue is full: this run was skipped");
+        return;
+    }
+    memset(&draw, 0, sizeof draw);
+    draw.kind = (uint32_t)TGP_KIND_GLYPH;
+    if (!tgp_accept_glyph(issue, &draw)) return;
+    if (!tgp_stage_glyph(issue, &draw)) return;
+    g_draws[g_draw_count] = draw;
+    g_draw_count++;
+    g_glyph_queued++;
+    g_glyph_expanded += (draw.glyph_index_count / 4u) * 6u;
+    g_queued_total++;
+}
+
+void title_gui_present_glyph_issue_sink(const TitleGlyphIssue *issue) {
+    if (issue == NULL) {
+        tgp_note(TGP_REFUSE_GLYPH_STATE, "NULL glyph issue pointer");
+        return;
+    }
+    if (!tgp_frame_track(issue->queue_begin)) return;
+    tgp_enqueue_glyph(issue);
+}
+
+/* The frame identity rule, shared by the 2D and the glyph sink so both open, follow and refuse
+ * one frame in exactly one way.  True means the frame is open for this issue's queue_begin on
+ * this thread. */
+static bool tgp_frame_track(uint32_t queue_begin) {
+    if (!g_frame_open) {
+        return tgp_open_frame(queue_begin);
+    }
+    if (!g_thread_recorded || !pthread_equal(pthread_self(), g_frame_thread)) {
+        tgp_degrade(TGP_REFUSE_THREAD, "issue arrived on a thread other than the frame owner");
+        return false;
+    }
+    if (g_frame_queue_known && queue_begin == g_frame_queue_begin) return true;
+    if (!g_frame_issued) {
+        /* Another original frame's sorted queue is being filled while this
+         * frame's accepted draws were never emitted (the original present
+         * was skipped, or the frame never reached this unit).  Drop the
+         * whole undrawn frame first.  None of its draws was submitted to
+         * the GPU, so gpu_quiesced=true is the honest claim and every lease
+         * is released exactly once here, before the new frame opens. */
+        tgp_log("queue_begin changed before draw_queued: dropped the undrawn frame");
+        tgp_abandon_frame(true, TGP_DROP_QUEUE_REPLACED,
+                          "new queue_begin before draw_queued: undrawn frame dropped");
+        return tgp_open_frame(queue_begin);
+    }
+    /* The emitted frame has not been frame_done'd yet, so its leases may
+     * still be named by submitted GPU work: never release them early.
+     * Refuse only this issue instead of opening a second frame. */
+    tgp_note(TGP_REFUSE_QUEUE_IDENTITY,
+             "queue_begin changed before frame_done of the emitted frame");
+    tgp_log("refused an issue from a new queue_begin while the emitted frame awaited frame_done");
+    return false;
 }
 
 void title_gui_present_issue_sink(void *user, const TitleGuiIssue *issue) {
@@ -663,33 +1050,7 @@ void title_gui_present_issue_sink(void *user, const TitleGuiIssue *issue) {
         tgp_note(TGP_REFUSE_ISSUE, "NULL issue pointer");
         return;
     }
-    if (!g_frame_open) {
-        if (!tgp_open_frame(issue->queue_begin)) return;
-    } else if (!g_thread_recorded || !pthread_equal(pthread_self(), g_frame_thread)) {
-        tgp_degrade(TGP_REFUSE_THREAD, "issue arrived on a thread other than the frame owner");
-        return;
-    } else if (!g_frame_queue_known || issue->queue_begin != g_frame_queue_begin) {
-        if (!g_frame_issued) {
-            /* Another original frame's sorted queue is being filled while this
-             * frame's accepted draws were never emitted (the original present
-             * was skipped, or the frame never reached this unit).  Drop the
-             * whole undrawn frame first.  None of its draws was submitted to
-             * the GPU, so gpu_quiesced=true is the honest claim and every lease
-             * is released exactly once here, before the new frame opens. */
-            tgp_log("queue_begin changed before draw_queued: dropped the undrawn frame");
-            tgp_abandon_frame(true, TGP_DROP_QUEUE_REPLACED,
-                              "new queue_begin before draw_queued: undrawn frame dropped");
-            if (!tgp_open_frame(issue->queue_begin)) return;
-        } else {
-            /* The emitted frame has not been frame_done'd yet, so its leases may
-             * still be named by submitted GPU work: never release them early.
-             * Refuse only this issue instead of opening a second frame. */
-            tgp_note(TGP_REFUSE_QUEUE_IDENTITY,
-                     "queue_begin changed before frame_done of the emitted frame");
-            tgp_log("refused an issue from a new queue_begin while the emitted frame awaited frame_done");
-            return;
-        }
-    }
+    if (!tgp_frame_track(issue->queue_begin)) return;
     tgp_enqueue(issue);
 }
 
@@ -705,37 +1066,43 @@ bool title_gui_present_pending(void) {
            g_draw_count != 0u;
 }
 
-static bool tgp_apply_sampler(const TgpDraw *draw) {
+/* The five sampler writes, on a descriptor the caller owns: the leased one for a 2D quad, the
+ * entry's private copy for a glyph run. */
+static bool tgp_apply_sampler_on(SceGxmTexture *texture, const TgpDraw *draw) {
     int rc;
 
-    rc = sceGxmTextureSetMinFilter(draw->texture, draw->min_filter);
+    rc = sceGxmTextureSetMinFilter(texture, draw->min_filter);
     if (rc != 0) {
         tgp_note_value(TGP_REFUSE_SAMPLER_SET, "sceGxmTextureSetMinFilter failed", (long)rc);
         return false;
     }
-    rc = sceGxmTextureSetMagFilter(draw->texture, draw->mag_filter);
+    rc = sceGxmTextureSetMagFilter(texture, draw->mag_filter);
     if (rc != 0) {
         tgp_note_value(TGP_REFUSE_SAMPLER_SET, "sceGxmTextureSetMagFilter failed", (long)rc);
         return false;
     }
     /* GXM only has enabled/disabled mip filtering; the reference's mipmap
      * mode is collapsed to that single bit (see tgp_map_min_filter). */
-    rc = sceGxmTextureSetMipFilter(draw->texture, draw->mip_filter);
+    rc = sceGxmTextureSetMipFilter(texture, draw->mip_filter);
     if (rc != 0) {
         tgp_note_value(TGP_REFUSE_SAMPLER_SET, "sceGxmTextureSetMipFilter failed", (long)rc);
         return false;
     }
-    rc = sceGxmTextureSetUAddrMode(draw->texture, draw->u_addr);
+    rc = sceGxmTextureSetUAddrMode(texture, draw->u_addr);
     if (rc != 0) {
         tgp_note_value(TGP_REFUSE_SAMPLER_SET, "sceGxmTextureSetUAddrMode failed", (long)rc);
         return false;
     }
-    rc = sceGxmTextureSetVAddrMode(draw->texture, draw->v_addr);
+    rc = sceGxmTextureSetVAddrMode(texture, draw->v_addr);
     if (rc != 0) {
         tgp_note_value(TGP_REFUSE_SAMPLER_SET, "sceGxmTextureSetVAddrMode failed", (long)rc);
         return false;
     }
     return true;
+}
+
+static bool tgp_apply_sampler(const TgpDraw *draw) {
+    return tgp_apply_sampler_on(draw->texture, draw);
 }
 
 uint32_t title_gui_present_draw_queued(void) {
@@ -761,6 +1128,50 @@ uint32_t title_gui_present_draw_queued(void) {
     for (i = 0u; i < g_draw_count; i++) {
         TgpDraw *draw = &g_draws[i];
         TitleFrameResult result;
+
+        if (draw->kind == (uint32_t)TGP_KIND_GLYPH) {
+            /* One ordered pass: a glyph run is emitted at exactly the place the original
+             * consumer reached it, between the 2D quads around it. */
+            TitleFrameGlyphDraw glyph;
+
+            if (!g_glyph_enabled) {
+                g_refused[TGP_SKIP_GLYPH_DISABLED]++;
+                continue; /* the program pair was never enabled: skip, keep the frame */
+            }
+            if (!tgp_apply_sampler_on(&draw->glyph_texture, draw))
+                continue; /* skip this run, keep the frame */
+            memset(&glyph, 0, sizeof glyph);
+            glyph.vertices = &g_glyph_vertices[draw->glyph_vertex_off];
+            glyph.vertex_count = draw->glyph_vertex_count;
+            glyph.indices = &g_glyph_indices[draw->glyph_index_off];
+            glyph.index_count = draw->glyph_index_count;
+            glyph.base_vertex = draw->glyph_base_vertex;
+            glyph.particle_cb = draw->glyph_cbs.particle;
+            glyph.view_proj = draw->glyph_cbs.view_proj;
+            glyph.hdr_cb = draw->glyph_cbs.hdr;
+            glyph.texture = &draw->glyph_texture;
+            glyph.blend = draw->blend;
+            glyph.clip = NULL; /* the accepted scissor is exactly the whole render target */
+            result = title_frame_draw_glyph(&glyph, NULL);
+            if (result.status != TITLE_FRAME_OK) {
+                char what[96];
+
+                (void)snprintf(what, sizeof what,
+                               "title_frame_draw_glyph refused (status %ld native %d)",
+                               (long)result.status, result.native_error);
+                tgp_note(TGP_REFUSE_GLYPH_DRAW, what);
+                tgp_log(what);
+                /* Same rule as the 2D path: title_frame closed the scene, so nothing further is
+                 * drawn into this frame and the writer must not draw the movie either. */
+                g_frame_draw_refused = true;
+                g_dropped_draws += g_draw_count - i;
+                break;
+            }
+            issued++;
+            g_issued_total++;
+            g_glyph_issued++;
+            continue;
+        }
 
         if (!tgp_apply_sampler(draw)) continue; /* skip this quad, keep the frame */
         result = title_frame_draw_gui_2d(draw->vertices, draw->texture, &draw->uniforms,
@@ -815,6 +1226,11 @@ static void tgp_release_all(bool gpu_quiesced) {
 
 static void tgp_reset_frame(void) {
     g_draw_count = 0u;
+    g_2d_count = 0u;
+    g_glyph_queued = 0u;
+    g_glyph_vertex_used = 0u;
+    g_glyph_index_used = 0u;
+    g_glyph_expanded = 0u;
     g_lease_count = 0u;
     g_frame_open = false;
     g_frame_degraded = false;

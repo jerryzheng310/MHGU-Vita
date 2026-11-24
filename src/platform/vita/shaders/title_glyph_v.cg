@@ -1,0 +1,130 @@
+// MHGU-Vita native title glyph (TGPUParticle) vertex stage.
+//
+// Project-owned Cg, not a copy or translation of Switch shader bytecode.  It implements the
+// shared glyph VS of SPK programs 547 and 6240, whose two SASS blocks are byte-identical
+// (docs/formats/title-spk-key.md "glyph（TGPUParticle）候选程序的 VS/PS 数学", listing in
+// build/native-title-v243/evidence/title-spk-glyph-programs-v1/stdout.bin).  Every formula
+// below is that listing, transcribed rather than re-derived; nothing here is guessed.
+//
+// Constant banks, named by tools/mhxx/spk_cb_identity.py (title-spk-glyph-cb-identity-v1):
+//   u_particle[k]  = original c3[0x10*k ... 0x10*k+0xc]  = CBGPUParticleTex, 48 bytes (3 vec4)
+//   u_view_proj[k] = original c4[0x10*k ... 0x10*k+0xc]  = CBViewProjection, 432 bytes (27 vec4)
+// Both are uploaded verbatim per draw by title_frame_draw_glyph, so the untouched gaps of the
+// original banks (c4[0x40]..c4[0xac]) stay present in the same memory the original read.
+//
+// Inputs follow the reviewed IAGPUParticle IA exactly (stride 32, five elements at byte
+// offsets 0/12/16/24/28; the +28 R32_SFLOAT element is not read by this VS):
+//   in_pos     offset  0  R32G32B32_SFLOAT -> v0.xyz  particle centre
+//   in_color   offset 12  R8G8B8A8_UNORM   -> v1.xyzw glyph colour
+//   in_sprite  offset 16  R16G16B16A16_UINT-> v2.xyzw (x scale/256, y atlas cell, z alpha,
+//                          w rotation code).  The IA converts each unsigned 16-bit channel to
+//                          float, which is exactly the original's I2F of that channel, so the
+//                          source uses the floats directly.
+//   in_corner  offset 24  R16G16_SNORM     -> v3.xy   quad corner in [-1,1]
+//
+// Two documented deviations from the Switch binary, both forced by the target:
+//   1. sin/cos.  The original multiplies i2f(v2.w) by 2*0.0015339809469878674 (FMUL32I with
+//      the constant 0x3ac90fdc) and feeds RRO+MUFU; this stage multiplies the same constant and
+//      uses the GXP sine/cosine.  The angle step is the binary's own constant, not 2*pi/4096.
+//   2. pos.w.  The original VS computes the fourth row (c4[0x0c],[0x1c],[0x2c],[0x3c]) and then
+//      discards it: the listing ends with "MOV_reg R0 = RZ" and "AST pos.w <- R0", so this
+//      program family has no perspective divide, and its PS divides the UV by an interpolated
+//      pos.w it never receives a non-zero value of.  The GXP emits w = 1, which is the only
+//      value that keeps the rasteriser's divide an identity, matching "no divide in this VS".
+//
+// Vita axis: this stage negates native clip.y exactly once, the same single project
+// convention as title_gui_2d_v.cg (title_movie_present.c's tmp_build_vertices "clip[1] =
+// -v[1]").  The caller passes guest clip coordinates and must not flip again.
+//
+// Compile offline with SceShaccCg 3.0, entry "main", vertex profile
+// (shacc_host.py --stage vertex).  This source embeds no Switch bytecode.
+void main(float3 in_pos : POSITION,
+          float4 in_color : COLOR0,
+          float4 in_sprite : TEXCOORD0,
+          float2 in_corner : TEXCOORD1,
+          uniform float4 u_particle[3],
+          uniform float4 u_view_proj[27],
+          out float4 out_pos : POSITION,
+          out float2 out_uv : TEXCOORD0,
+          out float4 out_color : TEXCOORD1)
+{
+    // c3 offsets, from the descriptor's 48-byte block.
+    float cell_u_scale = u_particle[0].z;  // c3[0x08]
+    float cell_v_scale = u_particle[0].w;  // c3[0x0c]
+    float cell_origin_u = u_particle[1].x; // c3[0x10]
+    float cell_origin_v = u_particle[1].y; // c3[0x14]
+    float cell_step = u_particle[1].z;     // c3[0x18]
+    float row_step = u_particle[1].w;      // c3[0x1c]
+    float row_limit = u_particle[2].x;     // c3[0x20]
+
+    // Rotation: R4 = i2f(v2.w)*2 * 0x3ac90fdc, then RRO/MUFU sin and cos.
+    float angle = in_sprite.w * (2.0f * 0.0015339809469878674f);
+    float sin_p = sin(angle);
+    float cos_p = cos(angle);
+
+    // Half length per axis: v3.channel * c3[0x18] * 0.5 * (i2f(v2.x)/256).
+    float cell_scale = in_sprite.x * 0.00390625f;
+    float half_u = in_corner.x * cell_step * 0.5f * cell_scale;
+    float half_v = in_corner.y * cell_step * 0.5f * cell_scale;
+
+    // axis = sin/cos rotation of the half-length corner offset, then the two CB basis vectors
+    // c4[0xb0..0xb8] and c4[0xc0..0xc8].
+    float rot_a = sin_p * half_u + cos_p * half_v;
+    float rot_b = cos_p * half_u - sin_p * half_v;
+    float3 axis;
+    axis.x = rot_b * u_view_proj[11].x + rot_a * u_view_proj[12].x;
+    axis.y = rot_b * u_view_proj[11].y + rot_a * u_view_proj[12].y;
+    axis.z = rot_b * u_view_proj[11].z + rot_a * u_view_proj[12].z;
+
+    float3 local = in_pos + axis;
+
+    // pos = c4[0x00..0x2c] (column-major, three columns) * local + c4[0x30..0x3c], with the
+    // original accumulation order y, x, z, translation.  The fourth row is not part of the
+    // result (see the pos.w note above).
+    float pos_x = local.y * u_view_proj[1].x;
+    pos_x = local.x * u_view_proj[0].x + pos_x;
+    pos_x = local.z * u_view_proj[2].x + pos_x;
+    pos_x = pos_x + u_view_proj[3].x;
+
+    float pos_y = local.y * u_view_proj[1].y;
+    pos_y = local.x * u_view_proj[0].y + pos_y;
+    pos_y = local.z * u_view_proj[2].y + pos_y;
+    pos_y = pos_y + u_view_proj[3].y;
+
+    float pos_z = local.y * u_view_proj[1].z;
+    pos_z = local.x * u_view_proj[0].z + pos_z;
+    pos_z = local.z * u_view_proj[2].z + pos_z;
+    pos_z = pos_z + u_view_proj[3].z;
+
+    // Atlas cell and V flip, both in this stage exactly as the original does:
+    //   t = min(i2f(v2.y), c3[0x20]);  k = floor(t * rcp(c3[0x1c]));
+    //   rem = t - k*c3[0x1c].
+    // The original's rcp is the MUFU reciprocal; 1.0/x here is the target's correctly-rounded
+    // divide, which is the only reciprocal the GXP offers.
+    float cell_t = min(in_sprite.y, row_limit);
+    float row_rcp = 1.0f / row_step;
+    float row_k = floor(cell_t * row_rcp);
+    float cell_rem = cell_t - row_k * row_step;
+
+    // corner = v3 * 0.5 + 0.5.
+    float corner_u = in_corner.x * 0.5f + 0.5f;
+    float corner_v = in_corner.y * 0.5f + 0.5f;
+
+    // u = (rem*c3[0x18] + c3[0x10] + cornerU*c3[0x18]) * c3[0x08], in the binary's factored
+    // order; v = (k*c3[0x18] + c3[0x14] + (1-cornerV)*c3[0x18]) * c3[0x0c].
+    float u_scaled_step = cell_step * cell_u_scale;
+    float v_scaled_step = cell_step * cell_v_scale;
+    float u = (cell_rem * cell_step + cell_origin_u) * cell_u_scale
+            + corner_u * u_scaled_step;
+    float v = (row_k * cell_step + cell_origin_v) * cell_v_scale
+            + (1.0f - corner_v) * v_scaled_step;
+
+    // Colour: v0.rgb = v1.rgb * i2f(v2.z)/256, v0.a = v1.w.
+    float alpha_scale = in_sprite.z * 0.00390625f;
+    out_color = float4(in_color.r * alpha_scale,
+                       in_color.g * alpha_scale,
+                       in_color.b * alpha_scale,
+                       in_color.a);
+    out_uv = float2(u, v);
+    out_pos = float4(pos_x, -pos_y, pos_z, 1.0f);
+}

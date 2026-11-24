@@ -100,9 +100,28 @@
  * (title_frame has already closed that scene, so no further draw is issued).
  * Accepted-but-never-issued queue entries are discarded, never replayed.
  *
+ * GLYPH ISSUES IN THE SAME QUEUE.  A second sink, title_gui_present_glyph_issue_sink,
+ * accepts the glyph (TGPUParticle) candidates that title_glyph_capture resolved at the
+ * original draw and appends them to THE SAME ordered queue as the 2D quads.  Arrival order is
+ * the original consumption order, so a glyph run and the 2D quads around it are emitted in that
+ * order by one title_gui_present_draw_queued(); there is no second queue, no second frame and no
+ * re-sorting.  A glyph entry carries the vertex/index bytes it consumed (copied from guest while
+ * the original scope was live), the three constant blocks verbatim, the blend/clip/sampler
+ * verdicts of the draw's own fixed-function receipt, and a private 32-byte copy of the font
+ * atlas descriptor it samples -- private, so that this unit never writes a descriptor owned by
+ * title_font_atlas.  The 2D acceptance rules, the 2D overflow rule (more than
+ * TITLE_GUI_PRESENT_MAX_DRAWS accepted 2D quads) and every 2D refusal counter are unchanged; the
+ * glyph side has its own cap (TITLE_GUI_PRESENT_MAX_GLYPHS) and its own counters, and a refused
+ * glyph is skipped on its own without touching the 2D entries of the frame.  Glyph rendering is
+ * additionally gated on title_gui_present_set_glyph_enabled(true), which the single frame writer
+ * calls once after title_frame_enable_glyph accepted the program pair; while it is false a glyph
+ * entry is skipped at emit time with its own counter, which cannot close the scene or drop the
+ * frame.  title_gui_present_pending() counts a pending glyph entry as a pending frame, so a
+ * frame that carries only menu text still reaches the writer.
+ *
  * STILL UNPROVEN.  No real device run (so the runtime primitive
  * mode and sampler values are not device-confirmed), no full-screen-only
- * scissor (any other scissor is refused, never widened), no glyph/font,
+ * scissor (any other scissor is refused, never widened), no
  * Polygon/Blend/Dev/3D or movie path coverage, and no handling of a frame
  * whose original present was skipped by [renderer+0x3baf9] != 0.  See
  * docs/formats/title-gui-frame-owner.md.
@@ -114,10 +133,14 @@
 #include <stdint.h>
 
 #include "title_gui_capture.h"
+#include "title_glyph_capture.h"
 
-/* One original GUI frame's queue is bounded: more accepted quads than this
+/* One original GUI frame's queue is bounded: more accepted 2D quads than this
  * degrade and drop the frame instead of drawing a partial frame. */
 #define TITLE_GUI_PRESENT_MAX_DRAWS 64u
+/* The same frame's glyph cap, counted separately so a text-heavy frame can never
+ * degrade the 2D queue, and vice versa. */
+#define TITLE_GUI_PRESENT_MAX_GLYPHS 64u
 
 /* Future installer entry point.  `user` is the same pointer that would be
  * passed to title_gui_capture_install(); this unit owns one fixed queue, so
@@ -126,6 +149,23 @@
  * Must be called on the frame-owner thread, synchronously inside the
  * original consume scope; title_gui_capture_texture2d() is called here. */
 void title_gui_present_issue_sink(void *user, const TitleGuiIssue *issue);
+
+/* The glyph twin of the sink above: same frame, same thread rule, same queue, called by
+ * title_glyph_capture on the original consumer thread with the issue borrowed for this call.
+ * It never writes guest memory and never calls GXM; it copies what the draw consumed into this
+ * frame's staging and appends one queue entry, or refuses with its own counter. */
+void title_gui_present_glyph_issue_sink(const TitleGlyphIssue *issue);
+
+/* Whether glyph entries may be emitted (the frame writer sets it true once
+ * title_frame_enable_glyph accepted the program pair).  False is the boot state and the
+ * fail-closed one: entries are still accepted and counted, but emitting skips them without
+ * refusing the frame. */
+void title_gui_present_set_glyph_enabled(bool enabled);
+bool title_gui_present_glyph_enabled(void);
+
+/* Total glyph runs this process accepted into a queue, and total glyph runs a real
+ * title_frame_draw_glyph issued.  Diagnostic only; either argument may be NULL. */
+void title_gui_present_glyph_stats(uint32_t *queued, uint32_t *issued);
 
 /* Install the frame prepare owner called once at the opening of every GUI
  * frame, before that frame's first texture lease (NULL clears it).  The

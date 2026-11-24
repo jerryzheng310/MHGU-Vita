@@ -57,7 +57,7 @@
 #define TF_UBUF_BYTES 0x4000u
 #define TF_USSE_BYTES 0x10000u
 #define TF_HOST_BYTES 0x10000u
-#define TF_GEO_BYTES 0x10000u
+/* TF_GEO_BYTES is defined below, after the glyph staging areas it must cover. */
 #define TF_VERTICES 4u
 #define TF_INDICES 6u
 #define TF_GUI_INDICES 4u
@@ -78,6 +78,34 @@
  * (14 registers).  Evidence: title-gui-2d-gxp-inspect-v3/result.json. */
 #define TF_GUI_VS_DEFAULT_BYTES 104u
 #define TF_GUI_FS_DEFAULT_BYTES 56u
+/* The glyph extension owns a third, separate staging area in the same uncached
+ * geometry block, after the immutable index area:
+ *   [TF_GEO_GLYPH_VERTEX_OFFSET] expanded stride-32 triangle-list vertices,
+ *     allocated forward for the whole frame (s_tf.glyph_used);
+ *   [TF_GEO_GLYPH_INDEX_OFFSET]  an immutable u16 ramp 0,1,2,..., written once
+ *     by tf_init_geometry_indices and never rewritten.
+ * A glyph draw therefore binds the pool base once and passes ramp + used as its
+ * index pointer, so the index values it reads are exactly its own vertex
+ * numbers; no draw ever rewrites another draw's vertex or an index. */
+#define TF_GEO_GLYPH_VERTEX_OFFSET 0x10000u
+#define TF_GEO_GLYPH_VERTEX_BYTES \
+    (TITLE_FRAME_GLYPH_MAX_VERTICES * TITLE_FRAME_GLYPH_VERTEX_STRIDE)
+#define TF_GEO_GLYPH_INDEX_OFFSET \
+    (TF_GEO_GLYPH_VERTEX_OFFSET + TF_GEO_GLYPH_VERTEX_BYTES)
+#define TF_GEO_GLYPH_INDEX_BYTES (TITLE_FRAME_GLYPH_MAX_VERTICES * 2u)
+#define TF_GEO_BYTES (TF_GEO_GLYPH_INDEX_OFFSET + TF_GEO_GLYPH_INDEX_BYTES)
+/* Exact offline glyph GXP blocks and logical sizes (the u32 at +8, which is what
+ * sceGxmProgramGetSize returns).  Evidence: the two identical builds in
+ * build/native-title-v243/title-glyph-gxp-{a3,b3}; VS 480 bytes = CBGPUParticleTex
+ * (48) + CBViewProjection (432), PS 16 bytes = CBHDRFactor. */
+#define TF_GLYPH_VS_DEFAULT_BYTES 480u
+#define TF_GLYPH_FS_DEFAULT_BYTES 16u
+#define TF_GLYPH_VS_GXP_LOGICAL_BYTES 1099u
+#define TF_GLYPH_FS_GXP_LOGICAL_BYTES 350u
+/* The reviewed glyph IB shape: {i, i+1, i+2, i+3, 0xffff} per quad, so four indices per
+ * segment and six expanded vertices per quad. */
+#define TF_GLYPH_QUAD_INDICES 4u
+#define TF_GLYPH_QUAD_VERTICES 6u
 /* sceGxmProgramGetSize returns the GXP container's logical program size (the
  * u32 at +8), not the file/array storage length.  Evidence:
  * docs/evidence/vita-original-shader-audit-v1/emulator-source-v1/SceGxm.cpp:3504..3508
@@ -99,6 +127,10 @@ typedef char TfGuiVertexLayoutCheck[
      offsetof(TitleFrameGui2DVertex, rgba) == 12u &&
      offsetof(TitleFrameGui2DVertex, uv) == 28u) ? 1 : -1];
 typedef char TfGuiVertexFitsCheck[(TF_GUI_VERTEX_BYTES <= TF_VERTICES * TITLE_FRAME_VERTEX_STRIDE) ? 1 : -1];
+typedef char TfGlyphGeoCheck[
+    (TF_GEO_INDEX_OFFSET + TF_GEO_INDEX_BYTES <= TF_GEO_GLYPH_VERTEX_OFFSET &&
+     TF_GEO_GLYPH_VERTEX_OFFSET % 32u == 0u &&
+     TF_GEO_GLYPH_INDEX_OFFSET % 4u == 0u) ? 1 : -1];
 typedef char TfGuiUniformLayoutCheck[
     (offsetof(TitleFrameGui2DUniforms, matrix) == 0u &&
      offsetof(TitleFrameGui2DUniforms, world) == 64u &&
@@ -178,6 +210,30 @@ typedef struct TfState {
     unsigned int gui_tex_index;
     unsigned int gui_vs_default_bytes;
     unsigned int gui_fs_default_bytes;
+
+    /* Optional glyph (TGPUParticle) owner.  These are registered only by
+     * title_frame_enable_glyph, never by title_frame_init, and released by
+     * tf_glyph_release_all() in the same order the GUI owner uses. */
+    const SceGxmProgram *glyph_vs_program; /* borrowed identity for idempotency */
+    const SceGxmProgram *glyph_fs_program;
+    SceGxmShaderPatcherId glyph_vs_id;
+    SceGxmShaderPatcherId glyph_fs_id;
+    bool glyph_vs_registered;
+    bool glyph_fs_registered;
+    SceGxmVertexProgram *glyph_vp;
+    SceGxmFragmentProgram *glyph_fp[2]; /* [0] opaque, [1] src-alpha */
+    const SceGxmProgramParameter *glyph_particle;
+    const SceGxmProgramParameter *glyph_view_proj;
+    const SceGxmProgramParameter *glyph_hdr;
+    unsigned int glyph_pos_reg;
+    unsigned int glyph_color_reg;
+    unsigned int glyph_sprite_reg;
+    unsigned int glyph_corner_reg;
+    unsigned int glyph_tex_index;
+    unsigned int glyph_vs_default_bytes;
+    unsigned int glyph_fs_default_bytes;
+    /* Expanded glyph vertices already staged in this frame; reset by begin. */
+    unsigned int glyph_used;
 
     TfBlock color[2];
     TfBlock depth;
@@ -634,6 +690,42 @@ static bool tf_gui_find_attribute(const SceGxmProgram *program, const char *name
     return true;
 }
 
+/* Same reflection contract as tf_gui_find_attribute, but with the semantic index written down,
+ * because the glyph vertex stage declares two TEXCOORD attributes (index 0 for the sprite
+ * words and index 1 for the corner).  The reflection still reports an F32 x4 slot for the
+ * float3/float2 source, exactly as the GUI GXP does; the IA keeps the real component counts. */
+static bool tf_glyph_find_attribute(const SceGxmProgram *program, const char *name,
+                                    SceGxmParameterSemantic semantic,
+                                    unsigned int semantic_index,
+                                    unsigned int expected_reg, unsigned int *reg_out)
+{
+    const SceGxmProgramParameter *parameter =
+        sceGxmProgramFindParameterByName(program, name);
+    unsigned int reg;
+
+    if (parameter == NULL) {
+        tf_detailf("glyph vertex program has no %s", name);
+        return false;
+    }
+    if (sceGxmProgramParameterGetCategory(parameter) != SCE_GXM_PARAMETER_CATEGORY_ATTRIBUTE ||
+        sceGxmProgramParameterGetType(parameter) != SCE_GXM_PARAMETER_TYPE_F32 ||
+        sceGxmProgramParameterGetComponentCount(parameter) != 4u ||
+        sceGxmProgramParameterGetArraySize(parameter) != 1u ||
+        sceGxmProgramParameterGetSemantic(parameter) != semantic ||
+        sceGxmProgramParameterGetSemanticIndex(parameter) != semantic_index) {
+        tf_detailf("glyph attribute %s is not reflected F32 x4 semantic %d index %u",
+                   name, (int)semantic, semantic_index);
+        return false;
+    }
+    reg = sceGxmProgramParameterGetResourceIndex(parameter);
+    if (reg != expected_reg || reg >= SCE_GXM_MAX_VERTEX_ATTRIBUTES) {
+        tf_detailf("glyph attribute %s resource=%u, want %u", name, reg, expected_reg);
+        return false;
+    }
+    *reg_out = reg;
+    return true;
+}
+
 static bool tf_gui_find_uniform(const SceGxmProgram *program, const char *name,
                                 unsigned int components, unsigned int elements,
                                 unsigned int expected_reg, unsigned int default_regs,
@@ -687,11 +779,19 @@ static void tf_init_geometry_indices(void)
     static const unsigned short rgba_indices[TF_INDICES] = {0u, 1u, 2u, 0u, 2u, 3u};
     static const unsigned short gui_indices[TF_GUI_INDICES] = {0u, 1u, 2u, 3u};
     unsigned char *base = (unsigned char *)s_tf.geo.base;
+    unsigned short *ramp = (unsigned short *)(base + TF_GEO_GLYPH_INDEX_OFFSET);
+    unsigned int i;
 
     sceClibMemcpy(base + TF_GEO_INDEX_RGBA_OFFSET, rgba_indices,
                   (SceSize)sizeof rgba_indices);
     sceClibMemcpy(base + TF_GEO_INDEX_GUI_OFFSET, gui_indices,
                   (SceSize)sizeof gui_indices);
+    /* The glyph ramp is the third immutable sequence: ramp[i] == i.  A glyph draw binds the
+     * vertex pool base and passes ramp + used, so the values it reads are exactly its own
+     * expanded vertex numbers; nothing at draw time writes an index. */
+    for (i = 0u; i < TITLE_FRAME_GLYPH_MAX_VERTICES; i++) {
+        ramp[i] = (unsigned short)i;
+    }
 }
 
 static TitleFrameResult tf_programs_init(const TitleFrameConfig *config)
@@ -1398,6 +1498,244 @@ TitleFrameResult title_frame_enable_gui_2d(const SceGxmProgram *vs,
     return tf_make(TITLE_FRAME_OK, 0);
 }
 
+TitleFrameResult title_frame_enable_glyph(const SceGxmProgram *vs,
+                                          const SceGxmProgram *fs)
+{
+    SceGxmVertexAttribute attrs[4];
+    SceGxmVertexStream stream;
+    SceGxmBlendInfo opaque;
+    SceGxmBlendInfo src_alpha;
+    unsigned int vs_default;
+    unsigned int fs_default;
+    int rc;
+
+    tf_detail_clear();
+    if (s_tf.phase != TF_PHASE_READY) {
+        tf_detailf("enable_glyph while phase=%d", (int)s_tf.phase);
+        return tf_make(TITLE_FRAME_STATE, 0);
+    }
+
+    /* A repeat with the exact same two borrowed objects is an explicit local no-op, exactly
+     * like the GUI extension.  No registration field is read back on this path. */
+    if (s_tf.glyph_vp != NULL || s_tf.glyph_fp[0] != NULL || s_tf.glyph_fp[1] != NULL ||
+        s_tf.glyph_vs_registered || s_tf.glyph_fs_registered) {
+        if (s_tf.glyph_vp != NULL && s_tf.glyph_fp[0] != NULL && s_tf.glyph_fp[1] != NULL &&
+            s_tf.glyph_vs_program == vs && s_tf.glyph_fs_program == fs) {
+            return tf_make(TITLE_FRAME_OK, 0);
+        }
+        tf_detailf("enable_glyph duplicate (already enabled or partially retained)");
+        return tf_make(TITLE_FRAME_STATE, 0);
+    }
+
+    if (vs == NULL || fs == NULL) {
+        tf_detailf("enable_glyph program pointer is NULL");
+        return tf_make(TITLE_FRAME_INVALID, 0);
+    }
+    if ((((uintptr_t)vs) & 3u) != 0u || (((uintptr_t)fs) & 3u) != 0u) {
+        tf_detailf("enable_glyph GXP pointer is not 4-byte aligned");
+        return tf_make(TITLE_FRAME_INVALID, 0);
+    }
+    if (s_tf.patcher == NULL || s_tf.ctx == NULL) {
+        tf_detailf("enable_glyph without the owner patcher/context");
+        return tf_make(TITLE_FRAME_STATE, 0);
+    }
+
+    /* The caller passes the two arrays from the offline build material
+     * src/platform/vita/title_glyph_gxp.h.  This unit does not include or auto-register that
+     * header, exactly like the GUI extension. */
+    rc = sceGxmProgramCheck(vs);
+    if (rc != 0) {
+        tf_detailf("glyph vertex program check rc=0x%08x", (unsigned)rc);
+        return tf_make(TITLE_FRAME_GXM, rc);
+    }
+    rc = sceGxmProgramCheck(fs);
+    if (rc != 0) {
+        tf_detailf("glyph fragment program check rc=0x%08x", (unsigned)rc);
+        return tf_make(TITLE_FRAME_GXM, rc);
+    }
+    if (sceGxmProgramGetType(vs) != SCE_GXM_VERTEX_PROGRAM ||
+        sceGxmProgramGetType(fs) != SCE_GXM_FRAGMENT_PROGRAM) {
+        tf_detailf("glyph program stage mismatch (want vertex, fragment)");
+        return tf_make(TITLE_FRAME_UNSUPPORTED, 0);
+    }
+    if (sceGxmProgramGetSize(vs) != TF_GLYPH_VS_GXP_LOGICAL_BYTES ||
+        sceGxmProgramGetSize(fs) != TF_GLYPH_FS_GXP_LOGICAL_BYTES) {
+        tf_detailf("glyph GXP logical size vs=%u fs=%u, want %u/%u",
+                   sceGxmProgramGetSize(vs), sceGxmProgramGetSize(fs),
+                   (unsigned)TF_GLYPH_VS_GXP_LOGICAL_BYTES,
+                   (unsigned)TF_GLYPH_FS_GXP_LOGICAL_BYTES);
+        return tf_make(TITLE_FRAME_UNSUPPORTED, 0);
+    }
+
+    vs_default = sceGxmProgramGetDefaultUniformBufferSize(vs);
+    fs_default = sceGxmProgramGetDefaultUniformBufferSize(fs);
+    if (vs_default != TF_GLYPH_VS_DEFAULT_BYTES || fs_default != TF_GLYPH_FS_DEFAULT_BYTES) {
+        tf_detailf("glyph default blocks vs=%u fs=%u, want %u/%u", vs_default, fs_default,
+                   (unsigned)TF_GLYPH_VS_DEFAULT_BYTES, (unsigned)TF_GLYPH_FS_DEFAULT_BYTES);
+        return tf_make(TITLE_FRAME_UNSUPPORTED, 0);
+    }
+
+    /* The reflection reports F32 x4 at float slots 0/4/8/12 although the source declares
+     * float3/float4/float4/float2 (the same widening the accepted GUI GXP shows).  The stream
+     * below keeps the original IAGPUParticle element formats, offsets and the stride-32 pitch:
+     * R32G32B32_SFLOAT at 0, R8G8B8A8_UNORM at 12, R16G16B16A16_UINT at 16 and R16G16_SNORM at
+     * 24.  The fifth element (R32_SFLOAT at 28) is not read by this program family, so it is
+     * not bound at all.  U16 and S16N are the two GXM formats whose IA conversion matches the
+     * original: unsigned 16-bit to float is the original's I2F of that channel, and S16N is
+     * exactly R16G16_SNORM. */
+    if (!tf_glyph_find_attribute(vs, "in_pos", SCE_GXM_PARAMETER_SEMANTIC_POSITION, 0u, 0u,
+                                 &s_tf.glyph_pos_reg) ||
+        !tf_glyph_find_attribute(vs, "in_color", SCE_GXM_PARAMETER_SEMANTIC_COLOR, 0u, 4u,
+                                 &s_tf.glyph_color_reg) ||
+        !tf_glyph_find_attribute(vs, "in_sprite", SCE_GXM_PARAMETER_SEMANTIC_TEXCOORD, 0u, 8u,
+                                 &s_tf.glyph_sprite_reg) ||
+        !tf_glyph_find_attribute(vs, "in_corner", SCE_GXM_PARAMETER_SEMANTIC_TEXCOORD, 1u, 12u,
+                                 &s_tf.glyph_corner_reg)) {
+        return tf_make(TITLE_FRAME_UNSUPPORTED, 0);
+    }
+    /* Exact float-slot positions and array spans of the accepted offline glyph GXP.  Their
+     * registers are what makes the verbatim CB upload correct: u_particle at slot 0 covers the
+     * 48-byte CBGPUParticleTex and u_view_proj at slot 12 the 432-byte CBViewProjection, so
+     * every original c4 byte offset keeps its own address in the reserved buffer. */
+    if (!tf_gui_find_uniform(vs, "u_particle", 4u, 3u, 0u, vs_default / 4u,
+                             &s_tf.glyph_particle) ||
+        !tf_gui_find_uniform(vs, "u_view_proj", 4u, 27u, 12u, vs_default / 4u,
+                             &s_tf.glyph_view_proj) ||
+        !tf_gui_find_uniform(fs, "u_hdr", 4u, 1u, 0u, fs_default / 4u, &s_tf.glyph_hdr)) {
+        return tf_make(TITLE_FRAME_UNSUPPORTED, 0);
+    }
+    if (!tf_find_sampler(fs, "tex", &s_tf.glyph_tex_index)) {
+        return tf_make(TITLE_FRAME_UNSUPPORTED, 0);
+    }
+    if (s_tf.glyph_tex_index != 0u) {
+        tf_detailf("glyph sampler tex resource=%u, want 0", s_tf.glyph_tex_index);
+        return tf_make(TITLE_FRAME_UNSUPPORTED, 0);
+    }
+
+    s_tf.glyph_vs_program = vs;
+    s_tf.glyph_fs_program = fs;
+    s_tf.glyph_vs_default_bytes = vs_default;
+    s_tf.glyph_fs_default_bytes = fs_default;
+    s_tf.phase = TF_PHASE_FAILED; /* provisional once an owner can be acquired */
+
+    rc = sceGxmShaderPatcherRegisterProgram(s_tf.patcher, vs, &s_tf.glyph_vs_id);
+    if (rc != 0) {
+        tf_detailf("glyph register vertex rc=0x%08x", (unsigned)rc);
+        return tf_make(TITLE_FRAME_GXM, rc);
+    }
+    s_tf.glyph_vs_registered = true;
+    if (s_tf.glyph_vs_id == NULL) {
+        tf_detailf("glyph register vertex rc=0 id=NULL (local refusal, patcher retained)");
+        return tf_make(TITLE_FRAME_LOCAL, 0);
+    }
+    rc = sceGxmShaderPatcherRegisterProgram(s_tf.patcher, fs, &s_tf.glyph_fs_id);
+    if (rc != 0) {
+        tf_detailf("glyph register fragment rc=0x%08x", (unsigned)rc);
+        return tf_make(TITLE_FRAME_GXM, rc);
+    }
+    s_tf.glyph_fs_registered = true;
+    if (s_tf.glyph_fs_id == NULL) {
+        tf_detailf("glyph register fragment rc=0 id=NULL (local refusal, patcher retained)");
+        return tf_make(TITLE_FRAME_LOCAL, 0);
+    }
+
+    sceClibMemset(attrs, 0, sizeof attrs);
+    attrs[0].streamIndex = 0u;
+    attrs[0].offset = 0u;
+    attrs[0].format = SCE_GXM_ATTRIBUTE_FORMAT_F32;
+    attrs[0].componentCount = 3u;
+    attrs[0].regIndex = (uint16_t)s_tf.glyph_pos_reg;
+    attrs[1].streamIndex = 0u;
+    attrs[1].offset = 12u;
+    attrs[1].format = SCE_GXM_ATTRIBUTE_FORMAT_U8N;
+    attrs[1].componentCount = 4u;
+    attrs[1].regIndex = (uint16_t)s_tf.glyph_color_reg;
+    attrs[2].streamIndex = 0u;
+    attrs[2].offset = 16u;
+    attrs[2].format = SCE_GXM_ATTRIBUTE_FORMAT_U16;
+    attrs[2].componentCount = 4u;
+    attrs[2].regIndex = (uint16_t)s_tf.glyph_sprite_reg;
+    attrs[3].streamIndex = 0u;
+    attrs[3].offset = 24u;
+    attrs[3].format = SCE_GXM_ATTRIBUTE_FORMAT_S16N;
+    attrs[3].componentCount = 2u;
+    attrs[3].regIndex = (uint16_t)s_tf.glyph_corner_reg;
+    stream.stride = TITLE_FRAME_GLYPH_VERTEX_STRIDE;
+    stream.indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
+    rc = sceGxmShaderPatcherCreateVertexProgram(s_tf.patcher, s_tf.glyph_vs_id, attrs, 4u,
+                                                &stream, 1u, &s_tf.glyph_vp);
+    if (rc != 0) {
+        tf_detailf("glyph create vertex program rc=0x%08x", (unsigned)rc);
+        return tf_make(TITLE_FRAME_GXM, rc);
+    }
+    if (s_tf.glyph_vp == NULL) {
+        tf_detailf("glyph create vertex program rc=0 ptr=NULL (patcher retained)");
+        return tf_make(TITLE_FRAME_LOCAL, 0);
+    }
+
+    /* The two blend states are the same two documented states the GUI extension uses; the
+     * glyph draw's own state comes from its recorded fixed-function receipt, never from a
+     * default chosen here. */
+    sceClibMemset(&opaque, 0, sizeof opaque);
+    opaque.colorMask = SCE_GXM_COLOR_MASK_ALL;
+    opaque.colorFunc = SCE_GXM_BLEND_FUNC_NONE;
+    opaque.alphaFunc = SCE_GXM_BLEND_FUNC_NONE;
+    opaque.colorSrc = SCE_GXM_BLEND_FACTOR_ZERO;
+    opaque.colorDst = SCE_GXM_BLEND_FACTOR_ZERO;
+    opaque.alphaSrc = SCE_GXM_BLEND_FACTOR_ZERO;
+    opaque.alphaDst = SCE_GXM_BLEND_FACTOR_ZERO;
+
+    sceClibMemset(&src_alpha, 0, sizeof src_alpha);
+    src_alpha.colorMask = SCE_GXM_COLOR_MASK_ALL;
+    src_alpha.colorFunc = SCE_GXM_BLEND_FUNC_ADD;
+    src_alpha.alphaFunc = SCE_GXM_BLEND_FUNC_ADD;
+    src_alpha.colorSrc = SCE_GXM_BLEND_FACTOR_SRC_ALPHA;
+    src_alpha.colorDst = SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    src_alpha.alphaSrc = SCE_GXM_BLEND_FACTOR_ONE;
+    src_alpha.alphaDst = SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+
+    rc = sceGxmShaderPatcherCreateFragmentProgram(
+        s_tf.patcher, s_tf.glyph_fs_id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+        MHGU_RENDER_MSAA, &opaque, sceGxmVertexProgramGetProgram(s_tf.glyph_vp),
+        &s_tf.glyph_fp[0]);
+    if (rc != 0) {
+        tf_detailf("glyph create opaque fragment rc=0x%08x", (unsigned)rc);
+        return tf_make(TITLE_FRAME_GXM, rc);
+    }
+    if (s_tf.glyph_fp[0] == NULL) {
+        tf_detailf("glyph create opaque fragment rc=0 ptr=NULL (patcher retained)");
+        return tf_make(TITLE_FRAME_LOCAL, 0);
+    }
+    rc = sceGxmShaderPatcherCreateFragmentProgram(
+        s_tf.patcher, s_tf.glyph_fs_id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+        MHGU_RENDER_MSAA, &src_alpha, sceGxmVertexProgramGetProgram(s_tf.glyph_vp),
+        &s_tf.glyph_fp[1]);
+    if (rc != 0) {
+        tf_detailf("glyph create src-alpha fragment rc=0x%08x", (unsigned)rc);
+        return tf_make(TITLE_FRAME_GXM, rc);
+    }
+    if (s_tf.glyph_fp[1] == NULL) {
+        tf_detailf("glyph create src-alpha fragment rc=0 ptr=NULL (patcher retained)");
+        return tf_make(TITLE_FRAME_LOCAL, 0);
+    }
+
+    /* Re-read the patched layout instead of trusting the registered GXP, as the GUI extension
+     * does.  Both fragment variants must keep the exact 16-byte default block. */
+    if (sceGxmProgramGetDefaultUniformBufferSize(
+            sceGxmVertexProgramGetProgram(s_tf.glyph_vp)) != vs_default ||
+        sceGxmProgramGetDefaultUniformBufferSize(
+            sceGxmFragmentProgramGetProgram(s_tf.glyph_fp[0])) != fs_default ||
+        sceGxmProgramGetDefaultUniformBufferSize(
+            sceGxmFragmentProgramGetProgram(s_tf.glyph_fp[1])) != fs_default) {
+        tf_detailf("glyph patched default blocks differ from the registered GXP");
+        return tf_make(TITLE_FRAME_UNSUPPORTED, 0);
+    }
+
+    s_tf.phase = TF_PHASE_READY;
+    tf_detail_clear();
+    return tf_make(TITLE_FRAME_OK, 0);
+}
+
 TitleFrameResult title_frame_begin(void)
 {
     SceDisplayFrameBuf current;
@@ -1456,6 +1794,7 @@ TitleFrameResult title_frame_begin(void)
     }
     s_tf.back = back;
     s_tf.draw_count = 0u;
+    s_tf.glyph_used = 0u;
     s_tf.clip_valid = false;
     s_tf.phase = TF_PHASE_IN_FRAME;
 
@@ -1815,6 +2154,259 @@ TitleFrameResult title_frame_draw_gui_2d(const TitleFrameGui2DVertex vertices[4]
     return tf_make(TITLE_FRAME_OK, 0);
 }
 
+/* The glyph staging base and its immutable ramp, both inside the one mapped geometry block. */
+static unsigned char *tf_glyph_vertices(void)
+{
+    return (unsigned char *)s_tf.geo.base + TF_GEO_GLYPH_VERTEX_OFFSET;
+}
+
+static const unsigned short *tf_glyph_ramp(void)
+{
+    return (const unsigned short *)((const unsigned char *)s_tf.geo.base +
+                                    TF_GEO_GLYPH_INDEX_OFFSET);
+}
+
+TitleFrameResult title_frame_draw_glyph(const TitleFrameGlyphDraw *draw,
+                                        unsigned int *quads)
+{
+    SceGxmFragmentProgram *program;
+    TitleFrameClip full;
+    const TitleFrameClip *use_clip;
+    const unsigned char *src;
+    unsigned char *dst;
+    const unsigned short *ramp;
+    const void *stream;
+    const void *indices;
+    void *vuniform = NULL;
+    void *funiform = NULL;
+    unsigned int segment[TF_GLYPH_QUAD_INDICES];
+    const unsigned int tri[TF_GLYPH_QUAD_VERTICES] = {0u, 1u, 2u, 0u, 2u, 3u};
+    unsigned int segment_len = 0u;
+    unsigned int quad_count = 0u;
+    unsigned int highest = 0u;
+    unsigned int i;
+    unsigned int k;
+    unsigned int written;
+    int rc;
+
+    tf_detail_clear();
+    if (quads != NULL) {
+        *quads = 0u;
+    }
+    if (s_tf.phase != TF_PHASE_IN_FRAME) {
+        tf_detailf("glyph draw while phase=%d", (int)s_tf.phase);
+        return tf_make(TITLE_FRAME_STATE, 0);
+    }
+    if (s_tf.glyph_vp == NULL || s_tf.glyph_fp[0] == NULL || s_tf.glyph_fp[1] == NULL) {
+        return tf_abort_scene(TITLE_FRAME_STATE, 0,
+                              "glyph draw before a successful title_frame_enable_glyph");
+    }
+    if (draw == NULL || draw->vertices == NULL || draw->indices == NULL ||
+        draw->particle_cb == NULL || draw->view_proj == NULL || draw->hdr_cb == NULL ||
+        draw->texture == NULL) {
+        return tf_abort_scene(TITLE_FRAME_INVALID, 0,
+                              "glyph draw argument is NULL (vertices/indices/texture/CBs)");
+    }
+    if (draw->blend != TITLE_FRAME_BLEND_OPAQUE &&
+        draw->blend != TITLE_FRAME_BLEND_SRC_ALPHA) {
+        return tf_abort_scene(TITLE_FRAME_INVALID, 0, "glyph draw blend=%d (only OPAQUE/SRC_ALPHA)",
+                              (int)draw->blend);
+    }
+    if (draw->vertex_count == 0u || draw->vertex_count > TITLE_FRAME_GLYPH_MAX_VERTICES ||
+        draw->index_count == 0u || draw->index_count > TITLE_FRAME_GLYPH_MAX_INDICES) {
+        return tf_abort_scene(TITLE_FRAME_INVALID, 0,
+                              "glyph draw vertex_count=%u index_count=%u (limits %u/%u)",
+                              draw->vertex_count, draw->index_count,
+                              (unsigned)TITLE_FRAME_GLYPH_MAX_VERTICES,
+                              (unsigned)TITLE_FRAME_GLYPH_MAX_INDICES);
+    }
+    if (s_tf.draw_count >= TITLE_FRAME_MAX_DRAWS) {
+        return tf_abort_scene(TITLE_FRAME_FULL, 0, "glyph draw limit %u reached",
+                              (unsigned)TITLE_FRAME_MAX_DRAWS);
+    }
+    if (draw->clip == NULL) {
+        full.x0 = 0u;
+        full.y0 = 0u;
+        full.x1 = TF_W;
+        full.y1 = TF_H;
+        use_clip = &full;
+    } else {
+        if (!tf_gui_clip_ok(draw->clip)) {
+            return tf_abort_scene(TITLE_FRAME_INVALID, 0,
+                                  "glyph clip %u,%u-%u,%u is outside panel or not %ux%u "
+                                  "tile-aligned", draw->clip->x0, draw->clip->y0,
+                                  draw->clip->x1, draw->clip->y1,
+                                  (unsigned)SCE_GXM_TILE_SIZEX,
+                                  (unsigned)SCE_GXM_TILE_SIZEY);
+        }
+        use_clip = draw->clip;
+    }
+    rc = sceGxmTextureValidate(draw->texture);
+    if (rc != 0) {
+        return tf_abort_scene(TITLE_FRAME_GXM, rc, "glyph texture validate rc=0x%08x",
+                              (unsigned)rc);
+    }
+
+    /* Worst case before anything is written: a quad needs four indices plus one separator, so
+     * this bound cannot be exceeded by a well-formed span that still fits the frame budget. */
+    if (draw->index_count >
+        (TITLE_FRAME_GLYPH_MAX_VERTICES / TF_GLYPH_QUAD_VERTICES) *
+            (TF_GLYPH_QUAD_INDICES + 1u)) {
+        return tf_abort_scene(TITLE_FRAME_INVALID, 0,
+                              "glyph index_count %u cannot fit the %u-vertex frame budget",
+                              draw->index_count, (unsigned)TITLE_FRAME_GLYPH_MAX_VERTICES);
+    }
+    if (s_tf.glyph_used >= TITLE_FRAME_GLYPH_MAX_VERTICES) {
+        return tf_abort_scene(TITLE_FRAME_FULL, 0,
+                              "glyph frame vertex budget %u already used", s_tf.glyph_used);
+    }
+
+    /* Split the index span on 0xffff and expand in the same walk.  GXM has no primitive restart
+     * (the SDK's SceGxmPrimitiveType has no restart value and there is no restart setter), so
+     * the restart the original IB carries is resolved here.  Every segment must be exactly four
+     * indices and the span must end on a separator, because the reviewed IB writer emits
+     * {i,i+1,i+2,i+3,0xffff} per quad; anything else is a refusal, never a guess, and a refusal
+     * here advances nothing: the scene closes and no draw is issued.  Each quad's four absolute
+     * vertices are range-checked against the caller's span before that quad is copied, so no
+     * copy can read past it. */
+    dst = tf_glyph_vertices() + s_tf.glyph_used * TITLE_FRAME_GLYPH_VERTEX_STRIDE;
+    for (i = 0u; i < draw->index_count; i++) {
+        unsigned short value = draw->indices[i];
+
+        if (value != 0xFFFFu) {
+            if (segment_len >= TF_GLYPH_QUAD_INDICES) {
+                return tf_abort_scene(TITLE_FRAME_INVALID, 0,
+                                      "glyph IB segment at index %u exceeds %u indices", i,
+                                      (unsigned)TF_GLYPH_QUAD_INDICES);
+            }
+            segment[segment_len] = (unsigned int)value + draw->base_vertex;
+            segment_len++;
+            continue;
+        }
+        if (segment_len != TF_GLYPH_QUAD_INDICES) {
+            return tf_abort_scene(TITLE_FRAME_INVALID, 0,
+                                  "glyph IB segment at index %u has %u indices, want %u", i,
+                                  segment_len, (unsigned)TF_GLYPH_QUAD_INDICES);
+        }
+        highest = segment[0];
+        for (k = 1u; k < TF_GLYPH_QUAD_INDICES; k++) {
+            if (segment[k] > highest) {
+                highest = segment[k];
+            }
+        }
+        if (highest >= draw->vertex_count) {
+            return tf_abort_scene(TITLE_FRAME_INVALID, 0,
+                                  "glyph index %u (baseVertex %u) is outside vertex_count %u",
+                                  highest, draw->base_vertex, draw->vertex_count);
+        }
+        /* Expand the quad into the triangle list {0,1,2, 0,2,3}: six stride-32 verbatim copies.
+         * The whole 32-byte cell is copied, including the element at offset 28 this shader does
+         * not read, so the IA sees the original vertex bytes. */
+        for (k = 0u; k < TF_GLYPH_QUAD_VERTICES; k++) {
+            src = draw->vertices + segment[tri[k]] * TITLE_FRAME_GLYPH_VERTEX_STRIDE;
+            sceClibMemcpy(dst + k * TITLE_FRAME_GLYPH_VERTEX_STRIDE, src,
+                          (SceSize)TITLE_FRAME_GLYPH_VERTEX_STRIDE);
+        }
+        dst += TF_GLYPH_QUAD_VERTICES * TITLE_FRAME_GLYPH_VERTEX_STRIDE;
+        quad_count++;
+        segment_len = 0u;
+    }
+    if (segment_len != 0u) {
+        return tf_abort_scene(TITLE_FRAME_INVALID, 0,
+                              "glyph IB ends %u indices after its last 0xffff, want a separator",
+                              segment_len);
+    }
+    if (quad_count == 0u) {
+        return tf_abort_scene(TITLE_FRAME_INVALID, 0, "glyph IB names no quad");
+    }
+    if (s_tf.glyph_used + quad_count * TF_GLYPH_QUAD_VERTICES >
+        TITLE_FRAME_GLYPH_MAX_VERTICES) {
+        return tf_abort_scene(TITLE_FRAME_FULL, 0,
+                              "glyph frame vertex budget %u exhausted by %u quads at %u used",
+                              (unsigned)TITLE_FRAME_GLYPH_MAX_VERTICES, quad_count,
+                              s_tf.glyph_used);
+    }
+
+    tf_apply_clip(use_clip);
+    program = s_tf.glyph_fp[draw->blend == TITLE_FRAME_BLEND_SRC_ALPHA ? 1u : 0u];
+    sceGxmSetVertexProgram(s_tf.ctx, s_tf.glyph_vp);
+    sceGxmSetFragmentProgram(s_tf.ctx, program);
+
+    /* Reserve both default uniform buffers after binding the glyph programs and write the three
+     * original constant blocks into them verbatim: 48 + 432 bytes into the vertex block at the
+     * offsets the reflection proves, 16 bytes into the fragment block.  Like every other path
+     * here, a reserved buffer is never re-bound with sceGxmSet*DefaultUniformBuffer. */
+    rc = sceGxmReserveVertexDefaultUniformBuffer(s_tf.ctx, &vuniform);
+    if (rc != 0) {
+        return tf_abort_scene(TITLE_FRAME_GXM, rc, "glyph reserve vertex uniform rc=0x%08x",
+                              (unsigned)rc);
+    }
+    if (vuniform == NULL) {
+        return tf_abort_scene(TITLE_FRAME_LOCAL, 0,
+                              "glyph reserve vertex uniform rc=0 buffer=NULL (local refusal)");
+    }
+    rc = sceGxmReserveFragmentDefaultUniformBuffer(s_tf.ctx, &funiform);
+    if (rc != 0) {
+        return tf_abort_scene(TITLE_FRAME_GXM, rc, "glyph reserve fragment uniform rc=0x%08x",
+                              (unsigned)rc);
+    }
+    if (funiform == NULL) {
+        return tf_abort_scene(TITLE_FRAME_LOCAL, 0,
+                              "glyph reserve fragment uniform rc=0 buffer=NULL (local refusal)");
+    }
+
+    sceClibMemset(vuniform, 0, s_tf.glyph_vs_default_bytes);
+    sceClibMemset(funiform, 0, s_tf.glyph_fs_default_bytes);
+    rc = sceGxmSetUniformDataF(vuniform, s_tf.glyph_particle, 0u,
+                               TITLE_FRAME_GLYPH_PARTICLE_BYTES / 4u,
+                               (const float *)draw->particle_cb);
+    if (rc == 0) {
+        rc = sceGxmSetUniformDataF(vuniform, s_tf.glyph_view_proj, 0u,
+                                   TITLE_FRAME_GLYPH_VIEW_PROJ_BYTES / 4u,
+                                   (const float *)draw->view_proj);
+    }
+    if (rc == 0) {
+        rc = sceGxmSetUniformDataF(funiform, s_tf.glyph_hdr, 0u,
+                                   TITLE_FRAME_GLYPH_HDR_BYTES / 4u,
+                                   (const float *)draw->hdr_cb);
+    }
+    if (rc != 0) {
+        return tf_abort_scene(TITLE_FRAME_GXM, rc, "glyph set uniform rc=0x%08x",
+                              (unsigned)rc);
+    }
+
+    /* The stream is the pool base and the index pointer is ramp + used, whose values are
+     * exactly this draw's own vertex numbers, so no draw can read another draw's vertices. */
+    stream = tf_glyph_vertices();
+    ramp = (const unsigned short *)tf_glyph_ramp();
+    written = s_tf.glyph_used;
+    indices = (const void *)(ramp + written);
+    rc = sceGxmSetVertexStream(s_tf.ctx, 0u, stream);
+    if (rc != 0) {
+        return tf_abort_scene(TITLE_FRAME_GXM, rc, "glyph set vertex stream rc=0x%08x",
+                              (unsigned)rc);
+    }
+    rc = sceGxmSetFragmentTexture(s_tf.ctx, s_tf.glyph_tex_index, draw->texture);
+    if (rc != 0) {
+        return tf_abort_scene(TITLE_FRAME_GXM, rc, "glyph set texture rc=0x%08x", (unsigned)rc);
+    }
+    rc = sceGxmDraw(s_tf.ctx, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, indices,
+                    quad_count * TF_GLYPH_QUAD_VERTICES);
+    if (rc != 0) {
+        return tf_abort_scene(TITLE_FRAME_GXM, rc, "glyph draw rc=0x%08x quads=%u",
+                              (unsigned)rc, quad_count);
+    }
+    s_tf.glyph_used = written + quad_count * TF_GLYPH_QUAD_VERTICES;
+    s_tf.draw_count++;
+    /* As after a GUI draw: title_frame_begin bound the base vertex program once, so restore it
+     * for the unchanged RGBA/YUV path.  This bind is void in the SDK and is not an rc. */
+    sceGxmSetVertexProgram(s_tf.ctx, s_tf.vp);
+    if (quads != NULL) {
+        *quads = quad_count;
+    }
+    return tf_make(TITLE_FRAME_OK, 0);
+}
+
 TitleFrameResult title_frame_end(void)
 {
     SceDisplayFrameBuf fb;
@@ -2041,6 +2633,101 @@ static bool tf_gui_release_all(int *first_error)
     return clean;
 }
 
+/* The glyph owner is released in the same order the GUI owner is: patched fragment programs,
+ * then the vertex program, then the two registered ids.  A failed release keeps that object and
+ * the patcher for a later retry, and nothing is unmapped or freed early. */
+static bool tf_glyph_release_all(int *first_error)
+{
+    bool clean = true;
+    unsigned int pass;
+    int rc;
+
+    if (s_tf.patcher == NULL) {
+        if (s_tf.glyph_vp != NULL || s_tf.glyph_fp[0] != NULL || s_tf.glyph_fp[1] != NULL ||
+            s_tf.glyph_vs_registered || s_tf.glyph_fs_registered) {
+            tf_detail_appendf(" glyph owner without a patcher");
+            return false;
+        }
+        return true;
+    }
+
+    for (pass = 0u; pass < 2u; pass++) {
+        unsigned int slot = 1u - pass; /* blend first, then opaque, as the GUI owner does */
+        const char *tag = slot == 1u ? " blend" : " opaque";
+
+        if (s_tf.glyph_fp[slot] == NULL) {
+            continue;
+        }
+        rc = sceGxmShaderPatcherReleaseFragmentProgram(s_tf.patcher, s_tf.glyph_fp[slot]);
+        if (rc != 0) {
+            clean = false;
+            if (*first_error == 0) {
+                *first_error = rc;
+            }
+            tf_detail_appendf(" glyph release%s fp rc=0x%08x", tag, (unsigned)rc);
+        } else {
+            s_tf.glyph_fp[slot] = NULL;
+        }
+    }
+    if (s_tf.glyph_vp != NULL) {
+        rc = sceGxmShaderPatcherReleaseVertexProgram(s_tf.patcher, s_tf.glyph_vp);
+        if (rc != 0) {
+            clean = false;
+            if (*first_error == 0) {
+                *first_error = rc;
+            }
+            tf_detail_appendf(" glyph release vp rc=0x%08x", (unsigned)rc);
+        } else {
+            s_tf.glyph_vp = NULL;
+        }
+    }
+    if (!clean) {
+        tf_detail_appendf(" glyph programs retained");
+        return false;
+    }
+
+    if (s_tf.glyph_fs_registered) {
+        if (s_tf.glyph_fs_id == NULL) {
+            clean = false;
+            tf_detail_appendf(" glyph fragment id is NULL");
+        } else {
+            rc = sceGxmShaderPatcherUnregisterProgram(s_tf.patcher, s_tf.glyph_fs_id);
+            if (rc != 0) {
+                clean = false;
+                if (*first_error == 0) {
+                    *first_error = rc;
+                }
+                tf_detail_appendf(" glyph unregister fs rc=0x%08x", (unsigned)rc);
+            } else {
+                s_tf.glyph_fs_registered = false;
+                s_tf.glyph_fs_id = NULL;
+            }
+        }
+    }
+    if (s_tf.glyph_vs_registered) {
+        if (s_tf.glyph_vs_id == NULL) {
+            clean = false;
+            tf_detail_appendf(" glyph vertex id is NULL");
+        } else {
+            rc = sceGxmShaderPatcherUnregisterProgram(s_tf.patcher, s_tf.glyph_vs_id);
+            if (rc != 0) {
+                clean = false;
+                if (*first_error == 0) {
+                    *first_error = rc;
+                }
+                tf_detail_appendf(" glyph unregister vs rc=0x%08x", (unsigned)rc);
+            } else {
+                s_tf.glyph_vs_registered = false;
+                s_tf.glyph_vs_id = NULL;
+            }
+        }
+    }
+    if (!clean) {
+        tf_detail_appendf(" glyph program ids retained");
+    }
+    return clean;
+}
+
 TitleFrameResult title_frame_shutdown(void)
 {
     bool retain_gpu;
@@ -2107,6 +2794,9 @@ TitleFrameResult title_frame_shutdown(void)
     }
 
     if (!tf_gui_release_all(&first_error)) {
+        retain_patcher = true;
+    }
+    if (!tf_glyph_release_all(&first_error)) {
         retain_patcher = true;
     }
 

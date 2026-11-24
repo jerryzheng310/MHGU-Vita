@@ -1,0 +1,37 @@
+// MHGU-Vita native title glyph (TGPUParticle) fragment stage.
+//
+// Project-owned Cg, not a copy or translation of Switch shader bytecode.  One program covers
+// both reviewed glyph PSes because the shared vertex stage pins the varyings the two differ
+// on: PS 547 is rgb = sample.rgb * col.rgb * c3[0x0], a = sample.a * col.a, and PS 6240 is
+// rgb = (sample.rgb * v0.rgb * v2.rgb + v1.rgb) * c3[0x0], a = sample.a * v0.a -- with
+// v1.rgb pinned to 0 and v2.rgb pinned to 1 by that vertex stage the two are identical
+// (docs/formats/title-spk-key.md; listings in build/native-title-v243/evidence/
+// title-spk-glyph-programs-v1/stdout.bin and title-glyph-remaining-sass-v1/stdout.bin).
+//
+// The original PS is one TEXS plus the multiplies below: no KIL/ISETP/FSETP, so there is no
+// discard, no alpha test and no fog, and no wrap or clamp inside the PS either.  The UV is
+// finished by the vertex stage (atlas cell and V flip), so this stage samples it unchanged.
+//
+// Caller contract, bound explicitly per draw (not a captured frame record):
+//   tex        : real SceGxmTexture, the resident font atlas descriptor
+//   u_hdr      : the original CBHDRFactor block, 16 bytes verbatim.  The PS reads only its
+//                first float (original c3[0x0], the HDR factor the original writer 0xacec2c
+//                stores as 1/(s20*s18)); the remaining three floats are uploaded unchanged and
+//                unused, which is why the parameter is a float4 and not a float.
+// Colour is straight alpha, in the original per-channel order; no channel is swapped here.
+//
+// Compile offline with SceShaccCg 3.0, entry "main", fragment profile
+// (shacc_host.py --stage fragment).  This source embeds no Switch bytecode.
+void main(float2 in_uv : TEXCOORD0,
+          float4 in_color : TEXCOORD1,
+          uniform sampler2D tex,
+          uniform float4 u_hdr,
+          out float4 out_color : COLOR)
+{
+    float4 sample = tex2D(tex, in_uv);
+
+    out_color = float4(sample.r * in_color.r * u_hdr.x,
+                       sample.g * in_color.g * u_hdr.x,
+                       sample.b * in_color.b * u_hdr.x,
+                       sample.a * in_color.a);
+}

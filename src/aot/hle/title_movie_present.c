@@ -53,6 +53,7 @@
 #include "../../platform/vita/title_frame_gxp.h"
 #include "../../platform/vita/title_font_atlas.h"
 #include "../../platform/vita/title_gui_2d_gxp.h"
+#include "../../platform/vita/title_glyph_gxp.h"
 
 #include "aot_memory.h"
 #include "rt.h"
@@ -116,6 +117,12 @@ static bool g_tmp_frame_attempted;
 static bool g_tmp_frame_ready;
 static bool g_tmp_staging_attempted;
 static bool g_tmp_gui_enabled;
+/* The glyph program pair is enabled once, on the first frame that carries a pending glyph run,
+ * by the same thread that draws it.  A refusal is final: the pair is never retried, glyph runs
+ * stay skipped at emit time, and neither the 2D quads nor the movie draw of any frame depend on
+ * it. */
+static bool g_tmp_glyph_attempted;
+static bool g_tmp_glyph_enabled;
 /* True while a begun frame may still own submitted, not-yet-finished GPU work.
  * Only a successful title_frame_end clears it; it gates every gpu_quiesced=true
  * claim made for a GUI drop. */
@@ -726,6 +733,27 @@ static void tmp_present_after_original(void) {
         g_tmp_gui_enabled = true;
         LOG("[title_movie_present] GUI 2D program pair enabled once on the frame owner "
             "thread\n");
+    }
+    if (gui_pending && !g_tmp_glyph_enabled && !g_tmp_glyph_attempted) {
+        TitleFrameResult enable = title_frame_enable_glyph(
+            (const SceGxmProgram *)(const void *)title_glyph_v_gxp,
+            (const SceGxmProgram *)(const void *)title_glyph_f_gxp);
+
+        g_tmp_glyph_attempted = true;
+        if (enable.status == TITLE_FRAME_OK) {
+            g_tmp_glyph_enabled = true;
+            title_gui_present_set_glyph_enabled(true);
+            LOG("[title_movie_present] glyph program pair enabled once on the frame owner "
+                "thread\n");
+        } else {
+            /* One attempt only, and it stops nothing else: emit skips glyph runs with its own
+             * counter, so the 2D queue and the movie draw keep running as before. */
+            title_gui_present_set_glyph_enabled(false);
+            LOG("[title_movie_present] title_frame_enable_glyph refused status=%d "
+                "native_error=0x%08x detail=\"%s\"; glyph runs stay skipped, GUI and movie "
+                "drawing unchanged\n", (int)enable.status, (unsigned)enable.native_error,
+                title_frame_last_error());
+        }
     }
 
     if (movie_pending) {

@@ -118,6 +118,9 @@
  *     colour masks or separate alpha functions;
  *   - more than TITLE_FRAME_MAX_DRAWS draws in one frame;
  *   - clip rectangles outside the 960x544 panel or with x0==x1 / y0==y1;
+ *   - a glyph IB segment that is not exactly four indices, more than
+ *     TITLE_FRAME_GLYPH_MAX_VERTICES expanded glyph vertices in one frame, or a glyph index
+ *     plus baseVertex outside the supplied vertex span;
  *   - GUI primitives other than triangle strip/fan, GUI clips that are not
  *     tile-aligned (region clip cannot express an arbitrary pixel scissor),
  *     or a second copy of the GUI program pair;
@@ -141,6 +144,16 @@
 #define TITLE_FRAME_MAX_DRAWS 256u
 #define TITLE_FRAME_VERTEX_STRIDE 40u
 #define TITLE_FRAME_GUI_VERTEX_STRIDE 36u
+/* Glyph (TGPUParticle) staging: the original vertex stride is copied verbatim, and the three
+ * constant blocks are copied verbatim into one reserved vertex default uniform buffer at the
+ * original bank offsets (CBGPUParticleTex at 0, CBViewProjection at 48).  The expanded
+ * triangle-list vertex budget is per FRAME, across every glyph draw of that frame. */
+#define TITLE_FRAME_GLYPH_VERTEX_STRIDE 32u
+#define TITLE_FRAME_GLYPH_PARTICLE_BYTES 48u
+#define TITLE_FRAME_GLYPH_VIEW_PROJ_BYTES 432u
+#define TITLE_FRAME_GLYPH_HDR_BYTES 16u
+#define TITLE_FRAME_GLYPH_MAX_VERTICES 4096u
+#define TITLE_FRAME_GLYPH_MAX_INDICES TITLE_FRAME_GLYPH_MAX_VERTICES
 
 typedef enum TitleFrameStatus {
     TITLE_FRAME_OK = 0,
@@ -214,6 +227,29 @@ typedef struct TitleFrameGui2DUniforms {
     float ambient[4];
 } TitleFrameGui2DUniforms;
 
+/* One glyph draw, in the original's own data.  `vertices` is the consumed vertex span (stride
+ * TITLE_FRAME_GLYPH_VERTEX_STRIDE, `vertex_count` entries) and `indices` the consumed u16 index
+ * span with 0xffff segment separators; both are caller-owned host copies and are read only
+ * during the call: the backend expands them into its own GPU-visible staging, so the caller may
+ * free them once title_frame_end()/shutdown() has finished the GPU, exactly like the GUI slot.
+ * `base_vertex` is added to every index before the vertex is read, as the original GPU does.
+ * The three constant blocks are the original CB bytes, copied unchanged: 48 + 432 into the
+ * vertex default block, 16 into the fragment default block.  The texture is borrowed until the
+ * frame's Finish, like every other draw here. */
+typedef struct TitleFrameGlyphDraw {
+    const unsigned char *vertices;
+    unsigned int vertex_count;
+    const unsigned short *indices;
+    unsigned int index_count;
+    unsigned int base_vertex;
+    const void *particle_cb;   /* TITLE_FRAME_GLYPH_PARTICLE_BYTES, verbatim */
+    const void *view_proj;     /* TITLE_FRAME_GLYPH_VIEW_PROJ_BYTES, verbatim */
+    const void *hdr_cb;        /* TITLE_FRAME_GLYPH_HDR_BYTES, verbatim */
+    const SceGxmTexture *texture;
+    TitleFrameBlend blend;
+    const TitleFrameClip *clip; /* NULL means the full 960x544 panel */
+} TitleFrameGlyphDraw;
+
 typedef struct TitleFrameConfig {
     const SceGxmProgram *vertex_program;       /* title_frame_v.cg GXP */
     const SceGxmProgram *rgba_fragment_program; /* title_frame_f.cg GXP */
@@ -276,6 +312,31 @@ TitleFrameResult title_frame_draw_gui_2d(const TitleFrameGui2DVertex vertices[4]
                                          TitleFrameBlend blend,
                                          TitleFrameGui2DPrimitive primitive,
                                          const TitleFrameClip *clip);
+
+/* Register the optional glyph (TGPUParticle) program pair.  Same rules, same patcher, same
+ * owner thread as title_frame_enable_gui_2d: requires READY, accepts a repeat with the exact
+ * same two pointers, refuses any other repeat with STATE, and retains what it acquired if an
+ * SDK call fails.  The pointers must come from src/platform/vita/title_glyph_gxp.h.  The
+ * accepted layout is exact: attributes in_pos/in_color/in_sprite/in_corner at registers
+ * 0/4/8/12 (float-slot units) on one stride-32 stream whose four elements are
+ * F32 x3 at 0, U8N x4 at 12, U16 x4 at 16 and S16N x2 at 24; uniforms u_particle at float
+ * slot 0 (12 floats) and u_view_proj at float slot 12 (108 floats) in a 480-byte vertex
+ * default block, and u_hdr at float slot 0 (4 floats) in a 16-byte fragment default block. */
+TitleFrameResult title_frame_enable_glyph(const SceGxmProgram *vs,
+                                          const SceGxmProgram *fs);
+
+/* Inside a valid begin/end frame, after a successful title_frame_enable_glyph.  The backend
+ * splits `indices` on 0xffff, refuses any segment that is not exactly four indices, expands
+ * every quad into the triangle list {0,1,2, 0,2,3} (six stride-32 verbatim copies) in its
+ * per-frame glyph staging and issues exactly one sceGxmDraw(SCE_GXM_PRIMITIVE_TRIANGLES) from
+ * an immutable index ramp.  Triangle-strip order {0,1,2, 1,2,3} would need the same six
+ * vertices; the quad split {0,1,2, 0,2,3} is chosen because it keeps vertex 0 (the cell's
+ * origin corner) in both triangles, which is the diagonal the IB's own {i,i+1,i+2,i+3} order
+ * describes, and because with CULL_NONE the two choices differ only in which diagonal the
+ * rasteriser splits on.  When `quads` is non-NULL it receives the quad count of a successful
+ * draw.  Any non-OK result has already closed the scene, exactly like the other draws. */
+TitleFrameResult title_frame_draw_glyph(const TitleFrameGlyphDraw *draw,
+                                        unsigned int *quads);
 
 /* EndScene, Finish, then the single NEXTFRAME present and latch check.  A
  * frame with zero draws is aborted before publication and leaves FAILED.  On
