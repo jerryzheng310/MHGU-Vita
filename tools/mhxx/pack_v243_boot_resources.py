@@ -21,6 +21,9 @@ Archive layout (extract at the ux0 root, i.e. below ``ux0:/data/mhxx/data``):
                                          original ARC bytes, index inactive
     native/cpu/nativeNX/loc/arc/title.arc
                                          original ARC bytes, whole-container read
+    native/cpu/nativeNX/loc/arc/resident.arc
+                                         original ARC bytes, 197-member container
+                                         read by the original loaders
     native/cpu/nativeNX/sound/bgm/title/bgm_title.stqr
     native/cpu/nativeNX/sound/bgm/title/wav/bgm_title.opus
     native/cpu/nativeNX/sound/bgm/title/wav/bgm_download.opus
@@ -29,6 +32,25 @@ Archive layout (extract at the ux0 root, i.e. below ``ux0:/data/mhxx/data``):
     native/media/catalog.bin             MVMC v1 movie catalog, byte-identical
     native/media/clips/<key-sha>/...     movie00 clip.idx/video.h264/audio.aac
     boot-resource.json                   explicit NOT_READY package statement
+
+Every packed ARC carries a deployment route that is declared by its path, not
+read off the CPU manifest ``active`` flag:
+
+    nativeNX/sa/NX/root.arc        host_index          the 92-byte host index
+    nativeNX/eng/arc/*.arc         verbatim_container  original container bytes
+    nativeNX/loc/arc/title.arc     verbatim_container  original container bytes
+    nativeNX/loc/arc/resident.arc  verbatim_container  original container bytes
+
+``"active": false`` therefore only means "no host index is published for this
+ARC"; it is NOT read as "its members have no load path", because a verbatim
+container gives every member a path through the original loader.  For each
+verbatim container the packer checks that agreement: every CPU store row whose
+exact raw 80-byte key is a member of a deployed container must also be present
+in the deployment entry table as its content-addressed member, and the strict
+inflation of that member (``tools/mhxx/arc.py``) must equal the row's SHA-256
+and byte count.  A store row that no deployed container and no host index can
+account for is refused, so a container and the catalog cannot drift apart
+silently.
 
 The two eng title ARCs and loc/arc/title.arc are packed verbatim because the
 original loaders read them from the native CPU root on device; the two eng ARCs
@@ -47,9 +69,12 @@ manifest says ``status: NOT_READY`` and ``playable: false``.
 The packer uses the generation manifest as the top-level NSO contract, the CPU
 manifest + MRSC rows as the CPU member contract, the media manifest + MVMC
 records as the clip contract, and the title ARC TEX table as the texture-key
-census contract.  The eight original direct-read ROMFS files are the only ROMFS
-bytes taken without a manifest entry, and only at their fixed whitelist paths
-(the first four by their original magic, the four title audio files by exact
+census contract, which is the exact union of the 23 title ARC TEX keys and the
+four single-level resident ARC TEX keys (the ten multi-level resident font atlas
+pages stay on the original ARC path and must NOT appear as TTX files).  The nine
+original direct-read ROMFS files are the only ROMFS bytes taken without a
+manifest entry, and only at their fixed whitelist paths
+(the first five by their original magic, the four title audio files by exact
 size and SHA-256 because three of them carry no magic);
 main.npdm is gated separately on the META header.
 
@@ -130,6 +155,9 @@ ARC_ENTRY_BYTES = 80
 ARC_SIZE_MASK = 0x1FFFFFFF
 TITLE_ARC_RELATIVES = ("nativeNX/eng/arc/warning_eng.arc",
                        "nativeNX/eng/arc/title_eng.arc")
+# The whole-container read for the original resident set: 197 members,
+# 15,895,979 original bytes.  It is packed verbatim like the other three ARCs.
+RESIDENT_ARC_RELATIVE = "nativeNX/loc/arc/resident.arc"
 
 # Title audio originals the original loaders read verbatim (docs/formats/
 # title-audio-source.md): the whole loc/arc/title.arc container (78 members =
@@ -141,6 +169,8 @@ TITLE_ARC_RELATIVES = ("nativeNX/eng/arc/warning_eng.arc",
 # third STQR stream (sound\\bgm\\battle\\wav\\bgm_map01_bt) is deliberately not
 # packed here; boot does not need it and the packer does not read STQR bodies.
 TITLE_AUDIO_ARC_RELATIVE = "nativeNX/loc/arc/title.arc"
+# (ARC_ROUTES below references it; it is defined above by name only.)
+TITLE_AUDIO_ARC_RELATIVE_PLACEHOLDER = TITLE_AUDIO_ARC_RELATIVE
 TITLE_AUDIO_STQR_RELATIVE = "nativeNX/sound/bgm/title/bgm_title.stqr"
 TITLE_AUDIO_BGM_TITLE_RELATIVE = "nativeNX/sound/bgm/title/wav/bgm_title.opus"
 TITLE_AUDIO_BGM_DOWNLOAD_RELATIVE = "nativeNX/sound/bgm/title/wav/bgm_download.opus"
@@ -154,8 +184,36 @@ DIRECT_READ_IDENTITY = {
         (783768, "ed79aa5d55b5316dfed5b948557d21af9dc4d070d675be20ce37039c4a7190a0"),
     "native/cpu/" + TITLE_AUDIO_BGM_DOWNLOAD_RELATIVE:
         (768888, "0526ce2c130f9f6beb2f82e0f341e7e14b5c3a5bcba85c5fa796dc7a8d2a2a0d"),
+    # The original resident container, pinned like the title audio ARC: the whole
+    # 15,895,979-byte file goes to the device unchanged for the original loaders.
+    "native/cpu/" + RESIDENT_ARC_RELATIVE:
+        (15895979, "66b9b2e5cb201bc1cde3ed89a68e515d42dbbd97d8ab8f687a96101725a4261d"),
 }
-TITLE_AUDIO_ORIGINAL_PATHS = tuple(DIRECT_READ_IDENTITY)
+# The four title audio originals only; the resident container shares the pinned
+# direct-read mechanism but is not a title audio file.
+TITLE_AUDIO_ORIGINAL_PATHS = tuple(
+    "native/cpu/" + relative for relative in (
+        TITLE_AUDIO_ARC_RELATIVE, TITLE_AUDIO_STQR_RELATIVE,
+        TITLE_AUDIO_BGM_TITLE_RELATIVE, TITLE_AUDIO_BGM_DOWNLOAD_RELATIVE))
+
+# Deployment route per ARC path.  The route says how a member is reached; the
+# CPU manifest "active" flag only says whether a host index is published, so an
+# inactive ARC whose route is verbatim_container still gives every member a load
+# path through the original loader.
+ARC_ROUTE_HOST_INDEX = "host_index"
+ARC_ROUTE_VERBATIM = "verbatim_container"
+ARC_ROUTES = {
+    "nativeNX/sa/NX/root.arc": ARC_ROUTE_HOST_INDEX,
+    TITLE_ARC_RELATIVES[0]: ARC_ROUTE_VERBATIM,
+    TITLE_ARC_RELATIVES[1]: ARC_ROUTE_VERBATIM,
+    TITLE_AUDIO_ARC_RELATIVE: ARC_ROUTE_VERBATIM,
+    RESIDENT_ARC_RELATIVE: ARC_ROUTE_VERBATIM,
+}
+# Packed in this order; every one of them is gated by check_arc_header and read
+# through tools/mhxx/arc.py for the store-row consistency check.
+VERBATIM_ARC_RELATIVES = (TITLE_ARC_RELATIVES[0], TITLE_ARC_RELATIVES[1],
+                          TITLE_AUDIO_ARC_RELATIVE, RESIDENT_ARC_RELATIVE)
+CPU_MEMBER_PREFIX = "native/cpu/members/"
 
 # Title texture store (docs/formats/title-texture-store.md, produced by
 # tools/mhxx/stage_title_textures.py).  144-byte little-endian header:
@@ -177,6 +235,13 @@ TEX_MAX_DIMENSION = 1 << 18
 TITLE_TEX_UNIQUE = 23
 TITLE_TEX_SINGLE = 20
 TITLE_TEX_MULTI = TITLE_TEX_UNIQUE - TITLE_TEX_SINGLE
+# resident.arc contributes only its single-level TEX members to the TTX store.
+# The ten 11-level RGBA8 font atlas pages (GUI\02_common\font\font_festa_NN_HQ)
+# stay on the original ARC path: the original rTexture factory reads their
+# original Tegra span out of the verbatim container, and their page content is
+# written at runtime.  A TTX file for one of them is refused by the census gate.
+RESIDENT_TEX_SINGLE = 4
+RESIDENT_TEX_MULTI = 10
 
 MEDIA_CATALOG_HEADER_BYTES = 16
 MEDIA_CATALOG_RECORD_BYTES = 160
@@ -402,52 +467,119 @@ def raw_arc_key(arc: arc_module.Arc, entry: arc_module.ArcEntry) -> bytes:
     return key
 
 
-def title_texture_census(game: Path) -> dict[str, int]:
+def load_arc(game: Path, relative: str, label: str,
+             cache: dict[str, arc_module.Arc]) -> arc_module.Arc:
+    """Read one original ROMFS ARC once per run: header gate, then strict ARC0.
+
+    The same container is read by the TEX census and by the store-row consistency
+    check, so the parsed ARC is cached.  Nothing is ever written back.
+    """
+    cached = cache.get(relative)
+    if cached is not None:
+        return cached
+    path = game / "romfs" / relative
+    info = regular_file(path, f"{label} {relative}")
+    declared = check_arc_header(relative, path, info.st_size)
+    try:
+        arc = arc_module.Arc(path)
+        entries = arc.entries
+    except arc_module.ArcError as exc:
+        refuse(f"{label} {relative} is not a readable ARC0 container: {exc}")
+    if len(entries) != declared:
+        refuse(f"{label} {relative} header count {declared} != parsed "
+               f"{len(entries)}")
+    cache[relative] = arc
+    return arc
+
+
+def tex_members(arc: arc_module.Arc, relative: str,
+                label: str) -> list[tuple[bytes, int]]:
+    """Every ``(raw 80-byte key, source mip count)`` TEX member, in table order."""
+    found: list[tuple[bytes, int]] = []
+    for entry in arc.entries:
+        try:
+            data = arc.member_data(entry)
+        except arc_module.ArcError as exc:
+            refuse(f"{label} {relative} member {entry.index} refused: {exc}")
+        if data[:4] != TEX_MAGIC:
+            continue
+        if entry.type_hash != TEX_TYPE_HASH:
+            refuse(f"{label} {relative} member {entry.index} has TEX magic with "
+                   f"type hash 0x{entry.type_hash:08x}")
+        mips = struct.unpack_from("<I", data, 8)[0] & TEX_MIPS_MASK
+        if not 1 <= mips <= TEX_MAX_MIPS:
+            refuse(f"{label} {relative} member {entry.index} declares {mips} "
+                   "source mips")
+        found.append((raw_arc_key(arc, entry), mips))
+    return found
+
+
+def _tex_census(members: list[tuple[bytes, int]], label: str,
+                keep: int | None) -> dict[str, int]:
+    """SHA-256(raw 80-byte key) -> source mips for the given TEX members.
+
+    ``keep`` selects the mip count to keep (1 = single-level only) or None for
+    every TEX member.  A key that appears twice with different mip counts is
+    refused.
+    """
+    census: dict[str, int] = {}
+    for key, mips in members:
+        if keep is not None and mips != keep:
+            continue
+        digest = sha256_bytes(key)
+        previous = census.get(digest)
+        if previous is not None and previous != mips:
+            refuse(f"{label} TEX key {digest} appears with two mip counts "
+                   f"({previous} and {mips})")
+        census[digest] = mips
+    return census
+
+
+def title_texture_census(game: Path,
+                         arcs: dict[str, arc_module.Arc] | None = None) -> dict[str, int]:
     """Unique title TEX keys as SHA-256(80-byte ARC key) -> source mip count.
 
     Same basis as tools/mhxx/stage_title_textures.py: every member of the two
     title ARCs is strict-inflated by tools/mhxx/arc.py and selected by its
     ``TEX\0`` payload magic, and the identity is the exact raw ARC entry key.
+    ``arcs`` is the per-run parsed-ARC cache shared with the route check.
     """
+    cache = {} if arcs is None else arcs
     census: dict[str, int] = {}
     for relative in TITLE_ARC_RELATIVES:
-        path = game / "romfs" / relative
-        info = regular_file(path, f"title ARC {relative}")
-        declared = check_arc_header(relative, path, info.st_size)
-        try:
-            arc = arc_module.Arc(path)
-            entries = arc.entries
-        except arc_module.ArcError as exc:
-            refuse(f"title ARC {relative} is not a readable ARC0 container: {exc}")
-        if len(entries) != declared:
-            refuse(f"title ARC {relative} header count {declared} != parsed "
-                   f"{len(entries)}")
-        for entry in entries:
-            try:
-                data = arc.member_data(entry)
-            except arc_module.ArcError as exc:
-                refuse(f"title ARC {relative} member {entry.index} refused: {exc}")
-            if data[:4] != TEX_MAGIC:
-                continue
-            if entry.type_hash != TEX_TYPE_HASH:
-                refuse(f"title ARC {relative} member {entry.index} has TEX magic with "
-                       f"type hash 0x{entry.type_hash:08x}")
-            mips = struct.unpack_from("<I", data, 8)[0] & TEX_MIPS_MASK
-            if not 1 <= mips <= TEX_MAX_MIPS:
-                refuse(f"title ARC {relative} member {entry.index} declares {mips} "
-                       "source mips")
-            digest = sha256_bytes(raw_arc_key(arc, entry))
-            previous = census.get(digest)
-            if previous is not None and previous != mips:
-                refuse(f"title ARC TEX key {digest} appears with two mip counts "
-                       f"({previous} and {mips})")
-            census[digest] = mips
+        members = tex_members(load_arc(game, relative, "title ARC", cache),
+                              relative, "title ARC")
+        census.update(_tex_census(members, "title ARC", None))
     single = sum(1 for value in census.values() if value == 1)
     if (len(census) != TITLE_TEX_UNIQUE or single != TITLE_TEX_SINGLE or
             len(census) - single != TITLE_TEX_MULTI):
         refuse(f"title ARC TEX census is {len(census)} unique keys "
                f"({single} single-level, {len(census) - single} multi-level), "
                f"expected {TITLE_TEX_UNIQUE} ({TITLE_TEX_SINGLE}+{TITLE_TEX_MULTI})")
+    return census
+
+
+def resident_tex_census(game: Path,
+                        arcs: dict[str, arc_module.Arc] | None = None) -> dict[str, int]:
+    """Single-level resident TEX keys as SHA-256(80-byte key) -> source mip count.
+
+    Only ``source_mips == 1`` members join the TTX store, on the same basis as
+    the title census (strict inflate, ``TEX\0`` payload magic, raw 80-byte key).
+    The multi-level members are counted and a changed count is refused, but they
+    are deliberately NOT part of the store: the original ``rTexture`` factory
+    reads their original Tegra span out of the verbatim container, and the ten
+    ``font_festa_NN_HQ`` pages are written at runtime.
+    """
+    cache = {} if arcs is None else arcs
+    relative = RESIDENT_ARC_RELATIVE
+    arc = load_arc(game, relative, "resident ARC", cache)
+    members = tex_members(arc, relative, "resident ARC")
+    census = _tex_census(members, "resident ARC", 1)
+    multi = sum(1 for _key, mips in members if mips > 1)
+    if len(census) != RESIDENT_TEX_SINGLE or multi != RESIDENT_TEX_MULTI:
+        refuse(f"resident ARC TEX census is {len(census)} single-level and {multi} "
+               f"multi-level, expected {RESIDENT_TEX_SINGLE} single-level in the "
+               f"store and {RESIDENT_TEX_MULTI} multi-level on the original path")
     return census
 
 
@@ -540,14 +672,16 @@ def check_title_texture_shape(path: Path, fields: dict) -> None:
 
 def check_title_texture_chain(path: Path, fields: dict, payload_sha: str,
                               census: dict[str, int]) -> None:
-    """One TTX payload against the title ARC census and its declared version."""
+    """One TTX payload against the ARC census (title plus resident single-level)
+    and its declared version."""
     name = path.name
     width, height, mips = fields["width"], fields["height"], fields["sourceMips"]
     source_mips = census.get(fields["keySha256"])
     if source_mips is None:
-        refuse(f"{name} embeds a key that is not in the title ARC TEX census")
+        refuse(f"{name} embeds a key that is not in the title/resident ARC TEX "
+               f"census")
     if source_mips != mips:
-        refuse(f"{name} declares {mips} source mips but the title ARC declares "
+        refuse(f"{name} declares {mips} source mips but the source ARC declares "
                f"{source_mips}")
     if payload_sha != fields["payloadSha256"]:
         refuse(f"{name} payload SHA-256 {payload_sha} != the header "
@@ -570,7 +704,8 @@ def check_title_texture_chain(path: Path, fields: dict, payload_sha: str,
 
 
 def add_title_textures(store: Path, census: dict[str, int],
-                       entries: dict[str, dict]) -> dict:
+                       entries: dict[str, dict],
+                       resident_keys: frozenset[str] = frozenset()) -> dict:
     """Validate the whole TTX store against the census and add native/title/."""
     directory(store, "title texture store")
     try:
@@ -592,7 +727,9 @@ def add_title_textures(store: Path, census: dict[str, int],
     if names != expected:
         missing = sorted(expected - names)
         extra = sorted(names - expected)
-        refuse(f"title texture store does not match the title ARC TEX census: "
+        refuse(f"title texture store does not match the title/resident ARC TEX "
+               f"census ({TITLE_TEX_UNIQUE} title keys + "
+               f"{RESIDENT_TEX_SINGLE} resident single-level keys): "
                f"missing={missing[:3]} extra={extra[:3]}")
     versions = dict.fromkeys(TITLE_TEXTURE_VERSIONS, 0)
     single = multi = total_bytes = 0
@@ -612,20 +749,135 @@ def add_title_textures(store: Path, census: dict[str, int],
         "path": TITLE_TEXTURE_ZIP_PREFIX.rstrip("/"),
         "deviceRoot": TITLE_TEXTURE_ROOT,
         "storeRoot": display_path(store),
-        "sourceArcs": list(TITLE_ARC_RELATIVES),
+        "sourceArcs": ([*TITLE_ARC_RELATIVES, RESIDENT_ARC_RELATIVE]
+                       if resident_keys else list(TITLE_ARC_RELATIVES)),
         "files": len(names),
         "bytes": total_bytes,
         "headerBytes": TITLE_TEXTURE_HEADER_BYTES,
         "versions": {str(version): count for version, count in versions.items()},
         "singleLevel": single,
         "fullChain": multi,
-        "census": {"uniqueKeys": len(census), "singleLevel": TITLE_TEX_SINGLE,
-                   "multiLevel": TITLE_TEX_MULTI},
+        "census": {"uniqueKeys": len(census),
+                   "titleArcKeys": TITLE_TEX_UNIQUE,
+                   "titleArcSingleLevel": TITLE_TEX_SINGLE,
+                   "titleArcMultiLevel": TITLE_TEX_MULTI,
+                   "residentSingleLevelKeys": len(resident_keys),
+                   "residentMultiLevelKeysExcluded": RESIDENT_TEX_MULTI,
+                   "storeSingleLevel": single,
+                   "storeFullChain": multi},
         "active": False,
         "note": ("TTX v1 stores level 0 of a single-level source and TTX v2 the "
                  "complete square RGBA8 chain; the store is a preparation layer "
                  "that the original loader probes by exact 80-byte key, and "
-                 "neither the title ARC indices nor a GPU load is active."),
+                 "neither the title ARC indices nor a GPU load is active. The "
+                 f"{len(resident_keys)} resident keys are the single-level "
+                 f"resident ARC members only; the {RESIDENT_TEX_MULTI} "
+                 "multi-level font atlas pages stay on the original ARC path and "
+                 "a TTX file for one of them is refused here."),
+    }
+
+
+def route_of(relative: str) -> str:
+    """The declared deployment route of an ARC path, by path and nothing else."""
+    return ARC_ROUTES.get(relative, "undeclared")
+
+
+def check_verbatim_store_rows(game: Path, rows: dict[bytes, dict],
+                              entries: dict[str, dict], host_index: bytes | None,
+                              arcs: dict[str, arc_module.Arc]) -> dict:
+    """Route gate plus store-row consistency for the packed ARCs.
+
+    ``root.arc`` is the host index: its 92 bytes are the published index, and
+    every entry it declares must have a CPU store row.  The other packed ARCs are
+    verbatim containers: their members are reached by the original loader reading
+    the original container bytes, which is why ``"active": false`` in the CPU
+    manifest only means "no host index is published" and is never read as "the
+    members have no load path".
+
+    For a verbatim container that claim is checked, not asserted: every CPU store
+    row whose exact raw 80-byte key is a member of a deployed container must be
+    present in the deployment entry table as its content-addressed member, and
+    the strict inflation of that member by tools/mhxx/arc.py must equal the row's
+    SHA-256 and byte count.  A store row that neither a deployed container nor
+    the host index accounts for is refused, so a verbatim container and the
+    catalog cannot drift apart unnoticed.
+    """
+    containers: list[dict] = []
+    reached: set[bytes] = set()
+    for relative in VERBATIM_ARC_RELATIVES:
+        arcname = f"native/cpu/{relative}"
+        if entries.get(arcname) is None:
+            refuse(f"verbatim container {arcname} is not in the deployment entry "
+                   f"table")
+        arc = load_arc(game, relative, "verbatim ARC", arcs)
+        indexes = []
+        for entry in arc.entries:
+            row = rows.get(raw_arc_key(arc, entry))
+            if row is None:
+                continue
+            try:
+                data = arc.member_data(entry)
+            except arc_module.ArcError as exc:
+                refuse(f"{relative} member {entry.index} ({entry.name}) does not "
+                       f"inflate for CPU store row {row['row']}: {exc}")
+            digest = sha256_bytes(data)
+            if digest != row["sha256"] or len(data) != row["bytes"]:
+                refuse(f"{relative} member {entry.index} ({entry.name}) inflates to "
+                       f"{len(data)} bytes SHA-256 {digest}, but CPU store row "
+                       f"{row['row']} declares {row['bytes']} bytes SHA-256 "
+                       f"{row['sha256']}")
+            member_arcname = f"{CPU_MEMBER_PREFIX}{digest}.cpu"
+            member = entries.get(member_arcname)
+            if (member is None or member["sha256"] != digest or
+                    member["bytes"] != row["bytes"]):
+                refuse(f"CPU store row {row['row']} ({row['name']}) has no matching "
+                       f"{member_arcname} entry of {row['bytes']} bytes in the "
+                       f"deployment entry table")
+            reached.add(raw_arc_key(arc, entry))
+            indexes.append(row["row"])
+        containers.append({
+            "path": arcname, "source": f"romfs/{relative}",
+            "route": ARC_ROUTE_VERBATIM, "manifestActive": False,
+            "members": len(arc.entries), "storeRows": len(indexes),
+            "storeRowIndexes": sorted(indexes), "rowsMatchPayload": len(indexes),
+            "note": ("members are reached by the original loader from these "
+                     "original container bytes; no host index is published"),
+        })
+    host_rows = 0
+    host_key: bytes | None = None
+    if host_index is not None:
+        version, count = struct.unpack_from("<HH", host_index, 4)
+        if (len(host_index) != ARC_HEADER_BYTES + ARC_ENTRY_BYTES or
+                version != ARC_VERSION or count != 1):
+            refuse(f"host index declares {count} version-0x{version:04x} entries in "
+                   f"{len(host_index)} bytes; the host_index route needs exactly one")
+        host_key = host_index[ARC_HEADER_BYTES:]
+        if host_key not in rows:
+            host_name = host_key[:64].split(b"\0", 1)[0].decode("ascii", "replace")
+            refuse(f"the host index member {host_name} has no CPU store row")
+        host_rows = 1
+        reached.add(host_key)
+    unaccounted = sorted((row["row"], row["name"]) for key, row in rows.items()
+                         if key not in reached)
+    if unaccounted:
+        refuse("CPU store rows are not reachable from a deployed verbatim container "
+               f"or the host index: {unaccounted[:3]}")
+    return {
+        "routes": {relative: route_of(relative) for relative in ARC_ROUTES},
+        "hostIndex": {"path": "native/cpu/nativeNX/sa/NX/root.arc",
+                      "route": ARC_ROUTE_HOST_INDEX,
+                      "indexBytes": None if host_index is None else len(host_index),
+                      "entriesDeclared": host_rows,
+                      "rows": host_rows,
+                      "everyIndexMemberHasRow": host_rows == 1},
+        "containers": containers,
+        "rowsTotal": len(rows),
+        "rowsInVerbatimContainers": sum(c["storeRows"] for c in containers),
+        "consistent": True,
+        "activeFlagMeaning": ('"active": false means no host index is published for '
+                              'that ARC; it does not mean its members have no load '
+                              'path, because a verbatim_container route gives every '
+                              'member the original loader path'),
     }
 
 
@@ -754,6 +1006,7 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
         refuse(f"CPU catalog header count {rows_declared} != manifest count {expected_rows}")
 
     payloads: dict[str, dict] = {}
+    rows_by_key: dict[bytes, dict] = {}
     previous_key: bytes | None = None
     row_kinds: set[int] = set()
     row_bytes_total = 0
@@ -784,6 +1037,12 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
         if previous_key is not None and key <= previous_key:
             refuse(f"CPU catalog rows are not strictly ascending at row {index}")
         previous_key = key
+        if key in rows_by_key:
+            refuse(f"CPU catalog repeats the raw 80-byte key of row {index}")
+        rows_by_key[key] = {
+            "row": index, "sha256": digest, "bytes": native_bytes, "kind": kind,
+            "name": key[:64].split(b"\0", 1)[0].decode("ascii", "replace"),
+        }
         row_bytes_total += native_bytes
         existing = payloads.get(digest)
         if existing is None:
@@ -890,6 +1149,9 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
     add_entry(entries, f"native/cpu/{root_rel}", root_index_path,
               len(root_index), root_index_sha)
 
+    # Per-ARC record: the route is declared by the path, the manifest only tells
+    # whether a host index is published.  "active": false therefore never reads as
+    # "these members have no load path".
     title_arcs: dict[str, dict] = {}
     for rel in TITLE_ARC_RELATIVES:
         item = archive_by_rel.get(rel)
@@ -899,9 +1161,24 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
             refuse(f"title ARC {rel} is not explicitly inactive")
         title_arcs[rel] = {
             "active": False,
+            "activeMeans": "no host index published; members keep the verbatim "
+                           "container path",
+            "route": route_of(rel),
             "status": item.get("status"),
             "reason": item.get("reason"),
         }
+    resident_arc_record = archive_by_rel.get(RESIDENT_ARC_RELATIVE)
+    if resident_arc_record is not None and resident_arc_record.get("active") is not False:
+        refuse(f"resident ARC {RESIDENT_ARC_RELATIVE} is not explicitly inactive")
+    title_arcs[RESIDENT_ARC_RELATIVE] = {
+        "active": False,
+        "activeMeans": "no host index published; members keep the verbatim "
+                       "container path",
+        "route": route_of(RESIDENT_ARC_RELATIVE),
+        "status": (resident_arc_record or {}).get("status", "NOT_IN_CPU_MANIFEST"),
+        "reason": (resident_arc_record or {}).get("reason"),
+        "manifestDeclaresArc": resident_arc_record is not None,
+    }
 
     # An empty magics tuple means the file has no original magic; its identity is
     # then carried entirely by DIRECT_READ_IDENTITY below.
@@ -922,6 +1199,8 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
          "romfs/" + TITLE_AUDIO_BGM_TITLE_RELATIVE, (), False),
         ("native/cpu/" + TITLE_AUDIO_BGM_DOWNLOAD_RELATIVE,
          "romfs/" + TITLE_AUDIO_BGM_DOWNLOAD_RELATIVE, (), False),
+        ("native/cpu/" + RESIDENT_ARC_RELATIVE,
+         "romfs/" + RESIDENT_ARC_RELATIVE, ARC_MAGICS, True),
     )
     direct_info = []
     for arcname, relative, magics, is_arc in direct_files:
@@ -951,10 +1230,24 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
             "sha256": digest,
         })
 
+    # Route gate: root.arc is the host index, the four ARCs above are verbatim
+    # containers, and every CPU store row of a deployed container must be deployed
+    # too and equal its strictly-inflated member.
+    arcs: dict[str, arc_module.Arc] = {}
+    store_row_check = check_verbatim_store_rows(game, rows_by_key, entries,
+                                                root_index, arcs)
+
     title_texture_info = None
+    resident_tex_keys = frozenset()
     if title_textures is not None:
-        census = title_texture_census(game)
-        title_texture_info = add_title_textures(title_textures, census, entries)
+        census = title_texture_census(game, arcs)
+        resident_tex_keys = frozenset(resident_tex_census(game, arcs))
+        clash = sorted(resident_tex_keys & set(census))
+        if clash:
+            refuse(f"resident ARC TEX key {clash[0]} is also a title ARC TEX key")
+        census.update(dict.fromkeys(resident_tex_keys, 1))
+        title_texture_info = add_title_textures(title_textures, census, entries,
+                                                resident_tex_keys)
 
     media_doc, media_raw, media_sha = read_json(media / "manifest.json", "media manifest")
     if media_doc.get("schema") != "mhgu-vita-movie-catalog/1":
@@ -1125,17 +1418,28 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
          "SBKR + 2 SRQR + 1 STQR + quest/otomo/script), the loose "
          "sound/bgm/title/bgm_title.stqr that equals its member 74, and the "
          "bgm_title and bgm_download Opus streams that STQR references"),
-        "the movie00 MVMC v1 catalog and its three native clip files",
     ]
     if title_texture_info is not None:
-        contains.insert(
-            4, (f"the title texture preparation layer: "
-                f"{title_texture_info['files']} TTX files under "
-                f"{title_texture_info['path']} "
-                f"({title_texture_info['versions']['1']} v1 single-level, "
-                f"{title_texture_info['versions']['2']} v2 complete RGBA8 chains), "
-                f"validated against the {TITLE_TEX_UNIQUE}-key TEX census of the "
-                f"two title ARCs"))
+        contains.append(
+            f"the title texture preparation layer: "
+            f"{title_texture_info['files']} TTX files under "
+            f"{title_texture_info['path']} "
+            f"({title_texture_info['versions']['1']} v1 single-level, "
+            f"{title_texture_info['versions']['2']} v2 complete RGBA8 chains), "
+            f"validated against the {TITLE_TEX_UNIQUE}-key TEX census of the two "
+            f"title ARCs plus the {len(resident_tex_keys)} single-level "
+            f"resident ARC keys")
+    contains.append(
+        "the original resident container as verbatim bytes: the whole "
+        f"{RESIDENT_ARC_RELATIVE} (197 members, "
+        f"{DIRECT_READ_IDENTITY['native/cpu/' + RESIDENT_ARC_RELATIVE][0]} bytes, "
+        "size and SHA-256 pinned), the route of the two eng title ARCs and of "
+        "loc/arc/title.arc included: every member of a verbatim container is "
+        "reached by the original loader from these bytes, and the "
+        f"{store_row_check['rowsInVerbatimContainers']} CPU store rows that belong "
+        "to a deployed container were re-inflated from the packed container and "
+        "equal their rows")
+    contains.append("the movie00 MVMC v1 catalog and its three native clip files")
     still_missing = [
         ("the title ARC indices are not activated: warning_eng.arc and "
          "title_eng.arc are packed for the original loader but stay inactive in "
@@ -1150,11 +1454,15 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
         ("the title GUI ARC activation audit is open: packing the original ARC "
          "bytes does not show that the title flow asked the original loader for "
          "any of these members"),
-        ("the font page content is not closed at runtime: the multi-level "
-         "font_festa_*_HQ pages are not in the TTX store and their page writer is "
-         "unverified"),
+        ("resident consumption is not device-verified: the container is deployed "
+         "and its store rows agree with its members, but no device-side Load, "
+         "font page, GUI, GII or sound request from resident.arc has been shown"),
+        ("the font page content is not closed at runtime: the ten multi-level "
+         "font_festa_*_HQ pages are deliberately not in the TTX store, their page "
+         "writer is unverified, and their content is written at runtime"),
         ("rendering and GXM presentation are not implemented or device-verified; "
-         "a TTX file on disk is not a loaded texture"),
+         "a multi-level TEX on the original path is not a drawn texture, and a TTX "
+         "file on disk is not a loaded texture"),
         ("the movie decoder, Extractor, A/V output and presentation are pending; "
          "media bytes are offline data only"),
     ]
@@ -1165,17 +1473,21 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
         "installRoot": INSTALL_ROOT,
         "readme": (
             "NOT_READY: this ZIP is the v243 boot-resource subset, not a playable "
-            "game. The title ARCs, the title audio originals and the native/title "
-            "TTX layer are packed as a preparation layer only; no title ARC index "
-            "is active, no texture is loaded or drawn, no audio is decoded or "
-            "proven to play and movie playback is unverified."
+            "game. The title ARCs, the resident container, the title audio "
+            "originals and the native/title TTX layer are packed as a preparation "
+            "layer only; only the 92-byte root.arc host index is published, no "
+            "texture is loaded or drawn, no audio is decoded or proven to play and "
+            "movie playback is unverified."
         ),
+        "arcRoutes": store_row_check["routes"],
+        "activeIndexMeaning": store_row_check["activeFlagMeaning"],
         "contains": contains,
         "stillMissing": still_missing,
         "notReadyReasons": [
-            ("warning_eng.arc and title_eng.arc stay inactive in the CPU manifest; "
-             "their original bytes and the TTX store are packed, but only the "
-             "92-byte nativeNX/sa/NX/root.arc index is active"),
+            ("no host index is published for warning_eng.arc, title_eng.arc or "
+             "resident.arc: their original container bytes and the TTX store are "
+             "packed, and only the 92-byte nativeNX/sa/NX/root.arc index is "
+             "active. That is an index statement, not a member-path statement"),
             ("the CPU members are original CPU bytes; GPU/TEX conversion and "
              "rendering are not implemented"),
             ("menu BGM and sound effects are not wired: the original title audio "
@@ -1227,15 +1539,30 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
                                   {f"native/cpu/{rel}" for rel in TITLE_ARC_RELATIVES}],
             "titleAudioOriginals": [item["path"] for item in direct_info
                                     if item["path"] in TITLE_AUDIO_ORIGINAL_PATHS],
+            "residentArcOriginal": ("native/cpu/" + RESIDENT_ARC_RELATIVE),
+            "arcRoutes": store_row_check["routes"],
+            "hostIndexRoute": store_row_check["hostIndex"],
+            "verbatimContainers": store_row_check["containers"],
+            "storeRowConsistency": {
+                "rowsTotal": store_row_check["rowsTotal"],
+                "rowsInVerbatimContainers":
+                    store_row_check["rowsInVerbatimContainers"],
+                "hostIndexRows": store_row_check["hostIndex"]["rows"],
+                "everyRowDeployedAndEqualToStrictInflation": True,
+                "consistent": store_row_check["consistent"],
+            },
             "note": (f"MRSC rows may share one content-addressed payload; the "
                      f"{expected_rows} rows reference {len(payloads)} unique "
-                     "members, including CPU bytes from inactive title ARCs, "
-                     "but no title ARC index is active. The two eng title ARCs "
-                     "and loc/arc/title.arc are packed verbatim, the latter as a "
-                     "whole container, so the original loader can reach their "
-                     "members from the native CPU root on device. No sound store "
-                     "row, sound profile or device-side type acceptance is "
-                     "claimed for the sound members."),
+                     "members, including CPU bytes from the inactive title ARCs "
+                     f"and resident.arc. No title or resident host index is "
+                     "published; that is an index statement only. The two eng "
+                     "title ARCs, loc/arc/title.arc and loc/arc/resident.arc are "
+                     "packed verbatim as whole containers, so the original loader "
+                     "can reach their members from the native CPU root on device, "
+                     "and every store row that belongs to one of those containers "
+                     "was re-inflated from the packed container and matched. No "
+                     "sound profile, font page or device-side type acceptance is "
+                     "claimed for any member."),
         },
         "nativeTitle": {
             "textureStore": title_texture_info,
@@ -1265,7 +1592,7 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
         },
         "titleArcs": title_arcs,
         "excluded": [
-            ("original ROMFS image and every ROMFS file except the eight fixed "
+            ("original ROMFS image and every ROMFS file except the nine fixed "
              "direct-read whitelist files"),
             "legacy replacement menu resources",
             "VPK, SELF, VELF, ELF and other program archives",
@@ -1275,8 +1602,12 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
             ("decoded or staged audio (no WAV/PCM/OGG), the battle BGM stream "
              "sound\\bgm\\battle\\wav\\bgm_map01_bt, and every other sound file: "
              "only the four pinned title audio originals are packed"),
-            ("the multi-level font_festa_*_HQ font pages, which are not part of "
-             "the TTX store and stay on the original ARC path"),
+            ("the ten multi-level font_festa_*_HQ font pages, which are not part "
+             "of the TTX store and stay on the original ARC path inside the "
+             "deployed resident container"),
+            ("every other resident.arc member beyond the four single-level TEX "
+             "files in the TTX store and the CPU store rows: they are reachable as "
+             "verbatim container bytes only and have no reviewed consumer"),
         ],
         "gameRoot": display_path(game),
         "inputManifests": {
@@ -1319,6 +1650,11 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
         "title_textures": (title_texture_info["files"]
                            if title_texture_info is not None else 0),
         "media_clip": key.decode("ascii"),
+        "verbatim_containers": len(store_row_check["containers"]),
+        "verbatim_store_rows": store_row_check["rowsInVerbatimContainers"],
+        "host_index_rows": store_row_check["hostIndex"]["rows"],
+        "resident_original": 1,
+        "resident_textures": len(resident_tex_keys),
     }
 
 
@@ -1506,9 +1842,14 @@ def main(argv: list[str] | None = None) -> int:
               f"sha256 {zip_sha}, CPU rows {plan['cpu_rows']}, "
               f"CPU unique members {plan['cpu_members']}, "
               f"media {plan['media_clip']}, "
-              f"title ARC originals {plan['title_arc_originals']}, "
+              f"ARC originals {plan['title_arc_originals']} "
+              f"(resident.arc {plan['resident_original']}), "
               f"title audio originals {plan['title_audio_originals']}, "
-              f"title textures {plan['title_textures']}, "
+              f"title textures {plan['title_textures']} "
+              f"(resident single-level {plan['resident_textures']}), "
+              f"verbatim containers {plan['verbatim_containers']} with "
+              f"{plan['verbatim_store_rows']} matching store rows, "
+              f"host index rows {plan['host_index_rows']}, "
               "status NOT_READY")
         return 0
     except PackError as exc:

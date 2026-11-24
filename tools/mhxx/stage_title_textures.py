@@ -1,11 +1,24 @@
 #!/usr/bin/env python3
-"""Stage the real warning_eng/title_eng TEX level 0 as GXM-ready native files.
+"""Stage the real title/resident single-level TEX level 0 as GXM-ready native files.
 
-Input is the updated ROMFS root (``--romfs``) and only these two original archives
-are read; every other ARC is ignored and no source file is ever written:
+Input is the updated ROMFS root (``--romfs``) and only these three original
+archives are read; every other ARC is ignored and no source file is ever written:
 
     nativeNX/eng/arc/warning_eng.arc
     nativeNX/eng/arc/title_eng.arc
+    nativeNX/loc/arc/resident.arc      (single-level TEX members only)
+
+The two eng ARCs are staged in full (23 TEX records, the proved census below).
+``resident.arc`` contributes only its SINGLE-LEVEL TEX members: a multi-level TEX
+needs the original Tegra span out of the verbatim container, which the original
+``rTexture`` factory reads for ``source_mips > 1``, so a multi-level resident TEX
+is never converted here and never enters the store.  In the real ROMFS that is
+exactly four single-level members (``button_festa_00_ID`` BC3 256x256,
+``HD_window_BM_MQ_NOMIP`` and ``HD_custom_pnl2_BM_NOMIP`` BC3 512x512,
+``manual/HD_manual_bg_BM_NOMIP`` BC1 2048x2048) and ten skipped 11-level RGBA8
+``GUI\\02_common\\font\\font_festa_NN_HQ`` font atlas pages.  The conversion basis
+is identical to the title path: the exact raw 80-byte ARC key, the same
+block-linear -> row-major -> GXM move, and the same 144-byte TTX header.
 
 Each member is strict-inflated by ``tools/mhxx/arc.py``.  The TEX header rules are
 the ones in ``tools/vita/make_menu_pack.py::read_tex_level0`` (the GUI layout code
@@ -47,9 +60,12 @@ File layout (little endian, 144-byte header, then the payload):
     +0x70  32s  SHA-256(payload)
     =0x90
 
-By default only level 0 is stored (TTX v1).  The real census is 23 textures:
-11 BC1, 7 BC3 and 5 RGBA8; 20 have source_mips == 1 (their complete chain) and
-the 3 RGBA8 files HD_dl00_HQ/HD_dl01_HQ/HD_dl02_HQ have 11/11/9 source mips.
+By default only level 0 is stored (TTX v1).  The real title census is 23
+textures: 11 BC1, 7 BC3 and 5 RGBA8; 20 have source_mips == 1 (their complete
+chain) and the 3 RGBA8 files HD_dl00_HQ/HD_dl01_HQ/HD_dl02_HQ have 11/11/9
+source mips.  The resident pass adds 4 single-level records (1 BC1, 3 BC3), so
+one store holds 27 TTX files; the 23 title records are byte-for-byte the ones
+``title-textures-native-full-v2`` already holds.
 Those three v1 records are mip0-only: they are not a complete chain and must not
 be called complete or active.  The other 20 are single-level sources, not
 truncated chains.
@@ -89,6 +105,12 @@ ARCS = (
     'nativeNX/eng/arc/warning_eng.arc',
     'nativeNX/eng/arc/title_eng.arc',
 )
+# resident.arc is staged, but only its single-level TEX members.  A multi-level
+# resident TEX (the ten font atlas pages) keeps the original ARC path: the
+# original factory reads the original Tegra span for source_mips > 1, and the
+# font pages are also written at runtime, so a static TTX would not be the page
+# the loader would see.
+RESIDENT_ARC = 'nativeNX/loc/arc/resident.arc'
 MAGIC = b'TTX\0'
 VERSION = 1
 VERSION_FULL_MIPS = 2
@@ -104,6 +126,21 @@ EXPECTED_MULTI = {
     ('eng\\GUI\\99_texture\\HD_dl00_HQ', 11, 'RGBA8'),
     ('eng\\GUI\\99_texture\\HD_dl01_HQ', 11, 'RGBA8'),
     ('eng\\GUI\\99_texture\\HD_dl02_HQ', 9, 'RGBA8'),
+}
+# resident.arc pass: exactly these four single-level members are staged, and
+# exactly these ten 11-level RGBA8 font atlas pages are refused before any
+# conversion.  A changed census is refused, never silently accepted.
+RESIDENT_EXPECTED_COUNTS = {'BC1': 1, 'BC3': 3}
+RESIDENT_EXPECTED_TOTAL = 4
+RESIDENT_EXPECTED_SINGLE = {
+    ('GUI\\02_common\\font\\button_festa_00_ID', 256, 256, 'BC3'),
+    ('GUI\\99_texture\\HD_window_BM_MQ_NOMIP', 512, 512, 'BC3'),
+    ('GUI\\99_texture\\manual\\HD_manual_bg_BM_NOMIP', 2048, 2048, 'BC1'),
+    ('GUI\\99_texture\\HD_custom_pnl2_BM_NOMIP', 512, 512, 'BC3'),
+}
+RESIDENT_EXPECTED_MULTI = {
+    (f'GUI\\02_common\\font\\font_festa_{page:02d}_HQ', 11, 'RGBA8')
+    for page in range(10)
 }
 MIP_FLOOR = 512
 
@@ -131,6 +168,30 @@ def raw_key(arc: arc_module.Arc, entry: arc_module.ArcEntry) -> bytes:
             offset != entry.offset):
         raise StageError(f'{arc.path}:{entry.index}: raw ARC key does not match the entry')
     return key
+
+
+def resident_preflight(scope: str, key: bytes, entry: arc_module.ArcEntry,
+                       info: dict, seen: dict[bytes, tuple[bytes, bytes]],
+                       label: str) -> bool:
+    """Resident pass: True means stage, False means skip the multi-level member.
+
+    Only the four known single-level resident members may be staged; a
+    multi-level resident TEX (a font atlas page) keeps the original ARC path, and
+    a key that was already staged from a title ARC is refused.
+    """
+    if scope != 'resident':
+        return True
+    if info['mips'] > 1:
+        return False
+    if key in seen:
+        raise StageError(f'{label}: resident TEX key was already staged '
+                         f'from the title ARCs')
+    if (entry.name, info['width'], info['height'], info['format']) \
+            not in RESIDENT_EXPECTED_SINGLE:
+        raise StageError(f'{label}: resident single-level TEX '
+                         f'{info["width"]}x{info["height"]} {info["format"]} is not '
+                         f'one of the four known resident members')
+    return True
 
 
 def rgba8_to_row_major(source: bytes, width: int, height: int) -> bytes:
@@ -273,7 +334,9 @@ def stage(romfs: Path, out: Path, full_mips: bool = False) -> dict:
 
     seen: dict[bytes, tuple[bytes, bytes]] = {}
     counts, records, multi = Counter(), [], []
-    for rel in ARCS:
+    resident_counts, resident_records, resident_skipped = Counter(), [], []
+    scopes = [('title', rel) for rel in ARCS] + [('resident', RESIDENT_ARC)]
+    for scope, rel in scopes:
         path = romfs / rel
         if not path.is_file():
             raise StageError(f'missing real input ARC: {path}')
@@ -285,6 +348,12 @@ def stage(romfs: Path, out: Path, full_mips: bool = False) -> dict:
             key = raw_key(arc, entry)
             label = f'{rel}:{entry.index}({entry.name})'
             info = read_tex_level0(data, label)
+            if not resident_preflight(scope, key, entry, info, seen, label):
+                # Multi-level resident TEX stays on the original ARC path; it is
+                # recorded as skipped and never written, so it cannot become a
+                # TTX file that the loader would probe and mis-shape.
+                resident_skipped.append((entry.name, info['mips'], info['format']))
+                continue
             try:
                 payload = tex_gxm.swizzle_level(info['row_major'], info['width'],
                                                 info['height'], info['format'])
@@ -306,6 +375,10 @@ def stage(romfs: Path, out: Path, full_mips: bool = False) -> dict:
                 chain = swizzled_mip_chain(data, info, label)
                 if chain[:len(payload)] != payload:
                     raise StageError(f'{label}: v2 level 0 differs from the v1 payload')
+            if scope == 'resident':
+                resident_counts[info['format']] += 1
+                resident_records.append((entry, info, key, payload, chain))
+                continue
             counts[info['format']] += 1
             records.append((entry, info, key, payload, chain))
             if info['mips'] > 1:
@@ -316,10 +389,16 @@ def stage(romfs: Path, out: Path, full_mips: bool = False) -> dict:
             EXPECTED_SINGLE_LEVEL or set(multi) != EXPECTED_MULTI):
         raise StageError(f'real ARC census changed: {dict(counts)}, '
                          f'{len(records)} records, multi={sorted(multi)}')
+    if (sum(resident_counts.values()) != RESIDENT_EXPECTED_TOTAL or
+            dict(resident_counts) != RESIDENT_EXPECTED_COUNTS or
+            set(resident_skipped) != RESIDENT_EXPECTED_MULTI):
+        raise StageError(f'resident ARC census changed: {dict(resident_counts)}, '
+                         f'{len(resident_records)} staged, '
+                         f'skipped={sorted(resident_skipped)}')
 
     out.mkdir(parents=True)
     written = []
-    for _entry, info, key, payload, chain in records:
+    for _entry, info, key, payload, chain in [*records, *resident_records]:
         blob = pack_ttx(info, key, payload, chain)
         target = out / (hashlib.sha256(key).hexdigest() + '.ttx')
         with target.open('xb') as stream:
@@ -334,12 +413,17 @@ def stage(romfs: Path, out: Path, full_mips: bool = False) -> dict:
                 hashlib.sha256(body).digest()):
             raise StageError(f'{target}: written file does not verify')
     return {'out': out_abs, 'written': written, 'counts': dict(counts),
-            'records': records, 'multi': multi, 'full_mips': full_mips}
+            'records': records, 'multi': multi, 'full_mips': full_mips,
+            'resident_arc': RESIDENT_ARC,
+            'resident_counts': dict(resident_counts),
+            'resident_records': resident_records,
+            'resident_skipped': resident_skipped}
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description='Stage the real warning_eng/title_eng TEX level 0 for the Vita loader.')
+        description='Stage the real warning_eng/title_eng and resident single-level '
+                    'TEX level 0 for the Vita loader.')
     parser.add_argument('--romfs', type=Path, required=True,
                         help='updated ROMFS root (contains nativeNX/eng/arc)')
     parser.add_argument('--out', type=Path, required=True,
@@ -353,11 +437,18 @@ def main() -> int:
     except (StageError, arc_module.ArcError, OSError, struct.error) as exc:
         parser.error(str(exc))
     multi_note = 'full TTX v2 chains' if args.full_mips else 'mip0-only'
+    resident = summary['resident_counts']
     print(f'wrote {len(summary["written"])} textures to {summary["out"]}: '
           f'{summary["counts"]["BC1"]} BC1, {summary["counts"]["BC3"]} BC3, '
           f'{summary["counts"]["RGBA8"]} RGBA8; '
           f'{EXPECTED_SINGLE_LEVEL} single-level, {len(summary["multi"])} {multi_note} '
           f'(source mips {", ".join(str(m) for _n, m, _f in summary["multi"])})')
+    print(f'resident pass {summary["resident_arc"]}: '
+          f'{sum(resident.values())} single-level TEX staged '
+          f'({resident.get("BC1", 0)} BC1, {resident.get("BC3", 0)} BC3, '
+          f'{resident.get("RGBA8", 0)} RGBA8), '
+          f'{len(summary["resident_skipped"])} multi-level TEX skipped '
+          f'(original ARC path)')
     return 0
 
 
