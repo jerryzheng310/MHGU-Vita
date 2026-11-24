@@ -46,6 +46,17 @@
 //   without touching type-specific fields.  An unknown type, or a Delay whose parameters are outside the
 //   reference's bounds, is refused with a nonzero result and logged once per type before any live state
 //   changes - this HLE does not invent DSP, and no offline PCM or silent success is substituted.
+//   MEMORY POOLS: the n*0x20 input record is nn::audio::MemoryPoolInfo::InParameter (+0x00 u64 guest
+//   address, +0x08 u64 size, +0x10 u32 state; the SDK client writes nothing past +0x13, so +0x14 is
+//   undefined and unread).  The state must stay inside that enum, and a RequestAttach/RequestDetach
+//   record must name a non-zero, 4KiB-aligned {address,size} inside the guest span - the service's own
+//   precondition - or the update is refused with a real result before any state changes.  The 0x10
+//   answer is unchanged: the SDK's 4 -> 5 / 2 -> 3 acknowledgement, echoed otherwise.  No mapping
+//   layer is built here because none is needed: nn::audio::dsp::MapUserPointer returns the CPU address
+//   it was handed, so MemoryPoolInfo::Translate and AddressInfo::GetReference are the identity, and
+//   the pool-attached wave buffer and ADPCM loop context are read through the guest bridge at their
+//   own addresses.  Evidence: ar_validate_pools and
+//   build/native-title-v243/evidence/title-audio-pool-semantics-v1/.
 //
 // IAudioDevice
 //   The sdk client proxies put the app-level volume API on the *Auto* commands: main's four
@@ -89,6 +100,8 @@
 #define AR_MAX_RATE 48000u
 #define AR_MAX_UPDATE_BYTES (16u * 1024u * 1024u)
 #define AR_MAX_WAVE_BYTES (64u * 1024u * 1024u)
+#define AR_POOL_STATE_MAX 6u   // nn::audio::MemoryPoolInfo::State::Released: the wire +0x10 domain
+#define AR_POOL_PAGE 0x1000u   // MemoryPoolType::AddressAlignment == SizeGranularity
 #define AR_OUT_BLOCK 128u
 #define AR_FIFO_MIN_FRAMES 4096u
 #define AR_REV4 0x34564552u
@@ -2323,6 +2336,39 @@ static uint32_t ar_validate_splitters(const Renderer *r, const uint8_t *s, uint3
     return 0u;
 }
 
+// A pool record is nn::audio::MemoryPoolInfo::InParameter: +0x00 u64 guest address, +0x08 u64 size,
+// +0x10 u32 state, and nothing past +0x13 - the SDK client writes exactly 0x14 bytes per record
+// (MemoryPoolInfo::Prepare 0x1a3c48, then returns the 0x20 stride), so +0x14..0x1f is undefined and
+// is never read here.  The section carries no mapping this HLE has to resolve: the SDK's attach is
+// nn::audio::dsp::MapUserPointer (sdk 0x1c698c), whose whole body is `mov r0, r2` - it hands the CPU
+// address back - so MemoryPoolInfo::Translate (0x1be9c8) and AddressInfo::GetReference (0x1bf328)
+// are the identity, and every pool-attached buffer (wave data, ADPCM loop context: both reach the
+// server through PoolMapper::TryAttachBuffer) is read through ar_guest_read at its own address.
+// What the record does have to satisfy is the service's own precondition (PoolMapper::Update
+// 0x1bf0cc): the state stays inside MemoryPoolInfo::State, and only RequestAttach (4) /
+// RequestDetach (2) make the service look at the range at all, where a zero or non-4KiB-aligned
+// {address,size} is a real error.  The range must also lie inside the guest span, because that is
+// the only memory this HLE can reach at all.  The title's own pool is allocated with a 0x1000
+// alignment and a page-rounded size (main 0xdf87d8/0xdf879c, registered at 0xdf8814), so these
+// checks cannot refuse a frame the original service accepted.
+static uint32_t ar_validate_pools(const UpdateView *v) {
+    for (uint32_t i = 0; i < v->npools; i++) {
+        const uint8_t *p = v->pools + i * 0x20u;
+        uint64_t addr, size;
+        uint32_t st;
+        memcpy(&addr, p, 8u);
+        memcpy(&size, p + 8u, 8u);
+        memcpy(&st, p + 0x10u, 4u);
+        if (st > AR_POOL_STATE_MAX) return R_INVALID_ENUM;
+        if (st != 4u && st != 2u) continue;  // any other state inspects nothing but the state
+        if (addr == 0u || size == 0u) return R_INVALID_ADDRESS;
+        if (((addr | size) & (AR_POOL_PAGE - 1u)) != 0u) return R_INVALID_ADDRESS;
+        if (addr > UINT32_MAX || size > MHGU_AOT_GUEST_LIMIT) return R_INVALID_ADDRESS;
+        if (addr + size > MHGU_AOT_GUEST_LIMIT) return R_INVALID_ADDRESS;
+    }
+    return 0u;
+}
+
 static uint32_t ar_parse_update(Renderer *r, const uint8_t *in, uint32_t in_size, UpdateView *v,
                                 uint32_t *out_total) {
     uint32_t h[16];
@@ -2386,10 +2432,9 @@ static uint32_t ar_parse_update(Renderer *r, const uint8_t *in, uint32_t in_size
         uint32_t sr = ar_validate_splitters(r, v->splitters, splitter_bytes);
         if (sr != 0u) return sr;
     }
-    for (uint32_t i = 0; i < v->npools; i++) {
-        uint32_t st;
-        memcpy(&st, v->pools + i * 0x20u + 0x10u, 4u);
-        (void)st;
+    {
+        uint32_t pr = ar_validate_pools(v);
+        if (pr != 0u) return pr;
     }
     if (!ar_validate_channels(r, v)) return R_INVALID_ENUM;
     {
@@ -2614,7 +2659,10 @@ static bool ar_apply_update(Renderer *r, const UpdateView *v, uint8_t *out, uint
     memset(out, 0, out_total);
     memcpy(out, v->behavior - 0x40u, 4u);  // REV4 UpdateDataHeader revision
 
-    // memory pool attach/detach acknowledgements
+    // Memory pool attach/detach acknowledgements: PoolMapper::Update answers RequestAttach (4) with
+    // Attached (5) and RequestDetach (2) with Detached (3) and leaves OutStatus untouched for every
+    // other state (sdk 0x1bf1dc/0x1bf238 write 5/3 at [OutStatus]; the client state machine in
+    // MemoryPoolInfo::Store 0x1a3c70 only advances on exactly those pairs).
     for (uint32_t i = 0; i < v->npools; i++) {
         uint32_t st;
         memcpy(&st, v->pools + i * 0x20u + 0x10u, 4u);
