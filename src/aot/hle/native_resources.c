@@ -8,6 +8,9 @@
  *   - a matched call reads exactly the original 80-byte entry key from r3 and
  *     accepts the reviewed LMT/GUI/GMD/GFD/GII type hashes on the shared
  *     memory-stream path, plus SPK on its separate borrowed-stream path;
+ *   - the four reviewed sound type hashes on that same loader LR fall through to
+ *     the untouched original factory with the caller's own original ARC entry
+ *     stream: no store lookup, no borrowed stream, no guest write;
  *   - the reviewed native_cpu_store provider supplies the complete, SHA-256
  *     verified member; the guest destination is the game's own _Znwj buffer;
  *   - an original MtMemoryStream is created, its default owned 4 KiB buffer is
@@ -56,10 +59,26 @@
  * trampoline a87660, and an unknown vptr or unreadable field is retained, never
  * freed by guess.  Every other TEX shape and every other type stays refused.
  *
+ * The four sound types are a pass-through, not a bridge.  Their original Load
+ * functions take bytes from the caller's stream through the sequential Read slot
+ * (+0x34) and the Size slot (+0x4c) only, and no Seek (+0x50) appears in any of
+ * the three stream branches or the two reader helpers, so the original ARC entry
+ * stream in r1 is a complete source for them
+ * (build/native-title-v243/evidence/title-sound-factory-abi-v1/ section 3, and
+ * title-sound-adpcm-branches-v1 for the ADPCM stream-info branches; the loader
+ * call site 0xd3a7ac/0xd3a7bc that yields LR 0xd3a7c0 is
+ * build/native-title-v243/evidence/title-sound-bridge-gate-v3/).  title.arc is
+ * deployed verbatim, so the original loader reads and inflates the original ARC0
+ * bytes itself: the bridge selects nothing, fabricates no success and writes no
+ * guest memory, and logs only the first pass of each type.  rSoundSourceOpus
+ * 0x15542770 has no title.arc member and stays refused, like every other type
+ * that was not reviewed.
+ *
  * This is not an ARC parser and not a second HLE provider: there is no runtime
  * decompression, no virtual RomFS, no new namespace, no RootReady and no
  * GPU/queue/present claim.  Only the reviewed LMT/SPK/GUI/GMD/GFD/GII native CPU
- * profiles and the reviewed single-level TEX seam above are accepted.
+ * profiles, the reviewed single-level TEX seam above and the four reviewed sound
+ * pass-throughs are accepted.
  */
 #include "native_resources.h"
 
@@ -98,6 +117,21 @@
 #define NR_GMD_TYPE_HASH 0x242BB29Au
 #define NR_GFD_TYPE_HASH 0x2D462600u
 #define NR_GII_TYPE_HASH 0x07F768AFu
+/* Sound types whose original Load was reviewed to take bytes from the caller's
+ * stream through the sequential Read slot (+0x34) and the Size slot (+0x4c)
+ * only: no Seek (+0x50) appears in the three stream branches or the two reader
+ * helpers, so on the ARC loader LR the original factory can run untouched with
+ * the caller's own ARC entry stream.  Evidence:
+ * build/native-title-v243/evidence/title-sound-factory-abi-v1/ (section 3 lists
+ * the per-Load vtable slots, section 5 the title.arc member census) and
+ * title-sound-adpcm-branches-v1.  rSoundSourceOpus 0x15542770 is deliberately
+ * absent: title.arc has no member of that type, its Load was not reviewed, and
+ * it keeps the existing interception. */
+#define NR_SOUND_ADPCM_TYPE_HASH   0x79C47B59u /* rSoundSourceADPCM    Load d6ad4c */
+#define NR_SOUND_BANK_TYPE_HASH    0x15D782FBu /* rSoundBank  (SBKR)   Load a7654c */
+#define NR_SOUND_REQUEST_TYPE_HASH 0x1BCC4966u /* rSoundRequest (SRQR) Load d67a0c */
+#define NR_SOUND_STQR_TYPE_HASH    0x167DBBFFu /* rSoundStreamRequest  Load d6cae0 */
+#define NR_SOUND_TYPES 4u
 #define NR_DECLARED_MASK 0x1FFFFFFFu
 #define NR_CHUNK_BYTES 16384u
 #define NR_CONTEXTS 64u
@@ -1245,6 +1279,49 @@ static bool nr_tex_factory(Cpu *work, const uint8_t key[NATIVE_CPU_STORE_KEY_BYT
     return true;
 }
 
+/* Log-only FNV-1a digest over the opaque 80-byte entry key: it names one member
+ * in a log line without interpreting the key layout and without copying guest
+ * bytes into the log. */
+static uint32_t nr_key_digest(const uint8_t key[NATIVE_CPU_STORE_KEY_BYTES]) {
+    uint32_t hash = 2166136261u;
+    uint32_t i;
+
+    for (i = 0u; i < NATIVE_CPU_STORE_KEY_BYTES; i++)
+        hash = (hash ^ (uint32_t)key[i]) * 16777619u;
+    return hash;
+}
+
+/* True for the four reviewed sound type hashes only.  Every type counts its own
+ * passes through an independent counter and logs its first one; a pass touches
+ * no store row, no borrowed-stream binding, no guest memory and no register.  The
+ * counters share the file's existing context mutex, and the log is emitted after
+ * that mutex is released. */
+static bool nr_sound_passes_through(uint32_t type_hash, uint32_t key_guest,
+                                    const uint8_t key[NATIVE_CPU_STORE_KEY_BYTES]) {
+    static uint32_t passes[NR_SOUND_TYPES];
+    unsigned index;
+    bool first;
+
+    switch (type_hash) {
+    case NR_SOUND_ADPCM_TYPE_HASH:   index = 0u; break;
+    case NR_SOUND_BANK_TYPE_HASH:    index = 1u; break;
+    case NR_SOUND_REQUEST_TYPE_HASH: index = 2u; break;
+    case NR_SOUND_STQR_TYPE_HASH:    index = 3u; break;
+    default: return false;
+    }
+    nr_lock();
+    first = passes[index] == 0u;
+    passes[index]++;
+    nr_unlock();
+    if (first) {
+        LOG("[native_resources] sound type %08x at entry key %08x (digest %08x) falls "
+            "through to the original factory: no store lookup, no borrowed stream, no "
+            "guest write; the original loader reads sequentially\n", type_hash,
+            key_guest, nr_key_digest(key));
+    }
+    return true;
+}
+
 static void native_resources_detour(Cpu *c) {
     Cpu entry = *c;
     NrApi api;
@@ -1291,6 +1368,16 @@ static void native_resources_detour(Cpu *c) {
         work = entry;
         if (!nr_tex_factory(&work, key, declared)) goto zero;
         *c = work;
+        return;
+    }
+    /* The four reviewed sound types fall through to the untouched original
+     * factory with the caller's registers and its own original ARC entry stream,
+     * exactly like the LR-mismatch case above: title.arc is deployed verbatim and
+     * those loaders only read the stream sequentially (see the NR_SOUND_*
+     * defines).  Every other unreviewed type, rSoundSourceOpus 0x15542770 first
+     * of them, still goes to zero below. */
+    if (nr_sound_passes_through(nr_rd32(key + 64u), entry.r[3], key)) {
+        fnhook_call_original(c, NR_FACTORY_GUEST);
         return;
     }
     if (!nr_small_kind_for_type(nr_rd32(key + 64u), &kind) || declared == 0u ||
