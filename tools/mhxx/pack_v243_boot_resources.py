@@ -19,26 +19,38 @@ Archive layout (extract at the ux0 root, i.e. below ``ux0:/data/mhxx/data``):
     native/cpu/nativeNX/eng/arc/warning_eng.arc
     native/cpu/nativeNX/eng/arc/title_eng.arc
                                          original ARC bytes, index inactive
+    native/cpu/nativeNX/loc/arc/title.arc
+                                         original ARC bytes, whole-container read
+    native/cpu/nativeNX/sound/bgm/title/bgm_title.stqr
+    native/cpu/nativeNX/sound/bgm/title/wav/bgm_title.opus
+    native/cpu/nativeNX/sound/bgm/title/wav/bgm_download.opus
+                                         original title audio bytes, pinned
     native/title/<sha256(key)>.ttx       title TTX store (--title-textures)
     native/media/catalog.bin             MVMC v1 movie catalog, byte-identical
     native/media/clips/<key-sha>/...     movie00 clip.idx/video.h264/audio.aac
     boot-resource.json                   explicit NOT_READY package statement
 
-The two title ARCs are packed verbatim because the original loader reads them
-from the native CPU root on device; they stay inactive in the CPU manifest, so
-this packer does not claim that any title ARC index is active.  With
+The two eng title ARCs and loc/arc/title.arc are packed verbatim because the
+original loaders read them from the native CPU root on device; the two eng ARCs
+stay inactive in the CPU manifest, so this packer does not claim that any title
+ARC index is active.  loc/arc/title.arc is packed as a whole container for the
+original sound loaders (SBKR/SRQR/STQR/ADPCM), together with the loose STQR and
+the two title/battle-download Opus streams it references; no audio is decoded,
+staged as WAV, or claimed to play.  With
 ``--title-textures`` the finished TTX files of ``stage_title_textures.py`` are
 packed under ``native/title/`` (device root ``ux0:/data/mhxx/data/native/title``)
 after re-deriving the TEX key census from the same two title ARCs.  No
-rendering, GPU texture conversion, menu audio, movie decoder, MP4, ROMFS image,
-VPK/ELF or legacy menu replacement is included.  The produced manifest says
-``status: NOT_READY`` and ``playable: false``.
+rendering, GPU texture conversion, decoded or staged audio, movie decoder, MP4,
+ROMFS image, VPK/ELF or legacy menu replacement is included.  The produced
+manifest says ``status: NOT_READY`` and ``playable: false``.
 
 The packer uses the generation manifest as the top-level NSO contract, the CPU
 manifest + MRSC rows as the CPU member contract, the media manifest + MVMC
 records as the clip contract, and the title ARC TEX table as the texture-key
-census contract.  The four original direct-read ROMFS files are the only ROMFS
-bytes taken without a manifest entry, and only at their fixed whitelist paths;
+census contract.  The eight original direct-read ROMFS files are the only ROMFS
+bytes taken without a manifest entry, and only at their fixed whitelist paths
+(the first four by their original magic, the four title audio files by exact
+size and SHA-256 because three of them carry no magic);
 main.npdm is gated separately on the META header.
 
 Output policy: a fresh ``<out>.partial`` is written with ZIP members STORED and
@@ -118,6 +130,32 @@ ARC_ENTRY_BYTES = 80
 ARC_SIZE_MASK = 0x1FFFFFFF
 TITLE_ARC_RELATIVES = ("nativeNX/eng/arc/warning_eng.arc",
                        "nativeNX/eng/arc/title_eng.arc")
+
+# Title audio originals the original loaders read verbatim (docs/formats/
+# title-audio-source.md): the whole loc/arc/title.arc container (78 members =
+# 70 rSoundSourceADPCM + 2 rSoundBank + 2 rSoundRequest + 1 rSoundStreamRequest
+# + quest/otomo/script), the loose STQR that is byte-identical to its member 74,
+# and the two Opus streams that STQR names.  The STQR and Opus files carry no
+# magic, so their identity is pinned by the exact size and SHA-256 below; the ARC
+# gets the same container-header gate as the other ARCs on top of its pin.  The
+# third STQR stream (sound\\bgm\\battle\\wav\\bgm_map01_bt) is deliberately not
+# packed here; boot does not need it and the packer does not read STQR bodies.
+TITLE_AUDIO_ARC_RELATIVE = "nativeNX/loc/arc/title.arc"
+TITLE_AUDIO_STQR_RELATIVE = "nativeNX/sound/bgm/title/bgm_title.stqr"
+TITLE_AUDIO_BGM_TITLE_RELATIVE = "nativeNX/sound/bgm/title/wav/bgm_title.opus"
+TITLE_AUDIO_BGM_DOWNLOAD_RELATIVE = "nativeNX/sound/bgm/title/wav/bgm_download.opus"
+# Archive member name -> exact original bytes and SHA-256.
+DIRECT_READ_IDENTITY = {
+    "native/cpu/" + TITLE_AUDIO_ARC_RELATIVE:
+        (2021385, "ab8acf08b9580fa21b8e96fe4d764c09313679eb8494b6b2e0489b8e01c115f5"),
+    "native/cpu/" + TITLE_AUDIO_STQR_RELATIVE:
+        (961, "2ae5cdfc28fbcd8e378e21ddea1db5337c667523c3986db2d3e0f205f32d3028"),
+    "native/cpu/" + TITLE_AUDIO_BGM_TITLE_RELATIVE:
+        (783768, "ed79aa5d55b5316dfed5b948557d21af9dc4d070d675be20ce37039c4a7190a0"),
+    "native/cpu/" + TITLE_AUDIO_BGM_DOWNLOAD_RELATIVE:
+        (768888, "0526ce2c130f9f6beb2f82e0f341e7e14b5c3a5bcba85c5fa796dc7a8d2a2a0d"),
+}
+TITLE_AUDIO_ORIGINAL_PATHS = tuple(DIRECT_READ_IDENTITY)
 
 # Title texture store (docs/formats/title-texture-store.md, produced by
 # tools/mhxx/stage_title_textures.py).  144-byte little-endian header:
@@ -865,6 +903,8 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
             "reason": item.get("reason"),
         }
 
+    # An empty magics tuple means the file has no original magic; its identity is
+    # then carried entirely by DIRECT_READ_IDENTITY below.
     direct_files = (
         ("native/cpu/nativeNX/serial.srt",
          "romfs/nativeNX/serial.srt", (b"_CAPCOM_",), False),
@@ -874,18 +914,35 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
          "romfs/nativeNX/eng/arc/warning_eng.arc", ARC_MAGICS, True),
         ("native/cpu/nativeNX/eng/arc/title_eng.arc",
          "romfs/nativeNX/eng/arc/title_eng.arc", ARC_MAGICS, True),
+        ("native/cpu/" + TITLE_AUDIO_ARC_RELATIVE,
+         "romfs/" + TITLE_AUDIO_ARC_RELATIVE, ARC_MAGICS, True),
+        ("native/cpu/" + TITLE_AUDIO_STQR_RELATIVE,
+         "romfs/" + TITLE_AUDIO_STQR_RELATIVE, (), False),
+        ("native/cpu/" + TITLE_AUDIO_BGM_TITLE_RELATIVE,
+         "romfs/" + TITLE_AUDIO_BGM_TITLE_RELATIVE, (), False),
+        ("native/cpu/" + TITLE_AUDIO_BGM_DOWNLOAD_RELATIVE,
+         "romfs/" + TITLE_AUDIO_BGM_DOWNLOAD_RELATIVE, (), False),
     )
     direct_info = []
     for arcname, relative, magics, is_arc in direct_files:
         source = game / relative
         info = regular_file(source, f"original direct-read file {relative}")
-        if info.st_size < len(magics[0]):
-            refuse(f"{relative} is shorter than its {len(magics[0])}-byte magic")
-        if read_prefix(source, len(magics[0])) not in magics:
-            refuse(f"{relative} does not start with the expected original magic")
+        if magics:
+            if info.st_size < len(magics[0]):
+                refuse(f"{relative} is shorter than its {len(magics[0])}-byte magic")
+            if read_prefix(source, len(magics[0])) not in magics:
+                refuse(f"{relative} does not start with the expected original magic")
         if is_arc:
             check_arc_header(relative, source, info.st_size)
         size, digest = sha256_file(source)
+        pinned = DIRECT_READ_IDENTITY.get(arcname)
+        if pinned is not None:
+            if size != pinned[0]:
+                refuse(f"{relative} is {size} bytes, expected the original "
+                       f"{pinned[0]} bytes")
+            if digest != pinned[1]:
+                refuse(f"{relative} SHA-256 {digest} is not the original "
+                       f"{pinned[1]}")
         add_entry(entries, arcname, source, size, digest)
         direct_info.append({
             "path": arcname,
@@ -1063,11 +1120,16 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
         ("four original direct-read ROMFS files as verbatim bytes: serial.srt, "
          "system/app_shader/AppShaderPackage.mfx, eng/arc/warning_eng.arc and "
          "eng/arc/title_eng.arc"),
+        ("the title audio originals as verbatim bytes: the whole "
+         "nativeNX/loc/arc/title.arc container (78 members = 70 ADPCM sources + 2 "
+         "SBKR + 2 SRQR + 1 STQR + quest/otomo/script), the loose "
+         "sound/bgm/title/bgm_title.stqr that equals its member 74, and the "
+         "bgm_title and bgm_download Opus streams that STQR references"),
         "the movie00 MVMC v1 catalog and its three native clip files",
     ]
     if title_texture_info is not None:
         contains.insert(
-            3, (f"the title texture preparation layer: "
+            4, (f"the title texture preparation layer: "
                 f"{title_texture_info['files']} TTX files under "
                 f"{title_texture_info['path']} "
                 f"({title_texture_info['versions']['1']} v1 single-level, "
@@ -1078,7 +1140,16 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
         ("the title ARC indices are not activated: warning_eng.arc and "
          "title_eng.arc are packed for the original loader but stay inactive in "
          "the CPU manifest"),
-        "audio: 0 files staged or packed (no menu BGM, no sound effects)",
+        ("audio consumption is not device-verified: the title audio originals are "
+         "in this package, but the ARC resource-factory bridge refuses the sound "
+         "type hashes (0x15d782fb, 0x1bcc4966, 0x167dbbff, 0x79c47b59) at the ARC "
+         "loader call site, so nothing here proves a bank, request, stream or "
+         "sound effect was loaded, opened or heard"),
+        ("the third STQR stream sound\\bgm\\battle\\wav\\bgm_map01_bt is not packed "
+         "(boot does not request it; the title and download streams are)"),
+        ("the title GUI ARC activation audit is open: packing the original ARC "
+         "bytes does not show that the title flow asked the original loader for "
+         "any of these members"),
         ("the font page content is not closed at runtime: the multi-level "
          "font_festa_*_HQ pages are not in the TTX store and their page writer is "
          "unverified"),
@@ -1094,9 +1165,10 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
         "installRoot": INSTALL_ROOT,
         "readme": (
             "NOT_READY: this ZIP is the v243 boot-resource subset, not a playable "
-            "game. The two title ARCs and the native/title TTX layer are packed as "
-            "a preparation layer only; no title ARC index is active, no texture is "
-            "loaded or drawn, no audio is included and movie playback is unverified."
+            "game. The title ARCs, the title audio originals and the native/title "
+            "TTX layer are packed as a preparation layer only; no title ARC index "
+            "is active, no texture is loaded or drawn, no audio is decoded or "
+            "proven to play and movie playback is unverified."
         ),
         "contains": contains,
         "stillMissing": still_missing,
@@ -1106,7 +1178,9 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
              "92-byte nativeNX/sa/NX/root.arc index is active"),
             ("the CPU members are original CPU bytes; GPU/TEX conversion and "
              "rendering are not implemented"),
-            "menu BGM and sound effects are not wired",
+            ("menu BGM and sound effects are not wired: the original title audio "
+             "bytes are packed, but no device-side consumer, decode or playback "
+             "is verified for them"),
             ("the movie catalog/media subtree is offline data only; decoder, "
              "Extractor, A/V output and GXM presentation are pending"),
             ("the TTX store is not activated: nothing here proves a title texture "
@@ -1114,6 +1188,7 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
         ],
         "titleArcsActive": False,
         "titleArcOriginalsIncluded": True,
+        "titleAudioOriginalsIncluded": True,
         "titleTextureStoreIncluded": title_texture_info is not None,
         "rootArcIndexActive": True,
         "renderingSupported": False,
@@ -1147,14 +1222,20 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
                 "matchesOriginalRomfsFirst92Bytes": True,
             },
             "directOriginalFiles": direct_info,
-            "titleArcOriginals": [item["path"] for item in direct_info
-                                  if item["path"].endswith(".arc")],
+            "titleArcOriginals": [item["path"] for item in direct_info if
+                                  item["path"] in
+                                  {f"native/cpu/{rel}" for rel in TITLE_ARC_RELATIVES}],
+            "titleAudioOriginals": [item["path"] for item in direct_info
+                                    if item["path"] in TITLE_AUDIO_ORIGINAL_PATHS],
             "note": (f"MRSC rows may share one content-addressed payload; the "
                      f"{expected_rows} rows reference {len(payloads)} unique "
                      "members, including CPU bytes from inactive title ARCs, "
-                     "but no title ARC index is active. The two title ARCs are "
-                     "packed verbatim so the original loader can reach their "
-                     "members from the native CPU root on device."),
+                     "but no title ARC index is active. The two eng title ARCs "
+                     "and loc/arc/title.arc are packed verbatim, the latter as a "
+                     "whole container, so the original loader can reach their "
+                     "members from the native CPU root on device. No sound store "
+                     "row, sound profile or device-side type acceptance is "
+                     "claimed for the sound members."),
         },
         "nativeTitle": {
             "textureStore": title_texture_info,
@@ -1184,15 +1265,16 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
         },
         "titleArcs": title_arcs,
         "excluded": [
-            ("original ROMFS image and every ROMFS file except the four fixed "
+            ("original ROMFS image and every ROMFS file except the eight fixed "
              "direct-read whitelist files"),
             "legacy replacement menu resources",
             "VPK, SELF, VELF, ELF and other program archives",
             ("media manifest/status sidecars, per-clip status sidecars and MP4 "
              "wrappers (catalog.bin and the three clip files are included)"),
             "inactive ARC index sidecars and all non-catalog CPU members",
-            ("all audio: no staging output exists for menu BGM, sound effects or "
-             "title audio, so this package carries zero audio files"),
+            ("decoded or staged audio (no WAV/PCM/OGG), the battle BGM stream "
+             "sound\\bgm\\battle\\wav\\bgm_map01_bt, and every other sound file: "
+             "only the four pinned title audio originals are packed"),
             ("the multi-level font_festa_*_HQ font pages, which are not part of "
              "the TTX store and stay on the original ARC path"),
         ],
@@ -1230,6 +1312,10 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
         "cpu_rows": expected_rows,
         "cpu_members": len(payloads),
         "title_arcs": title_arcs,
+        "title_arc_originals": sum(1 for item in direct_info
+                                   if item["path"].endswith(".arc")),
+        "title_audio_originals": sum(1 for item in direct_info
+                                     if item["path"] in TITLE_AUDIO_ORIGINAL_PATHS),
         "title_textures": (title_texture_info["files"]
                            if title_texture_info is not None else 0),
         "media_clip": key.decode("ascii"),
@@ -1420,7 +1506,9 @@ def main(argv: list[str] | None = None) -> int:
               f"sha256 {zip_sha}, CPU rows {plan['cpu_rows']}, "
               f"CPU unique members {plan['cpu_members']}, "
               f"media {plan['media_clip']}, "
-              f"title ARC originals 2, title textures {plan['title_textures']}, "
+              f"title ARC originals {plan['title_arc_originals']}, "
+              f"title audio originals {plan['title_audio_originals']}, "
+              f"title textures {plan['title_textures']}, "
               "status NOT_READY")
         return 0
     except PackError as exc:
