@@ -31,7 +31,9 @@ member is STORED: this archive is a copy, not a recompression.
 All gates are re-run on the finished archive before the final path exists: testzip CRC,
 exact member set (no extra, no missing), no duplicate names, every member under one of
 the three top-level prefixes or an exact --nso/--top name, every entry STORED, catalog
-row count == members/ file count == native/cpu/members/ member count, SHA-256 re-read
+row uniqueness on the raw 80-byte key (memcmp, strictly ascending); rows may share
+content-addressed payloads, so members/ holds the UNIQUE referenced payloads (the row count
+can exceed the file count), SHA-256 re-read
 inside the ZIP equals the source for catalog.mrsc, every member, every NSO and every
 --top file, and deploy-manifest.json byte equality.  A
 failure prints one line, exits 90, deletes the temporary file, and leaves no output.
@@ -68,6 +70,8 @@ NATIVE_STORE_ROOT = "ux0:/data/mhxx/data/native/cpu"
 
 CATALOG_HEADER_BYTES = 16
 CATALOG_ROW_BYTES = 128
+STORE_ROW_KEY_BYTES = 80
+STORE_ROW_SHA_BYTES = 32
 CATALOG_MAGIC = b"MRSC"
 CATALOG_VERSION = 1
 CATALOG_FLAGS = 1
@@ -233,8 +237,27 @@ def collect_store(store: Path) -> tuple[Path, int, str, int, list[Path]]:
     except OSError as exc:
         io_die(f"cannot scan {members_dir}", exc)
     members.sort(key=lambda path: path.name)
-    if len(members) != count:
-        die(f"catalog.mrsc declares {count} rows but members/ holds {len(members)} files")
+    # Rows may share one content-addressed payload (the bridge matches the full
+    # 80-byte key by memcmp; the stager dedups payload bytes by sha), so
+    # members/ holds the UNIQUE referenced payloads and the row count can
+    # exceed the file count.
+    row_shas: set[str] = set()
+    try:
+        with catalog.open("rb") as stream:
+            stream.seek(CATALOG_HEADER_BYTES)
+            for _ in range(count):
+                row = stream.read(CATALOG_ROW_BYTES)
+                if len(row) != CATALOG_ROW_BYTES:
+                    die(f"catalog.mrsc row read failed: {catalog}")
+                row_shas.add(row[STORE_ROW_KEY_BYTES:STORE_ROW_KEY_BYTES + STORE_ROW_SHA_BYTES].hex())
+    except OSError as exc:
+        io_die(f"cannot read rows of {catalog}", exc)
+    member_names = {path.name for path in members}
+    expected_payload_names = {f"{sha}.cpu" for sha in row_shas}
+    if member_names != expected_payload_names:
+        diff = sorted(expected_payload_names.symmetric_difference(member_names))
+        die(f"catalog rows reference {len(expected_payload_names)} unique payloads but "
+            f"members/ holds {len(members)} files (first mismatch {diff[0] if diff else '?'})")
     return catalog, catalog_size, catalog_sha, count, members
 
 
@@ -517,13 +540,14 @@ def verify_bundle(bundle: Path, expected: dict, package: dict, package_bytes: by
 
             zip_store_members = [name for name in names
                                  if name.startswith(STORE_PREFIX + "members/")]
-            if catalog_rows != store_member_count:
-                die(f"triple gate: catalog.mrsc declares {catalog_rows} rows but members/ holds "
-                    f"{store_member_count} files")
-            if len(zip_store_members) != catalog_rows:
-                die(f"triple gate: catalog.mrsc declares {catalog_rows} rows, members/ holds "
-                    f"{store_member_count} files, the ZIP holds {len(zip_store_members)} "
-                    f"{STORE_PREFIX}members members")
+            # Rows may share payloads: the catalog row count can exceed the
+            # member file count; the ZIP must hold exactly the member files.
+            if len(zip_store_members) != store_member_count:
+                die(f"store gate: members/ holds {store_member_count} files but the ZIP holds "
+                    f"{len(zip_store_members)} {STORE_PREFIX}members members")
+            if catalog_rows < len(zip_store_members):
+                die(f"store gate: catalog.mrsc declares {catalog_rows} rows, fewer than the "
+                    f"{len(zip_store_members)} unique payload files it must reference")
 
             if label is not None:
                 try:
