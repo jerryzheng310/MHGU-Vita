@@ -108,6 +108,9 @@ void dispatch_init(void);
 GuestFn dispatch_lookup(uint32_t addr);
 uint32_t dispatch_function_at(uint32_t addr, uint32_t *next);
 void fnprof_init(void);
+// TEMPORARY boot-stall diagnostic (remove once the boot stop point is named): enable the fnprof
+// counting mode from the production entry, where no MHGU_FNPROF environment variable is set.
+void fnprof_force_counting(void);
 bool fnhook_set(uint32_t addr, uint32_t detour);
 uint32_t fnhook_get(uint32_t addr);
 void fnhook_call_original(Cpu *c, uint32_t addr);

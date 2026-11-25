@@ -921,13 +921,13 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
     retry_failed_closes();
     // Bounded trace of the two locks this handler takes: an "enter" without a "locked" line is a block
     // on f->lock or f->owner->lock, and the printed pointer is the object the caller actually handed in.
-    if (g_file_trace_in < 16u) {
+    if (g_file_trace_in < 64u) {
         g_file_trace_in++;
         trace_event("file f=%08x cmd=%u", (unsigned)(uintptr_t)f, (unsigned)req->cmd);
     }
     pthread_mutex_lock(&f->lock);
     pthread_mutex_lock(&f->owner->lock);  // IFile I/O and mount Commit share this order
-    if (g_file_trace_locked < 16u) {
+    if (g_file_trace_locked < 64u) {
         g_file_trace_locked++;
         trace_event("file f=%08x locked", (unsigned)(uintptr_t)f);
     }
@@ -1471,7 +1471,7 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
             break;
         }
         HostFile *f = calloc(1, sizeof *f);
-        if (g_fs_alloc_trace < 24u) {
+        if (g_fs_alloc_trace < 96u) {
             g_fs_alloc_trace++;
             trace_event("fs alloc file=%08x size=%u lockoff=%u", (unsigned)(uintptr_t)f,
                         (unsigned)sizeof *f, (unsigned)(uintptr_t)&f->lock - (uintptr_t)f);
@@ -1525,7 +1525,7 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
             break;
         }
         HostDir *d = calloc(1, sizeof *d);
-        if (g_fs_alloc_trace < 24u) {
+        if (g_fs_alloc_trace < 96u) {
             g_fs_alloc_trace++;
             trace_event("fs alloc dir=%08x size=%u", (unsigned)(uintptr_t)d, (unsigned)sizeof *d);
         }
@@ -1689,7 +1689,7 @@ static Service *open_host_fs(const char *root, bool journal, bool readonly) {
     ClosePending *mount_owner = owner_reserve(false, path);
     if (!mount_owner) { LOG("[fs] mount %s: no native owner slot\n", path); return NULL; }
     HostFs *fs = calloc(1, sizeof *fs);
-    if (g_fs_alloc_trace < 24u) {
+    if (g_fs_alloc_trace < 96u) {
         g_fs_alloc_trace++;
         trace_event("fs alloc mount=%08x size=%u lockoff=%u", (unsigned)(uintptr_t)fs, (unsigned)sizeof *fs,
                     fs ? (unsigned)((uintptr_t)&fs->lock - (uintptr_t)fs) : 0u);

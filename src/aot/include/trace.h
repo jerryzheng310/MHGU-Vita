@@ -19,8 +19,8 @@
 #define TRACE_MAX_LINES 4000
 // Per-key bounds: an SVC imm is written at most TRACE_SVC_LIMIT times, an HLE name at most
 // TRACE_HLE_LIMIT times; later calls of the same key are counted, never written.
-#define TRACE_SVC_LIMIT 8
-#define TRACE_HLE_LIMIT 4
+#define TRACE_SVC_LIMIT 48
+#define TRACE_HLE_LIMIT 48
 
 // One line: mirrored to the console, then appended to ux0:/data/mhxx/trace.log with its own
 // open/write/close inside the call, only once the one-time session init is ready (that init mkdir'ed

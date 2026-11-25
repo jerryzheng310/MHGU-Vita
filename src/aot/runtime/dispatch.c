@@ -330,6 +330,11 @@ void fnprof_init(void) {
     }
     if (getenv("MHGU_FNPROF")) g_fnprof = 1, trace_left = -1;
 }
+// TEMPORARY boot-stall diagnostic (remove once the boot stop point is named): fnprof_init() reads the
+// environment only, so in a production run g_fnprof stays 0 and the instrument below sleeps.  This
+// turns on the counting mode (trace_left < 0) without an environment variable, so the top-20 report
+// names the guest function the boot spins in.  It changes no game, HLE or kernel behaviour.
+void fnprof_force_counting(void) { g_fnprof = 1, trace_left = -1; }
 // The control file's "fntrace <lo> <hi> [n] [r0 lo] [r0 hi]": start tracing calls of [lo, hi) in a running game (n = 0:
 // stop); with an r0 range, only calls whose first argument is in it (the methods of one object).
 static uint32_t trace_r0_lo, trace_r0_hi;

@@ -863,7 +863,7 @@ static uint32_t block_current(int64_t timeout_ns) {
     if (t == NULL) return R_INVALID_STATE;
     // Diagnostic only, bounded: the first blocks name the wait a hang sits in.  No control flow, no
     // lock and no wait state is changed here; later blocks are not written.
-    if (g_block_trace < 32u) {
+    if (g_block_trace < 128u) {
         g_block_trace++;
         trace_event("block kind=%d addr=%08x timeout=%lld", (int)t->wait_kind, (unsigned)t->wait_addr,
                     (long long)timeout_ns);
@@ -1391,7 +1391,7 @@ static int svc_log_env = -1;
 static void svc_impl(Cpu *c, uint32_t imm, uint32_t pc);
 
 void rt_svc(Cpu *c, uint32_t imm, uint32_t pc) {
-    bool trace_result = g_svc_result_trace < 160u;  // read before dispatch, logged after it
+    bool trace_result = g_svc_result_trace < 1024u;  // read before dispatch, logged after it
 
     rt_unwind_point();
     if (svc_log_env < 0) svc_log_env = getenv("MHGU_TRACE_SVC") != NULL;

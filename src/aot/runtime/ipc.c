@@ -532,12 +532,12 @@ int ipc_handle_request_buffer(Cpu *c, uint32_t handle, uint32_t guest, uint32_t 
         if (ENV("MHGU_TRACE_IPC")) LOG("[ipc] %s cmd %u\n", target->name, req.cmd);
         // Bounded trace: which service/cmd entered and whether the handler returned.  A request whose
         // enter has no exit is the request the guest never got an answer for.
-        if (g_ipc_trace_in < 60u) {
+        if (g_ipc_trace_in < 240u) {
             g_ipc_trace_in++;
             trace_event("ipc %s cmd %u enter", target->name, req.cmd);
         }
         target->handler(target, &req, &resp);
-        if (g_ipc_trace_out < 60u) {
+        if (g_ipc_trace_out < 240u) {
             g_ipc_trace_out++;
             trace_event("ipc %s cmd %u exit", target->name, req.cmd);
         }
