@@ -1,4 +1,5 @@
-// acc:u0, pctl / pctl:s / pctl:a / pctl:r and aoc:u -- account, parental control and add-on content.
+// acc:u0, pctl / pctl:s / pctl:a / pctl:r, aoc:u and friend:u / friend:v / friend:m / friend:s /
+// friend:a -- account, parental control, add-on content and the friends services.
 //
 // Command numbers and the sub-service layout follow the reference implementation for this same title
 // (references/MHGURecomp/runtime/services/misc.c: acc_u0, pctl_root/pctl_service, aoc:u).  What this build does
@@ -12,6 +13,8 @@
 //   * acc:u0 is the reference's one-local-user model (a synthetic user id, the fixed "Hunter" profile,
 //     a synthetic account id): the reference reads its nickname from the host environment, this port
 //     has no host account to ask, so the profile is the fixed one and the log says so.
+//   * friend:* answers every command with the neutral all-zero success buffer: it is a registration, not a
+//     friend database, and the reason is written down at the handler below.
 //   * No command is answered silently: every distinct command is logged once with its real result.
 #include <stdint.h>
 #include <string.h>
@@ -237,3 +240,35 @@ SERVICE("aoc:u", aoc_u) {
     default: pnl_neutral("aoc:u", req, resp); break;
     }
 }
+
+// ---- friend:u / friend:v / friend:m / friend:s / friend:a: registered, with no friend state behind them
+//
+// The v247 run reached the end of boot and then aborted there (build/native-title-v243/evidence/
+// v247-stall-capture-v1/debug/aot.log:3695-3705): five "[sm] GetService friend:<x>" lookups, each answered
+// "[ipc] no HLE implementation for service", and nn::diag::AbortImpl with the abort's caller at 0x2539598,
+// inside nn::friends::detail::ipc::Initialize (f_2539368, build/native-title-v243/generated/sdk/sdk_018.c:
+// 25270-25424).  That function walks the five service names (a 4-byte index stepped to 0x14, i.e. five
+// entries) and takes the abort branch at L_2539588 for a result other than the sm service-not-registered
+// 0x1015, including the exhausted-retry fall-through at L_253941c -- the same 0x1015 -> abort mechanism as
+// acc:u0 above, so registering the names is what removes the abort: sm then returns a session.
+//
+// The answers are NEUTRAL, not real friend state (this title boots offline single-player and its boot only
+// needs Initialize to succeed): every command answers result 0 with the all-zero 0x10 fixed buffer, exactly
+// pnl_neutral's rule.  Which command the title uses for Initialize cannot be read off the binary here -- the
+// per-interface call is made through an indirect branch (rt_dispatch at 0x2539478, and the loop's own
+// f_283b4e0 / f_283b4f8 are indirect jumps through globals), so no command constant appears in the function
+// -- so all commands, Initialize included, take the neutral success path.  Nothing is invented: no friend
+// list, no user, no presence record; a command that wants real data gets zeros and the log line says so.
+static void friend_neutral(Service *s, IpcReq *req, IpcResp *resp) {
+    const char *iface = (s != NULL && s->name != NULL) ? s->name : "friend";
+
+    if (seen_once(iface, req->cmd))
+        LOG("[friend] %s cmd %u: neutral all-zero answer\n", iface, (unsigned)req->cmd);
+    resp_size(resp, 0x10);  // resp->result is already 0 (success): the neutral answer is a succeeding one
+}
+
+SERVICE("friend:u", friend_u) { friend_neutral(s, req, resp); }
+SERVICE("friend:v", friend_v) { friend_neutral(s, req, resp); }
+SERVICE("friend:m", friend_m) { friend_neutral(s, req, resp); }
+SERVICE("friend:s", friend_s) { friend_neutral(s, req, resp); }
+SERVICE("friend:a", friend_a) { friend_neutral(s, req, resp); }
