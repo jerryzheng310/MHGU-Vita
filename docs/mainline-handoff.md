@@ -56,7 +56,9 @@
 - **资源 ZIP** `MHGU-Vita-BootResources-v243.zip`（75 成员／442,489,583 B payload，SHA-256 `1be00371430f06f8e938de99713445d6b1a5d98c6516b07af0e8cf15f33917d8`）：font-v2 store 30 行、4 ARC 原件 verbatim（含 resident.arc）、27 TTX（23 标题＋4 resident 单级）、movie00 媒体、4 音频原件；route gate＋store 行一致性全过；状态 **NOT_READY／playable:false**。
 - 身份清单 `vpk-v2/pair-manifest.json`；Scene64 诊断 ELF 仍 `fa2ba849…41d6` 逐字节不变。
 
-**实机验收（用户，实体 PSV）**：VPK 安装后把 ZIP 内容按目录解到 `ux0:/data/mhxx/data`（资源根，日志在父目录 `ux0:data/mhxx`），启动后连续确认：原厂牌／法律屏 → `movie00` 原音画同步及转场 → 原版标题菜单（文字／五项／操作／BGM／音效）。预期边界：glyph 渲染门控 {547,6240}，若实机选中其他候选，文字不出画但 `[glyph]` 计数/日志会给出实际 program，属可定案的观察而非崩溃；多级 HD 是否被请求、字体图集运行期尺寸、两 MAIN port 共存均由本次运行日志收敛。失败即停，保留日志，不自动重试。
+**v245（当前交付，修启动内存池）**：v244 首跑（Vita3K）在厂牌前崩溃——500 MiB 启动池被拒→容器表空→`st32 failed at guest 0x0`（`0x9bc00c`/`0xa6b40c`）。根因 `os_mem.c` 份额重复扣 `g_alloced`＋full-first 吞尾量；`f96058e` 改用当前实测份额并加 32 MiB 尾量闸（实机 ~232 MiB 余量下前几笔仍整笔，不回退 v225）。推演 v244 序列 500 MiB 那笔得 2 MiB、零拒绝（v51 越链条件）。配套包在 **`build/native-title-v243/vpk-v3/`**（回执 `evidence/delivery-v245-{link,velf,fself,sfo,vpk,zip,verify}-v1`）：**VPK** `MHGU-Vita-AOT-v245.vpk`（75,826,818 B，SHA `3da14361d6530346…`，TITLE `MHGU Vita AOT v245`／APP_VER `01.02`，源码 `f96058e`，生产 ELF SHA `df4b508a70f090582eeef0c3501db66b72ee9cd4ee9dba12333d73e74d55dd87`）；**资源 ZIP 与 v244 逐字节相同**（SHA `1be00371…`，已解过的可复用，只需换 VPK）。Scene64 仍 `fa2ba849…`。仍 NOT_READY，待实机。
+
+**实机验收（用户，实体 PSV）：VPK 安装后把 ZIP 内容按目录解到 `ux0:/data/mhxx/data`（资源根，日志在父目录 `ux0:data/mhxx`），启动后连续确认：原厂牌／法律屏 → `movie00` 原音画同步及转场 → 原版标题菜单（文字／五项／操作／BGM／音效）。预期边界：glyph 渲染门控 {547,6240}，若实机选中其他候选，文字不出画但 `[glyph]` 计数/日志会给出实际 program，属可定案的观察而非崩溃；多级 HD 是否被请求、字体图集运行期尺寸、两 MAIN port 共存均由本次运行日志收敛。失败即停，保留日志，不自动重试。
 
 ## 在新会话续接（按优先级）
 
