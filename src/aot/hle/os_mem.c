@@ -26,6 +26,19 @@
 // cannot back keeps its mapped base null, and the next allocation from that heap is the null `this` this file
 // exists to prevent.
 //
+// How the machine is shared out, as the v244 run measured it: every request is judged against the memory
+// measured NOW, never against a budget struck at the first request and then eaten down.  The free figure the
+// kernel reports already excludes what the port has mapped, so subtracting this file's own running total from
+// it on top of that charged the same bytes twice: the 120 MB ask measured 9297920 free (909312 committable)
+// while "room" read 909312 - 67108864 = 0, every later pool fell to the one-page floor, and the 500 MB pool
+// was refused with "0 grantable against 909312 bytes free" -- an empty container table and a store to guest
+// 0x0 after it.  So a pool takes its whole ask only while the measured free covers that ask AND leaves
+// OS_MEM_FULL_TAIL_RESERVE behind it; otherwise it takes half of what is committable right now, and an ask at
+// or under that half still goes whole.  The reserve is what keeps v225 intact rather than what overrides it:
+// on a real Vita (~232 MB free measured) the early asks clear the gate and go whole exactly as they did, while
+// on a host with 76 MB free the first 64 MB ask now leaves a tail, because v51 showed 2 MiB of real backing on
+// the 500 MB pool is enough to cross the null-pointer chain and a refused pool is not.
+//
 // A short grant stays honest in two ways.  The log prints the requested and the mapped size together and says
 // so whenever they differ; nothing is reported as the size the game asked for.  And every pool is followed by
 // an unmapped guard gap, so a game that writes past what exists faults at a stated address instead of quietly
@@ -93,11 +106,19 @@ static uint32_t g_failures;     // requests refused, so a log line never looks l
    the free figure the kernel reports, so they are not covered here and never were.  If the port ever runs
    out, it shows up as an honest map failure in its own log line, not as silent corruption. */
 #define OS_MEM_KEEP_BACK 0x00800000u  // 8 MiB, four 2 MiB pages: the port's own allocations only
-// What one pool may take of what is committable right now.  Halved per pool: the first request gets half, the
-// next a quarter, and so on, so no single request can empty the machine for the ones after it while every pool
-// is given something while a page of budget is left.  This is the one constant to raise once the watermarks
-// say which pool needs more; it is not tuned on a guess about the game.
+// What one pool may take of what is committable RIGHT NOW (the same measurement the kernel gave for this very
+// request, less the keep-back above, and NOT reduced by what earlier pools already hold -- the free figure
+// already excludes them).  Half, so no single request can empty the machine for the pools after it, while the
+// page floor below still gives every pool something while a page of memory is left.  This is the one constant
+// to raise once the watermarks say which pool needs more; it is not tuned on a guess about the game.
 #define OS_MEM_SHARE_SHIFT 1u
+// What a FULL grant must leave committable behind it, in measured free: 32 MiB = 16 pages, the same order as
+// the kernel-heap keep-back.  v244 (debug/aot.log) is the counter-example to granting whole asks unconditionally:
+// the first 64 MB ask took all of the then-68 MB committable, the 120 MB ask that followed measured 9297920 free,
+// and the 500 MB pool behind them got nothing at all -- so full-first is only safe while the tail survives it.
+// v225 (real Vita, ~232 MB free) is the other half of the evidence: there the gate is satisfied and the early
+// asks stay whole, which is why this is a gate on full-first and not a return to the halved share for all.
+#define OS_MEM_FULL_TAIL_RESERVE 0x02000000u  // 32 MiB, sixteen 2 MiB pages, kept for the pools still to come
 // Address space left unmapped after every pool.  A store past the end of a short grant lands here and faults
 // at a stated address; four pages of it means a run has to overshoot by 4 MiB before it could reach anything.
 #define OS_MEM_GUARD 0x00400000u
@@ -275,19 +296,30 @@ HLE_FUNC("_ZN2nn2os19AllocateMemoryBlockEPjj", os_allocate_memory_block) {
        that it cannot claim to fit a Vita. */
     grant = size;
     if (g_budget_known) {
-        /* v225: full-first, in ask order.  A pool granted its WHOLE ask has no
-         * demand-backing span at all, and the measured device crash lived exactly in
-         * that span: the emulator silently reads unmapped guest memory as zero, real
-         * hardware faults.  Early asks are made whole while the committable budget
-         * still covers them; only when it cannot does the old halved-share fallback
-         * apply (still capped by what is actually left). */
-        uint64_t room = (g_commit_budget > g_alloced) ? (g_commit_budget - g_alloced)
-                                                      : 0u;
-        if (grant > room) {
+        /* v225 + v244: full-first, in ask order, but only while the tail survives it.
+         *
+         * A pool granted its WHOLE ask has no demand-backing span at all, and the measured
+         * device crash lived exactly in that span: the emulator silently reads unmapped guest
+         * memory as zero, real hardware faults.  So a whole ask is the preferred answer --
+         * but v244 showed the cost of paying for it with the last of the machine: the 64 MB
+         * ask went whole against 68018176 committable, and the pools behind it were refused
+         * one after another (failures 1..6), the 500 MB one among them, which is the empty
+         * container table that stored to guest 0x0.  Whole now, half later: the grant is the
+         * whole ask only while the measured free covers the ask AND still leaves
+         * OS_MEM_FULL_TAIL_RESERVE for the requests after it.
+         *
+         * The share is the budget measured for THIS request.  The old line subtracted
+         * g_alloced from it as well, which charged every mapped byte twice -- the free figure
+         * the bridge reports already excludes what it has mapped -- and that is the arithmetic
+         * that turned 909312 committable into a room of zero.  Comparing the ALIGNED size
+         * rather than the raw ask keeps the gate on the bytes that are really mapped. */
+        uint64_t room = g_commit_budget;
+        int whole = ((uint64_t)size <= room) &&
+                    (g_free_measured >= (uint64_t)size + OS_MEM_FULL_TAIL_RESERVE);
+        if (!whole) {
             uint64_t share =
                 (g_commit_budget >> OS_MEM_SHARE_SHIFT) & ~(uint64_t)(OS_MEM_BLOCK_ALIGN - 1u);
             if (grant > share) grant = (uint32_t)(share > UINT32_MAX ? UINT32_MAX : share);
-            if (grant > room) grant = (uint32_t)(room > UINT32_MAX ? UINT32_MAX : room);
         }
     }
     grant &= ~(uint32_t)(OS_MEM_BLOCK_ALIGN - 1u);
