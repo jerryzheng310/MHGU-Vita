@@ -272,3 +272,40 @@ SERVICE("friend:v", friend_v) { friend_neutral(s, req, resp); }
 SERVICE("friend:m", friend_m) { friend_neutral(s, req, resp); }
 SERVICE("friend:s", friend_s) { friend_neutral(s, req, resp); }
 SERVICE("friend:a", friend_a) { friend_neutral(s, req, resp); }
+
+// ---- bcat:u / bcat:s / bcat:m / bcat:a: registered, and every delivery-cache request answers "not available"
+//
+// The v249 run passed friend and the audio device, then aborted in the background-content bootstrap
+// (build/native-title-v243/evidence/v249-run-capture-v1/debug/aot.log:1980-1991): four "[sm] GetService
+// bcat:<x>" lookups, each answered "[ipc] no HLE implementation for service", followed by
+// nn::diag::AbortImpl at 0x24e8e78.  The requesting SDK function (f_24e8c3c, build/native-title-v243/
+// generated/sdk/sdk_011.c:17180-17336) walks its four names in a loop at L_24e8d80, retries only while the
+// result masked with 0x3fffff is the sm service-not-registered 0x1015 (L_24e8cf8), and falls through to the
+// abort at L_24e8e60 once all four answered 0x1015 -- the same mechanism as acc:u0 and friend above, so
+// publishing the four names is what removes this abort.
+//
+// What the game gets after that is the offline answer the reference port gives for this same title
+// (references/MHGURecomp/runtime/hle/offline.c:1-27): a console with no delivery cache.  MountDeliveryCacheStorage,
+// RequestSyncDeliveryCache, DeliveryCacheFile Open/Read and DeliveryCacheProgress GetResult all return
+// BCAT_NOT_AVAILABLE (MAKE_RESULT(122, 1)), and that reference route plays through this title, so a failed
+// mount is a handled outcome, not a fatal one.  This port only gets the same result to the caller through the
+// IPC reply, so every command answers with it and is logged once: the command numbers are not named in the
+// requesting function (its per-interface calls go through indirect branches), and answering an unverified
+// command with a fabricated success would be worse than reporting the same "no delivery cache" the reference
+// reports.  No cache listing, no progress record and no file content is invented.
+#define BCAT_NOT_AVAILABLE MAKE_RESULT(122, 1)
+
+static void bcat_offline(Service *s, IpcReq *req, IpcResp *resp) {
+    const char *iface = (s != NULL && s->name != NULL) ? s->name : "bcat";
+
+    if (seen_once(iface, req->cmd))
+        LOG("[bcat] %s cmd %u: no delivery cache (result 0x%08x)\n", iface, (unsigned)req->cmd,
+            (unsigned)BCAT_NOT_AVAILABLE);
+    resp->result = BCAT_NOT_AVAILABLE;  // the reference's offline result for every delivery-cache request
+    resp_size(resp, 4);
+}
+
+SERVICE("bcat:u", bcat_u) { bcat_offline(s, req, resp); }
+SERVICE("bcat:s", bcat_s) { bcat_offline(s, req, resp); }
+SERVICE("bcat:m", bcat_m) { bcat_offline(s, req, resp); }
+SERVICE("bcat:a", bcat_a) { bcat_offline(s, req, resp); }
