@@ -60,7 +60,11 @@
 
 **v248（Vita3K 运行记录）**：`54957a5` 的 `friend:u` 请求及 cmd 0 已通过，游戏随后建成 REV4 渲染器，但向子会话 `IAudioDevice` 查询系统事件（cmd 4）得到 `0xF001`，在 SDK `0x25b280c` 分支主动 `Abort`；其后才有模拟器访问异常。本次没有 Draw／Present 或 `movie00` 播放记录。原日志快照 `build/native-title-v243/evidence/v248-run-capture-v1/debug/aot.log:2737–2760`。
 
-**v249（当前候选，未验收）**：源码 `ed91633` 修复 `IAudioDevice` cmd 4/11/12，通过现有 IPC 编码器从会话持有的 Vita 原生事件返回可读副本；不制造设备切换或唤醒，不改渲染器 tick。`build/native-title-v243/vpk-v7/MHGU-Vita-AOT-v249.vpk`（APP_VER `01.06`，SHA-256 `40049791e8e6d58e6d75c0006d80e4ba7600e1aa4b3d8983fbf9841278539b35`），同目录 `pair-manifest.json` 记录身份。资源 ZIP 与 v248 逐字节一致，旧资源无需重解。VitaSDK 归档及双链接通过，Scene64 ELF SHA 未变；回执 `evidence/audio-device-events-{archive,production-link,scene64-link,inspect}-v1` 与 `evidence/delivery-v249-verify-v1`。仍为 **NOT_READY**，未证实首帧、CG 转场和原版菜单音频。
+**v249（Vita3K 运行记录）**：`ed91633` 的音频设备事件已通过（cmd 4/10/7 走完、`IAudioRenderer` 更新与播放路径都进过 HLE），但启动随后在**后台内容初始化** aborts：`bcat:u/s/m/a` 四个 `GetService` 全部得到未注册 `0x1015`，SDK 在 `0x24e8e78` 走 `AbortImpl`。日志快照 `build/native-title-v243/evidence/v249-run-capture-v1/debug/aot.log:1980–1991`。
+
+**v250（当前候选，未验收）**：源码 `d6ea0e4` 发布 `bcat:u/s/m/a`，所有投递缓存请求按参考实现离线语义回 `MAKE_RESULT(122,1)`（`references/MHGURecomp/runtime/hle/offline.c:1-27`），不伪造缓存列表／进度／文件。`build/native-title-v243/vpk-v8/MHGU-Vita-AOT-v250.vpk`（APP_VER `01.07`，SHA-256 `a631730834812c76…`），同目录 `pair-manifest.json`。归档＋双链接通过、服务表 23→27 只多这四个名字、Scene64 ELF SHA 未变；回执 `evidence/bcat-offline-{compile-probe,archive,production-link,scene64-link,inspect-v2}-v1` 与 `evidence/delivery-v250-verify-v1`。资源 ZIP 与 v248/v249 逐字节一致，旧资源无需重解。仍 **NOT_READY**。
+
+**v249（上一候选，已被 v250 取代）**：源码 `ed91633` 修复 `IAudioDevice` cmd 4/11/12，通过现有 IPC 编码器从会话持有的 Vita 原生事件返回可读副本；不制造设备切换或唤醒，不改渲染器 tick。`build/native-title-v243/vpk-v7/MHGU-Vita-AOT-v249.vpk`（APP_VER `01.06`，SHA-256 `40049791e8e6d58e6d75c0006d80e4ba7600e1aa4b3d8983fbf9841278539b35`），同目录 `pair-manifest.json` 记录身份。资源 ZIP 与 v248 逐字节一致，旧资源无需重解。VitaSDK 归档及双链接通过，Scene64 ELF SHA 未变；回执 `evidence/audio-device-events-{archive,production-link,scene64-link,inspect}-v1` 与 `evidence/delivery-v249-verify-v1`。仍为 **NOT_READY**，未证实首帧、CG 转场和原版菜单音频。
 
 **实机验收（用户，实体 PSV）：VPK 安装后把 ZIP 内容按目录解到 `ux0:/data/mhxx/data`（资源根，日志在父目录 `ux0:data/mhxx`），启动后连续确认：原厂牌／法律屏 → `movie00` 原音画同步及转场 → 原版标题菜单（文字／五项／操作／BGM／音效）。预期边界：glyph 渲染门控 {547,6240}，若实机选中其他候选，文字不出画但 `[glyph]` 计数/日志会给出实际 program，属可定案的观察而非崩溃；多级 HD 是否被请求、字体图集运行期尺寸、两 MAIN port 共存均由本次运行日志收敛。失败即停，保留日志，不自动重试。
 
