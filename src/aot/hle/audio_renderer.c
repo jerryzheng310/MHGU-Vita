@@ -3014,7 +3014,6 @@ static bool ar_device_in_name(IpcReq *req, bool *active) {
 
 static void ar_device_io(Service *s, IpcReq *req, IpcResp *resp) {
     AudioDevice *d = s->state;
-    (void)d;
     switch (req->cmd) {
     case 0:  // ListAudioDeviceName
     case 6:  // ListAudioDeviceNameAuto
@@ -3058,6 +3057,28 @@ static void ar_device_io(Service *s, IpcReq *req, IpcResp *resp) {
         resp_size(resp, 4);
         break;
     }
+    case 4:   // QueryAudioDeviceSystemEvent
+    case 11:  // QueryAudioDeviceInputEvent
+    case 12:  // QueryAudioDeviceOutputEvent
+        // One readable event copy and no payload for 4/11/12 (MGURecomp
+        // references/MHGURecomp/runtime/services/audio.c:1617-1637; SUYU
+        // references/SUYU-GURecomp/src/core/hle/service/audio/audio_device.cpp:129-145 maps all
+        // three to the same IAudioDevice KReadableEvent).  ipc_return_native_event takes the
+        // response hold on this session's real native event and the encoder publishes the fresh
+        // Guest readable handle, so this writes no handle number and creates no template.  The
+        // fixed Vita AudioTvOutput path has no system/input/output device change to report: no
+        // signal, no extra event or thread, and the owner hold / ar_device_close lifecycle stay
+        // unchanged.
+        if (d == NULL || d->event == NULL) {
+            resp->result = R_INVALID_STATE;
+            resp_size(resp, 4);
+            break;
+        }
+        if (!ipc_return_native_event(resp, d->event)) {
+            resp->result = R_OUT_OF_RESOURCE;
+            resp_size(resp, 4);
+        }
+        break;
     default:
         LOG("[audren] IAudioDevice cmd %u is unsupported\n", (unsigned)req->cmd);
         resp->result = R_INVALID_ENUM;
