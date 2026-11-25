@@ -16,7 +16,10 @@
 // Hard bound on the lines this trace ever emits.  After it, one single "trace capped" notice goes out
 // (on the console and to the file, atomically once); later calls return after an atomic capped check.
 // The two mkdir reports and eight I/O-failure reports have independent bounded console budgets.
-#define TRACE_MAX_LINES 4000
+// 60000, not 4000: a v246 boot hit the old cap mid-boot, so the last visible line was the cap and not
+// the last real event, which pointed the investigation at an innocent HLE call.  Diagnostic budget only;
+// the counter is a bound, no buffer is sized by it, so raising it costs no memory.
+#define TRACE_MAX_LINES 60000
 // Per-key bounds: an SVC imm is written at most TRACE_SVC_LIMIT times, an HLE name at most
 // TRACE_HLE_LIMIT times; later calls of the same key are counted, never written.
 #define TRACE_SVC_LIMIT 48

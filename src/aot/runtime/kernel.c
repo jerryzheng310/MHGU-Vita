@@ -30,6 +30,14 @@
 pthread_mutex_t g_klock = PTHREAD_MUTEX_INITIALIZER;
 static unsigned g_block_trace;  // bounded count of the wait diagnostics below
 static unsigned g_svc_result_trace;  // bounded count of the SVC result diagnostics below
+// Bounded counts for the wait/signal naming diagnostics below: which handle or key a thread parked on,
+// who is waiting and who signalled.  Plain, lock-free counters like g_block_trace: a raced extra line is
+// harmless, an unbounded flood under g_klock is not.  To remove with the rest of the stall probe.
+static unsigned g_syncwait_trace;    // [syncwait]/[syncwait-out] pairs: one budget per real park
+static unsigned g_condwait_trace;    // [condwait] entries
+static unsigned g_condsignal_trace;  // [condsignal] completions
+static unsigned g_arb_lock_trace;    // [arblock] entries
+static unsigned g_arb_unlock_trace;  // [arbunlock] entries
 static __thread KThread *t_cur;
 
 // ------------------------------------------------------------------ handle table
@@ -882,6 +890,13 @@ static uint32_t block_current(int64_t timeout_ns) {
 static uint32_t svc_arbitrate_lock(uint32_t owner, uint32_t addr, uint32_t tag) {
     uint32_t v;
     int rc;
+    // Diagnostic only, bounded: an address-arbiter park is a different stall class from a handle or key
+    // wait, so name the address and the expected tag before anything is touched.  No state changes.
+    if (g_arb_lock_trace < 128u) {
+        g_arb_lock_trace++;
+        LOG("[arblock] t%08x addr=%08x tag=%08x\n", (unsigned)kernel_current_thread_handle(),
+            (unsigned)addr, (unsigned)tag);
+    }
     pthread_mutex_lock(&g_klock);
     rc = k_load32(addr, &v);
     if (rc < 0) {
@@ -907,6 +922,11 @@ static uint32_t svc_arbitrate_lock(uint32_t owner, uint32_t addr, uint32_t tag) 
 
 static uint32_t svc_arbitrate_unlock(uint32_t addr) {
     int rc;
+    // Diagnostic only, bounded: the matching release names who unblocked an address wait.
+    if (g_arb_unlock_trace < 128u) {
+        g_arb_unlock_trace++;
+        LOG("[arbunlock] addr=%08x\n", (unsigned)addr);
+    }
     pthread_mutex_lock(&g_klock);
     rc = mutex_release(addr);
     pthread_mutex_unlock(&g_klock);
@@ -915,6 +935,14 @@ static uint32_t svc_arbitrate_unlock(uint32_t addr) {
 
 static uint32_t svc_wait_process_wide_key(uint32_t mutex, uint32_t key, uint32_t tag, int64_t timeout) {
     int rc;
+    // Diagnostic only, bounded: the key this thread parks on, the mutex it hands over and the timeout it
+    // asked for, as the lo,hi word pair (a %lld of a 64-bit value printed wrong values in this build).
+    if (g_condwait_trace < 256u) {
+        g_condwait_trace++;
+        LOG("[condwait] t%08x key=%08x mutex=%08x timeout=%08x,%08x\n",
+            (unsigned)kernel_current_thread_handle(), (unsigned)key, (unsigned)mutex,
+            (unsigned)(uint32_t)timeout, (unsigned)(uint32_t)((uint64_t)timeout >> 32));
+    }
     pthread_mutex_lock(&g_klock);
     KThread *t = t_cur;
     if (t == NULL) { pthread_mutex_unlock(&g_klock); return R_INVALID_STATE; }
@@ -970,6 +998,12 @@ static uint32_t svc_signal_process_wide_key(uint32_t key, int32_t count) {
     if (!any_left) {
         int rc = k_store32(key, 0u);
         if (rc < 0) { pthread_mutex_unlock(&g_klock); return kernel_from_int(rc); }
+    }
+    // Diagnostic only, bounded: who signalled this key, how many waiters it was asked to move and how
+    // many it really moved.  count>0 with woken==0 means no waiter was parked on that key at all.
+    if (g_condsignal_trace < 256u) {
+        g_condsignal_trace++;
+        LOG("[condsignal] key=%08x count=%d woken=%d\n", (unsigned)key, (int)count, woken);
     }
     pthread_mutex_unlock(&g_klock);
     return R_OK_;
@@ -1064,6 +1098,7 @@ static uint32_t svc_wait_synchronization(uint32_t handles_ptr, int32_t count, in
     struct timespec ts;
     KThread *t = t_cur;
     uint32_t r;
+    bool park_logged = false;  // set with the [syncwait] line so its result line always has a pair
     if (t == NULL) { pthread_mutex_unlock(&g_klock); return R_INVALID_STATE; }
     if (count <= 0) { pthread_mutex_unlock(&g_klock); return R_INVALID_ENUM; }
     if ((uint64_t)handles_ptr + (uint64_t)(uint32_t)count * 4u > MHGU_AOT_GUEST_LIMIT) {
@@ -1085,6 +1120,21 @@ static uint32_t svc_wait_synchronization(uint32_t handles_ptr, int32_t count, in
         if (t->cancel) { t->cancel = false; r = R_CANCELLED; goto out; }
         if (g_rt_unwind) { r = R_CANCELLED; goto out; }
         if (timeout == 0) { r = R_TIMEOUT; goto out; }
+        // Diagnostic only, bounded, and written on the real park alone: a scan that finds a signaled
+        // handle returns above and never reaches here, so every line names a handle set this thread
+        // actually went to sleep on.  h0/h1 are the first two handle VALUES read through the bridge (a
+        // failed read is ffffffff); the timeout is the lo,hi word pair, never a %lld of a 64-bit value.
+        if (g_syncwait_trace < 256u) {
+            uint32_t h0 = 0xFFFFFFFFu, h1 = 0xFFFFFFFFu, hv;
+            g_syncwait_trace++;
+            park_logged = true;
+            if (mhgu_aot_ld(handles_ptr, &hv, 4u) == 0) h0 = hv;
+            if (count > 1 && mhgu_aot_ld(handles_ptr + 4u, &hv, 4u) == 0) h1 = hv;
+            LOG("[syncwait] t%08x handles=%08x count=%d timeout=%08x,%08x h0=%08x h1=%08x\n",
+                (unsigned)kernel_current_thread_handle(), (unsigned)handles_ptr, (int)count,
+                (unsigned)(uint32_t)timeout, (unsigned)(uint32_t)((uint64_t)timeout >> 32),
+                (unsigned)h0, (unsigned)h1);
+        }
         t->in_sync_wait = true;
         t->snext = g_syncwaiters;
         g_syncwaiters = t;
@@ -1095,6 +1145,12 @@ static uint32_t svc_wait_synchronization(uint32_t handles_ptr, int32_t count, in
         if (!ok) { r = R_TIMEOUT; goto out; }
     }
 out:
+    // The other half of the pair: a [syncwait] with no [syncwait-out] is the parked thread the black
+    // screen is waiting on, and this names who came back with which result and handle index.
+    if (park_logged) {
+        LOG("[syncwait-out] t%08x r=%08x index=%d\n", (unsigned)kernel_current_thread_handle(),
+            (unsigned)r, (int)*index);
+    }
     pthread_mutex_unlock(&g_klock);
     return r;
 }
