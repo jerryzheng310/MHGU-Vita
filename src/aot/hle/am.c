@@ -377,6 +377,40 @@ HLE_FUNC("_ZN2nn3err20ShowApplicationErrorERKNS0_19ApplicationErrorArgE", am_err
         " is confirmed; logged instead of shown; guest LR 0x%08x\n", (unsigned)ARG(0), (unsigned)c->r[14]);
 }
 
+// ---- nn::swkbd InlineKeyboard: the one import that aborted the v252 boot, answered with the SDK's own failure.
+// The v252 run reached the game's pre-initialization of the inline keyboard -- before any Appear, input, Draw or
+// Present (build/native-title-v243/evidence/v252-run-capture-v1/debug/aot.log:2102-2106: appid=0x11 mode=3, then
+// AM_UNHANDLED, then result 0x880; callers 24e2c60 25eacac 25eac4c 25ea68c a630ec 75c46c 5d92fc).  The main manager
+// (build/native-title-v243/generated/main/main_139.c:15179 f_a6308c, read-only) reserves a work buffer and calls
+// nn::swkbd::InlineKeyboard::Initialize(void*) -- main's import, JUMP_SLOT GOT 0x1a38340, guest SDK 0x25ea644 -- and
+// continues to the callbacks, the GetImage texture and [thisParent+0x2ec8] = 1 only when r0 == 1 (test at LR
+// 0xa630ec).  The SDK itself has the opposite answer for a keyboard it cannot open: its null-work path
+// L_25ea694 (build/native-title-v243/generated/sdk/sdk_028.c:10293) returns 0 and writes nothing to the object,
+// while the work path asks ILibraryAppletCreator for applet id 0x11 mode 3 (sdk_028.c:10855-10864) -- an applet that
+// does not run here.  So false is this game's own "no keyboard" branch, not an invented one: main jumps to L_a63218
+// (main_139.c:15279) and returns 0 with its pre-initialization state, and both call sites discard the bool
+// (main_095.c:14880 LR 0x75c46c returns the manager unchanged; the state-machine call at main_139.c:14547 only
+// clears a flag).  Nothing later forces a call into the unopened object: the per-frame GetImage path needs
+// [this+0x2ecc] and [this+0x3f20], both written only on the success path (main_139.c:15291-15299), and the SDK
+// wrappers for Calc / Appear / Disappear / Finalize / Set* return at once when the object's own pointer is null
+// (sdk_028.c:10503, 10329, 10336, 10298).  Exactly this one symbol is bound -- the ctor, Calc, Appear, Finalize and
+// the full-screen nn::swkbd::ShowKeyboard stay with the guest SDK, and no character input is produced or claimed:
+// references/MHGURecomp/runtime/hle/swkbd.c (read-only) answers this import RET(1) because it carries a whole
+// text-input backend behind it, and that backing does not exist here; a real on-screen keyboard is separate, later
+// work.
+// Its own counter, so the keyboard line cannot consume the applet-creator budget: the cap it shares is
+// AM_CREATOR_LOG_MAX lines per counter, counted under g_am_creator_lock by am_creator_log_allow.
+static int g_am_swkbd_init_log;
+
+HLE_FUNC("_ZN2nn5swkbd14InlineKeyboard10InitializeEPv", am_swkbd_inline_initialize) {
+    if (am_creator_log_allow(&g_am_swkbd_init_log))
+        LOG("[swkbd] InlineKeyboard::Initialize(this 0x%08x, work 0x%08x): software keyboard unavailable;"
+            " left uninitialized through the game's own false path (sdk 0x25ea694, main 0xa630ec -> 0xa63218,"
+            " caller 0x75c46c); guest LR 0x%08x\n",
+            (unsigned)ARG(0), (unsigned)ARG(1), (unsigned)c->r[14]);
+    RET(0);  // the SDK's failure value: this, the guest work buffer and every callback stay exactly as they were
+}
+
 // ------------------------------------------------------------------ apm
 static void apm_session(Service *s, IpcReq *req, IpcResp *resp) {
     (void)s;
