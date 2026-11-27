@@ -216,11 +216,72 @@ static void am_window_controller(Service *s, IpcReq *req, IpcResp *resp) {
     }
 }
 
-// IAudioController / IDisplayController / IProcessWindingController / ILibraryAppletCreator / IDebugFunctions:
-// the reference answers these with a zeroed fixed-size payload; the same is kept here, named per interface.
+// IAudioController / IDisplayController / IProcessWindingController / IDebugFunctions: the reference answers
+// these with a zeroed fixed-size payload; the same is kept here, named per interface.  ILibraryAppletCreator is
+// deliberately not in this list any more: see am_library_applet_creator below.
 static void am_generic(Service *s, IpcReq *req, IpcResp *resp) {
     LOG("[am] %s cmd %u generic answer\n", s->name, (unsigned)req->cmd);
     resp_size(resp, 0x10);
+}
+
+// ---- ILibraryAppletCreator, kept apart from the neutral answer on purpose.
+// cmd 0 is CreateLibraryApplet and its answer is an ILibraryAppletAccessor object, so the all-zero payload hands
+// the guest an object that does not exist (the v251 run: generic answer, then a guest load from 0x0).  Request
+// shape, from references/SUYU-GURecomp/src/core/hle/service/am/service/library_applet_creator.cpp:189-192 (read
+// only): two u32 in-parameters, AppletId and LibraryAppletMode, with the accessor as the returned object.  Only
+// those two words are read (memcpy: no alignment or aliasing assumption); data_size >= 8 also accepts the padding
+// the SDK sends.  A buffer/handle descriptor or an input domain object on this request, and every command other
+// than cmd 0, is a real non-zero result: no empty accessor, no fake 0, no invented storage.
+#define AM_CREATOR_LOG_MAX 8
+static int g_am_creator_ok_log;      // lines for a well-shaped CreateLibraryApplet: own budget
+static int g_am_creator_bad_log;     // lines for a rejected request or an unsupported command
+static pthread_mutex_t g_am_creator_lock = PTHREAD_MUTEX_INITIALIZER;
+
+// true while the class still has one of its 8 lines left.  Counted under its own mutex (ipc.c calls service
+// handlers without g_klock); the caller logs only after this returns, so LOG never runs under a lock.
+static bool am_creator_log_allow(int *count) {
+    bool allow;
+
+    pthread_mutex_lock(&g_am_creator_lock);
+    allow = *count < AM_CREATOR_LOG_MAX;
+    if (allow) (*count)++;
+    pthread_mutex_unlock(&g_am_creator_lock);
+    return allow;
+}
+
+static void am_library_applet_creator(Service *s, IpcReq *req, IpcResp *resp) {
+    (void)s;
+    if (req->cmd == 0) {
+        uint32_t applet_id, mode;
+
+        if (req->data == NULL || req->data_size < 8u) {  // fewer than the two words: nothing is read
+            if (am_creator_log_allow(&g_am_creator_bad_log))
+                LOG("[am] ILibraryAppletCreator CreateLibraryApplet: short request (%u bytes)\n",
+                    (unsigned)req->data_size);
+            resp->result = R_INVALID_ADDRESS;
+            resp_size(resp, 4);
+            return;
+        }
+        if (req->na || req->nx || req->nb || req->nc || req->ncopy || req->nmove || req->ndomain_in) {
+            if (am_creator_log_allow(&g_am_creator_bad_log))
+                LOG("[am] ILibraryAppletCreator CreateLibraryApplet: unexpected descriptor or domain input\n");
+            resp->result = R_INVALID_STATE;
+            resp_size(resp, 4);
+            return;
+        }
+        memcpy(&applet_id, req->data, sizeof applet_id);
+        memcpy(&mode, req->data + 4, sizeof mode);
+        if (am_creator_log_allow(&g_am_creator_ok_log))
+            LOG("[am] ILibraryAppletCreator appid=0x%08x mode=%u: no system applet runs here, AM_UNHANDLED\n",
+                (unsigned)applet_id, (unsigned)mode);
+        resp->result = AM_UNHANDLED;
+        resp_size(resp, 4);
+        return;
+    }
+    if (am_creator_log_allow(&g_am_creator_bad_log))
+        LOG("[am] ILibraryAppletCreator cmd %u: not implemented\n", (unsigned)req->cmd);
+    resp->result = AM_UNHANDLED;
+    resp_size(resp, 4);
 }
 
 static void am_application_functions(Service *s, IpcReq *req, IpcResp *resp) {
@@ -254,7 +315,7 @@ static void am_application_proxy(Service *s, IpcReq *req, IpcResp *resp) {
         {3, "IAudioController", am_generic},
         {4, "IDisplayController", am_generic},
         {10, "IProcessWindingController", am_generic},
-        {11, "ILibraryAppletCreator", am_generic},
+        {11, "ILibraryAppletCreator", am_library_applet_creator},
         {20, "IApplicationFunctions", am_application_functions},
         {1000, "IDebugFunctions", am_generic},
     };
@@ -276,6 +337,44 @@ SERVICE("appletOE", applet_oe) {
         return;
     }
     am_neutral("appletOE", req, resp);
+}
+
+// ---- nn::err error prompts: exactly the four void APIs main imports, names verbatim from
+// build/native-title-v243/evidence/v251-applet-imports-v1/stdout.bin (no generated table is touched).  They are
+// the game's way of asking for the Error applet; this build has no applet UI, so the prompt is reported to the run
+// log instead of shown -- the same high-level policy as the reference for this title
+// (references/MHGURecomp/runtime/hle/offline.c:67-70, read-only).  All four are void in the SDK, so nothing is
+// written back: r0, the guest state, any fatal path and the underlying Result stay exactly as the game had them.
+// Nothing is claimed fixed and no applet is claimed to have opened.
+// Argument shapes come from the recompiled SDK (build/native-title-v243/generated/sdk/sdk_018.c, read-only):
+// f_252dbc8 ShowError(nn::Result) takes one u32 and splits it itself as module = r0 & 0x1ff, description =
+// (r0 >> 9) & 0x1fff; f_252dc6c ShowError(ErrorCode) and f_252e798 ShowNetworkServiceError(ErrorCode) keep an
+// 8-byte value in the guest AAPCS pair r0/r1 (both words stored side by side), so that pair is the module and the
+// description; f_252de20 ShowApplicationError passes its argument as a reference to a 0x1014-byte block and names
+// no offset for a raw error number, so only the API and the guest LR are reported -- an unread field would be a
+// guess presented as a fact, and a wrong offset would fault exactly like a null accessor does.
+#define AM_ERR_RESULT_MODULE(r) ((unsigned)((uint32_t)(r) & 0x1FFu))
+#define AM_ERR_RESULT_DESC(r) ((unsigned)(((uint32_t)(r) >> 9) & 0x1FFFu))
+
+HLE_FUNC("_ZN2nn3err9ShowErrorENS_6ResultE", am_err_show_result) {
+    LOG("[err] ShowError(Result) 0x%08x (module %u, description %u): no applet UI here, logged instead of shown;"
+        " guest LR 0x%08x\n", (unsigned)ARG(0), AM_ERR_RESULT_MODULE(ARG(0)), AM_ERR_RESULT_DESC(ARG(0)),
+        (unsigned)c->r[14]);
+}
+
+HLE_FUNC("_ZN2nn3err9ShowErrorENS0_9ErrorCodeE", am_err_show_code) {
+    LOG("[err] ShowError(ErrorCode) module %u, description %u: logged instead of shown; guest LR 0x%08x\n",
+        (unsigned)ARG(0), (unsigned)ARG(1), (unsigned)c->r[14]);
+}
+
+HLE_FUNC("_ZN2nn3err23ShowNetworkServiceErrorENS0_9ErrorCodeE", am_err_show_network) {
+    LOG("[err] ShowNetworkServiceError(ErrorCode) module %u, description %u: logged instead of shown;"
+        " guest LR 0x%08x\n", (unsigned)ARG(0), (unsigned)ARG(1), (unsigned)c->r[14]);
+}
+
+HLE_FUNC("_ZN2nn3err20ShowApplicationErrorERKNS0_19ApplicationErrorArgE", am_err_show_application) {
+    LOG("[err] ShowApplicationError(ApplicationErrorArg @guest 0x%08x): the argument is not read, no field offset"
+        " is confirmed; logged instead of shown; guest LR 0x%08x\n", (unsigned)ARG(0), (unsigned)c->r[14]);
 }
 
 // ------------------------------------------------------------------ apm
