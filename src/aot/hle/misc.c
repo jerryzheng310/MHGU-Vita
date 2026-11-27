@@ -273,39 +273,99 @@ SERVICE("friend:m", friend_m) { friend_neutral(s, req, resp); }
 SERVICE("friend:s", friend_s) { friend_neutral(s, req, resp); }
 SERVICE("friend:a", friend_a) { friend_neutral(s, req, resp); }
 
-// ---- bcat:u / bcat:s / bcat:m / bcat:a: registered, and every delivery-cache request answers "not available"
+// ---- bcat:u / bcat:s / bcat:m / bcat:a
 //
-// The v249 run passed friend and the audio device, then aborted in the background-content bootstrap
-// (build/native-title-v243/evidence/v249-run-capture-v1/debug/aot.log:1980-1991): four "[sm] GetService
-// bcat:<x>" lookups, each answered "[ipc] no HLE implementation for service", followed by
-// nn::diag::AbortImpl at 0x24e8e78.  The requesting SDK function (f_24e8c3c, build/native-title-v243/
-// generated/sdk/sdk_011.c:17180-17336) walks its four names in a loop at L_24e8d80, retries only while the
-// result masked with 0x3fffff is the sm service-not-registered 0x1015 (L_24e8cf8), and falls through to the
-// abort at L_24e8e60 once all four answered 0x1015 -- the same mechanism as acc:u0 and friend above, so
-// publishing the four names is what removes this abort.
+// v250 reached sm's bcat:u and then aborted at 0x24e86f0 inside
+// nn::bcat::detail::ShimLibraryGlobal::Initialize (0x24e867c): ipc::CreateBcatService
+// (0x24e8f8c) is the root IServiceCreator command 0, and the old blanket reply 0x27A made
+// its result check fail.  The SDK's own symbols name the chain: ipc::Initialize (0x24e8c3c)
+// opens one of the four names, ipc::CreateBcatService allocates the IBcatService, and the
+// proxy `_nn_sf_sync_CreateBcatService` (0x24e96c0) carries command 0 and an out object, not
+// a data payload.  Command 0 therefore returns a real IBcatService through the existing
+// domain/move-handle encoder; a failed allocation or encode is left as a real error.
 //
-// What the game gets after that is the offline answer the reference port gives for this same title
-// (references/MHGURecomp/runtime/hle/offline.c:1-27): a console with no delivery cache.  MountDeliveryCacheStorage,
-// RequestSyncDeliveryCache, DeliveryCacheFile Open/Read and DeliveryCacheProgress GetResult all return
-// BCAT_NOT_AVAILABLE (MAKE_RESULT(122, 1)), and that reference route plays through this title, so a failed
-// mount is a handled outcome, not a fatal one.  This port only gets the same result to the caller through the
-// IPC reply, so every command answers with it and is logged once: the command numbers are not named in the
-// requesting function (its per-interface calls go through indirect branches), and answering an unverified
-// command with a fabricated success would be worse than reporting the same "no delivery cache" the reference
-// reports.  No cache listing, no progress record and no file content is invented.
-#define BCAT_NOT_AVAILABLE MAKE_RESULT(122, 1)
+// The next command this title can issue is command 1, ipc::CreateDeliveryCacheStorageService
+// (0x24e9068; proxy `_nn_sf_sync_CreateDeliveryCacheStorageService` at 0x24e9760).  Its
+// mount state machine (f_234db8, build/native-title-v243/generated/main/main_002.c:5661-5863)
+// checks the masked result against 0x67A at 0x234e80-0x234ea0 and treats that value as the
+// normal "no delivery cache storage" completion (return 0); any other non-zero result takes
+// its async error path, not AbortImpl.  This port has no cache, so command 1 answers
+// 0x67A = MAKE_RESULT(122, 3) and creates no storage, file or progress object.  Command 2
+// (CreateDeliveryCacheStorageServiceWithApplicationId) is not imported by this title.
+//
+// IBcatService command 10100 (RequestSyncDeliveryCache; `_nn_sf_sync_RequestSyncDeliveryCache`
+// at 0x24e99b0 loads 0x2774) is the only child command the title's imports can reach.  The
+// SDK gates it on nifm at 0x24e6414-0x24e64e4 and returns 0x107A before any IPC when no
+// internet request is accepted, so this port normally never sends it.  If it is sent, the
+// same missing-storage answer 0x67A is returned; in particular no synthetic progress service
+// is handed out because DeliveryCacheProgress::Update aborts at 0x24e8368 when its GetImpl
+// reply fails, which would only move the abort.  Unexamined commands are refused with
+// R_INVALID_ENUM instead of a fabricated success.
+#define BCAT_RESULT_NO_DELIVERY_CACHE MAKE_RESULT(122, 3)  // 0x67A: the mount result the guest accepts
 
-static void bcat_offline(Service *s, IpcReq *req, IpcResp *resp) {
-    const char *iface = (s != NULL && s->name != NULL) ? s->name : "bcat";
+// IBcatService: the child object created by root command 0.  The title's only reachable child
+// command is 10100; it has no local delivery cache to synchronize, and this result is the
+// same bounded "no cache" answer the mount path recognizes.
+static void bcat_service(Service *s, IpcReq *req, IpcResp *resp) {
+    const char *iface = (s != NULL && s->name != NULL) ? s->name : "IBcatService";
 
-    if (seen_once(iface, req->cmd))
-        LOG("[bcat] %s cmd %u: no delivery cache (result 0x%08x)\n", iface, (unsigned)req->cmd,
-            (unsigned)BCAT_NOT_AVAILABLE);
-    resp->result = BCAT_NOT_AVAILABLE;  // the reference's offline result for every delivery-cache request
-    resp_size(resp, 4);
+    switch (req->cmd) {
+    case 10100:  // RequestSyncDeliveryCache: an out IDeliveryCacheProgressService when served
+        if (seen_once(iface, req->cmd))
+            LOG("[bcat] %s cmd 10100: no delivery cache to sync (result 0x%08x)\n", iface,
+                (unsigned)BCAT_RESULT_NO_DELIVERY_CACHE);
+        resp->result = BCAT_RESULT_NO_DELIVERY_CACHE;
+        resp_size(resp, 4);
+        break;
+    default:
+        if (seen_once(iface, req->cmd))
+            LOG("[bcat] %s cmd %u: unsupported on this offline port\n", iface, (unsigned)req->cmd);
+        resp->result = R_INVALID_ENUM;
+        resp_size(resp, 4);
+        break;
+    }
 }
 
-SERVICE("bcat:u", bcat_u) { bcat_offline(s, req, resp); }
-SERVICE("bcat:s", bcat_s) { bcat_offline(s, req, resp); }
-SERVICE("bcat:m", bcat_m) { bcat_offline(s, req, resp); }
-SERVICE("bcat:a", bcat_a) { bcat_offline(s, req, resp); }
+// Root IServiceCreator of bcat:u/s/m/a.  Command 0 is the one the v250 boot aborted on.
+static void bcat_root(Service *s, IpcReq *req, IpcResp *resp) {
+    const char *iface = (s != NULL && s->name != NULL) ? s->name : "bcat";
+
+    switch (req->cmd) {
+    case 0: {  // CreateBcatService(ClientProcessId, Out<SharedPointer<IBcatService>>)
+        Service *child = service_new("IBcatService", bcat_service, NULL);
+        if (child == NULL) {
+            resp->result = R_OUT_OF_RESOURCE;
+            resp_size(resp, 4);
+            break;
+        }
+        ipc_return_object(resp, child);
+        if (resp->failed) {
+            LOG("[bcat] %s cmd 0: the response cannot hold the IBcatService object\n", iface);
+            resp->result = R_OUT_OF_RESOURCE;
+            resp_size(resp, 4);
+            break;
+        }
+        if (seen_once(iface, req->cmd))
+            LOG("[bcat] %s cmd 0: created IBcatService\n", iface);
+        break;
+    }
+    case 1:  // CreateDeliveryCacheStorageService(ClientProcessId, Out<SharedPointer<...>>)
+        if (seen_once(iface, req->cmd))
+            LOG("[bcat] %s cmd 1: no delivery cache storage (result 0x%08x)\n", iface,
+                (unsigned)BCAT_RESULT_NO_DELIVERY_CACHE);
+        resp->result = BCAT_RESULT_NO_DELIVERY_CACHE;
+        resp_size(resp, 4);
+        break;
+    default:  // command 2 (WithApplicationId) is not imported by this title
+        if (seen_once(iface, req->cmd))
+            LOG("[bcat] %s cmd %u: unsupported on this offline port\n", iface, (unsigned)req->cmd);
+        resp->result = R_INVALID_ENUM;
+        resp_size(resp, 4);
+        break;
+    }
+}
+
+SERVICE("bcat:u", bcat_u) { bcat_root(s, req, resp); }
+SERVICE("bcat:s", bcat_s) { bcat_root(s, req, resp); }
+SERVICE("bcat:m", bcat_m) { bcat_root(s, req, resp); }
+SERVICE("bcat:a", bcat_a) { bcat_root(s, req, resp); }
