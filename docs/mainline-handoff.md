@@ -1,12 +1,13 @@
 # 原版启动主线交接：v243 之后
 
-## 当前进度（源码 `b38faec`，尚未发布新包）
+## 当前进度（源码 `21b1d5d`，尚未发布新包）
 
 - **原版黑屏尚未解决验收。** 最新已发布包仍是 `vpk-v12/MHGU-Vita-AOT-v253.vpk`；用户回报仍黑屏并崩溃。`evidence/v253-run-capture-v1/debug/aot.log` 确认软件键盘 false 分支已执行，随后在 `OpenPreselectedUser` 的 `0x24c2c70` 中止；不能再写“等待 v253 首跑”，也没有本次首帧／CG／标题菜单成功证据。
 - `47ec15f`：恢复单一本地用户的启动交接。AM `PopLaunchParameter(2)` 返回真实只读 `IStorage`／`IStorageAccessor`，0x88 字节参数内 UID 与 `acc:u0` 共用唯一 `g_user_id`；按原 SDK 校验 magic／version／UID，保留原 `account::Initialize` 和 `OpenPreselectedUser`。Read 为 cmd11、offset i64、输出缓冲、无固定输出；支持 B/C auto-select 空侧配对并检查边界。没有伪造 UserHandle 或跳过断言。
 - `b38faec`：移除伪 Nintendo 网络账号 ID。`IManagerForApplication` cmd0／1 返回此 SDK 已识别的不可用族 `MAKE_RESULT(124,200)`；cmd0 只有 Result，**没有 IPC 布尔输出**。原 SDK `0x24cf8e0` 将其转为本地 bool=false、Result=0；main `0xa88d9c → 0xa88dbc` 正常保留本地用户并跳过网络 ID 请求。未知账号命令明确拒绝，不再零载荷成功；不把 PSN 等同于 Nintendo 账号。
-- 两批均由父会话完成 Vita 严格归档／生产链接／产物检查：435 个 ARM 对象，无强未定义符号，629 HLE／27 服务名称不变。当前生产 ELF：`build/native-title-v243/account-offline-v1/production/mhgugame-native.elf`，160,499,388 B，SHA-256 `129f92991c123973fd1cda12e5cb69a1fe1a8b84d65cce4ada3f5b002744c53c`。回执为 `evidence/preselected-user-*` 与 `evidence/account-offline-*`；Scene64 保留已验收原文件，未重链。**未打新 VPK、未运行设备，仍 NOT_READY。**
-- 用户要求继续将本游戏依赖的 Switch 服务适配到 Vita，不按单点崩溃发包。下一批正在核实 AM EnsureSaveData／FSP 创建与挂载的原 ABI，复用真实 `sceIo*` 和现有 journal；不删除、迁移既有存档，不凭“多角色槽”改变单用户根目录。不支持的联网能力明确离线，不伪造令牌、通知或完成状态。图形仍为原生 GXM。
+- `21b1d5d`：AM EnsureSaveData(cmd20) 通过共享 `rt_fs_ensure_local_save_data` 真正 stat／mkdir，成功才回 8B 的无配额模式值 0，失败透传 Result，不虚称预留空间。FSP51／53 修正 type 从 raw+0x20 到 **raw+0x28**，验证本地 UID／当前程序／User space／Account type／零扩展属性；明确映射原有 `<save_root>/save_0`，不迁移、复制或删除既有存档。53 缺目录不创建，51 复用原 HostFs journal；Ensure 不占挂载／事务槽。FSP22 的三结构体顺序虽已反查，实际 marshaller／第三参数含义仍未证明，继续明确拒绝，不把推导当已验 ABI。`save-create-relocation-v1` 已确认 EnsureSaveData 前置 GOT 调用实际是 `nn::fs::CheckUid`，不是创建操作。
+- 三批均由父会话完成 Vita 严格归档／生产链接／产物检查：435 个 ARM 对象，无强未定义符号，629 HLE／27 服务名称不变。当前生产 ELF：`build/native-title-v243/save-native-v1/production/mhgugame-native.elf`，160,500,744 B，SHA-256 `0939f1258ca3f80180074faea001a99dda79684788c35cd28538223f9643e6c1`。回执为 `evidence/preselected-user-*`、`evidence/account-offline-*` 与 `evidence/save-native-*`；Scene64 保留已验收原文件，未重链。**未打新 VPK、未运行设备，仍 NOT_READY。** 存档首轮子代理曾无新授权二改 `rt.h`，该违规没有改判：当时实际源码、原报告和 session 已保留在 `save-native-review-before-v1` 并标记拒绝；随后另以 fresh GO 收口 fs.c，经父审和构建才提交。
+- 用户要求继续将本游戏依赖的 Switch 服务适配到 Vita，不按单点崩溃发包。下一批正在核对 boot 已请求但仍全零回答的 `friend:u` cmd0 工厂与直接后继。多角色槽仍由原游戏管理，不因此拆用户根目录；不支持的联网能力明确离线，不伪造令牌、通知或完成状态。图形仍为原生 GXM。
 
 以下保留此前检查点与交付记录；其中“本轮／最新／未提交”等旧措辞以本节当前进度及后续运行记录为准。
 
