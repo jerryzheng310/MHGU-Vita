@@ -2,13 +2,18 @@
 //
 // Command numbers, sub-interface layout and result shapes are taken from the reference implementation
 // for this same title (references/MHGURecomp/runtime/services/am.c: appletOE, IApplicationProxy and its
-// sub-interfaces, apm).  Three values deliberately differ from that reference, because this build runs
-// on a real Vita and must not invent data it can have:
+// sub-interfaces, apm).  Everything below that differs from that reference is a device/local model policy --
+// this Vita reporting about itself -- not a protocol change:
 //   * GetDesiredLanguage reads the device system parameter and maps it to the name the service answers
 //     with; when the parameter is unavailable it answers the reference default "en-US" and says so.
 //   * GetDefaultDisplayResolution answers this device's real panel, 960x544, not the reference's 1920x1080.
-//   * PopLaunchParameter answers AM_NO_DATA: no launch-parameter storage exists yet, so "there is none"
-//     is the true answer; the reference synthesized a preselected-user blob from a compiled-in user id.
+//   * PopLaunchParameter answers kind 2 (PreselectedUser) the way the reference for this title does, with a
+//     real read-only IStorage over the one local user that acc:u0 already answers (g_user_id in
+//     src/aot/hle/misc.c), so on this command the two agree and only the modelled user is local.  It is the
+//     launch handoff of a title started without a user selector: a local model of this device's one user, not
+//     the Switch console's own data and not a claim about a real Switch account.  Any other kind, and kind 2
+//     once it has been taken, answers AM_NO_DATA: this build's policy for the kinds it does not model, not a
+//     claim that the title carries no other launch parameter.
 // Every guest buffer is reached through mhgu_aot_read/mhgu_aot_write.  An unhandled command keeps a real
 // result and is logged once per interface/command, never answered with a fabricated success.
 #include <stdint.h>
@@ -284,13 +289,255 @@ static void am_library_applet_creator(Service *s, IpcReq *req, IpcResp *resp) {
     resp_size(resp, 4);
 }
 
+// ---- the launch parameter that hands the title its user (IApplicationFunctions cmd 1)
+//
+// What the real SDK does with this command is fixed by the recompiled SDK, read-only:
+//   * sdk_009.c:24611 f_24c1b08 (nn::account::detail::TryPopPreselectedUser) asks this command for kind 2
+//     (sdk_009.c:24618).  "no parameter" is its own answer (sdk_009.c:24655 zeroes the id and returns), so a
+//     parameter really has to come back: it then calls GetSize and refuses anything up to 0x87 bytes
+//     (sdk_009.c:24634), reads 0x88 bytes at offset 0 (sdk_009.c:24627-24638), requires the word 0xC79497CA
+//     at blob+0 (sdk_009.c:24641) and the byte 1 at blob+4 (sdk_009.c:24645), takes the user id from blob+8
+//     (sdk_009.c:24647) and closes the handle.  Every other answer takes its abort at sdk_009.c:24687.
+//   * sdk_009.c:24924 f_24c1f34 (nn::account::Initialize) keeps the id it got in its preselected-user
+//     global, and sdk_009.c:25806 f_24c2b9c (nn::account::OpenPreselectedUser, guest 0x24c2b9c) aborts when
+//     that global is still four zero words: the v253 abort LR 0x24c2c70 (evidence/v253-abort-identities-v1).
+// So kind 2 needs a real object chain -- IStorage, IStorageAccessor GetSize, Read -- and answering AM_NO_DATA
+// for it is not a harmless "nothing here": it leaves the id zero and the title aborts.
+//
+// The bytes are this build's launch handoff for the one local user acc:u0 already answers: the id is misc.c's
+// g_user_id, externed below and never copied into a second constant, so the profile "Hunter", the user lists
+// and the preselected user cannot disagree.  They live in static storage for the life of the runtime, so the
+// IStorage and the accessor it opens read the same immutable bytes, and an accessor outlives the storage that
+// opened it: the parameter payload needs no dynamic allocation, so it cannot leak, dangle or be freed twice.
+// That is all this claim covers -- the IStorage and IStorageAccessor Service objects themselves are allocated
+// by service_new like every other interface in this file, and the normal IPC close path owns their lifetime.
+#define AM_LAUNCH_PARAM_PRESELECTED 2u     // LaunchParameterType::PreselectedUser
+#define AM_PRESELECT_SIZE 0x88u            // the size the SDK's own comparison requires (>= 0x88)
+#define AM_PRESELECT_MAGIC 0xC79497CAu     // blob+0, compared as a word
+#define AM_PRESELECT_VERSION 1u            // blob+4, compared as a byte
+// A Read outside the parameter is AM-module ResultInvalidOffset, description 503: the constant in
+// references/SUYU-GURecomp/src/core/hle/service/am/am_results.h:13, which that reference's own
+// ValidateOffset(offset, size, data_size) returns for offset < 0 and for offset + size > data_size
+// (references/SUYU-GURecomp/src/core/hle/service/am/library_applet_storage.cpp:18-23).
+#define AM_STORAGE_OUT_OF_RANGE MAKE_RESULT(128, 503)
+
+extern const uint8_t g_user_id[16];  // src/aot/hle/misc.c: acc:u0's one local user id
+
+static uint8_t g_am_preselect[AM_PRESELECT_SIZE];  // static storage duration: built once, never freed
+static bool g_am_preselect_ready;                  // the bytes below are filled
+static bool g_am_preselect_popped;   // kind 2 answered once: queuing it into the response is the commit point
+static pthread_mutex_t g_am_preselect_lock = PTHREAD_MUTEX_INITIALIZER;  // this small state only
+static int g_am_preselect_log;                     // own budgets, counted by am_creator_log_allow
+static int g_am_preselect_bad_log;
+
+// Fill the parameter on first use (LOG never runs under a lock).  Magic, version and id are the whole blob;
+// the rest stays zero.  Both host and guest are little-endian, as for every OUT() word in this file.
+static void am_preselect_fill(void) {
+    uint32_t magic = AM_PRESELECT_MAGIC, version = AM_PRESELECT_VERSION;
+
+    pthread_mutex_lock(&g_am_preselect_lock);
+    if (!g_am_preselect_ready) {
+        memset(g_am_preselect, 0, sizeof g_am_preselect);
+        memcpy(g_am_preselect, &magic, sizeof magic);
+        memcpy(g_am_preselect + 4, &version, sizeof version);
+        memcpy(g_am_preselect + 8, g_user_id, 16);
+        g_am_preselect_ready = true;
+    }
+    pthread_mutex_unlock(&g_am_preselect_lock);
+}
+
+// IStorageAccessor over those bytes.  cmd 0 is GetSize, cmd 11 is Read(offset, out buffer); everything else --
+// a Write included -- is refused with a real Result, because a zeroed "success" here is what the SDK would
+// read back as a size or as the user id.
+static void am_preselect_accessor(Service *s, IpcReq *req, IpcResp *resp) {
+    IpcBuf *b;
+    int64_t off;
+    uint64_t n, end;
+
+    (void)s;
+    if (req->cmd == 0) {  // GetSize: f_24c1b08 compares this against 0x87 before it reads anything
+        if (req->na || req->nx || req->nb || req->nc || req->ncopy || req->nmove || req->ndomain_in) {
+            // GetSize takes no buffer, handle or domain object: an unexpected one is refused, not swallowed on
+            // the way to a success.  Trailing raw padding is not tested -- the parser keeps it, and its
+            // presence is not an error, exactly as in the CreateLibraryApplet check above.
+            if (am_creator_log_allow(&g_am_preselect_bad_log))
+                LOG("[am] IStorageAccessor GetSize: unexpected descriptor or domain input (%u+%u+%u+%u buffers)\n",
+                    (unsigned)req->na, (unsigned)req->nx, (unsigned)req->nb, (unsigned)req->nc);
+            resp->result = R_INVALID_STATE;
+            resp_size(resp, 4);
+            return;
+        }
+        OUT(uint64_t, 0) = AM_PRESELECT_SIZE;
+        resp_size(resp, 8);
+        return;
+    }
+    if (req->cmd != 11) {
+        if (am_creator_log_allow(&g_am_preselect_bad_log))
+            LOG("[am] IStorageAccessor cmd %u: the preselected-user parameter offers GetSize and Read only\n",
+                (unsigned)req->cmd);
+        resp->result = R_INVALID_ENUM;
+        resp_size(resp, 4);
+        return;
+    }
+    // Read: one raw i64 offset and one logical output span.  The SDK metadata for this argument is
+    // BufferArgumentInfo<0,34,0u> = Out|AutoSelect, and ipc.h:72-84 documents auto-select as a B/C pair, so a
+    // request may legitimately carry both descriptors and may name the empty side of the pair: the total
+    // descriptor count is not the test.  Direction is fixed -- the argument is Out -- so an A/X descriptor is
+    // never written to and is refused rather than guessed at.  Each side carries at most one descriptor, at
+    // least one descriptor has to exist, and two lengths are a shape this build does not resolve.  Trailing
+    // raw padding stays accepted (the parser keeps it); the offset word itself must be present, and it is
+    // copied rather than dereferenced, so no alignment or aliasing is assumed.
+    if (req->data == NULL || req->data_size < 8u || req->na || req->nx || req->ncopy || req->nmove ||
+        req->ndomain_in || req->nb > 1 || req->nc > 1 || req->nb + req->nc < 1 ||
+        (req->nb == 1 && req->nc == 1 && req->b[0].size && req->c[0].size)) {
+        if (am_creator_log_allow(&g_am_preselect_bad_log))
+            LOG("[am] IStorageAccessor Read: unexpected request shape (%u raw bytes, %u+%u in, %u+%u out)\n",
+                (unsigned)req->data_size, (unsigned)req->na, (unsigned)req->nx, (unsigned)req->nb,
+                (unsigned)req->nc);
+        resp->result = R_INVALID_ADDRESS;
+        resp_size(resp, 4);
+        return;
+    }
+    memcpy(&off, req->data, sizeof off);
+    b = out_buf(req, 0);  // the auto-select pair only: no in_buf fallback, an input is never written
+    if (b == NULL || b->size > UINT32_MAX || (b->size != 0u && b->addr > UINT32_MAX)) {
+        if (am_creator_log_allow(&g_am_preselect_bad_log))
+            LOG("[am] IStorageAccessor Read: no usable out buffer\n");
+        resp->result = R_INVALID_ADDRESS;
+        resp_size(resp, 4);
+        return;
+    }
+    if (off < 0) {  // a signed offset below zero is not a window into the parameter
+        if (am_creator_log_allow(&g_am_preselect_bad_log))
+            LOG("[am] IStorageAccessor Read: negative offset %lld\n", (long long)off);
+        resp->result = AM_STORAGE_OUT_OF_RANGE;
+        resp_size(resp, 4);
+        return;
+    }
+    n = b->size;                                   // 0..UINT32_MAX, checked above; size 0 is a legal empty read
+    end = (uint64_t)off + n;                       // 64-bit: off >= 0 and n <= UINT32_MAX cannot overflow
+    if (end > AM_PRESELECT_SIZE) {
+        if (am_creator_log_allow(&g_am_preselect_bad_log))
+            LOG("[am] IStorageAccessor Read %lld+%llu is outside the %u-byte parameter\n", (long long)off,
+                (unsigned long long)n, (unsigned)AM_PRESELECT_SIZE);
+        resp->result = AM_STORAGE_OUT_OF_RANGE;
+        resp_size(resp, 4);
+        return;
+    }
+    am_preselect_fill();
+    if (n != 0u) {  // a zero-length read answers success without touching the guest: no 0-byte call, no null addr
+        mhgu_aot_result w = mhgu_aot_write((uint32_t)b->addr, (uint32_t)n, g_am_preselect + off);
+        if (w.status != MHGU_AOT_OK) {
+            if (am_creator_log_allow(&g_am_preselect_bad_log))
+                LOG("[am] IStorageAccessor Read: guest write to 0x%08x+%u failed (status %d)\n",
+                    (unsigned)(uint32_t)b->addr, (unsigned)n, (int)w.status);
+            resp->result = R_INVALID_ADDRESS;
+            resp_size(resp, 4);
+            return;
+        }
+    }
+    // No fixed return word is invented here: f_24c1b08 reads the Result and the buffer, nothing else.
+    if (am_creator_log_allow(&g_am_preselect_log))
+        LOG("[am] IStorageAccessor Read off=%lld size=%u: the preselected-user parameter\n",
+            (long long)off, (unsigned)n);
+}
+
+// IStorage for that one parameter: cmd 0 opens a real IStorageAccessor over the same static bytes.  The
+// accessor takes no state of its own, so it stays valid on its own and the parent may be closed first.
+static void am_preselect_storage(Service *s, IpcReq *req, IpcResp *resp) {
+    (void)s;
+    if (req->cmd == 0) {
+        if (req->na || req->nx || req->nb || req->nc || req->ncopy || req->nmove || req->ndomain_in) {
+            // OpenAccessor takes no buffer, handle or domain object.  Its request carries no raw argument
+            // either, but data_size is not forced to 0: the parser keeps trailing padding, and only an
+            // unexpected descriptor is a reason to refuse.
+            if (am_creator_log_allow(&g_am_preselect_bad_log))
+                LOG("[am] IStorage OpenAccessor: unexpected descriptor or domain input (%u+%u+%u+%u buffers)\n",
+                    (unsigned)req->na, (unsigned)req->nx, (unsigned)req->nb, (unsigned)req->nc);
+            resp->result = R_INVALID_STATE;
+            resp_size(resp, 4);
+            return;
+        }
+        if (am_creator_log_allow(&g_am_preselect_log))
+            LOG("[am] IStorage OpenAccessor: the preselected-user launch parameter\n");
+        ipc_return_object(resp, service_new("IStorageAccessor", am_preselect_accessor, NULL));
+        if (resp->failed) {  // the response drops the object: a real failure, never a half answer
+            if (am_creator_log_allow(&g_am_preselect_bad_log))
+                LOG("[am] IStorage OpenAccessor: the response cannot hold the accessor\n");
+            resp->result = R_OUT_OF_RESOURCE;
+            resp_size(resp, 4);
+        }
+        return;
+    }
+    if (am_creator_log_allow(&g_am_preselect_bad_log))
+        LOG("[am] IStorage cmd %u: the launch parameter offers OpenAccessor only\n", (unsigned)req->cmd);
+    resp->result = R_INVALID_ENUM;
+    resp_size(resp, 4);
+}
+
 static void am_application_functions(Service *s, IpcReq *req, IpcResp *resp) {
     (void)s;
     switch (req->cmd) {
-    case 1:  // PopLaunchParameter(kind): no launch-parameter storage exists in this build
-        LOG("[am] PopLaunchParameter kind=%u: no data\n", (unsigned)IN(uint32_t, 0));
-        resp->result = AM_NO_DATA;
+    case 1: {  // PopLaunchParameter(kind): the preselected user is the one parameter this title needs
+        uint32_t kind;
+        bool again;
+
+        if (req->data == NULL || req->data_size < 4u) {  // the kind word must really be there
+            if (am_creator_log_allow(&g_am_preselect_bad_log))
+                LOG("[am] PopLaunchParameter: short request (%u bytes), no kind is read\n",
+                    (unsigned)req->data_size);
+            resp->result = R_INVALID_ADDRESS;
+            resp_size(resp, 4);
+            break;
+        }
+        if (req->na || req->nx || req->nb || req->nc || req->ncopy || req->nmove || req->ndomain_in) {
+            // PopLaunchParameter takes the kind as a raw word and answers with an object: no buffer, handle or
+            // domain input.  Trailing raw padding is kept by the parser and is not a reason to refuse.
+            if (am_creator_log_allow(&g_am_preselect_bad_log))
+                LOG("[am] PopLaunchParameter: unexpected descriptor or domain input (%u+%u+%u+%u buffers)\n",
+                    (unsigned)req->na, (unsigned)req->nx, (unsigned)req->nb, (unsigned)req->nc);
+            resp->result = R_INVALID_STATE;
+            resp_size(resp, 4);
+            break;
+        }
+        memcpy(&kind, req->data, sizeof kind);  // the first raw word: memcpy, no aliasing or alignment claim
+        if (kind != AM_LAUNCH_PARAM_PRESELECTED) {
+            if (am_creator_log_allow(&g_am_preselect_bad_log))
+                LOG("[am] PopLaunchParameter kind=%u: this title is launched with no such parameter\n",
+                    (unsigned)kind);
+            resp->result = AM_NO_DATA;
+            break;
+        }
+        am_preselect_fill();
+        // The commit point is the hand-off into the response, not the end of the IPC.  resp->failed below is
+        // the only failure this handler can see and roll back; a failure later in the encoder is not
+        // observable from here, and that path leaves kind 2 consumed -- the same boundary the reference for
+        // this title has, which pops inside its handler too.  No callback or retry frame is invented for it.
+        pthread_mutex_lock(&g_am_preselect_lock);  // the flag only; the response is encoded outside
+        again = g_am_preselect_popped;
+        g_am_preselect_popped = true;
+        pthread_mutex_unlock(&g_am_preselect_lock);
+        if (again) {  // a parameter that was already taken has no data, exactly as the real service
+            if (am_creator_log_allow(&g_am_preselect_bad_log))
+                LOG("[am] PopLaunchParameter kind=2: already taken, no data\n");
+            resp->result = AM_NO_DATA;
+            break;
+        }
+        if (am_creator_log_allow(&g_am_preselect_log))
+            LOG("[am] PopLaunchParameter kind=2: the preselected-user parameter (IStorage, %u bytes)\n",
+                (unsigned)AM_PRESELECT_SIZE);
+        ipc_return_object(resp, service_new("IStorage", am_preselect_storage, NULL));
+        if (resp->failed) {  // the only rollback available here: nothing was queued, so kind 2 stays available
+            pthread_mutex_lock(&g_am_preselect_lock);
+            g_am_preselect_popped = false;
+            pthread_mutex_unlock(&g_am_preselect_lock);
+            if (am_creator_log_allow(&g_am_preselect_bad_log))
+                LOG("[am] PopLaunchParameter kind=2: the response cannot hold the IStorage\n");
+            resp->result = R_OUT_OF_RESOURCE;
+            resp_size(resp, 4);
+        }
         break;
+    }
     case 20: OUT(uint64_t, 0) = 0; resp_size(resp, 8); break;  // EnsureSaveData
     case 21: {                                                  // GetDesiredLanguage
         char lang[8] = {0};

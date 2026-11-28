@@ -60,8 +60,12 @@ static void pnl_neutral(const char *iface, IpcReq *req, IpcResp *resp) {
 // 2021-0008).  The command numbers and the one-local-user model are the reference's for this same title
 // (SERVICE("acc:u0", ...) in the file named above): a synthetic user id, one profile, an account id, and
 // list commands that answer exactly that one user.
-static const uint8_t g_user_id[16] = {0x4d, 0x48, 0x47, 0x55, 0x52, 0x65, 0x63, 0x6f,
-                                      0x01, 0, 0, 0, 0, 0, 0, 0x01};
+//
+// External linkage on purpose: src/aot/hle/am.c externs this same array for the preselected-user launch
+// parameter, so the user lists, the profile and the launch handoff all answer with one id object instead
+// of two constants that could drift apart.
+const uint8_t g_user_id[16] = {0x4d, 0x48, 0x47, 0x55, 0x52, 0x65, 0x63, 0x6f,
+                               0x01, 0, 0, 0, 0, 0, 0, 0x01};
 
 // ListAllUsers / ListOpenUsers / ListQualifiedUsers: zero the caller's out buffer, then write the one
 // user's id into its head through checked writes (a missing or short buffer is a logged failure, never
