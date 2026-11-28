@@ -1,22 +1,29 @@
 # Switch 系统 API → Vita 适配索引
 
-接缝索引，不是实现清单。基准：`references/MHGURecomp`（只读 `c25f1c88…`）。
-状态以[实际状态](../status.md)为准，本页只记角色与落点。
+接缝索引，不是完整实现清单。基准：`references/MHGURecomp`（只读 `c25f1c88…`）。
+交付、源码批次及构建回执见[原版主线交接](../mainline-handoff.md)，总体验收见[实际状态](../status.md)。**“已编入”不等于设备验收，服务名注册不等于该服务所有命令可用。**
 
-| 角色 | Switch 侧 | Vita 落点 | 状态 |
+当前交付 v254（源码 `cbd1674`）合并用户／账号／存档／好友／语言五批整改，435 ARM 对象、629 HLE／27 服务名称通过编译及链接核对；原版首帧→CG→菜单仍未验收。后续源码 `c43216a` 的主动退出与 `dfdd7df` 的等待错误分类**不在 v254 内**，不可拿新 ELF 配旧包日志。未支持的系统键盘、焦点／挂起、FSP22 及联网能力仍需分别落实，不能称“全部 Switch 服务已适配”。
+
+| 角色 | Switch 侧 | Vita 落点 | 当前边界 |
 | --- | --- | --- | --- |
-| 内核调用 | Horizon SVC：内存映射与保护、线程与调度、同步、时间、异常与退出 | VitaSDK 线程／内存／同步；生成函数经 AOT ABI 访问，不执行客户机 SVC | 已实现编入（`src/aot/runtime/kernel.c`）；共享／转移内存等部分入口显式非 0 |
-| nnSDK 服务与启动 | 服务登记与 HLE 分派、`nn::init::Start` | 保留 Switch 服务名、端口与调用约定，句柄映射到真实 Vita 对象 | 启动库已实现编入（`src/aot/runtime/boot.c`），生产入口候选未 SDK 验证 |
-| 文件系统（save／SD） | Switch 文件访问语义 | 真实 `sceIo*`（`src/aot/runtime/fs.c`） | 已实现编入；cmd22、journal 递归、同 root 并行挂载等显式非 0 |
-| RomFS／直接文件 | 原版 RomFS 访问协议；端上只直接读转换文件 | 离线转换 `tools/mhxx/vita_assets.py`；`nn::fs` HLE（待实现） | 不读／挂载／构造 RomFS 镜像，不恢复 fsp storage；IStorage 200／202／203 仍 error；MountRom／OpenFile／ReadFile／GetSize ABI 已核，ARC／TEX loader 入口 unknown，HLE pending |
-| 资源加载 | ARC／TEX 原版 loader／callback | 待定位 | unknown；不把 native BC payload 冒充 TEX／ARC 返回 guest，不硬猜对象布局 |
-| 线程与同步 | 基准线程、互斥、等待／唤醒原语 | VitaSDK 线程与同步对象（`native_mutex`） | 已实现编入；`native_arbiter` 未验收、暂停 |
-| 时间 | 基准时钟与等待超时语义 | `sceKernelGetProcessTimeWide`／RTC64／NetworkTick | 已实现编入（`src/aot/runtime/time.c`） |
-| 输入 | 基准输入后端（宿主 SDL3） | 真实 `sceCtrl` 采样 | 已实现编入；仅 Npad0 FullKey，无 sensor／actuator，未实机确认 |
-| 音频与影片 | 音频输出与 CG 影片路径 | VitaSDK 音频输出＋同步逻辑 | 未实现；`nn::movie` 只有侧表 HLE（不解码） |
-| 图形 | NVN 后端（原解析 477 个 proc 名） | 原生 GXM＋自写 shader；NVN 命令一律协议 no-op | 命令面已补齐：**473/477 绑定**，剩 4 个未绑定名是参考自身即 no-op 的 CommandBuffer 名（答 0、不毒化）；标题 GUI 消费回执→GXM 帧已接通并链接，**无实机出画证据**；旧 Scene64 诊断场景曾上真机，不代表原版流程 |
-| OS 抽象 | `plat_*`（reserve／commit／protect、now_ns 等） | `src/platform/vita/platform_vita.c` | 已实现编入；不是唯一后端 |
-| 可选解释回退 | `runtime/interp.c` | 生产不链接 | 配置要求 |
+| 内核调用 | Horizon SVC：内存、线程、同步、时间、异常与退出 | `src/aot/runtime/kernel.c`；句柄经 runtime 类型对象映射到 Vita 后端，不直接把客户机编号交给内核 | 已编入；部分共享／转移内存入口明确非 0，不执行客户机 SVC／动态取指 |
+| nnSDK 服务与启动 | 服务登记、CMIF 对象与 HLE 分派、`nn::init::Start` | `src/aot/runtime/{boot,ipc,loader}.c` | 生产入口已过 VitaSDK 编译／链接；27 服务名称／629 HLE 不是完整功能覆盖；原启动仍待设备验证 |
+| 本地账号／启动参数 | 预选 UID、用户档案、BAAS manager | `src/aot/hle/{am,misc}.c`：唯一稳定本地 UID、只读 IStorage／Accessor、真实 Service 引用 | 本地用户可打开的协议链已编入；Nintendo 网络账号不可用，经原 SDK 分支返回 false，不造网络 ID／令牌，不把 PSN 等同 Nintendo 账号 |
+| 文件系统（save／SD） | Switch 文件／目录与存档挂载 | 真实 `sceIo*`、HostFs journal（`src/aot/runtime/fs.c`） | AM20 真 stat／mkdir；51／53 校验本地身份及属性并保持 `save_0`，只读缺目录不创建。FSP22 未证创建 ABI、同 root 并行挂载等仍明确失败；不迁移既有存档、不虚称 Switch 配额 |
+| RomFS／直接文件 | 保留调用接缝，端上只读转换文件 | `src/aot/hle/fs_mount.c`＋离线 `tools/mhxx/` | MountRom 转到已配置直接文件根，相关读文件 ABI 已接；不读／挂载／构造原 RomFS 镜像，fsp storage 200／202／203 仍拒绝 |
+| 资源加载 | ARC／TEX 原版 factory／loader | `native_resources`、CPU store、TTX 与原 factory fall-through | 已接标题／resident 资源路径；多级 TEX 保留原 factory，字体动态图集独立更新。未知格式拒绝，不把 native BC payload 假扮原容器；端到端资源消费未验收 |
+| 线程与同步 | 线程、互斥、条件等待、句柄唤醒 | VitaSDK pthread／cond 与原生事件后端 | 后续源码只将 ETIMEDOUT 映 R_TIMEOUT，其它 native wait 错误映 R_INVALID_STATE，保留清链与锁边界。`native_arbiter` 暂停，不恢复；未称同步全覆盖 |
+| 时间 | 时钟、期限与超时 | `sceKernelGetProcessTimeWide`／RTC／NetworkTick，`src/aot/runtime/time.c` | deadline 的 REALTIME 与本机 SDK timed-wait 折算时基已静态核对一致，不切 MONOTONIC condattr；亚毫秒边界等未设备验证 |
+| 系统设置 | 当前语言、语言枚举及系统信息 | `set.c` 共用 `sceAppUtilSystemParamGetInt` provider，AM21 调同一 getter | 12 映射及 en-US fallback 不变；18 项为协议表，非游戏资源清单；语言列表 checked copy。Region／固件等仍是兼容模型，不声称真实 Vita 查询或资源 locale 已验 |
+| applet／生命周期 | 原系统 applet、策略登记、主动 Exit | `am.c`；后续主动 Exit 接既有 `plat_exit → sceKernelExitProcess` | 六条启动策略 setter 不是空对象错误；真实焦点／挂起事件及消费者未接。未知 library applet 明确失败，不能只存 flag 就称支持 |
+| 软件键盘 | InlineKeyboard／系统文本输入 | 目前仅原 SDK 自有“初始化不可用”分支 | 首帧前可选初始化返回 false，不造 ready／回调；Vita IME 与角色命名仍未实现 |
+| 好友／后台内容 | friend creator／IFriendService、BCAT 对象 | `misc.c`：真工厂、per-service completion event、native readable copy 与 owner 生命周期 | friend 无已接受异步任务，不造完成信号／好友列表；NotificationService／Daemon／在线未实现。BCAT 工厂返回真对象，缺缓存按原游戏接受的 0x67A 返回，不造缓存或进度 |
+| 输入 | Npad FullKey | 真实 `sceCtrl`（`src/aot/hle/input.c`） | 仅 Npad0 FullKey，无 sensor／actuator；原版菜单操作未设备验收 |
+| 音频与影片 | audout／audren REV4、原 `nn::movie` 接缝 | Vita 音频输出、AVC／AAC 与原影片捕获／present | 已编入；独立 v16 movie05 已验收，**不是**游戏内 movie00 或菜单音频验收；两 MAIN port 共存及转场仍待验证 |
+| 图形 | NVN 入口只作协议与原 draw 消费观察 | 原生 GXM＋自写／离线 GXP，不做 NVN 通用翻译 | **473/477 绑定**，其余 4 个按参考 no-op 不毒化；GUI／glyph 同帧队列已接，原版出画未验收。实体 Scene64 原资源诊断已验收，不代表原启动 |
+| OS 抽象 | `plat_*`（reserve／commit／protect、now_ns 等） | `src/platform/vita/platform_vita.c` | 已编入，不是唯一后端；主动退出不等于系统焦点／挂起已完成 |
+| 可选解释回退 | `runtime/interp.c` | Vita 生产禁止链接／启用 | 配置要求；AOT 寄存器上下文／静态函数表本身不构成解释器证据 |
 
 ## NVN 命令面覆盖与毒化策略
 

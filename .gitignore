@@ -1,5 +1,8 @@
 docs/*
 !docs/*.md
+!docs/compatibility/
+docs/compatibility/*
+!docs/compatibility/README.md
 !docs/formats/
 docs/formats/*
 !docs/formats/*.md
