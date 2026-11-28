@@ -4,8 +4,12 @@
 // for this same title (references/MHGURecomp/runtime/services/am.c: appletOE, IApplicationProxy and its
 // sub-interfaces, apm).  Everything below that differs from that reference is a device/local model policy --
 // this Vita reporting about itself -- not a protocol change:
-//   * GetDesiredLanguage reads the device system parameter and maps it to the name the service answers
-//     with; when the parameter is unavailable it answers the reference default "en-US" and says so.
+//   * GetDesiredLanguage answers through the shared language provider rt_settings_language() (exported by
+//     src/aot/hle/set.c and declared in rt.h), the same getter set cmd 0 uses: it reads the device system
+//     parameter, maps it to the name the service answers with, and falls back to the reference default
+//     "en-US" when the parameter is unavailable or has no entry in that mapping.  This file keeps no copy
+//     of the mapping.  The answer is the adaptation layer's system preference only: it does not claim that
+//     the title ships resource, font or locale data for the code it returns.
 //   * GetDefaultDisplayResolution answers this device's real panel, 960x544, not the reference's 1920x1080.
 //   * PopLaunchParameter answers kind 2 (PreselectedUser) the way the reference for this title does, with a
 //     real read-only IStorage over the one local user that acc:u0 already answers (g_user_id in
@@ -20,10 +24,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include <psp2/apputil.h>
-#include <psp2/system_param.h>
-
-#include "hle.h"
+#include "hle.h"  // pulls rt.h: rt_settings_language(), the shared language provider
 #include "ipc.h"
 
 #define AM_NO_MESSAGE MAKE_RESULT(128, 3)
@@ -134,30 +135,6 @@ static bool am_return_message_event(IpcResp *resp) {
         return false;
     }
     return true;
-}
-
-// ---- the device's own language, mapped to the name nn::oe answers with
-static const char *am_language(void) {
-    int lang = 0;
-    if (sceAppUtilSystemParamGetInt(SCE_SYSTEM_PARAM_ID_LANG, &lang) != 0) {
-        LOG("[am] system language unavailable: answering the reference default en-US\n");
-        return "en-US";
-    }
-    switch (lang) {
-    case SCE_SYSTEM_PARAM_LANG_JAPANESE: return "ja";
-    case SCE_SYSTEM_PARAM_LANG_ENGLISH_US: return "en-US";
-    case SCE_SYSTEM_PARAM_LANG_FRENCH: return "fr";
-    case SCE_SYSTEM_PARAM_LANG_SPANISH: return "es";
-    case SCE_SYSTEM_PARAM_LANG_GERMAN: return "de";
-    case SCE_SYSTEM_PARAM_LANG_ITALIAN: return "it";
-    case SCE_SYSTEM_PARAM_LANG_DUTCH: return "nl";
-    case SCE_SYSTEM_PARAM_LANG_PORTUGUESE_PT: return "pt";
-    case SCE_SYSTEM_PARAM_LANG_RUSSIAN: return "ru";
-    case SCE_SYSTEM_PARAM_LANG_KOREAN: return "ko";
-    case SCE_SYSTEM_PARAM_LANG_CHINESE_S: return "zh-CN";
-    case SCE_SYSTEM_PARAM_LANG_CHINESE_T: return "zh-TW";
-    default: return "en-US";
-    }
 }
 
 static void am_common_state(Service *s, IpcReq *req, IpcResp *resp) {
@@ -589,7 +566,7 @@ static void am_application_functions(Service *s, IpcReq *req, IpcResp *resp) {
     }
     case 21: {                                                  // GetDesiredLanguage
         char lang[8] = {0};
-        if (snprintf(lang, sizeof lang, "%s", am_language()) < 0) lang[0] = '\0';
+        if (snprintf(lang, sizeof lang, "%s", rt_settings_language()) < 0) lang[0] = '\0';
         memcpy(resp->data, lang, sizeof lang);
         resp_size(resp, 8);
         break;

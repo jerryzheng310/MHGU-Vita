@@ -146,6 +146,16 @@ const char *rt_fs_asset_root(void);
 // rolls back user data.
 uint32_t rt_fs_ensure_local_save_data(const uint8_t uid[16]);
 
+// ---- set.c: the current system language (the one provider behind set cmd 0 and am cmd 21)
+// Every call performs the real sceAppUtilSystemParamGetInt(SCE_SYSTEM_PARAM_ID_LANG) read and caches
+// nothing, so the next call sees a device language change.  The value is mapped to the language name the
+// services answer with, through the same mapping am.c used before this provider existed; an unmapped value
+// or a failed read answers "en-US", which is the reference default and not a claim that the failure was
+// handled.  The return is a static literal, valid for the process lifetime.  It states the adaptation
+// layer's system preference only: it does not say that the title carries resource or font data for that
+// code, and it says nothing about the Switch console's own settings.
+const char *rt_settings_language(void);
+
 // ---- time.c: real RTC/RNG/steady provider (deliberately no boot caller)
 // init/ready/shutdown and the network/uuid availability are separate: ready() means the local device
 // RTC, the SDK tick resolution, the 1970 epoch tick, the steady clock and the real random uuid were
