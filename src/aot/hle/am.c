@@ -26,6 +26,7 @@
 
 #include "hle.h"  // pulls rt.h: rt_settings_language(), the shared language provider
 #include "ipc.h"
+#include "platform.h"  // plat_exit(): the real Vita process exit (sceKernelExitProcess), noreturn
 
 #define AM_NO_MESSAGE MAKE_RESULT(128, 3)
 #define AM_NO_DATA MAKE_RESULT(128, 2)
@@ -171,8 +172,16 @@ static void am_common_state(Service *s, IpcReq *req, IpcResp *resp) {
 static void am_self_controller(Service *s, IpcReq *req, IpcResp *resp) {
     (void)s;
     switch (req->cmd) {
-    case 0:  // the game asked to exit: recorded, never a silent process exit from inside a service
-        LOG("[am] ISelfController: application requested exit (not acted on here)\n");
+    case 0:  // Exit: a voluntary quit the game asked for itself, not an external focus/quit request.  The
+             // reference for this title exits the process on this command (references/MHGURecomp/
+             // runtime/services/am.c:60-77), so this answers it the same way -- the real Vita process exit --
+             // and writes no response back, because nothing returns here.  Runs outside g_klock.
+        if (req->na || req->nx || req->nb || req->nc || req->ncopy || req->nmove || req->ndomain_in) {
+            resp->result = R_INVALID_STATE;  // SDK cmd 0 carries no buffer/handle/domain input: never a quit
+            break;
+        }
+        LOG("[am] ISelfController: original application requested exit -> Vita platform exit\n");
+        plat_exit(0);
         break;
     case 9: (void)am_return_event(resp, true); break;  // GetLibraryAppletLaunchableEvent
     case 40: OUT(uint64_t, 0) = 1; resp_size(resp, 8); break;  // CreateManagedDisplayLayer
