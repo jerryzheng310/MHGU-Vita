@@ -10,9 +10,11 @@
 //     the stock "no restriction" one and the log says that is what it is.
 //   * aoc:u answers that this title has no add-on content installed (a real count of zero) and answers
 //     the base id the game itself carries; it does not invent a DLC list.
-//   * acc:u0 is the reference's one-local-user model (a synthetic user id, the fixed "Hunter" profile,
-//     a synthetic account id): the reference reads its nickname from the host environment, this port
-//     has no host account to ask, so the profile is the fixed one and the log says so.
+//   * acc:u0 is the reference's one-local-user model (a synthetic user id, the fixed "Hunter" profile):
+//     the reference reads its nickname from the host environment, this port has no host account to ask,
+//     so the profile is the fixed one and the log says so.  The local user is not a Nintendo network
+//     account: the account commands that ask for one answer the SDK's own unavailable result (see
+//     ACC_RESULT_NO_NETWORK_ACCOUNT below), and no account id, token or profile is invented for it.
 //   * friend:* answers every command with the neutral all-zero success buffer: it is a registration, not a
 //     friend database, and the reason is written down at the handler below.
 //   * No command is answered silently: every distinct command is logged once with its real result.
@@ -52,14 +54,27 @@ static void pnl_neutral(const char *iface, IpcReq *req, IpcResp *resp) {
     resp_size(resp, 0x10);
 }
 
+// Unknown command on an account interface: a real error, logged once per interface/command.  The account
+// interfaces use this instead of pnl_neutral because a zeroed payload would read back as real account
+// state.  Every supported command keeps the answer it already had; only the default branch is this.
+static void acc_unknown(const char *iface, IpcReq *req, IpcResp *resp) {
+    if (seen_once(iface, req->cmd))
+        LOG("[acc] %s cmd %u: not implemented on this port (R_INVALID_ENUM 0x%08x)\n", iface,
+            (unsigned)req->cmd, (unsigned)R_INVALID_ENUM);
+    resp->result = R_INVALID_ENUM;
+    resp_size(resp, 4);
+}
+
 // ---- acc:u0: one local user
 //
 // The guest asks sm for "acc:u0" while it builds its user/save context, and an unregistered service makes
 // sm answer the service-domain result 0x1015, which this title turns into nn::diag::AbortImpl (the
 // ObserveA log: GetService acc:u0 -> "[ipc] no HLE implementation for service 'acc:u0'" -> abort result
 // 2021-0008).  The command numbers and the one-local-user model are the reference's for this same title
-// (SERVICE("acc:u0", ...) in the file named above): a synthetic user id, one profile, an account id, and
-// list commands that answer exactly that one user.
+// (SERVICE("acc:u0", ...) in the file named above): a synthetic user id, one profile, and list commands
+// that answer exactly that one user.  The unknown-command default of the three account interfaces is an
+// explicit R_INVALID_ENUM, not pnl_neutral's zero-payload success: a zeroed buffer for a command this port
+// has not implemented would read back as real account state (acc_unknown above).
 //
 // External linkage on purpose: src/aot/hle/am.c externs this same array for the preselected-user launch
 // parameter, so the user lists, the profile and the launch handoff all answer with one id object instead
@@ -115,20 +130,76 @@ static void acc_profile(Service *s, IpcReq *req, IpcResp *resp) {
         OUT(uint32_t, 0) = 0;
         resp_size(resp, 4);
         break;
-    default: pnl_neutral("IProfile", req, resp); break;
+    default: acc_unknown("IProfile", req, resp); break;
     }
 }
 
-// IManagerForApplication: the reference's answers for this title.
+// ---- the Nintendo network account, which this Vita does not have
+//
+// ACC_RESULT_NO_NETWORK_ACCOUNT is the lower bound of the account-unavailable family this SDK build
+// checks for -- module 124, description 200..269, i.e. MAKE_RESULT(124, 200) = 0x1907C.  It is named for
+// that check, not for an official name this build cannot read.  The check is the SDK's own:
+// f_24cf8e0 (nn::account::IsNetworkServiceAccountAvailable, generated/sdk/sdk_010.c:13932-13963) calls
+// the manager object's vtable+0x10 and takes ONLY a Result from it, then decides the bool locally:
+// Result 0 -> ST8(bool*, 1) and return 0; Result in module 124 with (desc - 200) <= 0x45 -> ST8(bool*, 0)
+// and return 0; any other Result is returned unchanged and the bool is left untouched.  So the method's
+// wire shape is Result-only with zero out bytes -- the reference agrees (references/SUYU-GURecomp/
+// src/core/hle/service/acc/acc.cpp:753-756 pushes just ResultSuccess) -- and there is no Out bool to
+// consume, so this port must not write one.
+//
+// The original main depends on exactly that: f_a88d68 (generated/main/main_143.c:10176-10206) calls the
+// wrapper at LR 0xa88d9c, hands the Result to f_a64100, and on a non-zero Result returns at L_a88db4
+// without even reading the bool; reading the bool as false at L_a88dbc returns the same way.  Neither
+// path reaches the GetNetworkServiceAccountId call at 0xa88de4, and f_a64100 (main_139.c:16325-16375)
+// passes the module-124 / description-200..269 window through quietly (same 0xc8 / 0x46 test).  Returning
+// this Result is therefore the SDK's existing offline branch -- not the title skipping its account work:
+// the single local user stays fully available through acc:u0 (user count, lists, profile, preselected
+// user), and cmd 101 still hands out the real manager object.  Not verified on hardware.
+#define ACC_RESULT_NO_NETWORK_ACCOUNT MAKE_RESULT(124, 200)  // 0x1907C: this SDK's unavailable lower bound
+
+// cmd 0 and cmd 1 are argument-less CMIF methods, so an unexpected handle, domain input or non-empty
+// buffer is refused before any side effect.  A zero-size descriptor and the CMIF raw tail (req->data /
+// req->data_size) are encoders' padding rather than arguments, so both are accepted -- a stricter raw
+// check would need a per-proxy size table, which is more framework than this answer is worth.
+static bool acc_argless_input_ok(IpcReq *req) {
+    int i;
+
+    if (req->ncopy > 0 || req->nmove > 0 || req->ndomain_in > 0) return false;
+    for (i = 0; i < req->nx; i++)
+        if (req->x[i].size) return false;
+    for (i = 0; i < req->na; i++)
+        if (req->a[i].size) return false;
+    for (i = 0; i < req->nb; i++)
+        if (req->b[i].size) return false;
+    for (i = 0; i < req->nc; i++)
+        if (req->c[i].size) return false;
+    return true;
+}
+
+// IManagerForApplication.  There is no Nintendo network account behind the one local user, so both the
+// availability query (cmd 0) and a directly-called GetAccountId (cmd 1) answer the unavailable Result
+// with no fixed output at all: no id, no token, no profile rewrite, and no constant pretending to be an
+// account id (the previous 0x1234567890abcdef was such a fake and is gone).
 static void acc_manager(Service *s, IpcReq *req, IpcResp *resp) {
     (void)s;
     switch (req->cmd) {
-    case 0: break;  // CheckAvailability
+    case 0:  // CheckAvailability
     case 1:  // GetAccountId
-        OUT(uint64_t, 0) = 0x1234567890abcdefull;
-        resp_size(resp, 8);
+        if (!acc_argless_input_ok(req)) {
+            if (seen_once("IManagerForApplication", req->cmd))
+                LOG("[acc] IManagerForApplication cmd %u: argument-less method carries buffer/handle "
+                    "input, refused (R_INVALID_STATE 0x%08x)\n",
+                    (unsigned)req->cmd, (unsigned)R_INVALID_STATE);
+            resp->result = R_INVALID_STATE;
+            break;
+        }
+        if (seen_once("IManagerForApplication", req->cmd))
+            LOG("[acc] IManagerForApplication cmd %u: local user remains available; Nintendo network "
+                "account unavailable on Vita (result 0x%08x)\n",
+                (unsigned)req->cmd, (unsigned)ACC_RESULT_NO_NETWORK_ACCOUNT);
+        resp->result = ACC_RESULT_NO_NETWORK_ACCOUNT;  // Result only: no resp_size(), zero out bytes
         break;
-    default: pnl_neutral("IManagerForApplication", req, resp); break;
+    default: acc_unknown("IManagerForApplication", req, resp); break;
     }
 }
 
@@ -165,7 +236,7 @@ SERVICE("acc:u0", acc_u0) {
         OUT(uint8_t, 0) = 0;
         resp_size(resp, 1);
         break;
-    default: pnl_neutral("acc:u0", req, resp); break;
+    default: acc_unknown("acc:u0", req, resp); break;
     }
 }
 
