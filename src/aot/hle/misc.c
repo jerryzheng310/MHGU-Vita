@@ -15,10 +15,15 @@
 //     so the profile is the fixed one and the log says so.  The local user is not a Nintendo network
 //     account: the account commands that ask for one answer the SDK's own unavailable result (see
 //     ACC_RESULT_NO_NETWORK_ACCOUNT below), and no account id, token or profile is invented for it.
-//   * friend:* answers every command with the neutral all-zero success buffer: it is a registration, not a
-//     friend database, and the reason is written down at the handler below.
+//   * friend:* is an offline service, not a friend database: its one shared command (IServiceCreator
+//     command 0) returns a real IFriendService object, that object answers only GetCompletionEvent -- a
+//     real native event that this port never signals, because it accepts no asynchronous friend request --
+//     and CancelEvent, and every other command answers the SDK's R_INVALID_ENUM.  The handler below says
+//     exactly which command does what.
 //   * No command is answered silently: every distinct command is logged once with its real result.
+#include <pthread.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "hle.h"
@@ -33,16 +38,32 @@ typedef struct { const char *iface; uint32_t cmd; } SeenEntry;
 #define SEEN_MAX 64
 static SeenEntry g_seen[SEEN_MAX];
 static int g_seen_n;
+static pthread_mutex_t g_seen_lock = PTHREAD_MUTEX_INITIALIZER;
 
+// g_seen is shared by every interface thread, so the lookup and the insert run under one short mutex.  A
+// full table answers false: the line is then suppressed instead of being logged on every request.  The
+// lock covers the table only -- never a calloc, kernel call, service, I/O or LOG -- and callers log after
+// this returns, so no log line is ever emitted under the lock.  iface must be a string constant: the
+// pointer is stored as-is, so a pointer the caller later frees (a Service's own name) must not come in.
 static bool seen_once(const char *iface, uint32_t cmd) {
-    for (int i = 0; i < g_seen_n; i++)
-        if (g_seen[i].cmd == cmd && strcmp(g_seen[i].iface, iface) == 0) return false;
-    if (g_seen_n < SEEN_MAX) {
+    bool first = true;
+    int i;
+
+    pthread_mutex_lock(&g_seen_lock);
+    for (i = 0; i < g_seen_n; i++)
+        if (g_seen[i].cmd == cmd && strcmp(g_seen[i].iface, iface) == 0) {
+            first = false;
+            break;
+        }
+    if (first && g_seen_n < SEEN_MAX) {
         g_seen[g_seen_n].iface = iface;
         g_seen[g_seen_n].cmd = cmd;
         g_seen_n++;
+    } else if (first) {
+        first = false;  // table full: bounded logging beats an unbounded one
     }
-    return true;
+    pthread_mutex_unlock(&g_seen_lock);
+    return first;
 }
 
 // Same neutral-answer rule as the applet interfaces: an informational parental-control or add-on query this
@@ -316,7 +337,7 @@ SERVICE("aoc:u", aoc_u) {
     }
 }
 
-// ---- friend:u / friend:v / friend:m / friend:s / friend:a: registered, with no friend state behind them
+// ---- friend:u / friend:v / friend:m / friend:s / friend:a: an offline service with one real object
 //
 // The v247 run reached the end of boot and then aborted there (build/native-title-v243/evidence/
 // v247-stall-capture-v1/debug/aot.log:3695-3705): five "[sm] GetService friend:<x>" lookups, each answered
@@ -327,26 +348,190 @@ SERVICE("aoc:u", aoc_u) {
 // 0x1015, including the exhausted-retry fall-through at L_253941c -- the same 0x1015 -> abort mechanism as
 // acc:u0 above, so registering the names is what removes the abort: sm then returns a session.
 //
-// The answers are NEUTRAL, not real friend state (this title boots offline single-player and its boot only
-// needs Initialize to succeed): every command answers result 0 with the all-zero 0x10 fixed buffer, exactly
-// pnl_neutral's rule.  Which command the title uses for Initialize cannot be read off the binary here -- the
-// per-interface call is made through an indirect branch (rt_dispatch at 0x2539478, and the loop's own
-// f_283b4e0 / f_283b4f8 are indirect jumps through globals), so no command constant appears in the function
-// -- so all commands, Initialize included, take the neutral success path.  Nothing is invented: no friend
-// list, no user, no presence record; a command that wants real data gets zeros and the log line says so.
-static void friend_neutral(Service *s, IpcReq *req, IpcResp *resp) {
-    const char *iface = (s != NULL && s->name != NULL) ? s->name : "friend";
+// The note that used to sit here claimed the Initialize command "cannot be read off the binary" (indirect
+// branches at 0x2539478 / f_283b4e0 / f_283b4f8) and answered every command with pnl_neutral's zero buffer.
+// The SDK's own symbols falsify that, so the empty-object success is gone: nn::friends::Initialize
+// (f_2530bb4) calls f_2539368 -> f_25396ac, all five names share the one IServiceCreator holder, and the
+// command they share is IServiceCreator::CreateFriendService (f_2539dc8) -- command 0, CoreMethodInfo
+// tuple<OutObjectArgumentInfo<0,0>>,0,0,false: no raw argument, no buffer, no handle or domain input, one
+// OutObject, no fixed output.  f_2530c5c stores that create result at global+20 and aborts on non-zero, so
+// command 0 answers a real IFriendService object.  Root command 1 (NotificationService), command 2 (Daemon)
+// and everything else answer R_INVALID_ENUM: an unregistered sub-service is a real gap -- sm's own lookup
+// aborts on it -- so a second blanket success would only move the abort.  No permission or extended command
+// is claimed to work here.
+//
+// IFriendService keeps the two commands this build can honour literally:
+//   * cmd 0 GetCompletionEvent (f_253a090): OutHandle copy x 1, no fixed output.  Each call exports a
+//     fresh readable copy of the object's ONE event, which stays unsignalled: this port accepts no
+//     asynchronous friend request, so there is no completion to report.  SUYU's stub signals inside
+//     GetCompletionEvent; doing the same here would fake a completion this implementation never produced.
+//   * cmd 1 CancelEvent (f_253a09c): no raw argument, no fixed output, result 0 -- no request is pending,
+//     so nothing is cancelled, nothing is signalled and no completion is claimed.
+// Anything else, on the root and on the child, is R_INVALID_ENUM: no friend-list count, no NSA id, no
+// "already finished" progress.  This is an offline service; none of it is verified on hardware.
+//
+// Both handlers reuse acc_argless_input_ok: it refuses any buffer, handle or domain input while tolerating
+// the HIPC raw tail padding, which is encoder padding rather than an argument.  Nothing here writes guest
+// memory, so a rejected request leaves the guest untouched.
 
-    if (seen_once(iface, req->cmd))
-        LOG("[friend] %s cmd %u: neutral all-zero answer\n", iface, (unsigned)req->cmd);
-    resp_size(resp, 0x10);  // resp->result is already 0 (success): the neutral answer is a succeeding one
+// One IFriendService instance: the object's own producer hold on the completion event.  The guest only ever
+// receives readable copies of it; the owner hold is kept until the service's last reference goes away.
+typedef struct {
+    KEvent *completion;
+} FriendState;
+
+// Called by the IPC layer at the last reference, outside g_klock (runtime/ipc.c).  A request in flight
+// holds a service reference, so no handler can still be using the event when it is released here.
+static void friend_service_close(Service *s) {
+    FriendState *st = (FriendState *)s->state;
+
+    if (st == NULL) return;
+    s->state = NULL;
+    (void)kernel_release_native_event(&st->completion);  // one producer hold, cleared only if it really went
+    free(st);
 }
 
-SERVICE("friend:u", friend_u) { friend_neutral(s, req, resp); }
-SERVICE("friend:v", friend_v) { friend_neutral(s, req, resp); }
-SERVICE("friend:m", friend_m) { friend_neutral(s, req, resp); }
-SERVICE("friend:s", friend_s) { friend_neutral(s, req, resp); }
-SERVICE("friend:a", friend_a) { friend_neutral(s, req, resp); }
+static void friend_service(Service *s, IpcReq *req, IpcResp *resp) {
+    FriendState *st = s != NULL ? (FriendState *)s->state : NULL;
+    const char *iface = (s != NULL && s->name != NULL) ? s->name : "IFriendService";
+
+    switch (req->cmd) {
+    case 0:  // GetCompletionEvent(Client::Handle<sf::NativeHandle>): copy x 1 out, no fixed output
+        if (!acc_argless_input_ok(req)) {
+            if (seen_once("IFriendService", req->cmd))
+                LOG("[friend] %s cmd 0: argument-less method carries buffer/handle input, refused "
+                    "(R_INVALID_STATE 0x%08x)\n", iface, (unsigned)R_INVALID_STATE);
+            resp->result = R_INVALID_STATE;
+            resp_size(resp, 4);
+            break;
+        }
+        if (st == NULL || st->completion == NULL) {
+            if (seen_once("IFriendService", req->cmd))
+                LOG("[friend] %s cmd 0: this service has no completion event, failing "
+                    "(R_INVALID_STATE 0x%08x)\n", iface, (unsigned)R_INVALID_STATE);
+            resp->result = R_INVALID_STATE;
+            resp_size(resp, 4);
+            break;
+        }
+        // A new readable copy of the SAME per-service event; the owner hold stays with the service.
+        if (!ipc_return_native_event(resp, st->completion)) {
+            if (seen_once("IFriendService", req->cmd))
+                LOG("[friend] %s cmd 0: the response cannot hold the completion event "
+                    "(R_OUT_OF_RESOURCE 0x%08x)\n", iface, (unsigned)R_OUT_OF_RESOURCE);
+            resp->result = R_OUT_OF_RESOURCE;
+            resp_size(resp, 4);
+            break;
+        }
+        if (seen_once("IFriendService", req->cmd))
+            LOG("[friend] %s cmd 0: real completion event, unsignalled -- this offline service has no "
+                "asynchronous request to complete\n", iface);
+        break;
+    case 1:  // CancelEvent: no raw argument, no fixed output; nothing is pending on this port
+        if (!acc_argless_input_ok(req)) {
+            if (seen_once("IFriendService", req->cmd))
+                LOG("[friend] %s cmd 1: argument-less method carries buffer/handle input, refused "
+                    "(R_INVALID_STATE 0x%08x)\n", iface, (unsigned)R_INVALID_STATE);
+            resp->result = R_INVALID_STATE;
+            resp_size(resp, 4);
+            break;
+        }
+        if (st == NULL || st->completion == NULL) {
+            if (seen_once("IFriendService", req->cmd))
+                LOG("[friend] %s cmd 1: the service state is gone, failing (R_INVALID_STATE 0x%08x)\n",
+                    iface, (unsigned)R_INVALID_STATE);
+            resp->result = R_INVALID_STATE;
+            resp_size(resp, 4);
+            break;
+        }
+        if (seen_once("IFriendService", req->cmd))
+            LOG("[friend] %s cmd 1: no pending request to cancel, no signal, no invented completion\n", iface);
+        break;
+    default:  // no friend list, NSA id or progress command is pretended
+        if (seen_once("IFriendService", req->cmd))
+            LOG("[friend] %s cmd %u: unsupported on this offline service (R_INVALID_ENUM 0x%08x)\n", iface,
+                (unsigned)req->cmd, (unsigned)R_INVALID_ENUM);
+        resp->result = R_INVALID_ENUM;
+        resp_size(resp, 4);
+        break;
+    }
+}
+
+// Root IServiceCreator of friend:u / friend:v / friend:m / friend:s / friend:a: command 0 is the only
+// command the five names share, and the only one this port implements.
+static void friend_root(Service *s, IpcReq *req, IpcResp *resp) {
+    const char *iface = (s != NULL && s->name != NULL) ? s->name : "friend";
+
+    switch (req->cmd) {
+    case 0: {  // CreateFriendService: OutObject x 1, no fixed output, no input at all
+        FriendState *st;
+        Service *child;
+        uint32_t created;
+        uint32_t failure;
+
+        if (!acc_argless_input_ok(req)) {
+            if (seen_once("IFriendServiceCreator", req->cmd))
+                LOG("[friend] %s cmd 0: argument-less method carries buffer/handle input, refused "
+                    "(R_INVALID_STATE 0x%08x)\n", iface, (unsigned)R_INVALID_STATE);
+            resp->result = R_INVALID_STATE;
+            resp_size(resp, 4);
+            break;
+        }
+        st = (FriendState *)calloc(1, sizeof *st);
+        if (st == NULL) {
+            if (seen_once("IFriendServiceCreator", req->cmd))
+                LOG("[friend] %s cmd 0: no memory for the IFriendService state "
+                    "(R_OUT_OF_RESOURCE 0x%08x)\n", iface, (unsigned)R_OUT_OF_RESOURCE);
+            resp->result = R_OUT_OF_RESOURCE;
+            resp_size(resp, 4);
+            break;
+        }
+        // A real producer with no Guest template handle (out_readable NULL).
+        created = kernel_create_native_event(&st->completion, NULL);
+        failure = (created != R_OK_ || st->completion == NULL)
+            ? (created != R_OK_ ? created : R_INVALID_STATE)
+            : R_OK_;
+        if (failure != R_OK_) {
+            if (seen_once("IFriendServiceCreator", req->cmd))
+                LOG("[friend] %s cmd 0: kernel_create_native_event failed (Result 0x%08x)\n", iface,
+                    (unsigned)failure);
+            free(st);
+            resp->result = failure;
+            resp_size(resp, 4);
+            break;
+        }
+        // service_new's own allocation failure is the IPC layer's existing FATAL, not a NULL return.
+        child = service_new("IFriendService", friend_service, st);
+        child->on_close = friend_service_close;  // drops the event owner hold, then frees the state
+        ipc_return_object(resp, child);
+        if (resp->failed) {
+            // ipc_return_object released the only reference, so friend_service_close already ran and
+            // released the event and freed st: touch neither here.
+            if (seen_once("IFriendServiceCreator", req->cmd))
+                LOG("[friend] %s cmd 0: the response cannot hold the IFriendService object\n", iface);
+            resp->result = R_OUT_OF_RESOURCE;
+            resp_size(resp, 4);
+            break;
+        }
+        if (seen_once("IFriendServiceCreator", req->cmd))
+            LOG("[friend] %s cmd 0: created IFriendService (offline service: no friend data, no "
+                "asynchronous request)\n", iface);
+        break;
+    }
+    default:  // 1 (NotificationService), 2 (Daemon) and every other root command stay unimplemented
+        if (seen_once("IFriendServiceCreator", req->cmd))
+            LOG("[friend] %s cmd %u: unsupported on this offline service (R_INVALID_ENUM 0x%08x)\n", iface,
+                (unsigned)req->cmd, (unsigned)R_INVALID_ENUM);
+        resp->result = R_INVALID_ENUM;
+        resp_size(resp, 4);
+        break;
+    }
+}
+
+SERVICE("friend:u", friend_u) { friend_root(s, req, resp); }
+SERVICE("friend:v", friend_v) { friend_root(s, req, resp); }
+SERVICE("friend:m", friend_m) { friend_root(s, req, resp); }
+SERVICE("friend:s", friend_s) { friend_root(s, req, resp); }
+SERVICE("friend:a", friend_a) { friend_root(s, req, resp); }
 
 // ---- bcat:u / bcat:s / bcat:m / bcat:a
 //
