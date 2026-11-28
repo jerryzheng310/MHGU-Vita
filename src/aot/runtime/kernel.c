@@ -1,6 +1,7 @@
 // A small Horizon kernel for an AArch32 process: handles, threads, synchronization, memory, and the SVC
 // dispatcher. Register usage follows the 32-bit SVC ABI (the SDK's svc stubs: 64-bit values in register pairs,
 // fifth and later arguments in r4+).
+#include <errno.h>
 #include <limits.h>
 #include <sched.h>
 #include <stdlib.h>
@@ -241,12 +242,16 @@ static void deadline(struct timespec *ts, int64_t timeout_ns) {
 static pthread_cond_t g_nothread_cond = PTHREAD_COND_INITIALIZER;
 __thread uint64_t g_blocked_ns;  // time this thread spent blocked in the kernel (frame pacing)
 
-static bool kwait(int64_t timeout_ns, const struct timespec *ts) {
+// The native pthread rc, unchanged: 0 = woken (possibly spurious), ETIMEDOUT = the deadline passed, any
+// other non-zero is a real pthread error.  The callers turn ETIMEDOUT into R_TIMEOUT and every other
+// error into R_INVALID_STATE; a raw errno is never a guest Result.  The deadline stays on CLOCK_REALTIME,
+// which is the clock the Vita SDK's own timed waits fold to.
+static int kwait(int64_t timeout_ns, const struct timespec *ts) {
     pthread_cond_t *cv = t_cur ? &t_cur->cond : &g_nothread_cond;
     uint64_t t0 = plat_now_ns();
-    bool r = true;
-    if (timeout_ns < 0) pthread_cond_wait(cv, &g_klock);
-    else r = pthread_cond_timedwait(cv, &g_klock, ts) == 0;
+    int r;
+    if (timeout_ns < 0) r = pthread_cond_wait(cv, &g_klock);
+    else r = pthread_cond_timedwait(cv, &g_klock, ts);
     g_blocked_ns += plat_now_ns() - t0;
     return r;
 }
@@ -881,7 +886,12 @@ static uint32_t block_current(int64_t timeout_ns) {
     while (t->wait_kind != WAIT_NONE) {
         if (g_rt_unwind) { t->wait_kind = WAIT_NONE; t->wait_result = R_CANCELLED; break; }
         if (t->cancel) { t->cancel = false; t->wait_kind = WAIT_NONE; t->wait_result = R_CANCELLED; break; }
-        if (!kwait(timeout_ns, &ts)) { t->wait_kind = WAIT_NONE; t->wait_result = R_TIMEOUT; break; }
+        int rc = kwait(timeout_ns, &ts);
+        if (rc != 0) {
+            t->wait_kind = WAIT_NONE;
+            t->wait_result = rc == ETIMEDOUT ? R_TIMEOUT : R_INVALID_STATE;
+            break;
+        }
     }
     waitlist_remove(t);
     return t->wait_result;
@@ -1138,11 +1148,13 @@ static uint32_t svc_wait_synchronization(uint32_t handles_ptr, int32_t count, in
         t->in_sync_wait = true;
         t->snext = g_syncwaiters;
         g_syncwaiters = t;
-        bool ok = kwait(timeout < 0 ? -1 : timeout, &ts);
+        int rc = kwait(timeout < 0 ? -1 : timeout, &ts);
         for (KThread **p = &g_syncwaiters; *p; p = &(*p)->snext)
             if (*p == t) { *p = t->snext; break; }
         t->in_sync_wait = false;
-        if (!ok) { r = R_TIMEOUT; goto out; }
+        // The waiter chain and flag always come down before the result is classified: ETIMEDOUT is the
+        // only timeout, any other pthread rc is a real native error mapped to R_INVALID_STATE.
+        if (rc != 0) { r = rc == ETIMEDOUT ? R_TIMEOUT : R_INVALID_STATE; goto out; }
     }
 out:
     // The other half of the pair: a [syncwait] with no [syncwait-out] is the parked thread the black
