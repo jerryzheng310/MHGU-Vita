@@ -1,5 +1,15 @@
 # 原版启动主线交接：v243 之后
 
+## 当前进度（源码 `b38faec`，尚未发布新包）
+
+- **原版黑屏尚未解决验收。** 最新已发布包仍是 `vpk-v12/MHGU-Vita-AOT-v253.vpk`；用户回报仍黑屏并崩溃。`evidence/v253-run-capture-v1/debug/aot.log` 确认软件键盘 false 分支已执行，随后在 `OpenPreselectedUser` 的 `0x24c2c70` 中止；不能再写“等待 v253 首跑”，也没有本次首帧／CG／标题菜单成功证据。
+- `47ec15f`：恢复单一本地用户的启动交接。AM `PopLaunchParameter(2)` 返回真实只读 `IStorage`／`IStorageAccessor`，0x88 字节参数内 UID 与 `acc:u0` 共用唯一 `g_user_id`；按原 SDK 校验 magic／version／UID，保留原 `account::Initialize` 和 `OpenPreselectedUser`。Read 为 cmd11、offset i64、输出缓冲、无固定输出；支持 B/C auto-select 空侧配对并检查边界。没有伪造 UserHandle 或跳过断言。
+- `b38faec`：移除伪 Nintendo 网络账号 ID。`IManagerForApplication` cmd0／1 返回此 SDK 已识别的不可用族 `MAKE_RESULT(124,200)`；cmd0 只有 Result，**没有 IPC 布尔输出**。原 SDK `0x24cf8e0` 将其转为本地 bool=false、Result=0；main `0xa88d9c → 0xa88dbc` 正常保留本地用户并跳过网络 ID 请求。未知账号命令明确拒绝，不再零载荷成功；不把 PSN 等同于 Nintendo 账号。
+- 两批均由父会话完成 Vita 严格归档／生产链接／产物检查：435 个 ARM 对象，无强未定义符号，629 HLE／27 服务名称不变。当前生产 ELF：`build/native-title-v243/account-offline-v1/production/mhgugame-native.elf`，160,499,388 B，SHA-256 `129f92991c123973fd1cda12e5cb69a1fe1a8b84d65cce4ada3f5b002744c53c`。回执为 `evidence/preselected-user-*` 与 `evidence/account-offline-*`；Scene64 保留已验收原文件，未重链。**未打新 VPK、未运行设备，仍 NOT_READY。**
+- 用户要求继续将本游戏依赖的 Switch 服务适配到 Vita，不按单点崩溃发包。下一批正在核实 AM EnsureSaveData／FSP 创建与挂载的原 ABI，复用真实 `sceIo*` 和现有 journal；不删除、迁移既有存档，不凭“多角色槽”改变单用户根目录。不支持的联网能力明确离线，不伪造令牌、通知或完成状态。图形仍为原生 GXM。
+
+以下保留此前检查点与交付记录；其中“本轮／最新／未提交”等旧措辞以本节当前进度及后续运行记录为准。
+
 续接基线：源码 HEAD `d3d2c56`（字体页→图集→GXM），本轮 glyph 渲染接缝与文档改动待父会话提交；最新正式链接为 `glyph-render-v2`（435 对象、生产 ELF 160,492,956 B／`a6450d11…`，Scene64 逐字节不变），尚无这一构建的实机证据。上一链接检查点：`font-atlas-chain-v3`（435 对象、160,484,588 B／`6c63b160…`）与 `tex-multilevel-passthrough-v1`（434 对象、160,480,632 B／`3136232…`）。**音频链静态全闭合：HLE 音量/Delay（`bc96be0`）、pool（`c7d5702`）、原件部署（`6e5be54`：title.arc＋stqr＋2 opus 入准备层包 70 成员）、sound 四类型设备侧放行（`733e1a1`）；冷启动（`302727a`）、glyph 观察（`7954c74`）、打包器扩展（`b71c549`）亦完成。逐成员支持路径审计已固定（`tools/mhxx/title_arc_support_audit.py`）：`warning_eng` 6/6 与 `title_eng` 41/41 都有现有加载路径（store 行／单级 TTX／verbatim fall-through）；`resident.arc` 已改为 verbatim 直读入包（197 成员、15,895,979 B、尺寸／SHA 钉死），其 5 个成员已有 font-v2 store 行、4 张单级 TEX 已入 TTX、10 张字体页多级仍走原路径、53 个已审 sound 靠容器 fall-through。**“激活”语义已改：`"active": false` 只表示未发布宿主索引，不再读成成员无路径；打包器按路径声明 route（`root.arc`=`host_index`，四个 ARC=`verbatim_container`）并校验 verbatim 容器与 store 行一致（严格解压 SHA==行 SHA）30 行＝29＋宿主索引 1）。仍开放：字体页运行期内容、多级 GXM 渲染、设备消费未验；状态仍 `NOT_READY`。下一步：字体/glyph 实机定案 → 整节点配套包。** [v185 与更早的记录](mainline-resume.md) 保留作历史，其中 NVN 命令翻译、旧 VPK 和旧地址判断不是当前路线。独立的用户 WIP 不应批量暂存或复位。
 
 ## 交付门槛与已验收边界
@@ -72,7 +82,7 @@
 
 **v252 运行停点**：`evidence/v252-run-capture-v1/debug/aot.log:2102–2106` 确认请求 `AppletId 0x11`／mode `3`，即原版软件键盘的间接显示模式。调用栈 `0x25eacac → 0x25ea68c → 0xa630ec → 0x75c46c → 0x5d92fc` 属首帧前 `InlineKeyboard::Initialize(void*)`，因不支持该 applet 得到 `0x880` 并中止；这时尚未打开输入 UI。
 
-**v253（当前候选，未验收）**：`e1356fc` 仅绑定原版的 `InlineKeyboard::Initialize(void*)` 导入，按 SDK 自有失败值返回 `false`；原版 `0xa630ec → 0xa63218` 已处理未初始化，调用者 `0x75c46c` 继续构造启动管理器。未写键盘对象、work buffer 或回调，不实现角色命名。`evidence/inline-keyboard-boot-inspect-v1` 核对只增该 HLE、Scene64 保留原文件未重链。`build/native-title-v243/vpk-v12/MHGU-Vita-AOT-v253.vpk`（APP_VER `01.10`，SHA-256 `41af0e04f36b772feae5b9ad9144c144ab6f299d8427136146ad08bec9880cf6`）；ZIP 与 v252 逐字节相同。身份见同目录 `pair-manifest.json`，核验见 `evidence/delivery-v253-verify-v1`。首帧、CG、标题菜单仍待设备确认，**NOT_READY**。
+**v253（最新已发布包，已回报黑屏／崩溃，未验收）**：`e1356fc` 仅绑定原版的 `InlineKeyboard::Initialize(void*)` 导入，按 SDK 自有失败值返回 `false`；原版 `0xa630ec → 0xa63218` 已处理未初始化，调用者 `0x75c46c` 继续构造启动管理器。未写键盘对象、work buffer 或回调，不实现角色命名。`evidence/inline-keyboard-boot-inspect-v1` 核对只增该 HLE、Scene64 保留原文件未重链。`build/native-title-v243/vpk-v12/MHGU-Vita-AOT-v253.vpk`（APP_VER `01.10`，SHA-256 `41af0e04f36b772feae5b9ad9144c144ab6f299d8427136146ad08bec9880cf6`）；ZIP 与 v252 逐字节相同。身份见同目录 `pair-manifest.json`，核验见 `evidence/delivery-v253-verify-v1`。后续用户回报黑屏／崩溃；`evidence/v253-run-capture-v1/debug/aot.log` 及 `evidence/v253-abort-identities-v1` 将停点命名为预选用户 UID 缺失导致的 `OpenPreselectedUser` 断言（`0x24c2c70`），不是软件键盘再次中止。后续源码修正与未发布构建见本页“当前进度”。首帧、CG、标题菜单仍无成功证据，**NOT_READY**。
 
 **v249（历史候选）**：源码 `ed91633` 修复 `IAudioDevice` cmd 4/11/12，通过现有 IPC 编码器从会话持有的 Vita 原生事件返回可读副本；不制造设备切换或唤醒，不改渲染器 tick。`build/native-title-v243/vpk-v7/MHGU-Vita-AOT-v249.vpk`（APP_VER `01.06`，SHA-256 `40049791e8e6d58e6d75c0006d80e4ba7600e1aa4b3d8983fbf9841278539b35`），同目录 `pair-manifest.json` 记录身份。资源 ZIP 与 v248 逐字节一致，旧资源无需重解。VitaSDK 归档及双链接通过，Scene64 ELF SHA 未变；回执 `evidence/audio-device-events-{archive,production-link,scene64-link,inspect}-v1` 与 `evidence/delivery-v249-verify-v1`。仍为 **NOT_READY**，未证实首帧、CG 转场和原版菜单音频。
 
