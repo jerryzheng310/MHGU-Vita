@@ -1625,6 +1625,131 @@ const char *rt_fs_asset_root(void) {
     return root;
 }
 
+// ---- the one local user's save identity: the single directory fsp-srv and AM agree on
+//
+// Every offset and value below comes from this title's own files, not from a guess:
+//   * references/repacks/switch_pack/updated/exefs/sdk exports, at 0x24deb70,
+//     _nn_sf_sync_EnsureSaveData(nn::sf::Out<long long,void>, nn::account::Uid const&) -- recorded in
+//     build/native-title-v243/evidence/save-service-symbols-v1/stdout.bin.  AM's EnsureSaveData carries a
+//     16-byte nn::account::Uid in and answers an 8-byte signed integer (Itanium `long long`); no buffer.
+//   * references/repacks/switch_pack/updated/exefs/main.npdm: ACI0 + 0x10 is 0x0100770008dd8000, this
+//     title's program id.  A client may also name 0 for "the current process".
+//   * the save-data attribute of OpenSaveDataFileSystem / OpenReadOnlySaveDataFileSystem is raw payload
+//     starting at +0x8 of a request of at least 0x48 bytes: program id +0x8, Uid +0x10 (16 bytes), system
+//     save data id +0x20 (u64), type byte +0x28.  The old code read +0x20 -- the low byte of the system
+//     save data id -- as the type, which is how this build's save directory got its name.
+// rank (+0x29), index (+0x2A) and the rest of the 0x40-byte attribute have no proven meaning in this
+// build, and they are neither named nor claimed to be implemented -- but neither are they ignored.  The
+// attribute constructor this title links zeroes the whole 0x40 bytes and then fills only the program id,
+// Uid, system save data id and type, so the one supported shape of an attribute has every remaining byte
+// zero.  Raw bytes [0x29,0x48) are read through req_read and any nonzero byte is a clear FS_INVALID_ARG:
+// nonzero extension/rank/index attributes are unsupported, refused rather than alias onto save_0.
+#define FSP_SPACE_ID_USER 1u         // SaveDataSpaceId::User
+#define FSP_SAVE_TYPE_ACCOUNT 1u     // SaveDataType::Account, the application save data type
+#define FSP_SAVE_RAW_MIN 0x48u       // the space-id slot at +0 plus the 0x40-byte attribute at +0x8
+#define FSP_SAVE_PROGRAM_ID_OFF 0x8u   // attribute +0x0
+#define FSP_SAVE_UID_OFF 0x10u         // attribute +0x8
+#define FSP_SAVE_SYSTEM_ID_OFF 0x20u   // attribute +0x18
+#define FSP_SAVE_TYPE_OFF 0x28u        // attribute +0x20
+#define FSP_SAVE_EXT_OFF 0x29u         // attribute +0x21: first raw byte past the proven fields
+#define FSP_SAVE_EXT_SIZE (FSP_SAVE_RAW_MIN - FSP_SAVE_EXT_OFF)  // 31 bytes, the rest of the 0x40 attribute
+#define FSP_TITLE_PROGRAM_ID UINT64_C(0x0100770008dd8000)  // main.npdm ACI0 + 0x10
+// Legacy local path mapping: this build has always kept the one local user's data in <save_root>/save_0,
+// reached through the misread byte above.  A correctly parsed type == Account keeps that exact directory;
+// nothing is renamed, copied or created next to it.  No other type has a supported root here, so none is
+// aliased onto this directory either.
+#define FSP_LOCAL_SAVE_DIR "save_0"
+
+extern const uint8_t g_user_id[16];  // src/aot/hle/misc.c: the one user acc:u0 answers with; never copied
+
+static int g_fs_save_log, g_fs_save_bad_log;  // this entry point's own bounded log budget
+#define FS_SAVE_LOG_MAX 4                     // the bound both counters share
+static pthread_mutex_t g_fs_save_log_lock = PTHREAD_MUTEX_INITIALIZER;
+
+// Budget check for the two counters above.  These entry points run on more than one thread, so the compare
+// and the increment share one lock: an unlocked ++ would be a data race and "at most FS_SAVE_LOG_MAX lines"
+// would not hold.  The lock covers the counter only -- every caller logs after it is released, never inside.
+static bool fs_save_log_allow(int *counter) {
+    if (!counter) return false;
+    pthread_mutex_lock(&g_fs_save_log_lock);
+    bool allow = *counter < FS_SAVE_LOG_MAX;
+    if (allow) (*counter)++;
+    pthread_mutex_unlock(&g_fs_save_log_lock);
+    return allow;
+}
+
+// The shared root: the published, immutable g_save_root plus the legacy directory name.  rt_fs_set_roots
+// refuses every second call once ready, so the string cannot change here, and no lock is held while this
+// function or one of its callers reaches sceIo.
+static bool local_save_root(char *out, size_t n) {
+    if (!rt_fs_ready() || !g_save_root[0]) return false;
+    return join_path(g_save_root, FSP_LOCAL_SAVE_DIR, out, n);
+}
+
+// The one identity both AM EnsureSaveData and fsp-srv accept: the existing g_user_id object, compared.
+// Any other Uid is refused -- a Uid is never mapped onto this directory.
+static bool save_uid_is_local(const uint8_t uid[16]) {
+    return uid && memcmp(uid, g_user_id, sizeof g_user_id) == 0;
+}
+
+// The entry point for AM IApplicationFunctions::EnsureSaveData.  It makes the real directory exist and
+// answers a real uint32 Result.  Nothing else happens here: no HostFs mount, no journal, no mount slot,
+// no save file, no save-data id string, no quota or pre-allocation claim, and no delete/rename/rollback
+// of user data.  An absent root or a failed real mkdir is a failure, never a zero.
+uint32_t rt_fs_ensure_local_save_data(const uint8_t uid[16]) {
+    char root[FS_ROOT_MAX];
+
+    if (!save_uid_is_local(uid)) {
+        if (fs_save_log_allow(&g_fs_save_bad_log)) {
+            LOG("[fs] ensure save data: an id that is not the local user's, refusing\n");
+        }
+        return FS_INVALID_ARG;
+    }
+    if (!local_save_root(root, sizeof root)) {
+        if (fs_save_log_allow(&g_fs_save_log)) {
+            LOG("[fs] ensure save data: no native save root is published yet\n");
+        }
+        return FS_IO_ERROR;
+    }
+    // ensure_dir: a real sceIoGetstat first, a real sceIoMkdir only while the name is absent, and a name
+    // that exists but is not a directory stays a failure.
+    if (!ensure_dir(root)) {
+        if (fs_save_log_allow(&g_fs_save_log)) {
+            LOG("[fs] ensure save data: %s could not be created/verified\n", root);
+        }
+        return FS_IO_ERROR;
+    }
+    return 0;
+}
+
+// The raw identity of a save-data open request: every field through req_read's checked copy (never an
+// unaligned IN()), bounded by the declared payload.  Trailing HIPC padding past 0x48 is allowed, and so
+// is the alignment gap between the space id at +0 and the attribute at +0x8 -- that gap is not a field.
+// A buffer, handle or domain input is not part of this command; an unproven space, type, system save data
+// id, program id or Uid is a real FS_INVALID_ARG rather than a mapping onto the supported directory.
+static bool fsp_local_save_identity(IpcReq *req, char *root, size_t root_n) {
+    uint8_t space = 0, type = 0, uid[16], ext[FSP_SAVE_EXT_SIZE];
+    uint64_t program_id = 0, system_id = 0;
+
+    if (req->na || req->nx || req->nb || req->nc || req->ncopy || req->nmove || req->ndomain_in) return false;
+    if (req->data_size < FSP_SAVE_RAW_MIN) return false;
+    if (!req_u8(req, 0, &space) || !req_u64(req, FSP_SAVE_PROGRAM_ID_OFF, &program_id) ||
+        !req_read(req, FSP_SAVE_UID_OFF, uid, sizeof uid) ||
+        !req_u64(req, FSP_SAVE_SYSTEM_ID_OFF, &system_id) || !req_u8(req, FSP_SAVE_TYPE_OFF, &type) ||
+        !req_read(req, FSP_SAVE_EXT_OFF, ext, sizeof ext)) {
+        return false;
+    }
+    /* The attribute is memset to zero before its four fields are written, so an attribute this build can
+       answer has every byte past the proven type byte still zero.  A nonzero one is an attribute whose
+       extension/rank/index meaning is unproven here: refused, never mapped onto the supported directory. */
+    for (size_t i = 0; i < sizeof ext; i++)
+        if (ext[i] != 0) return false;
+    if (space != FSP_SPACE_ID_USER || type != FSP_SAVE_TYPE_ACCOUNT || system_id != 0) return false;
+    if (program_id != 0 && program_id != FSP_TITLE_PROGRAM_ID) return false;
+    if (!save_uid_is_local(uid)) return false;
+    return local_save_root(root, root_n);
+}
+
 bool rt_fs_set_roots(const RtFsRoots *roots) {
     char save[FS_ROOT_MAX], sdcard[FS_ROOT_MAX], asset[FS_ROOT_MAX];
     if (!roots || !roots->romfs_base || !roots->save_root || !roots->sdcard_root) return false;
@@ -1848,21 +1973,26 @@ SERVICE("fsp-srv", fsp_srv) {
         else ipc_return_object(resp, svc);
         break;
     }
-    case 22:  // CreateSaveDataFileSystem: no proven create protocol, never a silent success
+    case 22:  // CreateSaveDataFileSystem: no proven create protocol, never a silent success.
+        // This client's create ABI is not proven yet, so the command is stated as unsupported outright:
+        // no layout is guessed and no create is pretended.
         LOG("[fs] CreateSaveDataFileSystem is unsupported: no proven create ABI\n");
         resp->result = FS_IO_ERROR;
         break;
     case 51:
     case 53: {  // OpenSaveDataFileSystem / OpenReadOnlySaveDataFileSystem(space, attribute)
-        uint8_t type;
+        char root[FS_ROOT_MAX];
         if (!rt_fs_ready()) { resp->result = FS_IO_ERROR; break; }
-        if (!req_u8(req, 0x8 + 0x18, &type)) { resp->result = FS_INVALID_ARG; break; }  // attribute.type
-        char sub[32], root[FS_ROOT_MAX];
-        int r = snprintf(sub, sizeof sub, "save_%u", (unsigned)type);
-        if (r < 0 || (size_t)r >= sizeof sub || !join_path(g_save_root, sub, root, sizeof root)) {
-            resp->result = FS_IO_ERROR;
+        if (!fsp_local_save_identity(req, root, sizeof root)) {
+            if (fs_save_log_allow(&g_fs_save_bad_log)) {
+                LOG("[fs] fsp-srv cmd %u: not the supported save-data identity (%u raw bytes)\n",
+                    (unsigned)req->cmd, (unsigned)req->data_size);
+            }
+            resp->result = FS_INVALID_ARG;
             break;
         }
+        // open_host_fs keeps its existing meanings: 51 writable with the journal this root already uses,
+        // 53 readonly -- a missing directory fails there and creates nothing.
         Service *svc = open_host_fs(root, true, req->cmd == 53);
         if (!svc) resp->result = FS_IO_ERROR;
         else ipc_return_object(resp, svc);

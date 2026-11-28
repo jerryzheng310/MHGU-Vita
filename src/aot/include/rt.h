@@ -138,6 +138,13 @@ bool rt_fs_ready(void);
 // The canonical prepared asset root, or NULL until ready.  Once published it is process-lifetime and
 // immutable (a second set_roots call is refused), so the pointer may be used without holding the lock.
 const char *rt_fs_asset_root(void);
+// The save directory of the one local user, shared with fsp-srv cmd 51/53 (same root, same identity).
+// A real uint32 Result, never a bool: 0 only after the directory really exists and is a directory
+// (checked stat, real sceIoMkdir while it is absent).  R_INVALID_ARG: uid is not g_user_id.  R_IO_ERROR:
+// no published save root, a failed stat or a failed mkdir.  It mounts nothing, starts no journal, takes no
+// mount slot, creates no save file or save-data id and claims no quota; it never deletes, renames or
+// rolls back user data.
+uint32_t rt_fs_ensure_local_save_data(const uint8_t uid[16]);
 
 // ---- time.c: real RTC/RNG/steady provider (deliberately no boot caller)
 // init/ready/shutdown and the network/uuid availability are separate: ready() means the local device

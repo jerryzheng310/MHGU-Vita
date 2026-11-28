@@ -475,6 +475,16 @@ static void am_preselect_storage(Service *s, IpcReq *req, IpcResp *resp) {
     resp_size(resp, 4);
 }
 
+// IApplicationFunctions cmd 20 (EnsureSaveData).  The signature is fixed by the title's own sdk module:
+// 0x24deb70 exports _nn_sf_sync_EnsureSaveData(nn::sf::Out<long long,void>, nn::account::Uid const&)
+// (build/native-title-v243/evidence/save-service-symbols-v1/stdout.bin), so the request carries a 16-byte
+// nn::account::Uid as raw input and the answer is an 8-byte signed integer -- Itanium `long long`, not a
+// 128-bit value -- with no buffer, handle or domain argument.  What the answer means here is stated by the
+// line below, and its out value is not a measurement: a directory-backed model has no Switch quota to
+// report, so the required space it answers is the "no extra quota allocation needed" value 0.  The real
+// free bytes on the device are a different quantity and are deliberately never returned in this field.
+static int g_am_ensure_log, g_am_ensure_bad_log;  // own budgets, counted by am_creator_log_allow
+
 static void am_application_functions(Service *s, IpcReq *req, IpcResp *resp) {
     (void)s;
     switch (req->cmd) {
@@ -538,7 +548,45 @@ static void am_application_functions(Service *s, IpcReq *req, IpcResp *resp) {
         }
         break;
     }
-    case 20: OUT(uint64_t, 0) = 0; resp_size(resp, 8); break;  // EnsureSaveData
+    case 20: {  // EnsureSaveData(uid): make the native save directory really exist, then answer 0
+        uint8_t uid[16];
+        uint32_t r;
+
+        if (req->data == NULL || req->data_size < 16u) {  // the Uid has to be there in full
+            if (am_creator_log_allow(&g_am_ensure_bad_log))
+                LOG("[am] EnsureSaveData: short request (%u raw bytes), no Uid is read\n",
+                    (unsigned)req->data_size);
+            resp->result = R_INVALID_ADDRESS;
+            resp_size(resp, 4);
+            break;
+        }
+        if (req->na || req->nx || req->nb || req->nc || req->ncopy || req->nmove || req->ndomain_in) {
+            // EnsureSaveData takes the Uid raw and answers a plain integer: no buffer, handle or domain
+            // input.  Trailing raw padding is kept by the parser and is not a reason to refuse.
+            if (am_creator_log_allow(&g_am_ensure_bad_log))
+                LOG("[am] EnsureSaveData: unexpected descriptor or domain input (%u+%u+%u+%u buffers)\n",
+                    (unsigned)req->na, (unsigned)req->nx, (unsigned)req->nb, (unsigned)req->nc);
+            resp->result = R_INVALID_STATE;
+            resp_size(resp, 4);
+            break;
+        }
+        memcpy(uid, req->data, sizeof uid);  // checked copy, never an unaligned dereference
+        // The same directory fsp-srv cmd 51/53 mounts, through fs.c's shared identity/root helper.
+        r = rt_fs_ensure_local_save_data(uid);
+        if (r != 0) {  // a failed ensure is the real Result, never a zero out and never a swallowed AM error
+            if (am_creator_log_allow(&g_am_ensure_bad_log))
+                LOG("[am] EnsureSaveData: the native save directory failed (%08x)\n", r);
+            resp->result = r;
+            resp_size(resp, 4);
+            break;
+        }
+        if (am_creator_log_allow(&g_am_ensure_log))
+            LOG("[am] EnsureSaveData: ensured the native save directory; out 0 is the directory-backed "
+                "no-quota value, not measured free space and not a reservation\n");
+        OUT(uint64_t, 0) = 0;  // the 8-byte Out<long long>: 0, no additional quota required
+        resp_size(resp, 8);
+        break;
+    }
     case 21: {                                                  // GetDesiredLanguage
         char lang[8] = {0};
         if (snprintf(lang, sizeof lang, "%s", am_language()) < 0) lang[0] = '\0';
