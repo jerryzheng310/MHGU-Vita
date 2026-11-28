@@ -1,6 +1,6 @@
 # 原版启动主线交接：v243 之后
 
-## 当前进度（源码 `cbd1674`，v254 合并候选待设备验收）
+## 当前交付（源码 `cbd1674`，v254 合并候选待设备验收）
 
 - **原版黑屏尚未解决验收。** 最新候选为 `vpk-v13/MHGU-Vita-AOT-v254.vpk`，合并本轮五批服务整改，尚无运行反馈。上一版 v253 用户回报黑屏／崩溃；`evidence/v253-run-capture-v1/debug/aot.log` 确认软件键盘 false 分支已执行，随后在 `OpenPreselectedUser` 的 `0x24c2c70` 中止。不能再写“等待 v253 首跑”，也没有本次首帧／CG／标题菜单成功证据。
 - `47ec15f`：恢复单一本地用户的启动交接。AM `PopLaunchParameter(2)` 返回真实只读 `IStorage`／`IStorageAccessor`，0x88 字节参数内 UID 与 `acc:u0` 共用唯一 `g_user_id`；按原 SDK 校验 magic／version／UID，保留原 `account::Initialize` 和 `OpenPreselectedUser`。Read 为 cmd11、offset i64、输出缓冲、无固定输出；支持 B/C auto-select 空侧配对并检查边界。没有伪造 UserHandle 或跳过断言。
@@ -10,7 +10,8 @@
 - `cbd1674`：`set` 当前语言与 AM GetDesiredLanguage 共用真实 Vita `rt_settings_language`，保留原 12 映射和默认 en-US，不扩未证资源语言。MakeLanguageCode 仍按输入枚举转换；18 项协议列表改为一次 checked guest copy，保留合法短缓冲截断语义，非法描述符／地址明确失败。初次漏锁声明的 partial 已停并保留于 `settings-native-repair-before-v1`；另以 fresh GO 补齐后才编译提交。
 - 五批均由父会话完成 Vita 严格归档／生产链接／产物检查：435 个 ARM 对象，无强未定义符号，629 HLE／27 服务名称不变。当前生产 ELF：`build/native-title-v243/settings-native-v1/production/mhgugame-native.elf`，160,505,852 B，SHA-256 `0707556189d6db1de32274c3d00746de4c1df5d795510fa0a11e1b2b0a3ad1cc`。分批回执为 `evidence/preselected-user-*`、`account-offline-*`、`save-native-*`、`friend-native-*`、`settings-native-*`；Scene64 保留原文件，未重链。存档首轮无新授权二改 `rt.h` 的违规没有改判：当时实际源码、原报告和 session 保留在 `save-native-review-before-v1` 并标记拒绝；随后另以 fresh GO 收口 fs.c，经父审和构建才提交。
 - **合并候选 v254**：`build/native-title-v243/vpk-v13/MHGU-Vita-AOT-v254.vpk`，75,840,400 B，SHA-256 `91c42a4c4585344f873e890e5c91d66faaee94a2d9a96023957f391431fccf53`，APP_VER `01.11`／TITLE_ID `MHGU00071`。直接复制已检查 ELF，不复链；回执 `evidence/delivery-v254-{use-inspected-elf,velf,fself,sfo,vpk,verify}-v1` 核对 VPK CRC、SFO、eboot 字节身份。与 v253 相比只改四个已审 native C 和 `rt.h`，图形／影片／资源代码未变。资源 ZIP 与 v253 逐字节相同（`1be00371…`，75 成员），原部署无需重解；同目录 `pair-manifest.json` 如实保留 **NOT_READY／device_accepted:false** 和未支持项。未运行设备，不声称已过账号或首帧。
-- 用户要求继续将本游戏依赖的 Switch 服务适配到 Vita，不按单点崩溃发包。下一批只读核对 boot 已请求的 ISelfController 命令与 Vita 生命周期接缝；不把 void 策略设置与空对象假成功混为一谈。多角色槽仍由原游戏管理，不因此拆用户根目录；不支持的联网能力明确离线，不伪造令牌、通知或完成状态。图形仍为原生 GXM。
+- **v254 之后的后续源码** `c43216a`：原版主动调用 ISelfController cmd0 Exit 时，不再只记日志后返回成功，而是按只读基准 `self_controller` 的退出语义，校验无 descriptor／handle／domain 输入后调用现有 Vita `plat_exit(0)`。父完成 435 对象严格编译／生产链接，并反汇编确认 `am_self_controller → plat_exit`；629 HLE／27 服务名称不变。未发布 ELF 在 `build/native-title-v243/am-exit-native-v1/production/mhgugame-native.elf`（160,505,860 B，SHA-256 `274d650015ce6ec97f9cf3ec476149de3fd746636c6b0a16e6ba2d9cac4b6424`），回执 `evidence/am-exit-native-*`。**不包含在 v254，也不拿它配 v254 日志定位**；已交付 VPK／配套 ELF 和 Scene64 字节未变。
+- 用户要求继续将本游戏依赖的 Switch 服务适配到 Vita，不按单点崩溃发包。已核实 boot 的 ISelfController 六条为无输出策略登记，不是空对象返回错误；焦点／挂起的真实事件值与 native 消费端未证明，未加只存 flag 的假适配或未接线 wrapper。下一批只读核对有期限等待的时钟与错误语义，不把正常 hid 样式事件空等重新说成死锁或黑屏根因。多角色槽仍由原游戏管理，不因此拆用户根目录；不支持的联网能力明确离线，不伪造令牌、通知或完成状态。图形仍为原生 GXM。
 
 以下保留此前检查点与交付记录；其中“本轮／最新／未提交”等旧措辞以本节当前进度及后续运行记录为准。
 
