@@ -9,27 +9,30 @@
 状态、API 与逐条判据也写在 `src/aot/include/title_gui_present.h` 与 `src/aot/hle/title_gui_present.c`
 的头注释里；本文件是两者的来源说明与未证边界。
 
-## 原帧内顺序（同一次 `0xdbe66c` 调用）
+## 原帧内顺序（single／multi 的同一帧）
 
-一次原版 title 帧的 owner 是 `0xdc0874`（frame record begin，`0xdbe66c` 由它内部的 `0xdc0a74` 调用）。
-在该次 `0xdbe66c` 内部：
+`0xdc0874` 在 `0xdc0a74` 调用 `0xdbe66c`。此前 `0xdc0688` 把
+`renderer+0x1e` 复制到 `+0x1f`，决定本帧 single／multi；两条消费路径互斥：
 
-1. `0xdbe714 → 0xdbe9c8`：先消费原排序队列里的 GUI 命令（`renderer+0x33f4c` XOR `renderer+0x1f` 选槽，
-   `renderer+0x43bb10+slot*4` / `+0x43bb18+slot*4` 取队列首/项数），`0xdc0294` 从排序项 `+4` 取命令，
-   kind 0 走 `0xdc0420 → 0xdbee2c → 0xdc014c`，最终 `blx r7` 才是
-   `nvnCommandBufferDrawArrays`（LR `0xdc0150`）。GUI 消费发生在 present **之前**。
-2. `0xdbe7dc → 0xdc0524`：present 调度。`0xdc0524` 内 `0xdc0574..0xdc0584` 先读
-   `[renderer+0x3baf9]`，非零就跳到 `0xdc05d0`，整段 present 被跳过；为零才在 `0xdc0588..0xdc05cc`
-   走到 `0xdc05cc bl 0xa6a30c`（原版 `nvnQueuePresentTexture(queue=[owner+0x46f8],
-   window=owner+0x4740, index=[owner+0x46fc])`）。
-3. `0xdc0874` 末尾 `0xdc0bdc b 0xa6a28c`：present 之后才 acquire 下一帧的 window texture
-   （`0xa6a28c`，`sync=owner+0x4700`、`window=owner+0x4740`、`out=owner+0x46fc`）。
+1. single（`[renderer+0x1f]==0`）：main 在 `0xdbe714 → 0xdbe9c8` 消费，LR `0xdbe718`。
+   multi（非零）：`0xdc0688` signal `renderer+0x1c4`，worker entry `0xdbd7fc` 在
+   `0xdbd8d8 → 0xdbe9c8` 消费，LR `0xdbd8dc`；完成后 signal `renderer+0x1e0`。
+   main 此时不再消费，而在 `0xdbe7d8` 的 WaitEvent 返回后才进入 present。
+   install 核对新增 worker BL 原字 `0xeb00043a`，不是扩大到任意调用者。
+2. 两者均由同一 `0xdbe9c8` 按 `renderer+0x33f4c` XOR `renderer+0x1f` 选槽，
+   `renderer+0x43bb10+slot*4`／`+0x43bb18+slot*4` 取队列首／项数。kind 0 经
+   `0xdc0420 → 0xdbee2c → 0xdc014c blx r7` 调 DrawArrays，LR 恒为 `0xdc0150`。
+3. main 的 `0xdbe7dc → 0xdc0524` 调度 present。`[renderer+0x3baf9]!=0` 时跳过；否则
+   `0xdc05cc bl 0xa6a30c` 调原 `nvnQueuePresentTexture`，LR `0xdc05d0`，两模式共用。
+   该原调用返回后，唯一原生帧写者才在 main 上 begin → GUI/glyph 队列 → 可选 movie → end，
+   再按真实 GPU quiescence 调一次 `frame_done`／`drop`。
+4. `0xdc0874` 最后 `0xdc0bdc b 0xa6a28c` acquire 下一帧；
+   `sync=owner+0x4700`、`window=owner+0x4740`、`out=owner+0x46fc` 不变。
 
-也就是说，同一个原帧内：**GUI 消费先（`0xdbe714`/`0xdbe9c8`），present 后（`0xdbe7dc → 0xdc0524 →
-0xdc05cc`），acquire 最后（`0xdc0bdc → 0xa6a28c`）**。本模块的调用方（未来的 installer + 原生
-frame 调用者）必须在这个顺序下工作：issue 只会在 `0xdbe9c8` 的同步借用期到达，
-`title_frame_begin` 由调用方更早开始，`title_frame_end` 在 present 之后、下一次 acquire 之前结束，
-随后调用一次 `title_gui_present_frame_done`/`drop`。
+CPU issue 的复制／lease 先于原生 `title_frame_begin`；multi 通过原 completion event 交接，不让
+worker 发 GPU 命令，也不把两个线程的并发录制按到达顺序拼帧。`cfc7fa3` 修的是这条合法路径的
+条件性缺口；本次实际 multi 开关值及 v254 黑屏原因仍未由运行日志证明。
+新接缝构建核验：`build/native-title-v243/evidence/render-worker-handoff-inspect-v1/`，未发新包。
 
 证据：`build/native-title-v243/evidence/title-gui-frame-order-parent-verify-v1/stdout.bin`
 （`0xdbe710..0xdbe7f0`、`0xdc0a68..0xdc0a80`、`0xdc0bd0..0xdc0be0`），
@@ -45,18 +48,20 @@ issue 在 lease 处被拒 → GUI 队列空 → `tmp_present_after_original()` �
 返回 → 唯一会调 `title_frame_init()` 的点永远走不到 → GXM 永不初始化。修法是把「准备帧后端」
 做成 issue 侧的一个显式步骤，owner 仍是唯一帧写者：
 
-1. `title_movie_present_install()` 成功后调用
-   `title_gui_present_set_frame_prepare(title_movie_present_prepare_frame)`（`boot.c` 先 install movie
-   present、后 `title_gui_capture_install`，所以第一条 issue 到达前 owner 一定已注册）。
-2. `tgp_open_frame()` 在一帧的第一条 issue 打开该帧时调用该回调一次，位置在**任何 lease 之前**；
-   返回 false 或回调为 `NULL` 都让该帧**不打开**：不入队、不 lease、按
-   `TGP_REFUSE_FRAME_PREPARE` 独立计数并限频 LOG，`title_gui_present_pending()` 也不会为真
-   （诚实 fail-closed，不回退、不放宽）。
-3. `title_movie_present_prepare_frame()` 在 `g_tmp_lock` 下走一次性 `tmp_prepare_frame_locked()` →
-   `tmp_title_frame_start()` → `title_frame_init()`（已 ready 直接 true；已 blocked 或一次性尝试已用掉则 false，**不重试**），
-   **不分配 staging、不 begin/end、不碰 scanout**，失败原因进 `tmp_frame_failf` 的 LOG（真实
-   `title_frame` status/native rc）。因此 boot 期仍不初始化 GXM，显示写者也仍只有一个。
-4. per-frame prepared 标志随 `tgp_reset_frame()` 清零，下一帧再问一次；owner 自己不重试。
+1. `boot.c` 在原 guest 启动前成功 install movie present 并注册
+   `title_gui_present_set_frame_prepare(title_movie_present_prepare_frame)`，然后安装 capture。
+2. 正常原启动在 main 的 renderer ctor 内调用 `nv::InitializeGraphics`，早于 worker 创建／启动。
+   `vi.c` 先核实 present owner 已 install，再调同一 public prepare 接口；不用未配置的 CSC 初始化。
+   这使首条 worker issue 到来前 GXM 已由 main 准备，不靠丢首帧来完成线程交接。
+3. `tgp_open_frame()` 在第一条 issue 的**任何 lease 之前**仍调回调。正常路径是 ready 查询；
+   返回 false 或回调缺失时，该帧不打开、不入队、不 lease，以 `TGP_REFUSE_FRAME_PREPARE` 计数。
+4. prepare 在 `g_tmp_lock` 下共用一次性 `tmp_prepare_frame_locked()` → `title_frame_init()`；
+   **不分配 staging、不 begin/end、不碰 scanout**。已 ready 可跨线程查询；首次失败保留真实 rc、
+   不重试。真正完成 init 的 pthread 只记录一次，后续实际 GPU 调用只允许该线程；异线程 present
+   不碰 GPU、不漂移 owner，拒绝原因有界记录，quiescence 仍只据未完成 GPU 工作判断。
+5. per-frame prepared 随 `tgp_reset_frame()` 清零，但进程期 GXM owner 不重新初始化或重绑。
+   没有 GUI 的 movie 路径仍共用同一准备接口；YUV staging 继续独立按需分配。
+   native bootstrap 不提前抢显示，正常 init 由原 guest 自己的 graphics 请求触发。
 
 ## staging 与帧初始化解耦
 
@@ -70,12 +75,13 @@ staging CDRAM）。`tmp_present_after_original()` 先确保帧后端 ready（own
 
 ## 每帧时序与线程前提
 
-唯一帧写者 `title_movie_present.c` 的 `tmp_present_after_original()` 必须按顺序（帧后端的
-`title_frame_init` 已由上面第 1..3 步在首条 issue 或首个 movie pending 处完成，本序列不再启动
-GXM，只做 pending 判定、staging、begin/draw/end）：
+原 issue 先在一个 CPU producer 上完成复制／lease；multi 时 main 必须先等原 worker completion，
+single 时自然串行。随后唯一帧写者 `title_movie_present.c` 的 `tmp_present_after_original()`
+在原 Present 返回后进入下列 GPU 阶段。正常 GXM 初始化已由原 `nv::InitializeGraphics` 在 main
+完成；必要的 movie staging 独立分配，不让 producer worker begin/end：
 
 1. `title_frame_begin()`（本模块从不调用 `title_frame_begin/end`，也不碰 `SetFrameBuf`）；
-2. 若 `title_gui_present_pending()`，在**同一线程**调用 `title_gui_present_draw_queued()`，返回值就是
+2. 若 `title_gui_present_pending()`，在**同一 GPU 呈现线程**调用 `title_gui_present_draw_queued()`，返回值就是
    实际发出的 draw 数；`title_gui_present_draw_failed()` 为真时该 scene 已被 `title_frame` 关闭，
    不得再发 movie draw、也不得再调 `title_frame_end`；
 3. 若该帧还有 movie pending，再 `title_frame_draw_yuv(...)`（GUI 先、movie 后）；
@@ -85,10 +91,10 @@ GXM，只做 pending 判定、staging、begin/draw/end）：
    （不得把 lease 当成已 quiesce）。
 6. 同一帧同时出现 GUI 与 movie 属于预期外：记一条限频 LOG 后仍按上述顺序画。
 
-第一次 issue 打开下一帧（打开前先跑上面第 2 步的 prepare，被拒就不打开该帧）。`draw_queued`
-不在入队线程 → 整帧 drop（一条都不画）；`draw_queued` 之后未被
-发出的队列条目在 `frame_done` 时丢弃，绝不带到下一帧。队列上限 64 条 accepted draw；溢出即标记本帧
-degraded 并 drop 全部（不画半帧）。
+第一次 issue 经 prepare 打开下一帧，并记录本帧的唯一 CPU producer。GPU emitter 由首次非降级、
+非空的合格 emit 尝试绑定，frame_done／drop／reset 都不重绑；producer 与 emitter 可以因合法
+worker→main 交接而不同。同帧第二 producer 或不同于已绑定 emitter 的绘制线程仍整帧拒绝。
+`draw_queued` 后未发出的条目在 `frame_done` 丢弃，不带入下一帧；队列上限仍为 64，溢出不画半帧。
 
 ## 帧身份（`queue_begin`）与陈旧队列
 
@@ -143,8 +149,8 @@ degraded 并 drop 全部（不画半帧）。
    bits 21..28 索引（`0xdc0134/0xdc0138`，`0xdbee4c/0xdbee50` 同构），`0xdbea14 mov r7,#1` 给出 index 1
    的值，因此 LUT 已证值集是 `{0,1,3,4,5,10,11,12,13,7}`；其中能由 4 顶点 first=0 画出 quad 的是 5/7，
    6 是 NVN 枚举里的 TRIANGLE_FAN，三者一起作为白名单（实际运行 mode 值尚未由设备日志证实）。
-10. 线程/队列：记录入队线程；`draw_queued` 必须在同一线程，否则整帧 drop。队列上限 64；溢出即
-    degraded 并 drop 全部（不画半帧）。
+10. 线程／队列：同帧只允许一个 CPU producer，进程期只允许一个 GPU emitter。合法 worker→main
+    交接须在原 completion 之后；同帧第二 producer／异 emitter 拒绝。上限 64，溢出不画半帧。
 
 uniform 直接用 `tex` 的 matrix/world/proj/inv_size/uv_rect/scale/ambient 与 `uv_mode` 填
 `TitleFrameGui2DUniforms`，不做任何 CPU 端变换或 Y 翻转（`title_frame` 的 GXP 只翻一次）。除
@@ -155,7 +161,7 @@ uniform 直接用 `tex` 的 matrix/world/proj/inv_size/uv_rect/scale/ambient 与
 
 - 单条 quad 不满足 1..10 中任何一条 → **只跳过该 draw**，`title_gui_present_last_error()` 给出可读原因，
   每个原因有自己的计数器；同一帧其它合格的 quad 仍可被画出。
-- 队列溢出（>64 条 accepted）或 issue/draw_queued 跨线程 → 整帧 degraded 并 drop 全部，不画半帧。
+- 队列溢出（>64 条 accepted）、同帧第二 producer 或已绑定 emitter 被异线程调用 → 整帧 degraded／拒绝；合法 producer→emitter 交接不再被当作错误。
 - `queue_begin` 变化时：未绘制的整帧被 drop（`gpu_quiesced=true`，从未提交 GPU 工作）；已绘制未
   `frame_done` 的帧只拒新 issue（旧 lease 不提前释放）。两者都有可读原因与独立计数。
 - 一帧打开时的 frame prepare owner 被拒或未注册 → **整帧不打开**（`TGP_REFUSE_FRAME_PREPARE`，独立
@@ -170,10 +176,9 @@ uniform 直接用 `tex` 的 matrix/world/proj/inv_size/uv_rect/scale/ambient 与
 第 7 条映射出的 min/mag/U/V 只在**绘制前**写到 `title_texture_binding_acquire` 返回的
 `SceGxmTexture` 上（`sceGxmTextureSetMinFilter/SetMagFilter/SetMipFilter/SetUAddrMode/SetVAddrMode`）。
 这之所以合法，
-只因为 binding 的契约是**每个 texture entry 每 native 帧最多一个 lease**，且本模块由单一 frame-owner
-线程调用：它同一时刻对同一 entry 只持有一个 lease，其它帧/线程看不到这个 descriptor，每次写入都紧接在
-消费它的 draw 之前。任何第二个持有者、第二个线程或跨帧 lease 都让这个前提失效，此时 descriptor 必须按
-const 处理，本模块不得使用。
+只因为 binding 的契约是**每个 texture entry 每 native 帧最多一个 lease**，本模块始终是唯一持有者。
+CPU producer 先完成并交接，五个 sampler setter 只在唯一 GPU emitter 上、紧接相应 draw 前执行，
+不与 producer 并发写描述符。第二持有者、第二 emitter 或跨帧 lease 会破坏前提，不能借删除检查放行。
 
 ## 仍未证 / 不覆盖的事项
 
@@ -181,8 +186,8 @@ const 处理，本模块不得使用。
   `title_gui_capture_install(NULL, title_gui_present_issue_sink, NULL)`；安装失败只 LOG NOTREADY，
   不 abort、不伪造成功，原启动与既有步骤顺序不变。安装成功也不代表本模块已经画过任何一帧。
 - **无实机证据、未验像素**：没有设备、视觉或原流程验收；不声称画面发布、present 成功或设备接受。
-- **纯 GUI 帧不分配 staging**：`title_frame_init` 懒执行且只执行一次，入口是首条 GUI issue 的
-  prepare 步骤（`title_movie_present_prepare_frame`）或无 GUI issue 时的 movie pending；movie YUV
+- **纯 GUI 帧不分配 staging**：`title_frame_init` 只执行一次，正常入口是原 `nv::InitializeGraphics`
+  在 main 调现有 prepare 接口；issue 继续保证 ready，movie-only 路径仍可共用该准备接口。movie YUV
   staging CDRAM 块是**独立的一次性分配**，只在该帧真的有 movie snapshot 时进行，纯 GUI 帧不付这份
   CDRAM，GUI 先初始化帧也不影响后续首个 movie 帧拿到自己的分配。两者各自失败即 blocked，都不重试。
 - **GXP 首次 enable 的失败语义**：GUI 首次需要时只调一次
@@ -195,8 +200,8 @@ const 处理，本模块不得使用。
   整单元 fail-closed，保留 owner。若 GUI 队列 pending 但 `draw_queued` 一条都没发出（例如所有 sampler
   setter 都被 GXM 拒），`title_frame_end` 会因“0 draw”拒绝该帧，同样进入 fail-closed。
 - **非整屏 scissor 不支持**：只有等于整张 RT 的 scissor 才接受，其它一律拒绝，不近似。
-- **glyph/font、Polygon/Blend/Dev/3D、movie 路径都不覆盖**；只覆盖四个已审 GUI Texture 2D variant 的
-  单 quad（first=0、count=4）。
+- 本页的 2D 判据只描述四个已审 Texture 2D variant（first=0、count=4），不解释其它 3D／遮罩程序。
+  模块后续的 glyph 同队列路径已编入，仅限 SPK 547／6240，数学与边界见 `title-spk-key.md`；仍未实机。
 - **present 被跳过时本模块不发布**：原版 `0xdc0524` 在 `[renderer+0x3baf9]!=0` 时跳过 present
   （`0xdc0574..0xdc0584`），present wrapper `0xa6a30c` 不会被调用，因此本模块的绘制入口根本不会运行；
   该帧的 GUI 队列保持“未绘制”，在下一次不同 `queue_begin` 的 issue 到来时按帧身份规则整帧 drop
@@ -209,7 +214,7 @@ const 处理，本模块不得使用。
   bits 21..28 实际取值未在本层读取，设备日志也未证实实际运行的 mode 值，因此 5/6/7 是三元素白名单
   （都能由 4 顶点 first=0 表达为 quad），不是“已观测到本次 GUI 就是这个值”。
 
-B2 只改 `src/aot/runtime/boot.c`（安装）、`src/aot/hle/title_movie_present.c`（唯一帧写者的懒初始化
+历史 B2 接线只改 `src/aot/runtime/boot.c`（安装）、`src/aot/hle/title_movie_present.c`（唯一帧写者的懒初始化
 与绘制顺序）、`src/aot/hle/title_gui_present.c`/`.h`（帧身份、`draw_failed`）、`tools/vita/gen_game.py`
 （`title_gui_2d_gxp.h` 进 RUNTIME_HEADERS）与本文件；`title_frame.*`、`nvn.c`、`title_gui_capture.*`、
 `title_texture_binding.*` 的行为不变，也没有第二个显示写者。
