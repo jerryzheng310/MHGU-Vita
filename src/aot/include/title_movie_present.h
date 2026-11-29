@@ -67,7 +67,12 @@
  *   because the original nvn present in this build is a null backend that
  *   displays nothing; afterwards title_frame refuses any other front writer.
  *   This file never calls SetFrameBuf, creates no second display queue, no
- *   sync object and no plate.
+ *   sync object and no plate.  Every title_frame call of this unit -- a program
+ *   pair enable, the staging copy, begin, draw and end -- stays on the single
+ *   pthread that really ran that one init; that thread is recorded once and is
+ *   never rebound, so a present running on another pthread touches no GPU, drops
+ *   its frame on the ordinary path with an honest quiescence claim, and retains
+ *   every acquired owner.
  *
  *   The snapshot's vertex_xyuv is the original quad, in the original order
  *   TL, BL, TR, BR.  The backend emits the fixed triangle-list indices
@@ -125,10 +130,15 @@ bool title_movie_present_install(const float csc[3][4]);
 bool title_movie_present_installed(void);
 
 /* Frame prepare owner for the GUI issue sink (see
- * title_gui_present_set_frame_prepare).  It removes the cold-start dependency
- * in which the first GUI issue could only lease a texture after the CG present
- * had started GXM: this unit is still the only frame owner and the only GXM
- * starter, and GXM still never starts during boot.
+ * title_gui_present_set_frame_prepare) and, in a real boot, the early graphics
+ * seam: hle/vi.c calls exactly this public helper from the nv::InitializeGraphics
+ * HLE, which the guest reaches on its main thread inside its first ctor, before
+ * it creates and starts the render worker.  It is therefore both the early init
+ * call and the issue-time readiness guarantee: the worker's first GUI issue only
+ * reads an already-ready backend instead of starting GXM on a non-GPU thread,
+ * and no first GUI frame is lost to obtain that order.  This unit is still the
+ * only frame owner and the only GXM starter, and nothing starts during the
+ * native boot phase before the guest asks for its graphics driver.
  *
  * It performs the one lazy title_frame_init (never staging, never
  * title_frame_begin/end, never a scanout claim) under this unit's own lock.
@@ -137,7 +147,12 @@ bool title_movie_present_installed(void);
  * owner stays fail-closed).  The reason is in title_movie_present_last_error()
  * only for the install path; a lazy failure is logged with the real
  * title_frame status/native rc.  Calling it after a successful start is a no-op
- * that returns true. */
+ * that returns true on any pthread: it is a query, and it neither takes nor
+ * moves the GPU-owner role, which only the thread that really ran the init
+ * holds.  It must be called after a successful title_movie_present_install():
+ * without a configured CSC policy no renderer may be started, and an
+ * install-less caller is expected to check title_movie_present_installed()
+ * first and say so with a bounded log. */
 bool title_movie_present_prepare_frame(void);
 
 /* Static install diagnostic: the reason of the last failed install, or

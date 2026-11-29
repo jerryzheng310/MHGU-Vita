@@ -42,12 +42,14 @@
  * LEASE-DESCRIPTOR WRITE PREMISE.  The sampler writes below modify the
  * descriptor returned by title_texture_binding_acquire().  That is only legal
  * because the binding grants exactly one lease per texture entry per native
- * frame and this unit is called by a single frame-owner thread: at any moment
- * this unit holds at most one lease per entry, no other frame or thread can
- * see that descriptor, and every write happens immediately before the draw
- * that consumes it.  If that premise is broken (a second holder, a second
- * thread, a cross-frame lease) the descriptor must be treated as const and
- * this module must not be used.
+ * frame and this unit is its only holder, on one bound GPU emitter thread (see
+ * FRAME / THREAD LIFECYCLE): at any moment this unit holds at most one lease
+ * per entry, no other frame or thread can see that descriptor, and every write
+ * happens on that emit thread immediately before the draw that consumes it.
+ * The queue's CPU producer may be another pthread; the sampler writes belong
+ * to the emit side, never to the producer side.  If that premise is broken (a
+ * second holder, a second emit thread, a cross-frame lease) the descriptor must
+ * be treated as const and this module must not be used.
  *
  * FRAME IDENTITY AND STALE QUEUES.  TitleGuiIssue.queue_begin is the original
  * frame's sorted-queue base.  The first issue of a frame records it.  If an
@@ -71,20 +73,55 @@
  * queue would stay empty forever.  A refused or missing callback refuses the
  * whole frame with its own counter and a rate-limited log: nothing is enqueued,
  * no lease is taken, and the frame never opens (honest fail-closed, no
- * fallback).  The callback runs on the issue/frame-owner thread and must not
- * begin or end a frame.
+ * fallback).  The callback runs on the issue/producer thread and must not begin
+ * or end a frame.  It is a readiness query, not a GPU hand: in a real boot the
+ * backend is already prepared earlier, on the guest main thread, by
+ * nv::InitializeGraphics through title_movie_present_prepare_frame (hle/vi.c),
+ * so a producer that is not the GPU thread simply reads "ready" and is never
+ * refused for that reason.
  *
- * FRAME / THREAD LIFECYCLE.  The caller must:
- *   1. title_frame_begin();
- *   2. let the original frame reach this unit's issue sink (same thread);
- *   3. if title_gui_present_pending(), call title_gui_present_draw_queued()
- *      on that same thread and use its return as the issued-draw count;
- *   4. title_frame_end();
- *   5. call title_gui_present_frame_done(gpu_quiesced) or
- *      title_gui_present_drop(gpu_quiesced) exactly once for that frame.
- * The first issue after step 5 opens the next frame.  draw_queued on a thread
- * other than the enqueue thread drops the whole frame (nothing is drawn) and
- * the queue is never carried into the next frame.  A queue overflow (more
+ * FRAME / THREAD LIFECYCLE.  The order below is the real one, and it is not
+ * "GPU first": the preparation interfaces only initialize resources, the whole
+ * CPU side of a frame completes on its producer before this unit's GPU work, and
+ * every title_frame GPU call -- title_frame_begin() included -- stays on the GPU
+ * owner/emitter thread, never on a producer worker.  The caller must:
+ *   1. prepare ahead of any frame: initialize the frame backend and enable the
+ *      program pairs once (in a real boot nv::InitializeGraphics already
+ *      prepared title_frame/GXM on the guest main thread before the render
+ *      worker existed, and the single frame writer enables each program pair on
+ *      the GPU thread); a producer that is not the GPU thread only reads
+ *      readiness there;
+ *   2. let the original frame reach this unit's issue sink: every CPU capture,
+ *      lease and copy of that frame completes there, and every issue of one
+ *      frame must arrive on one producer pthread (the thread that opened it);
+ *   3. hand that produced frame to the GPU thread in the original order: the
+ *      renderer-multi path does it through the worker's own completion event and
+ *      the main thread's own wait (see the producer/emitter discussion below),
+ *      and the single-producer path is serial by construction, so the emitting
+ *      thread never reads a half-filled queue;
+ *   4. title_frame_begin(), on that GPU owner/emitter thread only;
+ *   5. if title_gui_present_pending(), call title_gui_present_draw_queued()
+ *      on the bound GPU emitter thread and use its return as the issued-draw
+ *      count;
+ *   6. title_frame_end();
+ *   7. call title_gui_present_frame_done(gpu_quiesced) or
+ *      title_gui_present_drop(gpu_quiesced) exactly once for that frame, with
+ *      gpu_quiesced taken from the writer's real GPU quiescence.
+ * The first issue after step 7 opens the next frame.  Producer and emitter are
+ * two roles: the producer is per frame (every issue of one queue, one thread),
+ * the emitter is process-wide and is bound by the first eligible nonempty emit
+ * attempt -- a draw_queued() on a non-degraded frame that really has accepted
+ * draws -- never by a discarded or degraded one, and a later sampler refusal or
+ * skipped quad does not undo that binding.  They may legitimately differ -- in
+ * the original
+ * renderer-multi path the render worker produces the queue (consumer LR
+ * 0xdbd8dc) and the main scheduler thread emits it at the original present,
+ * after that worker's own completion event, which is the original SDK's own
+ * release/acquire -- but two threads never append to one queue, and an issue
+ * from a second producer or a draw_queued from a thread other than the bound
+ * emitter drops the whole frame (nothing is drawn).  frame_done/drop never
+ * rebind the emitter, so the GPU emit owner cannot drift, and the queue is
+ * never carried into the next frame.  A queue overflow (more
  * than TITLE_GUI_PRESENT_MAX_DRAWS accepted draws) degrades the frame and
  * drops it entirely; a frame is never half-drawn.  When draw_queued stops on a
  * real title_frame_draw_gui_2d refusal the caller MUST NOT issue its own draw
@@ -95,8 +132,9 @@
  * REJECTION SEMANTICS.  Every refused quad is skipped on its own (the rest of
  * the frame may still be drawn) with a readable reason retained by
  * title_gui_present_last_error() and counted.  Four cases drop the whole
- * frame instead: a queue overflow, an issue from another thread, a
- * draw_queued call from another thread, and a title_frame_draw_gui_2d refusal
+ * frame instead: a queue overflow, an issue from another producer thread, a
+ * draw_queued call on a thread other than the bound emitter, and a
+ * title_frame_draw_gui_2d refusal
  * (title_frame has already closed that scene, so no further draw is issued).
  * Accepted-but-never-issued queue entries are discarded, never replayed.
  *

@@ -29,9 +29,14 @@
  * is read only when the original DTI entry+4 bit 0x4 requests it; a failed requested read
  * rejects the snapshot.  No colour, blend or UV-shader value is derived.
  *
- * Consumption.  0xdbe9c8 is scoped only for the main consumer LR 0xdbe718; r0 is the
- * renderer and [renderer+0x94] is its original command buffer.  The scope is TLS and bounded
- * to four nested calls, and a nested call never falls back to a parent scope.  At that LR the
+ * Consumption.  0xdbe9c8 is scoped for exactly two reviewed return addresses: the scheduler
+ * consumer LR 0xdbe718 (f_dbe66c, the single-renderer path) and the render-worker consumer LR
+ * 0xdbd8dc (worker entry 0xdbd7fc, the renderer-multi path; its BL 0xdbe9c8 sits at 0xdbd8d8
+ * and its original word is verified at install).  A static scan of the whole main text segment
+ * finds BL 0xdbe9c8 at those two sites and nowhere else, so the accepted set stays closed and
+ * no arbitrary caller can open a scope.  r0 is the renderer and [renderer+0x94] is its original
+ * command buffer at either site.  The scope is TLS and bounded
+ * to four nested calls, and a nested call never falls back to a parent scope.  At either LR the
  * original one-frame queue interval is read as the original does at dbea08..dbea4c:
  * slot = (u32 [renderer+0x33f4c]) ^ (u8 [renderer+0x1f]) and only 0/1 is accepted; queue
  * base = [renderer+0x43bb10+slot*4]; item count = [renderer+0x43bb18+slot*4]; queue end =
@@ -97,6 +102,9 @@
 #define TGC_LR_SCOPE 0xC4FE48u
 #define TGC_LR_SUBMIT 0xC50238u
 #define TGC_LR_CONSUMER 0xDBE718u
+/* The render worker's consumer call: BL 0xdbe9c8 at 0xdbd8d8, inside worker entry 0xdbd7fc,
+ * returns to 0xdbd8dc.  It is the second and last reviewed consumer site. */
+#define TGC_LR_CONSUMER_WORKER 0xDBD8DCu
 
 /* Original renderer queue selection and tables read in the 0xdbe9c8 scope at
  * 0xdbea08..0xdbea4c.  Slot is the xor of the u32 word and the u8 byte; only 0/1 are
@@ -168,12 +176,16 @@ static const uint32_t t_iagui_attrib_words[TITLE_GUI_ATTRIB_COUNT] = {
 
 /* Exact instruction words checked before any hook is installed.  These are the original BLs
  * into the three entries plus the original BLX r7 at 0xdc014c; the two entry words are the
- * already-reviewed consecutive prologues. */
+ * already-reviewed consecutive prologues.  TGC_WORD_BL_CONSUMER_WORKER is the original word at
+ * 0xdbd8d8, the render worker's call of 0xdbe9c8: 0xeb00043a decodes to BL with target
+ * 0xdbd8d8 + 8 + 0x43a*4 = 0xdbe9c8, so its return address is exactly the accepted
+ * TGC_LR_CONSUMER_WORKER. */
 #define TGC_WORD_BL_SCOPE 0xEB00001Au       /* 0xc4fe44 bl 0xc4feb4 */
 #define TGC_WORD_SCOPE_ENTRY 0xE92D4FF0u    /* 0xc4feb4 push {r4-r11,lr} */
 #define TGC_WORD_BL_SUBMIT 0xEBFBBB6Eu      /* 0xc50234 bl 0xb3eff4 */
 #define TGC_WORD_SUBMIT_ENTRY 0xE92D4070u   /* 0xb3eff4 push {r4,r5,r6,lr} */
 #define TGC_WORD_BL_CONSUMER 0xEB0000ABu    /* 0xdbe714 bl 0xdbe9c8 */
+#define TGC_WORD_BL_CONSUMER_WORKER 0xEB00043Au /* 0xdbd8d8 bl 0xdbe9c8 (render worker) */
 #define TGC_WORD_CONSUMER_ENTRY 0xE92D4FF0u /* 0xdbe9c8 push {r4-r11,lr} */
 #define TGC_WORD_DRAW_BLX_R7 0xE12FFF37u    /* 0xdc014c blx r7 */
 
@@ -489,7 +501,11 @@ static void tgc_consumer_detour(Cpu *c) {
         s->cmd_buffer = 0u;
         s->queue_begin = 0u;
         s->queue_end = 0u;
-        if (c->r[14] == TGC_LR_CONSUMER && s->renderer != 0u) {
+        /* Exactly the two reviewed sites: the scheduler consumer returns to 0xdbe718 and the
+         * render worker to 0xdbd8dc.  Every other caller keeps an invalid scope, exactly as
+         * before, and no address, queue field or borrowed pointer is interpreted differently. */
+        if ((c->r[14] == TGC_LR_CONSUMER || c->r[14] == TGC_LR_CONSUMER_WORKER) &&
+            s->renderer != 0u) {
             /* The original loads the same field into r8 at 0xdbe9e8 and passes it as r0 to
              * the draw call; a missing buffer cannot represent the original call. */
             if (tgc_rd32(s->renderer, 0x94u, &cmdbuf) && cmdbuf != 0u &&
@@ -572,6 +588,7 @@ static bool tgc_preflight(void) {
     if (!tgc_word_is(0xC50234u, TGC_WORD_BL_SUBMIT)) return false;
     if (!tgc_word_is(0xB3EFF4u, TGC_WORD_SUBMIT_ENTRY)) return false;
     if (!tgc_word_is(0xDBE714u, TGC_WORD_BL_CONSUMER)) return false;
+    if (!tgc_word_is(0xDBD8D8u, TGC_WORD_BL_CONSUMER_WORKER)) return false;
     if (!tgc_word_is(0xDBE9C8u, TGC_WORD_CONSUMER_ENTRY)) return false;
     if (!tgc_word_is(0xDC014Cu, TGC_WORD_DRAW_BLX_R7)) return false;
     return true;

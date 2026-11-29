@@ -10,7 +10,9 @@
  * replacing the whole nv graphics-driver bootstrap with no-ops and answering the vi surface with
  * fake objects, so the title's display path proceeds without any nvdrv connection.  The nvn layer
  * above it is already replaced in nvn.c; the GXM renderer is a different layer that owns its own
- * context.  Recorded honestly: no nv allocator callback runs, the display is one fixed "Default"
+ * context, and nv::InitializeGraphics is where that context is asked for (see nv_prepare_gxm),
+ * because the guest reaches it on its main thread before the render worker exists.  Recorded
+ * honestly: no nv allocator callback runs, the display is one fixed "Default"
  * display, and the native-window token is an opaque HLE-owned object.
  */
 #include <pthread.h>
@@ -20,6 +22,7 @@
 #include "kernel.h"
 #include "platform.h"
 #include "rt.h"
+#include "title_movie_present.h"
 
 /* HLE-owned guest data page for the fake Display/Layer/NativeWindow objects: movie.c maps the
  * first page of this region for the same purpose, so this file owns the next page. */
@@ -82,7 +85,53 @@ static void *vi_vsync_thread(void *arg)
     return NULL;
 }
 
-HLE_FUNC("_ZN2nv18InitializeGraphicsEPvj", nv_initialize_graphics) { (void)c; }
+/* The original graphics-driver bootstrap point.  The guest reaches
+ * nv::InitializeGraphics (f_dbca50 -> f_a69738 -> here) on its main thread, inside the first
+ * ctor, before it creates and starts the render worker that later issues the GUI draws.  Vita
+ * GXM is a different layer, but it must exist before that worker's first issue, so this is
+ * where the port asks the one existing title_frame/GXM owner for its single lazy start, through
+ * title_movie_present's public prepare interface -- the same interface the GUI issue sink uses
+ * as its frame prepare owner.  Reusing that owner is why no second GXM context, no second
+ * scheduler hook and no dropped first GUI frame are needed: the first worker issue only reads
+ * "already ready".  Nothing here touches the guest 8 MB NVN arena, binds a guest pointer as a
+ * Vita UID, or replaces the NVN allocator behaviour.
+ *
+ * Bounded by construction: the owner's start is one-attempt and never retried, and this file
+ * logs at most one line about it, through the same in-process LOG as everywhere above.  A
+ * refused install is skipped rather than answered: without a configured CSC policy this unit
+ * must not start a renderer at all.  Neither outcome writes a guest Result or changes a
+ * register: the HLE answer stays the original no-op, so the CPU cannot observe this call. */
+static bool g_nv_gxm_logged;
+
+static void nv_prepare_gxm(void)
+{
+    if (!title_movie_present_installed()) {
+        if (!g_nv_gxm_logged) {
+            g_nv_gxm_logged = true;
+            LOG("[vi] nv::InitializeGraphics: title_movie_present is not installed, so no "
+                "title_frame/GXM start was attempted here (no CSC policy configured)\n");
+        }
+        return;
+    }
+    if (title_movie_present_prepare_frame()) {
+        if (!g_nv_gxm_logged) {
+            g_nv_gxm_logged = true;
+            LOG("[vi] nv::InitializeGraphics prepared the single Vita GXM renderer on the "
+                "guest main thread, before the render worker exists\n");
+        }
+        return;
+    }
+    if (!g_nv_gxm_logged) {
+        g_nv_gxm_logged = true;
+        LOG("[vi] nv::InitializeGraphics: title_movie_present_prepare_frame refused; the real "
+            "title_frame status/native rc is in that unit's own log, and nothing retries\n");
+    }
+}
+
+HLE_FUNC("_ZN2nv18InitializeGraphicsEPvj", nv_initialize_graphics) {
+    (void)c; /* no Result, no register write: the original no-op answer stands */
+    nv_prepare_gxm();
+}
 HLE_FUNC("_ZN2nv16FinalizeGraphicsEv", nv_finalize_graphics) { (void)c; }
 HLE_FUNC("_ZN2nv20SetGraphicsAllocatorEPFPvjjS0_EPFvS0_S0_EPFS0_S0_jS0_ES0_", nv_set_allocator) { (void)c; }
 HLE_FUNC("_ZN2nv28SetGraphicsDevtoolsAllocatorEPFPvjjS0_EPFvS0_S0_EPFS0_S0_jS0_ES0_",

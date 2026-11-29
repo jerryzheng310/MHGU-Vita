@@ -84,8 +84,25 @@
  *     a device log, so 5/6/7 are a whitelist (not an inference) and every
  *     other mode word is refused.  Evidence:
  *     build/native-title-v243/evidence/title-gui-original-draw-topology-v1.
- * 10. Thread/queue: the enqueue thread is recorded; draw_queued must run on
- *     that thread or the whole frame is dropped.  At most
+ * 10. Thread/queue, two separate roles.
+ *     PRODUCER (per frame): the enqueue thread is recorded when the frame
+ *     opens and every later issue of that frame must arrive on that same
+ *     thread, or the frame is degraded.  Two threads never append to one
+ *     queue and a frame is never assembled across queues.
+ *     EMITTER (process lifetime): the GPU emit thread is bound by the first
+ *     eligible nonempty emit attempt -- the first draw_queued() on a
+ *     non-degraded frame that has accepted draws to emit, never by a discarded
+ *     or degraded one -- and every later emit must use that thread or the whole
+ *     frame is refused with TGP_REFUSE_THREAD.  The binding records the attempt,
+ *     not a success: a later sampler refusal or a skipped quad inside that same
+ *     emit leaves the emitter bound.
+ *     The emitter is deliberately NOT required to be the producer: in the
+ *     original renderer-multi path the queue is produced by the render worker
+ *     (consumer LR 0xdbd8dc) and emitted by the main scheduler thread at the
+ *     original present, only after the worker's own completion event; that
+ *     release/acquire is the original SDK's own synchronization, so no extra
+ *     native lock is added for the handoff.  frame_done/drop/reset never
+ *     rebind the emitter, so the GPU emit owner cannot drift.  At most
  *     TITLE_GUI_PRESENT_MAX_DRAWS (64) accepted draws per frame; an overflow
  *     degrades the frame and drops every queued draw (no half frame).
  *
@@ -96,11 +113,14 @@
  * LEASE-DESCRIPTOR WRITE PREMISE.  The five sampler setters mutate the
  * SceGxmTexture returned by title_texture_binding_acquire().  That descriptor
  * is writable here only because the binding allows one lease per entry per
- * native frame and this unit runs on the single frame-owner thread; the unit
- * therefore holds at most one lease per entry, nobody else can observe that
- * descriptor, and each write happens immediately before the draw that samples
- * it.  If a second holder or a second thread ever exists, the descriptor must
- * be treated as const and this unit must not be used.
+ * native frame and this unit is its only holder on one bound GPU emit thread;
+ * the unit therefore holds at most one lease per entry, nobody else can
+ * observe that descriptor, and each write happens on that emit thread
+ * immediately before the draw that samples it (the queue's CPU producer may
+ * legitimately be another pthread: the sampler writes are on the emit side,
+ * never on the producer side).  If a second holder, a second emit thread or a
+ * cross-frame lease ever appears, the descriptor must be treated as const and
+ * this unit must not be used.
  *
  * NOT COVERED: a real-device run, non-full-screen scissor,
  * glyph/font, Polygon/Blend/Dev/3D or movie paths, and a frame whose original
@@ -276,6 +296,18 @@ static bool g_frame_issued;
 static bool g_frame_draw_refused;
 static bool g_thread_recorded;
 static pthread_t g_frame_thread;
+/* Process GPU emitter (rule 10).  Bound by the first eligible nonempty emit
+ * attempt -- a draw_queued() on a non-degraded frame that has accepted draws --
+ * and never rebound afterwards: frame_done/drop/reset leave it alone, so
+ * the emit owner cannot drift.  g_frame_thread above is the other, per-frame
+ * role: the CPU producer of this frame's queue.  The original renderer-multi
+ * path produces that queue on the render worker and emits it on the main
+ * scheduler thread, so the two roles are checked independently.
+ * No lock guards them: the producer->emitter handoff is the original SDK
+ * completion event of the renderer itself (renderer[0x1e]/[0x1f] and the
+ * +0x1e0 wait in f_dbe66c), which is a real release/acquire pair. */
+static bool g_emit_recorded;
+static pthread_t g_emit_thread;
 /* Original single-frame identity: the sorted queue base of the frame whose
  * issues are being collected.  A new value means another original frame. */
 static uint32_t g_frame_queue_begin;
@@ -1019,7 +1051,8 @@ static bool tgp_frame_track(uint32_t queue_begin) {
         return tgp_open_frame(queue_begin);
     }
     if (!g_thread_recorded || !pthread_equal(pthread_self(), g_frame_thread)) {
-        tgp_degrade(TGP_REFUSE_THREAD, "issue arrived on a thread other than the frame owner");
+        tgp_degrade(TGP_REFUSE_THREAD,
+                    "issue arrived on a thread other than this frame's CPU producer");
         return false;
     }
     if (g_frame_queue_known && queue_begin == g_frame_queue_begin) return true;
@@ -1114,8 +1147,28 @@ uint32_t title_gui_present_draw_queued(void) {
         return 0u;
     }
     if (g_frame_issued) return 0u;
-    if (!g_thread_recorded || !pthread_equal(pthread_self(), g_frame_thread)) {
-        tgp_degrade(TGP_REFUSE_THREAD, "draw_queued on a thread other than the frame owner");
+    if (!g_thread_recorded) {
+        /* Producer role: an open frame always has its recorded producer.  This
+         * is a defensive check, not the emit rule below. */
+        tgp_note(TGP_REFUSE_STATE, "draw_queued without a recorded frame producer thread");
+        return 0u;
+    }
+    /* Emitter role (rule 10), independent of the producer role above: the
+     * original present runs on the main scheduler thread after the render
+     * worker finished consuming, so the emitting pthread is legitimately a
+     * different thread than the one that filled this frame's queue.  Once an
+     * emit attempt bound the emitter, any later emit on another thread is
+     * refused whole (fail-closed, nothing is drawn) instead of moving the GPU
+     * owner, and that refusal stays ahead of every GPU call below.  The first
+     * binding itself belongs after the degraded-frame handling: only an
+     * eligible nonempty attempt -- a non-degraded frame that really has accepted
+     * draws -- may claim the process emitter, so a frame discarded here can no
+     * longer occupy it.  It is still only the attempt that binds: the sampler
+     * writes and the per-quad skips further down may refuse every draw of that
+     * frame and the emitter stays bound all the same. */
+    if (g_emit_recorded && !pthread_equal(pthread_self(), g_emit_thread)) {
+        tgp_degrade(TGP_REFUSE_THREAD,
+                    "draw_queued on a thread other than the bound GPU emitter");
         return 0u;
     }
     g_frame_issued = true;
@@ -1124,6 +1177,10 @@ uint32_t title_gui_present_draw_queued(void) {
         g_draw_count = 0u;
         memset(g_draws, 0, sizeof g_draws);
         return 0u;
+    }
+    if (!g_emit_recorded && g_draw_count != 0u) {
+        g_emit_thread = pthread_self();
+        g_emit_recorded = true;
     }
     for (i = 0u; i < g_draw_count; i++) {
         TgpDraw *draw = &g_draws[i];
@@ -1237,6 +1294,9 @@ static void tgp_reset_frame(void) {
     g_frame_issued = false;
     g_frame_draw_refused = false;
     g_thread_recorded = false;
+    /* g_emit_recorded/g_emit_thread are deliberately NOT reset here: the GPU
+     * emitter is a process-lifetime role (rule 10), so frame_done, drop and an
+     * abnormal drop can never move it to another thread. */
     g_frame_queue_begin = 0u;
     g_frame_queue_known = false;
     g_frame_prepared = false;

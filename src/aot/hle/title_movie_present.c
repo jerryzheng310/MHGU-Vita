@@ -18,14 +18,26 @@
  *   - presentation is the real title_frame API on the generated GXP constants,
  *     after the original present returned; no SetFrameBuf, no second writer, no
  *     decoder, no plate, no CPU CSC;
- *   - title_frame/GXM is started once, lazily, by whoever reaches a frame
- *     first: title_movie_present_prepare_frame() (registered as the GUI issue
- *     sink's frame prepare owner, so it runs on the first GUI issue before that
- *     issue's first texture lease) or the movie path inside
- *     tmp_present_after_original() when no GUI issue arrived.  Both go through
- *     the same one-attempt helper under g_tmp_lock; a failed attempt is never
- *     retried, and a boot without uMovie and without one qualified GUI issue
- *     never claims a GPU context;
+ *   - title_frame/GXM is started once, by the first caller of
+ *     title_movie_present_prepare_frame().  In a real boot that caller is
+ *     nv::InitializeGraphics in hle/vi.c: the guest reaches it on its main
+ *     thread inside its first ctor, before it creates and starts the render
+ *     worker, so the worker's first GUI issue only reads an already-ready
+ *     backend instead of starting GXM on a non-GPU thread, and no first GUI
+ *     frame is sacrificed to get that order.  The same helper stays the GUI
+ *     issue sink's frame prepare owner (the readiness guarantee when that early
+ *     point did not run) and the movie path inside
+ *     tmp_present_after_original() when no GUI issue arrived.  Every caller
+ *     goes through the same one-attempt helper under g_tmp_lock; a failed
+ *     attempt is never retried, and a boot that reaches none of them never
+ *     claims a GPU context;
+ *   - the pthread that really ran that one start is recorded once and owns
+ *     every later GPU call of this unit (program-pair enable, staging copy,
+ *     begin, draw, end).  It is never rebound: a present on another pthread
+ *     touches no GPU, follows the existing drop/blocked path with an honest
+ *     quiescence claim and retains every acquired owner.  A prepare call from
+ *     another thread once the backend is ready is a pure query and still
+ *     returns true, which is what lets the render worker ask for readiness;
  *   - the movie staging CDRAM block is decoupled from that frame start: it is
  *     allocated once, on the first frame that really has a verified movie
  *     snapshot, immediately before the first GPU copy, even when the GUI path
@@ -127,6 +139,13 @@ static bool g_tmp_glyph_enabled;
  * Only a successful title_frame_end clears it; it gates every gpu_quiesced=true
  * claim made for a GUI drop. */
 static bool g_tmp_gpu_dirty;
+/* The pthread that really ran the one title_frame start.  Recorded once and
+ * never rebound, and required for every later GPU call of this unit (the guard
+ * in tmp_present_after_original).  tmp_prepare_frame_locked() may be called by
+ * any thread -- once the backend is ready that call is only a query -- so the
+ * role can be taken at the start itself and nowhere else. */
+static bool g_tmp_gpu_thread_recorded;
+static pthread_t g_tmp_gpu_thread;
 static bool g_tmp_context_latched;
 static bool g_tmp_gpu_busy;
 static uint32_t g_tmp_scene_context;
@@ -144,6 +163,14 @@ static uint32_t g_tmp_sink_refused;
 static uint32_t g_tmp_other_lr;
 static uint32_t g_tmp_gui_dropped;
 static uint32_t g_tmp_gui_movie_frames;
+/* Private bounded counter for one refusal class: an original present that runs
+ * on a pthread other than the recorded GPU owner.  Guarded by g_tmp_lock like
+ * every other counter here and reported on the existing LOG with both pthread
+ * identities.  It changes no policy: it neither blocks this unit nor moves the
+ * owner, it only makes a refused cross-thread frame visible -- such a frame used
+ * to consume its movie snapshot with no log at all when no GUI frame was also
+ * pending. */
+static uint32_t g_tmp_owner_refused;
 static char g_tmp_last_error[192] = "no failure recorded";
 
 static void tmp_lock(void) {
@@ -311,7 +338,10 @@ static bool tmp_title_frame_start(void) {
  * an exhausted attempt or an already blocked unit is false with no retry, so a
  * failed owner is never attempted twice by two different callers.  Running it
  * here is what lets the first GUI issue lease a texture without waiting for a
- * movie present to start GXM, and it is still never a boot-time GXM start. */
+ * movie present to start GXM.  It is not a native-boot-time start either: the
+ * normal first caller is the guest's own nv::InitializeGraphics (hle/vi.c),
+ * which runs after this unit's install and before the guest render worker.
+ * `source` names the calling path, never a presented frame. */
 static bool tmp_prepare_frame_locked(const char *source) {
     if (g_tmp_frame_ready) return true;
     if (g_tmp_frame_attempted || g_tmp_present_blocked) {
@@ -329,8 +359,15 @@ static bool tmp_prepare_frame_locked(const char *source) {
         return false;
     }
     g_tmp_frame_ready = true;
-    LOG("[title_movie_present] first lazy title_frame start for a %s frame succeeded; "
-        "first GPU work follows\n", source);
+    if (!g_tmp_gpu_thread_recorded) {
+        g_tmp_gpu_thread = pthread_self();
+        g_tmp_gpu_thread_recorded = true;
+    }
+    /* Honest wording: this only claims a started backend.  No frame was begun,
+     * drawn or presented here, and no GUI frame has appeared yet. */
+    LOG("[title_movie_present] title_frame/GXM started once by the %s caller; every later "
+        "GPU call of this unit stays on pthread %lu\n", source,
+        (unsigned long)(uintptr_t)g_tmp_gpu_thread);
     return true;
 }
 
@@ -338,7 +375,7 @@ bool title_movie_present_prepare_frame(void) {
     bool ready;
 
     tmp_lock();
-    ready = tmp_prepare_frame_locked("GUI issue");
+    ready = tmp_prepare_frame_locked("prepare_frame (nv::InitializeGraphics or a GUI issue)");
     tmp_unlock();
     return ready;
 }
@@ -605,7 +642,11 @@ static void tmp_gui_drop_after_lock(bool gpu_quiesced, const char *why) {
  * else, for both sources.  GUI draws are emitted first, then the optional movie
  * draw, matching the original intra-frame order (0xdbe714 GUI consume before
  * 0xdbe7dc -> 0xdc0524 -> 0xdc05cc present).  The GUI module enforces its own
- * enqueue-thread rule; the movie frame keeps its existing thread/context rule. */
+ * rules: one CPU producer per frame's queue and one bound GPU emitter thread
+ * (in the renderer-multi path the queue is produced by the render worker and
+ * emitted here, after that worker's own completion event).  The movie frame
+ * keeps its existing thread/context rule, and the GPU-owner check below keeps
+ * every title_frame call on the pthread that started the backend. */
 static void tmp_present_after_original(void) {
     TitleFrameVertex vertices[4];
     float xyuv[16];
@@ -633,6 +674,40 @@ static void tmp_present_after_original(void) {
     movie_pending = g_tmp_pending.valid;
     if (!movie_pending && !gui_pending) {
         tmp_unlock();
+        return;
+    }
+    /* GPU owner identity.  The pthread that really started title_frame is the
+     * only thread allowed to touch the GPU from here on.  The GUI queue may
+     * have been produced on the render worker while this original present runs
+     * on the main scheduler thread: that handoff is the intended one and the
+     * present thread is the thread that started the backend.  What must never
+     * happen is a present on a third pthread, so it draws nothing, claims no
+     * fake quiescence and follows the existing drop path: nothing of this frame
+     * was begun here, hence !g_tmp_gpu_dirty is the honest claim and every
+     * acquired owner stays retained.  The refusal is about THIS frame only: no
+     * GPU call happens here, the recorded owner is not moved, the install-time
+     * last_error is untouched and no Finish is claimed, so a later present on
+     * the owner thread continues exactly as before.  Because that silent movie
+     * drop was invisible whenever no GUI frame was pending, this refusal class
+     * reports itself below under the already-held g_tmp_lock. */
+    if (g_tmp_frame_ready &&
+        (!g_tmp_gpu_thread_recorded || !pthread_equal(g_tmp_gpu_thread, pthread_self()))) {
+        quiesced = !g_tmp_gpu_dirty;
+        g_tmp_owner_refused++;
+        if (g_tmp_owner_refused <= 4u || (g_tmp_owner_refused & 63u) == 0u)
+            LOG("[title_movie_present] present refused: this thread is not the GPU owner "
+                "thread (owner-thread refusal #%u): caller pthread %lu, started-owner pthread "
+                "%lu, owner recorded=%u, gpu_dirty=%u; no GPU call, no owner rebinding and no "
+                "Finish here, this frame's movie snapshot is consumed and the recorded owner "
+                "can still present a later frame\n",
+                (unsigned)g_tmp_owner_refused,
+                (unsigned long)(uintptr_t)pthread_self(),
+                (unsigned long)(uintptr_t)g_tmp_gpu_thread,
+                (unsigned)g_tmp_gpu_thread_recorded, (unsigned)g_tmp_gpu_dirty);
+        if (movie_pending) tmp_pending_drop_locked();
+        tmp_unlock();
+        if (gui_pending)
+            tmp_gui_drop_after_lock(quiesced, "this present thread is not the GPU owner thread");
         return;
     }
     if (g_tmp_present_blocked || g_tmp_gpu_busy) {
@@ -667,11 +742,13 @@ static void tmp_present_after_original(void) {
             }
         }
     }
-    /* Lazy owner 1 of 2: title_frame/GXM, needed by either source.  The GUI
-     * issue sink normally started it already (title_movie_present_prepare_frame
-     * runs on the first GUI issue, before that issue's first texture lease), so
-     * this point only carries a movie frame that arrived without any GUI issue.
-     * A boot with neither source never reaches it and never claims GXM. */
+    /* Lazy owner 1 of 2: title_frame/GXM, needed by either source.  In a real
+     * boot nv::InitializeGraphics already started it (hle/vi.c), so this point
+     * is the fallback that keeps the promise when that early point did not
+     * run; the GUI issue sink asks through the same helper before its first
+     * texture lease, and this one carries a movie frame that arrived without
+     * any GUI issue.  A boot with neither source never reaches it and never
+     * claims GXM. */
     if (!g_tmp_frame_ready) {
         frame_attempt_used = g_tmp_frame_attempted || g_tmp_present_blocked;
         if (!tmp_prepare_frame_locked(movie_pending ? "movie" : "GUI")) {
