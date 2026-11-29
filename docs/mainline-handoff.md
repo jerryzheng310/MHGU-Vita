@@ -1,6 +1,14 @@
 # 原版启动主线交接：v243 之后
 
-## 当前交付（源码 `cbd1674`，v254 合并候选待设备验收）
+## 当前交付（源码 `cfc7fa3`，v255 正常启动整合包，待设备验收）
+
+- 用户本次要求完整发包，交付为 **`build/native-title-v243/vpk-v15/MHGU-Vita-AOT-v255.vpk`**，75,842,046 B，SHA-256 `f1b0bd5f5ae07d2d26af2eba560ee7eee11d35202177ab2e6d8fda3126a0e772`，APP_VER **01.12**／TITLE_ID `MHGU00071`。这是正常原游戏启动构建，不是停点探针，不包含替代菜单／独立播放器；目标是原厂牌／法律屏 → `movie00` 原音画 → 可操作原版标题菜单（含 BGM／音效）。**包核验通过不等于该目标已在实体 PSV 达成，仍 NOT_READY／device_accepted:false，不能宣称黑屏已解决。**
+- 合入 v254 的五批启动服务整改，以及 `c43216a` 主动退出、`dfdd7df` 等待错误分类、`cfc7fa3` worker GUI/glyph→main 呈现交接；不再要求用户测旧 v254。直接复制父已检查的生产 ELF，不复链：160,572,128 B／`b9ffb0f73856001491d8ab9a8aebaddf9f0b084652b85d7a39bcbbae6dc9deb6`，配对副本在 `vpk-v15/mhgugame-native.elf`。六文件主动 LSP 0 诊断、435 ARM 对象严格编译／生产链接、无强未定义符号，629 HLE／27 服务名称不变；它们不是完整服务覆盖率或实机证明。
+- 同目录 `MHGU-Vita-BootResources-v243.zip` 与 v254 **逐字节相同**，75 成员／442,506,372 B，SHA-256 `1be00371430f06f8e938de99713445d6b1a5d98c6516b07af0e8cf15f33917d8`。已部署该资源无需重解；只在完全关闭旧进程后换装 VPK，不删除原件或存档。VPK 只有 eboot／SFO，不塞游戏资源。配套清单 `pair-manifest.json` 如实列明未支持项与设备未验收状态。
+- 正式回执 `evidence/delivery-v255-{use-inspected-elf,velf,fself,sfo,vpk,verify}-v2` 检验 CRC、eboot／SFO 字节身份与 ELF SHA。首轮 `vpk-v14`／`delivery-v255-verify-v1` 因 SFO 比对漏列随标题更新的 `STITLE` 而失败，保留且不交付；只读字段核查后另以 fresh GO 在 `vpk-v15` 重做，精确验证 TITLE／STITLE／APP_VER 的预期值、类型／尺寸，所有其它字段不变，不降低 CRC／ELF 检验，不追认首轮通过。v254 原包／配对 ELF 与历史 Scene64 均原样保留。
+- 后续只用 **v255 本次新运行日志及其 `vpk-v15` 配对 ELF** 判断启动／Draw／Present／CG／音频，旧版日志仍配旧版 ELF。FSP22、角色文字输入、真实系统焦点／挂起及 Nintendo 联网等边界未因此完成，也没有首帧／CG／可操作菜单的实体成功证据。
+
+## v254 及其后续源码批次记录（保留当时状态，当前交付以上节 v255 为准）
 
 - **原版黑屏尚未解决验收。** 最新候选为 `vpk-v13/MHGU-Vita-AOT-v254.vpk`，合并本轮五批服务整改，尚无运行反馈。上一版 v253 用户回报黑屏／崩溃；`evidence/v253-run-capture-v1/debug/aot.log` 确认软件键盘 false 分支已执行，随后在 `OpenPreselectedUser` 的 `0x24c2c70` 中止。不能再写“等待 v253 首跑”，也没有本次首帧／CG／标题菜单成功证据。
 - `47ec15f`：恢复单一本地用户的启动交接。AM `PopLaunchParameter(2)` 返回真实只读 `IStorage`／`IStorageAccessor`，0x88 字节参数内 UID 与 `acc:u0` 共用唯一 `g_user_id`；按原 SDK 校验 magic／version／UID，保留原 `account::Initialize` 和 `OpenPreselectedUser`。Read 为 cmd11、offset i64、输出缓冲、无固定输出；支持 B/C auto-select 空侧配对并检查边界。没有伪造 UserHandle 或跳过断言。

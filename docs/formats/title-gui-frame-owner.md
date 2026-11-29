@@ -32,7 +32,7 @@
 CPU issue 的复制／lease 先于原生 `title_frame_begin`；multi 通过原 completion event 交接，不让
 worker 发 GPU 命令，也不把两个线程的并发录制按到达顺序拼帧。`cfc7fa3` 修的是这条合法路径的
 条件性缺口；本次实际 multi 开关值及 v254 黑屏原因仍未由运行日志证明。
-新接缝构建核验：`build/native-title-v243/evidence/render-worker-handoff-inspect-v1/`，未发新包。
+新接缝构建核验：`build/native-title-v243/evidence/render-worker-handoff-inspect-v1/`；其生产 ELF 原字节整合入 v255（`vpk-v15`，`delivery-v255-verify-v2`），不是停点探针，仍未实机验收。
 
 证据：`build/native-title-v243/evidence/title-gui-frame-order-parent-verify-v1/stdout.bin`
 （`0xdbe710..0xdbe7f0`、`0xdc0a68..0xdc0a80`、`0xdc0bd0..0xdc0be0`），
