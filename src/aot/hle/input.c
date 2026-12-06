@@ -21,7 +21,7 @@
 #include "kernel.h"
 
 #define NHID_STATE_SIZE 0x28u      // NpadFullKeyState and the four other styles share this 40-byte layout
-#define NHID_KEYBOARD_SIZE 0x38u   // KeyboardState: a builtin device with no keyboard sends an empty packet
+#define NHID_KEYBOARD_SIZE 0x30u   // SDK client KeyboardState; 0x38 is the ring entry including its 8-byte guard
 #define NHID_STYLE_FULLKEY 1u      // the bit the reference used for FullKey, the only style with a mapping
 #define NHID_STICK_NEG 128         // raw 0 becomes exactly -32767
 #define NHID_STICK_POS 127         // raw 255 becomes exactly +32767
@@ -460,8 +460,11 @@ HLE_FUNC("_ZN2nn3hid14InitializeNpadEv", hid_init_npad) {
     if (r != 0) FATAL("hid: sceCtrlSetSamplingMode(ANALOG) failed (%d)\n", r);
 }
 
-// The builtin keyboard has no keyboard attached: InitializeKeyboard needs no native service of its own and
-// GetKeyboardState writes a legal empty 0x38 packet.  No sample progress, no key and no device is invented.
+// No hardware keyboard is attached: return exactly the SDK's 0x30-byte client state, not its 0x38-byte
+// shared-memory ring entry.  SDK detail::GetKeyboardState (0x2642c34) copies two 24-byte halves.  The game's
+// 0xda36d4 reserves [sp+0x100, sp+0x130) for that output; eight extra bytes zero its saved r4/r5 and make
+// the caller 0xda3b60 dereference a null this+0x120.  No sample progress, key or connected device is invented.
+// InitializeKeyboard needs no native service of its own; this is separate from the optional inline IME.
 HLE_FUNC("_ZN2nn3hid18InitializeKeyboardEv", hid_init_keyboard) { (void)c; }
 HLE_FUNC("_ZN2nn3hid16GetKeyboardStateEPNS0_13KeyboardStateE", hid_keyboard_state) {
     uint8_t st[NHID_KEYBOARD_SIZE];
