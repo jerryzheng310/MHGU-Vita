@@ -1,6 +1,14 @@
 # 原版启动主线交接：v243 之后
 
-## 当前交付（源码 `cfc7fa3`，v255 正常启动整合包，待设备验收）
+## 当前交付（源码 `5220850`，v256／01.13，修正本次已定位栈越界）
+
+- 用户回传 v255 运行日志后确认：已越过预选账号，出现原 graphics 点成功准备 GXM 的新日志，随后 `GetKeyboardState` 返回后在 guest `0x120` 空读。用 **v255 配对 ELF** 定名 native `0x847d9b0f → f_da3b60`；该函数调用 `f_da36d4`，后者只为客户端键盘状态保留 `0x30` 字节，而旧 HLE 写 `0x38`，确定清零栈上保存的 r4／r5，返回后读 `[r4+0x120]` 正好吻合故障。原 SDK detail `0x2642c34` 两次 24B 拷贝独立证实客户端跨度；`0x38` 是含 8B 保护字的共享 ring 元素，不能照搬。
+- 本轮由父会话亲自定位、修改、审查、编译及打包，**没有子代理**。`5220850` 仅把 `src/aot/hle/input.c` 的客户端写入长度修为 **48B**，空键盘策略、Npad、原游戏键盘轮询、IME 不可用分支均不变；不置零错误读取、不改 guest 寄存器、不禁用原流程。只读基准也有同一错误长度，保留不改；ABI 规则见 [Switch HID 状态边界](formats/switch-hid-state.md)。
+- **安装包** `build/native-title-v243/vpk-v16/MHGU-Vita-AOT-v256.vpk`，75,842,047 B，SHA-256 `05a3732900faabb54e5ad69c98b306d5762a19c940443d1dc7017af6610a6a6c`；APP_VER **01.13**／TITLE_ID `MHGU00071`。正常原版启动，不是停点探针，继承 v255 全部修复。原字节复制已检查 ELF，不复链：160,572,176 B／`a1fce6fec8d980ef5ba34c4b354c8821da98e9b57a83d09bcb6d3575ac3bf550`，配对副本在同目录。主动诊断 1 个变更源为 0，435 ARM 对象严格编译／生产链接通过，无强未定义符号，629 HLE／27 服务名称不变；反汇编确认传给 `mhgu_aot_write` 的 r2 确为 48。
+- 同目录资源 ZIP 仍为 `1be00371430f06f8e938de99713445d6b1a5d98c6516b07af0e8cf15f33917d8`，75 成员，已部署者只换 VPK，完全退出旧进程后再启动，不删原件／存档。VPK CRC、eboot／SFO 字节身份、三个预期标题／版本字段与其它全部 SFO 字段不变均核验通过；v255／旧包及 Scene64 保留原样。
+- 证据：`evidence/v255-run-capture-v1`、`v255-fault-identities-v1`、`v255-keyboard-abi-v1`、`keyboard-state-size-{before,review,archive,production-link,inspect,commit}-v1`、`delivery-v256-*-v1`。这是**本次实际越界原因已定位并修正**，不是原厂牌／movie00／可操作菜单已成功的证明；v256 尚无用户成功运行结果，仍 **NOT_READY／device_accepted:false**。后续新日志必须配 `vpk-v16` ELF；v255 故障仍只配其旧 `vpk-v15` ELF。
+
+## 前一交付 v255（保留交付时状态；其后运行故障与 v256 修复以上节为准）
 
 - 用户本次要求完整发包，交付为 **`build/native-title-v243/vpk-v15/MHGU-Vita-AOT-v255.vpk`**，75,842,046 B，SHA-256 `f1b0bd5f5ae07d2d26af2eba560ee7eee11d35202177ab2e6d8fda3126a0e772`，APP_VER **01.12**／TITLE_ID `MHGU00071`。这是正常原游戏启动构建，不是停点探针，不包含替代菜单／独立播放器；目标是原厂牌／法律屏 → `movie00` 原音画 → 可操作原版标题菜单（含 BGM／音效）。**包核验通过不等于该目标已在实体 PSV 达成，仍 NOT_READY／device_accepted:false，不能宣称黑屏已解决。**
 - 合入 v254 的五批启动服务整改，以及 `c43216a` 主动退出、`dfdd7df` 等待错误分类、`cfc7fa3` worker GUI/glyph→main 呈现交接；不再要求用户测旧 v254。直接复制父已检查的生产 ELF，不复链：160,572,128 B／`b9ffb0f73856001491d8ab9a8aebaddf9f0b084652b85d7a39bcbbae6dc9deb6`，配对副本在 `vpk-v15/mhgugame-native.elf`。六文件主动 LSP 0 诊断、435 ARM 对象严格编译／生产链接、无强未定义符号，629 HLE／27 服务名称不变；它们不是完整服务覆盖率或实机证明。

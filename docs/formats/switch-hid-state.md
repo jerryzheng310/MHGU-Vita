@@ -19,5 +19,7 @@ Vita 无附加硬件键盘时，现有空状态策略不变：只写 **0x30** �
 - `build/native-title-v243/evidence/v255-run-capture-v1/`：本次用户日志原字节／mtime／SHA；已越过预选账号，且出现 v255 的原 graphics 点准备 GXM 日志，之后在键盘轮询返回时故障。
 - `v255-fault-identities-v1`、`v255-keyboard-abi-v1`：配对 ELF 定名、实际 SDK exports 与静态栈区间。
 - `keyboard-state-size-before-v1`：编辑前实际源字节与限定 GO。
+- `keyboard-state-size-{review,archive,production-link,inspect}-v1`：仅 input.c 的输出长度有行为变化，435 ARM 对象严格构建、无强未定义符号，629 HLE／27 服务名称不变；真实新 handler `0x87f72d7a` 在调用 `mhgu_aot_write` 前执行 `movs r2,#48`。
+- 修复源码 `5220850`、正常启动包 v256／01.13 在 `build/native-title-v243/vpk-v16/`；`delivery-v256-verify-v1` 核对 VPK CRC 与原字节复制的配对 ELF。旧 v255 配对文件保留，新包未收到用户成功运行确认。
 
 这里只证明该越界的原因与修复边界；不把此证据写成原厂牌／movie00／可操作菜单的实机成功。

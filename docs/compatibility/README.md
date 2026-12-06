@@ -3,7 +3,7 @@
 接缝索引，不是完整实现清单。基准：`references/MHGURecomp`（只读 `c25f1c88…`）。
 交付、源码批次及构建回执见[原版主线交接](../mainline-handoff.md)，总体验收见[实际状态](../status.md)。**“已编入”不等于设备验收，服务名注册不等于该服务所有命令可用。**
 
-当前交付 **v255／01.12**（源码 `cfc7fa3`，`build/native-title-v243/vpk-v15/`）合并用户／账号／存档／好友／语言五批整改，以及主动退出、等待错误分类和 renderer worker→main 呈现交接。435 ARM 对象严格编译／生产链接、629 HLE／27 服务名称及 VPK 字节／CRC 核验通过；**原版首帧→CG→可操作菜单含音效仍未实机验收，不宣称黑屏已解决**。v254／旧配对文件保留，日志必须用各自配对 ELF。系统键盘、焦点／挂起、FSP22 及联网能力仍需分别落实，不能称“全部 Switch 服务已适配”。
+当前交付 **v256／01.13**（源码 `5220850`，`build/native-title-v243/vpk-v16/`）继承 v255 全部整改，并修正用户 v255 日志确定的 HID 键盘状态越界：客户端 48B 被误写为 56B，清零保存的 r4／r5 后触发 `this+0x120` 空读。此次由父会话亲自处理，无子代理。435 ARM 对象严格编译／生产链接、629 HLE／27 服务名称及 VPK 字节／CRC 核验通过；**新版本原版首帧→CG→可操作菜单含音效仍未验收，不宣称整个黑屏问题已解决**。旧配对文件保留，日志必须用各自 ELF。系统 IME、焦点／挂起、FSP22 及联网能力仍需分别落实，不能称“全部 Switch 服务已适配”。
 
 | 角色 | Switch 侧 | Vita 落点 | 当前边界 |
 | --- | --- | --- | --- |
@@ -19,9 +19,9 @@
 | applet／生命周期 | 原系统 applet、策略登记、主动 Exit | `am.c`；后续主动 Exit 接既有 `plat_exit → sceKernelExitProcess` | 六条启动策略 setter 不是空对象错误；真实焦点／挂起事件及消费者未接。未知 library applet 明确失败，不能只存 flag 就称支持 |
 | 软件键盘 | InlineKeyboard／系统文本输入 | 目前仅原 SDK 自有“初始化不可用”分支 | 首帧前可选初始化返回 false，不造 ready／回调；Vita IME 与角色命名仍未实现 |
 | 好友／后台内容 | friend creator／IFriendService、BCAT 对象 | `misc.c`：真工厂、per-service completion event、native readable copy 与 owner 生命周期 | friend 无已接受异步任务，不造完成信号／好友列表；NotificationService／Daemon／在线未实现。BCAT 工厂返回真对象，缺缓存按原游戏接受的 0x67A 返回，不造缓存或进度 |
-| 输入 | Npad FullKey | 真实 `sceCtrl`（`src/aot/hle/input.c`） | 仅 Npad0 FullKey，无 sensor／actuator；原版菜单操作未设备验收 |
+| 输入 | Npad FullKey | 真实 `sceCtrl`（`src/aot/hle/input.c`） | 仅 Npad0 FullKey，无 sensor／actuator；无硬件键盘时输出严格 0x30B 空客户端状态，不复制 0x38B ring 元素，不关原轮询；见 [HID ABI](../formats/switch-hid-state.md)。菜单操作未设备验收 |
 | 音频与影片 | audout／audren REV4、原 `nn::movie` 接缝 | Vita 音频输出、AVC／AAC 与原影片捕获／present | 已编入；独立 v16 movie05 已验收，**不是**游戏内 movie00 或菜单音频验收；两 MAIN port 共存及转场仍待验证 |
-| 图形 | NVN 入口只作协议与原 draw 消费观察 | 原生 GXM＋自写／离线 GXP，不做 NVN 通用翻译 | **473/477 绑定**，其余 4 个按参考 no-op 不毒化；GUI／glyph 同帧队列已接；后续 `cfc7fa3` 补 worker 消费入口、单 CPU producer→main GPU emitter 交接，并在原 `nv::InitializeGraphics` 处准备唯一 GXM，已严格编译链接并整合入 v255，未实机。原版出画未验收；实体 Scene64 原资源诊断已验收，不代表原启动 |
+| 图形 | NVN 入口只作协议与原 draw 消费观察 | 原生 GXM＋自写／离线 GXP，不做 NVN 通用翻译 | **473/477 绑定**，其余 4 个按参考 no-op 不毒化；GUI／glyph 同帧队列已接；后续 `cfc7fa3` 补 worker 消费入口、单 CPU producer→main GPU emitter 交接，并在原 `nv::InitializeGraphics` 处准备唯一 GXM，已严格编译链接、由 v255 引入且 v256 继承。原版出画未验收；实体 Scene64 原资源诊断已验收，不代表原启动 |
 | OS 抽象 | `plat_*`（reserve／commit／protect、now_ns 等） | `src/platform/vita/platform_vita.c` | 已编入，不是唯一后端；主动退出不等于系统焦点／挂起已完成 |
 | 可选解释回退 | `runtime/interp.c` | Vita 生产禁止链接／启用 | 配置要求；AOT 寄存器上下文／静态函数表本身不构成解释器证据 |
 
