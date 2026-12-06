@@ -62,6 +62,8 @@
 // would make the log useless.  nvn_report() at the end of the file prints the counters; nothing in this slice
 // calls it, and nothing else may be changed to call it.
 #include <pthread.h>
+#include <stdint.h>
+#include <stdatomic.h>
 #include <string.h>
 
 #include <psp2/kernel/threadmgr/eventflag.h>
@@ -302,6 +304,8 @@ typedef struct {
 #define NVN_SYNC_SRC_QUEUE_IDLE 2u
 #define NVN_SYNC_SRC_WINDOW_COPY_IDLE 3u
 #define NVN_SYNC_SRC_WINDOW_COPY_FINISHED 4u
+#define NVN_SYNC_WAIT_RESULT_FAILED 3u
+#define NVN_SYNC_FLAGS_FLUSH_FOR_CPU_BIT 1u
 
 typedef struct {
     bool used;
@@ -6394,10 +6398,11 @@ HLE_FUNC("nvnQueueGetError", nvn_queue_get_error) {
     RET(0u);
 }
 
-// nvnQueueFenceSync(queue, sync, condition, flags): all four arguments are 32-bit in the source ABI.  This port
-// accepts only the raw condition=0/flags=0 pair.  The null backend has no GPU work to wait for, so the fence is
-// satisfied immediately by setting the sync's real SceEventFlag bit: nvnSyncWait and nvnQueueWaitSync poll that
-// same native event, so accepted work can never leave the game blocked on a fence that no backend will signal.
+// nvnQueueFenceSync(queue, sync, condition, flags): four 32-bit arguments. The original renderer at
+// LR 0xdc05c4 uses ALL_GPU_COMMANDS_COMPLETE=0 / FLUSH_FOR_CPU=1; flags 0 is also supported. This NVN
+// protocol queue has no GPU writer: its accepted CPU work is published before the real SceEventFlag is set.
+// This QUEUE_IDLE proof is NOT completion of native GXM work; GUI/movie leases still require real Finish.
+// See docs/formats/nvn-sync.md for the first-frame wait and the separate native-renderer lifetime.
 HLE_FUNC("nvnQueueFenceSync", nvn_queue_fence_sync) {
     uint32_t qguest = ARG(0), sguest = ARG(1), condition = ARG(2), flags = ARG(3);
     uint32_t revision, shandle;
@@ -6409,9 +6414,9 @@ HLE_FUNC("nvnQueueFenceSync", nvn_queue_fence_sync) {
     int rc;
 
     tally(FAM_SYNC);
-    if (condition != 0u || flags != 0u) {
+    if (condition != 0u || (flags & ~NVN_SYNC_FLAGS_FLUSH_FOR_CPU_BIT) != 0u) {
         LOG("[nvn] nvnQueueFenceSync(queue=%08x, sync=%08x, condition=%u, flags=%u): only condition 0/flags 0 "
-            "is source-backed in this port; unsupported FATAL\n", (unsigned)qguest, (unsigned)sguest,
+            "or FLUSH_FOR_CPU=1 is supported; unsupported FATAL\n", (unsigned)qguest, (unsigned)sguest,
             (unsigned)condition, (unsigned)flags);
         FATAL("nvnQueueFenceSync: unsupported condition/flags\n");
     }
@@ -6452,6 +6457,9 @@ HLE_FUNC("nvnQueueFenceSync", nvn_queue_fence_sync) {
     s->event_busy = true;
     uid = s->event_uid;
     nvn_queue_unlock_table();
+    // No NVN GPU writes exist to invalidate. Order the CPU-visible protocol state before publishing
+    // a CPU-flush fence; this barrier neither submits GXM work nor claims a native GPU Finish.
+    if ((flags & NVN_SYNC_FLAGS_FLUSH_FOR_CPU_BIT) != 0u) atomic_thread_fence(memory_order_seq_cst);
     // This event is private and only bit 1 is used; preserve-mask clear 0 is clear-all here.
     rc = sceKernelClearEventFlag(uid, 0u);
     if (rc == 0) rc = sceKernelSetEventFlag(uid, 1u);
@@ -6810,11 +6818,11 @@ HLE_FUNC("nvnSyncSetDebugLabel", nvn_sync_set_debug_label) {
     RET(0u);
 }
 
-// NVNsyncWaitResult nvnSyncWait(NVNsync *, uint64_t): timeout is the AAPCS even/odd r2:r3 pair.  The only
-// source-backed result is 0 = ALREADY_SIGNALED (reference objects.c:131-133); this port returns it only after a
-// live proof is revalidated and the real native event flag bit polls set.  Any unsignalled/unknown-source case,
-// including timeout 0/nonzero/max, remains a concrete FATAL rather than an invented TIMEOUT_EXPIRED/FAILED enum
-// or an infinite CPU wait.
+// NVNsyncWaitResult nvnSyncWait(NVNsync *, uint64_t): timeout is the AAPCS even/odd r2:r3 pair.
+// A live initialized sync with no fence/acquire producer returns FAILED=3 immediately for every timeout,
+// not success, a timeout, an infinite wait or FATAL. Original main 0xdc056c ignores this first-frame result.
+// ALREADY_SIGNALED=0 still requires the existing live proof AND a successful native event-bit poll.
+// Other unknown, busy or inconsistent states remain fail-closed; no completion is fabricated here.
 HLE_FUNC("nvnSyncWait", nvn_sync_wait) {
     uint32_t guest = ARG(0), handle, revision, source;
     uint64_t timeout = ((uint64_t)ARG(3) << 32) | ARG(2);
@@ -6833,6 +6841,19 @@ HLE_FUNC("nvnSyncWait", nvn_sync_wait) {
     nvn_queue_lock_table();
     handle = LD32(guest);
     s = sync_of(handle);
+    if (s != NULL && s->guest == guest && s->phase == NVN_SYNC_PHASE_LIVE && s->published &&
+        s->event_owned && !s->event_busy && s->pins != UINT32_MAX &&
+        s->source_kind == NVN_SYNC_SRC_NONE && s->signal_revision == 0u) {
+        bool note = s->waits < 8u;
+        if (note) s->waits++;
+        nvn_queue_unlock_table();
+        if (note)
+            LOG("[nvn] nvnSyncWait(%08x, timeout %llu): live sync %u never fenced; FAILED=3, "
+                "no event signalled; caller=%08x\n", (unsigned)guest, (unsigned long long)timeout,
+                (unsigned)handle, (unsigned)c->r[14]);
+        RET(NVN_SYNC_WAIT_RESULT_FAILED);
+        return;
+    }
     qsrc = (s != NULL && (s->source_kind == NVN_SYNC_SRC_QUEUE_GPU || s->source_kind == NVN_SYNC_SRC_QUEUE_IDLE));
     wsrc = (s != NULL && (s->source_kind == NVN_SYNC_SRC_WINDOW_COPY_IDLE || s->source_kind == NVN_SYNC_SRC_WINDOW_COPY_FINISHED));
     if (s == NULL || s->guest != guest || s->phase != NVN_SYNC_PHASE_LIVE || !s->published ||
