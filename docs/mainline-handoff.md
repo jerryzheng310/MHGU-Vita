@@ -1,6 +1,14 @@
 # 原版启动主线交接：v243 之后
 
-## 当前交付（源码 `5220850`，v256／01.13，修正本次已定位栈越界）
+## 当前交付（源码 `69de80f`，v257／01.14，修正初始 sync 被误判 FATAL）
+
+- 新回传日志已越过键盘，继续到 Npad／movie capture／renderer 收尾，随后 `nvnSyncWait(2fc23fb8, UINT64_MAX)` 被本端 **`no real event proof` FATAL** 杀掉，LR `0xdc056c`，不是正常加载或旧 `0x120` 越界。`r4+0x33f58` 正是该帧 sync；完整 trace 在此前有初始化但无 QueueFenceSync／CommandBufferFenceSync。原 caller 不判断返回值，正确的未 fenced 结果是 **FAILED=3**，不是成功、超时或终止进程。
+- 父会话亲自修复，无子代理。`69de80f` 仅改 `nvn.c`：严格限定 live／published／真实 event 所有权／无 producer 的初始 sync 返回 3，不设置 event 或完成 proof；保留已 fenced 对象的真实 poll 与 lifetime 检查。后续原四参数 fence 的合法 CPU-flush 位 1 也放行并在发布真实 event 前做 CPU 屏障；**不冒充 GXM Finish，不提前释放 lease，不改原游戏代码、GPU owner 或状态机**。规则与来源见 [NVN 同步边界](formats/nvn-sync.md)。
+- **安装包** `build/native-title-v243/vpk-v17/MHGU-Vita-AOT-v257.vpk`，75,842,969 B／SHA-256 `8b2726c5e8ffd3ab6fa89af1cff0b3cdcca891f94d276348d0aebda708761142`；APP_VER **01.14**／TITLE_ID `MHGU00071`。原字节复制已检查 ELF，不复链：160,572,244 B／`a85be603768c3c1832e725beb42784e9de089c6ae8f567deaa0288a5624e1876`，配对副本在同目录。正常原版启动，继承 v256 及之前全部修复，不是停点探针。完全退出旧进程后安装；已有资源／存档不动，本目录不重复附资源 ZIP。本次查验旧 `vpk-v13/v15/v16` 交付目录已不在，原因不推测、不伪称重新核验缺失文件；保留的 v256 生产 ELF 与 Scene64 的原 SHA 已核对。
+- 435 ARM 对象严格编译／链接成功，无强未定义符号，629 HLE／27 服务名称不变；机器码确认返回 3、CPU-flush 的 ARM dmb、键盘仍写 48B。主动 LSP 因 11K 行超过 5000 行保护限制未覆盖，**不称 LSP clean**。首轮 archive 因 VitaSDK stdatomic 需先包含 stdint 而失败，保留未复用；fresh 实际备份／GO 后补 include，单 TU 严格编译及全新 `nvn-sync-v2` 归档通过。证据 `evidence/v256-run-capture-v2`、`nvn-sync-*`、`delivery-v257-*-v1`；capture 缺文件、tuple 字段、HTTP403 等原始失败亦保留。
+- 这证明本次错误 FATAL 的源码语义已修正，**不证明新包已显示原厂牌／movie00／可操作菜单**，仍 **NOT_READY／device_accepted:false**。后续新日志只配 `vpk-v17` ELF；旧 v256 日志配 `keyboard-state-size-v1/production` 的 `a1fce6fe…` ELF，不能混用。
+
+## 前一交付 v256（保留交付时状态；随后运行故障与 v257 修复以上节为准）
 
 - 用户回传 v255 运行日志后确认：已越过预选账号，出现原 graphics 点成功准备 GXM 的新日志，随后 `GetKeyboardState` 返回后在 guest `0x120` 空读。用 **v255 配对 ELF** 定名 native `0x847d9b0f → f_da3b60`；该函数调用 `f_da36d4`，后者只为客户端键盘状态保留 `0x30` 字节，而旧 HLE 写 `0x38`，确定清零栈上保存的 r4／r5，返回后读 `[r4+0x120]` 正好吻合故障。原 SDK detail `0x2642c34` 两次 24B 拷贝独立证实客户端跨度；`0x38` 是含 8B 保护字的共享 ring 元素，不能照搬。
 - 本轮由父会话亲自定位、修改、审查、编译及打包，**没有子代理**。`5220850` 仅把 `src/aot/hle/input.c` 的客户端写入长度修为 **48B**，空键盘策略、Npad、原游戏键盘轮询、IME 不可用分支均不变；不置零错误读取、不改 guest 寄存器、不禁用原流程。只读基准也有同一错误长度，保留不改；ABI 规则见 [Switch HID 状态边界](formats/switch-hid-state.md)。
