@@ -1332,6 +1332,225 @@ static int st_open_lock(st_fixture *f)
     return 1;
 }
 
+/* =====================================================================
+ * The mandatory 349-slot SAME-SESSION fixture: the REAL 297 words plus the REAL
+ * Svc #0x2D / Svc #0x32 continuation, with THIS session's own service context
+ * published (gr_session_open_with_specs_startup_services).
+ * =====================================================================
+ * Every word below is an ORIGINAL byte of the pinned image (code 12996608 B,
+ * sha256 961dd77c36fbf4ab3acbdcdcca409b7fbb9050f0d29862651a94547da6e30018), read
+ * statically by the parent -- never hand-assembled, never re-run:
+ *   known-byte-lock-v1/static-next-sm-init-v1/stdout.bin    0x0012AC9C..0x0012ACD4
+ *   known-byte-lock-v1/static-lock-pair-v1/stdout.bin       0x002E507C..0x002E5098
+ *   known-byte-lock-v1/static-inner-unlock-v1/stdout.bin    0x0012EF14..0x0012EF64
+ * The words 0x0012DF00..0x0012DF0C, 0x002E5EF0..0x002E6010 and the two literals
+ * the SendSyncRequest32 body loads are already pinned by PFX_LOCK_WORDS / the
+ * Svc #0x2B fixture.  The 0x0012AC9C body is the REAL caller the continuation
+ * reaches: it takes TPIDRUR0 (r4), stores the request header at TLS+0x80 with a
+ * pre-indexed `str r0,[r4,#128]!`, the descriptor 32 at TLS+0x84, loads the
+ * ClientSession handle the ORIGINAL wrapper stored at 0x00D41084 and issues
+ * `svc #0x32`; the `ldrge r0,[r4,#4]` that follows is the guest's own reply load.
+ *
+ * Slot accounting of the 52 new words (asserted from the RUN, never forced):
+ *   297 DEFC svc #0x2D (connect)            298 DF00 ldr r2,[sp]
+ *   299 ... n/a  300 DF04 str r1,[r2] -> 0x00D41084
+ *   301 DF08 add sp,sp,#4  302 DF0C bx lr -> 0x002E5F84
+ *   303..309 the real result/unlock preamble  310 002E5FBC bl 0x0012AC9C
+ *   311..318 the eight SM words  319 svc #0x32  320..321 and/cmp
+ *   322 0x0012ACC8 ldrge (the reply load)  323 0x0012ACCC pop {r4,pc}
+ *   324..328 refcount/arg words  329 bl 0x002E507C (unlock)
+ *   330..335 the unlock body  336 tail branch -> 0x0012EF14
+ *   337..346 the inner unlock  347 0x0012EF60 pop {r4,pc}
+ *   348 0x002E5FD8 mov r0,r5  349 0x002E5FDC pop {r4,r5,r6,r7,r8,pc}
+ * The last POP restores the REAL saved LR this frame pushed at 0x002E5EF0, i.e.
+ * 0x0010000C (the link of the `bl 0x002E5EE0` at the entry word 0x00100008). */
+#define SVC349_TLS_BASE GR_TLS_SLOT_VA
+#define SVC349_TLS_WORDS (GR_TLS_SLOT_LEN / 4u)
+#define SVC349_REQUEST_VA (SVC349_TLS_BASE + GR_SRV_TLS_REQUEST_OFF) /* 0x1FF82080 */
+#define SVC349_REPLY_RESULT_VA (SVC349_REQUEST_VA + 4u)              /* 0x1FF82084 */
+#define SVC349_PLACEHOLDER_VA                                                                \
+    (SVC349_REQUEST_VA + GR_SRV_REQUEST_PLACEHOLDER_OFF) /* 0x1FF82088, never touched */
+#define SVC349_BSS_END_VA (PFX_BSS_VA + PFX_BSS_BYTES) /* the BSS region's own end       */
+#define SVC349_NAME_PROBE_VA (PFX_BSS_VA + 0x100u)     /* a word the fixture may write    */
+
+#define SVC349_CONNECT_SVC_PC PORT_SVC_PC /* 0x0012DEFC `svc #0x2D`              */
+#define SVC349_CONNECT_RESUME_PC 0x0012df00u
+#define SVC349_HANDLE_STORE_PC 0x0012df04u /* the ORIGINAL `str r1,[r2]`            */
+#define SVC349_WRAPPER_RETURN_PC 0x002e5f84u
+#define SVC349_SM_ENTRY_PC 0x0012ac9cu
+#define SVC349_SM_HEADER_STORE_PC 0x0012aca8u /* `str r0,[r4,#128]!` -> TLS+0x80   */
+#define SVC349_SM_DESC_STORE_PC 0x0012acb0u   /* `str r0,[r4,#4]`    -> TLS+0x84   */
+#define SVC349_IPC_SVC_PC 0x0012acbcu
+#define SVC349_LDRGE_PC 0x0012acc8u
+#define SVC349_SM_RETURN_PC 0x002e5fc0u
+#define SVC349_REFCOUNT_STORE_PC 0x002e5fc8u /* `str r1,[r5,#4]` -> 0x00D3FF34     */
+#define SVC349_UNLOCK_PC 0x002e507cu
+#define SVC349_UNLOCK_COUNT_STORE_PC 0x002e5084u
+#define SVC349_UNLOCK_OWNER_STORE_PC 0x002e5090u
+#define SVC349_INNER_UNLOCK_PC 0x0012ef14u
+#define SVC349_INNER_STREX_PC 0x0012ef24u
+#define SVC349_INNER_RETURN_PC 0x002e5fd8u
+#define SVC349_SAVED_LR_PC 0x0010000cu /* the saved LR the last POP really restores */
+#define SVC349_STORE_COUNT 11u         /* the new GUEST stores of the 52 words        */
+#define SVC349_FALSE_COND 4u           /* subne / bmi / bne / bne, one slot each      */
+#define SVC349_IPC_CHECKPOINT 318u     /* PC is the real `svc #0x32`                  */
+#define SVC349_OLD_297 LOCK_TOTAL_WORDS
+
+/* Synthetic probe words of the multicall unit and of the false-condition negative.
+ * These are NOT original SDK bytes: they are generated host unit code written into
+ * the fixture BEFORE the asset hash is built, so they are excluded from the
+ * original-word audit above.  They establish their own PC/registers exactly like
+ * every older unit probe in this file; they are NEVER used to repair the positive
+ * chain, whose words are all original. */
+#define SVC349_FALSE_SVC_EQ_PC 0x00140460u /* `svceq #0x2D`: condition decided first */
+#define SVC349_FALSE_IPC_EQ_PC 0x00140464u /* `svceq #0x32`                          */
+#define SVC349_IPC_PROBE_PC 0x00140480u    /* twelve consecutive `svc #0x32`         */
+#define SVC349_CONNECT_PROBE_PC 0x001404c0u /* twelve consecutive `svc #0x2D`        */
+
+static const pfx_word PFX_SVC349_WORDS[] = {
+    /* the real SendSyncRequest32 caller body at 0x0012AC9C + its two literals */
+    {0x0012ac9cu, 0xe92d4010u}, /* push {r4,lr}                             */
+    {0x0012aca0u, 0xee1d4f70u}, /* mrc p15,0,r4,c13,c0,3 (TPIDRUR0)         */
+    {0x0012aca4u, 0xe59f0024u}, /* ldr r0,[pc,#36] -> 0x0012ACD0            */
+    {SVC349_SM_HEADER_STORE_PC, 0xe5a40080u}, /* str r0,[r4,#128]! -> TLS+0x80 */
+    {0x0012acacu, 0xe3a00020u}, /* mov r0,#32 (the caller's own value)      */
+    {SVC349_SM_DESC_STORE_PC, 0xe5840004u},   /* str r0,[r4,#4]    -> TLS+0x84 */
+    {0x0012acb4u, 0xe59f0018u}, /* ldr r0,[pc,#24] -> 0x0012ACD4            */
+    {0x0012acb8u, 0xe5900000u}, /* ldr r0,[r0] -> the handle at 0x00D41084  */
+    {SVC349_IPC_SVC_PC, 0xef000032u},          /* svc #0x32                     */
+    {0x0012acc0u, 0xe2001102u}, /* and r1,r0,#0x80000000                    */
+    {0x0012acc4u, 0xe3510000u}, /* cmp r1,#0                                */
+    {SVC349_LDRGE_PC, 0xa5940004u},            /* ldrge r0,[r4,#4]: the reply   */
+    {0x0012acccu, 0xe8bd8010u}, /* pop {r4,pc} -> 0x002E5FC0                */
+    {0x0012acd0u, GR_SRV_PACKET_HEADER},    /* 0x00010002                       */
+    {0x0012acd4u, LOCK_HANDLE_OUT_VA},      /* 0x00D41084                       */
+    /* the real unlock body at 0x002E507C (7 words) and its non-final `bx lr` */
+    {SVC349_UNLOCK_PC, 0xe5901008u},           /* ldr r1,[r0,#8] (recursion)    */
+    {0x002e5080u, 0xe2511001u}, /* subs r1,r1,#1                            */
+    {SVC349_UNLOCK_COUNT_STORE_PC, 0xe5801008u}, /* str r1,[r0,#8]              */
+    {0x002e5088u, 0x1a000002u}, /* bne 0x002E5098 (FALSE)                   */
+    {0x002e508cu, 0xe3a01000u}, /* mov r1,#0                                */
+    {SVC349_UNLOCK_OWNER_STORE_PC, 0xe5801004u}, /* str r1,[r0,#4] (owner)      */
+    {0x002e5094u, 0xeaf9279eu}, /* b 0x0012EF14                             */
+    {0x002e5098u, 0xe12fff1eu}, /* bx lr (the count-not-zero path, not taken) */
+    /* the real inner unlock at 0x0012EF14 (the tail branch above lands here) */
+    {SVC349_INNER_UNLOCK_PC, 0xe92d4010u},     /* push {r4,lr}                 */
+    {0x0012ef18u, 0xe24dd008u}, /* sub sp,sp,#8                             */
+    {0x0012ef1cu, 0xe1902f9fu}, /* ldrex r2,[r0]                            */
+    {0x0012ef20u, 0xe2622000u}, /* rsb r2,r2,#0                             */
+    {SVC349_INNER_STREX_PC, 0xe1801f92u},      /* strex r1,r2,[r0]             */
+    {0x0012ef28u, 0xe3510000u}, /* cmp r1,#0                                */
+    {0x0012ef2cu, 0x1afffffau}, /* bne 0x0012EF1C (FALSE)                   */
+    {0x0012ef30u, 0xe3520001u}, /* cmp r2,#1                                */
+    {0x0012ef34u, 0xda000008u}, /* ble 0x0012EF5C (TRUE: the last holder)   */
+    {0x0012ef38u, 0xe1a01000u}, /* mov r1,r0  (contended path, not taken)   */
+    {0x0012ef3cu, 0xe59f0020u}, /* ldr r0,[pc,#32] -> 0x0012EF64            */
+    {0x0012ef40u, 0xe3a02000u}, /* mov r2,#0                                */
+    {0x0012ef44u, 0xe1a04002u}, /* mov r4,r2                                */
+    {0x0012ef48u, 0xe1a0c002u}, /* mov ip,r2                                */
+    {0x0012ef4cu, 0xe5900000u}, /* ldr r0,[r0]                              */
+    {0x0012ef50u, 0xe3a03001u}, /* mov r3,#1                                */
+    {0x0012ef54u, 0xe88d1010u}, /* stm sp,{r4,ip}                           */
+    {0x0012ef58u, 0xeb000232u}, /* bl 0x0012F828 (never reached)            */
+    {0x0012ef5cu, 0xe28dd008u}, /* add sp,sp,#8                             */
+    {0x0012ef60u, 0xe8bd8010u}, /* pop {r4,pc} -> 0x002E5FD8                */
+    {0x0012ef64u, 0x00d41058u}, /* the contended path's literal only        */
+    /* the generated host unit probes (NOT original SDK bytes) */
+    {SVC349_FALSE_SVC_EQ_PC, 0x0f00002du}, /* svceq #0x2D                      */
+    {SVC349_FALSE_IPC_EQ_PC, 0x0f000032u}, /* svceq #0x32                      */
+    {SVC349_IPC_PROBE_PC, 0xef000032u},      /* `svc #0x32` x12                 */
+    {0x00140484u, 0xef000032u}, {0x00140488u, 0xef000032u}, {0x0014048cu, 0xef000032u},
+    {0x00140490u, 0xef000032u}, {0x00140494u, 0xef000032u}, {0x00140498u, 0xef000032u},
+    {0x0014049cu, 0xef000032u}, {0x001404a0u, 0xef000032u}, {0x001404a4u, 0xef000032u},
+    {0x001404a8u, 0xef000032u}, {0x001404acu, 0xef000032u},
+    {SVC349_CONNECT_PROBE_PC, 0xef00002du},  /* `svc #0x2D` x12                 */
+    {0x001404c4u, 0xef00002du}, {0x001404c8u, 0xef00002du}, {0x001404ccu, 0xef00002du},
+    {0x001404d0u, 0xef00002du}, {0x001404d4u, 0xef00002du}, {0x001404d8u, 0xef00002du},
+    {0x001404dcu, 0xef00002du}, {0x001404e0u, 0xef00002du}, {0x001404e4u, 0xef00002du},
+    {0x001404e8u, 0xef00002du}, {0x001404ecu, 0xef00002du},
+};
+
+/* Opens the SAME composed 297-word image (QueryMemory + TLS49 + the real Svc #0x2B
+ * tail + the 81-word lock continuation) PLUS the real Svc #0x2D / Svc #0x32 words,
+ * with the session's OWN reply ledger, TLS kernel mask, realm PID and attached
+ * service context.  Every older wrapper keeps gr_session_open_with_specs_startup()
+ * (services OFF), which is why their `svc #0x2D` stop and their 3610 assertions are
+ * untouched by this fixture.  All overlays land BEFORE the asset hash/spec are
+ * built, so the production loader verifies exactly the image the test hands over. */
+static gr_status open_svc349(fake_ctx *fake, gr_session *session, gr_outcome *outcome)
+{
+    gr_asset_source source;
+    gr_asset_spec specs[3];
+    gr_config config;
+    char hex[3][GR_SHA256_HEX];
+
+    if (!pfx_fake_init(fake, 0u, 0u)) {
+        return GR_E_OUT_OF_MEMORY;
+    }
+    if (!pfx_apply_overlay(fake, PFX_QUERY_WORDS,
+                           sizeof(PFX_QUERY_WORDS) / sizeof(PFX_QUERY_WORDS[0])) ||
+        !pfx_apply_overlay(fake, PFX_TLS49_WORDS,
+                           sizeof(PFX_TLS49_WORDS) / sizeof(PFX_TLS49_WORDS[0])) ||
+        !pfx_apply_overlay(fake, PFX_PI_WORDS,
+                           sizeof(PFX_PI_WORDS) / sizeof(PFX_PI_WORDS[0])) ||
+        !pfx_apply_overlay(fake, PFX_LOCK_WORDS,
+                           sizeof(PFX_LOCK_WORDS) / sizeof(PFX_LOCK_WORDS[0])) ||
+        !pfx_apply_overlay(fake, PFX_SVC349_WORDS,
+                           sizeof(PFX_SVC349_WORDS) / sizeof(PFX_SVC349_WORDS[0])) ||
+        !pfx_fake_pi_facts(fake)) {
+        fake_free(fake);
+        return GR_E_OUT_OF_MEMORY;
+    }
+    fill_specs(specs, fake, hex);
+    fake_source(&source, fake);
+    config.asset_dir = "ux0:/data/mhxx/data";
+    gr_outcome_init(outcome);
+    memset(session, 0, sizeof(*session));
+    return gr_session_open_with_specs_startup_services(session, &config, &source, specs, NULL,
+                                                       outcome, GR_STACK_PROFILE_CTR_MAIN,
+                                                       GR_TLS_PROFILE_CTR_MAIN);
+}
+
+/* Opens + initialises the services-on 349 fixture.  The loaded words are checked
+ * from the LOADED map before a single slot runs, so a composition mistake stops the
+ * fixture instead of cascading through 349 assertions. */
+static int st_open_svc349(st_fixture *f)
+{
+    char why[256];
+
+    memset(f, 0, sizeof(*f));
+    if (open_svc349(&f->fake, &f->session, &f->outcome) != GR_OK) {
+        fake_free(&f->fake);
+        return 0;
+    }
+    check_u32((uint32_t)f->session.services_ready, 1u,
+              "the services-on open really published THIS session's service context");
+    check_u32(word_at(f, SVC349_SM_ENTRY_PC), 0xe92d4010u,
+              "the loaded word at 0x0012AC9C is the real SendSyncRequest32 `push {r4,lr}`");
+    check_u32(word_at(f, SVC349_IPC_SVC_PC), 0xef000032u,
+              "the loaded word at 0x0012ACBC is the real `svc #0x32`");
+    check_u32(word_at(f, SVC349_UNLOCK_PC), 0xe5901008u,
+              "the loaded word at 0x002E507C is the real unlock body");
+    check_u32(word_at(f, SVC349_INNER_UNLOCK_PC), 0xe92d4010u,
+              "the loaded word at 0x0012EF14 is the real inner unlock");
+    if (f->session.services_ready == 0u || word_at(f, SVC349_IPC_SVC_PC) != 0xef000032u ||
+        word_at(f, SVC349_SM_ENTRY_PC) != 0xe92d4010u ||
+        word_at(f, SVC349_UNLOCK_PC) != 0xe5901008u ||
+        word_at(f, SVC349_INNER_UNLOCK_PC) != 0xe92d4010u) {
+        st_close(f);
+        return 0;
+    }
+    why[0] = '\0';
+    if (gr_backend_entry_startup_init(&f->self, &f->session.map, NULL, why, sizeof(why)) !=
+        GR_OK) {
+        printf("     services-on 349 fixture refused: %s\n", why);
+        gr_session_close(&f->session);
+        fake_free(&f->fake);
+        return 0;
+    }
+    return 1;
+}
+
 /* Compares the two runs' own observations (registers, retired words, monitor and the
  * process-info receipts) so "the same chain in slices" is a real before/after claim and
  * not a repeated assertion of a constant. */
@@ -7557,6 +7776,2768 @@ static void test_map_kernel_reply_wrap_refusal(void)
           "and exactly that one legitimate commit is accounted for");
 }
 
+/* =====================================================================
+ * 50. The SAME-SESSION 349 item: real Svc #0x2D + real Svc #0x32
+ * =====================================================================
+ * Everything below asserts what the run REALLY did.  No slot count, PC, handle,
+ * Result, epoch or mask is forced into the model: the checkpoints listed at the
+ * top of PFX_SVC349_WORDS are verified against the actual path, and a contradiction
+ * is reported as the actual value instead of being tweaked into shape.
+ */
+
+/* Every CPU/FPSCR/execution-state field of the witness a refused or compared SVC
+ * must leave identical.  Diagnostics that legitimately move (svc_attempts, the
+ * attempt/refusal counters, ring contents, kernel live counters after a real close)
+ * are deliberately NOT part of this comparison. */
+static int srv349_cpu_equal(const gr_entry_witness *a, const gr_entry_witness *b)
+{
+    uint32_t i;
+
+    if (a->pc != b->pc || a->r_known_mask != b->r_known_mask || a->cpsr_nzcv != b->cpsr_nzcv ||
+        a->cpsr_known != b->cpsr_known || a->fpscr_raw != b->fpscr_raw ||
+        a->fpscr_known != b->fpscr_known || a->semantic_steps != b->semantic_steps ||
+        a->memory_writes != b->memory_writes || a->bss_words_known != b->bss_words_known ||
+        a->stack_words_known != b->stack_words_known || a->startup_steps != b->startup_steps ||
+        a->arm_state != b->arm_state || a->state_known != b->state_known) {
+        return 0;
+    }
+    for (i = 0u; i < GR_ENTRY_CPU_REGS; ++i) {
+        if (a->r[i] != b->r[i]) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* Raw byte view of the session's whole TLS slot (gr_map_span bypasses knownness on
+ * purpose: "nothing changed" is then a real byte comparison). */
+static int svc349_tls_raw(st_fixture *f, uint8_t *out, uint32_t len)
+{
+    const uint8_t *host = NULL;
+
+    if (gr_map_span(&f->session.map, SVC349_TLS_BASE, len, &host) != GR_OK || host == NULL) {
+        return 0;
+    }
+    memcpy(out, host, len);
+    return 1;
+}
+
+/* Per-byte GUEST knownness of the whole TLS slot. */
+static int svc349_tls_known(st_fixture *f, uint8_t *out, uint32_t len)
+{
+    uint32_t i;
+    uint8_t known = 0u;
+
+    for (i = 0u; i < len; ++i) {
+        known = 0xFFu;
+        if (gr_map_known_byte(&f->session.map, SVC349_TLS_BASE + i, &known) != GR_OK) {
+            return 0;
+        }
+        out[i] = known;
+    }
+    return 1;
+}
+
+/* One probe `svc #0x2D` at `pc`, with R1 re-pointed at the real "srv:" name before
+ * EVERY crossing exactly like the original caller's own `mov r1,r6` at 0x002E5F7C
+ * (the service answers the handle in R1, so the caller must re-load the name).
+ * This service never reads R0, which the R0-unknown case below proves.  The probe PC
+ * advances one word ONLY when the crossing really committed. */
+static uint32_t svc349_probe_connect(st_fixture *f, uint32_t pc, gr_status *status_out,
+                                     uint32_t *executed_out, uint32_t *handle_out)
+{
+    gr_entry_witness w;
+    uint32_t executed = 0u;
+    gr_status status;
+
+    if (handle_out != NULL) {
+        *handle_out = GR_KO_HANDLE_INVALID;
+    }
+    (void)set_pc(f, pc);
+    (void)set_reg(f, 1u, LOCK_NAME_VA);
+    status = st_step(f, 1u, &executed);
+    if (executed_out != NULL) {
+        *executed_out = executed;
+    }
+    if (status_out != NULL) {
+        *status_out = status;
+    }
+    if (status != GR_E_BACKEND_BUDGET || executed != 1u) {
+        return pc;
+    }
+    if (handle_out != NULL && st_witness(f, &w) == GR_OK) {
+        *handle_out = w.srv_last_handle;
+    }
+    return pc + 4u;
+}
+
+/* One probe `svc #0x32` at `pc` for the live ClientSession `handle`.  The kernel
+ * reply of the PREVIOUS crossing overwrote TLS+0x80/+0x84, so the 12-byte request
+ * is rewritten through the SAME production store path a guest `str` uses -- never by
+ * poking the host buffer and never by a cached request. */
+static uint32_t svc349_probe_ipc(st_fixture *f, uint32_t pc, uint32_t handle,
+                                 gr_status *status_out, uint32_t *executed_out)
+{
+    uint32_t executed = 0u;
+    gr_status status;
+    gr_status write0;
+    gr_status write1;
+
+    (void)set_pc(f, pc);
+    (void)set_reg(f, 0u, handle); /* the REAL handle every time, not a previous Result */
+    write0 = gr_map_write_u32(&f->session.map, SVC349_REQUEST_VA, GR_SRV_PACKET_HEADER);
+    write1 = gr_map_write_u32(&f->session.map, SVC349_REQUEST_VA + 4u,
+                              GR_SRV_PACKET_DESCRIPTOR);
+    if (write0 != GR_OK || write1 != GR_OK) {
+        if (status_out != NULL) {
+            *status_out = (write0 != GR_OK) ? write0 : write1;
+        }
+        return pc; /* the request could not be rewritten: no crossing is attempted */
+    }
+    status = st_step(f, 1u, &executed);
+    if (executed_out != NULL) {
+        *executed_out = executed;
+    }
+    if (status_out != NULL) {
+        *status_out = status;
+    }
+    if (status != GR_E_BACKEND_BUDGET || executed != 1u) {
+        return pc;
+    }
+    return pc + 4u;
+}
+
+/* The model facts a refused compat-service crossing must leave exactly as they were:
+ * the typed bank's own counters, the reply ledger's accounting, the last handled
+ * packet, the two reply words' write identities and the eight reply bytes.
+ * Attempt/refusal diagnostics are NOT part of it, because they legitimately advance. */
+typedef struct {
+    uint32_t created;
+    uint32_t live;
+    uint32_t closed;
+    uint32_t ledger_words;
+    uint32_t ledger_bytes;
+    uint32_t ledger_commits;
+    uint32_t call_count;
+    uint32_t packet[3];
+    uint32_t epoch[2];
+    uint8_t kernel[2];
+    uint8_t bytes[GR_SRV_REPLY_BYTES];
+} svc349_model;
+
+static void svc349_model_snapshot(st_fixture *f, svc349_model *m)
+{
+    entry_backend *b = be(f);
+    uint32_t i;
+
+    memset(m, 0, sizeof(*m));
+    if (b == NULL) {
+        return;
+    }
+    m->created = gr_kernel_objects_created_count(b->hle.objects);
+    m->live = gr_kernel_objects_live_count(b->hle.objects);
+    m->closed = gr_kernel_objects_closed_count(b->hle.objects);
+    m->ledger_words = gr_map_kernel_reply_words(&f->session.srv_ledger);
+    m->ledger_bytes = gr_map_kernel_reply_bytes(&f->session.srv_ledger);
+    m->ledger_commits = gr_map_kernel_reply_count(&f->session.srv_ledger);
+    m->call_count = b->srv_call_count;
+    for (i = 0u; i < 3u; ++i) {
+        m->packet[i] = b->srv_packet[i];
+    }
+    for (i = 0u; i < 2u; ++i) {
+        m->epoch[i] = 0u;
+        (void)gr_map_word_epoch(&f->session.map, SVC349_REQUEST_VA + i * 4u, &m->epoch[i]);
+        m->kernel[i] = f->session.tls_kernel_known[GR_SRV_TLS_REQUEST_OFF / 4u + i];
+    }
+    for (i = 0u; i < GR_SRV_REPLY_BYTES; ++i) {
+        m->bytes[i] = 0u;
+        (void)raw_byte_at(f, SVC349_REQUEST_VA + i, &m->bytes[i]);
+    }
+}
+
+static void svc349_assert_unchanged(st_fixture *f, const svc349_model *a, const char *label)
+{
+    svc349_model now;
+    char what[192];
+
+    svc349_model_snapshot(f, &now);
+    snprintf(what, sizeof(what), "%s: the typed bank still holds the same objects", label);
+    check_u32(now.live, a->live, what);
+    check_u32(now.created, a->created, what);
+    check_u32(now.closed, a->closed, what);
+    snprintf(what, sizeof(what), "%s: the reply ledger accounted nothing", label);
+    check_u32(now.ledger_commits, a->ledger_commits, what);
+    check_u32(now.ledger_words, a->ledger_words, what);
+    check_u32(now.ledger_bytes, a->ledger_bytes, what);
+    snprintf(what, sizeof(what), "%s: no endpoint command was handled", label);
+    check_u32(now.call_count, a->call_count, what);
+    check_u32(now.packet[0], a->packet[0], what);
+    check_u32(now.packet[1], a->packet[1], what);
+    check_u32(now.packet[2], a->packet[2], what);
+    snprintf(what, sizeof(what), "%s: not one reply byte moved", label);
+    check(memcmp(now.bytes, a->bytes, GR_SRV_REPLY_BYTES) == 0, what);
+    snprintf(what, sizeof(what), "%s: no TLS word identity advanced", label);
+    check_u32(now.epoch[0], a->epoch[0], what);
+    check_u32(now.epoch[1], a->epoch[1], what);
+    snprintf(what, sizeof(what), "%s: the kernel claimed no byte", label);
+    check_u32((uint32_t)now.kernel[0], (uint32_t)a->kernel[0], what);
+    check_u32((uint32_t)now.kernel[1], (uint32_t)a->kernel[1], what);
+}
+
+static void test_svc349_positive(void)
+{
+    st_fixture f;
+    gr_entry_witness w297;
+    gr_entry_witness w;
+    uint32_t executed = 0u;
+    uint32_t writes297 = 0u;
+    uint32_t value = 0u;
+    uint32_t epoch_before[2];
+    uint32_t epoch_after[2];
+    uint32_t i;
+    uint32_t changed_bytes;
+    uint32_t expect_changed;
+    uint32_t changed_outside;
+    uint32_t known_moved;
+    uint32_t coarse_moved;
+    uint32_t epoch_moved;
+    uint32_t kernel_moved;
+    uint8_t known = 0xFFu;
+    uint8_t poison[4];
+    uint8_t poison_after[4];
+    uint8_t raw_before[GR_TLS_SLOT_LEN];
+    uint8_t raw_after[GR_TLS_SLOT_LEN];
+    uint8_t known_before[GR_TLS_SLOT_LEN];
+    uint8_t known_after[GR_TLS_SLOT_LEN];
+    uint8_t coarse_before[GR_SESSION_TLS_KERNEL_CELLS];
+    uint8_t coarse_after[GR_SESSION_TLS_KERNEL_CELLS];
+    uint8_t kernel_before[GR_SESSION_TLS_KERNEL_CELLS];
+    uint8_t kernel_after[GR_SESSION_TLS_KERNEL_CELLS];
+    uint32_t epoch_words_before[GR_SESSION_TLS_KERNEL_CELLS];
+    uint32_t epoch_words_after[GR_SESSION_TLS_KERNEL_CELLS];
+
+    if (!st_open_svc349(&f) || !st_to_activation(&f)) {
+        check(0, "the services-on 349 fixture opens, publishes and activates");
+        st_close(&f);
+        return;
+    }
+
+    /* ---------- the placeholder at TLS+0x88 is NOT part of the request ---------- */
+    for (i = 0u; i < 4u; ++i) {
+        poison[i] = 0x5Au;
+        check(raw_byte_at(&f, SVC349_PLACEHOLDER_VA + i, &poison[i]) == 1,
+              "the request placeholder word at TLS+0x88 is really mapped");
+    }
+    check(known_at(&f, SVC349_PLACEHOLDER_VA, &known) == 1 && known == 0u,
+          "and it starts guest-UNKNOWN: its poison byte is not a known zero");
+
+    /* ---------- the published service identity ---------- */
+    check(st_witness(&f, &w) == GR_OK, "the services-on witness is readable at activation");
+    check_u32((uint32_t)w.srv_profile, 1u, "the compat-service profile is ON for this run");
+    check_u32((uint32_t)w.srv_model_ready, 1u, "the service context is this session's own");
+    check_u32((uint32_t)w.srv_endpoint_registered, 1u,
+              "a compiled \"srv:\" endpoint was registered BEFORE any connect");
+    check_u32(w.srv_pid, GR_SRV_PID_FIRST, "the realm's own virtual PID is 1 by policy");
+    check(w.srv_pid != 16u, "the PID is NOT the old harness's 16");
+    check(w.srv_pid != 0x00197100u, "not the exheader program id either");
+    check_u32(w.srv_pid_owner_generation, f.session.process.generation,
+              "the PID is bound to THIS process's own ownership generation");
+    check(f.session.process.generation != 0u && w.srv_pid != f.session.process.generation,
+          "and PID 1 is not a re-labelled ownership generation");
+    check_u32(f.session.srv.realm.first_pid, GR_SRV_PID_FIRST, "the realm policy is PID 1 first");
+    check_u32(f.session.srv.realm.pid, 1u, "the realm really allocated PID 1");
+    check_u32((uint32_t)f.session.srv.realm.allocated, 1u, "and reports it allocated");
+    check_u32(f.session.srv.realm.next_pid, 2u, "with the next id one greater");
+    check(w.srv_endpoint_id != GR_SRV_ENDPOINT_INVALID, "the endpoint id is a real record");
+
+    /* ---------- checkpoint 297: the real `svc #0x2D`, nothing crossed yet ---------- */
+    check_status(st_step(&f, SVC349_OLD_297, &executed), GR_E_BACKEND_BUDGET,
+                 "the real 297 words retire with the service profile ON");
+    check_u32(executed, SVC349_OLD_297, "exactly 297");
+    check(st_witness(&f, &w297) == GR_OK, "the witness on the real svc #0x2D");
+    check_u32(w297.pc, SVC349_CONNECT_SVC_PC, "the PC is the real `svc #0x2D` at 0x0012DEFC");
+    check_u32(w297.startup_steps, SVC349_OLD_297, "297 startup slots in ONE session");
+    check_u32(w297.svc_attempts, 4u, "only the four prefix crossings happened so far");
+    check_u32(w297.srv_connect_attempts, 0u, "no ConnectToPort was attempted yet");
+    check_u32(w297.srv_ipc_attempts, 0u, "and no SendSyncRequest32 either");
+    check_u32(w297.srv_kernel_commits, 0u, "the reply ledger accounted nothing yet");
+    check_u32(w297.kernel_created, 1u, "the bank holds only the real AddressArbiter");
+    check_u32(w297.kernel_live, 1u, "exactly one live object");
+    check(known_at(&f, SVC349_REQUEST_VA, &known) == 1 && known == 0u,
+          "the TLS request word is still guest-UNKNOWN at the svc");
+    check(session_word(&f.session, LOCK_HANDLE_OUT_VA, &value) == 1 && value == 0u,
+          "and the out slot is still the image zero: no handle exists yet");
+    writes297 = w297.memory_writes;
+
+    /* ---------- checkpoint 298: the REAL ConnectToPort of this run ---------- */
+    check_status(st_step(&f, 1u, &executed), GR_E_BACKEND_BUDGET,
+                 "the 298th word is the real ConnectToPort");
+    check_u32(executed, 1u, "one slot");
+    check(st_witness(&f, &w) == GR_OK, "the witness right after the connect");
+    check_u32(w.pc, SVC349_CONNECT_RESUME_PC, "the PC advanced into the real wrapper");
+    check_u32(w.svc_attempts, 5u, "the connect really crossed the seam");
+    check_u32(w.srv_connect_attempts, 1u, "one attempt");
+    check_u32(w.srv_connect_ok, 1u, "one commit");
+    check_u32(w.srv_connect_refused, 0u, "no refusal");
+    check_u32(w.srv_session_handle, 2u,
+              "the SAME bank issued its NEXT handle: 2, not a reserved id");
+    check_u32(w.srv_last_handle, 2u, "and that handle is the reported one");
+    check_u32(w.kernel_created, 2u, "the arbiter is handle 1, this ClientSession handle 2");
+    check_u32(w.kernel_live, 2u, "both live");
+    check_u32(w.r[0], 0u, "R0 is the 3DS Result 0");
+    check_u32(w.r[1], 2u, "R1 is the handle the ORIGINAL wrapper stores itself");
+    check_u32((w.r_known_mask >> 0u) & 1u, 1u, "R0 result knownness is committed");
+    check_u32((w.r_known_mask >> 1u) & 1u, 1u, "R1 handle knownness is committed");
+    check(session_word(&f.session, LOCK_HANDLE_OUT_VA, &value) == 1 && value == 0u,
+          "the SERVICE wrote no guest byte: the out slot is still the image zero");
+    check_u32(f.session.srv.connect_ok, 1u, "the context counted the one real commit");
+    {
+        const gr_srv_endpoint *ep = gr_srv_find_endpoint(&f.session.srv, w.srv_endpoint_id);
+
+        check(ep != NULL, "the endpoint record resolves");
+        check_u32(ep != NULL ? ep->active_sessions : 0u, 1u,
+                  "and the bank's own observer counted the bound session");
+        check_u32(ep != NULL ? ep->calls : 0u, 0u, "no command was handled yet");
+    }
+
+    /* ---------- checkpoint 302: the four real wrapper words, then the store ------ */
+    check_status(st_step(&f, 4u, &executed), GR_E_BACKEND_BUDGET,
+                 "the four wrapper words retire");
+    check_u32(executed, 4u, "exactly four");
+    check(st_witness(&f, &w) == GR_OK, "the witness at the wrapper's own return");
+    check_u32(w.pc, SVC349_WRAPPER_RETURN_PC, "the wrapper's real `bx lr` returned to 0x002E5F84");
+    check_u32(w.startup_steps, 302u, "302 startup slots");
+    check_u32(w.memory_writes, writes297 + 1u, "exactly one guest store in those four words");
+    check(session_word(&f.session, LOCK_HANDLE_OUT_VA, &value) == 1 && value == 2u,
+          "the ORIGINAL `str r1,[r2]` at 0x0012DF04 committed the handle, NOT the service");
+
+    /* ---------- checkpoint 318: the request is in the TLS slot, the svc is next --- */
+    check_status(st_step(&f, 16u, &executed), GR_E_BACKEND_BUDGET,
+                 "the sixteen words up to SendSyncRequest32 retire");
+    check_u32(executed, 16u, "exactly sixteen");
+    check(st_witness(&f, &w) == GR_OK, "the witness just before the real `svc #0x32`");
+    check_u32(w.pc, SVC349_IPC_SVC_PC, "the PC is the real `svc #0x32` at 0x0012ACBC");
+    check_u32(w.startup_steps, SVC349_IPC_CHECKPOINT, "318 startup slots");
+    check_u32(w.svc_attempts, 5u, "the second service has not crossed yet");
+    check_u32(w.srv_ipc_attempts, 0u, "no SendSyncRequest32 attempt yet");
+    check_u32(w.srv_kernel_commits, 0u, "no reply committed yet");
+    check_u32(w.memory_writes, writes297 + 5u,
+              "five real guest stores: the handle, the SM frame's own PUSH pair and the "
+              "caller's two TLS stores (guest stores, NOT instruction slots)");
+    check(session_word(&f.session, SVC349_REQUEST_VA, &value) == 1 && value == 0x00010002u,
+          "TLS+0x80 holds the ORIGINAL caller's own header 0x00010002");
+    check(session_word(&f.session, SVC349_REPLY_RESULT_VA, &value) == 1 && value == 0x20u,
+          "TLS+0x84 holds the value its own `mov r0,#32` stored (0x20 = 32, not 20)");
+    check(known_at(&f, SVC349_REQUEST_VA, &known) == 1 && known == 1u,
+          "the header word is GUEST-known by the guest's own store");
+    check(known_at(&f, SVC349_REPLY_RESULT_VA, &known) == 1 && known == 1u,
+          "and so is the descriptor word");
+    check(session_epoch(&f.session, SVC349_REQUEST_VA, &epoch_before[0]) == 1,
+          "the header word carries a write identity");
+    check(session_epoch(&f.session, SVC349_REPLY_RESULT_VA, &epoch_before[1]) == 1,
+          "and so does the descriptor word");
+    check(raw_byte_at(&f, SVC349_PLACEHOLDER_VA, &poison_after[0]) == 1 &&
+              poison_after[0] == poison[0],
+          "the caller never wrote the +8 placeholder: it is still the owner's poison");
+
+    /* the whole TLS slot as it stands, immediately before the kernel reply */
+    check(svc349_tls_raw(&f, raw_before, GR_TLS_SLOT_LEN) == 1,
+          "the TLS slot's raw bytes are readable before the svc");
+    check(svc349_tls_known(&f, known_before, GR_TLS_SLOT_LEN) == 1,
+          "and so is its per-byte guest knownness");
+    for (i = 0u; i < GR_SESSION_TLS_KERNEL_CELLS; ++i) {
+        coarse_before[i] = 0xFFu;
+        check(known_at(&f, SVC349_TLS_BASE + i * 4u, &coarse_before[i]) == 1,
+              "the TLS coarse knownness grid is readable");
+        kernel_before[i] = f.session.tls_kernel_known[i];
+        epoch_words_before[i] = 0u;
+        check(session_epoch(&f.session, SVC349_TLS_BASE + i * 4u, &epoch_words_before[i]) == 1,
+              "every TLS word carries a write identity");
+    }
+    check_u32((uint32_t)kernel_before[GR_SRV_TLS_REQUEST_OFF / 4u], 0u,
+              "the kernel has claimed nothing at TLS+0x80 yet");
+
+    /* ---------- checkpoint 319: the kernel's own 8-byte reply ---------- */
+    check_status(st_step(&f, 1u, &executed), GR_E_BACKEND_BUDGET,
+                 "the real `svc #0x32` commits this run's reply");
+    check_u32(executed, 1u, "one slot");
+    check(st_witness(&f, &w) == GR_OK, "the witness right after the reply commit");
+    check_u32(w.pc, SVC349_IPC_SVC_PC + 4u, "the PC advanced one word");
+    check_u32(w.svc_attempts, 6u, "the crossing was counted");
+    check_u32(w.srv_ipc_attempts, 1u, "one SendSyncRequest32 attempt");
+    check_u32(w.srv_ipc_ok, 1u, "one commit");
+    check_u32(w.srv_ipc_refused, 0u, "no refusal");
+    check_u32(w.srv_call_count, 1u, "one endpoint command really handled");
+    check_u32(w.srv_packet[0], GR_SRV_PACKET_HEADER, "the server packet carries the header");
+    check_u32(w.srv_packet[1], GR_SRV_PACKET_DESCRIPTOR, "the descriptor count 32");
+    check_u32(w.srv_packet[2], GR_SRV_PID_FIRST, "and this realm's OWN PID, not a generation");
+    check_u32(w.srv_kernel_words, GR_MAP_KERNEL_REPLY_WORDS, "the ledger accounted two words");
+    check_u32(w.srv_kernel_bytes, GR_MAP_KERNEL_REPLY_BYTES, "eight bytes");
+    check_u32(w.srv_kernel_commits, 1u, "in one commit");
+    check_u32(w.srv_reply_va, SVC349_REQUEST_VA, "the reply landed on the packet address");
+    check_u32(w.srv_reply_word[0], GR_SRV_REPLY_HEADER, "with the compat reply header");
+    check_u32(w.srv_reply_word[1], GR_SRV_REPLY_RESULT, "and Result 0");
+    check_u32(w.r[0], 0u, "the transport Result in R0 is 0 (it is NOT the reply proof)");
+    check(session_word(&f.session, SVC349_REQUEST_VA, &value) == 1 &&
+              value == GR_SRV_REPLY_HEADER,
+          "TLS+0x80 now holds the kernel's 0x00010040");
+    check(session_word(&f.session, SVC349_REPLY_RESULT_VA, &value) == 1 &&
+              value == GR_SRV_REPLY_RESULT,
+          "and TLS+0x84 the Result 0");
+    check_u32((uint32_t)f.session.tls_kernel_known[GR_SRV_TLS_REQUEST_OFF / 4u], 0x0Fu,
+              "the kernel claimed exactly the four bytes of the reply header word");
+    check_u32((uint32_t)f.session.tls_kernel_known[GR_SRV_TLS_REQUEST_OFF / 4u + 1u], 0x0Fu,
+              "and the four bytes of the Result word");
+    check(session_epoch(&f.session, SVC349_REQUEST_VA, &epoch_after[0]) == 1 &&
+              epoch_after[0] == epoch_before[0] + 1u,
+          "the header word's write identity advanced by exactly one");
+    check(session_epoch(&f.session, SVC349_REPLY_RESULT_VA, &epoch_after[1]) == 1 &&
+              epoch_after[1] == epoch_before[1] + 1u,
+          "and so did the Result word's");
+
+    /* ---------- the reply changed NOTHING else in the TLS slot ---------- */
+    check(svc349_tls_raw(&f, raw_after, GR_TLS_SLOT_LEN) == 1,
+          "the TLS slot's raw bytes are readable after the reply");
+    check(svc349_tls_known(&f, known_after, GR_TLS_SLOT_LEN) == 1,
+          "and its per-byte guest knownness too");
+    /* The INDEPENDENT oracle for "how many reply bytes really change": the two protocol
+     * pairs this service publishes -- the client request
+     * [GR_SRV_PACKET_HEADER, GR_SRV_PACKET_DESCRIPTOR] vs the reply
+     * [GR_SRV_REPLY_HEADER, GR_SRV_REPLY_RESULT] -- XORed byte by byte (LITTLE-ENDIAN
+     * ordinals).  Only a byte whose protocol value differs may differ in memory, so the
+     * count is 2 (the LOW byte of +0x80 and the LOW byte of +0x84); the reviewer's "byte
+     * 3" ordinal was wrong and is not reused.  It is derived from those constants, NOT
+     * from the observed post-reply buffer (that would be a tautology).  The EIGHT kernel
+     * bytes are still proven written by the ledger (8 bytes, 2 words, 1 commit), the
+     * 0x0F/0x0F kernel masks, the two epochs, and the unchanged remaining 504 bytes. */
+    expect_changed = 0u;
+    {
+        uint32_t request_words[2];
+        uint32_t reply_words[2];
+        uint32_t word;
+        uint32_t byte;
+
+        request_words[0] = GR_SRV_PACKET_HEADER;
+        request_words[1] = GR_SRV_PACKET_DESCRIPTOR;
+        reply_words[0] = GR_SRV_REPLY_HEADER;
+        reply_words[1] = GR_SRV_REPLY_RESULT;
+        for (word = 0u; word < 2u; ++word) {
+            uint32_t diff = request_words[word] ^ reply_words[word];
+
+            for (byte = 0u; byte < 4u; ++byte) {
+                if (((diff >> (byte * 8u)) & 0xFFu) != 0u) {
+                    expect_changed += 1u;
+                }
+            }
+        }
+    }
+    changed_bytes = 0u;
+    changed_outside = 0u;
+    known_moved = 0u;
+    for (i = 0u; i < GR_TLS_SLOT_LEN; ++i) {
+        if (raw_before[i] != raw_after[i]) {
+            changed_bytes += 1u;
+            if (i < GR_SRV_TLS_REQUEST_OFF ||
+                i >= GR_SRV_TLS_REQUEST_OFF + GR_SRV_REPLY_BYTES) {
+                changed_outside += 1u;
+            }
+        }
+        if (known_before[i] != known_after[i]) {
+            known_moved += 1u;
+        }
+    }
+    check_u32(changed_bytes, expect_changed,
+              "exactly the bytes the two INDEPENDENT protocol pairs differ in really changed");
+    check_u32(changed_outside, 0u, "not one of the other 504 TLS bytes moved");
+    check_u32(known_moved, 0u,
+              "the kernel claimed no GUEST byte: the fine mask is untouched");
+    coarse_moved = 0u;
+    epoch_moved = 0u;
+    kernel_moved = 0u;
+    for (i = 0u; i < GR_SESSION_TLS_KERNEL_CELLS; ++i) {
+        coarse_after[i] = 0xFFu;
+        check(known_at(&f, SVC349_TLS_BASE + i * 4u, &coarse_after[i]) == 1,
+              "the TLS coarse knownness grid is still readable");
+        if (coarse_before[i] != coarse_after[i]) {
+            coarse_moved += 1u;
+        }
+        epoch_words_after[i] = 0u;
+        check(session_epoch(&f.session, SVC349_TLS_BASE + i * 4u, &epoch_words_after[i]) == 1,
+              "every TLS word still carries a write identity");
+        if (epoch_words_before[i] != epoch_words_after[i]) {
+            epoch_moved += 1u;
+        }
+        kernel_after[i] = f.session.tls_kernel_known[i];
+        if (kernel_before[i] != kernel_after[i]) {
+            kernel_moved += 1u;
+            if (i != GR_SRV_TLS_REQUEST_OFF / 4u && i != GR_SRV_TLS_REQUEST_OFF / 4u + 1u) {
+                kernel_moved += 100u; /* a foreign word is an immediate, visible failure */
+            }
+        }
+    }
+    check_u32(coarse_moved, 0u, "the kernel did not change the coarse knownness summary");
+    check_u32(epoch_moved, 2u, "exactly the two committed words advanced their identity");
+    check_u32(kernel_moved, 2u, "and exactly those two gained a kernel claim");
+
+    /* ---------- checkpoint 323: the SM wrapper's own pop ---------- */
+    check_status(st_step(&f, 4u, &executed), GR_E_BACKEND_BUDGET,
+                 "and/cmp/ldrge/pop retire");
+    check_u32(executed, 4u, "exactly four, the LDRGE included");
+    check(st_witness(&f, &w) == GR_OK, "the witness at the SM wrapper's return");
+    check_u32(w.pc, SVC349_SM_RETURN_PC, "the PC is the real return target 0x002E5FC0");
+    check_u32(w.startup_steps, 323u, "323 startup slots");
+    check_u32((uint32_t)w.srv_load_valid, 1u,
+              "the generic LOAD receipt proves the reply load really happened");
+    check_u32(w.srv_load_pc, SVC349_LDRGE_PC, "at the original `ldrge` PC 0x0012ACC8");
+    check_u32(w.srv_load_va, SVC349_REPLY_RESULT_VA, "from the reply's own Result VA");
+    check_u32(w.srv_load_rd, 0u, "into r0");
+    check_u32(w.srv_load_value, GR_SRV_REPLY_RESULT, "reading the committed Result 0");
+    check_u32(w.srv_load_epoch, epoch_after[1],
+              "and its write identity is the one the kernel commit left");
+    check_u32(w.r[0], GR_SRV_REPLY_RESULT,
+              "so r0 really holds the reply Result, and it is indistinguishable from the transport 0");
+
+    /* ---------- checkpoints 329 / 347 / 349: unlock, inner return, saved-LR POP - --- */
+    check_status(st_step(&f, 6u, &executed), GR_E_BACKEND_BUDGET,
+                 "the five refcount/argument words and the unlock call retire");
+    check(st_witness(&f, &w) == GR_OK, "the witness inside the real unlock body");
+    check_u32(w.pc, SVC349_UNLOCK_PC, "the PC is the real unlock body 0x002E507C");
+    check_u32(w.startup_steps, 329u, "329 startup slots");
+    check_u32(w.memory_writes, writes297 + 6u,
+              "six real guest stores: the handle, the SM frame's own PUSH pair, the two "
+              "TLS stores and the refcount store");
+    check(session_word(&f.session, LOCK_DATA_REF_VA, &value) == 1 && value == 1u,
+          "the DATA refcount word 0x00D3FF34 is 1");
+    check(session_word(&f.session, LOCK_BSS_BASE + 8u, &value) == 1 && value == 1u,
+          "the recursion count 0x00DBB008 is STILL 1: the real unlock store has not retired");
+    check_status(st_step(&f, 18u, &executed), GR_E_BACKEND_BUDGET,
+                 "the unlock body and the inner unlock retire");
+    check_u32(executed, 18u, "exactly eighteen");
+    check(st_witness(&f, &w) == GR_OK, "the witness at the inner unlock's return");
+    check_u32(w.pc, SVC349_INNER_RETURN_PC, "the inner POP restored 0x002E5FD8");
+    check_u32(w.startup_steps, 347u, "347 startup slots");
+    check_u32((uint32_t)w.excl_reserved, 0u, "the STREX consumed the reservation");
+    check_u32((uint32_t)w.excl_last_ok, 1u, "and it really stored: the last holder path");
+    check(session_word(&f.session, LOCK_BSS_BASE, &value) == 1 && value == 1u,
+          "the lock word 0x00DBB000 is released back to 1");
+    check(session_word(&f.session, LOCK_BSS_BASE + 4u, &value) == 1 && value == 0u,
+          "and the owner slot 0x00DBB004 is cleared");
+    check(session_word(&f.session, LOCK_BSS_BASE + 8u, &value) == 1 && value == 0u,
+          "the real unlock store 0x002E5084 has now decremented the recursion count to 0");
+
+    check_status(st_step(&f, 2u, &executed), GR_E_BACKEND_BUDGET,
+                 "the last two words, the saved-LR frame POP included");
+    check_u32(executed, 2u, "exactly two");
+    check(st_witness(&f, &w) == GR_OK, "the witness after the saved-LR POP");
+    check_u32(w.startup_steps, 349u, "349 startup slots in ONE session, no repair step");
+    check_u32(w.pc, SVC349_SAVED_LR_PC,
+              "the POP restored the REAL saved LR 0x0010000C, not a forced PC");
+    check_u32(w.r[13], PFX_STACK_TOP, "SP is back at the stack top");
+    check_u32(w.live_record_count, 0u, "every PUSH record of the chain was released");
+    check_u32(w.memory_writes, writes297 + SVC349_STORE_COUNT,
+              "the continuation performed its real 11 guest stores");
+    check_u32((uint32_t)w.startup_cond_false_slots,
+              (uint32_t)w297.startup_cond_false_slots + SVC349_FALSE_COND,
+              "four more FALSE conditions retired a slot each");
+    check_u32(w.svc_attempts, 6u, "exactly two service crossings in the 52 words");
+    check_u32((uint32_t)w.startup_halt, 0u, "nothing had to latch a stop on the way");
+    check_u32(w.bss_words_known, w297.bss_words_known, "no BSS known-word drift");
+    check(session_word(&f.session, LOCK_HANDLE_OUT_VA, &value) == 1 && value == 2u,
+          "the handle the original wrapper stored is still the real one");
+    check_u32((uint32_t)w.svc_record_count, 6u, "the ring holds this run's six crossings");
+    check_u32((uint32_t)w.svc_records[4].committed, 1u,
+              "the connect record is a real commit");
+    check_u32((uint32_t)w.svc_records[4].cpu_unchanged, 1u,
+              "and its PURE-STAGE bracket left CPU and FPSCR identical");
+    check_u32((uint32_t)w.svc_records[4].handle_present, 1u, "it published a real handle");
+    check_u32(w.svc_records[4].handle, 2u, "the handle the bank issued");
+    check_u32((uint32_t)w.svc_records[4].ret_buffer_present, 0u,
+              "the v2 seam has no legacy return buffer");
+    check_u32(w.svc_records[4].out_write_mask, GR_SVC_OUT_ALL, "it wrote R0 and R1");
+    check_u32(w.svc_records[4].r[1], LOCK_NAME_VA, "the record captured the name pointer");
+    check_u32((uint32_t)w.svc_records[5].committed, 1u,
+              "the SendSyncRequest32 record is a real commit");
+    check_u32((uint32_t)w.svc_records[5].cpu_unchanged, 1u,
+              "and its pure bracket left CPU and FPSCR identical");
+    check_u32((uint32_t)w.svc_records[5].handle_present, 0u,
+              "SendSyncRequest32 publishes NO handle: not applicable, never a fake zero");
+    check_u32(w.svc_records[5].out_write_mask, GR_SVC_OUT_R0, "only the transport Result");
+    check_u32(w.svc_records[5].r[0], 2u, "the record captured the REAL session handle");
+    check_u32(w.svc_records[5].r_after[0], 0u, "and the transport Result it left behind");
+
+    /* ---------- the placeholder is STILL never read, written or required ---------- */
+    for (i = 0u; i < 4u; ++i) {
+        poison_after[i] = 0x5Au;
+        check(raw_byte_at(&f, SVC349_PLACEHOLDER_VA + i, &poison_after[i]) == 1,
+              "the +8 placeholder is still readable after the chain");
+        check(poison_after[i] == poison[i],
+              "and NOT ONE of its bytes was touched by the request or the reply");
+    }
+    check(known_at(&f, SVC349_PLACEHOLDER_VA, &known) == 1 && known == 0u,
+          "it is still guest-UNKNOWN: nobody claimed a known placeholder");
+
+    st_close(&f);
+}
+
+/* The WHOLE 349-word baseline and the 1/3/7 capped runs are test_svc349_whole_and_slices()
+ * below: the checkpoint chain above is a separate proof of the same words, and the
+ * baseline proves the ONE-call 349 retirement (no look-ahead, no restart). */
+
+/* Two sessions, two realms, both PID 1: the PID is a REALM policy value, not the
+ * ownership generation and not a shared global id. */
+static void test_svc349_pid_realm(void)
+{
+    st_fixture a;
+    st_fixture c;
+    gr_entry_witness wa;
+    gr_entry_witness wc;
+
+    if (!st_open_svc349(&a) || !st_open_svc349(&c)) {
+        check(0, "two services-on fixtures open side by side");
+        st_close(&a);
+        st_close(&c);
+        return;
+    }
+    check(st_witness(&a, &wa) == GR_OK, "the first session's witness");
+    check(st_witness(&c, &wc) == GR_OK, "the second session's witness");
+    check_u32(wa.srv_pid, GR_SRV_PID_FIRST, "the first realm issues PID 1");
+    check_u32(wc.srv_pid, GR_SRV_PID_FIRST, "the second realm ALSO issues PID 1");
+    check(a.session.process.generation != c.session.process.generation,
+          "yet the two sessions own different, non-reused generations");
+    check(wa.srv_pid != wa.srv_pid_owner_generation,
+          "PID 1 is not the generation (session A)");
+    check(wc.srv_pid != wc.srv_pid_owner_generation,
+          "PID 1 is not the generation (session B)");
+    check(wa.srv_pid != 16u && wc.srv_pid != 16u, "neither realm invented the historical 16");
+    check(gr_srv_pid_matches(&a.session.srv, c.session.process.generation, wa.srv_pid) == 0,
+          "session A's realm refuses PID 1 under session B's generation");
+    check(gr_srv_pid_matches(&c.session.srv, a.session.process.generation, wc.srv_pid) == 0,
+          "and session B's realm refuses it under session A's");
+    check(gr_srv_pid_matches(&a.session.srv, a.session.process.generation, wa.srv_pid) == 1,
+          "each realm accepts only its OWN generation");
+    st_close(&c);
+    st_close(&a);
+}
+
+/* A HOSTILE placeholder is a POSITIVE case: the service never reads the +8 word, so
+ * an owner's poison or an attacker's sentinel there must neither refuse the call nor
+ * be rewritten by the reply. */
+static void test_svc349_placeholder_hostile(void)
+{
+    st_fixture f;
+    gr_entry_witness w;
+    uint32_t executed = 0u;
+    uint32_t value = 0u;
+
+    if (!st_open_svc349(&f) || !st_to_activation(&f)) {
+        check(0, "the hostile-placeholder fixture opens and activates");
+        st_close(&f);
+        return;
+    }
+    check_status(st_step(&f, SVC349_OLD_297, &executed), GR_E_BACKEND_BUDGET,
+                 "the 297 words retire");
+    check(gr_map_write_u32(&f.session.map, SVC349_PLACEHOLDER_VA, 0xDEADBEEFu) == GR_OK,
+          "the fixture fills the request placeholder with a hostile sentinel");
+    check_status(st_step(&f, 24u, &executed), GR_E_BACKEND_BUDGET,
+                 "connect, wrapper, real SM body, the reply cross and the LDRGE retire");
+    check(st_witness(&f, &w) == GR_OK, "the witness at the LDRGE");
+    check_u32(w.pc, SVC349_LDRGE_PC, "the PC is the real `ldrge`");
+    check_u32(w.srv_ipc_ok, 1u, "the hostile placeholder did NOT refuse the call");
+    check_u32(w.svc_attempts, 6u, "both services crossed normally");
+    check(session_word(&f.session, SVC349_PLACEHOLDER_VA, &value) == 1 &&
+              value == 0xDEADBEEFu,
+          "and the reply did not overwrite it");
+    check(session_word(&f.session, SVC349_REQUEST_VA, &value) == 1 &&
+              value == GR_SRV_REPLY_HEADER,
+          "while the reply itself landed on the packet's own first word");
+    st_close(&f);
+}
+
+/* A foreign handler table for the swapped-handler negative: same magic and name, and
+ * a NULL pure handler, so nothing could ever be handled through it.  Defined BEFORE
+ * its first use so the case can take its address instead of a re-declaration. */
+static const gr_srv_endpoint_ops svc349_foreign_ops = {
+    GR_SRV_OPS_MAGIC, GR_SRV_NAME, GR_SRV_CMD_REGISTER_CLIENT, NULL
+};
+
+/* The strict-refusal matrix.  Each case gets a FRESH owned fixture, runs the real
+ * chain to its NATURAL checkpoint (297 = the connect, 318 = SendSyncRequest32),
+ * mutates ONLY the negative input / test-side model metadata -- never the positive
+ * chain, never a production switch -- and then steps the REAL generic dispatcher
+ * once.  A refusal must be atomic: zero slots, the identical CPU/FPSCR state, and
+ * not one guest byte, epoch, ledger counter, PID bind, packet word or core-model
+ * fact moved.  Every intentionally corrupted live pointer is restored before fini. */
+enum {
+    SVC349_NEG_R1_UNKNOWN = 0,
+    SVC349_NEG_NAME_WRONG,
+    SVC349_NEG_NAME_BOUNDS,
+    SVC349_NEG_ENDPOINT_DEAD,
+    SVC349_NEG_PID_FOREIGN,
+    SVC349_NEG_SEED_MOVED,
+    SVC349_NEG_HANDLER_SWAPPED,
+    SVC349_NEG_TLS_MASK_SHAPE,
+    SVC349_NEG_CONNECT_OK_MAX,
+    SVC349_NEG_R0_UNKNOWN,
+    SVC349_NEG_R0_WRONG_KIND,
+    SVC349_NEG_HEADER_WRONG,
+    SVC349_NEG_DESC_WRONG,
+    SVC349_NEG_EPOCH_SATURATED,
+    SVC349_NEG_IPC_OK_MAX,
+    SVC349_NEG_PI_DEAD,
+    SVC349_NEG_R0_UNISSUED,
+    SVC349_NEG_SESSION_CLOSED,
+    SVC349_NEG_HEADER_UNKNOWN,
+    SVC349_NEG_DESC_UNKNOWN,
+    SVC349_NEG_EPOCH_FIRST_MAX,
+    SVC349_NEG_COUNT
+};
+
+static const char *const SVC349_NEG_LABEL[SVC349_NEG_COUNT] = {
+    "connect with an UNKNOWN port-name pointer",
+    "connect with a readable but DIFFERENT port name",
+    "connect with a name that runs off the mapped BSS end",
+    "connect after the endpoint was retired",
+    "connect with a FOREIGN realm PID (the historical 16)",
+    "connect after the context's init seed moved",
+    "connect with a swapped endpoint handler",
+    "connect with the TLS kernel-mask shape broken",
+    "connect with the success counter saturated",
+    "SendSyncRequest32 with an UNKNOWN session handle",
+    "SendSyncRequest32 with the AddressArbiter's handle (wrong kind)",
+    "SendSyncRequest32 with a wrong command header",
+    "SendSyncRequest32 with the descriptor misread as 20",
+    "SendSyncRequest32 with a saturated reply-word epoch",
+    "SendSyncRequest32 with the success counter saturated",
+    "SendSyncRequest32 after the process descriptor was marked dead",
+    "SendSyncRequest32 with a never-issued handle",
+    "SendSyncRequest32 after the REAL ClientSession close",
+    "SendSyncRequest32 with the request header UNKNOWN",
+    "SendSyncRequest32 with the descriptor UNKNOWN",
+    "SendSyncRequest32 with the FIRST reply word's epoch saturated"
+};
+
+static uint32_t svc349_negative_checkpoint(int which)
+{
+    switch (which) {
+    case SVC349_NEG_R1_UNKNOWN:
+    case SVC349_NEG_NAME_WRONG:
+    case SVC349_NEG_NAME_BOUNDS:
+    case SVC349_NEG_ENDPOINT_DEAD:
+    case SVC349_NEG_PID_FOREIGN:
+    case SVC349_NEG_SEED_MOVED:
+    case SVC349_NEG_HANDLER_SWAPPED:
+    case SVC349_NEG_TLS_MASK_SHAPE:
+    case SVC349_NEG_CONNECT_OK_MAX:
+        return SVC349_OLD_297;
+    default:
+        return SVC349_IPC_CHECKPOINT;
+    }
+}
+
+static void svc349_negative(int which)
+{
+    st_fixture f;
+    entry_backend *b;
+    gr_srv_context *ctx;
+    gr_srv_endpoint *ep;
+    gr_region *tls;
+    gr_entry_witness before;
+    gr_entry_witness after;
+    svc349_model model0;
+    uint32_t target = svc349_negative_checkpoint(which);
+    uint32_t executed = 0u;
+    uint32_t saved_u32 = 0u;
+    uint32_t saved_epoch = 0u;
+    uint32_t saved_index = 0u;
+    uint8_t saved_byte = 0u;
+    uint8_t saved_coarse = 0u;
+    uint8_t saved_fine = 0u;
+    uint8_t saved_kernel = 0u;
+    uint8_t *saved_mask = NULL;
+    const gr_srv_endpoint_ops *saved_ops = NULL;
+    const char *label = SVC349_NEG_LABEL[which];
+    char what[224];
+
+    if (!st_open_svc349(&f) || !st_to_activation(&f)) {
+        snprintf(what, sizeof(what), "%s: the fresh fixture opens and activates", label);
+        check(0, what);
+        st_close(&f);
+        return;
+    }
+    snprintf(what, sizeof(what), "%s: the real chain reaches its natural checkpoint", label);
+    check_status(st_step(&f, target, &executed), GR_E_BACKEND_BUDGET, what);
+    snprintf(what, sizeof(what), "%s: exactly %lu words retired", label, (unsigned long)target);
+    check_u32(executed, target, what);
+    b = be(&f);
+    ctx = &f.session.srv;
+    ep = &f.session.srv.endpoints[0];
+    check_u32(ep->id, b->srv_endpoint_id, "the case addresses THIS run's endpoint record");
+
+    /* ---------- the case's mutation (test-side metadata only) ---------- */
+    switch (which) {
+    case SVC349_NEG_R1_UNKNOWN:
+        /* R1 is REQUIRED; R0 (the caller's out slot) is not read by this service. */
+        check(clear_reg_known(&f, 1u), "the name pointer r1 is made UNKNOWN");
+        break;
+    case SVC349_NEG_NAME_WRONG:
+        check(gr_map_write_u32(&f.session.map, SVC349_NAME_PROBE_VA, 0x3b767273u) == GR_OK,
+              "the fixture writes a readable but DIFFERENT name ('srv;')");
+        check(set_reg(&f, 1u, SVC349_NAME_PROBE_VA), "and points r1 at it");
+        break;
+    case SVC349_NEG_NAME_BOUNDS:
+        check(set_reg(&f, 1u, SVC349_BSS_END_VA - 3u),
+              "the fixture points r1 three bytes before the mapped BSS end");
+        break;
+    case SVC349_NEG_ENDPOINT_DEAD:
+        check_status(gr_srv_unregister_endpoint(ctx, b->srv_endpoint_id), GR_OK,
+                     "the real endpoint is retired before the connect");
+        break;
+    case SVC349_NEG_PID_FOREIGN:
+        saved_u32 = ctx->realm.pid;
+        ctx->realm.pid = 16u;
+        check_u32(ctx->realm.pid, 16u, "the realm PID is replaced with the historical 16");
+        break;
+    case SVC349_NEG_SEED_MOVED:
+        saved_u32 = ctx->init_seed;
+        ctx->init_seed = saved_u32 ^ 0x00000001u;
+        check(ctx->init_seed != saved_u32, "the frozen service-init seed is moved");
+        break;
+    case SVC349_NEG_HANDLER_SWAPPED:
+        saved_ops = ep->ops;
+        ep->ops = &svc349_foreign_ops;
+        check(ep->ops != saved_ops, "the endpoint's compiled handler pointer is replaced");
+        break;
+    case SVC349_NEG_TLS_MASK_SHAPE:
+        tls = st_mutable_region(&f, GR_REGION_TLS);
+        check(tls != NULL && tls->kernel_known != NULL, "the TLS region carries the mask");
+        if (tls != NULL) {
+            saved_mask = tls->kernel_known;
+            tls->kernel_known = NULL;
+            check(tls->kernel_known == NULL, "the published kernel mask is detached");
+        }
+        break;
+    case SVC349_NEG_CONNECT_OK_MAX:
+        b->srv_connect_ok = 0xFFFFFFFFu;
+        check_u32(b->srv_connect_ok, 0xFFFFFFFFu, "the connect success counter is saturated");
+        break;
+    case SVC349_NEG_R0_UNKNOWN:
+        check(clear_reg_known(&f, 0u), "the session handle r0 is made UNKNOWN");
+        break;
+    case SVC349_NEG_R0_WRONG_KIND:
+        check(set_reg(&f, 0u, 1u),
+              "r0 names handle 1: this run's real AddressArbiter, not a ClientSession");
+        break;
+    case SVC349_NEG_HEADER_WRONG:
+        check(gr_map_write_u32(&f.session.map, SVC349_REQUEST_VA, 0x00010001u) == GR_OK,
+              "the request header claims ONE translate descriptor instead of two");
+        break;
+    case SVC349_NEG_DESC_WRONG:
+        check(gr_map_write_u32(&f.session.map, SVC349_REPLY_RESULT_VA, 0x14u) == GR_OK,
+              "the descriptor is written as 0x14 (decimal 20), not 0x20 (32)");
+        break;
+    case SVC349_NEG_EPOCH_SATURATED:
+        tls = st_mutable_region(&f, GR_REGION_TLS);
+        check(tls != NULL && tls->epoch != NULL, "the TLS region carries write identity");
+        if (tls != NULL && tls->epoch != NULL) {
+            uint32_t index = (SVC349_REPLY_RESULT_VA - tls->va) / tls->granule;
+
+            saved_epoch = tls->epoch[index];
+            tls->epoch[index] = 0xFFFFFFFFu;
+            check_u32(tls->epoch[index], 0xFFFFFFFFu,
+                      "the SECOND reply word's identity can advance no further");
+        }
+        break;
+    case SVC349_NEG_IPC_OK_MAX:
+        b->srv_ipc_ok = 0xFFFFFFFFu;
+        check_u32(b->srv_ipc_ok, 0xFFFFFFFFu, "the IPC success counter is saturated");
+        break;
+    case SVC349_NEG_PI_DEAD:
+        gr_pi_mark_dead(&f.session.process);
+        check_u32((uint32_t)f.session.process.live, 0u,
+                  "this session's process descriptor is marked dead");
+        break;
+    case SVC349_NEG_R0_UNISSUED:
+        check(set_reg(&f, 0u, 0xDEADBEEFu),
+              "r0 names the handle 0xDEADBEEF, which this bank never issued");
+        check_u32(gr_kernel_objects_live_of_kind(b->hle.objects, GR_KO_KIND_CLIENT_SESSION), 1u,
+                  "while the run's REAL ClientSession is still live: only r0 is unissued");
+        break;
+    case SVC349_NEG_SESSION_CLOSED: {
+        uint32_t handle = 0u;
+
+        check(st_witness(&f, &before) == GR_OK,
+              "the pre-close witness of this run is readable");
+        handle = before.srv_session_handle;
+        check_u32(handle, 2u, "the run's live ClientSession is the bank's own id 2");
+        check_u32(gr_kernel_objects_live_of_kind(b->hle.objects, GR_KO_KIND_CLIENT_SESSION), 1u,
+                  "exactly one live ClientSession before the close");
+        check_status(gr_kernel_objects_close(b->hle.objects, handle), GR_OK,
+                     "the REAL host bank close retires this run's ClientSession");
+        check_u32(gr_kernel_objects_live_of_kind(b->hle.objects, GR_KO_KIND_CLIENT_SESSION), 0u,
+                  "and the typed bank now holds NO live ClientSession");
+        check_u32(ep->active_sessions, 0u,
+                  "the bank's own release OBSERVED the endpoint: its active-session count "
+                  "dropped to 0 without the test resetting a counter");
+        check(set_reg(&f, 0u, handle),
+              "r0 still carries the handle the chain itself stored, now closed");
+        break;
+    }
+    case SVC349_NEG_HEADER_UNKNOWN:
+    case SVC349_NEG_DESC_UNKNOWN: {
+        uint32_t va = (which == SVC349_NEG_HEADER_UNKNOWN) ? SVC349_REQUEST_VA
+                                                          : SVC349_REPLY_RESULT_VA;
+        uint8_t cell = 0xFFu;
+        uint32_t out_word = 0xFFFFFFFFu;
+
+        tls = st_mutable_region(&f, GR_REGION_TLS);
+        check(tls != NULL && tls->known != NULL && tls->byte_known != NULL &&
+                  tls->kernel_known != NULL && tls->granule == 4u,
+              "the TLS region carries the coarse, fine and kernel grids at word "
+              "granularity");
+        if (tls != NULL && tls->known != NULL && tls->byte_known != NULL &&
+            tls->kernel_known != NULL && tls->granule == 4u) {
+            uint32_t index = (va - tls->va) / tls->granule;
+
+            saved_index = index;
+            saved_coarse = tls->known[index];
+            saved_fine = tls->byte_known[index];
+            saved_kernel = tls->kernel_known[index];
+            tls->known[index] = 0u;
+            tls->byte_known[index] = 0u;
+            tls->kernel_known[index] = 0u;
+            check(gr_map_known_word(&f.session.map, va, &cell) == GR_OK && cell == 0u,
+                  "gr_map_known_word independently reports that word UNKNOWN");
+            check(gr_map_known_byte(&f.session.map, va, &cell) == GR_OK && cell == 0x00u,
+                  "and the fine grid agrees: not one of its four bytes is known");
+            check(gr_map_read_u32(&f.session.map, va, &out_word) == GR_E_MAP_UNKNOWN,
+                  "so the map refuses to read it as a guest value");
+        }
+        break;
+    }
+    case SVC349_NEG_EPOCH_FIRST_MAX:
+        tls = st_mutable_region(&f, GR_REGION_TLS);
+        check(tls != NULL && tls->epoch != NULL && tls->granule == 4u,
+              "the TLS region carries write identity at word granularity");
+        if (tls != NULL && tls->epoch != NULL && tls->granule == 4u) {
+            uint32_t index = (SVC349_REQUEST_VA - tls->va) / tls->granule;
+
+            saved_index = index;
+            saved_epoch = tls->epoch[index];
+            tls->epoch[index] = 0xFFFFFFFFu;
+            check_u32(tls->epoch[index], 0xFFFFFFFFu,
+                      "the FIRST reply word's identity can advance no further");
+        }
+        break;
+    default:
+        break;
+    }
+
+    /* ---------- the refusal itself ---------- */
+    /* Both preservation snapshots are taken HERE: AFTER this case's own mutation and
+     * IMMEDIATELY BEFORE the real dispatch.  The refusal must preserve the ACTUAL
+     * malformed input (unknown r0/r1, wrong header, 0x14 descriptor, saturated epoch),
+     * not the pristine state this test deliberately replaced -- a sample taken before the
+     * mutation would compare the refusal against a state it can never restore.  The
+     * cleanup originals (saved_ops / saved_mask / saved_epoch / realm PID / init seed)
+     * were captured BEFORE the mutation and are NOT overwritten here, and no diagnostic
+     * counter is reset. */
+    st_witness(&f, &before);
+    svc349_model_snapshot(&f, &model0);
+    check_status(st_step(&f, 1u, &executed), GR_E_BACKEND_FAULT, label);
+    snprintf(what, sizeof(what), "%s: the refusal retires ZERO slots", label);
+    check_u32(executed, 0u, what);
+    st_witness(&f, &after);
+    snprintf(what, sizeof(what),
+             "%s: PC, all 16 raw registers, both knownness masks, NZCV, FPSCR and the write "
+             "counters are identical",
+             label);
+    check(srv349_cpu_equal(&before, &after), what);
+    snprintf(what, sizeof(what), "%s: the refusal did NOT latch (a corrected state is still "
+                                 "answerable)",
+             label);
+    check_u32((uint32_t)after.startup_halt, 0u, what);
+    svc349_assert_unchanged(&f, &model0, label);
+
+    /* ---------- restore what this case intentionally corrupted ---------- */
+    switch (which) {
+    case SVC349_NEG_PID_FOREIGN:
+        ctx->realm.pid = saved_u32;
+        check_u32(ctx->realm.pid, GR_SRV_PID_FIRST, "the realm PID is restored");
+        break;
+    case SVC349_NEG_SEED_MOVED:
+        ctx->init_seed = saved_u32;
+        break;
+    case SVC349_NEG_HANDLER_SWAPPED:
+        ep->ops = saved_ops;
+        check(ep->ops == &gr_srv_sm_endpoint_ops, "the compiled handler pointer is restored");
+        break;
+    case SVC349_NEG_TLS_MASK_SHAPE:
+        tls = st_mutable_region(&f, GR_REGION_TLS);
+        if (tls != NULL) {
+            tls->kernel_known = saved_mask;
+        }
+        break;
+    case SVC349_NEG_EPOCH_SATURATED:
+        tls = st_mutable_region(&f, GR_REGION_TLS);
+        if (tls != NULL && tls->epoch != NULL) {
+            tls->epoch[(SVC349_REPLY_RESULT_VA - tls->va) / tls->granule] = saved_epoch;
+        }
+        break;
+    case SVC349_NEG_HEADER_UNKNOWN:
+    case SVC349_NEG_DESC_UNKNOWN:
+        tls = st_mutable_region(&f, GR_REGION_TLS);
+        if (tls != NULL && tls->known != NULL && tls->byte_known != NULL &&
+            tls->kernel_known != NULL && tls->granule == 4u) {
+            tls->known[saved_index] = saved_coarse;
+            tls->byte_known[saved_index] = saved_fine;
+            tls->kernel_known[saved_index] = saved_kernel;
+            check(tls->known[saved_index] == saved_coarse &&
+                      tls->byte_known[saved_index] == saved_fine &&
+                      tls->kernel_known[saved_index] == saved_kernel,
+                  "the coarse, fine and kernel cells this case cleared are restored");
+        }
+        break;
+    case SVC349_NEG_EPOCH_FIRST_MAX:
+        tls = st_mutable_region(&f, GR_REGION_TLS);
+        if (tls != NULL && tls->epoch != NULL && tls->granule == 4u) {
+            tls->epoch[saved_index] = saved_epoch;
+        }
+        break;
+    case SVC349_NEG_SESSION_CLOSED:
+    case SVC349_NEG_R0_UNISSUED:
+        /* Nothing to restore: one case only changed a register value it never had to
+         * repair, and the other really CLOSED the bank record (a close is permanent, so
+         * the fixture simply ends here).  Neither path fakes a Fini or revives a record. */
+        break;
+    case SVC349_NEG_CONNECT_OK_MAX:
+        /* A host diagnostic counter is NOT silently reset to hide the case: it stays at
+         * its saturated value and the fixture simply ends here. */
+        check_u32(b->srv_connect_ok, 0xFFFFFFFFu, "the saturated counter never wrapped");
+        break;
+    case SVC349_NEG_IPC_OK_MAX:
+        check_u32(b->srv_ipc_ok, 0xFFFFFFFFu, "the saturated counter never wrapped");
+        break;
+    default:
+        break;
+    }
+    (void)saved_byte;
+    st_close(&f);
+}
+
+static void test_svc349_negatives(void)
+{
+    int i;
+
+    for (i = 0; i < (int)SVC349_NEG_COUNT; ++i) {
+        svc349_negative(i);
+    }
+}
+
+/* A FALSE condition retires its slot and must not touch the service at all: no
+ * attempt, no ring record, no operand read (r1 is left unknown on purpose). */
+static void test_svc349_false_conditional_svc(void)
+{
+    st_fixture f;
+    gr_entry_witness before;
+    gr_entry_witness after;
+    uint32_t executed = 0u;
+
+    if (!st_open_svc349(&f) || !st_to_activation(&f)) {
+        check(0, "the false-condition fixture opens and activates");
+        st_close(&f);
+        return;
+    }
+    check_status(st_step(&f, SVC349_OLD_297, &executed), GR_E_BACKEND_BUDGET,
+                 "the 297 words retire");
+    check(clear_reg_known(&f, 1u), "r1 is left UNKNOWN: a false condition must not read it");
+    set_flags(&f, 0x0u, 0x0Fu); /* every flag known-clear: EQ is FALSE */
+    check(set_pc(&f, SVC349_FALSE_SVC_EQ_PC), "the fixture steps the real `svceq #0x2D` word");
+    st_witness(&f, &before);
+    check_status(st_step(&f, 1u, &executed), GR_E_BACKEND_BUDGET,
+                 "a FALSE conditional svc retires one ordinary slot");
+    check_u32(executed, 1u, "exactly one");
+    st_witness(&f, &after);
+    check_u32(after.pc, SVC349_FALSE_SVC_EQ_PC + 4u, "the PC advanced past the word");
+    check_u32((uint32_t)after.startup_last_cond_false, 1u, "and it was reported as false");
+    check_u32(after.svc_attempts, before.svc_attempts, "no service attempt happened");
+    check_u32((uint32_t)after.svc_record_count, (uint32_t)before.svc_record_count,
+              "no ring record was added");
+    check_u32(after.memory_writes, before.memory_writes, "no operand and no memory was read");
+    check_u32(after.srv_connect_attempts, before.srv_connect_attempts,
+              "the connect adapter never ran");
+    check_u32(after.srv_ipc_attempts, before.srv_ipc_attempts, "nor the IPC adapter");
+    check_u32((uint32_t)after.startup_halt, 0u, "and nothing latched");
+
+    check(set_pc(&f, SVC349_FALSE_IPC_EQ_PC), "the second false conditional svc word");
+    st_witness(&f, &before);
+    check_status(st_step(&f, 1u, &executed), GR_E_BACKEND_BUDGET,
+                 "the `svceq #0x32` word retires one slot too");
+    check_u32(executed, 1u, "exactly one");
+    st_witness(&f, &after);
+    check_u32(after.svc_attempts, before.svc_attempts, "still no attempt");
+    check_u32((uint32_t)after.svc_record_count, (uint32_t)before.svc_record_count,
+              "still no ring record");
+    check_u32(after.srv_ipc_attempts, before.srv_ipc_attempts, "the IPC adapter never ran");
+    st_close(&f);
+}
+
+/* The multicall / ring unit: a GENERATED host fixture (banner words above), NOT an
+ * original-SDK continuation, and never a repair of the positive chain.  It proves
+ * that the SAME dispatcher answers many real Svc #0x2D / Svc #0x32 crossings in one
+ * session, that the default-8 bank closes real sessions through its own close, that
+ * the endpoint's count is released by the bank's observer, and that the bounded ring
+ * keeps the newest eight records without ever stopping the ninth crossing. */
+static void test_svc349_multicall(void)
+{
+    st_fixture f;
+    gr_entry_witness w;
+    entry_backend *b;
+    gr_srv_context *ctx;
+    const gr_srv_endpoint *ep;
+    const gr_ko_object *session = NULL;
+    gr_status status;
+    uint32_t executed = 0u;
+    uint32_t pc;
+    uint32_t retained = 0u;
+    uint32_t handles[12];
+    uint32_t i;
+    uint32_t base_attempts;
+    uint32_t saved_created = 0u;
+    uint32_t saved_live = 0u;
+    uint32_t saved_closed = 0u;
+    char what[224];
+
+    for (i = 0u; i < 12u; ++i) {
+        handles[i] = GR_KO_HANDLE_INVALID;
+    }
+    if (!st_open_svc349(&f) || !st_to_activation(&f)) {
+        check(0, "the multicall fixture opens and activates");
+        st_close(&f);
+        return;
+    }
+    b = be(&f);
+    ctx = &f.session.srv;
+
+    /* The NATURAL 298th word creates this run's first ClientSession (handle 2). */
+    check_status(st_step(&f, 298u, &executed), GR_E_BACKEND_BUDGET,
+                 "the natural connect creates the retained session");
+    check(st_witness(&f, &w) == GR_OK, "the witness after the natural connect");
+    retained = w.srv_last_handle;
+    check_u32(retained, 2u, "the retained ClientSession is the bank's handle 2");
+    base_attempts = w.svc_attempts;
+    check_u32(base_attempts, 5u, "five crossings so far (four prefix + the connect)");
+
+    /* ---------- phase B: six more real connects fill the default-8 bank ---------- */
+    pc = SVC349_CONNECT_PROBE_PC;
+    for (i = 0u; i < 6u; ++i) {
+        if (i == 0u) {
+            /* R0 is NEVER read by ConnectToPort: an unknown out-slot register must not
+             * change the answer.  This is the original wrapper's own contract. */
+            check(clear_reg_known(&f, 0u), "r0 (the out slot) is made unknown for probe 1");
+        }
+        pc = svc349_probe_connect(&f, pc, &status, &executed, &handles[i]);
+        snprintf(what, sizeof(what),
+                 "probe %lu: the real ConnectToPort commits with an unknown r0",
+                 (unsigned long)(i + 1u));
+        check_status(status, GR_E_BACKEND_BUDGET, what);
+        check_u32(executed, 1u, what);
+        snprintf(what, sizeof(what), "probe %lu issued the bank's NEXT handle %lu",
+                 (unsigned long)(i + 1u), (unsigned long)(3u + i));
+        check_u32(handles[i], 3u + i, what);
+    }
+    check_u32(gr_kernel_objects_live_count(b->hle.objects), 8u,
+              "the default-8 bank is now full (one arbiter + seven sessions)");
+    check_u32(gr_kernel_objects_capacity(b->hle.objects), GR_KO_ARBITER_CAPACITY,
+              "and no case raised that capacity");
+
+    /* ---------- phase C: the honest DEFAULT-8 bank capacity refusal --------------- */
+    st_witness(&f, &w);
+    saved_created = w.kernel_created;
+    saved_live = w.kernel_live;
+    saved_closed = w.kernel_closed;
+    (void)svc349_probe_connect(&f, pc, &status, &executed, NULL);
+    check_status(status, GR_E_BACKEND_FAULT,
+                 "one more connect refuses because the DEFAULT-8 bank has no free slot");
+    check_u32(executed, 0u, "with zero slots");
+    check(st_witness(&f, &w) == GR_OK, "the witness after the capacity refusal");
+    check_u32(w.pc, pc, "the refused probe PC did not move");
+    check_u32(w.kernel_created, saved_created, "no object was allocated");
+    check_u32(w.kernel_live, saved_live, "no slot was taken");
+    check_u32(w.kernel_closed, saved_closed, "and nothing was closed to make room");
+
+    /* ---------- phase D: ONE real bank close releases both the slot and the count - */
+    check_status(gr_kernel_objects_close(b->hle.objects, handles[0]), GR_OK,
+                 "the fixture closes a real ClientSession through the bank");
+    ep = gr_srv_find_endpoint(ctx, w.srv_endpoint_id);
+    check(ep != NULL, "the endpoint record is still resolvable");
+    check_u32(ep != NULL ? ep->active_sessions : 0u, 6u,
+              "and the bank's OWN observer released the endpoint count: no manual reset");
+
+    /* ---------- phase E: six more connects, closing the previous one each time ---- */
+    for (i = 6u; i < 12u; ++i) {
+        pc = svc349_probe_connect(&f, pc, &status, &executed, &handles[i]);
+        snprintf(what, sizeof(what), "probe %lu commits after a real close",
+                 (unsigned long)(i + 1u));
+        check_status(status, GR_E_BACKEND_BUDGET, what);
+        check_u32(handles[i], 3u + i, "with the next, never-reused handle id");
+        if (i < 11u) {
+            check_status(gr_kernel_objects_close(b->hle.objects, handles[i]), GR_OK,
+                         "the previously created session is closed for real");
+        }
+    }
+    check(st_witness(&f, &w) == GR_OK, "the witness after the twelve probes");
+    check_u32(w.kernel_created, 14u, "one arbiter + thirteen ClientSessions were created");
+    check_u32(w.kernel_closed, 6u, "six were closed through the bank");
+    check_u32(w.kernel_live, 8u, "eight stay live: the bound is never exceeded");
+    check_u32(w.srv_connect_attempts, 14u, "fourteen attempts were counted");
+    check_u32(w.srv_connect_ok, 13u, "thirteen really committed");
+    check_u32(w.srv_connect_refused, 1u, "exactly the capacity case refused");
+    check_u32(ctx->connect_ok, 13u, "the context counted the same thirteen");
+
+    /* ---------- the ring: the newest EIGHT real records, no ninth hard stop -------- */
+    check_u32((uint32_t)w.svc_record_count, GR_ENTRY_SVC_WITNESS,
+              "the bounded ring is full and never grew");
+    check_u32(w.svc_attempts, base_attempts + 13u,
+              "svc_attempts counts the thirteen additional ConnectToPort crossings");
+    for (i = 0u; i < GR_ENTRY_SVC_WITNESS; ++i) {
+        const gr_entry_svc_record *rec = &w.svc_records[i];
+
+        snprintf(what, sizeof(what), "ring[%lu]: a real ConnectToPort record", (unsigned long)i);
+        check_u32(rec->pc >= SVC349_CONNECT_PROBE_PC &&
+                      rec->pc < SVC349_CONNECT_PROBE_PC + 4u * 12u,
+                  1u, what);
+        snprintf(what, sizeof(what), "ring[%lu]: the record captured the NAME pointer in r1",
+                 (unsigned long)i);
+        check_u32(rec->r[1], LOCK_NAME_VA, what);
+        if (i == 1u) {
+            /* the single DEFAULT-8 bank capacity refusal: committed 0, no handle, and
+             * its r_after lane is NOT another successful handle 8. */
+            check_u32((uint32_t)rec->committed, 0u,
+                      "ring[1] is the default-8 bank capacity refusal");
+            check_u32((uint32_t)rec->handle_present, 0u, "it published no handle");
+            check(rec->r_after[1] != 8u,
+                  "and its r_after lane is not a recycled successful handle 8");
+        } else {
+            uint32_t expected = (i == 0u) ? 8u : (7u + i);
+
+            snprintf(what, sizeof(what),
+                     "ring[%lu]: committed with the handle the bank issued (r_after lane)",
+                     (unsigned long)i);
+            check_u32(rec->r_after[1], expected, what);
+            check_u32((uint32_t)rec->handle_present, 1u, "and it is a REAL handle");
+            check_u32((uint32_t)rec->committed, 1u, "a real commit");
+            check_u32((uint32_t)rec->cpu_unchanged, 1u, "with an identical pure bracket");
+        }
+        snprintf(what, sizeof(what), "ring[%lu]: the v2 seam has no legacy ret buffer",
+                 (unsigned long)i);
+        check_u32((uint32_t)rec->ret_buffer_present, 0u, what);
+    }
+
+    /* ---------- twelve real SendSyncRequest32 crossings on the retained session --- */
+    pc = SVC349_IPC_PROBE_PC;
+    for (i = 0u; i < 12u; ++i) {
+        pc = svc349_probe_ipc(&f, pc, retained, &status, &executed);
+        snprintf(what, sizeof(what), "cmd1 request %lu commits through the real dispatcher",
+                 (unsigned long)(i + 1u));
+        check_status(status, GR_E_BACKEND_BUDGET, what);
+        check_u32(executed, 1u, what);
+        snprintf(what, sizeof(what), "request %lu: the reply landed on the packet word 1",
+                 (unsigned long)(i + 1u));
+        check(session_word(&f.session, SVC349_REQUEST_VA, &saved_created) == 1 &&
+                  saved_created == GR_SRV_REPLY_HEADER,
+              what);
+    }
+    check(st_witness(&f, &w) == GR_OK, "the witness after the twelve requests");
+    check_u32(w.pc, SVC349_IPC_PROBE_PC + 4u * 12u, "the probe PC advanced one word per commit");
+    check_u32(w.srv_ipc_attempts, 12u, "twelve attempts");
+    check_u32(w.srv_ipc_ok, 12u, "all twelve committed");
+    check_u32(w.srv_ipc_refused, 0u, "and none refused");
+    check_u32(w.srv_call_count, 12u, "the endpoint really handled twelve command-1 requests");
+    check_u32(ctx->ipc_ok, 12u, "the context counted the same twelve: no overcount");
+    check_status(gr_kernel_objects_lookup(b->hle.objects, retained, GR_KO_KIND_CLIENT_SESSION,
+                                         &session),
+                 GR_OK, "the retained session is still live");
+    check(session != NULL && session->bound_calls == 12u,
+          "and it recorded exactly twelve handled commands");
+    check(session != NULL && session->server_bound_pid == GR_SRV_PID_FIRST,
+          "with the realm's own PID bound as the server PID");
+    check(session != NULL && session->owner_pid == GR_SRV_PID_FIRST,
+          "and the caller's owned PID, never the generation");
+    check(session != NULL && session->service_context == (const void *)ctx,
+          "through this session's own service context");
+    check_u32(w.svc_attempts, base_attempts + 25u,
+              "svc_attempts counts every crossing: 4 prefix + 1 natural + 13 probes + 12 ipc");
+    check_u32((uint32_t)w.svc_record_count, GR_ENTRY_SVC_WITNESS,
+              "the ring is still bounded at eight and the ninth+ crossing never stopped");
+    for (i = 0u; i < GR_ENTRY_SVC_WITNESS; ++i) {
+        const gr_entry_svc_record *rec = &w.svc_records[i];
+
+        snprintf(what, sizeof(what), "ring[%lu]: the newest records are the SendSyncRequest32 "
+                                     "crossings",
+                 (unsigned long)i);
+        check_u32(rec->pc >= SVC349_IPC_PROBE_PC && rec->pc < SVC349_IPC_PROBE_PC + 4u * 12u,
+                  1u, what);
+        snprintf(what, sizeof(what), "ring[%lu]: the REAL session handle was the input",
+                 (unsigned long)i);
+        check_u32(rec->r[0], retained, what);
+        check_u32(rec->r_after[0], 0u, "and the transport Result 0 is what it left behind");
+        check_u32((uint32_t)rec->handle_present, 0u,
+                  "no handle is published: NOT APPLICABLE, never a fake 0 handle");
+        check_u32((uint32_t)rec->committed, 1u, "a real commit");
+        check_u32(rec->out_write_mask, GR_SVC_OUT_R0, "only the transport Result lane");
+        check_u32((uint32_t)rec->ret_buffer_present, 0u,
+                  "and NO ret buffer: the Result 0 was never a cached log");
+    }
+    ep = gr_srv_find_endpoint(ctx, w.srv_endpoint_id);
+    check(ep != NULL && ep->active_sessions == 7u,
+          "the bank's observer released exactly the six closed sessions");
+    st_close(&f);
+}
+
+/* A deliberately malformed output-contract proposal driven through the SAME
+ * production pure validator (no clone, no fault-injection switch, no test hook).
+ * The expected plan is built from a REAL prepare of THIS session's own bank, so the
+ * candidate handle is an actual owned fact and not a constant. */
+static void test_svc349_output_contract(void)
+{
+    st_fixture f;
+    entry_backend *b;
+    gr_ko_session_plan plan;
+    entry_srv_output_proposal good;
+    entry_srv_output_plan model;
+    entry_srv_output_proposal probe;
+    entry_srv_output_plan plan_probe;
+    uint32_t known_after = 0u;
+    uint32_t created0 = 0u;
+    uint32_t live0 = 0u;
+    char why[256];
+
+    if (!st_open_svc349(&f) || !st_to_activation(&f)) {
+        check(0, "the output-contract fixture opens and activates");
+        st_close(&f);
+        return;
+    }
+    b = be(&f);
+    gr_ko_session_plan_init(&plan);
+    check_status(gr_kernel_objects_prepare_session(b->hle.objects, b->srv_endpoint_id, b->srv_pid,
+                                                   b->pi_generation, b->srv, b->pc, 1, &plan),
+                 GR_OK, "a REAL ClientSession creation is prepared on this run's own bank");
+    check(plan.prepared == 1u && plan.handle != GR_KO_HANDLE_INVALID,
+          "the plan offers a real candidate handle");
+    created0 = gr_kernel_objects_created_count(b->hle.objects);
+    live0 = gr_kernel_objects_live_count(b->hle.objects);
+
+    /* The connect answer's own shape, exactly as the adapter builds it. */
+    memset(&good, 0, sizeof(good));
+    good.value[0] = 0u;
+    good.value[1] = plan.handle;
+    good.value_mask = GR_SVC_OUT_ALL;
+    good.write_mask = GR_SVC_OUT_ALL;
+    good.pc_step = 4u;
+    good.guest_bytes = 0u;
+    good.has_reply = 0u;
+    good.handle_required = 1u;
+    memset(&model, 0, sizeof(model));
+    model.value[0] = 0u;
+    model.value[1] = plan.handle;
+    model.value_mask = GR_SVC_OUT_ALL;
+    model.write_mask = GR_SVC_OUT_ALL;
+    model.pc_step = 4u;
+    model.guest_bytes = 0u;
+    model.has_reply = 0u;
+    why[0] = '\0';
+    check(entry_srv_output_proposal_accept(&good, &model, 0x3u, &known_after, why,
+                                           sizeof(why)) == 1,
+          "the well-formed connect proposal is ACCEPTED by the production validator");
+    check_u32(known_after, 0x3u, "and known_after is known_before | write_mask");
+    check(entry_srv_output_proposal_accept(&good, &model, 0x0u, &known_after, why,
+                                           sizeof(why)) == 1,
+          "a smaller known_before is accepted too");
+    check_u32(known_after, 0x3u, "and nothing else is claimed known");
+
+    /* Every single-field corruption must be refused, with known_after untouched. */
+    probe = good;
+    plan_probe = model;
+    probe.value[0] = 0x00000001u;
+    known_after = 0xA5A5A5A5u;
+    check(entry_srv_output_proposal_accept(&probe, &plan_probe, 0x3u, &known_after, why,
+                                           sizeof(why)) == 0,
+          "a WRONG Result value is refused");
+    check_u32(known_after, 0xA5A5A5A5u, "and known_after is left at its sentinel");
+    check(why[0] != '\0', "with a reason that names the inconsistency");
+
+    probe = good;
+    probe.value[1] = plan.handle + 1u;
+    known_after = 0xA5A5A5A5u;
+    check(entry_srv_output_proposal_accept(&probe, &plan_probe, 0x3u, &known_after, why,
+                                           sizeof(why)) == 0,
+          "a WRONG candidate handle is refused (nothing allocated)");
+    check_u32(known_after, 0xA5A5A5A5u, "known_after untouched");
+
+    probe = good;
+    probe.value_mask = GR_SVC_OUT_R0;
+    known_after = 0xA5A5A5A5u;
+    check(entry_srv_output_proposal_accept(&probe, &plan_probe, 0x3u, &known_after, why,
+                                           sizeof(why)) == 0,
+          "a MISSING R1 lane is refused");
+    check_u32(known_after, 0xA5A5A5A5u, "known_after untouched");
+
+    probe = good;
+    probe.write_mask = GR_SVC_OUT_R0;
+    known_after = 0xA5A5A5A5u;
+    check(entry_srv_output_proposal_accept(&probe, &plan_probe, 0x3u, &known_after, why,
+                                           sizeof(why)) == 0,
+          "a proposal that only WRITES R0 is refused");
+    check_u32(known_after, 0xA5A5A5A5u, "known_after untouched");
+
+    probe = good;
+    probe.value_mask = GR_SVC_OUT_ALL | 0x4u;
+    known_after = 0xA5A5A5A5u;
+    check(entry_srv_output_proposal_accept(&probe, &plan_probe, 0x3u, &known_after, why,
+                                           sizeof(why)) == 0,
+          "an UNEXPECTED extra lane is refused");
+    check_u32(known_after, 0xA5A5A5A5u, "known_after untouched");
+
+    probe = good;
+    probe.pc_step = 8u;
+    known_after = 0xA5A5A5A5u;
+    check(entry_srv_output_proposal_accept(&probe, &plan_probe, 0x3u, &known_after, why,
+                                           sizeof(why)) == 0,
+          "a proposal consuming TWO instruction slots is refused");
+    check_u32(known_after, 0xA5A5A5A5u, "known_after untouched");
+
+    probe = good;
+    probe.guest_bytes = 4u;
+    known_after = 0xA5A5A5A5u;
+    check(entry_srv_output_proposal_accept(&probe, &plan_probe, 0x3u, &known_after, why,
+                                           sizeof(why)) == 0,
+          "a proposal that also claims guest bytes for the connect is refused");
+    check_u32(known_after, 0xA5A5A5A5u, "known_after untouched");
+
+    probe = good;
+    probe.has_reply = 1u;
+    known_after = 0xA5A5A5A5u;
+    check(entry_srv_output_proposal_accept(&probe, &plan_probe, 0x3u, &known_after, why,
+                                           sizeof(why)) == 0,
+          "a reply on an answer that has none is refused");
+    check_u32(known_after, 0xA5A5A5A5u, "known_after untouched");
+
+    probe = good;
+    probe.handle_required = 0u;
+    known_after = 0xA5A5A5A5u;
+    check(entry_srv_output_proposal_accept(&probe, &plan_probe, 0x3u, &known_after, why,
+                                           sizeof(why)) == 0,
+          "a handle-required mismatch is refused");
+    check_u32(known_after, 0xA5A5A5A5u, "known_after untouched");
+
+    /* The faulted PURE GUARD: a model plan that is not itself a well-formed answer. */
+    probe = good;
+    plan_probe = model;
+    plan_probe.write_mask = 0u;
+    known_after = 0xA5A5A5A5u;
+    check(entry_srv_output_proposal_accept(&probe, &plan_probe, 0x3u, &known_after, why,
+                                           sizeof(why)) == 0,
+          "a plan with an empty write mask is refused (never a silent accept)");
+    check_u32(known_after, 0xA5A5A5A5u, "known_after untouched");
+    plan_probe = model;
+    plan_probe.write_mask = GR_SVC_OUT_ALL | 0x4u;
+    known_after = 0xA5A5A5A5u;
+    check(entry_srv_output_proposal_accept(&probe, &plan_probe, 0x3u, &known_after, why,
+                                           sizeof(why)) == 0,
+          "a plan naming a non-existent lane is refused");
+    check_u32(known_after, 0xA5A5A5A5u, "known_after untouched");
+    plan_probe = model;
+    plan_probe.value_mask = GR_SVC_OUT_R0;
+    plan_probe.write_mask = GR_SVC_OUT_ALL;
+    known_after = 0xA5A5A5A5u;
+    check(entry_srv_output_proposal_accept(&probe, &plan_probe, 0x3u, &known_after, why,
+                                           sizeof(why)) == 0,
+          "a plan whose write mask exceeds its value mask is refused");
+    check_u32(known_after, 0xA5A5A5A5u, "known_after untouched");
+    plan_probe = model;
+    plan_probe.value[1] = GR_KO_HANDLE_INVALID;
+    known_after = 0xA5A5A5A5u;
+    check(entry_srv_output_proposal_accept(&good, &plan_probe, 0x3u, &known_after, why,
+                                           sizeof(why)) == 0,
+          "a handle-required answer whose plan names no handle is refused");
+    check_u32(known_after, 0xA5A5A5A5u, "known_after untouched");
+
+    /* Argument errors refuse as well: never a fabricated success. */
+    known_after = 0xA5A5A5A5u;
+    check(entry_srv_output_proposal_accept(NULL, &model, 0x3u, &known_after, why, sizeof(why)) ==
+              0,
+          "a NULL proposal is refused");
+    check(entry_srv_output_proposal_accept(&good, NULL, 0x3u, &known_after, why, sizeof(why)) ==
+              0,
+          "a NULL plan is refused");
+    check(entry_srv_output_proposal_accept(&good, &model, 0x3u, NULL, why, sizeof(why)) == 0,
+          "a NULL knownness slot is refused");
+    check_u32(known_after, 0xA5A5A5A5u, "and no knownness was written through any of them");
+
+    /* The SendSyncRequest32 shape: the reply pair is part of the answer. */
+    memset(&probe, 0, sizeof(probe));
+    probe.value_mask = GR_SVC_OUT_R0;
+    probe.write_mask = GR_SVC_OUT_R0;
+    probe.pc_step = 4u;
+    probe.guest_bytes = GR_MAP_KERNEL_REPLY_BYTES;
+    probe.reply_pair[0] = GR_SRV_REPLY_HEADER;
+    probe.reply_pair[1] = GR_SRV_REPLY_RESULT;
+    probe.has_reply = 1u;
+    memset(&plan_probe, 0, sizeof(plan_probe));
+    plan_probe.value_mask = GR_SVC_OUT_R0;
+    plan_probe.write_mask = GR_SVC_OUT_R0;
+    plan_probe.pc_step = 4u;
+    plan_probe.guest_bytes = GR_MAP_KERNEL_REPLY_BYTES;
+    plan_probe.reply_pair[0] = GR_SRV_REPLY_HEADER;
+    plan_probe.reply_pair[1] = GR_SRV_REPLY_RESULT;
+    plan_probe.reply_va = SVC349_REQUEST_VA;
+    plan_probe.has_reply = 1u;
+    known_after = 0u;
+    check(entry_srv_output_proposal_accept(&probe, &plan_probe, 0x1u, &known_after, why,
+                                           sizeof(why)) == 1,
+          "the well-formed SendSyncRequest32 proposal is ACCEPTED");
+    check_u32(known_after, 0x1u, "with only the transport Result lane claimed known");
+    probe.reply_pair[1] = 0x00000001u;
+    known_after = 0xA5A5A5A5u;
+    check(entry_srv_output_proposal_accept(&probe, &plan_probe, 0x1u, &known_after, why,
+                                           sizeof(why)) == 0,
+          "a WRONG reply Result word is refused before any byte moves");
+    check_u32(known_after, 0xA5A5A5A5u, "known_after untouched");
+    probe.reply_pair[1] = GR_SRV_REPLY_RESULT;
+    probe.guest_bytes = 0u;
+    known_after = 0xA5A5A5A5u;
+    check(entry_srv_output_proposal_accept(&probe, &plan_probe, 0x1u, &known_after, why,
+                                           sizeof(why)) == 0,
+          "an answer that claims the reply pair but no guest bytes is refused");
+    check_u32(known_after, 0xA5A5A5A5u, "known_after untouched");
+    probe.guest_bytes = GR_MAP_KERNEL_REPLY_BYTES;
+    plan_probe.reply_va = 0u;
+    known_after = 0xA5A5A5A5u;
+    check(entry_srv_output_proposal_accept(&probe, &plan_probe, 0x1u, &known_after, why,
+                                           sizeof(why)) == 0,
+          "a reply plan with no destination address is refused");
+    check_u32(known_after, 0xA5A5A5A5u, "known_after untouched");
+
+    /* The validator is pure: the bank, the model and the prepared plan are untouched. */
+    check_u32(gr_kernel_objects_created_count(b->hle.objects), created0,
+              "the pure validator never allocated a ClientSession");
+    check_u32(gr_kernel_objects_live_count(b->hle.objects), live0,
+              "and never took a bank slot");
+    check_u32(plan.prepared, 1u,
+              "the prepared plan is still only a plan: no commit was performed by a "
+              "validator that only judges values");
+    st_close(&f);
+}
+
+/* =====================================================================
+ * 51. The WHOLE 349-word baseline and the 1/3/7 capped runs
+ * =====================================================================
+ * The checkpoint test above walks the same words in pieces.  This one proves the
+ * OTHER half of the contract: the whole 349 words retire from ONE `step` call whose
+ * budget is exactly 349 (it stops on its own cap and never looks ahead or starts
+ * over), and three independent capped runs of 1, 3 and 7 words per call land on the
+ * IDENTICAL final state.
+ *
+ * The comparison is the FULL relevant state, not r0 and not a fingerprint:
+ *   * every raw GPR plus the knownness mask, SP, the logical PC, the full CPSR slice
+ *     (NZCV + which bits are known) and the software FPSCR (raw + known);
+ *   * the semantic/startup slot counts, successful fetches, FALSE-condition slots,
+ *     guest store count, BSS/stack known-word counts and the live PUSH record count;
+ *   * the exclusive monitor's counters and covered VA;
+ *   * the service/bank/PID/reply core state: bank created/live/closed, the realm PID
+ *     and its generation, the endpoint id, session/last handle, the connect and IPC
+ *     attempt/commit/refusal counts, the handled command count and the last server
+ *     packet, the reply VA + both reply words, the ledger's word/byte/commit
+ *     accounting and the generic LOAD receipt (PC/VA/Rd/value);
+ *   * the ring's SIX records compared field by field (no host pointer, no `why`
+ *     string, no per-call budget residue is part of a record);
+ *   * guest memory, in TWO INDEPENDENT layers:
+ *     - the LOGICAL view the earlier checks already used: all 512 TLS bytes, the 512
+ *       fine guest bits, the 128 coarse word bits as gr_map_known_word() reports them
+ *       (that report is a guest|kernel UNION, NOT the raw array), the 128 kernel-mask
+ *       cells, ALL 128 write identities and the eight BSS/DATA words the chain stores;
+ *     - the ACTUAL metadata of every OWNED WRITABLE region (gr_region::whost != NULL):
+ *       the whole backing bytes of DATA, BSS, STACK and TLS as raw opaque bytes, that
+ *       region's OWN known[]/byte_known[]/kernel_known[] arrays and every write-identity
+ *       cell, copied from the real arrays at their real lengths and compared with
+ *       memcmp.  A NULL array is recorded as an ABSENCE and compared as an absence --
+ *       never as a guessed zero;
+ *   * the ACTUAL 16-slot PUSH ledger: the record count AND every slot's five logical
+ *     fields (saved VA, register, knownness, raw value, write epoch), so live records
+ *     and discharged history are compared per slot instead of through one counter;
+ *   * the ACTUAL typed ClientSession payload (kind, handle, create PC + knownness,
+ *     used/live, endpoint id, owner PID, server-bound PID, handled-call count, last
+ *     server packet), the registered endpoint record (id, active sessions, handled
+ *     calls, compiled-handler identity) and the owned PID realm -- each run first
+ *     proving that the context/ledger/kernel-mask/service_context pointers are ITS OWN.
+ *
+ * NORMALIZATION IS EXPLICIT: the two runs' ownership generations, backend owner
+ * tokens, context/ledger/descriptor/map HOST pointers and handle-table identities
+ * are DIFFERENT objects and are therefore never compared with each other.  Instead
+ * each run first proves that every one of those belongs to IT (svc349_assert_owner),
+ * and only then are the logical relations and relative counts compared.  Opaque GPR
+ * values and the write epochs are NOT normalized: they are deterministic products of
+ * the same original instruction stream and therefore must be equal.
+ */
+#define SVC349_TOTAL_WORDS 349u
+
+static const uint32_t SVC349_CHAIN_VA[8] = {
+    LOCK_HANDLE_OUT_VA, /* 0x00D41084: the handle the original wrapper stored */
+    LOCK_BSS_BASE,      /* 0x00DBB000: the lock word the inner STREX rewrote  */
+    LOCK_BSS_BASE + 4u, /* 0x00DBB004: the owner slot the unlock cleared     */
+    LOCK_BSS_BASE + 8u, /* 0x00DBB008: the recursion count                   */
+    LOCK_DATA_REF_VA,   /* 0x00D3FF34: the DATA refcount the SM tail bumped   */
+    LOCK_DATA_FLAG_VA,  /* 0x00D3FF30: the DATA flag byte address             */
+    LOCK_BSS_SECOND_VA, /* 0x00DBB01C: the second 13-slot object              */
+    PI_GLOBAL_WORD_VA,  /* 0x00D612DC: the Svc #0x2B global                  */
+};
+
+/* ---------- the ACTUAL writable address space, array by array ----------
+ * The logical TLS view (raw bytes + fine guest bits + the gr_map_known_word union)
+ * is NOT the address space's own metadata, so the snapshot below copies every ACTUAL
+ * array of every ACTUALLY OWNED WRITABLE region (gr_region::whost != NULL): the whole
+ * raw backing bytes, the region's own known[], byte_known[], kernel_known[] and
+ * epoch[] contents at their real lengths.  Nothing is sampled, hashed or counted as a
+ * proxy for the bytes, and a NULL array stays an EXPLICIT absence.  The buffers are
+ * heap-owned by the snapshot and released by svc349_state_dispose() on every path. */
+#define SVC349_PUSH_SLOTS 16u
+#define SVC349_PUSH_WORDS 5u
+_Static_assert(ENTRY_PUSH_MAX == SVC349_PUSH_SLOTS,
+               "the PUSH-ledger snapshot must cover the backend's whole 16-slot stack");
+
+typedef struct {
+    gr_region_kind kind;
+    uint32_t va;
+    uint32_t len;
+    uint32_t granule;
+    uint32_t cells;       /* len / granule: one knownness cell per granule  */
+    uint32_t epoch_cells; /* len / 4: one write identity per word           */
+    uint8_t known_mode;
+    uint8_t has_known;
+    uint8_t has_fine;
+    uint8_t has_kernel;
+    uint8_t has_epoch;
+    uint8_t *raw;    /* the region's own write backing, `len` bytes          */
+    uint8_t *coarse; /* gr_region::known[]                                   */
+    uint8_t *fine;   /* gr_region::byte_known[]                              */
+    uint8_t *kernel; /* gr_region::kernel_known[]                            */
+    uint32_t *epoch; /* gr_region::epoch[]                                   */
+} svc349_region_snap;
+
+typedef struct {
+    uint32_t r[GR_ENTRY_CPU_REGS];
+    uint32_t r_known_mask;
+    uint32_t cpsr_nzcv;
+    uint32_t cpsr_known;
+    uint32_t fpscr_raw;
+    uint32_t fpscr_known;
+    uint32_t pc;
+    uint32_t arm_state;
+    uint32_t state_known;
+    uint32_t semantic_steps;
+    uint32_t startup_steps;
+    uint32_t startup_fetches;
+    uint32_t startup_cond_false_slots;
+    uint32_t startup_last_cond;
+    uint32_t startup_halt;
+    uint32_t memory_writes;
+    uint32_t bss_words_known;
+    uint32_t stack_words_known;
+    uint32_t live_record_count;
+    uint32_t stack_va;
+    uint32_t stack_bytes;
+    uint32_t excl_reserved;
+    uint32_t excl_last_state_valid;
+    uint32_t excl_last_ok;
+    uint32_t excl_acquired;
+    uint32_t excl_succeeded;
+    uint32_t excl_failed;
+    uint32_t excl_cleared;
+    uint32_t excl_va;
+    uint32_t bank_created;
+    uint32_t bank_live;
+    uint32_t bank_closed;
+    uint32_t pid;
+    uint32_t pid_generation;
+    uint32_t endpoint_id;
+    uint32_t session_handle;
+    uint32_t last_handle;
+    uint32_t connect_attempts;
+    uint32_t connect_ok;
+    uint32_t connect_refused;
+    uint32_t ipc_attempts;
+    uint32_t ipc_ok;
+    uint32_t ipc_refused;
+    uint32_t call_count;
+    uint32_t packet[3];
+    uint32_t reply_va;
+    uint32_t reply_word[2];
+    uint32_t kernel_words;
+    uint32_t kernel_bytes;
+    uint32_t kernel_commits;
+    uint32_t svc_attempts;
+    uint32_t svc_record_count;
+    uint32_t load_valid;
+    uint32_t load_pc;
+    uint32_t load_va;
+    uint32_t load_rd;
+    uint32_t load_value;
+    uint32_t load_epoch;
+    gr_entry_svc_record records[GR_ENTRY_SVC_WITNESS];
+    uint8_t tls_raw[GR_TLS_SLOT_LEN];
+    uint8_t tls_fine[GR_TLS_SLOT_LEN];
+    uint8_t tls_coarse[GR_SESSION_TLS_KERNEL_CELLS];
+    uint8_t tls_kernel[GR_SESSION_TLS_KERNEL_CELLS];
+    uint32_t tls_epoch[GR_SESSION_TLS_KERNEL_CELLS];
+    uint32_t chain_words[8];
+    /* ---------- the ACTUAL owned writable address space ---------- */
+    uint32_t regions_total; /* every descriptor the map really holds          */
+    uint32_t region_count;  /* the owned WRITABLE ones that were copied       */
+    svc349_region_snap *region;
+    /* ---------- the ACTUAL 16-slot PUSH ledger ---------- */
+    uint32_t push_count;
+    uint32_t push[SVC349_PUSH_SLOTS][SVC349_PUSH_WORDS];
+    /* ---------- the ACTUAL typed ClientSession + endpoint + realm ---------- */
+    uint32_t sess_lookup;
+    uint32_t sess_kind;
+    uint32_t sess_handle;
+    uint32_t sess_create_pc;
+    uint32_t sess_create_pc_known;
+    uint32_t sess_used;
+    uint32_t sess_live;
+    uint32_t sess_registered_ranges;
+    uint32_t sess_endpoint_id;
+    uint32_t sess_owner_pid;
+    uint32_t sess_server_bound_pid;
+    uint32_t sess_bound_calls;
+    uint32_t sess_packet[3];
+    /* Own-identity booleans: the HOST pointers differ per run, so each run proves the
+     * relation first and only the BOOLEAN is compared. */
+    uint32_t sess_ctx_is_own;
+    uint32_t sess_owner_gen_is_own;
+    uint32_t bank_live_objects;
+    uint32_t bank_live_sessions;
+    uint32_t ctx_magic;
+    uint32_t ctx_ready;
+    uint32_t ctx_backend_pinned;
+    uint32_t ctx_map_is_own;
+    uint32_t ctx_owner_is_own;
+    uint32_t ctx_ledger_is_own;
+    uint32_t ctx_mask_is_own;
+    uint32_t realm_magic;
+    uint32_t realm_allocated;
+    uint32_t realm_live;
+    uint32_t realm_first_pid;
+    uint32_t realm_next_pid;
+    uint32_t realm_pid_matches;
+    uint32_t ep_found;
+    uint32_t ep_id;
+    uint32_t ep_active_sessions;
+    uint32_t ep_calls;
+    uint32_t ep_used;
+    uint32_t ep_live;
+    uint32_t ep_command;
+    uint32_t ep_ops_is_registered;
+    uint32_t ep_name_present;
+    char ep_name[GR_SRV_NAME_BYTES];
+    /* NORMALIZED per-run identity: MUST differ between runs and is therefore never
+     * compared for equality -- each run only asserts it belongs to itself. */
+    uint32_t owner_generation;
+    uint32_t backend_owner_token;
+} svc349_state;
+
+/* Each run proves that every ownership token, context, ledger, descriptor and map it
+ * exposes is its OWN -- so the later logical comparison never pretends two different
+ * host objects were the same thing. */
+static void svc349_assert_owner(st_fixture *f, const char *label)
+{
+    entry_backend *b = be(f);
+    gr_srv_context *ctx = &f->session.srv;
+    uint32_t seed = 0u;
+    char what[208];
+
+    snprintf(what, sizeof(what), "%s: the context is bound to THIS session's map", label);
+    check(ctx->map == &f->session.map, what);
+    snprintf(what, sizeof(what), "%s: its opaque owner token is THIS session's descriptor",
+             label);
+    check(ctx->owner == (const void *)&f->session.process, what);
+    snprintf(what, sizeof(what), "%s: and its owner generation is this descriptor's", label);
+    check_u32(ctx->owner_generation, f->session.process.generation, what);
+    snprintf(what, sizeof(what), "%s: the reply ledger is this map's and this descriptor's",
+             label);
+    check(f->session.srv_ledger.map == &f->session.map &&
+              f->session.srv_ledger.owner == (const void *)&f->session.process &&
+              f->session.srv_ledger.owner_generation == f->session.process.generation,
+          what);
+    snprintf(what, sizeof(what), "%s: the backend pinned THIS context with ITS own token",
+             label);
+    check(b != NULL && b->srv == ctx && ctx->backend_pinned != 0u &&
+              ctx->backend_pin == b->excl_owner && b->excl_owner != 0u,
+          what);
+    snprintf(what, sizeof(what), "%s: and pinned THIS session's descriptor", label);
+    check(b != NULL && b->pi == &f->session.process &&
+              b->pi_generation == f->session.process.generation,
+          what);
+    snprintf(what, sizeof(what), "%s: the services attachment is still CURRENT", label);
+    check(gr_pi_services_current(&f->session.process, &f->session.map, &seed, NULL, 0) == 1 &&
+              ctx->init_seed == seed,
+          what);
+    snprintf(what, sizeof(what), "%s: the realm's PID is its own PID 1", label);
+    check(ctx->realm.pid == GR_SRV_PID_FIRST && gr_srv_pid_matches(ctx, b->pi_generation, 1) == 1,
+          what);
+}
+
+static void svc349_region_dispose(svc349_region_snap *r)
+{
+    if (r == NULL) {
+        return;
+    }
+    free(r->raw);
+    free(r->coarse);
+    free(r->fine);
+    free(r->kernel);
+    free(r->epoch);
+    r->raw = NULL;
+    r->coarse = NULL;
+    r->fine = NULL;
+    r->kernel = NULL;
+    r->epoch = NULL;
+}
+
+/* Releases the heap-owned byte arrays of a snapshot.  Called on EVERY path that can
+ * leave a partially built snapshot behind, and only while the fixture that backs
+ * those regions is still alive (the copies are the snapshot's OWN storage, but a
+ * half-built descriptor list never outlives the capture attempt). */
+static void svc349_state_dispose(svc349_state *s)
+{
+    uint32_t i;
+
+    if (s == NULL) {
+        return;
+    }
+    if (s->region != NULL) {
+        for (i = 0u; i < s->region_count; ++i) {
+            svc349_region_dispose(&s->region[i]);
+        }
+        free(s->region);
+    }
+    s->region = NULL;
+    s->region_count = 0u;
+    s->regions_total = 0u;
+}
+
+/* Copies every ACTUAL array of every OWNED WRITABLE region of THIS address space.
+ * The selection is the region's own ``whost`` pointer (the real write backing), not a
+ * list of VAs and not a region-kind whitelist, so a region this profile maps later is
+ * covered without editing the test.  A description the snapshot cannot honour (zero
+ * length, a granule grid that does not divide the length) is refused instead of being
+ * rounded. */
+static int svc349_capture_regions(st_fixture *f, svc349_state *s)
+{
+    const gr_map *map = &f->session.map;
+    uint32_t slot = 0u;
+    size_t i;
+
+    s->regions_total = (uint32_t)map->count;
+    s->region_count = 0u;
+    for (i = 0u; i < map->count; ++i) {
+        if (map->regions[i].whost != NULL) {
+            s->region_count += 1u;
+        }
+    }
+    if (s->region_count == 0u) {
+        return 0;
+    }
+    s->region = (svc349_region_snap *)calloc((size_t)s->region_count,
+                                             sizeof(svc349_region_snap));
+    if (s->region == NULL) {
+        s->region_count = 0u;
+        return 0;
+    }
+    for (i = 0u; i < map->count; ++i) {
+        const gr_region *r = &map->regions[i];
+        svc349_region_snap *snap;
+
+        if (r->whost == NULL) {
+            continue;
+        }
+        if (r->len == 0u || (r->granule != 0u && (r->len % r->granule) != 0u)) {
+            return 0;
+        }
+        snap = &s->region[slot];
+        slot += 1u;
+        snap->kind = r->kind;
+        snap->va = r->va;
+        snap->len = r->len;
+        snap->granule = r->granule;
+        snap->known_mode = r->known_mode;
+        snap->cells = (r->granule != 0u) ? (r->len / r->granule) : 0u;
+        snap->epoch_cells = r->len / 4u;
+        snap->raw = (uint8_t *)malloc(r->len);
+        if (snap->raw == NULL) {
+            return 0;
+        }
+        memcpy(snap->raw, r->whost, r->len);
+        if (r->known != NULL) {
+            if (snap->cells == 0u) {
+                return 0;
+            }
+            snap->coarse = (uint8_t *)malloc(snap->cells);
+            if (snap->coarse == NULL) {
+                return 0;
+            }
+            memcpy(snap->coarse, r->known, snap->cells);
+            snap->has_known = 1u;
+        }
+        if (r->byte_known != NULL) {
+            if (snap->cells == 0u) {
+                return 0;
+            }
+            snap->fine = (uint8_t *)malloc(snap->cells);
+            if (snap->fine == NULL) {
+                return 0;
+            }
+            memcpy(snap->fine, r->byte_known, snap->cells);
+            snap->has_fine = 1u;
+        }
+        if (r->kernel_known != NULL) {
+            if (snap->cells == 0u) {
+                return 0;
+            }
+            snap->kernel = (uint8_t *)malloc(snap->cells);
+            if (snap->kernel == NULL) {
+                return 0;
+            }
+            memcpy(snap->kernel, r->kernel_known, snap->cells);
+            snap->has_kernel = 1u;
+        }
+        if (r->epoch != NULL) {
+            if (snap->epoch_cells == 0u) {
+                return 0;
+            }
+            snap->epoch = (uint32_t *)malloc((size_t)snap->epoch_cells * sizeof(uint32_t));
+            if (snap->epoch == NULL) {
+                return 0;
+            }
+            memcpy(snap->epoch, r->epoch, (size_t)snap->epoch_cells * sizeof(uint32_t));
+            snap->has_epoch = 1u;
+        }
+    }
+    return (slot == s->region_count) ? 1 : 0;
+}
+
+/* Copies the backend's ACTUAL PUSH ledger: the count and all sixteen slots' five
+ * logical fields.  The record has no host pointer and no padding of its own, so the
+ * flat uint32 view is compared with memcmp and nothing host-only is dragged in. */
+static int svc349_capture_pushes(st_fixture *f, svc349_state *s)
+{
+    entry_backend *b = be(f);
+    uint32_t i;
+
+    if (b == NULL || b->push_count > SVC349_PUSH_SLOTS) {
+        return 0;
+    }
+    s->push_count = b->push_count;
+    for (i = 0u; i < SVC349_PUSH_SLOTS; ++i) {
+        s->push[i][0] = b->pushes[i].slot;
+        s->push[i][1] = (uint32_t)b->pushes[i].reg;
+        s->push[i][2] = (uint32_t)b->pushes[i].known;
+        s->push[i][3] = b->pushes[i].raw;
+        s->push[i][4] = b->pushes[i].epoch;
+    }
+    return 1;
+}
+
+/* Copies the ACTUAL typed payload behind this run's live ClientSession handle and the
+ * endpoint record it is bound to.  Every host pointer is turned into a BOOLEAN after
+ * proving it is this run's own object, so a later comparison never claims two different
+ * host objects were the same thing. */
+static int svc349_capture_session(st_fixture *f, svc349_state *s)
+{
+    entry_backend *b = be(f);
+    gr_srv_context *ctx = &f->session.srv;
+    const gr_ko_object *obj = NULL;
+    const gr_srv_endpoint *ep = NULL;
+    gr_kernel_objects *bank;
+
+    if (b == NULL) {
+        return 0;
+    }
+    bank = b->hle.objects;
+    s->bank_live_objects = gr_kernel_objects_live_count(bank);
+    s->bank_created = gr_kernel_objects_created_count(bank);
+    s->bank_closed = gr_kernel_objects_closed_count(bank);
+    s->bank_live_sessions = gr_kernel_objects_live_of_kind(bank, GR_KO_KIND_CLIENT_SESSION);
+
+    s->ctx_magic = ctx->magic;
+    s->ctx_ready = (uint32_t)ctx->ready;
+    s->ctx_backend_pinned = (uint32_t)ctx->backend_pinned;
+    s->ctx_map_is_own = (ctx->map == &f->session.map) ? 1u : 0u;
+    s->ctx_owner_is_own = (ctx->owner == (const void *)&f->session.process) ? 1u : 0u;
+    s->ctx_ledger_is_own =
+        (ctx->ledger != NULL && ctx->ledger == &f->session.srv_ledger) ? 1u : 0u;
+    s->ctx_mask_is_own =
+        (f->session.tls_kernel_known != NULL &&
+         ctx->kernel_mask == f->session.tls_kernel_known)
+            ? 1u
+            : 0u;
+    s->realm_magic = ctx->realm.magic;
+    s->realm_allocated = ctx->realm.allocated;
+    s->realm_live = (uint32_t)ctx->realm.live;
+    s->realm_first_pid = ctx->realm.first_pid;
+    s->realm_next_pid = ctx->realm.next_pid;
+    s->realm_pid_matches =
+        (uint32_t)gr_srv_pid_matches(ctx, f->session.process.generation, ctx->realm.pid);
+
+    s->sess_lookup = 0u;
+    if (gr_kernel_objects_lookup(bank, s->session_handle, GR_KO_KIND_CLIENT_SESSION, &obj) ==
+            GR_OK &&
+        obj != NULL) {
+        s->sess_lookup = 1u;
+        s->sess_kind = (uint32_t)obj->kind;
+        s->sess_handle = obj->handle;
+        s->sess_create_pc = obj->create_pc;
+        s->sess_create_pc_known = (uint32_t)obj->create_pc_known;
+        s->sess_used = (uint32_t)obj->used;
+        s->sess_live = (uint32_t)obj->live;
+        s->sess_registered_ranges = obj->registered_ranges;
+        s->sess_endpoint_id = obj->endpoint_id;
+        s->sess_owner_pid = obj->owner_pid;
+        s->sess_server_bound_pid = obj->server_bound_pid;
+        s->sess_bound_calls = obj->bound_calls;
+        s->sess_packet[0] = obj->server_packet[0];
+        s->sess_packet[1] = obj->server_packet[1];
+        s->sess_packet[2] = obj->server_packet[2];
+        s->sess_ctx_is_own = (obj->service_context == (const void *)ctx) ? 1u : 0u;
+        s->sess_owner_gen_is_own =
+            (obj->owner_generation == f->session.process.generation) ? 1u : 0u;
+    }
+    ep = gr_srv_find_endpoint(ctx, s->endpoint_id);
+    if (ep != NULL) {
+        s->ep_found = 1u;
+        s->ep_id = ep->id;
+        s->ep_active_sessions = ep->active_sessions;
+        s->ep_calls = ep->calls;
+        s->ep_used = (uint32_t)ep->used;
+        s->ep_live = (uint32_t)ep->live;
+        s->ep_ops_is_registered = (ep->ops == &gr_srv_sm_endpoint_ops) ? 1u : 0u;
+        if (ep->ops != NULL) {
+            s->ep_command = ep->ops->command;
+            if (ep->ops->name != NULL) {
+                memcpy(s->ep_name, ep->ops->name, GR_SRV_NAME_BYTES);
+                s->ep_name_present = 1u;
+            }
+        }
+    }
+    return (s->sess_lookup == 1u && s->ep_found == 1u) ? 1 : 0;
+}
+
+/* Field by field over the ACTUAL writable address space: the descriptor shape, which
+ * metadata arrays exist at all, and then the FULL arrays with memcmp.  A mismatch is
+ * reported with its region index and extent instead of a checksum. */
+static void svc349_compare_regions(const svc349_state *a, const svc349_state *b,
+                                   const char *label)
+{
+    char what[224];
+    uint32_t i;
+    uint32_t raw_bytes = 0u;
+    uint32_t coarse_cells = 0u;
+    uint32_t fine_cells = 0u;
+    uint32_t kernel_cells = 0u;
+    uint32_t epoch_cells = 0u;
+
+    snprintf(what, sizeof(what), "%s: the address space holds the same region count", label);
+    check_u32(b->regions_total, a->regions_total, what);
+    snprintf(what, sizeof(what), "%s: the same OWNED WRITABLE regions were copied", label);
+    check_u32(b->region_count, a->region_count, what);
+    if (b->region_count != a->region_count) {
+        return;
+    }
+    for (i = 0u; i < a->region_count; ++i) {
+        const svc349_region_snap *ra = &a->region[i];
+        const svc349_region_snap *rb = &b->region[i];
+
+        snprintf(what, sizeof(what),
+                 "%s: owned region %lu keeps its kind/VA/length/granule/knownness style",
+                 label, (unsigned long)i);
+        check(ra->kind == rb->kind && ra->va == rb->va && ra->len == rb->len &&
+                  ra->granule == rb->granule && ra->known_mode == rb->known_mode,
+              what);
+        snprintf(what, sizeof(what),
+                 "%s: owned region %lu keeps exactly the same metadata arrays (NULL is an "
+                 "absence, never a guessed zero)",
+                 label, (unsigned long)i);
+        check(ra->has_known == rb->has_known && ra->has_fine == rb->has_fine &&
+                  ra->has_kernel == rb->has_kernel && ra->has_epoch == rb->has_epoch,
+              what);
+        snprintf(what, sizeof(what),
+                 "%s: owned region %lu: ALL %lu raw backing bytes are identical", label,
+                 (unsigned long)i, (unsigned long)ra->len);
+        check(ra->len == rb->len && ra->raw != NULL && rb->raw != NULL &&
+                  memcmp(ra->raw, rb->raw, ra->len) == 0,
+              what);
+        if (ra->has_known) {
+            snprintf(what, sizeof(what),
+                     "%s: owned region %lu: the WHOLE raw coarse known[] grid (%lu cells)",
+                     label, (unsigned long)i, (unsigned long)ra->cells);
+            check(ra->cells == rb->cells && ra->coarse != NULL && rb->coarse != NULL &&
+                      memcmp(ra->coarse, rb->coarse, ra->cells) == 0,
+                  what);
+            coarse_cells += ra->cells;
+        }
+        if (ra->has_fine) {
+            snprintf(what, sizeof(what),
+                     "%s: owned region %lu: the WHOLE raw fine byte mask (%lu cells)", label,
+                     (unsigned long)i, (unsigned long)ra->cells);
+            check(ra->cells == rb->cells && ra->fine != NULL && rb->fine != NULL &&
+                      memcmp(ra->fine, rb->fine, ra->cells) == 0,
+                  what);
+            fine_cells += ra->cells;
+        }
+        if (ra->has_kernel) {
+            snprintf(what, sizeof(what),
+                     "%s: owned region %lu: the WHOLE raw kernel mask (%lu cells)", label,
+                     (unsigned long)i, (unsigned long)ra->cells);
+            check(ra->cells == rb->cells && ra->kernel != NULL && rb->kernel != NULL &&
+                      memcmp(ra->kernel, rb->kernel, ra->cells) == 0,
+                  what);
+            kernel_cells += ra->cells;
+        }
+        if (ra->has_epoch) {
+            snprintf(what, sizeof(what),
+                     "%s: owned region %lu: EVERY write identity (%lu words)", label,
+                     (unsigned long)i, (unsigned long)ra->epoch_cells);
+            check(ra->epoch_cells == rb->epoch_cells && ra->epoch != NULL &&
+                      rb->epoch != NULL &&
+                      memcmp(ra->epoch, rb->epoch,
+                             (size_t)ra->epoch_cells * sizeof(uint32_t)) == 0,
+                  what);
+            epoch_cells += ra->epoch_cells;
+        }
+        raw_bytes += ra->len;
+    }
+    snprintf(what, sizeof(what),
+             "%s: the compared writable state really covered %lu owned regions, %lu raw "
+             "bytes, %lu coarse cells, %lu fine masks, %lu kernel masks and %lu write "
+             "identities -- not only the TLS slot",
+             label, (unsigned long)a->region_count, (unsigned long)raw_bytes,
+             (unsigned long)coarse_cells, (unsigned long)fine_cells,
+             (unsigned long)kernel_cells, (unsigned long)epoch_cells);
+    check(a->region_count >= 4u && raw_bytes >= GR_TLS_SLOT_LEN && coarse_cells != 0u &&
+              fine_cells != 0u && kernel_cells != 0u && epoch_cells != 0u,
+          what);
+}
+
+/* Per-run EXPECTATIONS (never a cross-run comparison): the snapshot really holds the
+ * TLS/BSS/STACK regions, the TLS region keeps its pinned shape AND all three metadata
+ * arrays, the PUSH count is the witness' live count, and every host pointer the typed
+ * payload exposes belongs to THIS run. */
+static void svc349_state_expect(const svc349_state *s, const char *label)
+{
+    char what[240];
+    uint32_t i;
+    uint32_t tls_found = 0u;
+    uint32_t bss_found = 0u;
+    uint32_t stack_found = 0u;
+
+    for (i = 0u; i < s->region_count; ++i) {
+        if (s->region[i].kind == GR_REGION_TLS) {
+            tls_found += 1u;
+        }
+        if (s->region[i].kind == GR_REGION_BSS) {
+            bss_found += 1u;
+        }
+        if (s->region[i].kind == GR_REGION_STACK) {
+            stack_found += 1u;
+        }
+    }
+    snprintf(what, sizeof(what),
+             "%s: the snapshot really holds the TLS, BSS and STACK regions", label);
+    check(tls_found == 1u && bss_found == 1u && stack_found == 1u, what);
+    for (i = 0u; i < s->region_count; ++i) {
+        const svc349_region_snap *r = &s->region[i];
+
+        if (r->kind != GR_REGION_TLS) {
+            continue;
+        }
+        snprintf(what, sizeof(what),
+                 "%s: the TLS region keeps its real 512-byte pinned shape", label);
+        check(r->len == GR_TLS_SLOT_LEN && r->granule == 4u &&
+                  r->known_mode == GR_KNOWN_TRACKED,
+              what);
+        snprintf(what, sizeof(what),
+                 "%s: the TLS snapshot carries the RAW coarse, fine, kernel and epoch "
+                 "arrays independently of the logical union",
+                 label);
+        check(r->has_known == 1u && r->has_fine == 1u && r->has_kernel == 1u &&
+                  r->has_epoch == 1u && r->raw != NULL && r->coarse != NULL &&
+                  r->fine != NULL && r->kernel != NULL && r->epoch != NULL,
+              what);
+    }
+    snprintf(what, sizeof(what),
+             "%s: the PUSH ledger count is the witness' live count (per slot, not just a "
+             "total)",
+             label);
+    check(s->push_count == s->live_record_count, what);
+    snprintf(what, sizeof(what), "%s: the typed ClientSession lookup of this run's handle",
+             label);
+    check_u32(s->sess_lookup, 1u, what);
+    snprintf(what, sizeof(what), "%s: the looked-up object is a live ClientSession", label);
+    check_u32(s->sess_kind, (uint32_t)GR_KO_KIND_CLIENT_SESSION, what);
+    check_u32(s->sess_owner_gen_is_own, 1u,
+              "its owner generation is this run's own process generation (own identity)");
+    check_u32(s->sess_ctx_is_own, 1u,
+              "its service context is THIS run's context (own identity, never compared as "
+              "a raw token)");
+    check_u32(s->sess_owner_pid, s->pid, "its owner PID is this realm's own PID");
+    check_u32(s->ctx_map_is_own, 1u, "the context is bound to THIS session's map");
+    check_u32(s->ctx_owner_is_own, 1u, "and to THIS session's process descriptor");
+    check_u32(s->ctx_ledger_is_own, 1u, "the context's reply ledger is this session's own");
+    check_u32(s->ctx_mask_is_own, 1u, "and its kernel mask is this session's own array");
+    check_u32(s->realm_pid_matches, 1u,
+              "the realm accepts this run's OWN generation for its PID");
+    snprintf(what, sizeof(what), "%s: the endpoint record resolves for this run's id", label);
+    check_u32(s->ep_found, 1u, what);
+    check_u32(s->ep_id, s->endpoint_id, "and it is the id the witness reported");
+    check_u32(s->ep_ops_is_registered, 1u,
+              "its compiled handler table is the one that was registered");
+    check(s->ep_name_present == 1u &&
+              memcmp(s->ep_name, GR_SRV_NAME, GR_SRV_NAME_BYTES) == 0,
+          "and its own port name is still "
+          "\"srv:\"");
+}
+
+static int svc349_capture(st_fixture *f, svc349_state *s)
+{
+    entry_backend *b;
+    gr_entry_witness w;
+    uint32_t i;
+
+    if (f == NULL || s == NULL) {
+        return 0;
+    }
+    memset(s, 0, sizeof(*s));
+    b = be(f);
+    if (b == NULL || st_witness(f, &w) != GR_OK) {
+        return 0;
+    }
+    memcpy(s->r, w.r, sizeof(s->r));
+    s->r_known_mask = w.r_known_mask;
+    s->cpsr_nzcv = w.cpsr_nzcv;
+    s->cpsr_known = (uint32_t)w.cpsr_known;
+    s->fpscr_raw = w.fpscr_raw;
+    s->fpscr_known = (uint32_t)w.fpscr_known;
+    s->pc = w.pc;
+    s->arm_state = (uint32_t)w.arm_state;
+    s->state_known = (uint32_t)w.state_known;
+    s->semantic_steps = w.semantic_steps;
+    s->startup_steps = w.startup_steps;
+    s->startup_fetches = w.startup_fetches;
+    s->startup_cond_false_slots = w.startup_cond_false_slots;
+    s->startup_last_cond = (uint32_t)w.startup_last_cond;
+    s->startup_halt = (uint32_t)w.startup_halt;
+    s->memory_writes = w.memory_writes;
+    s->bss_words_known = w.bss_words_known;
+    s->stack_words_known = w.stack_words_known;
+    s->live_record_count = w.live_record_count;
+    s->stack_va = w.stack_va;
+    s->stack_bytes = w.stack_bytes;
+    s->excl_reserved = (uint32_t)w.excl_reserved;
+    s->excl_last_state_valid = (uint32_t)w.excl_last_state_valid;
+    s->excl_last_ok = (uint32_t)w.excl_last_ok;
+    s->excl_acquired = w.excl_acquired;
+    s->excl_succeeded = w.excl_succeeded;
+    s->excl_failed = w.excl_failed;
+    s->excl_cleared = w.excl_cleared;
+    s->excl_va = w.excl_va;
+    s->bank_created = w.kernel_created;
+    s->bank_live = w.kernel_live;
+    s->bank_closed = w.kernel_closed;
+    s->pid = w.srv_pid;
+    s->pid_generation = w.srv_pid_owner_generation;
+    s->endpoint_id = w.srv_endpoint_id;
+    s->session_handle = w.srv_session_handle;
+    s->last_handle = w.srv_last_handle;
+    s->connect_attempts = w.srv_connect_attempts;
+    s->connect_ok = w.srv_connect_ok;
+    s->connect_refused = w.srv_connect_refused;
+    s->ipc_attempts = w.srv_ipc_attempts;
+    s->ipc_ok = w.srv_ipc_ok;
+    s->ipc_refused = w.srv_ipc_refused;
+    s->call_count = w.srv_call_count;
+    for (i = 0u; i < 3u; ++i) {
+        s->packet[i] = w.srv_packet[i];
+    }
+    s->reply_va = w.srv_reply_va;
+    for (i = 0u; i < 2u; ++i) {
+        s->reply_word[i] = w.srv_reply_word[i];
+    }
+    s->kernel_words = w.srv_kernel_words;
+    s->kernel_bytes = w.srv_kernel_bytes;
+    s->kernel_commits = w.srv_kernel_commits;
+    s->svc_attempts = w.svc_attempts;
+    s->svc_record_count = (uint32_t)w.svc_record_count;
+    for (i = 0u; i < GR_ENTRY_SVC_WITNESS; ++i) {
+        s->records[i] = w.svc_records[i];
+    }
+    s->load_valid = (uint32_t)w.srv_load_valid;
+    s->load_pc = w.srv_load_pc;
+    s->load_va = w.srv_load_va;
+    s->load_rd = w.srv_load_rd;
+    s->load_value = w.srv_load_value;
+    s->load_epoch = w.srv_load_epoch;
+    s->owner_generation = f->session.process.generation;
+    s->backend_owner_token = b->excl_owner;
+
+    if (svc349_tls_raw(f, s->tls_raw, GR_TLS_SLOT_LEN) != 1 ||
+        svc349_tls_known(f, s->tls_fine, GR_TLS_SLOT_LEN) != 1) {
+        return 0;
+    }
+    for (i = 0u; i < GR_SESSION_TLS_KERNEL_CELLS; ++i) {
+        s->tls_coarse[i] = 0xFFu;
+        if (gr_map_known_word(&f->session.map, SVC349_TLS_BASE + i * 4u, &s->tls_coarse[i]) !=
+                GR_OK ||
+            gr_map_word_epoch(&f->session.map, SVC349_TLS_BASE + i * 4u, &s->tls_epoch[i]) !=
+                GR_OK) {
+            return 0;
+        }
+        s->tls_kernel[i] = f->session.tls_kernel_known[i];
+    }
+    for (i = 0u; i < 8u; ++i) {
+        s->chain_words[i] = word_at(f, SVC349_CHAIN_VA[i]);
+    }
+    /* The three ACTUAL layers: the whole owned writable address space, the 16-slot
+     * PUSH ledger and the typed session/endpoint/realm payload.  A failure here
+     * releases every byte already copied, so no path leaks and no half-built
+     * snapshot is ever compared. */
+    if (!svc349_capture_regions(f, s) || !svc349_capture_pushes(f, s) ||
+        !svc349_capture_session(f, s)) {
+        svc349_state_dispose(s);
+        return 0;
+    }
+    return 1;
+}
+
+/* Field by field, because a ring record's own logical content is comparable while a
+ * whole-struct memcmp would drag in padding and any future host-only field. */
+static int svc349_record_equal(const gr_entry_svc_record *a, const gr_entry_svc_record *b)
+{
+    return a->svc_number == b->svc_number && a->pc == b->pc &&
+           memcmp(a->r, b->r, sizeof(a->r)) == 0 && a->r_known_mask == b->r_known_mask &&
+           a->hle_result == b->hle_result && a->ret_before == b->ret_before &&
+           a->ret_after == b->ret_after && a->ret_buffer_changed == b->ret_buffer_changed &&
+           a->ret_buffer_present == b->ret_buffer_present &&
+           a->cpu_unchanged == b->cpu_unchanged && a->committed == b->committed &&
+           a->out_value_mask == b->out_value_mask &&
+           a->out_write_mask == b->out_write_mask &&
+           memcmp(a->r_after, b->r_after, sizeof(a->r_after)) == 0 &&
+           a->r_known_mask_after == b->r_known_mask_after && a->handle == b->handle &&
+           a->handle_present == b->handle_present && a->kernel_live == b->kernel_live &&
+           a->kernel_created == b->kernel_created && a->kernel_closed == b->kernel_closed;
+}
+
+static void svc349_compare(const svc349_state *a, const svc349_state *b, const char *label)
+{
+    char what[224];
+    uint32_t i;
+
+    snprintf(what, sizeof(what), "%s: all 16 raw GPRs and the knownness mask", label);
+    check(memcmp(a->r, b->r, sizeof(a->r)) == 0 && a->r_known_mask == b->r_known_mask, what);
+    snprintf(what, sizeof(what), "%s: SP (r13) and the logical PC", label);
+    check_u32(b->r[13], a->r[13], what);
+    check_u32(b->pc, a->pc, what);
+    snprintf(what, sizeof(what), "%s: the full CPSR slice and which flags are known", label);
+    check_u32(b->cpsr_nzcv, a->cpsr_nzcv, what);
+    check_u32(b->cpsr_known, a->cpsr_known, what);
+    snprintf(what, sizeof(what), "%s: the software FPSCR and its knownness", label);
+    check_u32(b->fpscr_raw, a->fpscr_raw, what);
+    check_u32(b->fpscr_known, a->fpscr_known, what);
+    snprintf(what, sizeof(what), "%s: the ARM/state-known flags", label);
+    check_u32(b->arm_state, a->arm_state, what);
+    check_u32(b->state_known, a->state_known, what);
+    snprintf(what, sizeof(what), "%s: semantic slots, startup slots, fetches and FALSE slots",
+             label);
+    check_u32(b->semantic_steps, a->semantic_steps, what);
+    check_u32(b->startup_steps, a->startup_steps, what);
+    check_u32(b->startup_fetches, a->startup_fetches, what);
+    check_u32(b->startup_cond_false_slots, a->startup_cond_false_slots, what);
+    check_u32(b->startup_last_cond, a->startup_last_cond, what);
+    check_u32(b->startup_halt, a->startup_halt, what);
+    snprintf(what, sizeof(what), "%s: guest store count, BSS/stack known counts, live PUSHes",
+             label);
+    check_u32(b->memory_writes, a->memory_writes, what);
+    check_u32(b->bss_words_known, a->bss_words_known, what);
+    check_u32(b->stack_words_known, a->stack_words_known, what);
+    check_u32(b->live_record_count, a->live_record_count, what);
+    check_u32(b->stack_va, a->stack_va, what);
+    check_u32(b->stack_bytes, a->stack_bytes, what);
+    snprintf(what, sizeof(what), "%s: the exclusive monitor counters and the covered word",
+             label);
+    check_u32(b->excl_reserved, a->excl_reserved, what);
+    check_u32(b->excl_last_state_valid, a->excl_last_state_valid, what);
+    check_u32(b->excl_last_ok, a->excl_last_ok, what);
+    check_u32(b->excl_acquired, a->excl_acquired, what);
+    check_u32(b->excl_succeeded, a->excl_succeeded, what);
+    check_u32(b->excl_failed, a->excl_failed, what);
+    check_u32(b->excl_cleared, a->excl_cleared, what);
+    check_u32(b->excl_va, a->excl_va, what);
+    snprintf(what, sizeof(what), "%s: the typed bank's created/live/closed counters", label);
+    check_u32(b->bank_created, a->bank_created, what);
+    check_u32(b->bank_live, a->bank_live, what);
+    check_u32(b->bank_closed, a->bank_closed, what);
+    snprintf(what, sizeof(what), "%s: the realm PID and the endpoint/session handles", label);
+    check_u32(b->pid, a->pid, what);
+    check_u32(b->endpoint_id, a->endpoint_id, what);
+    check_u32(b->session_handle, a->session_handle, what);
+    check_u32(b->last_handle, a->last_handle, what);
+    snprintf(what, sizeof(what), "%s: the connect/IPC attempt, commit and refusal counts",
+             label);
+    check_u32(b->connect_attempts, a->connect_attempts, what);
+    check_u32(b->connect_ok, a->connect_ok, what);
+    check_u32(b->connect_refused, a->connect_refused, what);
+    check_u32(b->ipc_attempts, a->ipc_attempts, what);
+    check_u32(b->ipc_ok, a->ipc_ok, what);
+    check_u32(b->ipc_refused, a->ipc_refused, what);
+    check_u32(b->call_count, a->call_count, what);
+    check_u32(b->svc_attempts, a->svc_attempts, what);
+    snprintf(what, sizeof(what), "%s: the last server packet and the reply pair", label);
+    check_u32(b->packet[0], a->packet[0], what);
+    check_u32(b->packet[1], a->packet[1], what);
+    check_u32(b->packet[2], a->packet[2], what);
+    check_u32(b->reply_va, a->reply_va, what);
+    check_u32(b->reply_word[0], a->reply_word[0], what);
+    check_u32(b->reply_word[1], a->reply_word[1], what);
+    snprintf(what, sizeof(what), "%s: the reply ledger's word/byte/commit accounting", label);
+    check_u32(b->kernel_words, a->kernel_words, what);
+    check_u32(b->kernel_bytes, a->kernel_bytes, what);
+    check_u32(b->kernel_commits, a->kernel_commits, what);
+    snprintf(what, sizeof(what), "%s: the generic reply-LOAD receipt", label);
+    check_u32(b->load_valid, a->load_valid, what);
+    check_u32(b->load_pc, a->load_pc, what);
+    check_u32(b->load_va, a->load_va, what);
+    check_u32(b->load_rd, a->load_rd, what);
+    check_u32(b->load_value, a->load_value, what);
+    snprintf(what, sizeof(what), "%s: the bounded ring's count", label);
+    check_u32(b->svc_record_count, a->svc_record_count, what);
+    for (i = 0u; i < a->svc_record_count && i < GR_ENTRY_SVC_WITNESS; ++i) {
+        snprintf(what, sizeof(what),
+                 "%s: ring record %lu is logically identical (PC, inputs, masks, commit, "
+                 "handle, outputs, bank counters)",
+                 label, (unsigned long)i);
+        check(svc349_record_equal(&a->records[i], &b->records[i]), what);
+    }
+    snprintf(what, sizeof(what), "%s: every one of the 512 TLS bytes", label);
+    check(memcmp(a->tls_raw, b->tls_raw, GR_TLS_SLOT_LEN) == 0, what);
+    snprintf(what, sizeof(what), "%s: every one of the 512 TLS fine knownness bits", label);
+    check(memcmp(a->tls_fine, b->tls_fine, GR_TLS_SLOT_LEN) == 0, what);
+    snprintf(what, sizeof(what), "%s: the 128 coarse word-known bits", label);
+    check(memcmp(a->tls_coarse, b->tls_coarse, GR_SESSION_TLS_KERNEL_CELLS) == 0, what);
+    snprintf(what, sizeof(what), "%s: the 128 TLS kernel-mask cells", label);
+    check(memcmp(a->tls_kernel, b->tls_kernel, GR_SESSION_TLS_KERNEL_CELLS) == 0, what);
+    snprintf(what, sizeof(what), "%s: ALL 128 TLS write identities", label);
+    check(memcmp(a->tls_epoch, b->tls_epoch,
+                 GR_SESSION_TLS_KERNEL_CELLS * (uint32_t)sizeof(uint32_t)) == 0,
+          what);
+    snprintf(what, sizeof(what), "%s: the eight BSS/DATA words the chain really stores", label);
+    check(memcmp(a->chain_words, b->chain_words, sizeof(a->chain_words)) == 0, what);
+    snprintf(what, sizeof(what), "%s: the generic reply-LOAD receipt's write identity", label);
+    check_u32(b->load_epoch, a->load_epoch, what);
+
+    /* ---- the ACTUAL writable address space, region by region, array by array ---- */
+    svc349_compare_regions(a, b, label);
+
+    /* ---- the ACTUAL 16-slot PUSH ledger ---- */
+    snprintf(what, sizeof(what), "%s: the live PUSH ledger's own record count", label);
+    check_u32(b->push_count, a->push_count, what);
+    snprintf(what, sizeof(what),
+             "%s: and both runs' ledger count agrees with their own witness' live count",
+             label);
+    check(a->push_count == a->live_record_count && b->push_count == b->live_record_count,
+          what);
+    snprintf(what, sizeof(what),
+             "%s: all 16 PUSH slots, five logical fields each (active records AND the "
+             "discharged history)",
+             label);
+    check(memcmp(a->push, b->push, sizeof(a->push)) == 0, what);
+
+    /* ---- the ACTUAL typed ClientSession payload ---- */
+    snprintf(what, sizeof(what),
+             "%s: the typed ClientSession (kind/handle/create PC + knownness/used/live/"
+             "ranges)",
+             label);
+    check(b->sess_kind == a->sess_kind && b->sess_handle == a->sess_handle &&
+              b->sess_create_pc == a->sess_create_pc &&
+              b->sess_create_pc_known == a->sess_create_pc_known &&
+              b->sess_used == a->sess_used && b->sess_live == a->sess_live &&
+              b->sess_registered_ranges == a->sess_registered_ranges,
+          what);
+    snprintf(what, sizeof(what),
+             "%s: its endpoint binding, owner PID, server-bound PID and handled calls",
+             label);
+    check(b->sess_endpoint_id == a->sess_endpoint_id && b->sess_owner_pid == a->sess_owner_pid &&
+              b->sess_server_bound_pid == a->sess_server_bound_pid &&
+              b->sess_bound_calls == a->sess_bound_calls,
+          what);
+    snprintf(what, sizeof(what), "%s: its last server packet", label);
+    check(memcmp(a->sess_packet, b->sess_packet, sizeof(a->sess_packet)) == 0, what);
+    snprintf(what, sizeof(what),
+             "%s: the own-identity relations (own context, own generation, own map, own "
+             "ledger, own kernel mask)",
+             label);
+    check(b->sess_ctx_is_own == a->sess_ctx_is_own &&
+              b->sess_owner_gen_is_own == a->sess_owner_gen_is_own &&
+              b->ctx_map_is_own == a->ctx_map_is_own &&
+              b->ctx_owner_is_own == a->ctx_owner_is_own &&
+              b->ctx_ledger_is_own == a->ctx_ledger_is_own &&
+              b->ctx_mask_is_own == a->ctx_mask_is_own,
+          what);
+    snprintf(what, sizeof(what),
+             "%s: the typed bank's own created/live/closed and live-session counts", label);
+    check(b->bank_created == a->bank_created && b->bank_live_objects == a->bank_live_objects &&
+              b->bank_closed == a->bank_closed &&
+              b->bank_live_sessions == a->bank_live_sessions,
+          what);
+    snprintf(what, sizeof(what),
+             "%s: the endpoint record (id/active sessions/handled calls/used/live/handler)",
+             label);
+    check(b->ep_id == a->ep_id && b->ep_active_sessions == a->ep_active_sessions &&
+              b->ep_calls == a->ep_calls && b->ep_used == a->ep_used &&
+              b->ep_live == a->ep_live && b->ep_command == a->ep_command &&
+              b->ep_ops_is_registered == a->ep_ops_is_registered &&
+              b->ep_name_present == a->ep_name_present,
+          what);
+    snprintf(what, sizeof(what), "%s: the endpoint's own port-name bytes", label);
+    check(memcmp(a->ep_name, b->ep_name, GR_SRV_NAME_BYTES) == 0, what);
+    snprintf(what, sizeof(what),
+             "%s: the owned PID realm (magic/allocated/live/first/next and own-generation "
+             "match)",
+             label);
+    check(b->realm_magic == a->realm_magic && b->realm_allocated == a->realm_allocated &&
+              b->realm_live == a->realm_live && b->realm_first_pid == a->realm_first_pid &&
+              b->realm_next_pid == a->realm_next_pid &&
+              b->realm_pid_matches == a->realm_pid_matches,
+          what);
+    snprintf(what, sizeof(what), "%s: the service context's own magic/readiness/pin", label);
+    check(b->ctx_magic == a->ctx_magic && b->ctx_ready == a->ctx_ready &&
+              b->ctx_backend_pinned == a->ctx_backend_pinned,
+          what);
+}
+
+/* One independent run of the whole 349 words with a REAL per-call cap. */
+static void svc349_slice_run(const svc349_state *whole, uint32_t slice)
+{
+    st_fixture f;
+    svc349_state sliced;
+    uint32_t executed = 0u;
+    uint32_t total = 0u;
+    uint32_t calls = 0u;
+    uint32_t expected_calls;
+    char label[64];
+    char what[224];
+
+    snprintf(label, sizeof(label), "the %lu-word capped run", (unsigned long)slice);
+    if (slice == 0u) {
+        check(0, "a zero-word cap is not a bounded chain run");
+        return;
+    }
+    if (!st_open_svc349(&f) || !st_to_activation(&f)) {
+        check(0, "the capped 349 fixture opens and activates");
+        st_close(&f);
+        return;
+    }
+    expected_calls = (SVC349_TOTAL_WORDS + slice - 1u) / slice;
+    svc349_assert_owner(&f, label);
+    while (total < SVC349_TOTAL_WORDS) {
+        uint32_t remaining = SVC349_TOTAL_WORDS - total;
+        uint32_t budget = (slice < remaining) ? slice : remaining;
+        gr_status status = st_step(&f, budget, &executed);
+
+        total += executed;
+        calls += 1u;
+        if (status != GR_E_BACKEND_BUDGET || executed == 0u) {
+            break; /* a stop that is not this cap, or no progress at all */
+        }
+    }
+    snprintf(what, sizeof(what), "%s retires exactly %lu words, never more", label,
+             (unsigned long)SVC349_TOTAL_WORDS);
+    check_u32(total, SVC349_TOTAL_WORDS, what);
+    snprintf(what, sizeof(what), "%s needed exactly %lu capped calls, no look-ahead", label,
+             (unsigned long)expected_calls);
+    check_u32(calls, expected_calls, what);
+    check(svc349_capture(&f, &sliced) == 1, "the capped run's full state is capturable");
+    /* The normalized identities must belong to DIFFERENT runs: that is what makes the
+     * equality below a logical claim instead of a host-pointer coincidence. */
+    snprintf(what, sizeof(what),
+             "%s owns a different, non-reused generation (normalized, not compared equal)",
+             label);
+    check(sliced.owner_generation != whole->owner_generation, what);
+    snprintf(what, sizeof(what),
+             "%s owns a different backend owner token (normalized, not compared equal)", label);
+    check(sliced.backend_owner_token != whole->backend_owner_token, what);
+    snprintf(what, sizeof(what), "%s: the capped run's own writable state really exists", label);
+    check(sliced.region_count >= 4u, what);
+    svc349_state_expect(&sliced, label);
+    svc349_compare(whole, &sliced, label);
+    /* Released while the fixture that backs those pointers is still open, and AFTER
+     * the comparison that read them. */
+    svc349_state_dispose(&sliced);
+    st_close(&f);
+}
+
+/* The ACTUAL 16-slot PUSH ledger and the ACTUAL typed session payload at a checkpoint
+ * where the chain really HAS live records: 318 words into the same 349-word chain keeps
+ * three nested callers' frames on the ledger, so "the ledger is empty" cannot be the
+ * whole claim.  Two INDEPENDENT runs are captured and compared field by field, and each
+ * run first proves the count is its witness' own live count and that every live record
+ * names a slot inside its OWN stack region. */
+static void test_svc349_live_push_ledger(void)
+{
+    st_fixture a;
+    st_fixture c;
+    svc349_state sa;
+    svc349_state sc;
+    uint32_t executed = 0u;
+    uint32_t i;
+    char what[240];
+
+    if (!st_open_svc349(&a) || !st_open_svc349(&c)) {
+        check(0, "the two live-PUSH fixtures open side by side");
+        st_close(&a);
+        st_close(&c);
+        return;
+    }
+    if (!st_to_activation(&a) || !st_to_activation(&c)) {
+        check(0, "the two live-PUSH fixtures publish and activate");
+        st_close(&a);
+        st_close(&c);
+        return;
+    }
+    check_status(st_step(&a, SVC349_IPC_CHECKPOINT, &executed), GR_E_BACKEND_BUDGET,
+                 "run A retires the real 318 words");
+    check_u32(executed, SVC349_IPC_CHECKPOINT, "exactly 318");
+    check_status(st_step(&c, SVC349_IPC_CHECKPOINT, &executed), GR_E_BACKEND_BUDGET,
+                 "run C retires the same real 318 words");
+    check_u32(executed, SVC349_IPC_CHECKPOINT, "exactly 318");
+    check(svc349_capture(&a, &sa) == 1,
+          "run A's writable address space, PUSH ledger and session payload are capturable");
+    check(svc349_capture(&c, &sc) == 1, "and so are run C's");
+    svc349_state_expect(&sa, "the 318-word live-PUSH run A");
+    snprintf(what, sizeof(what),
+             "the ledger really holds live PUSH records at this checkpoint (got %lu)",
+             (unsigned long)sa.push_count);
+    check(sa.push_count != 0u, what);
+    check_u32(sa.push_count, sa.live_record_count,
+              "and its count is this run's own witness live count");
+    for (i = 0u; i < sa.push_count && i < SVC349_PUSH_SLOTS; ++i) {
+        snprintf(what, sizeof(what),
+                 "live PUSH record %lu names a slot inside this run's own stack and a real "
+                 "register",
+                 (unsigned long)i);
+        check(sa.push[i][0] >= sa.stack_va && sa.push[i][0] < sa.stack_va + sa.stack_bytes &&
+                  sa.push[i][1] <= 14u && sa.push[i][2] <= 1u,
+              what);
+    }
+    check(sa.owner_generation != sc.owner_generation,
+          "the two runs own different, non-reused generations (normalized, not compared)");
+    check(sa.backend_owner_token != sc.backend_owner_token,
+          "and different backend owner tokens (normalized, not compared)");
+    svc349_compare(&sa, &sc, "the two 318-word live-PUSH runs");
+    svc349_state_dispose(&sc);
+    svc349_state_dispose(&sa);
+    st_close(&c);
+    st_close(&a);
+}
+
+static void test_svc349_whole_and_slices(void)
+{
+    st_fixture base;
+    svc349_state whole;
+    uint32_t executed = 0u;
+
+    if (!st_open_svc349(&base) || !st_to_activation(&base)) {
+        check(0, "the whole-349 baseline fixture opens and activates");
+        st_close(&base);
+        return;
+    }
+    svc349_assert_owner(&base, "the one-call 349 baseline");
+    /* ONE call, budget exactly 349: the stage retires all 349 words and stops on its
+     * own cap.  It must not overshoot into the word at the restored PC, and it must
+     * not restart. */
+    check_status(st_step(&base, SVC349_TOTAL_WORDS, &executed), GR_E_BACKEND_BUDGET,
+                 "ONE 349-slot call retires the whole chain and stops on its own cap");
+    check_u32(executed, SVC349_TOTAL_WORDS, "exactly 349 slots in a single call");
+    check(svc349_capture(&base, &whole) == 1, "the whole-run state is capturable");
+    svc349_state_expect(&whole, "the one-call 349 baseline");
+    check_u32(whole.push_count, 0u,
+              "the balanced chain left NO live PUSH record while its 16 slots stayed "
+              "captured");
+    check_u32(whole.push_count, whole.live_record_count,
+              "the ledger count and the witness' live count agree at 0");
+    check_u32(whole.sess_lookup, 1u, "the typed ClientSession of this run is still live");
+    check(whole.sess_bound_calls >= 1u, "and it really handled a command");
+    check_u32(whole.sess_server_bound_pid, whole.pid,
+              "binding THIS realm's PID as the server-side caller");
+    check_u32(whole.ep_active_sessions, whole.bank_live_sessions,
+              "the endpoint's active-session count is the bank's own live-session count");
+    check(memcmp(whole.sess_packet, whole.packet, sizeof(whole.packet)) == 0,
+          "and the session record kept exactly the packet the adapter reported");
+    check_u32(whole.startup_steps, SVC349_TOTAL_WORDS, "the stage counted all 349 words");
+    check_u32(whole.pc, SVC349_SAVED_LR_PC,
+              "the single call ends on the saved LR the last POP restored");
+    check_u32(whole.r[13], PFX_STACK_TOP, "with SP back at the stack top");
+    check_u32(whole.live_record_count, 0u, "and no PUSH record left live");
+    check_u32(whole.startup_halt, 0u, "nothing stopped the capture: it was the budget cap");
+    check_u32(whole.bank_created, 2u, "one arbiter and one ClientSession were created");
+    check_u32(whole.bank_live, 2u, "both still live");
+    check_u32(whole.pid, GR_SRV_PID_FIRST, "the server packet named this realm's PID 1");
+    check_u32(whole.kernel_commits, 1u, "exactly one kernel reply committed");
+    check_u32(whole.kernel_words, GR_MAP_KERNEL_REPLY_WORDS, "two words");
+    check_u32(whole.load_valid, 1u, "and the LDRGE reply load was proven");
+    check_u32(whole.load_pc, SVC349_LDRGE_PC, "at the original load PC");
+    /* The whole-run store count is NOT an instruction count.  A second, independent fixture
+     * of the SAME 349 words retires exactly the real 297-word prefix and reports the guest
+     * stores that prefix actually performed; the whole chain must add exactly the 11 real
+     * guest stores of the 52-word continuation to that MEASURED prefix.  No guessed literal
+     * (the prefix alone performs 117221 guest stores), no PC/register/memory repair, and
+     * the one-call 349 baseline above stays ONE call. */
+    {
+        st_fixture prefix_fixture;
+        gr_entry_witness prefix;
+        uint32_t prefix_slots = 0u;
+
+        if (!st_open_svc349(&prefix_fixture) || !st_to_activation(&prefix_fixture)) {
+            check(0, "the 297-word prefix fixture opens, publishes and activates");
+            st_close(&prefix_fixture);
+        } else {
+            check_status(st_step(&prefix_fixture, SVC349_OLD_297, &prefix_slots),
+                         GR_E_BACKEND_BUDGET,
+                         "the prefix fixture retires exactly the real 297-word prefix");
+            check_u32(prefix_slots, SVC349_OLD_297, "exactly 297 retired prefix words");
+            check(st_witness(&prefix_fixture, &prefix) == GR_OK,
+                  "the measured prefix witness is readable");
+            check_u32(prefix.pc, SVC349_CONNECT_SVC_PC,
+                      "the measured prefix stops on the real `svc #0x2D`");
+            check_u32(prefix.startup_steps, SVC349_OLD_297,
+                      "and counted its own 297 slots, not this run's");
+            check_u32(whole.memory_writes, prefix.memory_writes + SVC349_STORE_COUNT,
+                      "the whole chain adds its real 11 guest stores to the MEASURED prefix");
+            st_close(&prefix_fixture);
+        }
+    }
+    check(session_word(&base.session, LOCK_HANDLE_OUT_VA, &executed) == 1 && executed == 2u,
+          "the stored handle is the real ClientSession handle 2");
+
+    /* Three independent capped runs of the SAME words: identical final state. */
+    svc349_slice_run(&whole, 7u);
+    svc349_slice_run(&whole, 3u);
+    svc349_slice_run(&whole, 1u);
+    /* The whole-run snapshot owns every copied byte array; it is released only AFTER
+     * the three capped runs were compared against it and BEFORE the fixture behind
+     * those regions is closed. */
+    svc349_state_dispose(&whole);
+    st_close(&base);
+}
+
 int main(void)
 {
     printf("--- startup_test: continuous A32 startup profile (synthetic) ---\n");
@@ -7609,6 +10590,15 @@ int main(void)
     test_map_known_span_union();
     test_map_kernel_reply_on_guest_header();
     test_map_kernel_reply_wrap_refusal();
+    test_svc349_positive();
+    test_svc349_pid_realm();
+    test_svc349_placeholder_hostile();
+    test_svc349_negatives();
+    test_svc349_false_conditional_svc();
+    test_svc349_multicall();
+    test_svc349_output_contract();
+    test_svc349_live_push_ledger();
+    test_svc349_whole_and_slices();
     printf("\n%u checks, %d failure(s)\n", (unsigned)g_checks, g_failures);
     return g_failures != 0 ? 1 : 0;
 }

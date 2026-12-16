@@ -62,6 +62,319 @@ static void startup_retire(entry_backend *b)
     b->startup_steps += 1u;
 }
 
+/* One bounded SVC witness record for ONE recognised compat-service crossing (#0x2D /
+ * #0x32), begun exactly once and in exactly one place.
+ *
+ * WHY HERE: the two service bodies count their OWN attempts (srv_connect_attempts /
+ * srv_ipc_attempts) and deliberately never touch the shared ring -- neither one calls
+ * entry_svc_record_begin().  The dispatcher is therefore the only site that can see
+ * "this word was recognised AND handed to a service", so the begin happens here: never
+ * inside the service (a refusal would have to undo it) and never twice for one word.
+ * svc_attempts gets the same true, uncapped increment the #0x02 and #0x2b paths use, and
+ * the ring still keeps only the newest GR_ENTRY_SVC_WITNESS records with no cap, no hard
+ * stop and no grown array.
+ *
+ * `before` is a real snapshot taken immediately before the adapter ran and `r_after` /
+ * `r_known_mask_after` are the registers as it left them -- deliberately reported
+ * SEPARATELY from `cpu_unchanged`.  That field keeps the ESTABLISHED pure-stage meaning of
+ * the other two services (QueryMemory, GetProcessInfo, backend.h): the adapters export the
+ * result of their own CPU+FPSCR bracket, so a LEGAL commit still reports 1 instead of being
+ * turned into 0 by construction, and only an attempt that refused BEFORE that bracket ran
+ * falls back to a whole-crossing observation of a crossing that committed nothing at all.
+ * `committed` is the field that
+ * says why.  `out_mask` is the service's DECLARED contract.  The legacy ret-buffer
+ * fields stay NOT PRESENT: these services store nothing through a v1 seam buffer, and
+ * the command packet is the guest's own TLS slot -- reporting it here would mislabel a
+ * TLS reply as the old local uint32 return buffer. */
+static void startup_service_record(entry_backend *b, uint32_t svc_number, uint32_t pc_at,
+                                   const entry_svc_cpu_snapshot *before, uint32_t out_mask,
+                                   int committed, int publishes_handle)
+{
+    gr_entry_svc_record *rec = entry_svc_record_begin(b);
+    entry_svc_cpu_snapshot after;
+    uint32_t k;
+
+    rec->svc_number = svc_number;
+    rec->pc = pc_at;
+    for (k = 0u; k < 4u; ++k) {
+        rec->r[k] = before->r[k]; /* the raw inputs as they really were, not assumed zero */
+    }
+    rec->r_known_mask = before->r_known_mask & 0xFu;
+    /* The REAL outcome of this crossing: this TU does implement the service, so an
+     * answered word is GR_HLE_HANDLED and a recognised-but-refused one is
+     * GR_HLE_FAIL_CLOSED -- never the 0 that would mean "no implementation exists". */
+    rec->hle_result = (committed != 0) ? (uint32_t)GR_HLE_HANDLED : (uint32_t)GR_HLE_FAIL_CLOSED;
+    rec->ret_before = 0u;
+    rec->ret_after = 0u;
+    rec->ret_buffer_changed = 0u;
+    rec->ret_buffer_present = 0u;
+    /* cpu_unchanged is the PURE-STAGE bracket, exactly as for QueryMemory and
+     * GetProcessInfo: the adapters export the outcome of their own before/after CPU+FPSCR
+     * comparison and the dispatcher clears it at the start of every crossing, so a LEGAL
+     * commit -- whose register writes happen after that bracket -- stays 1 and a seam that
+     * really moved the CPU is caught.  A whole-crossing comparison here would make every
+     * success 0 by construction, which is what this field is not.  An attempt that refused
+     * before the bracket ever ran has nothing to export; because it also committed nothing,
+     * the honest observation for it is that the WHOLE crossing left the CPU untouched, and
+     * that is measured here rather than remembered.  Neither branch can recycle a previous
+     * attempt's success bit. */
+    if (b->srv_pure_valid != 0u) {
+        rec->cpu_unchanged = (b->srv_pure_ok != 0u) ? 1u : 0u;
+    } else {
+        entry_svc_snapshot_take(b, &after);
+        rec->cpu_unchanged = (entry_svc_snapshot_equal(before, &after) != 0) ? 1u : 0u;
+    }
+    rec->committed = (committed != 0) ? 1u : 0u;
+    rec->out_value_mask = out_mask;
+    rec->out_write_mask = out_mask;
+    for (k = 0u; k < 4u; ++k) {
+        rec->r_after[k] = b->r[k];
+    }
+    rec->r_known_mask_after = b->r_known_mask & 0xFu;
+    /* ConnectToPort publishes a real ClientSession handle: it is reported only when this
+     * attempt committed AND the bank really issued a non-zero one, so a refusal is never
+     * read as a "handle 0".  SendSyncRequest32 publishes no handle at all, so its record
+     * says NOT APPLICABLE and the JSON reports null. */
+    rec->handle = 0u;
+    rec->handle_present = 0u;
+    if (publishes_handle != 0 && committed != 0 && b->srv_last_handle != 0u) {
+        rec->handle = b->srv_last_handle;
+        rec->handle_present = 1u;
+    }
+    if (b->hle.objects != NULL) {
+        rec->kernel_live = gr_kernel_objects_live_count(b->hle.objects);
+        rec->kernel_created = gr_kernel_objects_created_count(b->hle.objects);
+        rec->kernel_closed = gr_kernel_objects_closed_count(b->hle.objects);
+    }
+}
+
+/* The generic receipt of a SUCCESSFUL guest word load that consumed this run's own
+ * kernel reply (the private half of gr_entry_witness' srv_load_* mirror).
+ *
+ * WHAT IT PROVES  The original caller reads the service's Result back with its own
+ * `ldrge r0,[r4,#4]`.  The transport R0 of svc #0x32 already held 0 at that moment, so
+ * "R0 == 0 after the svc" proves nothing about the read: the proof has to be about the
+ * LOAD itself.  This observer is called by the ISA transfer only after gr_map_read_u32()
+ * really returned a word, and records that word's own PC, the VA the map read, the
+ * destination register, the value and the word's write epoch -- under this instance's
+ * real owner identity.
+ *
+ * WHY IT IS NOT A GUESS  The trusted reply intent is reconstructed from what THIS
+ * backend committed (srv_reply_va / srv_reply_word), never read back out of the guest
+ * buffer and never from the +8 request placeholder, which the service never reads and a
+ * test may fill with poison.  gr_map_kernel_reply_receipt() then reports it only while
+ * it is still CURRENT (live ledger bound to this map, owner and generation unchanged,
+ * same region shape and the same host/whost/known/fine/kernel/epoch pointers, both
+ * epochs unmoved, the eight bytes unchanged and all eight kernel bits still set), so a
+ * guest overwrite of the reply invalidates the receipt instead of leaving a stale proof.
+ * The match is on the RECEIPT's own VA + 4 and its own value: there is no PC whitelist,
+ * so any load that really consumed the current reply is seen while an unrelated load of
+ * an equal value is not.  The TLS identity is the same pinned one the MRC and both
+ * services use (entry_tls_pin_verify plus the published kernel-mask pointer), so a
+ * swapped or unowned backing cannot produce a receipt.
+ *
+ * WHAT IT NEVER DOES  It is a diagnostic observer: it changes no register, no PC, no
+ * flag, no guest byte, no epoch and no counter, so it cannot veto an otherwise valid
+ * load, and it never latches a halt.  A services-off run, an unowned context, a
+ * refused/failed read, a byte load, a false-condition word and a load that matches no
+ * current receipt all leave the receipt exactly as it was. */
+void entry_startup_note_reply_load(entry_backend *b, uint32_t pc_at, uint32_t va, uint32_t rd,
+                                   uint32_t value)
+{
+    const gr_srv_context *ctx;
+    const gr_region *tls;
+    gr_map_kernel_reply_intent intent;
+    const gr_map_kernel_receipt *receipt = NULL;
+    uint32_t epoch = 0u;
+    uint32_t seed = 0u;
+
+    if (b == NULL || b->srv_profile == 0u || b->srv == NULL || b->pi == NULL ||
+        b->pi_generation == 0u || b->excl_owner == 0u || b->srv_reply_committed == 0u) {
+        return; /* no compat service on this run, or no reply this run ever committed */
+    }
+    ctx = b->srv;
+    if (ctx->magic != GR_SRV_CONTEXT_MAGIC || ctx->ready == 0u || ctx->map != b->map ||
+        (const struct gr_pi_model *)ctx->owner != b->pi ||
+        ctx->owner_generation != b->pi_generation || ctx->backend_pinned == 0u ||
+        ctx->backend_pin != b->excl_owner) {
+        return; /* not THIS run's context, or not this backend's own pin */
+    }
+    /* THE CURRENT PROCESS MODEL, not only this run's own bookkeeping: the descriptor must
+     * still be live and ready, still be bound to this same map and generation, and must
+     * still name this very service context and init seed.  gr_pi_services_current()
+     * re-derives all of that from the model itself, so a dead, replaced or re-created
+     * process model invalidates the CURRENT receipt even while the reply's bytes and
+     * epochs still look untouched -- this observer must not then claim a new valid read
+     * proof.  The load facts recorded for an EARLIER load stay as they were: they are a
+     * historical record of a load that really happened, and this check deliberately does
+     * not rewrite them. */
+    if (gr_pi_services_current(b->pi, b->map, &seed, NULL, 0) == 0) {
+        return; /* no live, ready, map-bound process model: no CURRENT receipt */
+    }
+    if (ctx->init_seed != seed || ctx->owner_generation != b->pi_generation) {
+        return; /* the published context is not the one the model now names */
+    }
+    if (ctx->ledger == NULL || !gr_map_kernel_reply_ledger_live(ctx->ledger) ||
+        ctx->ledger->map != b->map ||
+        (const struct gr_pi_model *)ctx->ledger->owner != b->pi ||
+        ctx->ledger->owner_generation != b->pi_generation) {
+        return; /* the reply ledger is not this session's own live ledger */
+    }
+    tls = entry_tls_unique_region(b->map);
+    if (tls == NULL || tls->va != ctx->endpoint_region_va || tls->len != ctx->endpoint_region_len) {
+        return; /* the packet's TLS region is no longer the frozen one */
+    }
+    if (tls->kernel_known == NULL || tls->kernel_known != ctx->kernel_mask) {
+        return; /* the mask this session published is not the live region's mask */
+    }
+    if (b->tls_pin_valid != 0u && entry_tls_pin_verify(b, tls, NULL, 0u) == 0) {
+        return; /* a replaced descriptor identity is a different owner: no proof */
+    }
+    memset(&intent, 0, sizeof(intent));
+    intent.va = b->srv_reply_va;
+    intent.value[0] = b->srv_reply_word[0];
+    intent.value[1] = b->srv_reply_word[1];
+    if (gr_map_kernel_reply_receipt(b->map, ctx->ledger, &intent, &receipt) == 0 ||
+        receipt == NULL) {
+        return; /* no CURRENT reply: this load consumed nothing this run owns */
+    }
+    if (va != receipt->va + 4u || value != receipt->value[1]) {
+        return; /* not the reply's own Result word and value */
+    }
+    if (gr_map_word_epoch(b->map, va, &epoch) != GR_OK) {
+        return; /* no write identity for the consumed word: report nothing, veto nothing */
+    }
+    b->srv_load_valid = 1u;
+    b->srv_load_pc = pc_at;
+    b->srv_load_va = va;
+    b->srv_load_rd = rd;
+    b->srv_load_value = value;
+    b->srv_load_epoch = epoch;
+}
+
+/* THE PURE ACCEPTANCE DECISION of one staged register-output proposal.
+ *
+ * Both sides are plain values, so this is the SAME production decision a test can drive
+ * with a deliberately malformed proposal -- no fault-injection switch, no callback, no
+ * test-only branch and no per-PC special case is added to either service.
+ *
+ * The plan is the INDEPENDENT side: it is built from the model's own facts (the handle the
+ * bank's plan will issue, the reply pair the packet policy requires, the reply's real
+ * extent, the slot an A32 svc consumes).  The proposal is what the service is about to
+ * commit.  Comparing a macro with the constant it was defined as proves nothing; these
+ * comparisons are between two SEPARATELY DERIVED descriptions of the same answer, and a
+ * refusal here happens before the first allocation, reply byte, PID bind and register
+ * write, so there is never a partial state to roll back. */
+int entry_srv_output_proposal_accept(const entry_srv_output_proposal *proposal,
+                                     const entry_srv_output_plan *plan, uint32_t known_before,
+                                     uint32_t *known_after_out, char *why, size_t why_len)
+{
+    const uint32_t all_lanes = GR_SVC_OUT_R0 | GR_SVC_OUT_R1;
+    uint32_t known_after;
+    uint32_t lane;
+
+    if (proposal == NULL || plan == NULL || known_after_out == NULL) {
+        set_why(why, why_len,
+                "an output proposal can only be judged against a model plan and a knownness "
+                "slot; nothing allocated, nothing written");
+        return 0;
+    }
+    if (plan->write_mask == 0u || (plan->write_mask & ~all_lanes) != 0u ||
+        (plan->value_mask & ~all_lanes) != 0u || (plan->write_mask & ~plan->value_mask) != 0u) {
+        set_why(why, why_len,
+                "the model plan is not itself a well-formed 3DS answer (value lanes "
+                "0x%08lx / write mask 0x%08lx); nothing allocated, nothing written",
+                (unsigned long)plan->value_mask, (unsigned long)plan->write_mask);
+        return 0;
+    }
+    if (proposal->value_mask != plan->value_mask) {
+        set_why(why, why_len,
+                "the staged proposal carries value lanes 0x%08lx while the model plan needs "
+                "0x%08lx; nothing allocated, nothing written",
+                (unsigned long)proposal->value_mask, (unsigned long)plan->value_mask);
+        return 0;
+    }
+    if (proposal->write_mask != plan->write_mask) {
+        set_why(why, why_len,
+                "the staged proposal writes registers 0x%08lx while the model plan requires "
+                "0x%08lx; nothing allocated, nothing written",
+                (unsigned long)proposal->write_mask, (unsigned long)plan->write_mask);
+        return 0;
+    }
+    if (proposal->pc_step != plan->pc_step) {
+        set_why(why, why_len,
+                "the staged proposal consumes %lu byte(s) of PC while the model plan requires "
+                "%lu; nothing allocated, nothing written",
+                (unsigned long)proposal->pc_step, (unsigned long)plan->pc_step);
+        return 0;
+    }
+    if (proposal->guest_bytes != plan->guest_bytes) {
+        set_why(why, why_len,
+                "the staged proposal commits %lu guest byte(s) while the model plan requires "
+                "%lu; nothing allocated, nothing written",
+                (unsigned long)proposal->guest_bytes, (unsigned long)plan->guest_bytes);
+        return 0;
+    }
+    if (proposal->has_reply != plan->has_reply) {
+        set_why(why, why_len,
+                "the staged proposal %s a reply while the model plan %s one; nothing "
+                "allocated, nothing written",
+                (proposal->has_reply != 0u) ? "commits" : "commits no",
+                (plan->has_reply != 0u) ? "requires" : "requires no");
+        return 0;
+    }
+    for (lane = 0u; lane < 2u; ++lane) {
+        if ((plan->value_mask & (1u << lane)) == 0u) {
+            continue;
+        }
+        if (proposal->value[lane] != plan->value[lane]) {
+            set_why(why, why_len,
+                    "the staged proposal puts 0x%08lx in R%lu while the model plan requires "
+                    "0x%08lx; nothing allocated, nothing written",
+                    (unsigned long)proposal->value[lane], (unsigned long)lane,
+                    (unsigned long)plan->value[lane]);
+            return 0;
+        }
+    }
+    if (plan->has_reply != 0u &&
+        (plan->reply_va == 0u || proposal->reply_pair[0] != plan->reply_pair[0] ||
+         proposal->reply_pair[1] != plan->reply_pair[1])) {
+        set_why(why, why_len,
+                "the staged proposal commits reply [0x%08lx,0x%08lx] while the model plan "
+                "requires [0x%08lx,0x%08lx] at 0x%08lx; no byte written",
+                (unsigned long)proposal->reply_pair[0], (unsigned long)proposal->reply_pair[1],
+                (unsigned long)plan->reply_pair[0], (unsigned long)plan->reply_pair[1],
+                (unsigned long)plan->reply_va);
+        return 0;
+    }
+    if (proposal->handle_required != 0u) {
+        if (plan->value[1] == GR_KO_HANDLE_INVALID ||
+            (plan->value_mask & GR_SVC_OUT_R1) == 0u ||
+            (plan->write_mask & GR_SVC_OUT_R1) == 0u) {
+            set_why(why, why_len,
+                    "the staged proposal requires a real handle while the model plan names "
+                    "none; nothing allocated, nothing written");
+            return 0;
+        }
+    } else if ((plan->write_mask & GR_SVC_OUT_R1) != 0u) {
+        set_why(why, why_len,
+                "the model plan writes R1 without the proposal requiring the handle it must "
+                "carry; nothing allocated, nothing written");
+        return 0;
+    }
+    /* The knownness consequence of the accepted answer: exactly the registers the plan
+     * writes become known on top of what was already known.  Returned so the commit uses
+     * THIS computed mask instead of re-deriving one. */
+    known_after = known_before;
+    for (lane = 0u; lane < 2u; ++lane) {
+        if ((plan->write_mask & (1u << lane)) != 0u) {
+            known_after |= (1u << lane);
+        }
+    }
+    *known_after_out = known_after;
+    return 1;
+}
+
 /* Is this region one the model really enumerates as executable?  The guest map
  * has no separate execute bit: GR_REGION_TEXT is the verified, owned-read-only
  * code section (its bytes came from the user's own image), and it is the only
@@ -245,11 +558,14 @@ entry_dispatch entry_startup_step(entry_backend *b, int *evaluated, char *why, s
                 /* The real conditional `svc #imm24`.  It is reached only here, i.e.
                  * only AFTER the three-valued condition decided TRUE, so an unknown
                  * needed flag is still the atomic FAULT above and a false condition is
-                 * still an ordinary retired slot.  EXACTLY ONE service number is
-                 * answered: #0x02 QueryMemory, from the compat-kernel memory model
+                 * still an ordinary retired slot.  FOUR numbers can be answered:
+                 * #0x02 QueryMemory, from the compat-kernel memory model
                  * (backend_entry_memory_query.c), which only needs R2 to be known and
-                 * commits the six-register answer as one transaction.  Every other
-                 * number -- including the CreateAddressArbiter #0x21 -- keeps the
+                 * commits the six-register answer as one transaction; #0x2B
+                 * GetProcessInfo, from the pinned process descriptor; and -- ONLY while
+                 * this run's compat-service profile is ON -- #0x2D ConnectToPort and
+                 * #0x32 SendSyncRequest32, through the two existing adapters.  Every
+                 * other number -- including the CreateAddressArbiter #0x21 -- keeps the
                  * honest latched stop that moves no CPU/PC/memory/monitor state and
                  * retires no slot. */
                 if ((word & 0x00FFFFFFu) == ENTRY_MQ_SVC_NUMBER) {
@@ -275,11 +591,72 @@ entry_dispatch entry_startup_step(entry_backend *b, int *evaluated, char *why, s
                     result = entry_process_info_svc(b, word, evaluated, why, why_len);
                     break;
                 }
-                set_why(why, why_len,
-                        "unsupported SVC #0x%06lx at PC 0x%08lx is not implemented by the "
-                        "continuous stage (only #0x02 QueryMemory and #0x2b GetProcessInfo "
-                        "are answered)",
-                        (unsigned long)(word & 0x00FFFFFFu), (unsigned long)pc_at);
+                if ((word & 0x00FFFFFFu) == ENTRY_SRV_CONNECT_SVC_NUMBER &&
+                    b->srv_profile != 0u) {
+                    entry_svc_cpu_snapshot before;
+
+                    /* SVC #0x2D ConnectToPort, routed to the EXISTING adapter (no
+                     * duplicated name resolution, no second object-table path).  Reaching
+                     * this line already means the condition was proven TRUE, so a false
+                     * condition retired its slot above without a service attempt or a ring
+                     * record and an unknown needed flag was the atomic FAULT that named no
+                     * service.  With the compat profile OFF the word falls through to the
+                     * unchanged unsupported stop below: zero slots, latched, exactly the
+                     * behaviour every earlier profile had.  The adapter advanced the PC and
+                     * set *evaluated itself, so the answer leaves through the SHARED tail
+                     * below -- the one place that retires a slot -- and a refusal comes back
+                     * as FAULT with nothing moved. */
+                    b->svc_attempts += 1u;
+                    /* The pure-stage receipt belongs to ONE crossing: it is cleared here,
+                     * BEFORE the adapter runs, so the witness record below can never report
+                     * a previous attempt's bracket outcome.  The adapter sets it from its own
+                     * real snapshot comparison; nothing is hard-coded. */
+                    b->srv_pure_valid = 0u;
+                    b->srv_pure_ok = 0u;
+                    entry_svc_snapshot_take(b, &before);
+                    result = entry_srv_connect_svc(b, word, evaluated, why, why_len);
+                    startup_service_record(b, ENTRY_SRV_CONNECT_SVC_NUMBER, pc_at, &before,
+                                           ENTRY_SRV_CONNECT_OUT_MASK,
+                                           (result == ENTRY_DISPATCH_STEP) ? 1 : 0, 1);
+                    break;
+                }
+                if ((word & 0x00FFFFFFu) == ENTRY_SRV_IPC_SVC_NUMBER && b->srv_profile != 0u) {
+                    entry_svc_cpu_snapshot before;
+
+                    /* SVC #0x32 SendSyncRequest32, same discipline as the connect above.
+                     * Its transport answer is R0 ONLY; the service's Result is the word
+                     * the guest's own conditional LDR reads back from the reply, which no
+                     * register write here stands in for. */
+                    b->svc_attempts += 1u;
+                    /* Cleared per crossing, exactly as for the connect above: the IPC
+                     * record reports THIS attempt's pure bracket or, if it refused before
+                     * the bracket ran, a measured whole-crossing observation. */
+                    b->srv_pure_valid = 0u;
+                    b->srv_pure_ok = 0u;
+                    entry_svc_snapshot_take(b, &before);
+                    result = entry_srv_ipc_svc(b, word, evaluated, why, why_len);
+                    startup_service_record(b, ENTRY_SRV_IPC_SVC_NUMBER, pc_at, &before,
+                                           ENTRY_SRV_IPC_OUT_MASK,
+                                           (result == ENTRY_DISPATCH_STEP) ? 1 : 0, 0);
+                    break;
+                }
+                if (b->srv_profile != 0u) {
+                    set_why(why, why_len,
+                            "unsupported SVC #0x%06lx at PC 0x%08lx is not implemented by the "
+                            "continuous stage (it answers #0x02 QueryMemory, #0x2b "
+                            "GetProcessInfo, #0x2d ConnectToPort and #0x32 SendSyncRequest32 "
+                            "only)",
+                            (unsigned long)(word & 0x00FFFFFFu), (unsigned long)pc_at);
+                } else {
+                    /* Byte for byte the old refusal: a services-off run -- every earlier
+                     * profile, and every startup open that published no service context --
+                     * reports exactly what it reported before these two numbers existed. */
+                    set_why(why, why_len,
+                            "unsupported SVC #0x%06lx at PC 0x%08lx is not implemented by the "
+                            "continuous stage (only #0x02 QueryMemory and #0x2b GetProcessInfo "
+                            "are answered)",
+                            (unsigned long)(word & 0x00FFFFFFu), (unsigned long)pc_at);
+                }
                 return startup_stop(b, ENTRY_STARTUP_HALT_SVC);
             }
             if ((word & 0x0F000000u) == 0x0E000000u) {
@@ -348,6 +725,30 @@ void entry_startup_witness(const entry_backend *b, gr_entry_witness *out)
     entry_memory_query_witness(b, out);
     /* Host-only SVC #0x2B GetProcessInfo receipt (same rule: no device JSON field). */
     entry_process_info_witness(b, out);
+    /* Host-only compat-service receipts.  The connect half reports the profile, the
+     * endpoint registration, the owned PID and its generation, the connect
+     * attempts/commits/refusals, the most recent handle and the name VA; the IPC half
+     * reports the transport counts, the command packet the handler really built, the two
+     * committed reply words, the handled-call count and the reply ledger's own
+     * word/byte/commit accounting.  Both are the ONLY writers of the public srv_* fields,
+     * so before this call those 28 fields could never be non-zero from here, and a run
+     * that really attempted a service no longer reports "nothing happened".  A run that
+     * stayed services-off still reports exactly that: the memset in
+     * gr_backend_entry_witness() zeroed the witness and both functions only copy this
+     * instance's own counters, which are zero when nothing ran. */
+    entry_srv_connect_witness(b, out);
+    entry_srv_ipc_witness(b, out);
+    /* The generic load receipt, mirrored EXACTLY as the load left it.  The witness
+     * deliberately does NOT re-read the word (the data-word field above does that on
+     * purpose, because that report is about memory as it stands): this one is about the
+     * instruction that executed, and a later guest store must not rewrite it.  Zero for a
+     * reply no receipt-matched load ever consumed. */
+    out->srv_load_valid = b->srv_load_valid;
+    out->srv_load_pc = b->srv_load_pc;
+    out->srv_load_va = b->srv_load_va;
+    out->srv_load_rd = b->srv_load_rd;
+    out->srv_load_value = b->srv_load_value;
+    out->srv_load_epoch = b->srv_load_epoch;
 }
 
 /* Initialiser: the whole arbiter-TLS profile (pinned entry/BSS/ctor/platform
@@ -471,6 +872,27 @@ static gr_status startup_init_common(void **self, const gr_map *map, const gr_lo
                 (unsigned long)((b->pi != NULL) ? b->pi->linear_base : 0u),
                 (unsigned long)((b->pi != NULL) ? b->pi->offset_low : 0u),
                 (unsigned long)((b->pi != NULL) ? b->pi->offset_high : 0u));
+    /* The compat services of THIS run, opened ONCE per session: register the "srv:"
+     * endpoint, pin this process's owned PID and freeze the TLS packet identity.  The
+     * order is the one the services need and is not negotiable: the object bank exists
+     * (the TLS initialiser created it), this instance's owner id was just assigned, and
+     * the process descriptor plus its generation were pinned immediately above -- and
+     * this runs before any SVC can be dispatched, so a connect can never resolve a name
+     * against an endpoint that is not registered yet.  Once per session and never per
+     * slice: a second set-up would hand two instances the same session's handles and PID
+     * (the context refuses a second pin for exactly that reason).  Nothing is registered
+     * and no profile is forced when the session publishes no service context: the run
+     * simply stays services-off, both SVCs keep their honest previous refusal, and the
+     * older profiles are untouched.  A context that IS present but unusable is refused
+     * with a readable reason in `why` rather than answered with an invented handle, and
+     * that refusal is not an init failure -- the stage still runs, it just has no
+     * services.  The endpoint and this pin are dropped by the one backend fini, which the
+     * session runs before it releases the descriptor or frees the TLS backing. */
+    entry_srv_setup(b, why, why_len);
+    gr_log_emit(log,
+                "entry-backend: compat service profile=%u endpoint=%lu pid=%lu pid_generation=%lu",
+                (unsigned int)b->srv_profile, (unsigned long)b->srv_endpoint_id,
+                (unsigned long)b->srv_pid, (unsigned long)b->srv_pid_generation);
     gr_log_emit(log,
                 "entry-backend: startup profile ready owner=%lu bss_epoch=[0x%08lx,0x%08lx)",
                 (unsigned long)b->excl_owner, (unsigned long)bss->va,

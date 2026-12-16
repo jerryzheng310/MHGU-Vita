@@ -703,6 +703,13 @@ entry_dispatch entry_a32_transfer(entry_backend *b, uint32_t word, char *why, si
                 return ENTRY_DISPATCH_FAULT;
             }
             b->r[rd] = value;
+            /* The generic reply-consumption observer of a word load that REALLY read
+             * (backend_entry_startup.c).  It runs after the value reached Rd, records
+             * only what the run's own service/reply state can prove, and returns without
+             * touching Rd, PC, flags, guest memory or a counter -- a diagnostic that can
+             * never veto this load.  A refused load, a byte load and a word whose
+             * condition was false never reach it, and a service-off run returns at once. */
+            entry_startup_note_reply_load(b, b->pc, address, rd, value);
         }
         b->r_known_mask |= (1u << rd);
         if (w != 0u) {

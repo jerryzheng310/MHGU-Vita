@@ -12,9 +12,13 @@
  * carries a tiny bounded reason writer and a byte-zero helper instead of reaching
  * into the entry backend's private set_why()/memset().  That keeps it usable from any
  * translation unit, including the portable fixtures, without pulling in the backend
- * family.
+ * family.  The one extra include below is srv_endpoint.h, the compat service context,
+ * which is the SAME KIND of object as this header (a policy over the guest map, not a
+ * backend); the service attachment needs its real ownership identity, and even there
+ * this TU calls no libc function and no backend function.
  */
 #include "process_info.h"
+#include "srv_endpoint.h"
 
 /* ------------------------------------------------------------------------- */
 /* Bounded, dependency-free reason writer.  It never reads or writes past the */
@@ -364,6 +368,15 @@ publish:
     model->seed.stack_epoch = model->stack_epoch;
     model->seed.stack_granule = model->stack_granule;
     model->seed.stack_known_mode = model->stack_known_mode;
+    /* Explicit service defaults, in the descriptor AND in the seed: init itself never
+     * publishes a service context, so every earlier open and every session without the
+     * services profile keeps NULL/0 here and both service SVCs refuse exactly as they
+     * did before.  A missing context is never "services answered with zero". */
+    model->services = NULL;
+    model->service_generation = 0u;
+    model->seed.service_known = 0u;
+    model->seed.service_context = NULL;
+    model->seed.service_init_seed = 0u;
     /* The generation is published LAST and is the descriptor's identity from now on. */
     g_pi_generation_seq += 1u;
     model->generation = g_pi_generation_seq;
@@ -377,7 +390,10 @@ void gr_pi_model_release(gr_pi_model *model)
         return;
     }
     /* The descriptor owns no bytes: dropping the binding is the whole release.  The
-     * session's stack arrays are NOT touched here (they outlive the descriptor). */
+     * session's stack arrays are NOT touched here (they outlive the descriptor), and
+     * the SAME zeroing detaches the service context: the compat context (with its
+     * session-owned ledger and kernel mask) is embedded in the SESSION, so releasing a
+     * descriptor must never free or fini it -- it only stops being nameable. */
     pi_zero(model, sizeof(*model));
 }
 
@@ -386,6 +402,9 @@ void gr_pi_mark_dead(gr_pi_model *model)
     if (model == NULL) {
         return;
     }
+    /* One flag kills every consumer: gr_pi_revalidate() refuses a dead descriptor, so
+     * a dead process also stops answering the service-currency check below without
+     * this call touching (or freeing) the session's service context. */
     model->live = 0u;
 }
 
@@ -642,4 +661,131 @@ gr_status gr_pi_prepare_type20(const gr_pi_model *model, const gr_map *map, uint
     out->low = model->offset_low;
     out->high = model->offset_high;
     return GR_OK;
+}
+
+/* ------------------------------------------------------------------------- */
+/* The ONE service-context attachment.                                        */
+/* ------------------------------------------------------------------------- */
+
+/* Does `ctx` really belong to THIS descriptor, on THIS map, under THIS generation --
+ * right now, from the context's OWN frozen facts?  The context was initialised with
+ * the owner token, the owner generation and the independent init seed by its own
+ * session; nothing here hashes the context, derives anything from the process
+ * generation, or compares a field with itself.  Readiness (published ledger, kernel
+ * mask, realm PID) is deliberately NOT required here: the publication step belongs to
+ * the service layer, and every caller re-checks it through srv_current() on every
+ * single call, so an unready context can answer nothing. */
+static int pi_service_context_bound(const gr_pi_model *model, const gr_srv_context *ctx,
+                                    uint32_t init_seed)
+{
+    if (ctx == NULL || gr_srv_context_valid(ctx) == 0) {
+        return 0;
+    }
+    if (ctx->map != model->map || (const gr_pi_model *)ctx->owner != model) {
+        return 0;
+    }
+    if (ctx->owner_generation != model->generation ||
+        ctx->realm.process_generation != model->generation) {
+        return 0;
+    }
+    /* The seed passed in must be the seed the context itself froze: publishing a
+     * different number would make every later currency check fail for the RIGHT
+     * reason but the WRONG fact, which is exactly the mistake this layer exists to
+     * avoid.  The scalar seed is an observation, not an ownership proof by itself. */
+    return ctx->init_seed == init_seed ? 1 : 0;
+}
+
+gr_status gr_pi_attach_services(gr_pi_model *model, struct gr_srv_context *services,
+                                uint32_t init_seed)
+{
+    if (model == NULL || services == NULL) {
+        return GR_E_INVALID_ARG;
+    }
+    /* A SECOND publication is refused, including a re-publication of the same pointer:
+     * a service lifetime is not refreshable.  Checked against BOTH the live field and
+     * the frozen seed, so a half-published state can never be overwritten. */
+    if (model->services != NULL || model->service_generation != 0u ||
+        model->seed.service_known != 0u || model->seed.service_context != NULL) {
+        return GR_E_INVALID_ARG;
+    }
+    /* The descriptor must be the live, ready, map-bound owner it claims to be (same
+     * version, same address space, non-zero generation still its own, live, ready, the
+     * map still bound to IT, every init-time fact and the stack identity unchanged).
+     * An unready model stays open for the legacy paths and simply refuses the
+     * attachment here instead of guessing a process. */
+    if (!gr_pi_revalidate(model, model->map, model->generation, NULL, 0u)) {
+        return GR_E_MAP_INVALID;
+    }
+    if (!pi_service_context_bound(model, services, init_seed)) {
+        return GR_E_INVALID_ARG;
+    }
+    /* Publish in ONE step: the frozen known-flag, context pointer and seed move in the
+     * SAME call that sets the live fields, so there is no window in which a published
+     * context has no frozen fact behind it.  The generation stored is the descriptor's
+     * own software ownership generation, which revalidation and every caller require to
+     * stay equal. */
+    model->seed.service_known = 1u;
+    model->seed.service_context = services;
+    model->seed.service_init_seed = init_seed;
+    model->services = services;
+    model->service_generation = model->generation;
+    return GR_OK;
+}
+
+int gr_pi_services_current(const gr_pi_model *model, const gr_map *map, uint32_t *seed_out,
+                           char *why, size_t why_len)
+{
+    pi_out out;
+    const gr_srv_context *ctx;
+
+    pi_out_init(&out, why, why_len);
+    if (seed_out == NULL) {
+        pi_out_text(&out, "a service-currency check needs a seed slot");
+        return 0;
+    }
+    *seed_out = 0u;
+    if (model == NULL) {
+        pi_out_text(&out, "no guest-process descriptor exists on this run");
+        return 0;
+    }
+    /* Version, address space, non-zero unchanged generation, live, ready, the map still
+     * bound to THIS descriptor, the init-time logical facts and the mapped stack
+     * identity: the whole descriptor must still be true before a service is named. */
+    if (!gr_pi_revalidate(model, map, model->generation, why, why_len)) {
+        return 0;
+    }
+    if (model->seed.service_known != 1u) {
+        pi_out_text(&out,
+                    "no compat service context was ever published for this guest process; the "
+                    "service is refused, never answered with zero");
+        return 0;
+    }
+    ctx = model->services;
+    if (ctx == NULL || (const struct gr_srv_context *)model->seed.service_context != ctx) {
+        pi_out_text(&out,
+                    "the published service context is not the one frozen at attachment; a "
+                    "replaced context is a different owner even if it looks identical");
+        return 0;
+    }
+    if (model->service_generation != model->generation) {
+        pi_out_text(&out,
+                    "the service context was published under another ownership generation; "
+                    "refusing");
+        return 0;
+    }
+    /* The independent anchor: the context's OWN frozen owner token, map, generation and
+     * init seed, re-read live.  Not a hash of the context and not a self-comparison --
+     * a detached, foreign or re-initialised context fails here even while the descriptor
+     * itself still validates. */
+    if (gr_srv_context_valid(ctx) == 0 || ctx->map != map ||
+        (const gr_pi_model *)ctx->owner != model || ctx->owner_generation != model->generation ||
+        ctx->realm.process_generation != model->generation ||
+        ctx->init_seed != model->seed.service_init_seed) {
+        pi_out_text(&out,
+                    "the service context no longer names this descriptor, address space, "
+                    "ownership generation or its own frozen init seed; refusing");
+        return 0;
+    }
+    *seed_out = model->seed.service_init_seed;
+    return 1;
 }

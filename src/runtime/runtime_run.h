@@ -20,6 +20,7 @@
 #include "log.h"
 #include "process_info.h"
 #include "runtime.h"
+#include "srv_endpoint.h"
 
 #include <stdint.h>
 
@@ -42,6 +43,15 @@
  * host's TLS, it models no thread, and it claims no kernel/handle semantics. */
 #define GR_TLS_PROFILE_NONE 0u
 #define GR_TLS_PROFILE_CTR_MAIN 1u /* explicit per-session main-thread TLS backing */
+
+/* Every granule of the session-owned 512-byte TLS slot has one KERNEL-knownness cell
+ * beside the guest's own byte mask: the low four bits of a cell are the four bytes of
+ * that word.  The two masks are SEPARATE sources of truth -- a real kernel reply
+ * claims only the bytes it committed, a guest store clears exactly its own word, and
+ * a read takes the union -- so neither mask is ever derived from the other.  The cell
+ * count is the TLS slot size in words; a cell of ZERO means "the kernel has claimed
+ * nothing here", which is NOT a guest-known zero. */
+#define GR_SESSION_TLS_KERNEL_CELLS (GR_TLS_SLOT_LEN / 4u)
 
 /* Process exit codes. 0 is reserved for "work actually executed" and is never
  * produced: a bounded entry fragment that zeroed the BSS is still not the
@@ -216,6 +226,24 @@ typedef struct {
      * every behaviour byte for byte as before. */
     gr_pi_model process;
     uint8_t process_profile;
+    /* The ONE compat service context of THIS session (compat/3ds/srv_endpoint.h),
+     * embedded BY VALUE beside the process descriptor it belongs to: no allocation, no
+     * global "current service" pointer and no second owner.  The reply LEDGER and the
+     * TLS kernel-knownness mask are session-owned too -- the context only keeps the
+     * pointers it was given and gr_srv_context_fini() frees NOTHING -- so the session
+     * is the single owner that finalises the ledger and frees the mask.
+     * services_profile is 1 only for the explicit services-on startup open; every
+     * earlier open leaves it 0, the context and ledger zeroed, tls_kernel_known NULL
+     * and every behaviour byte for byte as before.  services_ready is 1 only after the
+     * ledger was initialised, this realm's OWN virtual PID was allocated and the
+     * context was attached to this descriptor: it is never set from a guess, and a
+     * guest-process descriptor whose policy metadata is not ready leaves it 0 while
+     * the core stays open. */
+    uint8_t services_profile;
+    uint8_t services_ready;
+    gr_srv_context srv;
+    gr_map_kernel_reply_ledger srv_ledger;
+    uint8_t *tls_kernel_known; /* GR_SESSION_TLS_KERNEL_CELLS cells, calloc'd zero */
     /* Live execution state (batch 4): one backend per session, init once,
      * resumed across step calls, fini once at close. */
     const gr_backend_ops *active_ops;
@@ -289,6 +317,35 @@ gr_status gr_session_open_with_specs_startup(gr_session *session, const gr_confi
                                              const gr_asset_spec specs[3], const gr_log *log,
                                              gr_outcome *outcome, uint8_t stack_profile,
                                              uint8_t tls_profile);
+
+/* Same pipeline as the continuous-startup entry above PLUS the compat-service
+ * resources of the SAME session.  The session-owned TLS slot is then registered with a
+ * real kernel-knownness mask (gr_map_add_ex_known_kernel) next to its byte mask and
+ * write identity, and AFTER the real gr_pi_init()/gr_map_bind_process() pair has
+ * produced a READY guest-process descriptor this open initialises the session's own
+ * reply ledger, initialises the session's own service context, publishes ledger + mask
+ * -- which allocates THIS realm's own virtual PID by the explicit policy in
+ * srv_endpoint.[ch]: PID 1, not the old harness's 16, not the host pid, not the
+ * exheader program id and not a re-labelled ownership generation -- and attaches that
+ * context to this descriptor in the one call that also freezes the init seed.  The
+ * seed is folded from this session's own verified digests, never from the generation.
+ *
+ * This is a SEPARATE, explicit startup API.  Every earlier entry point -- including
+ * gr_session_open_with_specs_startup() -- keeps services OFF (no kernel mask, no
+ * ledger, no context, no attachment), so the older paths stay byte for byte.  A
+ * descriptor that is not ready leaves the CORE open with NO service context
+ * (services_ready == 0) instead of inventing metadata, a PID or a Result, and both
+ * service SVCs keep refusing.  A failing allocation, registration or publication is
+ * unwound by the ONE gr_session_close(), which finalises the context and then the
+ * ledger before the process descriptor and the TLS backing are released, and frees the
+ * kernel mask exactly once. */
+gr_status gr_session_open_with_specs_startup_services(gr_session *session,
+                                                      const gr_config *config,
+                                                      const gr_asset_source *source,
+                                                      const gr_asset_spec specs[3],
+                                                      const gr_log *log, gr_outcome *outcome,
+                                                      uint8_t stack_profile,
+                                                      uint8_t tls_profile);
 
 /* Executes guest code. With the null backend this always returns
  * GR_E_BACKEND_NOT_IMPLEMENTED and sets instructions_executed = 0. */

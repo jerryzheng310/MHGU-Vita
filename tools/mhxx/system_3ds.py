@@ -62,6 +62,7 @@ random firmware value). Nothing here is a real-hardware capture.
 from __future__ import annotations
 
 import struct
+from dataclasses import dataclass
 
 # -- page geometry (azahar src/core/memory.h:234-235) ------------------------
 CONFIG_MEMORY_VADDR = 0x1FF80000
@@ -148,6 +149,157 @@ class SystemProfileError(Exception):
     """The exheader does not yield a legal old3ds-exheader profile."""
 
 
+# -- optional, DEFAULT-OFF UNITINFO byte at page birth ----------------------
+# The four u32 fields above stay the mandatory field set of this profile (the
+# ``CONFIG_FIELD_OFFSETS`` dict keeps exactly its four entries). The byte below
+# is a SEPARATE, opt-in typed descriptor: it is written once at page birth,
+# only when the host selects an explicit policy, and only for offset 0x14.
+#
+# Pinned source (read-only, commit 01623d2fb707317410225c0eced82e3e0c84edc1):
+#   * ``src/core/hle/kernel/config_mem.h:29`` -- ``u8 unit_info; // 14``;
+#   * ``src/core/hle/kernel/config_mem.cpp:17`` -- the values of the whole
+#     struct were "extracted from firmware 11.17.0-50E";
+#   * ``src/core/hle/kernel/config_mem.cpp:22`` --
+#     ``config_mem.unit_info = 0x1; // Bit 0 set for Retail``.
+# That assignment is the reference EMULATOR's declared initialization policy.
+# It is NOT a hardware observation, NOT an exheader/device-model detection and
+# NOT proof that this title ran on a retail Old3DS. The Azahar ``std::memset``
+# of the rest of the page is deliberately NOT adopted: 0x13, 0x15, 0x16, 0x17,
+# 0x18, the firmware/version words and everything else stay UNKNOWN.
+UNIT_INFO_POLICIES = ('none', 'azahar-retail')
+UNIT_INFO_POLICY_NONE = 'none'
+UNIT_INFO_POLICY_AZAHAR_RETAIL = 'azahar-retail'
+UNIT_INFO_NAME = 'UNITINFO'
+UNIT_INFO_OFFSET = 0x14
+UNIT_INFO_WIDTH = 1
+UNIT_INFO_VALUE = 0x1
+UNIT_INFO_SOURCE = (
+    'azahar 01623d2fb707317410225c0eced82e3e0c84edc1 '
+    'src/core/hle/kernel/config_mem.h:29 `u8 unit_info; // 14` and '
+    'src/core/hle/kernel/config_mem.cpp:17 (`// Values extracted from firmware '
+    '11.17.0-50E`) + config_mem.cpp:22 '
+    '`config_mem.unit_info = 0x1; // Bit 0 set for Retail`')
+UNIT_INFO_PROVENANCE = (
+    'declared emulator initialization policy, not a hardware observation: '
+    'azahar commit 01623d2fb707317410225c0eced82e3e0c84edc1 '
+    'config_mem.cpp:22 assigns 0x1 to the u8 unit_info at page '
+    'offset 0x14 (config_mem.h:29) and config_mem.cpp:17 states those values '
+    'were extracted from firmware 11.17.0-50E. The policy name is chosen by the '
+    'host (--config-unit-info azahar-retail); nothing here is read from the '
+    "title's exheader, from a device model or from real hardware, and it does "
+    'NOT establish that this title ran on a retail Old3DS')
+UNIT_INFO_DECLARED_POLICY_NOTE = (
+    'the ONE extra initialized byte is the explicit host SELECTION of the '
+    "reference emulator's declared initialization policy for offset 0x14; it "
+    'is not a hardware/device-model/exheader result and no other byte of the '
+    'page is defaulted')
+UNIT_INFO_NOT_HARDWARE = (
+    'not a hardware observation: the value comes from a source-declared '
+    'emulator initialization policy, never from a capture of this title, a '
+    'unit-info register read, a device model or the exheader')
+UNIT_INFO_ZERO_FILL_NOT_ADOPTED = (
+    'the reference engine memsets the whole 0x1000-byte struct to zero before '
+    'assigning its few fields; that zero fill is NOT adopted here: only the '
+    'single byte 0x14 is marked known, and a guest read of any other byte '
+    '(0x13, 0x15, 0x16, 0x17, 0x18, the firmware/version words, ...) still '
+    'stops the run')
+#: Bytes a reader might reasonably expect to be covered by the same source
+#: assignment. They are reported so the record cannot imply a wider mask.
+UNIT_INFO_NEIGHBOURS = (0x13, 0x15, 0x16, 0x17, 0x18, 0x1C, 0x60, 0x61, 0x62, 0x63)
+#: The order this host performs the work in; reported so "birth initialization",
+#: "mapping", "engine read-back" and "native guest read" are never conflated.
+UNIT_INFO_BIRTH_ORDER = (
+    'page_byte_birth_initialization', 'page_mapped_read_only',
+    'page_written_by_kernel_initialization', 'engine_page_read_back',
+    'native_guest_read_event', 'next_same_owner_hook_register_read')
+
+
+@dataclass(frozen=True)
+class ConfigByteField:
+    """One immutable typed byte-sized CONFIG_MEMORY field.
+
+    Strict on purpose: the width must be exactly 1 byte, the offset exactly
+    0x14 and the value must fit in that byte. ``bool`` is rejected even though
+    it subclasses ``int`` -- ``True``/``False`` are not field values here.
+    """
+
+    offset: int
+    width: int
+    value: int
+    provenance: str
+    declared_policy: str
+
+    def __post_init__(self) -> None:
+        if isinstance(self.offset, bool) or not isinstance(self.offset, int):
+            raise SystemProfileError(
+                f'config byte field offset must be an int, got {self.offset!r}')
+        if self.offset != UNIT_INFO_OFFSET:
+            raise SystemProfileError(
+                f'config byte field offset must be {UNIT_INFO_OFFSET:#x} '
+                f'(unit_info), got {self.offset:#x}')
+        if isinstance(self.width, bool) or not isinstance(self.width, int):
+            raise SystemProfileError(
+                f'config byte field width must be an int, got {self.width!r}')
+        if self.width != UNIT_INFO_WIDTH:
+            raise SystemProfileError(
+                f'config byte field width must be {UNIT_INFO_WIDTH} byte, got '
+                f'{self.width!r}')
+        if isinstance(self.value, bool) or not isinstance(self.value, int):
+            raise SystemProfileError(
+                f'config byte field value must be a non-bool int, got '
+                f'{self.value!r}')
+        if not 0 <= self.value < (1 << (8 * self.width)):
+            raise SystemProfileError(
+                f'config byte field value {self.value!r} does not fit a '
+                f'{self.width}-byte field')
+        for name in ('provenance', 'declared_policy'):
+            text = getattr(self, name)
+            if not isinstance(text, str) or not text.strip():
+                raise SystemProfileError(
+                    f'config byte field {name} must be a non-empty string, '
+                    f'got {text!r}')
+
+    def raw(self) -> bytes:
+        return self.value.to_bytes(self.width, 'little')
+
+    def as_field_record(self) -> dict:
+        raw = self.raw()
+        return {
+            'name': UNIT_INFO_NAME,
+            'offset': self.offset,
+            'offset_hex': f'0x{self.offset:02X}',
+            'vaddr': hex(CONFIG_MEMORY_VADDR + self.offset),
+            'value': self.value,
+            'value_hex': f'0x{self.value:0{2 * self.width}x}',
+            'raw_bytes_hex': raw.hex(),
+            'size': self.width,
+            'width': self.width,
+            'value_kind': 'u8 (declared birth initialization; config_mem.h:29)',
+            'source': self.provenance,
+            'declared_policy': self.declared_policy,
+            'written_at': ('the config page birth initialization, before the '
+                           'page is mapped and written into the guest engine'),
+        }
+
+
+def unit_info_field(policy: str) -> ConfigByteField | None:
+    """The typed field of ``policy``, or None for the default ``none``.
+
+    An unknown policy name fails closed: it is never coerced to the default
+    and never selects a byte.
+    """
+    if policy not in UNIT_INFO_POLICIES:
+        raise SystemProfileError(
+            f'unknown --config-unit-info policy {policy!r}: expected one of '
+            + ', '.join(UNIT_INFO_POLICIES))
+    if policy == UNIT_INFO_POLICY_NONE:
+        return None
+    return ConfigByteField(offset=UNIT_INFO_OFFSET, width=UNIT_INFO_WIDTH,
+                           value=UNIT_INFO_VALUE,
+                           provenance=UNIT_INFO_PROVENANCE,
+                           declared_policy=policy)
+
+
 def parse_arm11_system_local_caps(blob: bytes) -> dict:
     """Parse the ARM11 system-local-caps block of a 0x400-byte exheader.
 
@@ -192,6 +344,11 @@ def parse_arm11_system_local_caps(blob: bytes) -> dict:
 class SystemMemoryState:
     """The one read-only CONFIG_MEMORY page with its 16 proven-known bytes.
 
+    A ``unit_info`` policy (``azahar-retail``, DEFAULT OFF) adds EXACTLY one
+    more known byte, ``UNITINFO`` at offset 0x14 with value 0x1, at page birth.
+    It is not a fifth entry of the mandatory four-u32 field dict, and it does
+    not widen any neighbour.
+
     The backing page is 0x1000 bytes (the runner writes it into the mapped
     page as the kernel initialization); the KNOWN MASK is what licenses guest
     reads. Exactly the four region fields are known; all other 4080 bytes are
@@ -200,12 +357,17 @@ class SystemMemoryState:
     """
 
     def __init__(self, profile: str, mode: int, sizes: tuple[int, int, int],
-                 caps: dict):
+                 caps: dict, unit_info: str = UNIT_INFO_POLICY_NONE):
         self.profile = profile
         self.mode = mode
         self.mode_name = OLD_3DS_MODE_NAMES[mode]
         self.sizes = sizes
         self.caps = caps
+        # Optional, DEFAULT-OFF typed byte field: validate the policy name and
+        # the descriptor BEFORE any byte is written, so an unknown policy (or a
+        # descriptor that does not fit) cannot leave a half-initialized page.
+        self.unit_info_policy = unit_info
+        descriptor = unit_info_field(unit_info)
         self.page = bytearray(CONFIG_MEMORY_SIZE)
         self.known = bytearray(CONFIG_MEMORY_SIZE)
         values = {
@@ -234,6 +396,18 @@ class SystemMemoryState:
                                 if name == 'APPMEMTYPE' else 'u32 bytes'),
                 'source': CONFIG_FIELD_SOURCES[name],
             })
+        # The opt-in byte: born in the page buffer here, at offset order, with
+        # ONE known byte only. It is a separate typed field, never a fifth
+        # mandatory u32 of CONFIG_FIELD_OFFSETS.
+        self.unit_info_field_record: dict | None = None
+        if descriptor is not None:
+            record = descriptor.as_field_record()
+            self.page[descriptor.offset:descriptor.offset + descriptor.width] = descriptor.raw()
+            self.known[descriptor.offset:descriptor.offset + descriptor.width] = (
+                b'\x01' * descriptor.width)
+            self.unit_info_field_record = record
+            self.fields.insert(0, record)
+
 
     # -- geometry ------------------------------------------------------------
     def covers(self, addr: int, size: int) -> str:
@@ -285,6 +459,32 @@ class SystemMemoryState:
     def unknown_bytes(self) -> int:
         return CONFIG_MEMORY_SIZE - self.known_bytes()
 
+    def unit_info_record(self) -> dict:
+        """The opt-in UNITINFO byte: policy, descriptor and its limits.
+
+        ``applied`` False (the default ``none`` policy) means the byte stays
+        UNKNOWN exactly as before: the record never reports a zero value as if
+        it were kernel content, and the default record stays compact.
+        """
+        field = self.unit_info_field_record
+        record: dict = {'policy': self.unit_info_policy,
+                        'applied': field is not None,
+                        'field': field}
+        if field is None:
+            record['note'] = ('the opt-in UNITINFO byte policy is off: offset '
+                              '0x14 stays UNKNOWN and a guest read of it still '
+                              'stops the run as config_memory_unknown_read')
+            return record
+        record.update({
+            'declared_policy_source': UNIT_INFO_SOURCE,
+            'declared_policy_note': UNIT_INFO_DECLARED_POLICY_NOTE,
+            'not_hardware_note': UNIT_INFO_NOT_HARDWARE,
+            'zero_fill_not_adopted': UNIT_INFO_ZERO_FILL_NOT_ADOPTED,
+            'neighbours_still_unknown': [hex(off) for off in UNIT_INFO_NEIGHBOURS],
+            'birth_order': list(UNIT_INFO_BIRTH_ORDER),
+        })
+        return record
+
     def as_record(self) -> dict:
         return {
             'profile': self.profile,
@@ -324,6 +524,7 @@ class SystemMemoryState:
             },
             'region_size_table_source': OLD_3DS_MEMORY_REGION_SIZES_SOURCE,
             'fields': self.fields,
+            'unit_info': self.unit_info_record(),
             'bytes_known': self.known_bytes(),
             'bytes_unknown': self.unknown_bytes(),
             'known_offsets': ([f'{f["offset_hex"]}..0x{f["offset"] + f["size"] - 1:02X}'
@@ -333,17 +534,29 @@ class SystemMemoryState:
                 'bytes; the remaining 4080 bytes of the page are unknown, and '
                 'a guest read of any of them stops the run instead of serving '
                 'an engine zero (firmware version words, unit info, clock '
+                'fields, ... are never captured and never defaulted)'
+                if self.unit_info_field_record is None else
+                'the four region fields (16 bytes) plus the ONE declared '
+                'UNITINFO byte at 0x14 (policy azahar-retail) are the ONLY '
+                'initialized bytes -- 17 in total; every other byte of the page '
+                'stays unknown, and a guest read of any of them (including the '
+                'neighbour 0x15) stops the run instead of serving an engine '
+                'zero (firmware version words, boot_firm, sys_core_ver, clock '
                 'fields, ... are never captured and never defaulted)'),
         }
 
 
-def select_profile(blob: bytes, profile_name: str) -> SystemMemoryState:
+def select_profile(blob: bytes, profile_name: str,
+                   unit_info: str = UNIT_INFO_POLICY_NONE) -> SystemMemoryState:
     """Build the SystemMemoryState for ``profile_name`` from a real exheader.
 
     ``old3ds-exheader`` parses the title's declared system_mode from the
     caps block and selects the matching row of the Old 3DS table. Modes that
     are not Old 3DS rows (the unused row 1, the New 3DS rows 6/7, or an
     undefined value) fail closed: no default 3, no random firmware.
+
+    ``unit_info`` is the separate, DEFAULT-OFF CONFIG_MEMORY byte policy; it
+    never selects the profile itself and an unknown name fails closed.
     """
     if profile_name not in ('old3ds-exheader',):
         raise SystemProfileError(f'unknown system profile {profile_name!r}')
@@ -362,4 +575,4 @@ def select_profile(blob: bytes, profile_name: str) -> SystemMemoryState:
             f'internal: Old 3DS row {mode} does not sum to FCRAM '
             f'{OLD_3DS_FCRAM_SIZE:#x}: the table is corrupted, refusing to '
             'run with it')
-    return SystemMemoryState(profile_name, mode, sizes, caps)
+    return SystemMemoryState(profile_name, mode, sizes, caps, unit_info)

@@ -75,6 +75,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Forward declaration only: the compat service context lives in srv_endpoint.h,
+ * which is a policy over the guest map exactly like this header is.  The
+ * descriptor names the ONE service context published for this process so the
+ * backend can reach it through the map's existing process binding instead of
+ * through new attributes or a global "current service" pointer. */
+struct gr_srv_context;
+
 /* Model identity/version: a model whose version is not this one is not the policy
  * this code implements and is refused instead of being interpreted. */
 #define GR_PI_POLICY_VERSION 1u
@@ -153,6 +160,13 @@ typedef struct {
     uint8_t *stack_whost;
     uint8_t *stack_known_array;
     uint32_t *stack_epoch;
+    /* The service attachment, frozen at the moment it was published.  It is the
+     * ground truth a later `gr_pi_services_current()` compares against, so a
+     * detached, replaced or never-published context cannot certify itself, and a
+     * pointer-reusing replacement is still a different owner. */
+    uint8_t service_known;         /* 1 = a service context was published        */
+    struct gr_srv_context *service_context;
+    uint32_t service_init_seed;    /* the context's INDEPENDENT init seed        */
 } gr_pi_seed;
 
 /* One prepared answer: the logical policy snapshot of ONE query, pure until the
@@ -229,6 +243,13 @@ typedef struct gr_pi_model {
     /* The independent copy of every fact above, frozen at init (see gr_pi_seed).  It is
      * the ONLY ground truth a later revalidation trusts. */
     gr_pi_seed seed;
+    /* The ONE compat service context published for THIS process, plus the
+     * generation it was published under.  Both are default NULL/0 for every
+     * earlier open and for a session opened without the services profile, which
+     * leaves both service SVCs refusing exactly as before -- a missing context is
+     * never treated as "services answered with zero". */
+    struct gr_srv_context *services;
+    uint32_t service_generation;
 } gr_pi_model;
 
 /* Initialises `model` for `map` from the ALREADY VERIFIED exheader bytes and the
@@ -285,5 +306,28 @@ gr_status gr_pi_prepare_type20(const gr_pi_model *model, const gr_map *map, uint
  * corrupted plan. */
 gr_status gr_pi_answer_revalidate(const gr_pi_model *model, const gr_map *map, uint32_t generation,
                                   const gr_pi_answer *plan, char *why, size_t why_len);
+
+/* Publishes the session's service context on this descriptor, ONCE, at
+ * process-creation time.  `init_seed` is the context's own independent
+ * service-init seed (the caller derived it from its verified facts; this layer
+ * neither recomputes nor interprets it, it only freezes the value it was given).
+ * Refuses a NULL model or context, a model that is not live or has no published
+ * generation, and a SECOND publication -- including a re-publication of the same
+ * pointer, because a service lifetime is not refreshable.  The seed is recorded in
+ * the SAME call that sets the field, so there is no window in which a published
+ * context has no frozen fact behind it. */
+gr_status gr_pi_attach_services(gr_pi_model *model, struct gr_srv_context *services,
+                                uint32_t init_seed);
+
+/* 1 only while the attachment is CURRENT, writing the frozen init seed to
+ * `seed_out`.  Every fact is re-read from live state and compared with the seed:
+ * the descriptor is live and ready, its generation is non-zero and unchanged, the
+ * map still binds THIS descriptor (gr_map_process), the context pointer still
+ * equals the seed's, the published generation still equals the descriptor's, and
+ * the recorded init seed still equals the seed's.  A hash or a self-comparison is
+ * never used as owner proof, and a replaced context that happens to look
+ * identical is still a different owner. */
+int gr_pi_services_current(const gr_pi_model *model, const gr_map *map, uint32_t *seed_out,
+                           char *why, size_t why_len);
 
 #endif /* MHXX_PROCESS_INFO_H */

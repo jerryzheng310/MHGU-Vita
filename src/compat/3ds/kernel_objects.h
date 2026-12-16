@@ -47,8 +47,16 @@
 
 typedef enum {
     GR_KO_KIND_NONE = 0u,
-    GR_KO_KIND_ADDRESS_ARBITER = 1u
+    GR_KO_KIND_ADDRESS_ARBITER = 1u,
+    /* A ClientSession returned by SVC #0x2D ConnectToPort.  It lives in this SAME
+     * typed bank as the AddressArbiter, so its handle is the allocator's next id
+     * (2 after the first real Arbiter's 1) and never a chosen number. */
+    GR_KO_KIND_CLIENT_SESSION = 2u
 } gr_ko_kind;
+
+/* The value that means "this server side has no caller PID bound yet".  It is NOT
+ * PID 0 and never a guessed default. */
+#define GR_KO_PID_UNBOUND 0xFFFFFFFFu
 
 /* One allocated object record.  `used` says the slot holds a record, `live`
  * says the object has not been closed; both are table bookkeeping, not guest
@@ -65,6 +73,21 @@ typedef struct {
      * no registration path exists this round, so it stays 0 and nothing
      * downstream reads it as an arbitration result. */
     uint32_t registered_ranges;
+    /* ---------- ClientSession-only state (zero for every other kind) ----------
+     * The SERVER payload is embedded in the client record on purpose: one guest
+     * handle, one record, and a close that releases the real server state along
+     * with it.  `service_context` is the opaque owning service context this record
+     * was created through, so a close or a destroy can find the endpoint that owns
+     * this session WITHOUT decoding a numeric handle -- and it is deliberately not
+     * part of the registry fingerprint, which folds logical values only and never a
+     * pointer address. */
+    uint32_t endpoint_id;      /* the srv endpoint this session is bound to       */
+    uint32_t owner_pid;        /* the caller's OWNED virtual PID                 */
+    uint32_t owner_generation; /* the caller's opaque lifetime token             */
+    uint32_t server_bound_pid; /* GR_KO_PID_UNBOUND until the first handled cmd  */
+    uint32_t bound_calls;      /* commands really handled for this session       */
+    uint32_t server_packet[3]; /* last server-side packet [hdr,desc,caller PID]  */
+    const void *service_context;
 } gr_ko_object;
 
 typedef struct gr_kernel_objects gr_kernel_objects;
@@ -86,6 +109,74 @@ typedef struct gr_ko_arbiter_plan {
     uint8_t reserved0;
     uint8_t reserved1;
 } gr_ko_arbiter_plan;
+
+/* A prepared-but-not-applied ClientSession creation.  Same two-phase discipline
+ * as the arbiter plan: prepare READS the bank and writes nothing; commit
+ * revalidates the plan against this exact bank and either applies all of it or
+ * nothing.  `owner_generation` and `service_context` are the CALLER's identity
+ * (opaque here, never interpreted by this layer): the generation is the caller's
+ * lifetime token, and the context is what lets a later close or destroy notify the
+ * owning endpoint. */
+typedef struct gr_ko_session_plan {
+    const gr_kernel_objects *owner;
+    uint32_t slot;
+    uint32_t handle;
+    uint32_t endpoint_id;
+    uint32_t owner_pid;
+    uint32_t owner_generation;
+    const void *service_context;
+    uint32_t create_pc;
+    uint8_t create_pc_known;
+    uint8_t prepared;
+    uint8_t reserved0;
+    uint8_t reserved1;
+} gr_ko_session_plan;
+
+/* Called when a LIVE ClientSession record stops existing -- on a real close AND on
+ * a destroy that still holds live sessions.  It receives the record's own
+ * endpoint id and owning service context, so the endpoint's active-session count
+ * and its server payload are released by the bank, not by a test resetting a
+ * counter.  `handle` identifies the record for the owner's bookkeeping. */
+typedef void (*gr_ko_session_released)(void *user, uint32_t endpoint_id, uint32_t handle);
+
+/* Installs (or, with a NULL callback, removes) the session release observer.  One
+ * owner at a time; a bank with no observer simply retires records silently, which
+ * is exactly what every earlier caller sees. */
+void gr_kernel_objects_set_session_observer(gr_kernel_objects *objects,
+                                            gr_ko_session_released released, void *user);
+
+/* Clears a session plan to "nothing prepared" (safe on NULL). */
+void gr_ko_session_plan_init(gr_ko_session_plan *plan);
+
+/* PURE prepare of a ClientSession creation: same free-slot and never-reused-id
+ * rules as the arbiter, plus recording the caller's endpoint / owned PID /
+ * lifetime token / service context.  Writes nothing to the bank. */
+gr_status gr_kernel_objects_prepare_session(const gr_kernel_objects *objects, uint32_t endpoint_id,
+                                            uint32_t owner_pid, uint32_t owner_generation,
+                                            const void *service_context, uint32_t create_pc,
+                                            int create_pc_known, gr_ko_session_plan *plan_out);
+
+/* Atomic commit of a prepared ClientSession.  Same refusal rules as the arbiter
+ * commit (foreign or consumed plan, taken slot, moved id sequence); on any failure
+ * the bank is byte-identical and *handle_out is invalid.  The new record is born
+ * with `server_bound_pid == GR_KO_PID_UNBOUND`, `bound_calls == 0` and an empty
+ * server payload -- never with a plausible-looking default. */
+gr_status gr_kernel_objects_commit_session(gr_kernel_objects *objects, gr_ko_session_plan *plan,
+                                           uint32_t *handle_out);
+
+/* Records one really handled command on a live ClientSession: the FIRST call binds
+ * `pid` as the server-side bound PID, a repeated valid call must bind the SAME PID
+ * and increments the count, and the server packet is stored in the record.  The
+ * caller validates the record first (lookup + kind + identity), which is why this
+ * moves state instead of returning a late failure that would leave a half-applied
+ * transaction. */
+void gr_kernel_objects_session_note_call(gr_kernel_objects *objects, uint32_t handle,
+                                         uint32_t pid, const uint32_t packet[3],
+                                         uint32_t *count_out);
+
+/* How many LIVE records of exactly `kind` the bank holds.  Lets a report show the
+ * Arbiter and the Session separately instead of one undifferentiated total. */
+uint32_t gr_kernel_objects_live_of_kind(const gr_kernel_objects *objects, gr_ko_kind kind);
 
 /* The per-run HLE context carried by a v2 SVC request.  It is the ONLY state a
  * service implementation may use: an absent/invalid context (magic mismatch,

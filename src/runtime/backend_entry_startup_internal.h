@@ -61,15 +61,34 @@
  * honest refusals. */
 #define ENTRY_STARTUP_NOP_HINT_WORD 0xE320F000u
 
-/* The ONE user-mode SVC the continuous stage answers: #0x02 QueryMemory, reached
- * through the original twelve-word wrapper at 0x0012B128.  Every other SVC number
- * (including #0x21) keeps the honest latched stop below. */
+/* The user-mode SVC numbers this stage answers on its own: #0x02 QueryMemory, reached
+ * through the original twelve-word wrapper at 0x0012B128, and #0x2B GetProcessInfo.
+ * Together with the two compat-service numbers below they are the ONLY answered
+ * numbers; every other one (including #0x21) keeps the honest latched stop below. */
 #define ENTRY_MQ_SVC_NUMBER 0x02u
 #define ENTRY_MQ_SVC_WORD 0xEF000002u
 /* The six-register answer contract of that service: R0 Result, R1 base, R2 size,
  * R3 permission, R4 state, R5 page flags.  Both the value mask and the write mask
  * must be this complete set before anything is committed. */
 #define ENTRY_MQ_OUT_ALL 0x3Fu
+
+/* The two COMPAT-SERVICE numbers the dispatcher recognises ONLY while this run's
+ * compat-service profile is ON: #0x2D ConnectToPort and #0x32 SendSyncRequest32 (see
+ * src/compat/3ds/srv_endpoint.h, whose own comments name them but defines no numeric
+ * macro, and whose two service TUs keep their contracts private).  The dispatcher and
+ * the witness therefore name the same numbers and the same declared output contract
+ * here, and each service still re-checks its OWN constant before it answers, so this is
+ * a second statement of a contract that is verified on both sides -- not a substitute
+ * for the service's check.  A services-off run never reaches either number: the word
+ * keeps the unchanged unsupported-SVC stop with zero slots. */
+#define ENTRY_SRV_CONNECT_SVC_NUMBER 0x2Du
+#define ENTRY_SRV_IPC_SVC_NUMBER 0x32u
+/* The declared contract of each: R0 Result + R1 ClientSession handle for ConnectToPort;
+ * the transport Result in R0 ONLY for SendSyncRequest32, whose service Result is the
+ * word the original `ldrge r0,[r4,#4]` loads back from the reply and which no register
+ * transport writes. */
+#define ENTRY_SRV_CONNECT_OUT_MASK 0x3u
+#define ENTRY_SRV_IPC_OUT_MASK 0x1u
 
 /* Exclusive-access encodings this model classifies BEFORE any other decode, so
  * an LDREX/STREX (or a byte/half/double exclusive it does not support) can never
@@ -260,5 +279,104 @@ entry_dispatch entry_bx_core(entry_backend *b, uint32_t word, int generic, char 
  * Any other form that writes SP (MOV/LDR into SP, ADD/SUB with S=1, ...) is refused
  * as unsupported by the decoder instead of silently bypassing this transaction. */
 entry_dispatch entry_sp_move_core(entry_backend *b, uint32_t new_sp, char *why, size_t why_len);
+
+/* ---------- compat-service SVC adapters (backend_entry_srv_connect.c /
+ * backend_entry_srv_ipc.c) ----------
+ *
+ * The two declarations entry_srv_setup()/entry_srv_release()/
+ * entry_srv_connect_witness() already live in backend_entry_internal.h (the shared
+ * backend-private header this file includes), so they are NOT repeated here.  These
+ * three are the ones the new service TUs define and the continuous dispatcher plus the
+ * witness accessor need to reach:
+ *
+ *   * `svc #0x2D` ConnectToPort: the name in R1 is read through the guest map, resolved
+ *     against the ONE registered "srv:" endpoint, and answered with the bank's real
+ *     ClientSession handle (R0 Result, R1 handle, PC + one word, no HLE-side store);
+ *   * `svc #0x32` SendSyncRequest32: the transport Result in R0 alone, while the
+ *     service's Result is what the ORIGINAL `ldrge r0,[r4,#4]` loads from the reply;
+ *   * the host-only IPC receipt, copied into an ALREADY ZEROED witness.
+ *
+ * Both service bodies are two-phase (pure prepare -> full revalidation -> one commit):
+ * a refusal sets *evaluated = 0, moves nothing, retires zero slots and returns
+ * ENTRY_DISPATCH_FAULT WITHOUT latching, so a later call with corrected state is still
+ * possible.  The dispatcher now routes both numbers: entry_startup_step() recognises
+ * #0x2D and #0x32 ONLY while this run's compat-service profile is ON and ONLY after the
+ * usual three-valued condition proof, calls the existing adapter (no duplicated
+ * protocol, no second backend), and lets the SHARED startup tail retire exactly one
+ * slot for a committed answer, exactly like #0x02 and #0x2b; a refusal stays a FAULT
+ * with zero slots and no latch, so the corrected state can still be answered later.
+ * With the profile OFF the word keeps the identical unsupported-SVC stop. */
+entry_dispatch entry_srv_connect_svc(entry_backend *b, uint32_t word, int *evaluated, char *why,
+                                     size_t why_len);
+entry_dispatch entry_srv_ipc_svc(entry_backend *b, uint32_t word, int *evaluated, char *why,
+                                 size_t why_len);
+void entry_srv_ipc_witness(const entry_backend *b, gr_entry_witness *out);
+
+/* Generic receipt of a SUCCESSFUL guest WORD load, implemented in
+ * backend_entry_startup.c and called by the ISA transfer of
+ * backend_entry_startup_isa.c immediately AFTER gr_map_read_u32() really returned the
+ * word.  It fills the private srv_load_* receipt -- the instruction's own PC, the VA the
+ * map really read, the destination register, the loaded value and that word's write
+ * epoch -- for the ONE load that consumed THIS run's CURRENT kernel reply, matched on
+ * the reply LEDGER's own receipt VA + 4 and the receipt's own value: there is NO PC
+ * whitelist here, and the transport R0 is never treated as proof that anything was
+ * read.  The proof needs the real owned service context, the pinned process generation,
+ * this backend's own pin, the pinned TLS region carrying the published kernel mask, a
+ * live ledger bound to this map and process, and a still-current map receipt, so a guest
+ * overwrite of the reply invalidates the observation.  It is a DIAGNOSTIC ONLY: it never
+ * moves the CPU, PC, flags, guest memory or a counter and therefore cannot veto an
+ * otherwise valid load.  A services-off run, a false-condition word, a refused read, a
+ * byte load and an unrelated word all record nothing at all. */
+void entry_startup_note_reply_load(entry_backend *b, uint32_t pc_at, uint32_t va, uint32_t rd,
+                                    uint32_t value);
+
+/* ---------- the staged register-output PROPOSAL of the two compat services ----------
+ *
+ * A macro compared with the constant it was defined as only proves that the
+ * preprocessor is deterministic.  Both services therefore build the answer they are
+ * about to commit as a PROPOSAL carrying the values they really prepared (the candidate
+ * handle the bank's own prepare offered, the reply pair the map's prepare accepted) and
+ * hand it, together with an INDEPENDENT plan built from the model's own facts (the bank
+ * plan, the packet policy, the reply's real extent, the slot an A32 svc consumes), to
+ * the pure validator below.  The validator runs BEFORE the bank allocates, BEFORE a reply
+ * byte moves, BEFORE the server PID bind and BEFORE any register or PC write, and only
+ * an ACCEPTED proposal is committed -- so a refused proposal leaves nothing to roll back.
+ *
+ * Both sides are plain values, so a later test can drive a deliberately malformed
+ * proposal through this SAME production decision: no fault-injection switch, no callback,
+ * no test-only branch and no per-PC special case is added to the services. */
+typedef struct entry_srv_output_proposal {
+    uint32_t value[2];      /* R0 (3DS Result) / R1 (handle) it wants to commit         */
+    uint32_t value_mask;    /* lanes the proposal carries                              */
+    uint32_t write_mask;    /* registers it actually writes                            */
+    uint32_t pc_step;       /* instruction slot it consumes, in bytes                    */
+    uint32_t guest_bytes;   /* guest bytes the SAME answer commits elsewhere (0 = none)  */
+    uint32_t reply_pair[2]; /* the two reply words it commits, when has_reply != 0      */
+    uint8_t has_reply;      /* 1 = reply_pair is part of this answer                     */
+    uint8_t handle_required; /* 1 = value[1] must be the handle the plan will issue      */
+    uint8_t reserved[2];
+} entry_srv_output_proposal;
+
+/* The INDEPENDENT side: what a correct answer must be, derived from the model, not from
+ * the proposal.  `reply_va` is the packet address a reply must land on (0 = no reply). */
+typedef struct entry_srv_output_plan {
+    uint32_t value[2];     /* the answer the model requires (R1 = real handle, 0 = none) */
+    uint32_t value_mask;
+    uint32_t write_mask;
+    uint32_t pc_step;
+    uint32_t guest_bytes;
+    uint32_t reply_pair[2];
+    uint32_t reply_va;
+    uint8_t has_reply;
+    uint8_t reserved[3];
+} entry_srv_output_plan;
+
+/* PURE acceptance of ONE proposal: 1 = the proposal is exactly the answer `plan`
+ * requires and its knownness consequence is `known_before | write_mask`, returned in
+ * *known_after_out for the commit to use; 0 = refused, `why` naming the exact
+ * inconsistency (and never a fabricated success).  Argument errors refuse as well. */
+int entry_srv_output_proposal_accept(const entry_srv_output_proposal *proposal,
+                                     const entry_srv_output_plan *plan, uint32_t known_before,
+                                     uint32_t *known_after_out, char *why, size_t why_len);
 
 #endif /* MHXX_BACKEND_ENTRY_STARTUP_INTERNAL_H */

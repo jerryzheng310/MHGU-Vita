@@ -3809,6 +3809,16 @@ class Runner:
             pc = uc.reg_read(UC_ARM_REG_PC)
             if not self.watch_scope.eligible(watch, uc, pc, size):
                 continue
+            # The value is read back from guest memory at the same address the
+            # CPU read (a read does not modify memory). Size 1 is the opt-in
+            # UNITINFO byte; size 4 is one of the four u32 region fields. Any
+            # other width is not a licensable field shape.
+            if size == 4:
+                value = struct.unpack('<I', bytes(uc.mem_read(addr, 4)))[0]
+            elif size == 1:
+                value = bytes(uc.mem_read(addr, 1))[0]
+            else:
+                value = None
             capture = {
                 'pc': pc,
                 'file_off': self.file_off(pc),
@@ -3817,8 +3827,7 @@ class Runner:
                 'field': watch['field'],
                 'field_offset': addr - system_3ds.CONFIG_MEMORY_VADDR,
                 'expected_value': watch['expected_value'],
-                'value': (struct.unpack('<I', bytes(uc.mem_read(addr, 4)))[0]
-                           if size == 4 else None),
+                'value': value,
                 'value_source': ('read back from guest memory at the same '
                                  'address the CPU read: the mapped '
                                  'CONFIG_MEMORY field initialized from the '
@@ -3831,6 +3840,7 @@ class Runner:
                 'producer': ('the ORIGINAL guest instruction at this PC '
                               '(the engine\'s own read hook); the host did '
                               'not read or consume the field for the guest'),
+                'owner_thread_id': self.watch_scope.owner_thread_id,
             }
             capture['instruction_bytes'] = watch_boot.read(uc, pc, 4).hex()
             self.watch_scope.record(watch, capture)
@@ -3839,11 +3849,37 @@ class Runner:
 
     def _close_pending_config_read(self, uc, at_pc: int | None = None,
                                    reason: str = 'next_instruction') -> None:
-        """Attach the CPU's post-read register state to the config-field read."""
+        """Attach the CPU's post-read register state to the config-field read.
+
+        The register file at the next code hook is attributed to this read ONLY
+        when the same thread is still the scope owner. A code hook that runs
+        after a context switch belongs to another thread, whose registers say
+        nothing about this load, so the capture honestly reports that no value
+        was claimed instead of crediting another thread's hook.
+        """
         capture = self._pending_config_read
         if capture is None:
             return
         self._pending_config_read = None
+        owner = capture.get('owner_thread_id')
+        current = self.watch_scope.owner_thread_id
+        if owner is not None and current is not None and owner != current:
+            capture['observed_closed_at'] = 'owner_changed_before_next_hook'
+            capture['pc_at_close'] = at_pc
+            capture['registers_after'] = None
+            capture['destination_register'] = (
+                (capture.get('instruction') or {}).get('destination_register'))
+            capture['destination_value_after'] = None
+            capture['destination_holds_the_read_value'] = False
+            capture['registers_holding_value'] = []
+            capture['owner_thread_id_at_close'] = current
+            capture['note'] = (
+                'the next code hook is not the reading thread (owner '
+                f'{owner} -> thread {current}): its register file is NOT '
+                'attributed to this load, so no destination value is claimed. '
+                'The read event itself (PC/address/size/value bytes) stays a '
+                'real engine event')
+            return
         regs = {name: uc.reg_read(rid)
                 for name, rid in zip(REG_NAMES, REG_IDS, strict=True)}
         value = capture['value']
@@ -4932,6 +4968,14 @@ class Runner:
             }
         else:
             rec['actual_mapping'] = None
+        # The OPTIONAL UNITINFO byte: the engine's own page is read back here
+        # (a host readback of the mapped page AFTER this run, which neither
+        # fires nor claims a guest access) so "birth initialization",
+        # "map/write/readback" and "native guest read event + next hook" can
+        # never be confused with each other.
+        if rec['unit_info']['applied']:
+            rec['unit_info']['mapped_page_readback'] = \
+                self._config_unit_info_page_readback(sm)
         rec['read_observations'] = [
             {**watch, 'captures': list(watch['captures'])}
             for watch in self.config_read_watches
@@ -4949,8 +4993,55 @@ class Runner:
                        '4080 bytes of the page are unknown and a guest read '
                        'of any of them stops the run. This is an emulated '
                        'profile from the real exheader, NOT a real-hardware '
-                       'capture')
+                       'capture'
+                       + ('' if not rec['unit_info']['applied'] else
+                          '; the ONE extra known byte (0x14 UNITINFO = 0x1) is '
+                          'the explicitly selected declared emulator birth '
+                          'policy, not a hardware observation'))
         return rec
+
+    def _config_unit_info_page_readback(self, sm) -> dict:
+        """Read the UNITINFO byte and its neighbours back from guest memory.
+
+        This is a host readback of the page THIS run mapped and initialized --
+        it does not fire the engine mem hook (``uc.mem_read`` never does) and
+        is never presented as a guest access. The neighbours are reported with
+        their known flags so a zero storage byte is never mistaken for known
+        kernel content.
+        """
+        base = system_3ds.CONFIG_MEMORY_VADDR + system_3ds.UNIT_INFO_OFFSET
+        uc = self.uc
+        neighbours = {}
+        for off in (system_3ds.UNIT_INFO_OFFSET - 1,
+                    system_3ds.UNIT_INFO_OFFSET + 1):
+            try:
+                neighbours[hex(off)] = bytes(
+                    uc.mem_read(system_3ds.CONFIG_MEMORY_VADDR + off, 1)).hex()
+            except UcError:
+                neighbours[hex(off)] = None
+        try:
+            raw = bytes(uc.mem_read(base, 1))
+        except UcError:
+            raw = None
+        field = sm.unit_info_field_record or {}
+        expected = field.get('raw_bytes_hex')
+        return {
+            'address': hex(base),
+            'size': 1,
+            'byte_hex': raw.hex() if raw is not None else None,
+            'declared_birth_bytes_hex': expected,
+            'equals_declared_birth_value': (
+                raw is not None and raw.hex() == expected),
+            'neighbours_hex': neighbours,
+            'neighbours_known': any(
+                sm.known[off] for off in (system_3ds.UNIT_INFO_OFFSET - 1,
+                                          system_3ds.UNIT_INFO_OFFSET + 1)),
+            'kind': ('host readback of the mapped CONFIG_MEMORY page after the '
+                     'birth initialization and the kernel write (a readback, '
+                     'not a guest access: the engine mem hook does not fire '
+                     'for uc.mem_read)'),
+            'not_hardware': system_3ds.UNIT_INFO_NOT_HARDWARE,
+        }
 
     def _memory_control_record(self) -> dict | None:
         """The opt-in ControlMemory commit record (None = the policy is off).
@@ -5520,6 +5611,29 @@ def main(argv: list[str]) -> int:
                          'byte stays unknown and a guest read of it stops the '
                          'run. The Old/New choice is this explicit host '
                          'profile, never inferred from the title')
+    ap.add_argument('--config-unit-info',
+                    choices=list(system_3ds.UNIT_INFO_POLICIES), default='none',
+                    help='opt-in CONFIG_MEMORY unit-info byte at page birth. none '
+                         '(default) keeps the accepted boundary: offset 0x14 stays '
+                         'UNKNOWN and a guest read of it still stops the run with '
+                         'config_memory_unknown_read. azahar-retail (requires '
+                         '--system-profile old3ds-exheader) marks EXACTLY the one '
+                         'u8 at offset 0x14 as known with value 0x1, taken from the '
+                         'pinned reference emulator declaration (config_mem.h:29 '
+                         'u8 unit_info // 14; config_mem.cpp:22 '
+                         'config_mem.unit_info = 0x1, values extracted from '
+                         'firmware 11.17.0-50E). That assignment is a declared '
+                         'EMULATOR initialization policy, NOT a hardware/'
+                         'device-model/exheader observation and not proof of a '
+                         'retail Old3DS; the engine memset zero fill is NOT '
+                         'adopted, so 0x13, 0x15, the firmware/version words and '
+                         'every other byte stay unknown and fail closed. The '
+                         'byte is written once at birth (before the page is '
+                         'mapped and written into the guest) and the original '
+                         'LDRB is then executed by the engine natively; nothing '
+                         'patches memory/registers or skips an instruction. The '
+                         'four u32 region fields and every other option keep '
+                         'their default meaning')
     ap.add_argument('--resource-limits', choices=list(kernel_3ds.Kernel3DS.RESOURCE_LIMIT_POLICIES),
                     default='none',
                     help='opt-in Application resource-limit services. none (default) '
@@ -5843,6 +5957,13 @@ def main(argv: list[str]) -> int:
               file=sys.stderr)
         return EXIT_TOOL_ERROR
     system_state = None
+    if args.config_unit_info != 'none' and args.system_profile != 'old3ds-exheader':
+        print(f'tool error: --config-unit-info {args.config_unit_info} requires '
+              '--system-profile old3ds-exheader (the UNITINFO byte is a field of '
+              'that profile\'s read-only CONFIG_MEMORY page; the policy never '
+              'enables the profile or any other flag implicitly)',
+              file=sys.stderr)
+        return EXIT_TOOL_ERROR
     if args.system_profile != 'none':
         if args.kernel not in kernel_3ds.Kernel3DS.MEMORY_QUERY_MODES:
             print('tool error: --system-profile old3ds-exheader requires a '
@@ -5854,7 +5975,8 @@ def main(argv: list[str]) -> int:
             return EXIT_TOOL_ERROR
         try:
             system_state = system_3ds.select_profile(exh_blob,
-                                                     args.system_profile)
+                                                     args.system_profile,
+                                                     args.config_unit_info)
         except system_3ds.SystemProfileError as e:
             print(f'loader error: {e}', file=sys.stderr)
             return EXIT_TOOL_ERROR
@@ -6784,18 +6906,33 @@ def main(argv: list[str]) -> int:
     sp = run.get('system_profile')
     if sp is not None:
         caps = sp['caps_parse']
+        fields = {f['name']: f['value'] for f in sp['fields']}
+        unit = sp['unit_info']
+        unit_text = ('none (0x14 UNKNOWN)' if not unit['applied'] else
+                     f'azahar-retail (0x14=0x{fields["UNITINFO"]:02x}, '
+                     'declared emulator birth policy, not hardware)')
         print(f'code_boot: system-profile={sp["profile"]} '
               f'flags0@0x20E={caps["flags0_raw_hex"]} '
               f'system_mode={sp["old_mode"]} ({sp["mode_name"]}) '
-              f'app=0x{sp["fields"][1]["value"]:x} '
-              f'sys=0x{sp["fields"][2]["value"]:x} '
-              f'base=0x{sp["fields"][3]["value"]:x} '
+              f'app=0x{fields["APPMEMALLOC"]:x} '
+              f'sys=0x{fields["SYSMEMALLOC"]:x} '
+              f'base=0x{fields["BASEMEMALLOC"]:x} '
               f'known={sp["bytes_known"]}/0x1000 '
               f'unknown={sp["bytes_unknown"]} '
               f'page=[0x{system_3ds.CONFIG_MEMORY_VADDR:x},'
               f'0x{system_3ds.CONFIG_MEMORY_VADDR_END:x}) Read '
+              f'unit-info={unit_text} '
               f'(selection: explicit host profile + exheader caps; '
               'NOT a real-hardware capture)')
+        if unit['applied']:
+            rb = unit['mapped_page_readback']
+            print(f'code_boot: config birth byte @{rb["address"]} '
+                  f'readback={rb["byte_hex"]} '
+                  f'equals_declared={rb["equals_declared_birth_value"]} '
+                  f'neighbours={rb["neighbours_hex"]} '
+                  f'neighbours_known={rb["neighbours_known"]} '
+                  '(birth initialization -> map -> kernel write -> engine '
+                  'readback; the guest LDRB below is a separate native event)')
         am = sp.get('actual_mapping') or {}
         print(f'code_boot: config page registered in guest VMA model: '
               f'{am.get("registered_in_guest_vma_model")} '

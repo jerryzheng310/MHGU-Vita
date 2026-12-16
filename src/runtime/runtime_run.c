@@ -4,6 +4,7 @@
 #include "backend_entry.h"
 #include "guest_layout.h"
 #include "guest_map.h"
+#include "runtime_memory.h"
 
 #include <stddef.h>
 #include <stdio.h>
@@ -26,19 +27,6 @@ static const char GR_CRS_NAME[] = "static.crs";
 /* Offset inside the CONFIG_MEMORY page that the host run stopped on
  * (Thumb 0x1007C8 reading the unit_info byte at 0x1FF80014). */
 #define GR_CONFIG_UNIT_INFO_OFFSET 0x14u
-
-/* Host-side poison for BSS backing.  It is deliberately NOT zero: zero is what
- * the original STRLO loop has to produce, so a poison byte proves the fill was
- * performed by the guest path rather than pre-seeded. */
-#define GR_BSS_POISON 0xA5u
-/* Host poison for stack storage.  Deliberately different from the BSS poison so
- * a witness can tell which owned buffer a byte came from; it is host storage
- * canary, never claimed as guest-known. */
-#define GR_STACK_POISON 0x5Au
-/* Host poison for the session-owned TLS backing.  A third, distinct canary: the
- * TLS slot is explicitly guest-UNKNOWN, so a witness can tell the three owned
- * buffers apart without any of them being claimed as guest data. */
-#define GR_TLS_POISON 0xC7u
 
 #define GR_BSS_WITNESS_WORDS 8u
 #define GR_STACK_WITNESS_WORDS 8u
@@ -164,21 +152,23 @@ static gr_status session_open_production_profiles(gr_session *session, const gr_
                                                   const gr_asset_source *source,
                                                   const gr_log *log, gr_outcome *outcome,
                                                   uint8_t stack_profile, uint8_t tls_profile,
-                                                  int bss_epoch);
+                                                  int bss_epoch, int services);
 
 static gr_status session_open_production(gr_session *session, const gr_config *config,
                                          const gr_asset_source *source, const gr_log *log,
                                          gr_outcome *outcome, uint8_t stack_profile)
 {
+    /* The historical production entry keeps services OFF: no TLS kernel mask, no reply
+     * ledger and no service context -- byte for byte the pipeline it always had. */
     return session_open_production_profiles(session, config, source, log, outcome, stack_profile,
-                                            GR_TLS_PROFILE_NONE, 0);
+                                            GR_TLS_PROFILE_NONE, 0, 0);
 }
 
 static gr_status session_open_production_profiles(gr_session *session, const gr_config *config,
                                                   const gr_asset_source *source,
                                                   const gr_log *log, gr_outcome *outcome,
                                                   uint8_t stack_profile, uint8_t tls_profile,
-                                                  int bss_epoch)
+                                                  int bss_epoch, int services)
 {
     gr_asset_spec specs[3];
     char code_path[GR_PATH_MAX];
@@ -218,8 +208,15 @@ static gr_status session_open_production_profiles(gr_session *session, const gr_
 
     /* bss_epoch selects the continuous-startup memory profile for THIS open only;
      * every earlier caller passes 0 and therefore gets the byte-identical old BSS
-     * (no epoch array, same backing, same knownness). */
+     * (no epoch array, same backing, same knownness).  services is the SEPARATE
+     * services-on opt-in on top of it: only the production continuous builtin factory
+     * passes 1, every older entry (and every older run entry below) passes 0 and gets
+     * the services-off startup open unchanged. */
     if (bss_epoch != 0) {
+        if (services != 0) {
+            return gr_session_open_with_specs_startup_services(session, config, source, specs, log,
+                                                              outcome, stack_profile, tls_profile);
+        }
         return gr_session_open_with_specs_startup(session, config, source, specs, log, outcome,
                                                   stack_profile, tls_profile);
     }
@@ -233,50 +230,6 @@ gr_status gr_session_open(gr_session *session, const gr_config *config,
     return session_open_production(session, config, source, log, outcome, GR_STACK_PROFILE_NONE);
 }
 
-/* Release the owned segment buffers.  Called from gr_session_close() so every
- * failure path (including a partial load) has exactly one cleanup. */
-static void release_segments(gr_session *session)
-{
-    free(session->data_copy);
-    session->data_copy = NULL;
-    session->data_copy_len = 0u;
-    free(session->bss);
-    session->bss = NULL;
-    free(session->bss_known);
-    session->bss_known = NULL;
-    free(session->bss_epoch);
-    session->bss_epoch = NULL;
-    session->bss_epoch_profile = 0u;
-    session->bss_len = 0u;
-    free(session->stack);
-    session->stack = NULL;
-    free(session->stack_known);
-    session->stack_known = NULL;
-    free(session->stack_epoch);
-    session->stack_epoch = NULL;
-    session->stack_len = 0u;
-    session->stack_profile = GR_STACK_PROFILE_NONE;
-    /* The TLS backing belongs to THIS session: released exactly once here, so a
-     * closed session leaves no dangling pointer and another session's buffer at the
-     * same guest VA is untouched. */
-    free(session->tls);
-    session->tls = NULL;
-    free(session->tls_known);
-    session->tls_known = NULL;
-    /* The per-byte mask and the per-word write identity belong to the same
-     * explicit startup profile: released here, so a closed session leaves no
-     * dangling byte mask or epoch array behind and the next run starts from
-     * "nothing written, no byte known". */
-    free(session->tls_byte_known);
-    session->tls_byte_known = NULL;
-    free(session->tls_epoch);
-    session->tls_epoch = NULL;
-    session->tls_byte_profile = 0u;
-    session->tls_len = 0u;
-    session->tls_profile = GR_TLS_PROFILE_NONE;
-    session->layout_ready = 0;
-}
-
 void gr_session_close(gr_session *session)
 {
     if (session == NULL) {
@@ -284,6 +237,20 @@ void gr_session_close(gr_session *session)
     }
     if (session->backend_active && session->active_ops != NULL) {
         session->active_ops->fini(session->backend_self);
+    }
+    /* The service lifetime ends AFTER the backend -- whose fini already destroyed the
+     * typed object bank, releasing every ClientSession/pin while the context was still
+     * alive, so entry_srv_release retires its endpoint through the live context -- and
+     * BEFORE the process descriptor, the TLS backing and the map are released, because
+     * the context reaches the guest only through that map.  The session is the ONE
+     * owner of the reply ledger: gr_srv_context_fini() drops the pointers it was given
+     * and frees nothing, so the ledger is finalised exactly once, here, and never by
+     * the context.  A services-off session runs neither call, and a partially
+     * initialised or failed open is safe: both fini()s ignore a zeroed/inactive object
+     * and gr_session_release_segments() below frees the kernel mask exactly once. */
+    if (session->services_profile != 0u) {
+        gr_srv_context_fini(&session->srv);
+        gr_map_kernel_reply_ledger_fini(&session->srv_ledger);
     }
     session->backend_active = 0;
     session->backend_self = NULL;
@@ -298,205 +265,10 @@ void gr_session_close(gr_session *session)
      * dropped BEFORE the map is re-initialised so no binding can outlive the session. */
     gr_pi_model_release(&session->process);
     session->process_profile = 0u;
-    release_segments(session);
+    gr_session_release_segments(session);
     gr_map_init(&session->map);
     session->image_mapped = 0;
     session->opened = 0;
-}
-
-/* Build the three read-only/initialized segments plus the writable BSS.
- *
- *   text  verified file bytes, read-only
- *   ro    verified file bytes, read-only
- *   data  OWNED copy of the verified data bytes, writable (the user's file and
- *         the loaded code buffer are never modified)
- *   bss   OWNED backing, writable, poisoned, every word initially UNKNOWN
- *
- * The data page padding after data_va+data_bytes and the text/ro page padding
- * are deliberately not mapped: they are not initialised guest data and must not
- * be claimed as known bytes.  The BSS starts inside the data page span and is a
- * separate region, so mapping the raw file tail can never block the BSS stores. */
-static gr_status map_segments(gr_session *session, gr_outcome *outcome, const gr_log *log)
-{
-    const gr_code_layout *layout = &session->layout;
-    gr_region_attrs text_attrs;
-    gr_region_attrs ro_attrs;
-    gr_region_attrs data_attrs;
-    gr_region_attrs bss_attrs;
-    gr_region_attrs stack_attrs;
-    gr_region_attrs tls_attrs;
-    gr_status status;
-
-    if (layout->bss_bytes == 0u || layout->bss_words == 0u) {
-        set_reason(outcome, "bss byte count is zero");
-        return GR_E_MAP_INVALID;
-    }
-    session->data_copy = (uint8_t *)malloc(layout->data_bytes);
-    session->bss = (uint8_t *)malloc(layout->bss_bytes);
-    session->bss_known = (uint8_t *)calloc(layout->bss_words, 1u);
-    /* Explicit continuous-startup profile only: one write-identity word per BSS
-     * word, calloc'd so every entry starts at 0 = "no write yet".  This is
-     * METADATA, not BSS content: it never claims a guest-known zero.  A failure
-     * here is an allocation failure and is unwound by gr_session_close() (backend
-     * fini first -- nothing is active during open -- then release_segments frees
-     * every buffer, this one included). */
-    if (session->bss_epoch_profile != 0u) {
-        session->bss_epoch = (uint32_t *)calloc(layout->bss_words, sizeof(uint32_t));
-    }
-    if (session->data_copy == NULL || session->bss == NULL || session->bss_known == NULL ||
-        (session->bss_epoch_profile != 0u && session->bss_epoch == NULL)) {
-        gr_log_emit(log, "runtime: segment allocation failed");
-        set_reason(outcome, "guest segment allocation failed");
-        return GR_E_OUT_OF_MEMORY;
-    }
-    memcpy(session->data_copy, session->code.data + layout->data_file_off, layout->data_bytes);
-    memset(session->bss, GR_BSS_POISON, layout->bss_bytes);
-    session->data_copy_len = layout->data_bytes;
-    session->bss_len = layout->bss_bytes;
-
-    memset(&text_attrs, 0, sizeof(text_attrs));
-    text_attrs.known_all = 1;
-    ro_attrs = text_attrs;
-    data_attrs = text_attrs;
-    data_attrs.whost = session->data_copy;
-    memset(&bss_attrs, 0, sizeof(bss_attrs));
-    bss_attrs.whost = session->bss;
-    bss_attrs.known = session->bss_known;
-    bss_attrs.granule = 4u;
-
-    status = gr_map_add_ex(&session->map, "text", GR_REGION_TEXT, layout->text_va,
-                           layout->text_bytes, session->code.data, &text_attrs);
-    if (status == GR_OK) {
-        status = gr_map_add_ex(&session->map, "ro", GR_REGION_RODATA, layout->ro_va,
-                               layout->ro_bytes, session->code.data + layout->ro_file_off,
-                               &ro_attrs);
-    }
-    if (status == GR_OK) {
-        status = gr_map_add_ex(&session->map, "data", GR_REGION_DATA, layout->data_va,
-                               layout->data_bytes, session->data_copy, &data_attrs);
-    }
-    if (status == GR_OK) {
-        if (session->bss_epoch != NULL) {
-            /* SAME region, same backing, same knownness grid -- plus the real
-             * per-word write identity array this profile owns and outlives the map.
-             */
-            status = gr_map_add_ex_epoch(&session->map, "bss", GR_REGION_BSS, layout->bss_va,
-                                         layout->bss_bytes, session->bss, &bss_attrs,
-                                         session->bss_epoch);
-        } else {
-            status = gr_map_add_ex(&session->map, "bss", GR_REGION_BSS, layout->bss_va,
-                                   layout->bss_bytes, session->bss, &bss_attrs);
-        }
-    }
-    /* Explicit main-stack profile.  The declared size comes from exheader +0x1C
-     * and is validated here (non-zero, page aligned, word aligned, no underflow
-     * below the modelled heap base, no overlap with any mapped/declared range).
-     * The storage is host poison and every knownness granule starts unknown; no
-     * byte of the stack is pre-claimed as a guest-known zero. */
-    if (status == GR_OK && session->stack_profile == GR_STACK_PROFILE_CTR_MAIN) {
-        uint32_t size = layout->stack_bytes;
-        uint32_t top = GR_ENTRY_CTOR_STACK_TOP;
-        uint32_t stack_va;
-
-        if (size == 0u) {
-            set_reason(outcome, "stack profile requested but exheader declares no stack size");
-            return GR_E_MAP_INVALID;
-        }
-        if ((size & (GR_LAYOUT_PAGE - 1u)) != 0u || (size & 3u) != 0u) {
-            set_reason(outcome, "declared stack size is not page/word aligned");
-            return GR_E_MAP_INVALID;
-        }
-        if ((uint64_t)size > (uint64_t)top - (uint64_t)GR_ENTRY_CTOR_STACK_HEAP_BASE) {
-            set_reason(outcome, "declared stack would underflow the modelled heap region");
-            return GR_E_MAP_INVALID;
-        }
-        stack_va = top - size;
-        session->stack = (uint8_t *)malloc(size);
-        session->stack_known = (uint8_t *)calloc(size / 4u, 1u);
-        /* 4 bytes of write-identity per stack word: 64 KiB for the 64 KiB
-         * profile.  Only the stack carries this; BSS deliberately does not. */
-        session->stack_epoch = (uint32_t *)calloc(size / 4u, sizeof(uint32_t));
-        if (session->stack == NULL || session->stack_known == NULL ||
-            session->stack_epoch == NULL) {
-            gr_log_emit(log, "runtime: stack allocation failed");
-            set_reason(outcome, "guest stack allocation failed");
-            return GR_E_OUT_OF_MEMORY;
-        }
-        memset(session->stack, GR_STACK_POISON, size);
-        session->stack_len = size;
-        memset(&stack_attrs, 0, sizeof(stack_attrs));
-        stack_attrs.whost = session->stack;
-        stack_attrs.known = session->stack_known;
-        stack_attrs.granule = 4u;
-        status = gr_map_add_ex_epoch(&session->map, GR_ENTRY_CTOR_STACK_NAME, GR_REGION_STACK,
-                                     stack_va, size, session->stack, &stack_attrs,
-                                     session->stack_epoch);
-        if (status == GR_OK) {
-            gr_log_emit(log,
-                        "runtime: stack profile %s mapped [0x%08lx,0x%08lx) %lu bytes, "
-                        "poisoned, known=0",
-                        GR_ENTRY_CTOR_STACK_NAME, (unsigned long)stack_va,
-                        (unsigned long)top, (unsigned long)size);
-        }
-    }
-    /* CONFIG_MEMORY stays declared but unbacked and the shared-time page is not
-     * registered at all; no unit_info bytes are invented.  The TLS slot is
-     * declared-only by default (GR_TLS_PROFILE_NONE, exactly as before).  The
-     * explicit CTR_MAIN profile replaces that SAME slot with a session-owned
-     * 512-byte buffer: real read+write backing, host poison C7, every word
-     * explicitly guest-UNKNOWN (a zeroed calloc array is NOT a known zero), no
-     * execute permission modelled and no TLS content claimed as guest data. */
-    if (status == GR_OK) {
-        status = gr_map_add(&session->map, "config-memory", GR_REGION_CONFIG_MEMORY,
-                            GR_CONFIG_MEMORY_VA, GR_CONFIG_MEMORY_LEN, NULL);
-    }
-    if (status == GR_OK && session->tls_profile == GR_TLS_PROFILE_CTR_MAIN) {
-        session->tls = (uint8_t *)malloc(GR_TLS_SLOT_LEN);
-        session->tls_known = (uint8_t *)calloc(GR_TLS_SLOT_LEN / 4u, 1u);
-        if (session->tls_byte_profile != 0u) {
-            /* Explicit continuous-startup byte granularity: one fine mask byte per
-             * word (low four bits, calloc'd to "no byte known", which is NOT a
-             * known zero) and one write-identity word per word (calloc'd to 0 =
-             * "no write yet", metadata only). */
-            session->tls_byte_known = (uint8_t *)calloc(GR_TLS_SLOT_LEN / 4u, 1u);
-            session->tls_epoch = (uint32_t *)calloc(GR_TLS_SLOT_LEN / 4u, sizeof(uint32_t));
-        }
-        if (session->tls == NULL || session->tls_known == NULL ||
-            (session->tls_byte_profile != 0u &&
-             (session->tls_byte_known == NULL || session->tls_epoch == NULL))) {
-            gr_log_emit(log, "runtime: TLS backing allocation failed");
-            set_reason(outcome, "guest TLS backing allocation failed");
-            return GR_E_OUT_OF_MEMORY;
-        }
-        memset(session->tls, GR_TLS_POISON, GR_TLS_SLOT_LEN);
-        session->tls_len = GR_TLS_SLOT_LEN;
-        memset(&tls_attrs, 0, sizeof(tls_attrs));
-        tls_attrs.whost = session->tls;
-        tls_attrs.known = session->tls_known;
-        tls_attrs.granule = 4u;
-        if (session->tls_byte_profile != 0u) {
-            status = gr_map_add_ex_known_bytes(&session->map, "tls-slot0", GR_REGION_TLS,
-                                              GR_TLS_SLOT_VA, GR_TLS_SLOT_LEN, session->tls,
-                                              &tls_attrs, session->tls_epoch,
-                                              session->tls_byte_known);
-        } else {
-            status = gr_map_add_ex(&session->map, "tls-slot0", GR_REGION_TLS, GR_TLS_SLOT_VA,
-                                   GR_TLS_SLOT_LEN, session->tls, &tls_attrs);
-        }
-        if (status == GR_OK) {
-            gr_log_emit(log,
-                        "runtime: TLS profile mapped [0x%08lx,0x%08lx) %lu bytes, poisoned, "
-                        "known=0, session-owned, byte-known=%s",
-                        (unsigned long)GR_TLS_SLOT_VA,
-                        (unsigned long)(GR_TLS_SLOT_VA + GR_TLS_SLOT_LEN),
-                        (unsigned long)session->tls_len,
-                        (session->tls_byte_profile != 0u) ? "yes" : "no");
-        }
-    } else if (status == GR_OK) {
-        status = gr_map_add(&session->map, "tls-slot0", GR_REGION_TLS, GR_TLS_SLOT_VA,
-                            GR_TLS_SLOT_LEN, NULL);
-    }
-    return status;
 }
 
 gr_status gr_session_open_with_specs_profile(gr_session *session, const gr_config *config,
@@ -509,10 +281,37 @@ gr_status gr_session_open_with_specs_profile(gr_session *session, const gr_confi
                                                stack_profile, GR_TLS_PROFILE_NONE);
 }
 
+/* The INDEPENDENT service-init seed of this session: an FNV-1a fold of the three
+ * loader-VERIFIED digests.  It is deliberately NOT derived from
+ * gr_pi_model.generation: the point of the seed is that the service layer keeps a
+ * second, non-derivable copy of "which service lifetime is this" (srv_endpoint.h), so
+ * a revalidation can never be satisfied by the ownership token alone.  Only reached
+ * after the three assets were loaded and hash-checked, so no digest is read from an
+ * unloaded asset; the final guard only keeps the value non-zero. */
+static uint32_t service_init_seed(const gr_session *session)
+{
+    const char *digests[3];
+    uint32_t seed = 2166136261u;
+    uint32_t i;
+    uint32_t k;
+
+    digests[0] = session->code.sha256;
+    digests[1] = session->exheader.sha256;
+    digests[2] = session->crs.sha256;
+    for (i = 0u; i < 3u; ++i) {
+        for (k = 0u; k < GR_SHA256_HEX - 1u && digests[i][k] != '\0'; ++k) {
+            seed ^= (uint32_t)(unsigned char)digests[i][k];
+            seed *= 16777619u;
+        }
+    }
+    return seed == 0u ? 1u : seed;
+}
+
 static gr_status session_open_common(gr_session *session, const gr_config *config,
                                      const gr_asset_source *source, const gr_asset_spec specs[3],
                                      const gr_log *log, gr_outcome *outcome,
-                                     uint8_t stack_profile, uint8_t tls_profile, int bss_epoch)
+                                     uint8_t stack_profile, uint8_t tls_profile, int bss_epoch,
+                                     int services)
 {
     const gr_map *map = &session->map;
     const uint8_t *span = NULL;
@@ -529,10 +328,25 @@ static gr_status session_open_common(gr_session *session, const gr_config *confi
     if (tls_profile != GR_TLS_PROFILE_NONE && tls_profile != GR_TLS_PROFILE_CTR_MAIN) {
         return GR_E_INVALID_ARG;
     }
+    /* The service profile is a SEPARATE opt-in on top of the continuous-startup profile
+     * and its shape is fixed: the kernel mask only exists on the session-owned TLS slot
+     * (word-tracked WITH its fine byte mask and write identity), and the service context
+     * is bound to the guest-process descriptor only the startup open creates.  Anything
+     * else is refused here -- before the session is touched -- so a bad combination can
+     * never leave half-initialised service state behind. */
+    if (services != 0 && (bss_epoch == 0 || stack_profile != GR_STACK_PROFILE_CTR_MAIN ||
+                          tls_profile != GR_TLS_PROFILE_CTR_MAIN)) {
+        return GR_E_INVALID_ARG;
+    }
     memset(session, 0, sizeof(*session));
     session->stack_profile = stack_profile;
     session->tls_profile = tls_profile;
     session->bss_epoch_profile = (uint8_t)(bss_epoch != 0 ? 1u : 0u);
+    /* Set BEFORE gr_session_map_segments(): the TLS registration is the single place that decides
+     * whether the slot carries a kernel mask, and the flag must already be true when it
+     * asks.  Every earlier open leaves it 0, so the old registration and the NULL kernel
+     * mask are unchanged. */
+    session->services_profile = (uint8_t)(services != 0 ? 1u : 0u);
     /* Byte granularity of the session-owned TLS slot belongs to the SAME explicit
      * continuous-startup profile as the BSS write identity: it is opt-in through
      * that one open, and every earlier open (including the plain TLS profile)
@@ -597,7 +411,7 @@ static gr_status session_open_common(gr_session *session, const gr_config *confi
     }
     session->layout_ready = 1;
 
-    status = map_segments(session, outcome, log);
+    status = gr_session_map_segments(session, outcome, log);
     if (status != GR_OK) {
         gr_log_emit(log, "runtime: guest map setup failed: %s", gr_status_name(status));
         outcome->state = GR_STATE_MAP_FAILED;
@@ -642,6 +456,62 @@ static gr_status session_open_common(gr_session *session, const gr_config *confi
             return GR_E_MAP_INVALID;
         }
         gr_log_emit(log, "runtime: guest-process %s", pi_why);
+
+        /* The service resources of THIS session, created only once the verified assets,
+         * the real address space and the REAL gr_pi_init()/gr_map_bind_process() pair
+         * exist.  The ledger accounts for THIS map under THIS descriptor and its own
+         * software ownership generation (a lifetime token, never a PID); the context is
+         * this session's own embedded object, initialised with the independent seed
+         * folded from the verified digests -- never from the generation.  Publishing the
+         * ledger + kernel mask is what allocates this realm's OWN virtual PID (1, by the
+         * explicit policy in srv_endpoint.[ch]: not the harness's 16, not the host pid,
+         * not the program id, not the generation), and only then is the context attached
+         * to the descriptor, in the one call that freezes the seed alongside it.
+         *
+         * A descriptor whose policy metadata is not ready leaves the CORE open with NO
+         * service context rather than inventing metadata, a PID or a Result: both
+         * service SVCs keep refusing, exactly as a legacy open does today.  Every
+         * failure below unwinds through the ONE gr_session_close(): it finalises the
+         * context, then the ledger, and frees the kernel mask -- one owner, no leak and
+         * no second finalisation.  No endpoint is registered here: the adapter's
+         * set-up owns the real pin and the real handler registration. */
+        if (session->services_profile != 0u) {
+            const uint32_t srv_seed = service_init_seed(session);
+
+            if (session->process.ready == 0u || session->process.live == 0u) {
+                gr_log_emit(log,
+                            "runtime: services requested but the guest-process descriptor is "
+                            "not ready; core opens with NO service context");
+            } else {
+                status = gr_map_kernel_reply_ledger_init(&session->srv_ledger, &session->map,
+                                                         &session->process,
+                                                         session->process.generation);
+                if (status == GR_OK) {
+                    gr_srv_context_init(&session->srv, &session->map, &session->process,
+                                        session->process.generation, srv_seed);
+                    status =
+                        gr_srv_publish_reply(&session->srv, &session->srv_ledger,
+                                             session->tls_kernel_known);
+                }
+                if (status == GR_OK) {
+                    status = gr_pi_attach_services(&session->process, &session->srv, srv_seed);
+                }
+                if (status != GR_OK) {
+                    gr_log_emit(log, "runtime: session service context refused: %s",
+                                gr_status_name(status));
+                    outcome->state = GR_STATE_MAP_FAILED;
+                    outcome->status = status;
+                    set_reason(outcome, "session service context refused");
+                    gr_session_close(session);
+                    return status;
+                }
+                /* Derived from the context's own flag -- never asserted here. */
+                session->services_ready = (uint8_t)(session->srv.ready != 0u ? 1u : 0u);
+                gr_log_emit(log, "runtime: services ready=%lu realm pid=0x%08lx",
+                            (unsigned long)session->services_ready,
+                            (unsigned long)session->srv.realm.pid);
+            }
+        }
     }
 
     session->opened = 1;
@@ -689,11 +559,11 @@ gr_status gr_session_open_with_specs_profiles(gr_session *session, const gr_conf
                                              uint8_t tls_profile)
 {
     return session_open_common(session, config, source, specs, log, outcome, stack_profile,
-                               tls_profile, 0);
+                               tls_profile, 0, 0);
 }
 
-/* Continuous-startup entry: the ONLY open that allocates the BSS write-identity
- * array (see runtime_run.h). */
+/* Continuous-startup entry: allocates the BSS write-identity array and keeps services
+ * OFF (see runtime_run.h) -- the older regressions stay byte for byte. */
 gr_status gr_session_open_with_specs_startup(gr_session *session, const gr_config *config,
                                              const gr_asset_source *source,
                                              const gr_asset_spec specs[3], const gr_log *log,
@@ -701,7 +571,22 @@ gr_status gr_session_open_with_specs_startup(gr_session *session, const gr_confi
                                              uint8_t tls_profile)
 {
     return session_open_common(session, config, source, specs, log, outcome, stack_profile,
-                               tls_profile, 1);
+                               tls_profile, 1, 0);
+}
+
+/* The SAME startup pipeline with the session-owned service resources ON: the TLS
+ * kernel mask, the reply ledger, the realm's own PID and the descriptor attachment.
+ * The ledger/context/seed/PID rules are documented at the declaration. */
+gr_status gr_session_open_with_specs_startup_services(gr_session *session,
+                                                      const gr_config *config,
+                                                      const gr_asset_source *source,
+                                                      const gr_asset_spec specs[3],
+                                                      const gr_log *log, gr_outcome *outcome,
+                                                      uint8_t stack_profile,
+                                                      uint8_t tls_profile)
+{
+    return session_open_common(session, config, source, specs, log, outcome, stack_profile,
+                               tls_profile, 1, 1);
 }
 
 gr_status gr_session_open_with_specs(gr_session *session, const gr_config *config,
@@ -1278,7 +1163,7 @@ gr_status gr_runtime_run_with_arbiter_tls_backend(const gr_config *config,
      * main-thread TLS backing the helper's TPIDRUR0 answer is resolved from. */
     status = session_open_production_profiles(&session, config, source, log, outcome,
                                               GR_STACK_PROFILE_CTR_MAIN, GR_TLS_PROFILE_CTR_MAIN,
-                                              0);
+                                              0, 0);
     if (status == GR_OK) {
         status = gr_session_step_with_backend(&session, &gr_backend_entry_arbiter_tls_ops, budget,
                                               outcome, log);
@@ -1307,9 +1192,14 @@ gr_status gr_runtime_run_with_startup_backend(const gr_config *config,
      * session-owned BSS write-identity array, which is what lets the continuous
      * stage's exclusive reservation observe a later same-value store on BSS memory
      * (e.g. the guest's own pool/lock initialisation). */
+    /* Production continuous builtin factory: BOTH explicit profiles, the session-owned
+     * BSS write identity AND -- new in this batch -- the session-owned service resources
+     * of the SAME session, so the built-in startup backend reaches a real context, a
+     * real ledger and a real realm PID instead of a guessed service.  The identity of
+     * gr_backend_entry_startup_ops below is still compared by POINTER, never by name. */
     status = session_open_production_profiles(&session, config, source, log, outcome,
                                               GR_STACK_PROFILE_CTR_MAIN, GR_TLS_PROFILE_CTR_MAIN,
-                                              1);
+                                              1, 1);
     if (status == GR_OK) {
         status = gr_session_step_with_backend(&session, &gr_backend_entry_startup_ops, budget,
                                               outcome, log);

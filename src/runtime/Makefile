@@ -45,9 +45,9 @@ SOURCE_DATE_EPOCH ?= 1700000000
 HDRS := runtime.h sha256.h guest_map.h guest_layout.h asset_io.h guest_image.h log.h \
         backend.h backend_entry.h backend_entry_internal.h backend_entry_startup_internal.h \
         memory_query.h process_info.h \
-        runtime_run.h asset_read.h log_file.h \
+        runtime_run.h runtime_memory.h asset_read.h log_file.h \
         state_json.h
-COMPAT_HDRS := kernel_objects.h
+COMPAT_HDRS := kernel_objects.h srv_endpoint.h
 
 PORTABLE_SRCS := sha256.c log.c status.c guest_map.c guest_layout.c guest_image.c \
                  backend_null.c backend_entry.c backend_entry_init.c \
@@ -57,14 +57,16 @@ PORTABLE_SRCS := sha256.c log.c status.c guest_map.c guest_layout.c guest_image.
                  backend_entry_startup_excl.c backend_entry_startup_sysreg.c \
                  backend_entry_memory_query.c \
                  backend_entry_process_info.c \
+                 backend_entry_srv_connect.c backend_entry_srv_ipc.c \
                  memory_query.c \
                  process_info.c \
-                 runtime_run.c asset_read.c log_file.c state_json.c
+                 runtime_run.c runtime_memory.c asset_read.c log_file.c state_json.c
 TARGET_SRCS   := vita_io.c vita_main.c
 
 OBJS := $(addprefix $(OUT)/obj/,$(PORTABLE_SRCS:.c=.o)) \
         $(OUT)/obj/hle_bridge.o \
         $(OUT)/obj/kernel_objects.o \
+        $(OUT)/obj/srv_endpoint.o \
         $(OUT)/obj/vita_io.o \
         $(OUT)/obj/vita_main.o
 
@@ -124,6 +126,11 @@ ${OUT}/obj/hle_bridge.o: $(COMPAT_DIR)/hle_bridge.c $(addprefix $(SRC_DIR)/,${HD
 	${CC} ${CFLAGS} ${DEFINES} -c $< -o $@
 
 ${OUT}/obj/kernel_objects.o: $(COMPAT_DIR)/kernel_objects.c $(addprefix $(SRC_DIR)/,${HDRS}) $(addprefix $(COMPAT_DIR)/,${COMPAT_HDRS}) | ${OUT}/obj
+	${CC} ${CFLAGS} ${DEFINES} -c $< -o $@
+
+# The compat service endpoint + owned PID realm: a src/compat/3ds source, built with
+# the same rule shape as kernel_objects.o (same header dependency sets).
+${OUT}/obj/srv_endpoint.o: $(COMPAT_DIR)/srv_endpoint.c $(addprefix $(SRC_DIR)/,${HDRS}) $(addprefix $(COMPAT_DIR)/,${COMPAT_HDRS}) | ${OUT}/obj
 	${CC} ${CFLAGS} ${DEFINES} -c $< -o $@
 
 ${OUT}/obj/vita_io.o: $(PLATFORM_DIR)/vita_io.c $(addprefix $(SRC_DIR)/,${HDRS}) $(PLATFORM_DIR)/vita_io.h | ${OUT}/obj

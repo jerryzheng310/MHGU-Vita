@@ -479,6 +479,68 @@ typedef struct {
     uint32_t pi_last_type;
     uint32_t pi_last_low;
     uint32_t pi_last_high;
+    /* HOST-ONLY receipt of the compat-service seam (backend_entry_srv_connect.c /
+     * backend_entry_srv_ipc.c).  Like the mq_/pi_ blocks above, these fields add NO
+     * field to the device state document and are filled only for a run that really
+     * published a service context; the memset in gr_backend_entry_witness() zeroes them
+     * for every other profile, so a run without services reports "nothing happened",
+     * never a plausible zero handle.  Every name and type here is the field the two
+     * witness functions already assign -- no invented getter, no extra device state.
+     *
+     * The counts stay SEPARATE on purpose and are never summed: srv_connect_* counts
+     * ConnectToPort attempts/commits/refusals, srv_ipc_* counts the SendSyncRequest32
+     * transport, srv_call_count counts endpoint commands really handled, and
+     * srv_kernel_* is the reply ledger's own word/byte/commit accounting.
+     * srv_reply_* is what the ORIGINAL `ldrge r0,[r4,#4]` loads back; the transport
+     * Result in R0 is a different fact and is not reported here.
+     * srv_session_live is the diagnostic "at least one ClientSession exists" flag (it
+     * gates nothing), srv_session_handle/srv_last_handle is the MOST RECENT handle, and
+     * srv_endpoint_id 0 means NO endpoint (GR_SRV_ENDPOINT_INVALID), never an object. */
+    uint8_t srv_profile;
+    uint8_t srv_model_ready;
+    uint8_t srv_endpoint_registered;
+    uint8_t srv_session_live;
+    uint8_t srv_ipc_last_valid;
+    uint8_t srv_reply_committed;
+    uint32_t srv_endpoint_id;
+    uint32_t srv_pid;
+    uint32_t srv_pid_owner_generation;
+    uint32_t srv_session_handle;
+    uint32_t srv_connect_attempts;
+    uint32_t srv_connect_ok;
+    uint32_t srv_connect_refused;
+    uint32_t srv_last_handle;
+    uint32_t srv_name_va;
+    uint32_t srv_ipc_attempts;
+    uint32_t srv_ipc_ok;
+    uint32_t srv_ipc_refused;
+    uint32_t srv_call_count;
+    uint32_t srv_packet[3];
+    uint32_t srv_reply_va;
+    uint32_t srv_reply_word[2];
+    uint32_t srv_kernel_words;
+    uint32_t srv_kernel_bytes;
+    uint32_t srv_kernel_commits;
+    /* HOST-ONLY generic LOAD receipt: the mirror of the backend's private srv_load_*
+     * block, added to the SAME bounded witness so the observation is reportable without
+     * adding ONE field to the device state document and without inventing any new
+     * "known" state.  `srv_load_valid` is 1 only for a word load that really succeeded
+     * AND matched this run's CURRENT kernel-reply receipt at replyVA + 4 (the word the
+     * original `ldrge r0,[r4,#4]` reads); the five values are what that instruction
+     * actually left behind -- its own PC, the VA the map really read, the destination
+     * register, the loaded value and that word's write epoch under this instance's real
+     * owner id.  They are the observation as it happened, NOT a re-read of the word, so
+     * a later guest store cannot rewrite the history of a load that already executed;
+     * the map receipt rule (a guest overwrite invalidates the receipt) is what keeps the
+     * claim honest at record time.  A run whose reply was never consumed by such a load
+     * reports 0 / 0x00000000 for all six -- never a plausible PC and never a value
+     * inferred from R0, which the transport wrote separately. */
+    uint8_t srv_load_valid;
+    uint32_t srv_load_pc;
+    uint32_t srv_load_va;
+    uint32_t srv_load_rd;
+    uint32_t srv_load_value;
+    uint32_t srv_load_epoch;
 } gr_entry_witness;
 
 extern const gr_backend_ops gr_backend_entry_ops;

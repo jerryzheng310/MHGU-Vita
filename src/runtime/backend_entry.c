@@ -258,9 +258,9 @@ static const entry_literal_pin *literal_pin_for(const entry_backend *b, uint32_t
     return NULL;
 }
 
-/* Whether the four bytes at `va` are claimed guest-known inside `r`.  ALL means
- * the whole region is known; TRACKED consults known[] for every granule the
- * word spans; UNTRACKED (or a missing map) never claims a value is known. */
+/* READ-knownness of the four bytes at `va` in `r`: guest OR kernel knowledge
+ * counts: the fine|kernel byte union when the fine mask exists, the old coarse
+ * known[] otherwise, ALL always, UNTRACKED never; find_region() proved the word bounds. */
 static int word_known_in_region(const gr_region *r, uint32_t va)
 {
     uint32_t off;
@@ -270,6 +270,20 @@ static int word_known_in_region(const gr_region *r, uint32_t va)
     }
     if (r->known_mode != (uint8_t)GR_KNOWN_TRACKED || r->known == NULL || r->granule == 0u) {
         return 0;
+    }
+    if (r->granule == 4u && r->byte_known != NULL) {
+        for (off = 0u; off < 4u; ++off) {
+            const uint32_t index = (va + off - r->va) / r->granule;
+            uint8_t bits = r->byte_known[index];
+
+            if (r->kernel_known != NULL) {
+                bits = (uint8_t)(bits | r->kernel_known[index]);
+            }
+            if ((bits & (uint8_t)(1u << (off % r->granule))) == 0u) {
+                return 0;
+            }
+        }
+        return 1;
     }
     for (off = 0u; off < 4u; off += r->granule) {
         if (r->known[(va + off - r->va) / r->granule] == 0u) {

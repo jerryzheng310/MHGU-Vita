@@ -41,8 +41,9 @@
  *   and is never re-pinned per execution.  Both the pinned helper's MRC and the
  *   continuous stage's generic `mrc p15,0,Rt,c13,c0,3` require
  *   entry_tls_pin_verify() to accept the freshly resolved region: same map, kind,
- *   VA/length, read/write backing POINTERS, knownness mode/granule and the SAME
- *   known/fine-mask/epoch ARRAY POINTERS.  The same VA/length with a different
+ *   VA/length, read/write backing POINTERS, knownness mode/granule, the SAME
+ *   known/fine-mask/epoch ARRAY POINTERS and -- when the region carries one -- the
+ *   SAME optional KERNEL-mask POINTER.  The same VA/length with a different
  *   owner is therefore refused, while the bytes, known bits and epoch VALUES those
  *   arrays hold stay free to change with every real guest store.
  *
@@ -216,7 +217,9 @@ int entry_tls_region_usable(const gr_region *r, char *why, size_t why_len)
  * identity of the map it was resolved from.  The arrays the descriptor points at are
  * NOT copied -- a guest store may legitimately change a TLS byte, a known bit or an
  * epoch value, and that must never invalidate the pin; only a REPLACED descriptor
- * (another map, region, backing, known grid or epoch array) does. */
+ * (another map, region, backing, known grid, epoch array or kernel-mask POINTER) does.
+ * The optional kernel-owned mask is therefore captured by this SAME once-only copy and
+ * is never re-queried, re-pinned or compared by content later. */
 void entry_tls_pin_capture(entry_backend *b, const gr_region *region)
 {
     if (b == NULL || region == NULL) {
@@ -285,6 +288,21 @@ int entry_tls_pin_verify(const entry_backend *b, const gr_region *region, char *
                 "mapped TLS region 0x%08lx was re-described with different known/fine-mask/epoch "
                 "array pointers after init; a replaced array is a different identity (their "
                 "values are not part of it)",
+                (unsigned long)region->va);
+        return 0;
+    }
+    /* The OPTIONAL kernel-owned mask is part of the same once-captured descriptor
+     * identity: a region that carried one at init must still carry that very POINTER,
+     * and a region that carried none must not have grown one.  Only the pointer is
+     * compared -- never its contents, never a re-query, never a re-pin and never a
+     * comparison of the descriptor's padding.  A session that published no mask keeps
+     * the old rule byte for byte (NULL still matches NULL), while an unowned or
+     * swapped mask fails HERE, i.e. before any service reaches its own mask proof. */
+    if (pin->kernel_known != region->kernel_known) {
+        set_why(why, why_len,
+                "mapped TLS region 0x%08lx was re-described with a different kernel-known mask "
+                "pointer after init; the published mask is part of this region's pinned identity, "
+                "so a replaced mask is refused before any service proof",
                 (unsigned long)region->va);
         return 0;
     }

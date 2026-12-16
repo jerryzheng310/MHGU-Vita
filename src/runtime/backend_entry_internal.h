@@ -11,6 +11,15 @@
  * the guest map, so the entry family includes it instead of the other way
  * round: memory_query.h never includes a backend header (no include cycle). */
 #include "memory_query.h"
+/* The guest-process descriptor and the compat service context.  Both are plain
+ * policy headers over the guest map (neither includes a backend header, so no
+ * include cycle is possible), and this family now genuinely needs their DEFINITIONS
+ * rather than a forward declaration: the entry backend pins the session's own
+ * process descriptor, reaches the service context published through it, and reports
+ * both.  Forward-declaring here and re-including in each TU is what previously
+ * produced "incomplete type" and "undeclared function" in the newer service TUs. */
+#include "process_info.h"
+#include "srv_endpoint.h"
 
 /* NZCV bit layout of the modelled CPSR slice.  These five macros used to be
  * private to backend_entry.c; they live here because the continuous startup
@@ -295,6 +304,65 @@ typedef struct {
     uint32_t pi_last_type;
     uint32_t pi_last_low;
     uint32_t pi_last_high;
+    /* ---------- compat services: SVC #0x2D ConnectToPort + #0x32 SendSyncRequest32 ----------
+     * `srv` is a POINTER to the service context the SESSION owns and published
+     * through the pinned process descriptor -- never a copy, never a global, and
+     * NULL for every earlier profile and for a session opened without the services
+     * profile, in which case both SVCs keep their exact previous refusal.  srv_pid
+     * is the process's OWNED virtual PID (the realm's first PID, 1 by policy -- not
+     * the generation, not the program id, not the host pid), pinned once and
+     * re-verified against the realm on every call.
+     *
+     * srv_session_handle / srv_connected / srv_last_handle are DIAGNOSTICS ONLY (the
+     * most recent observation).  One endpoint serves many sessions, so the IPC
+     * service resolves the handle the guest actually passed in R0 from the bank and
+     * never trusts a cached one; the endpoint's active-session count is released by
+     * the bank's own observer on a real close or destroy.
+     *
+     * The load_* block is the generic successful-guest-LOAD receipt: the PC that
+     * word executed at, the VA the map really read, the destination register, the
+     * value returned and that word's write epoch, under this instance's real owner
+     * id.  It is recorded only after a load really succeeded, carries NO PC
+     * whitelist, and nothing in the decoder reads it -- so it can prove the original
+     * `ldrge` at 0x0012ACC8 consumed the reply even though the transport R0 already
+     * held the same value. */
+    uint8_t srv_profile;
+    uint8_t srv_connected;
+    uint8_t srv_ipc_last_valid;
+    uint8_t srv_reply_committed;
+    uint8_t srv_load_valid;
+    /* The REAL pure-stage bracket outcome of the LAST compat-service crossing, exported
+     * by the adapters themselves: srv_pure_valid is 1 only when the adapter really ran
+     * its before/after CPU+FPSCR comparison, and srv_pure_ok is THAT comparison's own
+     * result.  Both are cleared at the start of every crossing by the dispatcher, so a
+     * witness record can never recycle a previous attempt's success bit, and the record
+     * reports the pure stage instead of a whole-crossing comparison that a legal commit
+     * would always turn into 0. */
+    uint8_t srv_pure_valid;
+    uint8_t srv_pure_ok;
+    uint32_t srv_endpoint_id;
+    uint32_t srv_session_handle;
+    uint32_t srv_pid;
+    uint32_t srv_pid_generation;
+    uint32_t srv_init_seed;
+    uint32_t srv_call_count;
+    uint32_t srv_packet[3];
+    uint32_t srv_reply_va;
+    uint32_t srv_reply_word[2];
+    uint32_t srv_connect_attempts;
+    uint32_t srv_connect_ok;
+    uint32_t srv_connect_refused;
+    uint32_t srv_ipc_attempts;
+    uint32_t srv_ipc_ok;
+    uint32_t srv_ipc_refused;
+    uint32_t srv_last_handle;
+    uint32_t srv_name_va;
+    uint32_t srv_load_pc;
+    uint32_t srv_load_va;
+    uint32_t srv_load_rd;
+    uint32_t srv_load_value;
+    uint32_t srv_load_epoch;
+    gr_srv_context *srv;
 } entry_backend;
 
 typedef enum {
@@ -410,6 +478,28 @@ entry_dispatch entry_process_info_svc(entry_backend *b, uint32_t word, int *eval
 /* Copies the host-only GetProcessInfo receipt into an already zeroed witness. */
 void entry_process_info_witness(const entry_backend *b, gr_entry_witness *out);
 
+/* ---------- compat services (backend_entry_srv_connect.c / _srv_ipc.c) ----------
+ *
+ * entry_srv_setup() runs once from the startup initialiser AFTER the session's
+ * guest-process descriptor was pinned and BEFORE any SVC can be dispatched, so a
+ * connect can never resolve a name against an unregistered endpoint.  A session
+ * that publishes no service context (every earlier open, and every open without
+ * the services profile) is NOT an error: the run stays services-off and both SVCs
+ * keep their honest previous refusal.  entry_srv_release() drops the endpoint and
+ * the context pin from the one backend fini, which the session runs BEFORE it
+ * releases the descriptor or frees the TLS backing.
+ *
+ * Both SVCs follow the same discipline as the two services above: pure prepare,
+ * a declared output contract checked before anything is allocated, a real
+ * CPU/FPSCR bracket, a full precommit revalidation of the model, the process
+ * binding, the endpoint and its compiled handler, the realm PID, the TLS region
+ * and its kernel mask, the ledger authority and the plan against the INDEPENDENT
+ * intent -- then a failure-free commit.  A refusal moves nothing and retires zero
+ * slots, so there is never an object to un-allocate or a register to repair. */
+void entry_srv_setup(entry_backend *b, char *why, size_t why_len);
+void entry_srv_release(entry_backend *b);
+void entry_srv_connect_witness(const entry_backend *b, gr_entry_witness *out);
+
 /* ---------- transfer/stack functions (defined in backend_entry_transfer.c) ---------- */
 
 /* Shared bounded step loop, defined in backend_entry.c and exposed (the only
@@ -477,7 +567,11 @@ int entry_tls_region_usable(const gr_region *r, char *why, size_t why_len);
  * descriptor copy plus the map identity) and re-checks it later WITHOUT re-pinning.
  * entry_tls_pin_verify() returns 1 only when b still resolves the very same owner:
  * same map, same kind/VA/length, same read/write backing pointers, same knownness
- * mode and granule, and the SAME known/fine-mask/epoch array POINTERS.  Array
+ * mode and granule, the SAME known/fine-mask/epoch array POINTERS and -- when the
+ * region carries one -- the SAME optional KERNEL-mask POINTER (identity only: the
+ * mask's CONTENTS are as guest-visible as the other arrays, and a session that
+ * published no mask keeps the old rule unchanged because NULL still matches NULL).
+ * Array
  * CONTENTS are deliberately not compared -- a real guest store may change a byte, a
  * known bit or an epoch value without making the region a different region.  On a
  * mismatch it writes a readable reason and returns 0 (the caller refuses atomically,

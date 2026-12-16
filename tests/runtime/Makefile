@@ -36,11 +36,20 @@ PORTABLE_SRCS := sha256.c log.c status.c guest_map.c guest_layout.c guest_image.
                  backend_entry_startup_excl.c backend_entry_startup_sysreg.c \
                  backend_entry_memory_query.c \
                  backend_entry_process_info.c \
+                 backend_entry_srv_connect.c backend_entry_srv_ipc.c \
                  memory_query.c \
                  process_info.c \
-                 runtime_run.c asset_read.c log_file.c state_json.c
+                 runtime_run.c runtime_memory.c asset_read.c log_file.c state_json.c
+# srv_endpoint.o is the compat service endpoint + owned PID realm: a src/compat/3ds
+# source, built by its own rule below with the same header dependencies as
+# hle_bridge.o/kernel_objects.o.  The two new runtime TUs are the real SVC adapters that
+# reference the service context, so they join PORTABLE_SRCS and are covered by the
+# existing generic rule.  Every target in this file shares PORTABLE_OBJS, so the new
+# references (gr_srv_context_*, gr_pi_attach_services, the reply-ledger init/fini and
+# the kernel-mask registration) resolve once for host_test, review_repro, both drivers
+# and every core test -- with the existing CFLAGS, which already carry -I$(COMPAT_DIR).
 PORTABLE_OBJS := $(addprefix $(OUT)/,$(PORTABLE_SRCS:.c=.o)) \
-                 $(OUT)/hle_bridge.o $(OUT)/kernel_objects.o
+                 $(OUT)/hle_bridge.o $(OUT)/kernel_objects.o $(OUT)/srv_endpoint.o
 OBJS := $(PORTABLE_OBJS) $(OUT)/host_test.o
 BIN := $(OUT)/host_test
 REPRO_BIN := $(OUT)/review_repro
@@ -70,6 +79,11 @@ $(OUT)/hle_bridge.o: $(COMPAT_DIR)/hle_bridge.c $(RUNTIME_DIR)/*.h $(COMPAT_DIR)
 	CPATH=$(GLIBC_HEADERS) $(CC) $(CFLAGS) -c $< -o $@
 
 $(OUT)/kernel_objects.o: $(COMPAT_DIR)/kernel_objects.c $(RUNTIME_DIR)/*.h $(COMPAT_DIR)/*.h | $(OUT)
+	CPATH=$(GLIBC_HEADERS) $(CC) $(CFLAGS) -c $< -o $@
+
+# The compat service endpoint + owned PID realm (new): same rule shape as
+# hle_bridge.o/kernel_objects.o, same CFLAGS and same CPATH isolation.
+$(OUT)/srv_endpoint.o: $(COMPAT_DIR)/srv_endpoint.c $(RUNTIME_DIR)/*.h $(COMPAT_DIR)/*.h | $(OUT)
 	CPATH=$(GLIBC_HEADERS) $(CC) $(CFLAGS) -c $< -o $@
 
 $(OUT)/host_test.o: host_test.c $(RUNTIME_DIR)/*.h | $(OUT)

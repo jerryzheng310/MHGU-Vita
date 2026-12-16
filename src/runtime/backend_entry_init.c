@@ -111,10 +111,29 @@ void gr_backend_entry_fini(void *self)
      * destroy. */
     entry_startup_reservation_clear(b);
     /* The per-run object table dies with its owner: exactly one destroy per
-     * successful create, and a NULL table (non-kernel profile) is a no-op. */
+     * successful create, and a NULL table (non-kernel profile) is a no-op.
+     *
+     * SERVICE TEARDOWN ORDER (the one the CURRENT entry_srv_release() implies).
+     * entry_srv_release() retires the endpoint AND uninstalls this instance's session
+     * observer, so calling it first would leave the ClientSessions that are still
+     * live in the bank with no observer: the endpoint's active-session count would
+     * never be retired by the records that own it (gr_srv_unregister_endpoint() then
+     * refuses a still-bound endpoint and nothing here may forge a counter reset).
+     * So the pairs really close/retire WHILE the observer, the context, the reply
+     * ledger, the TLS region and the process descriptor are all still alive --
+     * gr_kernel_objects_destroy() retires every live record and calls the installed
+     * session callback for each -- then the bank pointer and its magic go to
+     * NULL/0 immediately, before any later cleanup could reach freed storage, and
+     * only after that does entry_srv_release() retire the endpoint, drop the pin and
+     * uninstall the observer.  The session still owns the descriptor, the ledger and
+     * the TLS backing at this point (it releases them AFTER this fini, and a session
+     * close already closed its sessions backend-first), so this order frees nothing
+     * that an endpoint or a session could still name.  entry_srv_release() is
+     * NULL-safe and idempotent, so a partial-init instance is unchanged behaviour. */
     gr_kernel_objects_destroy(b->hle.objects);
     b->hle.objects = NULL;
     b->hle.magic = 0u;
+    entry_srv_release(b);
     b->magic = 0u;
     free(b);
 }
