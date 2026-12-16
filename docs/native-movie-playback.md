@@ -105,3 +105,14 @@ GPU Finish 后、**成功解除精确 payload 映射后**才释放对应物理�
 - 原版开场 CG→可操作原版菜单（BGM/音效）仍是下一正常实机节点；本轮 CG 专项已结束，不继续按函数发探针包。
 
 用户已授权在本文件与验收摘要提交后，清理本轮旧 AVC 包／中间产物／审查日志；保留当前可用包、纯资源、原始输入、用户 debug、Scene64 与上述最小验收/公开 ABI 依据，Git 历史不改写。
+
+## 原版 `uMovie` 选帧与绘制（v243 静态复核，未验收）
+
+以下均为 MHGU 1.4.0 `main` 的 guest 地址（NSO raw 加 `0x200000`）。**解码暂存与呈现是不同的环，不能在 Decoder Acquire/Submit 时抢先显示。**
+
+1. worker `0xb5ca38` 按 `[player+0x244]&15` 生产 NV12，`0xb5ccc8` / `0xb5cce4` 拷到 16 槽 `player+0x1c0/+0x200`；UV 源地址受 `[decoder+0x6f0]` 影响。该环不被 GPU 直接读取。
+2. `uMovie` 的更新 `0xb59ac0` 在 `0xb59c88–0xb59cb0` 把 `this+0x8c/+0x90` 持有的 **目标缓冲**作为 `frame+8/+0xc` 传给 `0xb5c0f4`。该函数在 `0xb5c324–0xb5c374` 由 `[player+0x240]&15` 找消费槽，`memcpy(dst=frame+8 所指缓冲,src=Y 槽,w*h)`，UV 同理 `w*h/2`；随后回写该帧的时间。方向是 **player 槽 → uMovie CPU 缓冲**，无须假定 `subsdk0` 或未知回调往 `this+0x8c/+0x90` 填像素。
+3. 原版按时间推进 `this+0xc4` 为 `(idx+1)%3`，以 `0xd0a87c` 锁住 `this+0x74+idx*4`（Y）和 `this+0x80+idx*4`（UV）；`this+0xc9` 为真才从上述 CPU 缓冲上传，随后通过 `0xd0ad08` 解锁。不把推进 index 等同于产生新有效帧。
+4. `uMovie` 实例 vtable（cell `0x198c3e8`）指向 draw `0xb5af5c(this, ctx)`。`0xb5b4bc–0xb5b4d0` 从 `this+0xc4` 取所选 Y 纹理并更新 `ctx+0x206c`；`0xb5b5d0` / `0xb5b6cc` 取同一组 UV 纹理，对应 `ctx+0x2074/+0x207c`。同一 draw 更早在 `0xb5b090` 还有 `this+0x50` 资源链的单贴图分支，不能把整个函数无条件换成全屏 NV12。
+
+生产后端应消费原版 **已选中的纹理与同批次绘制状态**，由原生 GXM 合成并使用同一个帧提交者；不能显示“最近解码帧”、从独立 CG 入口绕过原状态机，或和 guest 帧出口并发提交显示。以上证实原始缓冲与纹理的传递，不代表 GXM viewport／UV／色彩矩阵／帧同步已接通，也不是 movie00 在 PSV 上播放的证据。

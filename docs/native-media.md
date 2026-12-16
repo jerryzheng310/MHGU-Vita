@@ -182,6 +182,24 @@ movie05 的端上视频／drain 另由 v16 实机证明（本次 normal1531 + St
 
 对 `references/repacks/switch_pack/updated/exefs/main` 的 NSO 符号表核实：该作音频走 **`nn::audio` AudioRenderer**
 （93 个未定义导入：Voice 槽位／WaveBuffer／SubMix／FinalMix／MemoryPool／Splitter／Aux／BufferMixer／I3dl2Reverb／
-DeviceSink／AudioRenderer 的 Open-Start-Stop-Close 与 SystemEvent），**没有 `nn::snd` 导入**。当前 `src/aot/hle/audio.c`
-实现的是 audout:u 等输出侧接口；`nn::audio` 渲染器侧尚未实现，游戏也未在已回收的启动日志中触及它
-（无 fail-closed 请求名）。实现按既定纪律待启动链路先通、日志给出实际调用序列后再动，不盲写。
+DeviceSink／AudioRenderer 的 Open-Start-Stop-Close 与 SystemEvent），**没有 `nn::snd` 导入**。11 月 17 日记录的渲染器缺口已有后续实现。`src/aot/hle/audio_renderer.c` 提供 audren:u REV4，`debug/aot.log` 已记录 48000 Hz、240 samples/frame、182 voices 的 renderer 初始化。菜单 BGM 和音效仍待实机确认。
+
+## `movie::` 的模块归属与 HLE 覆盖面（NSO 符号表核实，2026-12-11）
+
+用 `tools/aot/nso.py` 的 `imports()`／`exports()` 核实三个模块（`references/repacks/switch_pack/updated/exefs/`）：
+
+| 模块 | movie 导入 | movie 导出 | 说明 |
+|---|---:|---:|---|
+| `main` | **17** | **0** | `needed = multimedia.nss、nnSdk.nss` |
+| `sdk` | 0 | 30 | 只有采集／裁剪服务端（`nn::grcsrv::IGameMovieTrimmer`、`nn_sf_sync_BeginTrim/EndTrim`、`ReportMultimediaError`），不是播放 |
+| `subsdk0` | 1 | **917** | `movie::` 的真正实现方：`DecoderImpl::Start`、`NnCodecPlayer`、`nnPlayer`、`Buffer::Data`，以及 `android::NuPlayer/LiveSession/M3UParser` 那套 StageFright 衍生播放器 |
+
+main 的 17 个导入**含构造、析构、数据访问及配置函数，没有直接导入 Decoder 播放控制方法**：`DecoderC1`、`ExtractorC1`、`MediaDataC1/D1/Clear/FindString/FindRect/FindInt32/FindInt64`、`BufferC1/D1/SetDataAndCapacity/SetRange/4SizeEv/6OffsetEv`、`SetCoreMask`、`SetAllocator`。即 main 只 `new` 出对象、拿到 vtable，**真正的解码调用经 vtable 间接发生，不产生符号导入**——所以"subsdk0 导出 917 个而 main 只导入 17 个"不是缺口，是分工。
+
+`src/aot/hle/movie.c` 注册了上述 17 个导入和 16 个 Extractor、19 个 Decoder 虚表槽。符号前缀为 `_ZN5movie` 或 `_ZNK5movie`。SetCoreMask 与 SetAllocator 也有独立日志。缺少 `[movie]` 行无法单独判断是否构造成功或调用到了哪个槽。
+
+### 影片资源名的静态来源（2026-12-12）
+
+`f_34d408` 把第二参数作为编号传给 `f_9c8ce0`，格式 `%s%02d` 位于 guest `0x1755e92`，前缀 `movie\movie` 位于 `0x1755e99`。随后在返回地址 `0x34d490` 的间接调用中传入资源名。`f_98d5e0` 的分支索引 5 跳至 `0x98d63c`，读取 `[0x1850b20+5*4]=0`，在 `0x98d654` 调用 `f_34d408`，可生成 `movie\movie00`。这只证明存在该调用路径，尚未证实开机选中了它，也不能将引擎资源名直接当作 Extractor 收到的完整路径。
+
+`f_87efc8` 另有固定字符串 `movie\movie06`。原稿将两处 data 重定位误判为 BSS，地址换算见[基准复用地图](mhgu-recomp-reuse.md)。原始字符串与表项见 `build/native-title-v243/evidence/draw-origin-{address-review,movie-prefix,movie-table}-v1/`。

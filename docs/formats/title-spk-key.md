@@ -114,4 +114,73 @@ CB 具名与 IA 覆盖已由 `tools/mhxx/spk_cb_identity.py` 闭合到静态可�
 
 **数据合同**：可离线＝P 的四项度量（页宽高＋LOD 算出）；必须运行期从原排版 pass 取＝E+0x28/0x2c（单元原点）、E+0x30/0x34/0x38（单元尺寸／行除数／行上限，即 VS c3[0x18]/0x1c/0x20）、quad 数、动态 VB（stride 0x20）与 IB。字段语义名（cell 原点／尺寸／行限）系依 VS 公式推断而非指令可证；P 类名无 RTTI 佐证。最小断点集：`0xd9488c`（LR、r0..r3、[ctx+0x50]、ctx+0x124/0x134/0x14c）、`0xd948ec`、`0xd9cbc4`（LR、r2=P、[r3]、[r3+4]、[sp]/[sp+4]/[sp+8]）、`0xd951a4`、`0xd95ef0`、`0xd96094`。
 
+## 绑定描述数组、MFX ID 数组与 key 记录表的文件偏移（已逐字反验）
+
+metadata 基址是文件偏移 `0x2c`。**池偏移字段存的是相对 metadata 的偏移，所以文件偏移必须再加 `0x2c`**：desc 数组＝`0x2c + [meta+0x00]`（本文件 `0x2c+0x72f20＝0x72f4c`）、MFX ID 数组＝`0x2c + [meta+0x04]`（`0x2c+0x77bc0＝0x77bec`）、key 记录表＝`0x2c + [meta+0x24]`（`0x2c+0xc6760＝0xc678c`）。漏加 `0x2c` 会让读出的字与已审变体表对不上（本项目踩过一次：第一版 desc/ID 全部 mismatch，加上后逐字吻合）。
+
+程序记录在 `0x4054 + i*0x48`（＝`0x2c+0x4028`）。本轮核过的字段：`+0x04` desc 数组下标、`+0x08` 与 `+0x0C` 与 `+0x44` 见下节"程序族"、`+0x20` VS 描述符下标、`+0x24` PS 描述符下标、`+0x40` MFX ID 数组下标。desc 数组每项 8B＝`(值, 0)`，与 `title_gui_capture.c` 的 `desc_words[2i]`／`desc_words[2i+1]==0` 判据同形。
+
+key 记录表每条 16B＝`{lo32, hi32, next, program}`，程序 i 的记录在 `表 + (i+1)*16`，且 `program & 0x7fffffff == i`。**已用 2550／2952／3688 三例逐字反验**（三例的 lo/hi 与上表 :27-30 完全相同），所以任意程序的 key_lo／key_hi 可离线直读，不必再走 :9-10 的 FNV-1＋CRC32 反推有序 word（那条推导法留作交叉验证）。
+
+## 程序族分类（按记录 `+0x08`／`+0x0C`／`+0x44`）
+
+全 6311 个程序记录按 `(w8=+0x08, w12=+0x0C, bound=+0x44)` 分 **179 组**。已审两组与本轮新发现的第三组：
+
+| `w8` | `bound` | 成员 | 状态 |
+|---|---|---|---|
+| `0x01000004` | 6／7 | 3688、2952、2550、4035 | 已审 GUI Texture 2D（本文 :21-32） |
+| `0x800002` | 5 | 547、6240 | 已审 glyph（本文 glyph 节） |
+| **`0x0`** | **3** | **13 个：582、1508、3189、3441、3996、4365、4682、4733、5205、5256、5943、6189、6211** | **未审** |
+
+第三族的字节级事实：VS 一律 2672 B、**13 个互不相同的 shader 对**（PS 尺寸分 2428／2684／2940／3196 四档，sha 两两不同）、`w12` 一律 `0x401002`。desc 数组**跨成员共享**（`0x6fb` 被 3996／3441／4682／5205／5943 共用，`0x4fd` 被 582／6211 共用，`0x86b` 被 3189／4365／4733 共用，5256 独用 `0x940`），ID 数组逐成员不同。
+
+**5256 的完整画像**（运行期实测：本阶段 GUI 消费路径实绑的就是它）：`w8=0x0`、`w12=0x401002`、`bound=3`、desc 下标 `0x940`、ID 下标 `0x126d`、VS 描述符 5256、PS 描述符 5250、VS 块 `0x16e9400`（2672 B，sha256 前 16 位 `d441c9472bd036ae`）、PS 块 `0x33485a0`（2684 B，`df0c2c14a1f9ceff`）、key `lo=0xac14f39c hi=0xd56e9bff next=0`、desc 字 `0x00100001／0x00020040／0x00100000／0x01b00041`、ID `0x1d9／0x17a／0x33e`。其 VS 到首个无条件 EXIT 只有 152 B／19 条指令（透传：`ALD v0.x/y/z/w→R0/R1/R3/R4`、`pos.w←1`、`pos.z←RZ`、`pos.x/y←R0/R1`、输出 `v0=(R3,R4,RZ,RZ)`，无矩阵／无 CB 读取）；PS 前 144 B 有透视校正（`ipa(pos.w)`＋`rcp`）＋一次 `TEXS tex[8]`＋加法常色 `FADD_cbuf R5 = R4 + c[4][0x0]`。块内其余约 2.5 KB 未 dump。
+
+**关键反证（决定"加表也画不出来"）**：已审 GUI 族的纹理组描述符是 `0x00050100`（basic／wrap／clamp，low=5、sampler=4）与 `0x00060140`（4035）形态，本轮已在 3688 的 desc 数组第 5 项逐字看到 `0x00050100`；**5256 的四个描述符里没有一个符合该形态**。并且 `title_gui_capture.c` 的 gate1 还硬编码要求 `[prog+8]==0x01000004`，而 5256 是 `0x0`——所以"把 5256 加进变体表"并不足以放行，那里是第二把锁。
+
+**易错点纠正**：2585 的 `w8=0x400001`，**不属于** `w8=0` 这一族（它在同一阶段的运行期也出现，但不在这 13 个成员里）。
+
+### `record+8`（w8）与 desc 字的位域（`spk_cb_identity.py` 的 NOTES，输出已固化于 `evidence/spk-program-5256-audit-v1/cb-identity-full.txt`）
+
+- **`record+8` 的低 6 位＝VS 拥有的 CB 个数**：3688→4（`w8=0x01000004`）、547/6240→2（`0x800002`）、731→3（`0xc00003`）、**5256/5943→0（`0x0`）**。最后一项与它们的透传 VS（不读任何 CB）自洽。**高位语义本轮未找到**，不要把 `w8` 整体当"程序类型"判别子：glyph 家族内部就有 `0x800002`／`0xc00003`／`0xc01004` 三个不同值。
+- **desc 字格式＝`len<<16 | ordinal<<6 | stageSlot`**：例 `0x00300000`→len 48B／ordinal 0、`0x01b00041`→len 432B／ordinal 1、`0x00050100`→len 5B／ordinal 4（该例是 `SSLinear` 采样器态）。`desc w0 bits[0:6)` 的语义**仍未解释**：它在 VS 拥有的 CB 项上等于 ordinal，在 PS-only／sampler／texture 项上是 0/1；CB 具名推导不使用它。
+- **MFX ID 具名是通用机制、不是逐程序硬编码**：`spk_cb_identity.py` 的 `mfx_name(i)` 从 `AppShaderPackage.mfx` 取 STEM(=`W(m,0x10)`)＋`W(m,0x14+4·id)` 处的 NUL 结尾串；其 census 已对全部 6311 个程序的 96521 个 ID 解析且 `unresolved_ids=0`、`out_of_range=0`，所以**池内任意 ID 都能离线具名**。该工具目前只打印固定 4 个程序（547/6240/731/3688），其余 ID 的具名**尚未取到**（含本轮运行期实绑的 `0x1d6`／`0x17a`／`0x1d9`／`0x33e`）。
+- 加载器对 `record+4`／`record+0x40` 的重定位已在 guest main 指令级核对（`cb-identity-full.txt` B 节，`0xee25bc…0xee25dc`）：`+0x4` 乘 8 写入 `record0+4`、`+0x40` 乘 4 写入 `record0+0x40`，循环**不读** `record+8`／`record+0xC`（它们只作数据），头 u32@0x18＝6311。这与本文"池偏移是相对 metadata"的口径一致。
+
+### 本阶段运行期实绑的未审程序（第五至八轮，运行期活值＋离线 SASS）
+
+旧 Vita3K v6 日志中，DrawArrays 样本的 LR 为 `0xdc0150`。下表保留当时依据 r11 推算的对应关系。程序索引须结合[绑定来源](title-gui-consumption.md)重新核对，尤其是命令地址与缓冲区相同的 HDR 样本。RT、窗口及采样器取自独立的命令缓冲区状态。
+
+| first | SPK 索引 | w8 | bound | 目标 RT | dtm | 源 texid | PS 数学（到首个无条件 EXIT） |
+|---:|---:|---|---:|---|---:|---|---|
+| 0 | 5256 | `0x0` | 3 | `2f4009f0` 960x540 离屏 | 0 | 704 | 采样＋`FADD_cbuf R5 = R4 + c[4][0x0]`（加法常色），144 B |
+| 4 | 3996 | `0x0` | 3 | `3003be60` 1920x1080 | 0 | 896 | 采样×`c[3][4]`×`c[3][0]` 双标量衰减 |
+| 8 | 3441 | `0x0` | 3 | `30140510` 960x540 | 0 | 576 | 采样×两标量→max(R,G,B)→max(·,1)→rcp→max(·,`c[1][0]`)→乘通道 |
+| 12 | 4682 | `0x0` | 3 | `2f5acec0` **480x270** | 0 | 1088 | 4 TEX＋TEXS＋FFMA 加权和（×0.25）＋同款归一化 |
+| 16 | 5205 | `0x0` | 3 | `2f400790` 1920x1080 | 0 | 576 | 采样×`c[3][4].sat`→luma `0.299R+c[1][0]G+c[1][4]B`→R3 输出 luma |
+| 20 | 2585 | **`0x400001`** | 3 | `2f464280` 1920x1080 | 0 | 640 | VS 用 `c[3][0x18/0x1c]` 生成 ±0.5 偏移 UV 三元组；PS 多抽头＋FSETP 阈值＋SEL 分支 |
+| **24** | **5943** | `0x0` | 3 | **三张窗口槽轮转** 1920x1080 | **1** | **512** | **逐通道 `pow(|ch|, c[3][0])`**：`lg2`×3→`×c[3][0]`→`rro.ex2`→`ex2`×3，216 B |
+| — | hdr 批 | — | — | `3003be60` 1920x1080 | 0 | 448 | `command==cmd_buffer`、`[command+0xc]` 读成功且为 0（st=01）；live prog 对象与 first=4 相同（推断＝3996 二次执行） |
+
+字节级事实：**5943 与 5256 的 VS 前 152 B 逐字节相同**（sha `d50c53a9…`，3996/5205/5256/5943 共用该变体），即透传全屏 quad、无矩阵、无 CB 读取；两者 PS 不同（5256 读 `c[4][0]` 做加法，5943 读 `c[3][0]` 做指数）。旧日志中带 IA 详情的样本显示 `stride0=16`、`attrib_words[0]=0x2e`，区别于 IAGUI 的 24B 布局。
+
+### v6 日志统计更正（2026-12-12）
+
+旧稿把 123 条含索引的日志都算作 SHAPE，也把两项拒绝计数之和 1535 当成 issue 总数。按 `build/native-title-v243/evidence/vita3k-refusal-dump-v6/debug/aot.log` 的行类型重新分组后，结果如下。探针只记录前 8 次和每 64 次，不能外推到全部 Draw。
+
+| 日志类型 | 样本数 | 旧版记录 |
+|---|---:|---|
+| SHAPE 命令 | 83 | 3441 × 27，5943 × 26，5205 × 26，3996 × 2，4682 × 1，2585 × 1 |
+| HDR 命令 | 20 | `st=01`，取到的 record 为零，未读 program。旧代码无条件用 r11，不能据此判定原命令缺少 program |
+| LAST-READ | 20 | 5256 × 20，来自进入 issue 后的检查 |
+
+最后一次完整 dump（#768）记录 6146 次观察、769 次 issue、4608 次 shape 拒绝、769 次 hdr_count 拒绝。切换队列的 dump 发生在本次候选检查前，记录 `ISSUE=768` 和 `DROP_QUEUE_REPLACED=767`，同时 `queued=issued=dropped=leases=0`。旧版在验证候选前打开帧，拒绝全部候选后 Present 直接返回，于是空队列轮换也计为替换。窗口槽轮转仅能证明协议调用，不能证明 GXM 已发布画面。
+
+样本未命中四种已审 GUI 变体。指向窗口的 `first=24` 样本和离屏的 `first=0` 样本均没有直接满足现有 GUI 判据。5256 与 5943 的 shader 和 IA 也不同于 GUI 2D，不能仅扩表或放宽 first 就交给现有 GUI shader。源纹理到目标的依赖、真实场景内容以及黑屏的完整原因仍待确认。统计依据见 `draw-origin-review-v1/stdout.bin`。
+
+
+未证／未找到：各 pass 源纹理（texid 448/512/576/640/704/896/1088）↔ guest 纹理对象↔部署资源的映射；`c[3][0]`／`c[4][0]`／`c[1][*]` 的活值与具名；`aw0=0x2e` 的格式含义；TEX/TEXS 的写掩码位域与裸 TEX 操作数（`spk_sass.py` 只打印至多 2 个目标寄存器、不打印第二 UV 源，故 `R5` 这类通道**只能由 TEXS 写出**，经验规则"3 个颜色通道落 dest/dest+1/dest2"在 6/6 程序吻合但属推断）；PS 块内 EXIT 之后约 2.4 KB 未 dump。
+
+证据：`build/native-title-v243/evidence/spk-program-5256-audit-v1/`（`data-pack.txt` 八个程序记录逐字段对比、`family-census.txt` 13 成员的 desc/ID/sha、`prog-5256-desc-id.txt` 含 3688／2952 的变体表反验、`prog-5256.txt`／`prog-2952.txt` SASS）。读法由 `tools/mhxx/inspect_title_spk.py` 与 `tools/mhxx/spk_sass.py` 的既有实现交叉印证（`PROGRAM_SIZE=0x48`、`program_offset = META + 0x4028`）。
+
 证据：`build/native-title-v243/evidence/{title-spk-original-key-path,title-mfx-table-original-init,title-spk-key-table-census-v2,title-spk-inspector-verify-v1,title-gui-original-ia-binding,title-spk-textured-key-candidates-v2-ia,title-spk-textured-verified-keys,title-spk-real-gui-opcodes,title-spk-program-buffer-reloc,title-spk-gui-uniform-identity-v3,title-gui-coord-cbuffer-writer,title-spk-gui-formula-signs,title-spk-sass-regress-v1,title-spk-glyph-programs-v1,title-spk-glyph-cb-identity-v1,title-spk-cb-identity-tool-verify-v1,title-glyph-cb-parent-spot-v1,title-glyph-cb-original-writer-v5,title-glyph-cb-writers-tool-verify-v1,title-glyph-batch-producers-v2,title-glyph-batch-producers-tool-verify-v1}/`。首个 census 把 bucket 0 误作空，少找到一个 key；第一轮 TGUI key 少了 IAGUI，未命中；uniform 表首轮把所有 ordinal 当成连续、第二轮漏设 Python 路径；原失败记录保留。

@@ -1,5 +1,7 @@
 # 离线资源转换（原版 romfs → Vita 直接文件）
 
+> 本页保留早期转换工具的范围。v320 运行资源请按[游戏资产提取](game-assets.md)生成 v297 基础包和 v319 覆盖包。
+
 原版 romfs 只作开发机离线脚本输入。`tools/mhxx/vita_assets.py`（515 行，SHA-256 `33f2cfe9…`）
 读取**已解包目录**，生成端上直接读取的转换文件；不读取 NCA／`ROMFS.bin` 镜像，不挂载 RomFS，
 不写 `--romfs`。PSV 不读取、不挂载、也不构造虚拟 RomFS 镜像；端上只直接读转换后的文件。

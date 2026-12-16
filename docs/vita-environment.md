@@ -1,5 +1,7 @@
 # Vita 开发环境
 
+> 本页保留旧环境调查。v320 使用 [开发环境与构建](build-vita.md)，其中包含本机参考库版本、头文件覆盖和打包命令。
+
 ## 工具与边界
 
 - VitaSDK：`/usr/local/vitasdk`（`arm-vita-eabi-gcc`、`arm-vita-eabi-ar`、`vita-elf-create`、

@@ -83,3 +83,11 @@ BGM 与 SE 是两条独立链，都落到 audren voice，**不经 `audout:u`**�
 上述都是静态事实与缺口清单，不是“已能出声”；任何一项未闭合前不得声称标题 BGM 或菜单音效可用。
 
 `title-rev4-font-archive-v1`、`title-rev4-font-production-link-v1`、`title-rev4-font-scene64-link-v1`、`title-rev4-font-link-inspect-v1`：432 个 ARM 对象，生产和 Scene64 ELF 均完成链接、无强未定义符号，生产服务表包含 `audren:u`，Scene64 ELF 字节未变。这只验证接入与链接。原 bank/request 仍待接入；pool 的字段布局与恒等映射已静态证死并已加记录校验（见上一节），但运行期 state 序列、IAudioDevice 部分命令、两 MAIN port 并存、实机首帧 Update/事件、音质和时序仍未验。原写端证据：`build/native-title-v243/evidence/{title-audren-sdk-pool-and-splitter-capacity,title-audren-sdk-splitter-input-actual,title-audren-rev4-update-writers-v1,title-audren-rev4-proxy-record-v1,title-audren-rev4-buffer-order-v1}/`。
+
+## REV4 分流器未绑定目标
+
+SDK 的 f_25a5d1c 清除目标时将对象 +0x0c 设为 0x7fffffff。f_25a5d4c 把这个字段写入 0x70 字节的 SNDD 记录 +0x68，把对象 +0x70 的启用位写到记录 +0x6c。v275 的 Vita3K 更新缓冲区中，首轮遗留的 921 条 SNDD 记录均为这个编号且未启用。它们已在当前更新的有效长度之外，只用于核对先前写入的字段格式。
+
+Vita 端校验和应用路由时统一把这个值映射到内部的 -1，保留编号范围、启用位和音量检查。和基准 renderer_tick 一样，系统事件在 Start 前也按渲染周期触发，停止状态不消费样本。上述记录没有验证实机听感。
+
+Vita3K 的开场影片请求中，活跃声源记录 +0x58 的直连混音目标也为 0x7fffffff，+0x5c 的分流器编号为 0。该记录包含双声道 48 kHz PCM 和四个 0x9000 字节的波形缓冲区。校验、首次加载和后续更新均需保留分流器编号并将直连目标解析为未绑定。证据见 \`build/native-title-v243/evidence/player-v275-rev4-cg-v1/in.bin\` 中有效的 0x23a80 字节。

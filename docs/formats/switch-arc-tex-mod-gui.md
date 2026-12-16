@@ -500,7 +500,8 @@ raw `0x0..0x23` 是 MOD0 头）。
 `03_title/menu.gui` 的 5 个 `cGUIObjMessage` 节点带完整文本样式属性，但**没有** `Text` / `MessageId` /
 `MessageIndex` ⇒ 字符串由**运行期**设置（`MessageId`+`MessageIndex` 才是 GMD 绑定，本屏未用）。
 `title_flow.gui` 连文本节点都没有（4 Root + 4 Polygon + 4 Texture）。
-⇒ **把 GMD 文案接进标题菜单属于新增 UI，不是还原**；还原路径是等客户机跑起来后由原版代码自己设文案。
+这里没有 **静态** GMD 绑定，不代表原版不读取 GMD：主菜单帮助栏由原版代码在运行期选择消息（见 §14）。
+直接把 GMD 字符串拼到离线 quad 包不是还原；应保留原版选文案、字形排版和选择逻辑。
 字形来自预烘焙图集 + 每码位表 `fre/GUI/02_common/font/font_festa.gfd`，实测
 `429,662 = 102 + 21,478 × 20` 字节（表头 + 记录数闭合）。
 
@@ -522,3 +523,23 @@ payload=2,097,152B @160`），而差异 **58,100 字节全部落在 payload 区�
 2. `cGUIObjTextureSet` 的尺寸来源（其 `Texture` 值 32/7/12 是描述符 id，**不在**已定位的 5 条描述符内）。
 3. 根原点的运行期来源（候选：标题画面代码 / `cGUIInstAnimation`）。
 4. 父链变换的算式与代码区间；`Reference*` 三个继承开关的语义（menu.gui 上全为"继承"，不产生分支）。
+
+## 14. 原版标题运行期接缝（MHGU 1.4.0，ARM32）
+
+以下表中的地址是 **main 的 guest 地址**，排查原 NSO 指令时减 `0x200000`。它们是静态证据，不是 PSV 到达记录。
+
+| 接缝 | 证据与使用边界 |
+| --- | --- |
+| 标题控制 | 原版标题对象 `0x87b544` 读 `this+4` 的低字节，进入 32 状态分派（含厂牌、片头、主菜单）。`0x87d704–0x87d70c` 以 `this+0x600`、count 5 调 `0x74edec`；`0x87d820` 调原光标 update `0x74ee98`。基准 [title-menu.md](../../references/MHGURecomp/docs/research/title-menu.md) 另有主菜单状态 `0x11`、运行期帮助文案及按键观察。`menu.gui` 的上层标题板不等于五项主菜单，不能以 quad 数量定义菜单。 |
+| 类注册 | `0xc56bf0` 使用 `LDR literal` 后的 `ADD r1,pc,r0`，得到 `cGUIObject`；紧跟 `BL 0x9aedcc`。`0xc56db4` 同法得到 `cGUIObjTexture`；`0xd81350` 得到 `rGUI`。§12/§13 的绝对值无命中不排除这类 PC 相对引用。 |
+| `rGUI::Load` | 构造 `0xd7f1d4` 安装实例 vptr `0x1994c9c`（由 GOT 解出）；slot `+0x2c` 为 `0xd7f380`。从原 stream 的 vptr `+0x4c` 取长度、`+0x34` 读进对象自有 `this+0x64`，检查 `GUI\0`、`0x00022715`，再调 `+0x40` 解析。不重建 GUI 对象。 |
+| `rGUIMessage::Load` | 构造 `0xd83750` 安装实例 vptr `0x1994df4`；slot `+0x2c` 为 `0xd839a8`，经原 stream 读取 `GMD\0`、`0x00010302` 等 CPU 数据。维持原消息选择逻辑。 |
+| `rTexture::Load` | 构造 `0xd512f8` 安装实例 vptr `0x19936dc`；**实际** slot `+0x2c` 为 `0xd51464`，读 `TEX\0`。早期资料将旁邻 DTI 表后面的 `0xd520f8`（检查 `DPPH`）误作 `rTexture::Load`；按构造函数写入的实例 vptr 复核，不沿用该归属。 |
+| 原版绘制 | `cGUIObjTexture` 的类注册可追到 `0xc4f550` 构造；其 vptr `0x198fcc8` 的 slot `+0x3c` 指向 `0xc4fc9c`。后者从实时实例取资源和状态，走 `0xc4feb4`／`0xc50290`，`0xc50234` 向引擎绘制上下文提交四顶点。布局、UV、纹理身份、blend/裁剪与帧边界须追到同一批次后交给原生 GXM；该点不是已接好的渲染器。`0xc3f8c4` 是已知的**字形**写出函数，不代表整张标题画面，不用纯色冒充纹理或字形。 |
+
+**离线 CPU 成员**：`native_cpu_resources.py` 严格 inflate，再检查上述 GUI/GMD magic、版本与最小头
+（GUI `0x130`、GMD `40` 字节）；原 80 字节 ARC 表条目仍是 MRSC v1 的 key，kind 3/4 分别是
+`rGUI` `0x22948394` / `rGUIMessage` `0x242bb29a`，上限均 16 MiB。成员原字节不变，仍交给原版解析器。
+`warning_eng.arc` = 1 GUI + 1 GMD + 4 TEX；`title_eng.arc` = 10 GUI + 12 GMD + 19 TEX。
+目前只出 24 条 GUI/GMD CPU 记录（23 个唯一 payload）；两份索引保持 inactive，不能以解析器存在声称标题可用。
+TEX 仍须离线转换并绑定到原版纹理身份，使用原生 `sceGxmTextureInitSwizzled`；不将原 Tegra 像素冒充 GXM 数据。
