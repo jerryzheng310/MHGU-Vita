@@ -13,29 +13,38 @@ Archive layout (extract at the ux0 root, i.e. below ``ux0:/data/mhxx/data``):
     native/cpu/catalog.mrsc              MRSC v1 store catalog, byte-identical
     native/cpu/members/<sha>.cpu         every unique payload referenced by it
     native/cpu/nativeNX/sa/NX/root.arc   the active 92-byte CPU index only
+    native/cpu/nativeNX/arc/ui/equipMsgData.arc   1372-byte index, 17 GMD rows
     native/cpu/nativeNX/serial.srt       original direct-read bytes
+    native/cpu/nativeNX/system/texture/  six pinned loose TEX files
     native/cpu/nativeNX/system/app_shader/AppShaderPackage.mfx
                                          original direct-read bytes
     native/cpu/nativeNX/eng/arc/warning_eng.arc
     native/cpu/nativeNX/eng/arc/title_eng.arc
+    native/cpu/nativeNX/eng/arc/resident_eng.arc
+    native/cpu/nativeNX/eng/GUI/99_texture/HD_load04_BM_NOMIP.tex
+    native/cpu/nativeNX/ger/GUI/02_common_font/font_festa.gfd
+    native/cpu/nativeNX/eng/GUI/02_common_font/{font_festa.gfd,boss_demo.gfd,button_festa_00_ID.tex}
                                          original ARC bytes, index inactive
     native/cpu/nativeNX/loc/arc/title.arc
                                          original ARC bytes, whole-container read
     native/cpu/nativeNX/loc/arc/resident.arc
                                          original ARC bytes, 197-member container
                                          read by the original loaders
+    native/cpu/nativeNX/sound/wave_vib_comNX.vibpl
     native/cpu/nativeNX/sound/bgm/title/bgm_title.stqr
-    native/cpu/nativeNX/sound/bgm/title/wav/bgm_title.opus
-    native/cpu/nativeNX/sound/bgm/title/wav/bgm_download.opus
+    native/cpu/nativeNX/sound/bgm/title_wav/bgm_title.opus
+    native/cpu/nativeNX/sound/bgm/title_wav/bgm_download.opus
                                          original title audio bytes, pinned
     native/title/<sha256(key)>.ttx       title TTX store (--title-textures)
-    native/media/catalog.bin             MVMC v1 movie catalog, byte-identical
-    native/media/clips/<key-sha>/...     movie00 clip.idx/video.h264/audio.aac
+    native/media/catalog.bin             MVMC v1, one or two validated records
+    native/media/clips/<key-sha>/...     clip.idx/video.h264/audio.aac per key
+    native/cpu/nativeNX/movie/*.mp4      optional pinned fast-start remuxes
     boot-resource.json                   explicit NOT_READY package statement
 
 Every packed ARC carries a deployment route that is declared by its path, not
 read off the CPU manifest ``active`` flag:
 
+    nativeNX/arc/ui/equipMsgData.arc host_index        the 1372-byte host index
     nativeNX/sa/NX/root.arc        host_index          the 92-byte host index
     nativeNX/eng/arc/*.arc         verbatim_container  original container bytes
     nativeNX/loc/arc/title.arc     verbatim_container  original container bytes
@@ -61,21 +70,19 @@ the two title/battle-download Opus streams it references; no audio is decoded,
 staged as WAV, or claimed to play.  With
 ``--title-textures`` the finished TTX files of ``stage_title_textures.py`` are
 packed under ``native/title/`` (device root ``ux0:/data/mhxx/data/native/title``)
-after re-deriving the TEX key census from the same two title ARCs.  No
-rendering, GPU texture conversion, decoded or staged audio, movie decoder, MP4,
+after re-deriving the TEX key census from the three English ARCs.  No
+rendering, GPU texture conversion, decoded or staged audio, movie decoder, original MP4,
 ROMFS image, VPK/ELF or legacy menu replacement is included.  The produced
 manifest says ``status: NOT_READY`` and ``playable: false``.
 
 The packer uses the generation manifest as the top-level NSO contract, the CPU
 manifest + MRSC rows as the CPU member contract, the media manifest + MVMC
 records as the clip contract, and the title ARC TEX table as the texture-key
-census contract, which is the exact union of the 23 title ARC TEX keys and the
-four single-level resident ARC TEX keys (the ten multi-level resident font atlas
-pages stay on the original ARC path and must NOT appear as TTX files).  The nine
-original direct-read ROMFS files are the only ROMFS bytes taken without a
-manifest entry, and only at their fixed whitelist paths
-(the first five by their original magic, the four title audio files by exact
-size and SHA-256 because three of them carry no magic);
+census contract, which is the exact union of the 33 English ARC TEX keys and the
+fourteen resident ARC TEX keys. Font pages require both pinned MRSC streams
+and TTX v2 chains for the original CPU loader and the native GXM layer.
+The sixteen original direct-read files are restricted to fixed paths. The vibration
+table must match both its VBPL magic and its exact size and SHA-256.
 main.npdm is gated separately on the META header.
 
 Output policy: a fresh ``<out>.partial`` is written with ZIP members STORED and
@@ -100,8 +107,10 @@ from typing import NoReturn
 
 try:  # package form: python3 -m tools.mhxx.pack_v243_boot_resources
     from . import arc as arc_module
+    from . import native_cpu_resources as cpu_stage
 except ImportError:  # direct script form
     import arc as arc_module  # type: ignore[no-redef]
+    import native_cpu_resources as cpu_stage  # type: ignore[no-redef]
 
 EXIT_REFUSED = 90
 EXIT_FAILED = 91
@@ -144,6 +153,7 @@ CPU_PROFILES = {
     4: (0x242BB29A, 16 * 1024 * 1024, "GMD"),
     5: (0x2D462600, 1 * 1024 * 1024, "GFD"),
     6: (0x07F768AF, 1 * 1024 * 1024, "GII"),
+    cpu_stage.KIND_BOOT_STREAM: (None, cpu_stage.LMT_MAX_BYTES, "BOOT_STREAM"),
 }
 
 # Original ARC container header, as the ARC provider reads it (ARC\0/ARCS/ARCC
@@ -154,7 +164,8 @@ ARC_HEADER_BYTES = 12
 ARC_ENTRY_BYTES = 80
 ARC_SIZE_MASK = 0x1FFFFFFF
 TITLE_ARC_RELATIVES = ("nativeNX/eng/arc/warning_eng.arc",
-                       "nativeNX/eng/arc/title_eng.arc")
+                       "nativeNX/eng/arc/title_eng.arc",
+                       "nativeNX/eng/arc/resident_eng.arc")
 # The whole-container read for the original resident set: 197 members,
 # 15,895,979 original bytes.  It is packed verbatim like the other three ARCs.
 RESIDENT_ARC_RELATIVE = "nativeNX/loc/arc/resident.arc"
@@ -175,7 +186,43 @@ TITLE_AUDIO_STQR_RELATIVE = "nativeNX/sound/bgm/title/bgm_title.stqr"
 TITLE_AUDIO_BGM_TITLE_RELATIVE = "nativeNX/sound/bgm/title/wav/bgm_title.opus"
 TITLE_AUDIO_BGM_DOWNLOAD_RELATIVE = "nativeNX/sound/bgm/title/wav/bgm_download.opus"
 # Archive member name -> exact original bytes and SHA-256.
+VIBRATION_RELATIVE = "nativeNX/sound/wave_vib_comNX.vibpl"
+# The original boot loader opens these by path before resident.arc. They
+# have no ARC entry key. Never depend on files left by an earlier install.
+SYSTEM_TEXTURES = {
+    "nativeNX/system/texture/DefaultCube_CM.tex":
+        (49312, "d490132b8feed18373c0268f3a17a89b0e0581c29cd8ea928553af8289267639"),
+    "nativeNX/system/texture/NullBlack.tex":
+        (2084, "331a9ab71d390dcc9f7f179ad0e356758eeb272335fb5543eeb7c36e3c21b791"),
+    "nativeNX/system/texture/NullWhite.tex":
+        (2084, "5d1571ecdf74e976da2f74b93fc1f981e64667994c99af85d2fbd767e453b653"),
+    "nativeNX/system/texture/compare_NUKI_NOMIP.tex":
+        (32792, "6ca4874373aba7df7e4b83e378de58f103fb66d07b59a74ce61791d535bb7e7a"),
+    "nativeNX/system/texture/detail_sysfont_AM_NOMIP.tex":
+        (32792, "38fcea564b204f0e1f7f8c33e4d9c82eaf3d52ab55edb88ed583b093aa7b12fa"),
+    "nativeNX/system/texture/sysfont_AM_NOMIP.tex":
+        (16408, "080b9efd37d321d00d4901a9f7487871311dffee8c173397b9b9c4e150386eaf"),
+}
+# Paths used by the original GUI loaders but absent from the ARC entry sets.
+LOOSE_GUI_FILES = {
+    "nativeNX/eng/GUI/99_texture/HD_load04_BM_NOMIP.tex":
+        (262168, "1d964b6e6a735f0142c24f30c7665970ea74ac33b3087d779cc690def117739e"),
+    "nativeNX/ger/GUI/02_common/font/font_festa.gfd":
+        (429662, "3304b0719476ab319c07c09fde2b7cacc7c0425c051a4390f6792944d2a882ef"),
+    "nativeNX/eng/GUI/02_common/font/font_festa.gfd":
+        (429662, "3304b0719476ab319c07c09fde2b7cacc7c0425c051a4390f6792944d2a882ef"),
+    "nativeNX/eng/GUI/02_common/font/boss_demo.gfd":
+        (1313, "efdb8d0df1d8758ad9cbffaf48a7aa6ad8b4db6a6fc5ac5faf3edaeeea76dd44"),
+    "nativeNX/eng/GUI/02_common/font/button_festa_00_ID.tex":
+        (65560, "a95508f232e21a21bcf5a8b9568575cd10e97c822be18b1272b4f0a07583be99"),
+}
 DIRECT_READ_IDENTITY = {
+    **{"native/cpu/" + rel: identity for rel, identity in LOOSE_GUI_FILES.items()},
+    "native/cpu/nativeNX/eng/arc/resident_eng.arc":
+        (1847572, "b1ae36b1d17f18f80ade0c82cc29d6d4bab01c0153d37234055cbcf96fd7ab65"),
+    **{"native/cpu/" + rel: identity for rel, identity in SYSTEM_TEXTURES.items()},
+    "native/cpu/" + VIBRATION_RELATIVE:
+        (131100, "4642dddda4169ac427ac7630366998c2704e0029d6488a1f60ac03a7481c19cf"),
     "native/cpu/" + TITLE_AUDIO_ARC_RELATIVE:
         (2021385, "ab8acf08b9580fa21b8e96fe4d764c09313679eb8494b6b2e0489b8e01c115f5"),
     "native/cpu/" + TITLE_AUDIO_STQR_RELATIVE:
@@ -191,8 +238,19 @@ DIRECT_READ_IDENTITY = {
 }
 # The four title audio originals only; the resident container shares the pinned
 # direct-read mechanism but is not a title audio file.
+def asset_disk_name(name: str) -> str:
+    """Same three directory folds as join_mount_path in src/aot/runtime/fs.c."""
+    for directory in ("nativeNX/eng/GUI/02_common/font",
+                      "nativeNX/ger/GUI/02_common/font",
+                      "nativeNX/sound/bgm/title/wav"):
+        prefix = "native/cpu/" + directory + "/"
+        if name.startswith(prefix):
+            return "native/cpu/" + "_".join(directory.rsplit("/", 1)) + "/" + name[len(prefix):]
+    return name
+
+
 TITLE_AUDIO_ORIGINAL_PATHS = tuple(
-    "native/cpu/" + relative for relative in (
+    asset_disk_name("native/cpu/" + relative) for relative in (
         TITLE_AUDIO_ARC_RELATIVE, TITLE_AUDIO_STQR_RELATIVE,
         TITLE_AUDIO_BGM_TITLE_RELATIVE, TITLE_AUDIO_BGM_DOWNLOAD_RELATIVE))
 
@@ -202,16 +260,16 @@ TITLE_AUDIO_ORIGINAL_PATHS = tuple(
 # path through the original loader.
 ARC_ROUTE_HOST_INDEX = "host_index"
 ARC_ROUTE_VERBATIM = "verbatim_container"
+HOST_INDEX_COUNTS = {"nativeNX/sa/NX/root.arc": 1, "nativeNX/arc/ui/equipMsgData.arc": 17}
 ARC_ROUTES = {
-    "nativeNX/sa/NX/root.arc": ARC_ROUTE_HOST_INDEX,
-    TITLE_ARC_RELATIVES[0]: ARC_ROUTE_VERBATIM,
-    TITLE_ARC_RELATIVES[1]: ARC_ROUTE_VERBATIM,
+    **dict.fromkeys(HOST_INDEX_COUNTS, ARC_ROUTE_HOST_INDEX),
+    **dict.fromkeys(TITLE_ARC_RELATIVES, ARC_ROUTE_VERBATIM),
     TITLE_AUDIO_ARC_RELATIVE: ARC_ROUTE_VERBATIM,
     RESIDENT_ARC_RELATIVE: ARC_ROUTE_VERBATIM,
 }
 # Packed in this order; every one of them is gated by check_arc_header and read
 # through tools/mhxx/arc.py for the store-row consistency check.
-VERBATIM_ARC_RELATIVES = (TITLE_ARC_RELATIVES[0], TITLE_ARC_RELATIVES[1],
+VERBATIM_ARC_RELATIVES = (*TITLE_ARC_RELATIVES,
                           TITLE_AUDIO_ARC_RELATIVE, RESIDENT_ARC_RELATIVE)
 CPU_MEMBER_PREFIX = "native/cpu/members/"
 
@@ -232,14 +290,12 @@ TEX_TYPE_HASH = 0x241F5DEB
 TEX_MIPS_MASK = 0x1F
 TEX_MAX_MIPS = 15
 TEX_MAX_DIMENSION = 1 << 18
-TITLE_TEX_UNIQUE = 23
-TITLE_TEX_SINGLE = 20
+TITLE_TEX_UNIQUE = 33
+TITLE_TEX_SINGLE = 30
 TITLE_TEX_MULTI = TITLE_TEX_UNIQUE - TITLE_TEX_SINGLE
 # resident.arc contributes only its single-level TEX members to the TTX store.
 # The ten 11-level RGBA8 font atlas pages (GUI\02_common\font\font_festa_NN_HQ)
-# stay on the original ARC path: the original rTexture factory reads their
-# original Tegra span out of the verbatim container, and their page content is
-# written at runtime.  A TTX file for one of them is refused by the census gate.
+# use the original multi-level TEX bytes via MRSC. GXM sampling remains separate.
 RESIDENT_TEX_SINGLE = 4
 RESIDENT_TEX_MULTI = 10
 
@@ -250,6 +306,16 @@ MEDIA_CATALOG_DIR_BYTES = 96
 MEDIA_CATALOG_VERSION = 1
 MEDIA_CATALOG_COUNT = 1
 MEDIA_KEY = b"nativeNX/movie/movie00.mp4"
+INTRO_KEY = b"nativeNX/movie/movie06.mp4"
+# Only the two offline fast-start remuxes are suitable for the original
+# IFile calls. Pin the matching clip.idx + video + audio digest as well.
+BOOT_MOVIES = {
+    MEDIA_KEY: ("41ce35938829dc465a1a8ddc176875195b483ed3c9e2a5aed5c94da422bdea9f",
+                "bc98c88bbde7fa76ed86bd9874082b61b75f2977cfa2fc110b0169b0d29c31d3"),
+    INTRO_KEY: ("7cc9ca8887092165e5adf1c231bf0a9fa620a6fac6d3ac23ca130db2eaa2c275",
+                "8137170519f091570a1d5362d28ddc059d3f8e6ff1905cf37d7a129c56aaa330"),
+}
+MOVIE_PATHS = {"native/cpu/" + key.decode("ascii") for key in BOOT_MOVIES}
 MEDIA_FILE_NAMES = ("audio.aac", "clip.idx", "video.h264")
 MEDIA_COMBINED_ORDER = ("clip.idx", "video.h264", "audio.aac")
 MEDIA_DIR_RE = re.compile(r"clips/[0-9a-f]{64}\Z")
@@ -410,9 +476,14 @@ def check_arcname(arcname: str) -> None:
     if not arcname or "\0" in arcname or "\\" in arcname or arcname.startswith("/"):
         refuse(f"unsafe archive member name: {arcname!r}")
     parts = PurePosixPath(arcname).parts
+    # ux0:/data/mhxx/data contributes three names before the archive path.
+    if len(parts) + 3 > 10:
+        refuse(f"resource exceeds ten ux0 path components: {arcname}")
     if not parts or any(part in ("", ".", "..") for part in parts):
         refuse(f"unsafe archive member name: {arcname!r}")
     lowered = arcname.lower()
+    if arcname in MOVIE_PATHS:
+        return
     if lowered.endswith((".vpk", ".mp4", ".zip", ".elf", ".self", ".velf")):
         refuse(f"forbidden archive member type: {arcname}")
     if lowered == "romfs.bin" or lowered.startswith("romfs/"):
@@ -426,6 +497,10 @@ def check_arcname(arcname: str) -> None:
 def add_entry(entries: dict[str, dict], arcname: str, source: Path | None,
               size: int, sha256: str) -> None:
     check_arcname(arcname)
+    if arcname in MOVIE_PATHS:
+        key = arcname.removeprefix("native/cpu/").encode("ascii")
+        if sha256 != BOOT_MOVIES[key][0]:
+            refuse(f"{arcname} is not the pinned fast-start remux")
     if arcname in entries:
         refuse(f"duplicate archive member name: {arcname}")
     if isinstance(size, bool) or not isinstance(size, int) or size < 0:
@@ -481,7 +556,10 @@ def load_arc(game: Path, relative: str, label: str,
     info = regular_file(path, f"{label} {relative}")
     declared = check_arc_header(relative, path, info.st_size)
     try:
-        arc = arc_module.Arc(path)
+        # root.arc contains the SPK. Match the CPU converter's SPK limit
+        # only there, retaining the default cap on all other archives.
+        limit = CPU_PROFILES[2][1] if relative == "nativeNX/sa/NX/root.arc" else arc_module.MAX_MEMBER_SIZE
+        arc = arc_module.Arc(path, max_member_size=limit)
         entries = arc.entries
     except arc_module.ArcError as exc:
         refuse(f"{label} {relative} is not a readable ARC0 container: {exc}")
@@ -539,8 +617,8 @@ def title_texture_census(game: Path,
                          arcs: dict[str, arc_module.Arc] | None = None) -> dict[str, int]:
     """Unique title TEX keys as SHA-256(80-byte ARC key) -> source mip count.
 
-    Same basis as tools/mhxx/stage_title_textures.py: every member of the two
-    title ARCs is strict-inflated by tools/mhxx/arc.py and selected by its
+    Same basis as tools/mhxx/stage_title_textures.py: every member of the three
+    English ARCs is strict-inflated by tools/mhxx/arc.py and selected by its
     ``TEX\0`` payload magic, and the identity is the exact raw ARC entry key.
     ``arcs`` is the per-run parsed-ARC cache shared with the route check.
     """
@@ -561,25 +639,15 @@ def title_texture_census(game: Path,
 
 def resident_tex_census(game: Path,
                         arcs: dict[str, arc_module.Arc] | None = None) -> dict[str, int]:
-    """Single-level resident TEX keys as SHA-256(80-byte key) -> source mip count.
-
-    Only ``source_mips == 1`` members join the TTX store, on the same basis as
-    the title census (strict inflate, ``TEX\0`` payload magic, raw 80-byte key).
-    The multi-level members are counted and a changed count is refused, but they
-    are deliberately NOT part of the store: the original ``rTexture`` factory
-    reads their original Tegra span out of the verbatim container, and the ten
-    ``font_festa_NN_HQ`` pages are written at runtime.
-    """
+    """The four single-level keys plus all ten complete font chains."""
     cache = {} if arcs is None else arcs
     relative = RESIDENT_ARC_RELATIVE
     arc = load_arc(game, relative, "resident ARC", cache)
     members = tex_members(arc, relative, "resident ARC")
-    census = _tex_census(members, "resident ARC", 1)
-    multi = sum(1 for _key, mips in members if mips > 1)
-    if len(census) != RESIDENT_TEX_SINGLE or multi != RESIDENT_TEX_MULTI:
-        refuse(f"resident ARC TEX census is {len(census)} single-level and {multi} "
-               f"multi-level, expected {RESIDENT_TEX_SINGLE} single-level in the "
-               f"store and {RESIDENT_TEX_MULTI} multi-level on the original path")
+    census = _tex_census(members, "resident ARC", None)
+    if (len(census) != len(members) or
+            sorted(census.values()) != [1] * RESIDENT_TEX_SINGLE + [11] * RESIDENT_TEX_MULTI):
+        refuse("expected four resident single-level textures and ten 11-level pages")
     return census
 
 
@@ -672,7 +740,7 @@ def check_title_texture_shape(path: Path, fields: dict) -> None:
 
 def check_title_texture_chain(path: Path, fields: dict, payload_sha: str,
                               census: dict[str, int]) -> None:
-    """One TTX payload against the ARC census (title plus resident single-level)
+    """One TTX payload against the ARC census (title and resident)
     and its declared version."""
     name = path.name
     width, height, mips = fields["width"], fields["height"], fields["sourceMips"]
@@ -729,7 +797,7 @@ def add_title_textures(store: Path, census: dict[str, int],
         extra = sorted(names - expected)
         refuse(f"title texture store does not match the title/resident ARC TEX "
                f"census ({TITLE_TEX_UNIQUE} title keys + "
-               f"{RESIDENT_TEX_SINGLE} resident single-level keys): "
+               f"{len(resident_keys)} resident keys): "
                f"missing={missing[:3]} extra={extra[:3]}")
     versions = dict.fromkeys(TITLE_TEXTURE_VERSIONS, 0)
     single = multi = total_bytes = 0
@@ -761,19 +829,13 @@ def add_title_textures(store: Path, census: dict[str, int],
                    "titleArcKeys": TITLE_TEX_UNIQUE,
                    "titleArcSingleLevel": TITLE_TEX_SINGLE,
                    "titleArcMultiLevel": TITLE_TEX_MULTI,
-                   "residentSingleLevelKeys": len(resident_keys),
-                   "residentMultiLevelKeysExcluded": RESIDENT_TEX_MULTI,
+                   "residentSingleLevelKeys": RESIDENT_TEX_SINGLE,
+                   "residentMultiLevelKeys": RESIDENT_TEX_MULTI,
                    "storeSingleLevel": single,
                    "storeFullChain": multi},
         "active": False,
-        "note": ("TTX v1 stores level 0 of a single-level source and TTX v2 the "
-                 "complete square RGBA8 chain; the store is a preparation layer "
-                 "that the original loader probes by exact 80-byte key, and "
-                 "neither the title ARC indices nor a GPU load is active. The "
-                 f"{len(resident_keys)} resident keys are the single-level "
-                 f"resident ARC members only; the {RESIDENT_TEX_MULTI} "
-                 "multi-level font atlas pages stay on the original ARC path and "
-                 "a TTX file for one of them is refused here."),
+        "note": ("Single-level textures use TTX v1. Complete RGBA8 chains use TTX v2. "
+                 "The ten resident font pages also require original MRSC streams."),
     }
 
 
@@ -783,12 +845,11 @@ def route_of(relative: str) -> str:
 
 
 def check_verbatim_store_rows(game: Path, rows: dict[bytes, dict],
-                              entries: dict[str, dict], host_index: bytes | None,
+                              entries: dict[str, dict], host_indexes: dict[str, bytes],
                               arcs: dict[str, arc_module.Arc]) -> dict:
     """Route gate plus store-row consistency for the packed ARCs.
 
-    ``root.arc`` is the host index: its 92 bytes are the published index, and
-    every entry it declares must have a CPU store row.  The other packed ARCs are
+    Both index-only archives require one CPU row per original member.  The other packed ARCs are
     verbatim containers: their members are reached by the original loader reading
     the original container bytes, which is why ``"active": false`` in the CPU
     manifest only means "no host index is published" and is never read as "the
@@ -843,20 +904,32 @@ def check_verbatim_store_rows(game: Path, rows: dict[bytes, dict],
             "note": ("members are reached by the original loader from these "
                      "original container bytes; no host index is published"),
         })
-    host_rows = 0
-    host_key: bytes | None = None
-    if host_index is not None:
-        version, count = struct.unpack_from("<HH", host_index, 4)
-        if (len(host_index) != ARC_HEADER_BYTES + ARC_ENTRY_BYTES or
-                version != ARC_VERSION or count != 1):
-            refuse(f"host index declares {count} version-0x{version:04x} entries in "
-                   f"{len(host_index)} bytes; the host_index route needs exactly one")
-        host_key = host_index[ARC_HEADER_BYTES:]
-        if host_key not in rows:
-            host_name = host_key[:64].split(b"\0", 1)[0].decode("ascii", "replace")
-            refuse(f"the host index member {host_name} has no CPU store row")
-        host_rows = 1
-        reached.add(host_key)
+    index_info = {}
+    for relative, expected in HOST_INDEX_COUNTS.items():
+        index = host_indexes[relative]
+        arc = load_arc(game, relative, "host index", arcs)
+        if len(arc.entries) != expected:
+            refuse(f"{relative} needs {expected} entries")
+        for entry in arc.entries:
+            key = raw_arc_key(arc, entry)
+            row = rows.get(key)
+            if row is None:
+                refuse(f"{relative} member {entry.index} has no CPU row")
+            try:
+                data = arc.member_data(entry)
+            except arc_module.ArcError as exc:
+                refuse(f"{relative} member {entry.index} cannot inflate: {exc}")
+            digest = sha256_bytes(data)
+            member = entries.get(f"{CPU_MEMBER_PREFIX}{digest}.cpu")
+            if (digest != row["sha256"] or len(data) != row["bytes"] or not member or
+                    member["sha256"] != digest or member["bytes"] != len(data)):
+                refuse(f"{relative} member {entry.index} differs from staged CPU data")
+            reached.add(key)
+        index_info[relative] = {
+            "path": f"native/cpu/{relative}", "route": ARC_ROUTE_HOST_INDEX,
+            "indexBytes": len(index), "sha256": sha256_bytes(index),
+            "entriesDeclared": expected, "rows": expected, "everyIndexMemberHasRow": True,
+        }
     unaccounted = sorted((row["row"], row["name"]) for key, row in rows.items()
                          if key not in reached)
     if unaccounted:
@@ -864,12 +937,9 @@ def check_verbatim_store_rows(game: Path, rows: dict[bytes, dict],
                f"or the host index: {unaccounted[:3]}")
     return {
         "routes": {relative: route_of(relative) for relative in ARC_ROUTES},
-        "hostIndex": {"path": "native/cpu/nativeNX/sa/NX/root.arc",
-                      "route": ARC_ROUTE_HOST_INDEX,
-                      "indexBytes": None if host_index is None else len(host_index),
-                      "entriesDeclared": host_rows,
-                      "rows": host_rows,
-                      "everyIndexMemberHasRow": host_rows == 1},
+        "hostIndex": index_info["nativeNX/sa/NX/root.arc"],
+        "hostIndexes": index_info,
+        "hostRows": sum(item["rows"] for item in index_info.values()),
         "containers": containers,
         "rowsTotal": len(rows),
         "rowsInVerbatimContainers": sum(c["storeRows"] for c in containers),
@@ -881,8 +951,248 @@ def check_verbatim_store_rows(game: Path, rows: dict[bytes, dict],
     }
 
 
+def add_movie_store(entries: dict, media: Path, expected_key: bytes,
+                    intro: Path | None) -> tuple[dict, dict, bytes]:
+    """Check one single-clip producer, retaining its validated MVMC record."""
+    media_doc, media_raw, media_sha = read_json(media / "manifest.json", "media manifest")
+    if media_doc.get("schema") != "mhgu-vita-movie-catalog/1":
+        refuse("media manifest schema is not mhgu-vita-movie-catalog/1")
+    if media_doc.get("status") != "complete":
+        refuse("media manifest status is not complete")
+    if media_doc.get("scopeComplete") is not True:
+        refuse("media manifest scopeComplete is not true")
+    if media_doc.get("playable") is not False or media_doc.get("gameComplete") is not False:
+        refuse("media manifest is not the expected non-playable movie subset")
+    if get_int(media_doc, "clipCount", "media manifest") != MEDIA_CATALOG_COUNT:
+        refuse("media manifest clipCount is not 1")
+    media_catalog_doc = get_dict(media_doc, "catalog", "media manifest")
+    if get_str(media_catalog_doc, "file", "media manifest catalog") != "catalog.bin":
+        refuse("media manifest catalog.file is not catalog.bin")
+    media_catalog_path = media / "catalog.bin"
+    regular_file(media_catalog_path, "media catalog")
+    try:
+        media_catalog_raw = media_catalog_path.read_bytes()
+    except OSError as exc:
+        refuse(f"cannot read media catalog: {exc}")
+    media_catalog_size = len(media_catalog_raw)
+    media_catalog_sha = sha256_bytes(media_catalog_raw)
+    if media_catalog_size != get_int(media_catalog_doc, "bytes",
+                                     "media manifest catalog",
+                                     minimum=MEDIA_CATALOG_HEADER_BYTES):
+        refuse("media catalog size != media manifest bytes")
+    if media_catalog_sha != get_sha(media_catalog_doc, "sha256",
+                                    "media manifest catalog"):
+        refuse("media catalog SHA-256 != media manifest catalog.sha256")
+    if get_int(media_catalog_doc, "count", "media manifest catalog") != MEDIA_CATALOG_COUNT:
+        refuse("media catalog count is not 1")
+    if get_int(media_catalog_doc, "version", "media manifest catalog") != MEDIA_CATALOG_VERSION:
+        refuse("media catalog version is not 1")
+    if get_int(media_catalog_doc, "headerBytes", "media manifest catalog") != \
+            MEDIA_CATALOG_HEADER_BYTES:
+        refuse("media catalog headerBytes is not 16")
+    if get_int(media_catalog_doc, "recordBytes", "media manifest catalog") != \
+            MEDIA_CATALOG_RECORD_BYTES:
+        refuse("media catalog recordBytes is not 160")
+    if media_catalog_raw[:4] != b"MVMC":
+        refuse("media catalog does not start with MVMC")
+    if media_catalog_size != (MEDIA_CATALOG_HEADER_BYTES +
+                              MEDIA_CATALOG_RECORD_BYTES * MEDIA_CATALOG_COUNT):
+        refuse("media catalog size is not header + one record")
+    magic, version, header_bytes, count, record_bytes = struct.unpack_from(
+        "<4sHHII", media_catalog_raw, 0)
+    if (magic, version, header_bytes, count, record_bytes) != (
+            b"MVMC", MEDIA_CATALOG_VERSION, MEDIA_CATALOG_HEADER_BYTES,
+            MEDIA_CATALOG_COUNT, MEDIA_CATALOG_RECORD_BYTES):
+        refuse("media catalog header is not MVMC v1 / 16 / 1 / 160")
+    record = media_catalog_raw[MEDIA_CATALOG_HEADER_BYTES:
+                               MEDIA_CATALOG_HEADER_BYTES + MEDIA_CATALOG_RECORD_BYTES]
+    key = nul_field(record[:MEDIA_CATALOG_KEY_BYTES], "media catalog key")
+    directory_value = nul_field(
+        record[MEDIA_CATALOG_KEY_BYTES:
+               MEDIA_CATALOG_KEY_BYTES + MEDIA_CATALOG_DIR_BYTES],
+        "media catalog directory")
+    if key != expected_key:
+        refuse(f"media catalog key is {key!r}, expected {expected_key!r}")
+    expected_directory = b"clips/" + hashlib.sha256(key).hexdigest().encode("ascii")
+    if directory_value != expected_directory:
+        refuse("media catalog directory is not clips/<sha256(key)>")
+    if MEDIA_DIR_RE.fullmatch(directory_value.decode("ascii")) is None:
+        refuse("media catalog directory shape is not clips/<64 lower hex>")
+
+    clips = get_list(media_doc, "clips", "media manifest")
+    if len(clips) != MEDIA_CATALOG_COUNT:
+        refuse("media manifest must contain exactly one movie clip")
+    clip = clips[0]
+    if not isinstance(clip, dict):
+        refuse("media manifest clips[0] is not an object")
+    if get_str(clip, "resourceKey", "media manifest clip") != key.decode("ascii"):
+        refuse("media manifest clip resourceKey differs from catalog key")
+    if get_str(clip, "directory", "media manifest clip") != directory_value.decode("ascii"):
+        refuse("media manifest clip directory differs from catalog record")
+    files = get_list(clip, "files", "media manifest clip")
+    if len(files) != len(MEDIA_FILE_NAMES):
+        refuse("media manifest clip does not list exactly three native files")
+    file_by_name: dict[str, dict] = {}
+    for index, file_entry in enumerate(files):
+        if not isinstance(file_entry, dict):
+            refuse(f"media manifest clip.files[{index}] is not an object")
+        name = get_str(file_entry, "name", f"media manifest clip.files[{index}]")
+        if name in file_by_name:
+            refuse(f"media manifest repeats clip file {name}")
+        file_by_name[name] = file_entry
+    if set(file_by_name) != set(MEDIA_FILE_NAMES):
+        refuse(f"media clip files are {sorted(file_by_name)}, expected {MEDIA_FILE_NAMES}")
+
+    clip_dir = media / directory_value.decode("ascii")
+    directory(clip_dir, "media clip directory")
+    try:
+        with os.scandir(clip_dir) as listing:
+            actual_files = set()
+            for item in listing:
+                path = Path(item.path)
+                if path.is_symlink():
+                    refuse(f"media clip entry is a symlink: {path}")
+                if not item.is_file(follow_symlinks=False):
+                    refuse(f"media clip directory holds a non-regular entry: {path}")
+                actual_files.add(path.name)
+    except OSError as exc:
+        refuse(f"cannot scan media clip directory: {exc}")
+    if actual_files != set(MEDIA_FILE_NAMES):
+        refuse(f"media clip directory holds {sorted(actual_files)}, "
+               f"expected {sorted(MEDIA_FILE_NAMES)}")
+
+    clip_files_info = []
+    clip_copied_bytes = 0
+    for name in MEDIA_FILE_NAMES:
+        file_doc = file_by_name[name]
+        path = clip_dir / name
+        size, digest = sha256_file(path)
+        if size != get_int(file_doc, "bytes", f"media manifest clip file {name}",
+                           minimum=0):
+            refuse(f"media clip file {name} size {size} != manifest bytes")
+        if digest != get_sha(file_doc, "sha256", f"media manifest clip file {name}"):
+            refuse(f"media clip file {name} SHA-256 != manifest sha256")
+        arcname = f"native/media/{directory_value.decode('ascii')}/{name}"
+        add_entry(entries, arcname, path, size, digest)
+        clip_files_info.append({"path": arcname, "name": name,
+                                "bytes": size, "sha256": digest})
+        clip_copied_bytes += size
+    if "copiedBytes" in clip and get_int(clip, "copiedBytes",
+                                         "media manifest clip") != clip_copied_bytes:
+        refuse("media manifest clip copiedBytes != sum of clip files")
+    if "copiedBytes" in media_doc and get_int(media_doc, "copiedBytes",
+                                              "media manifest") != clip_copied_bytes:
+        refuse("media manifest copiedBytes != sum of clip files")
+    combined = hashlib.sha256()
+    for name in MEDIA_COMBINED_ORDER:
+        try:
+            with (clip_dir / name).open("rb") as stream:
+                while True:
+                    block = stream.read(CHUNK)
+                    if not block:
+                        break
+                    combined.update(block)
+        except OSError as exc:
+            refuse(f"cannot read media clip file {name}: {exc}")
+    if "dataSha256" in media_doc and get_sha(
+            media_doc, "dataSha256", "media manifest") != combined.hexdigest():
+        refuse("media manifest dataSha256 != concatenated clip files")
+    for name in ("indexSha256", "videoSha256", "audioSha256"):
+        if name in clip:
+            expected_name = {"indexSha256": "clip.idx",
+                             "videoSha256": "video.h264",
+                             "audioSha256": "audio.aac"}[name]
+            if get_sha(clip, name, "media manifest clip") != \
+                    file_by_name[expected_name].get("sha256"):
+                refuse(f"media manifest clip {name} differs from {expected_name}")
+    info = {"resourceKey": key.decode("ascii"),
+            "directory": f"native/media/{directory_value.decode('ascii')}",
+            "files": clip_files_info}
+    if intro is not None:
+        if combined.hexdigest() != BOOT_MOVIES[key][1]:
+            refuse(f"wrong packet store for {key!r}")
+        wrapper = intro / info["resourceKey"]
+        regular_file(wrapper, "boot movie fast-start remux")
+        size, digest = sha256_file(wrapper)
+        path = "native/cpu/" + info["resourceKey"]
+        add_entry(entries, path, wrapper, size, digest)
+        info["fileSystem"] = {"path": path, "bytes": size, "sha256": digest}
+    return info, {"path": display_path(media / "manifest.json"),
+                  "bytes": len(media_raw), "sha256": media_sha}, record
+
+
+def add_player_models(game: Path, entries: dict, existing_keys: dict) -> dict:
+    """Offline ARC header routes and original ABI streams, not GPU models."""
+    base = game / "romfs/nativeNX/arc/player"
+    paths = sorted(p for sex in ("m", "f") for pattern in ("*.arc", "001/*.arc", "060/*.arc")
+                   for p in (base / "com" / sex).glob(pattern))
+    paths += [base / name for name in ("com/com.arc", "lobby/com.arc", "lobby/make.arc")]
+    signatures = {0x241F5DEB: b"TEX\0", 0x2749C8A8: b"MRL\0", 0x58A15856: b"MOD\0",
+                  0x535D969F: b"CTC\0", 0x0026E7FF: b"CCL\0", 0x66C89ED2: b"XFS\0"}
+    signatures.update({
+        0x233A2C4D: b"\0\0\0@", 0x10EBE843: b"MSS\0", 0x496F8F22: b"FUP\0",
+        0x1EB12C38: b"XFS\0", 0x4AA69872: b"XFS\0", 0x4541367C: b"XFS\0",
+        0x4E397417: b"EAN\0", 0x6D5AE854: b"EFL\0", 0x254309C9: b"PSL\0",
+        0x5A525C16: b"PEL\0", 0x76820D81: b"LMT\0",
+    })
+    rows, payloads = {}, set()
+    source_hash = hashlib.sha256()
+
+    def add_bytes(name: str, raw: bytes) -> None:
+        add_entry(entries, name, None, len(raw), sha256_bytes(raw))
+        entries[name]["inline"] = raw
+
+    paths.append(base.parent / "weapon/w01/134.arc")
+    paths.append(base.parent / "weapon/w01/g00.arc")
+    if len(paths) != 117:
+        refuse("unexpected player archive count")
+    for path in paths:
+        relative = path.relative_to(base.parent).as_posix()
+        regular_file(path, relative)
+        try:
+            arc = arc_module.Arc(path, max_member_size=cpu_stage.LMT_MAX_BYTES)
+            source_hash.update(relative.encode("ascii") + b"\0" + hashlib.sha256(arc.data).digest())
+            count = check_arc_header(relative, path, len(arc.data))
+            if count != len(arc.entries):
+                refuse(f"{relative}: inconsistent player index")
+            disk = (relative.replace("player/com/", "player/", 1)
+                    if relative.startswith("player/com/") else "nativeNX/arc/" + relative)
+            add_bytes("native/cpu/" + disk, arc.data[:12 + 80 * count])
+            for item in arc.entries:
+                key = raw_arc_key(arc, item)
+                data = arc.member_data(item)
+                if (key in existing_keys or len(data) != item.declared_size or
+                        not data or signatures.get(item.type_hash) != data[:4]):
+                    refuse(f"{relative}: unsupported player key or content at {item.index}")
+                digest = hashlib.sha256(data).digest()
+                kind = (cpu_stage.KIND_LMT_CPU_ORIGINAL_ABI if item.type_hash == 0x76820D81
+                        else cpu_stage.KIND_BOOT_STREAM)
+                row = key + digest + struct.pack("<QII", len(data), kind, 0)
+                if rows.setdefault(key, row) != row:
+                    refuse(f"{relative}: conflicting player row")
+                name = f"{CPU_MEMBER_PREFIX}{digest.hex()}.cpu"
+                if name not in entries:
+                    add_bytes(name, data)
+                elif entries[name]["sha256"] != digest.hex() or entries[name]["bytes"] != len(data):
+                    refuse(f"{relative}: conflicting player payload")
+                payloads.add(name)
+        except (arc_module.ArcError, OSError) as exc:
+            refuse(f"{relative}: player archive error: {exc}")
+    body = b"".join(sorted(rows.values()))
+    if (source_hash.hexdigest() != "1fa59bc3b3fb25fac78b0baa7bc3edab25175a2cd4b3737985adb69fba59f71e"
+            or sha256_bytes(body) != "fe8609414915ad25161e814a04ade60fa2b78ce37b6618f1862ddcdc2511fd56"):
+        refuse("player archives or MRSC rows differ from the pinned selection")
+    catalog = struct.pack("<4sHHII", b"MRSC", 1, 128, len(rows), 1) + body
+    name = "native/cpu/player.mrsc"
+    add_bytes(name, catalog)
+    return {"path": name, "sha256": sha256_bytes(catalog), "rows": len(rows),
+            "archives": len(paths), "sourceSetSha256": source_hash.hexdigest(),
+            "uniqueMembers": len(payloads), "gpuReady": False}
+
+
 def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
-               title_textures: Path | None = None) -> dict:
+               title_textures: Path | None = None, intro: Path | None = None,
+               title_player: bool = False) -> dict:
     directory(game, "game root")
     directory(cpu, "CPU root")
     directory(media, "media root")
@@ -1005,6 +1315,9 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
     if rows_declared != expected_rows:
         refuse(f"CPU catalog header count {rows_declared} != manifest count {expected_rows}")
 
+    if cpu_stage.boot_stream_rows_sha256(catalog_raw) != cpu_stage.BOOT_STREAM_ROWS_SHA256:
+        refuse("missing or changed boot streams, stage the CPU catalog with --boot-streams")
+
     payloads: dict[str, dict] = {}
     rows_by_key: dict[bytes, dict] = {}
     previous_key: bytes | None = None
@@ -1028,7 +1341,7 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
         if native_bytes == 0 or native_bytes > max_bytes:
             refuse(f"CPU catalog row {index} nativeBytes {native_bytes} is outside "
                    f"the {kind_name} range")
-        if type_hash != expected_type_hash:
+        if expected_type_hash is not None and type_hash != expected_type_hash:
             refuse(f"CPU catalog row {index} type hash 0x{type_hash:08x} != "
                    f"0x{expected_type_hash:08x} for {kind_name}")
         if (size_flags & CPU_SIZE_MASK) != native_bytes:
@@ -1112,42 +1425,34 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
             refuse(f"CPU manifest repeats archive {rel}")
         archive_by_rel[rel] = archive
     root_rel = "nativeNX/sa/NX/root.arc"
-    root_arc = archive_by_rel.get(root_rel)
-    if root_arc is None:
-        refuse(f"CPU manifest has no {root_rel}")
-    active_archives = [rel for rel, item in archive_by_rel.items()
-                       if item.get("active") is True]
-    if active_archives != [root_rel]:
-        refuse(f"CPU manifest active archives are {active_archives}, expected only "
-               f"{root_rel}")
-    if root_arc.get("cpuConversionUnitComplete") is not True:
-        refuse("root.arc CPU conversion unit is not marked complete")
-    active_index = get_dict(root_arc, "activeIndex", "CPU manifest root.arc")
-    if get_str(active_index, "path", "CPU active index") != root_rel:
-        refuse("CPU active index path is not root.arc")
-    if get_int(active_index, "bytes", "CPU active index") != 92:
-        refuse("CPU active index is not 92 bytes")
-    if active_index.get("indexOnly") is not True:
-        refuse("CPU active index is not marked indexOnly")
-    if active_index.get("metadataOnly") is not True:
-        refuse("CPU active index is not marked metadataOnly")
-    root_index_sha = get_sha(active_index, "sha256", "CPU active index")
-    root_index_path = cpu / root_rel
-    root_index_info = regular_file(root_index_path, "CPU root.arc index")
-    if root_index_info.st_size != 92:
-        refuse(f"CPU root.arc index is {root_index_info.st_size} bytes, expected 92")
-    try:
-        root_index = root_index_path.read_bytes()
-    except OSError as exc:
-        refuse(f"cannot read CPU root.arc index: {exc}")
-    if sha256_bytes(root_index) != root_index_sha:
-        refuse("CPU root.arc index SHA-256 != manifest activeIndex.sha256")
-    original_root_path = game / "romfs" / root_rel
-    original_prefix = read_prefix(original_root_path, 92)
-    if original_prefix != root_index:
-        refuse("CPU root.arc index differs from the original ROMFS first 92 bytes")
-    add_entry(entries, f"native/cpu/{root_rel}", root_index_path,
-              len(root_index), root_index_sha)
+    active_archives = {rel for rel, item in archive_by_rel.items() if item.get("active") is True}
+    if active_archives != set(HOST_INDEX_COUNTS):
+        refuse(f"unexpected active CPU indexes: {sorted(active_archives)}")
+    host_indexes = {}
+    for relative, count in HOST_INDEX_COUNTS.items():
+        record = archive_by_rel[relative]
+        meta = get_dict(record, "activeIndex", relative)
+        size = ARC_HEADER_BYTES + count * ARC_ENTRY_BYTES
+        if (record.get("cpuConversionUnitComplete") is not True or
+                meta.get("indexOnly") is not True or meta.get("metadataOnly") is not True or
+                meta.get("path") != relative or meta.get("entryCount") != count or
+                meta.get("bytes") != size or meta.get("payloadBytes") != 0):
+            refuse(f"{relative} needs a complete {size}-byte metadata index")
+        path = cpu / relative
+        if regular_file(path, relative).st_size != size:
+            refuse(f"{relative} index size differs from the manifest")
+        raw = path.read_bytes()
+        digest = get_sha(meta, "sha256", relative)
+        source = game / "romfs" / relative
+        if relative == "nativeNX/arc/ui/equipMsgData.arc" and sha256_file(source) != (
+                481324, "d8bc44fbfdfe5f912ff276959382141b011cc0da1380846e167444372b894850"):
+            refuse("unexpected equipment message archive")
+        if sha256_bytes(raw) != digest or raw != read_prefix(source, size):
+            refuse(f"{relative} index differs from manifest or original header")
+        host_indexes[relative] = raw
+        add_entry(entries, f"native/cpu/{relative}", path, len(raw), digest)
+    root_index = host_indexes[root_rel]
+    root_index_sha = sha256_bytes(root_index)
 
     # Per-ARC record: the route is declared by the path, the manifest only tells
     # whether a host index is published.  "active": false therefore never reads as
@@ -1183,14 +1488,19 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
     # An empty magics tuple means the file has no original magic; its identity is
     # then carried entirely by DIRECT_READ_IDENTITY below.
     direct_files = (
+        *(("native/cpu/" + rel, "romfs/" + rel, (TEX_MAGIC,), False)
+          for rel in SYSTEM_TEXTURES),
+        ("native/cpu/" + VIBRATION_RELATIVE,
+         "romfs/" + VIBRATION_RELATIVE, (b"VBPL",), False),
         ("native/cpu/nativeNX/serial.srt",
          "romfs/nativeNX/serial.srt", (b"_CAPCOM_",), False),
         ("native/cpu/nativeNX/system/app_shader/AppShaderPackage.mfx",
          "romfs/nativeNX/system/app_shader/AppShaderPackage.mfx", (b"MFX\0",), False),
-        ("native/cpu/nativeNX/eng/arc/warning_eng.arc",
-         "romfs/nativeNX/eng/arc/warning_eng.arc", ARC_MAGICS, True),
-        ("native/cpu/nativeNX/eng/arc/title_eng.arc",
-         "romfs/nativeNX/eng/arc/title_eng.arc", ARC_MAGICS, True),
+        *(("native/cpu/" + rel, "romfs/" + rel, ARC_MAGICS, True)
+          for rel in TITLE_ARC_RELATIVES),
+        *(("native/cpu/" + rel, "romfs/" + rel,
+           (TEX_MAGIC,) if rel.endswith(".tex") else (b"GFD\0",), False)
+          for rel in LOOSE_GUI_FILES),
         ("native/cpu/" + TITLE_AUDIO_ARC_RELATIVE,
          "romfs/" + TITLE_AUDIO_ARC_RELATIVE, ARC_MAGICS, True),
         ("native/cpu/" + TITLE_AUDIO_STQR_RELATIVE,
@@ -1222,6 +1532,7 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
             if digest != pinned[1]:
                 refuse(f"{relative} SHA-256 {digest} is not the original "
                        f"{pinned[1]}")
+        arcname = asset_disk_name(arcname)
         add_entry(entries, arcname, source, size, digest)
         direct_info.append({
             "path": arcname,
@@ -1230,178 +1541,52 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
             "sha256": digest,
         })
 
-    # Route gate: root.arc is the host index, the four ARCs above are verbatim
+    # Route gate: two metadata-only indexes and five verbatim
     # containers, and every CPU store row of a deployed container must be deployed
     # too and equal its strictly-inflated member.
     arcs: dict[str, arc_module.Arc] = {}
     store_row_check = check_verbatim_store_rows(game, rows_by_key, entries,
-                                                root_index, arcs)
+                                                host_indexes, arcs)
 
     title_texture_info = None
     resident_tex_keys = frozenset()
     if title_textures is not None:
         census = title_texture_census(game, arcs)
-        resident_tex_keys = frozenset(resident_tex_census(game, arcs))
+        resident_census = resident_tex_census(game, arcs)
+        resident_tex_keys = frozenset(resident_census)
         clash = sorted(resident_tex_keys & set(census))
         if clash:
             refuse(f"resident ARC TEX key {clash[0]} is also a title ARC TEX key")
-        census.update(dict.fromkeys(resident_tex_keys, 1))
+        census.update(resident_census)
+        # Every loader request needs either a verified stream or single-level TTX.
+        for relative, route in ARC_ROUTES.items():
+            if route != ARC_ROUTE_VERBATIM:
+                continue
+            arc = arcs[relative]
+            for member in arc.entries:
+                key = raw_arc_key(arc, member)
+                if key not in rows_by_key and census.get(sha256_bytes(key)) != 1:
+                    refuse(f"{relative} member {member.index} has no MRSC or single-level TTX")
         title_texture_info = add_title_textures(title_textures, census, entries,
                                                 resident_tex_keys)
 
-    media_doc, media_raw, media_sha = read_json(media / "manifest.json", "media manifest")
-    if media_doc.get("schema") != "mhgu-vita-movie-catalog/1":
-        refuse("media manifest schema is not mhgu-vita-movie-catalog/1")
-    if media_doc.get("status") != "complete":
-        refuse("media manifest status is not complete")
-    if media_doc.get("scopeComplete") is not True:
-        refuse("media manifest scopeComplete is not true")
-    if media_doc.get("playable") is not False or media_doc.get("gameComplete") is not False:
-        refuse("media manifest is not the expected non-playable movie00 subset")
-    if get_int(media_doc, "clipCount", "media manifest") != MEDIA_CATALOG_COUNT:
-        refuse("media manifest clipCount is not 1")
-    media_catalog_doc = get_dict(media_doc, "catalog", "media manifest")
-    if get_str(media_catalog_doc, "file", "media manifest catalog") != "catalog.bin":
-        refuse("media manifest catalog.file is not catalog.bin")
-    media_catalog_path = media / "catalog.bin"
-    regular_file(media_catalog_path, "media catalog")
-    try:
-        media_catalog_raw = media_catalog_path.read_bytes()
-    except OSError as exc:
-        refuse(f"cannot read media catalog: {exc}")
-    media_catalog_size = len(media_catalog_raw)
-    media_catalog_sha = sha256_bytes(media_catalog_raw)
-    if media_catalog_size != get_int(media_catalog_doc, "bytes",
-                                     "media manifest catalog",
-                                     minimum=MEDIA_CATALOG_HEADER_BYTES):
-        refuse("media catalog size != media manifest bytes")
-    if media_catalog_sha != get_sha(media_catalog_doc, "sha256",
-                                    "media manifest catalog"):
-        refuse("media catalog SHA-256 != media manifest catalog.sha256")
-    if get_int(media_catalog_doc, "count", "media manifest catalog") != MEDIA_CATALOG_COUNT:
-        refuse("media catalog count is not 1")
-    if get_int(media_catalog_doc, "version", "media manifest catalog") != MEDIA_CATALOG_VERSION:
-        refuse("media catalog version is not 1")
-    if get_int(media_catalog_doc, "headerBytes", "media manifest catalog") != \
-            MEDIA_CATALOG_HEADER_BYTES:
-        refuse("media catalog headerBytes is not 16")
-    if get_int(media_catalog_doc, "recordBytes", "media manifest catalog") != \
-            MEDIA_CATALOG_RECORD_BYTES:
-        refuse("media catalog recordBytes is not 160")
-    if media_catalog_raw[:4] != b"MVMC":
-        refuse("media catalog does not start with MVMC")
-    if media_catalog_size != (MEDIA_CATALOG_HEADER_BYTES +
-                              MEDIA_CATALOG_RECORD_BYTES * MEDIA_CATALOG_COUNT):
-        refuse("media catalog size is not header + one record")
-    magic, version, header_bytes, count, record_bytes = struct.unpack_from(
-        "<4sHHII", media_catalog_raw, 0)
-    if (magic, version, header_bytes, count, record_bytes) != (
-            b"MVMC", MEDIA_CATALOG_VERSION, MEDIA_CATALOG_HEADER_BYTES,
-            MEDIA_CATALOG_COUNT, MEDIA_CATALOG_RECORD_BYTES):
-        refuse("media catalog header is not MVMC v1 / 16 / 1 / 160")
-    record = media_catalog_raw[MEDIA_CATALOG_HEADER_BYTES:
-                               MEDIA_CATALOG_HEADER_BYTES + MEDIA_CATALOG_RECORD_BYTES]
-    key = nul_field(record[:MEDIA_CATALOG_KEY_BYTES], "media catalog key")
-    directory_value = nul_field(
-        record[MEDIA_CATALOG_KEY_BYTES:
-               MEDIA_CATALOG_KEY_BYTES + MEDIA_CATALOG_DIR_BYTES],
-        "media catalog directory")
-    if key != MEDIA_KEY:
-        refuse(f"media catalog key is {key!r}, expected {MEDIA_KEY!r}")
-    expected_directory = b"clips/" + hashlib.sha256(key).hexdigest().encode("ascii")
-    if directory_value != expected_directory:
-        refuse("media catalog directory is not clips/<sha256(key)>")
-    if MEDIA_DIR_RE.fullmatch(directory_value.decode("ascii")) is None:
-        refuse("media catalog directory shape is not clips/<64 lower hex>")
-
-    clips = get_list(media_doc, "clips", "media manifest")
-    if len(clips) != MEDIA_CATALOG_COUNT:
-        refuse("media manifest must contain exactly one movie00 clip")
-    clip = clips[0]
-    if not isinstance(clip, dict):
-        refuse("media manifest clips[0] is not an object")
-    if get_str(clip, "resourceKey", "media manifest clip") != key.decode("ascii"):
-        refuse("media manifest clip resourceKey differs from catalog key")
-    if get_str(clip, "directory", "media manifest clip") != directory_value.decode("ascii"):
-        refuse("media manifest clip directory differs from catalog record")
-    files = get_list(clip, "files", "media manifest clip")
-    if len(files) != len(MEDIA_FILE_NAMES):
-        refuse("media manifest clip does not list exactly three native files")
-    file_by_name: dict[str, dict] = {}
-    for index, file_entry in enumerate(files):
-        if not isinstance(file_entry, dict):
-            refuse(f"media manifest clip.files[{index}] is not an object")
-        name = get_str(file_entry, "name", f"media manifest clip.files[{index}]")
-        if name in file_by_name:
-            refuse(f"media manifest repeats clip file {name}")
-        file_by_name[name] = file_entry
-    if set(file_by_name) != set(MEDIA_FILE_NAMES):
-        refuse(f"media clip files are {sorted(file_by_name)}, expected {MEDIA_FILE_NAMES}")
-
-    clip_dir = media / directory_value.decode("ascii")
-    directory(clip_dir, "media clip directory")
-    try:
-        with os.scandir(clip_dir) as listing:
-            actual_files = set()
-            for item in listing:
-                path = Path(item.path)
-                if path.is_symlink():
-                    refuse(f"media clip entry is a symlink: {path}")
-                if not item.is_file(follow_symlinks=False):
-                    refuse(f"media clip directory holds a non-regular entry: {path}")
-                actual_files.add(path.name)
-    except OSError as exc:
-        refuse(f"cannot scan media clip directory: {exc}")
-    if actual_files != set(MEDIA_FILE_NAMES):
-        refuse(f"media clip directory holds {sorted(actual_files)}, "
-               f"expected {sorted(MEDIA_FILE_NAMES)}")
-
-    clip_files_info = []
-    clip_copied_bytes = 0
-    for name in MEDIA_FILE_NAMES:
-        file_doc = file_by_name[name]
-        path = clip_dir / name
-        size, digest = sha256_file(path)
-        if size != get_int(file_doc, "bytes", f"media manifest clip file {name}",
-                           minimum=0):
-            refuse(f"media clip file {name} size {size} != manifest bytes")
-        if digest != get_sha(file_doc, "sha256", f"media manifest clip file {name}"):
-            refuse(f"media clip file {name} SHA-256 != manifest sha256")
-        arcname = f"native/media/{directory_value.decode('ascii')}/{name}"
-        add_entry(entries, arcname, path, size, digest)
-        clip_files_info.append({"path": arcname, "name": name,
-                                "bytes": size, "sha256": digest})
-        clip_copied_bytes += size
-    if "copiedBytes" in clip and get_int(clip, "copiedBytes",
-                                         "media manifest clip") != clip_copied_bytes:
-        refuse("media manifest clip copiedBytes != sum of clip files")
-    if "copiedBytes" in media_doc and get_int(media_doc, "copiedBytes",
-                                              "media manifest") != clip_copied_bytes:
-        refuse("media manifest copiedBytes != sum of clip files")
-    combined = hashlib.sha256()
-    for name in MEDIA_COMBINED_ORDER:
-        try:
-            with (clip_dir / name).open("rb") as stream:
-                while True:
-                    block = stream.read(CHUNK)
-                    if not block:
-                        break
-                    combined.update(block)
-        except OSError as exc:
-            refuse(f"cannot read media clip file {name}: {exc}")
-    if "dataSha256" in media_doc and get_sha(
-            media_doc, "dataSha256", "media manifest") != combined.hexdigest():
-        refuse("media manifest dataSha256 != concatenated clip files")
-    for name in ("indexSha256", "videoSha256", "audioSha256"):
-        if name in clip:
-            expected_name = {"indexSha256": "clip.idx",
-                             "videoSha256": "video.h264",
-                             "audioSha256": "audio.aac"}[name]
-            if get_sha(clip, name, "media manifest clip") != \
-                    file_by_name[expected_name].get("sha256"):
-                refuse(f"media manifest clip {name} differs from {expected_name}")
-    add_entry(entries, "native/media/catalog.bin", media_catalog_path,
-              media_catalog_size, media_catalog_sha)
+    player_catalog = add_player_models(game, entries, rows_by_key) if title_player else None
+    sources = [(media, MEDIA_KEY)]
+    if intro is not None:
+        sources.append((intro / "media", INTRO_KEY))
+    clips, manifests, records = [], {}, []
+    for root, movie_key in sources:
+        clip, provenance, record = add_movie_store(entries, root, movie_key, intro)
+        clips.append(clip)
+        manifests["media" if movie_key == MEDIA_KEY else "introMedia"] = provenance
+        records.append(record)
+    # Records have been checked against their keys in strict ascending order.
+    catalog = struct.pack("<4sHHII", b"MVMC", MEDIA_CATALOG_VERSION,
+                          MEDIA_CATALOG_HEADER_BYTES, len(records),
+                          MEDIA_CATALOG_RECORD_BYTES) + b"".join(records)
+    media_catalog_size, media_catalog_sha = len(catalog), sha256_bytes(catalog)
+    add_entry(entries, "native/media/catalog.bin", None, media_catalog_size, media_catalog_sha)
+    entries["native/media/catalog.bin"]["inline"] = catalog
 
     resource_bytes = sum(entry["bytes"] for entry in entries.values())
     member_count = len(entries) + 1  # boot-resource.json is added below
@@ -1409,10 +1594,12 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
         "ExeFS main, sdk and main.npdm as original bytes",
         (f"the CPU store: catalog.mrsc with {expected_rows} MRSC v1 rows over "
          f"{len(payloads)} unique payload members (kinds {sorted(row_kinds)}), "
-         "plus the active 92-byte nativeNX/sa/NX/root.arc index"),
-        ("four original direct-read ROMFS files as verbatim bytes: serial.srt, "
+         "plus metadata-only root.arc and equipMsgData.arc indexes"),
+        "the pinned VBPL vibration table and the complete MRSC boot stream set",
+        f"{len(SYSTEM_TEXTURES)} pinned standalone TEX files under nativeNX/system/texture",
+        ("original direct-read files as verbatim bytes: serial.srt, "
          "system/app_shader/AppShaderPackage.mfx, eng/arc/warning_eng.arc and "
-         "eng/arc/title_eng.arc"),
+         "eng/arc/title_eng.arc, eng/arc/resident_eng.arc and five loose GUI dependencies"),
         ("the title audio originals as verbatim bytes: the whole "
          "nativeNX/loc/arc/title.arc container (78 members = 70 ADPCM sources + 2 "
          "SBKR + 2 SRQR + 1 STQR + quest/otomo/script), the loose "
@@ -1426,8 +1613,8 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
             f"{title_texture_info['path']} "
             f"({title_texture_info['versions']['1']} v1 single-level, "
             f"{title_texture_info['versions']['2']} v2 complete RGBA8 chains), "
-            f"validated against the {TITLE_TEX_UNIQUE}-key TEX census of the two "
-            f"title ARCs plus the {len(resident_tex_keys)} single-level "
+            f"validated against the {TITLE_TEX_UNIQUE}-key TEX census of the three "
+            f"title ARCs plus the {len(resident_tex_keys)} "
             f"resident ARC keys")
     contains.append(
         "the original resident container as verbatim bytes: the whole "
@@ -1439,32 +1626,23 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
         f"{store_row_check['rowsInVerbatimContainers']} CPU store rows that belong "
         "to a deployed container were re-inflated from the packed container and "
         "equal their rows")
-    contains.append("the movie00 MVMC v1 catalog and its three native clip files")
+    if player_catalog:
+        contains.append("player face, hair, 001 and 060 armor, common, lobby and w01/134 + g00 ARC indexes and pinned MRSC streams")
+    contains.append("MVMC v1 and three native files per clip")
+    if intro is not None:
+        contains.append("offline fast-start MP4 containers for movie00 and movie06 IFile requests")
     still_missing = [
         ("the title ARC indices are not activated: warning_eng.arc and "
          "title_eng.arc are packed for the original loader but stay inactive in "
          "the CPU manifest"),
-        ("audio consumption is not device-verified: the title audio originals are "
-         "in this package, but the ARC resource-factory bridge refuses the sound "
-         "type hashes (0x15d782fb, 0x1bcc4966, 0x167dbbff, 0x79c47b59) at the ARC "
-         "loader call site, so nothing here proves a bank, request, stream or "
-         "sound effect was loaded, opened or heard"),
+        "Title banks, requests, BGM and sound effects require device verification.",
         ("the third STQR stream sound\\bgm\\battle\\wav\\bgm_map01_bt is not packed "
          "(boot does not request it; the title and download streams are)"),
         ("the title GUI ARC activation audit is open: packing the original ARC "
          "bytes does not show that the title flow asked the original loader for "
          "any of these members"),
-        ("resident consumption is not device-verified: the container is deployed "
-         "and its store rows agree with its members, but no device-side Load, "
-         "font page, GUI, GII or sound request from resident.arc has been shown"),
-        ("the font page content is not closed at runtime: the ten multi-level "
-         "font_festa_*_HQ pages are deliberately not in the TTX store, their page "
-         "writer is unverified, and their content is written at runtime"),
-        ("rendering and GXM presentation are not implemented or device-verified; "
-         "a multi-level TEX on the original path is not a drawn texture, and a TTX "
-         "file on disk is not a loaded texture"),
-        ("the movie decoder, Extractor, A/V output and presentation are pending; "
-         "media bytes are offline data only"),
+        "Loading all resident streams and sampling the font pages require device verification.",
+        "This package cannot verify GXM presentation or the transition from movie00 to the menu.",
     ]
     metadata = {
         "schema": "mhgu-vita-boot-resources/1",
@@ -1475,7 +1653,7 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
             "NOT_READY: this ZIP is the v243 boot-resource subset, not a playable "
             "game. The title ARCs, the resident container, the title audio "
             "originals and the native/title TTX layer are packed as a preparation "
-            "layer only; only the 92-byte root.arc host index is published, no "
+            "layer only; root.arc and equipMsgData.arc indexes are published, no "
             "texture is loaded or drawn, no audio is decoded or proven to play and "
             "movie playback is unverified."
         ),
@@ -1486,15 +1664,10 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
         "notReadyReasons": [
             ("no host index is published for warning_eng.arc, title_eng.arc or "
              "resident.arc: their original container bytes and the TTX store are "
-             "packed, and only the 92-byte nativeNX/sa/NX/root.arc index is "
+             "packed, and the root.arc and equipMsgData.arc indexes are "
              "active. That is an index statement, not a member-path statement"),
-            ("the CPU members are original CPU bytes; GPU/TEX conversion and "
-             "rendering are not implemented"),
-            ("menu BGM and sound effects are not wired: the original title audio "
-             "bytes are packed, but no device-side consumer, decode or playback "
-             "is verified for them"),
-            ("the movie catalog/media subtree is offline data only; decoder, "
-             "Extractor, A/V output and GXM presentation are pending"),
+            "The CPU members require their original loaders.",
+            "In-game title audio and movie-to-menu playback require device verification.",
             ("the TTX store is not activated: nothing here proves a title texture "
              "was probed, loaded, sampled or displayed on the device"),
         ],
@@ -1511,6 +1684,7 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
         "resourceBytes": resource_bytes,
         "topLevel": top_level,
         "nativeCpu": {
+            **({"playerCatalog": player_catalog} if player_catalog else {}),
             "catalog": {
                 "path": "native/cpu/catalog.mrsc",
                 "bytes": catalog_size,
@@ -1520,6 +1694,7 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
                 "recordBytes": CATALOG_ROW_BYTES,
                 "flags": CPU_FLAGS_STAGED,
                 "rows": expected_rows,
+                "bootStreamRowsSha256": cpu_stage.BOOT_STREAM_ROWS_SHA256,
                 "rowBytes": row_bytes_total,
                 "uniqueMembers": len(payloads),
                 "uniqueMemberBytes": total_member_bytes,
@@ -1542,12 +1717,13 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
             "residentArcOriginal": ("native/cpu/" + RESIDENT_ARC_RELATIVE),
             "arcRoutes": store_row_check["routes"],
             "hostIndexRoute": store_row_check["hostIndex"],
+            "hostIndexRoutes": store_row_check["hostIndexes"],
             "verbatimContainers": store_row_check["containers"],
             "storeRowConsistency": {
                 "rowsTotal": store_row_check["rowsTotal"],
                 "rowsInVerbatimContainers":
                     store_row_check["rowsInVerbatimContainers"],
-                "hostIndexRows": store_row_check["hostIndex"]["rows"],
+                "hostIndexRows": store_row_check["hostRows"],
                 "everyRowDeployedAndEqualToStrictInflation": True,
                 "consistent": store_row_check["consistent"],
             },
@@ -1580,34 +1756,21 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
                 "version": MEDIA_CATALOG_VERSION,
                 "headerBytes": MEDIA_CATALOG_HEADER_BYTES,
                 "recordBytes": MEDIA_CATALOG_RECORD_BYTES,
-                "count": MEDIA_CATALOG_COUNT,
+                "count": len(clips),
             },
-            "clips": [{
-                "resourceKey": key.decode("ascii"),
-                "directory": f"native/media/{directory_value.decode('ascii')}",
-                "files": clip_files_info,
-            }],
+            "clips": clips,
             "decoder": "pending",
             "playbackSupported": False,
         },
         "titleArcs": title_arcs,
         "excluded": [
-            ("original ROMFS image and every ROMFS file except the nine fixed "
-             "direct-read whitelist files"),
+            (f"original ROMFS image and every ROMFS file except the {len(direct_files)} "
+             "fixed direct-read files"),
             "legacy replacement menu resources",
             "VPK, SELF, VELF, ELF and other program archives",
-            ("media manifest/status sidecars, per-clip status sidecars and MP4 "
-             "wrappers (catalog.bin and the three clip files are included)"),
+            "media manifest/status sidecars, per-clip sidecars and original MP4 files",
             "inactive ARC index sidecars and all non-catalog CPU members",
-            ("decoded or staged audio (no WAV/PCM/OGG), the battle BGM stream "
-             "sound\\bgm\\battle\\wav\\bgm_map01_bt, and every other sound file: "
-             "only the four pinned title audio originals are packed"),
-            ("the ten multi-level font_festa_*_HQ font pages, which are not part "
-             "of the TTX store and stay on the original ARC path inside the "
-             "deployed resident container"),
-            ("every other resident.arc member beyond the four single-level TEX "
-             "files in the TTX store and the CPU store rows: they are reachable as "
-             "verbatim container bytes only and have no reviewed consumer"),
+            "decoded WAV/PCM/OGG audio and the battle BGM stream",
         ],
         "gameRoot": display_path(game),
         "inputManifests": {
@@ -1621,11 +1784,7 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
                 "bytes": len(cpu_raw),
                 "sha256": cpu_sha,
             },
-            "media": {
-                "path": display_path(media / "manifest.json"),
-                "bytes": len(media_raw),
-                "sha256": media_sha,
-            },
+            **manifests,
         },
         "tool": "tools/mhxx/pack_v243_boot_resources.py",
     }
@@ -1649,10 +1808,10 @@ def build_plan(game: Path, generation: Path, cpu: Path, media: Path,
                                      if item["path"] in TITLE_AUDIO_ORIGINAL_PATHS),
         "title_textures": (title_texture_info["files"]
                            if title_texture_info is not None else 0),
-        "media_clip": key.decode("ascii"),
+        "media_clip": ", ".join(item["resourceKey"] for item in clips),
         "verbatim_containers": len(store_row_check["containers"]),
         "verbatim_store_rows": store_row_check["rowsInVerbatimContainers"],
-        "host_index_rows": store_row_check["hostIndex"]["rows"],
+        "host_index_rows": store_row_check["hostRows"],
         "resident_original": 1,
         "resident_textures": len(resident_tex_keys),
     }
@@ -1671,7 +1830,7 @@ def write_bundle(path: Path, plan: dict) -> None:
                 info.external_attr = 0o100644 << 16
                 source = entry["source"]
                 if source is None:
-                    archive.writestr(info, plan["metadata_bytes"],
+                    archive.writestr(info, entry.get("inline", plan["metadata_bytes"]),
                                      compress_type=zipfile.ZIP_STORED)
                     continue
                 try:
@@ -1766,7 +1925,7 @@ def verify_bundle(path: Path, plan: dict) -> tuple[int, str]:
             if metadata.get("resourceBytes") != total - len(metadata_raw):
                 fail(f"{BOOT_METADATA} resourceBytes != archive payload bytes")
             forbidden = sorted(name for name in names
-                               if name.lower().endswith((".vpk", ".mp4"))
+                               if (name.lower().endswith((".vpk", ".mp4")) and name not in MOVIE_PATHS)
                                or name.lower() == "romfs.bin"
                                or name.lower().startswith("romfs/"))
             if forbidden:
@@ -1807,6 +1966,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="native-cpu/ store root (default: %(default)s)")
     parser.add_argument("--media", default=str(DEFAULT_MEDIA),
                         help="movie00-media-v2/ media root (default: %(default)s)")
+    parser.add_argument("--title-player", action="store_true",
+                        help="stage the pinned face, hair, 001 and 060 armor, common, lobby and w01/134 + g00 CPU members")
+    parser.add_argument("--intro", type=Path,
+                        help="movie06 media/ plus both offline nativeNX/movie/ remuxes")
     parser.add_argument("--title-textures", default=None,
                         help="optional title TTX store (stage_title_textures.py "
                              "output); its key set must equal the title ARC TEX "
@@ -1832,7 +1995,7 @@ def main(argv: list[str] | None = None) -> int:
             refuse(f"refusing to reuse a partial zip: {partial}")
         if not out.parent.is_dir():
             refuse(f"output directory not found: {out.parent}")
-        plan = build_plan(game, generation, cpu, media, title_textures)
+        plan = build_plan(game, generation, cpu, media, title_textures, args.intro, args.title_player)
         started = True
         write_bundle(partial, plan)
         zip_size, zip_sha = verify_bundle(partial, plan)
@@ -1846,7 +2009,7 @@ def main(argv: list[str] | None = None) -> int:
               f"(resident.arc {plan['resident_original']}), "
               f"title audio originals {plan['title_audio_originals']}, "
               f"title textures {plan['title_textures']} "
-              f"(resident single-level {plan['resident_textures']}), "
+              f"(resident {plan['resident_textures']}), "
               f"verbatim containers {plan['verbatim_containers']} with "
               f"{plan['verbatim_store_rows']} matching store rows, "
               f"host index rows {plan['host_index_rows']}, "

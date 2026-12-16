@@ -14,6 +14,7 @@
 
 #include "aot_memory.h"
 #include "kernel.h"
+#include "os_mem.h"
 #include "ipc.h"
 #include "platform.h"
 #include "trace.h"  // bounded diagnostic: the last SVCs and owner queries before a crash (ux0:data/mhxx/trace.log)
@@ -27,8 +28,12 @@
 // Native pthread stack policy for this AOT runtime: a named software bound, not a device capacity
 // conclusion.  Guest stacks are separate bridge views; this is only the host C recursion stack.
 #define MHGU_HOST_STACK_SIZE (1u << 20)
+#define MHGU_WORKER_STACK_SIZE (512u * 1024u)
 
 pthread_mutex_t g_klock = PTHREAD_MUTEX_INITIALIZER;
+#ifndef MHGU_VERBOSE_PROBES
+#define MHGU_VERBOSE_PROBES 0
+#endif
 static unsigned g_block_trace;  // bounded count of the wait diagnostics below
 static unsigned g_svc_result_trace;  // bounded count of the SVC result diagnostics below
 // Bounded counts for the wait/signal naming diagnostics below: which handle or key a thread parked on,
@@ -364,105 +369,14 @@ static uint32_t query_memory(uint32_t addr, uint32_t out) {
     return wr.status == MHGU_AOT_OK ? R_OK_ : kernel_result(wr.status);
 }
 
-// What part of the committable budget the guest heap may take, and what is kept back for the port.  Both
-// numbers come from the first measured boot (docs/memory.md section 3), not from a guess: the
-// game asked for a 192 MiB heap -- a hard-coded Switch figure like its 850/500/64 MiB pools -- that one
-// request left 491,520 bytes of user memory free, and the next nn::os block request was refused with nothing
-// grantable.  Three quarters leaves the heap the bigger share (it is the arena the game allocates from,
-// while the pools measured near-zero at startup) and still leaves a quarter for those pools.
-#define KERNEL_HEAP_KEEP_BACK 0x02000000u  // 32 MiB: the same keep-back os_mem.c holds for bridge and stacks
-#define KERNEL_HEAP_SHARE_NUM 3u
-#define KERNEL_HEAP_SHARE_DEN 4u
-
-// The heap is a sequence of real bridge views.  Growth appends one view at the current top after a
-// real free-memory check; shrink removes whole tail views and/or shrinks the last view's logical size.
-// A shrunken view keeps its page-rounded physical block, so backing_bytes never pretends it was freed.
-//
-// Growth can be shorter than the request.  Horizon's SetHeapSize gives the size it was asked for or fails,
-// so the game records the requested size whatever we do: the bytes above the committed top stay unmapped,
-// and a write that reaches them is reported by the bridge as a failed access at its own address instead of
-// landing in whatever view happens to sit above the heap.  That address is the measurement of how much of
-// the 192 MiB the game really uses, which is the number this cap has to be retuned on.
-static uint32_t heap_grow(uint32_t new_size) {
-    uint64_t delta = (uint64_t)new_size - (uint64_t)heap_size;
-    uint64_t need;
-    mhgu_aot_budget budget;
-    mhgu_aot_result r;
-    if ((uint64_t)HEAP_BASE + (uint64_t)new_size > MHGU_AOT_GUEST_LIMIT)
-        return R_INVALID_ADDRESS;
-    r = mhgu_aot_query_budget(&budget);
-    if (r.status != MHGU_AOT_OK) return kernel_result(r.status);
-    /* The cap comes FIRST, before any "does it fit" test: asking for more than the machine has is the normal
-       case here (the game's own figures are Switch-sized), and refusing on that test is exactly what this
-       file must stop doing.  The share is rounded down to a page so it stays a ceiling.  Zero share is the
-       last safety net, the same role the one-page floor plays in os_mem.c: it says the machine has nothing
-       left for the heap at all. */
-    {
-        uint64_t room = (budget.user_rw > KERNEL_HEAP_KEEP_BACK) ? budget.user_rw - KERNEL_HEAP_KEEP_BACK
-                                                                 : 0ull;
-        uint64_t share = room * KERNEL_HEAP_SHARE_NUM / KERNEL_HEAP_SHARE_DEN;
-        share &= ~(uint64_t)(MHGU_AOT_PAGE_SIZE - 1u);
-        if (share == 0ull) {
-            LOG("[kernel] SetHeapSize refused (last safety net): %llu more bytes asked, %llu free, %llu kept "
-                "back, so nothing is grantable to the heap\n", (unsigned long long)delta,
-                (unsigned long long)budget.user_rw, (unsigned long long)KERNEL_HEAP_KEEP_BACK);
-            return R_OUT_OF_RESOURCE;
-        }
-        if (delta > share) {
-            uint64_t asked = delta;
-            new_size = heap_size + (uint32_t)share;
-            delta = share;
-            LOG("[kernel] SetHeapSize SHORT GROWTH: %llu more bytes asked, %llu committed (heap becomes %u "
-                "bytes, while the game records %u).  The bytes above stay unmapped on purpose: a write that "
-                "reaches them is reported with its own address.\n", (unsigned long long)asked,
-                (unsigned long long)share, new_size, heap_size + (uint32_t)asked);
-        }
-    }
-    need = (delta + (uint64_t)(MHGU_AOT_PAGE_SIZE - 1u)) & ~(uint64_t)(MHGU_AOT_PAGE_SIZE - 1u);
-    if (need > budget.user_rw) return R_OUT_OF_RESOURCE;  /* kept as a real bound, not as the main test */
-    if (heap_size != 0u) {
-        mhgu_aot_region_info top;
-        r = mhgu_aot_query(HEAP_BASE + heap_size - 1u, &top);
-        if (r.status != MHGU_AOT_OK) return R_INVALID_STATE;
-        if ((uint64_t)top.guest + (uint64_t)top.size != (uint64_t)HEAP_BASE + (uint64_t)heap_size)
-            return R_INVALID_STATE;
-    }
-    r = mhgu_aot_map(HEAP_BASE + heap_size, (uint32_t)delta, 5u, MHGU_AOT_PERM_R | MHGU_AOT_PERM_W);
-    if (r.status == MHGU_AOT_OK || r.status == MHGU_AOT_ERR_UNLOCK) {
-        heap_size = new_size;
-        return r.status == MHGU_AOT_OK ? R_OK_ : R_INVALID_STATE;
-    }
-    return kernel_result(r.status);
-}
-
-static uint32_t heap_shrink(uint32_t new_size) {
-    uint64_t target = (uint64_t)HEAP_BASE + (uint64_t)new_size;
-    while (heap_size > new_size) {
-        mhgu_aot_region_info top;
-        mhgu_aot_result r;
-        uint32_t top_end = HEAP_BASE + heap_size;
-        r = mhgu_aot_query(top_end - 1u, &top);
-        if (r.status != MHGU_AOT_OK) return R_INVALID_STATE;
-        if ((uint64_t)top.guest + (uint64_t)top.size != (uint64_t)top_end) return R_INVALID_STATE;
-        if ((uint64_t)top.guest >= target) {
-            if (top.pins != 0u) return R_INVALID_STATE;
-            r = mhgu_aot_unmap(top.guest);
-            /* unmap reports the logical guest bytes whose view metadata really committed in
-             * bytes_completed (0 before any commit, kept when the last block free or the final
-             * unlock then fails).  Never advance the heap from an ERR_KERNEL class alone. */
-            if (r.bytes_completed != 0u) heap_size = top.guest - HEAP_BASE;
-            if (r.status != MHGU_AOT_OK) return kernel_result(r.status);
-        } else {
-            uint32_t keep = (uint32_t)(target - (uint64_t)top.guest);
-            if (top.pins != 0u) return R_INVALID_STATE;
-            r = mhgu_aot_shrink_view(top.guest, keep);
-            /* shrink_view applies the logical truncation before aot_finish, so ERR_UNLOCK still
-             * reports a committed shrink; this is the same explicit rule, not an error-class guess. */
-            if (r.status == MHGU_AOT_OK || r.status == MHGU_AOT_ERR_UNLOCK) heap_size = new_size;
-            if (r.status != MHGU_AOT_OK) return kernel_result(r.status);
-        }
-    }
-    return R_OK_;
+// The heap ends before the first nn::os pool. Keep the Horizon-visible
+// extent separate from the number of Vita pages actually in use.
+static uint32_t heap_resize(uint32_t size) {
+    if (size > 0x20000000u - HEAP_BASE) return R_OUT_OF_RESOURCE;
+    mhgu_aot_result result = mhgu_aot_resize_range(HEAP_BASE, heap_size, size);
+    if (result.status == MHGU_AOT_OK || result.status == MHGU_AOT_ERR_UNLOCK)
+        heap_size = size;
+    return kernel_result(result.status);
 }
 
 // ------------------------------------------------------------------ threads
@@ -749,7 +663,8 @@ static int thread_start_locked(KThread *t) {
     }
     rc = pthread_attr_init(&attr);
     if (rc != 0) return rc;
-    rc = pthread_attr_setstacksize(&attr, MHGU_HOST_STACK_SIZE);
+    rc = pthread_attr_setstacksize(&attr, t->native_main_owner ? MHGU_HOST_STACK_SIZE
+                                                              : MHGU_WORKER_STACK_SIZE);
     if (rc == 0) rc = pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
     if (rc == 0) {
         rc = pthread_create(&t->host, &attr, thread_main, t);
@@ -876,7 +791,7 @@ static uint32_t block_current(int64_t timeout_ns) {
     if (t == NULL) return R_INVALID_STATE;
     // Diagnostic only, bounded: the first blocks name the wait a hang sits in.  No control flow, no
     // lock and no wait state is changed here; later blocks are not written.
-    if (g_block_trace < 128u) {
+    if (MHGU_VERBOSE_PROBES && g_block_trace < 128u) {
         g_block_trace++;
         trace_event("block kind=%d addr=%08x timeout=%lld", (int)t->wait_kind, (unsigned)t->wait_addr,
                     (long long)timeout_ns);
@@ -902,7 +817,7 @@ static uint32_t svc_arbitrate_lock(uint32_t owner, uint32_t addr, uint32_t tag) 
     int rc;
     // Diagnostic only, bounded: an address-arbiter park is a different stall class from a handle or key
     // wait, so name the address and the expected tag before anything is touched.  No state changes.
-    if (g_arb_lock_trace < 128u) {
+    if (MHGU_VERBOSE_PROBES && g_arb_lock_trace < 128u) {
         g_arb_lock_trace++;
         LOG("[arblock] t%08x addr=%08x tag=%08x\n", (unsigned)kernel_current_thread_handle(),
             (unsigned)addr, (unsigned)tag);
@@ -933,7 +848,7 @@ static uint32_t svc_arbitrate_lock(uint32_t owner, uint32_t addr, uint32_t tag) 
 static uint32_t svc_arbitrate_unlock(uint32_t addr) {
     int rc;
     // Diagnostic only, bounded: the matching release names who unblocked an address wait.
-    if (g_arb_unlock_trace < 128u) {
+    if (MHGU_VERBOSE_PROBES && g_arb_unlock_trace < 128u) {
         g_arb_unlock_trace++;
         LOG("[arbunlock] addr=%08x\n", (unsigned)addr);
     }
@@ -947,7 +862,7 @@ static uint32_t svc_wait_process_wide_key(uint32_t mutex, uint32_t key, uint32_t
     int rc;
     // Diagnostic only, bounded: the key this thread parks on, the mutex it hands over and the timeout it
     // asked for, as the lo,hi word pair (a %lld of a 64-bit value printed wrong values in this build).
-    if (g_condwait_trace < 256u) {
+    if (MHGU_VERBOSE_PROBES && g_condwait_trace < 256u) {
         g_condwait_trace++;
         LOG("[condwait] t%08x key=%08x mutex=%08x timeout=%08x,%08x\n",
             (unsigned)kernel_current_thread_handle(), (unsigned)key, (unsigned)mutex,
@@ -1011,7 +926,7 @@ static uint32_t svc_signal_process_wide_key(uint32_t key, int32_t count) {
     }
     // Diagnostic only, bounded: who signalled this key, how many waiters it was asked to move and how
     // many it really moved.  count>0 with woken==0 means no waiter was parked on that key at all.
-    if (g_condsignal_trace < 256u) {
+    if (MHGU_VERBOSE_PROBES && g_condsignal_trace < 256u) {
         g_condsignal_trace++;
         LOG("[condsignal] key=%08x count=%d woken=%d\n", (unsigned)key, (int)count, woken);
     }
@@ -1110,7 +1025,10 @@ static uint32_t svc_wait_synchronization(uint32_t handles_ptr, int32_t count, in
     uint32_t r;
     bool park_logged = false;  // set with the [syncwait] line so its result line always has a pair
     if (t == NULL) { pthread_mutex_unlock(&g_klock); return R_INVALID_STATE; }
-    if (count <= 0) { pthread_mutex_unlock(&g_klock); return R_INVALID_ENUM; }
+    // nn::os can wait solely for cancellation or timeout (no kernel
+    // handles). As in the reference, enter the same cancellable wait
+    // without reading a guest array or ever returning a signaled index.
+    if (count < 0) { pthread_mutex_unlock(&g_klock); return R_INVALID_ENUM; }
     if ((uint64_t)handles_ptr + (uint64_t)(uint32_t)count * 4u > MHGU_AOT_GUEST_LIMIT) {
         pthread_mutex_unlock(&g_klock);
         return R_INVALID_ADDRESS;
@@ -1134,11 +1052,11 @@ static uint32_t svc_wait_synchronization(uint32_t handles_ptr, int32_t count, in
         // handle returns above and never reaches here, so every line names a handle set this thread
         // actually went to sleep on.  h0/h1 are the first two handle VALUES read through the bridge (a
         // failed read is ffffffff); the timeout is the lo,hi word pair, never a %lld of a 64-bit value.
-        if (g_syncwait_trace < 256u) {
+        if (MHGU_VERBOSE_PROBES && g_syncwait_trace < 256u) {
             uint32_t h0 = 0xFFFFFFFFu, h1 = 0xFFFFFFFFu, hv;
             g_syncwait_trace++;
             park_logged = true;
-            if (mhgu_aot_ld(handles_ptr, &hv, 4u) == 0) h0 = hv;
+            if (count > 0 && mhgu_aot_ld(handles_ptr, &hv, 4u) == 0) h0 = hv;
             if (count > 1 && mhgu_aot_ld(handles_ptr + 4u, &hv, 4u) == 0) h1 = hv;
             LOG("[syncwait] t%08x handles=%08x count=%d timeout=%08x,%08x h0=%08x h1=%08x\n",
                 (unsigned)kernel_current_thread_handle(), (unsigned)handles_ptr, (int)count,
@@ -1459,7 +1377,7 @@ static int svc_log_env = -1;
 static void svc_impl(Cpu *c, uint32_t imm, uint32_t pc);
 
 void rt_svc(Cpu *c, uint32_t imm, uint32_t pc) {
-    bool trace_result = g_svc_result_trace < 1024u;  // read before dispatch, logged after it
+    bool trace_result = MHGU_VERBOSE_PROBES && g_svc_result_trace < 1024u;  // read before dispatch, logged after it
 
     rt_unwind_point();
     if (svc_log_env < 0) svc_log_env = getenv("MHGU_TRACE_SVC") != NULL;
@@ -1482,18 +1400,12 @@ void rt_svc(Cpu *c, uint32_t imm, uint32_t pc) {
 
 static void svc_impl(Cpu *c, uint32_t imm, uint32_t pc) {
     uint32_t *r = c->r;
-    trace_svc(imm, r[0], r[1], r[2], r[3]);  // trace only: the last SVCs and their arguments, before the switch
+    if (MHGU_VERBOSE_PROBES) trace_svc(imm, r[0], r[1], r[2], r[3]);  // trace only: the last SVCs and their arguments, before the switch
     switch (imm) {
     case 0x01: {  // SetHeapSize(size r1) -> r1 address
         uint32_t size = r[1];
         if (size > HEAP_MAX) { r[0] = R_OUT_OF_RESOURCE; break; }
-        if (size > heap_size) {
-            r[0] = heap_grow(size);
-        } else if (size < heap_size) {
-            r[0] = heap_shrink(size);
-        } else {
-            r[0] = R_OK_;  // unchanged size is a real no-op
-        }
+        r[0] = size == heap_size ? R_OK_ : heap_resize(size);
         if (r[0] == R_OK_) {
             r[1] = HEAP_BASE;
             LOG("[kernel] SetHeapSize %#x -> heap %#x\n", size, heap_size);
@@ -1804,10 +1716,34 @@ static void svc_impl(Cpu *c, uint32_t imm, uint32_t pc) {
         r[0] = svc_unmap_shared(r[0], r[1], r[2]);
         break;
     case 0x15: {  // CreateTransferMemory(_, addr r1, size r2, perm r3) -> r1 handle
-        /* The baseline (references/MHGURecomp runtime/kernel.c case 0x15) records the range and hands
-         * back a handle; its plat_commit is this bridge's already-mapped view of the same guest range
-         * (the loader owns it).  perm is kept for the service that receives the handle later; the
-         * creator's own mapping is untouched. */
+        // Match plat_commit before publishing a transfer handle. The
+        // receiving service still validates its own access to the span.
+        uint64_t end = (uint64_t)r[1] + r[2];
+        uint64_t at = r[1];
+        if (!r[2] || end > MHGU_AOT_GUEST_LIMIT) {
+            r[0] = R_INVALID_ADDRESS;
+            r[1] = 0;
+            break;
+        }
+        while (at < end) {
+            mhgu_aot_region_info info;
+            mhgu_aot_result prepared = mhgu_aot_prepare_view((uint32_t)at, &info);
+            if (prepared.status != MHGU_AOT_OK) {
+                r[0] = kernel_result(prepared.status);
+                break;
+            }
+            uint64_t next = (uint64_t)info.guest + info.size;
+            if (info.guest > at || next <= at || !(info.perm & MHGU_AOT_PERM_R)) {
+                r[0] = R_INVALID_ADDRESS;
+                break;
+            }
+            at = next;
+        }
+        if (at < end) {
+            LOG("[kernel] transfer %08x +%x failed at %08x: %x\n", r[1], r[2], (unsigned)at, r[0]);
+            r[1] = 0;
+            break;
+        }
         KTransferMem *t = calloc(1, sizeof *t);
         uint32_t handle;
         if (t == NULL) {

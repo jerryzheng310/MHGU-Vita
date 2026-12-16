@@ -136,6 +136,7 @@
 
 #include "hle.h"
 #include "aot_memory.h"
+#include "os_mem.h"
 #include "../../platform/vita/movie_catalog.h"
 #include "../../platform/vita/movie_store.h"
 #include "../../platform/vita/native_aac.h"
@@ -810,21 +811,27 @@ static bool decoder_guest_span(uint32_t guest, uint32_t size, uint32_t need, con
             size);
         return false;
     }
-    result = mhgu_aot_query(guest, &info);
-    if (result.status != MHGU_AOT_OK) {
-        LOG("[movie] Decoder %s: guest span %08x+%u is not mapped (status %d)\n", what, guest, size,
-            (int)result.status);
-        return false;
-    }
-    if ((info.perm & need) != need) {
-        LOG("[movie] Decoder %s: guest span %08x+%u permission %x lacks %x\n", what, guest, size,
-            info.perm, need);
-        return false;
-    }
-    if ((uint64_t)guest + size > (uint64_t)info.guest + info.size) {
-        LOG("[movie] Decoder %s: guest span %08x+%u crosses its mapped view %08x+%x\n", what, guest,
-            size, info.guest, info.size);
-        return false;
+    // A contiguous NV12 destination can straddle independently backed
+    // pool views. The copy bridge splits at these same boundaries. Validate
+    // every view before starting Y. Only destinations may request backing.
+    const uint64_t end = (uint64_t)guest + size;
+    for (uint64_t at = guest; at < end; ) {
+        result = (need & MHGU_AOT_PERM_W)
+                   ? mhgu_aot_prepare_view((uint32_t)at, &info)
+                   : mhgu_aot_query((uint32_t)at, &info);
+        if (result.status != MHGU_AOT_OK) {
+            LOG("[movie] Decoder %s: %08x within %08x+%u is unmapped (status %d)\n",
+                what, (uint32_t)at, guest, size, (int)result.status);
+            return false;
+        }
+        uint64_t next = (uint64_t)info.guest + info.size;
+        if (info.guest > at || next <= at || next > MHGU_AOT_GUEST_LIMIT ||
+            (info.perm & need) != need) {
+            LOG("[movie] Decoder %s: invalid view %08x+%x at %08x, permissions %x need %x\n",
+                what, info.guest, info.size, (uint32_t)at, info.perm, need);
+            return false;
+        }
+        at = next;
     }
     return true;
 }
@@ -1475,6 +1482,9 @@ unlock:
     if (!launch) return code;
 
     if (video_config) {
+        uint32_t released = mhgu_aot_compact_pools();
+        LOG("[movie] reclaimed %u bytes from sparse pools before AVC setup\n",
+            (unsigned)released);
         video_result = movie_video_open(directory, &video, &video_status);
         if (video_result == MOVIE_VIDEO_OK && video != NULL) {
             MovieVideoInfo opened_info;
@@ -2001,7 +2011,8 @@ static uint32_t decoder_send_input(Cpu *c) {
                     if (mv_result == MOVIE_VIDEO_OK) {
                         decoder->input_acquired = 0u;
                         code = MOVIE_STATUS_OK;
-                        signal_mask |= MOVIE_EVENT_INPUT_BIT;
+                        if (mv_status.queued_count + mv_status.external_count < MOVIE_VIDEO_SLOTS)
+                            signal_mask |= MOVIE_EVENT_INPUT_BIT;
                         if (mv_status.returned_count != 0u && decoder->format_delivered == 0u) {
                             decoder->format_delivered = 1u;
                             signal_mask |= MOVIE_EVENT_FORMAT_BIT;
@@ -2096,7 +2107,8 @@ static uint32_t decoder_send_input(Cpu *c) {
                             decoder->output_pts = pts;
                             decoder->input_acquired = 0u;
                             code = MOVIE_STATUS_OK;
-                            signal_mask |= MOVIE_EVENT_INPUT_BIT | MOVIE_EVENT_OUTPUT_BIT;
+                            // The only PCM slot stays busy until the guest releases it.
+                            signal_mask |= MOVIE_EVENT_OUTPUT_BIT;
                             if (decoder->format_delivered == 0u) {
                                 decoder->format_delivered = 1u;
                                 signal_mask |= MOVIE_EVENT_FORMAT_BIT;
@@ -2116,6 +2128,18 @@ static uint32_t decoder_send_input(Cpu *c) {
     pthread_mutex_unlock(&g_movie_lock);
     decoder_event_deliver(c, &event_plan);
     return code;
+}
+
+// A successful SendInputBufferForDecode needs somewhere to put the
+// result. Use the same capacity test for polling and input notifications.
+// The provider counts both internal queued frames and frames held by HLE.
+static bool decoder_has_output_room_locked(const MovieDecoderState *decoder) {
+    if (decoder->video == NULL) return decoder->output_ready == 0u;
+    MovieVideoInfo info;
+    MovieVideoStatus status;
+    return movie_video_info(decoder->video, &info, &status) == MOVIE_VIDEO_OK &&
+           !status.fatal && !status.input_ended &&
+           status.queued_count + status.external_count < MOVIE_VIDEO_SLOTS;
 }
 
 static uint32_t decoder_acquire_input(Cpu *c) {
@@ -2145,7 +2169,8 @@ static uint32_t decoder_acquire_input(Cpu *c) {
                     decoder->input_capacity < NATIVE_AVC_MIN_AU_BYTES)
                  : decoder->aac == NULL)) {
             code = MOVIE_STATUS_STATE;
-        } else if (decoder->input_acquired != 0u) {
+        } else if (decoder->input_acquired != 0u ||
+                   !decoder_has_output_room_locked(decoder)) {
             code = MOVIE_STATUS_INPUT_EMPTY;
         } else {
             ST32(index_out, 0u);
@@ -2619,6 +2644,12 @@ static uint32_t decoder_release_output(Cpu *c) {
                         // A released slot can expose the next real tail frame or
                         // the provider's eos_ready marker.
                         signal_mask |= MOVIE_EVENT_OUTPUT_BIT;
+                    } else if (decoder->lifecycle == MOVIE_DECODER_STARTED &&
+                               !decoder->input_acquired && !mv_status.fatal &&
+                               mv_status.queued_count + mv_status.external_count ==
+                                   MOVIE_VIDEO_SLOTS - 1u) {
+                        // Wake only on the transition from full to one free slot.
+                        signal_mask |= MOVIE_EVENT_INPUT_BIT;
                     }
                     code = MOVIE_STATUS_OK;
                 } else {
@@ -2654,6 +2685,9 @@ static uint32_t decoder_release_output(Cpu *c) {
                     // marker becomes the next and only output record.
                     decoder->eos_marker_ready = 1u;
                     signal_mask |= MOVIE_EVENT_OUTPUT_BIT;
+                } else if (decoder->lifecycle == MOVIE_DECODER_STARTED &&
+                           !decoder->input_acquired) {
+                    signal_mask |= MOVIE_EVENT_INPUT_BIT;
                 }
                 code = MOVIE_STATUS_OK;
             } else {
@@ -2718,10 +2752,9 @@ static uint32_t decoder_register_events(Cpu *c) {
                 bad = true;
         }
     }
-    if (bad) {
-        code = MOVIE_STATUS_STATE;
-        goto unlock;
-    }
+    // A validated non-null list still needs symbol lookup and the
+    // cookie check below before publishing any event pointers.
+    if (!bad) code = MOVIE_STATUS_OK;
 unlock:
     pthread_mutex_unlock(&g_movie_lock);
     if (code != MOVIE_STATUS_OK || events == 0u) return code;
@@ -4176,7 +4209,8 @@ static void movie_dec_slot_5(Cpu *c) {
         cookie = decoder->cookie;
         if (decoder->lifecycle == MOVIE_DECODER_STARTED) {
             status = MOVIE_STATUS_OK;
-            if (decoder->input_acquired == 0u && decoder->eos_registered == 0u)
+            if (decoder->input_acquired == 0u && decoder->eos_registered == 0u &&
+                decoder_has_output_room_locked(decoder))
                 signal_input = true;
         } else if (decoder->lifecycle != MOVIE_DECODER_CONFIGURED) {
             status = MOVIE_STATUS_START;

@@ -195,11 +195,25 @@ void fnhook_call_original(Cpu *c, uint32_t addr) {
     t_hook_bypass = 0;
 }
 
-// Small direct-mapped cache in front of the binary search
-#define DCACHE 4096
-static __thread struct { uint32_t addr; GuestFn fn; } dcache[DCACHE];
+/* One lookup per indirect guest call, including the fault-report PC.
+ * The bridge gives each native thread a stable, non-evicted reader slot.
+ * Only its owner uses this cache. Threads without a slot use real TLS. */
+extern unsigned mhgu_aot_thread_slot(void);
+enum { DCACHE = 128, DISPATCH_SLOTS = 256 };
+typedef struct {
+    uint32_t pc;
+    struct { uint32_t addr; GuestFn fn; } entries[DCACHE];
+} DispatchCache;
+static DispatchCache dispatch_slots[DISPATCH_SLOTS];
+static __thread DispatchCache fallback_cache;
 
-static GuestFn dispatch_slow(Cpu *c) {
+static inline DispatchCache *dispatch_cache(void) {
+    unsigned slot = mhgu_aot_thread_slot();
+    return slot < DISPATCH_SLOTS ? &dispatch_slots[slot] : &fallback_cache;
+}
+uint32_t rt_current_dispatch_pc(void) { return dispatch_cache()->pc; }
+
+static GuestFn dispatch_slow(Cpu *c, DispatchCache *cache, unsigned h) {
     uint32_t pc = c->pc;
     if (pc >= HLE_BASE && pc < HLE_BASE + HLE_SIZE) {
         rt_unwind_point();
@@ -220,23 +234,21 @@ static GuestFn dispatch_slow(Cpu *c) {
         bool found = loader_symbol_at(c->r[14], &off, sym, sizeof sym);
         FATAL("no function at %x (lr=%x %s+%x)\n", pc, c->r[14], found ? sym : "?", off);
     }
-    unsigned h = (pc >> 2) & (DCACHE - 1);
-    dcache[h].addr = pc;
-    dcache[h].fn = f;
+    cache->entries[h].addr = pc;
+    cache->entries[h].fn = f;
     return f;
 }
 
-// Always tail-calls, so chains of indirect jumps don't grow the host stack.
-// The guest call being dispatched is remembered per thread: a failed bridge access (a store through a
-// pointer the guest computed) has no Cpu of its own, so mhgu_aot_fatal reports this to name the function
-// that faulted.  One plain store on the dispatch path: no lock, no allocation, no branch.
-__thread uint32_t g_dispatch_pc;
+extern void native_resources_spk_release(Cpu *c);
 
 void rt_dispatch(Cpu *c) {
-    g_dispatch_pc = c->pc;
-    unsigned h = (c->pc >> 2) & (DCACHE - 1);
-    // (an empty slot holds address 0: a jump to guest address 0 must not "hit" it)
-    GuestFn f = dcache[h].addr == c->pc && dcache[h].fn ? dcache[h].fn : dispatch_slow(c);
+    DispatchCache *cache = dispatch_cache();
+    cache->pc = c->pc;
+    if (__builtin_expect(c->r[14] == 0xee2798u, 0))
+        native_resources_spk_release(c);
+    unsigned h = ((c->pc >> 2) ^ (c->pc >> 10)) & (DCACHE - 1);
+    GuestFn f = cache->entries[h].addr == c->pc && cache->entries[h].fn
+                ? cache->entries[h].fn : dispatch_slow(c, cache, h);
     __attribute__((musttail)) return f(c);
 }
 

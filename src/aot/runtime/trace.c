@@ -20,6 +20,13 @@
 // (the shared counter is never re-read as "the current line").  The lock-freedom asserted below is the
 // whole locking story: no mutex is put on the path this trace exists to observe.  Sequence numbers
 // count calls, not I/O successes.
+
+/* Production keeps error reports and the actual capture/submit path.
+ * Define MHGU_VERBOSE_PROBES=1 to collect per-call diagnostics. */
+#ifndef MHGU_VERBOSE_PROBES
+#define MHGU_VERBOSE_PROBES 0
+#endif
+
 #include <assert.h>  // static_assert: the C11 spelling of the compile-time lock-free check below
 #include <stdarg.h>
 #include <stdbool.h>
@@ -289,7 +296,9 @@ void trace_event(const char *fmt, ...) {
     va_list ap;
     uint32_t seq;
 
-    if (fmt == NULL || trace_is_capped()) return;
+    /* File allocation, IPC entry/exit and lock events are probes too.
+     * The session is still reset at startup. Errors use the runtime log. */
+    if (!MHGU_VERBOSE_PROBES || fmt == NULL || trace_is_capped()) return;
     if (!trace_reserve(&seq)) return;
     va_start(ap, fmt);
     trace_emit(seq, fmt, ap);
@@ -297,6 +306,7 @@ void trace_event(const char *fmt, ...) {
 }
 
 void trace_svc(uint32_t imm, uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3) {
+    if (!MHGU_VERBOSE_PROBES) return;
     TraceCount *c;
     uint32_t seq;
 
@@ -308,6 +318,7 @@ void trace_svc(uint32_t imm, uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3)
 }
 
 void trace_hle(const char *name) {
+    if (!MHGU_VERBOSE_PROBES) return;
     unsigned key, h, slot = 0u;
     TraceCount *c;
     bool known = false;

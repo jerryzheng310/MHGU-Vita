@@ -43,8 +43,8 @@
  * base + count*8 in u64.  An unread, empty or overflowing interval rejects the observation.
  * The queue is not scanned and the command pointer is not a queue-slot address.  The nvn.c
  * HLE only calls title_gui_capture_observe_draw_arrays() for the exact LR 0xdc0150, passing
- * guest cmd buffer, mode, first, count and the original command pointer in R11 (never R5,
- * which the consumer overwrites).  The called HLE cell 0x1b1fcd0 is the one a685e4 registers
+ * guest cmd buffer, mode, first, count and the command identified at the preceding
+ * 0xdc1764 call.  The called HLE cell 0x1b1fcd0 is the one a685e4 registers
  * under the nvnCommandBufferDrawArrays name, and dc014c is its reviewed blx r7.  The issue is
  * only a candidate observation of that original call; it is not matched to a snapshot and is
  * not by itself GUI success or a GPU draw.
@@ -85,7 +85,15 @@
  * buffer, an unknown format or any mismatch rejects the whole receipt rather than assuming
  * equivalence.  No GXM sampler is inferred.
  */
+
+/* Production keeps error reports and the actual capture/submit path.
+ * Define MHGU_VERBOSE_PROBES=1 to collect per-call diagnostics. */
+#ifndef MHGU_VERBOSE_PROBES
+#define MHGU_VERBOSE_PROBES 0
+#endif
+
 #include "title_gui_capture.h"
+#include "title_gui_present.h"
 
 #include <math.h>
 #include <stdatomic.h>
@@ -99,6 +107,7 @@
 #define TGC_SCOPE_GUEST 0xC4FEB4u
 #define TGC_SUBMIT_GUEST 0xB3EFF4u
 #define TGC_CONSUMER_GUEST 0xDBE9C8u
+#define TGC_BIND_GUEST 0xDC1764u
 #define TGC_LR_SCOPE 0xC4FE48u
 #define TGC_LR_SUBMIT 0xC50238u
 #define TGC_LR_CONSUMER 0xDBE718u
@@ -175,8 +184,7 @@ static const uint32_t t_iagui_attrib_words[TITLE_GUI_ATTRIB_COUNT] = {
 };
 
 /* Exact instruction words checked before any hook is installed.  These are the original BLs
- * into the three entries plus the original BLX r7 at 0xdc014c; the two entry words are the
- * already-reviewed consecutive prologues.  TGC_WORD_BL_CONSUMER_WORKER is the original word at
+ * and prologues plus the original BLX r7 at 0xdc014c. TGC_WORD_BL_CONSUMER_WORKER is the original word at
  * 0xdbd8d8, the render worker's call of 0xdbe9c8: 0xeb00043a decodes to BL with target
  * 0xdbd8d8 + 8 + 0x43a*4 = 0xdbe9c8, so its return address is exactly the accepted
  * TGC_LR_CONSUMER_WORKER. */
@@ -199,9 +207,25 @@ typedef struct {
     uint32_t draw_ctx;
 } TgcScope;
 
+/* All five paths converge at dc0144. The bind LR still distinguishes the
+ * register used by the following three loads of record/count/first. */
+static const struct {
+    uint32_t lr;
+    unsigned reg;
+} tgc_draw_sites[] = {
+    {0xDBEE3Cu, 11u}, {0xDBF840u, 4u}, {0xDBFD08u, 4u},
+    {0xDBFFDCu, 4u}, {0xDC0124u, 4u}
+};
+
+typedef struct {
+    uint32_t command, record, sp;
+    unsigned reg;
+} TgcDrawOrigin;
+
 typedef struct {
     bool valid;
     uint32_t renderer;
+    TgcDrawOrigin draw;
     uint32_t cmd_buffer;
     uint32_t queue_begin;
     uint32_t queue_end;
@@ -217,13 +241,26 @@ typedef struct {
     uint32_t queue_entry;
 } TgcSubmit;
 
-static __thread TgcScope t_scopes[TGC_SCOPE_MAX];
-static __thread unsigned t_scope_depth;
-static __thread unsigned t_scope_overflow;
+/* One GUI context per native thread. The memory bridge's stable reader
+ * index avoids kernel TLS lookups on every draw. The fallback serves
+ * threads without an index and owns the same nested scope state. */
+typedef struct {
+    TgcScope scopes[TGC_SCOPE_MAX];
+    unsigned scope_depth, scope_overflow;
+    TgcConsumer consumers[TGC_CONSUMER_MAX];
+    unsigned consumer_depth, consumer_overflow;
+    const TitleGuiIssue *live_issue; /* borrowed only during the synchronous sink */
+    bool indexed;
+} TgcLocal;
 
-static __thread TgcConsumer t_consumers[TGC_CONSUMER_MAX];
-static __thread unsigned t_consumer_depth;
-static __thread unsigned t_consumer_overflow;
+extern unsigned mhgu_aot_thread_slot(void);
+static TgcLocal tgc_contexts[256];
+static __thread TgcLocal tgc_fallback;
+
+static inline TgcLocal *tgc_local(void) {
+    unsigned slot = mhgu_aot_thread_slot();
+    return slot < 256u ? &tgc_contexts[slot] : &tgc_fallback;
+}
 
 static TitleGuiCaptureSink g_sink;
 static TitleGuiIssueSink g_issue_sink;
@@ -232,10 +269,6 @@ static bool g_installed;
 static atomic_uint g_sequence;
 static atomic_uint g_issue_sequence;
 
-/* Exact live issue borrowed by the issue sink.  It is set only around the synchronous sink
- * call and cleared immediately afterwards; no pointer is retained across callbacks. */
-static __thread const TitleGuiIssue *t_live_issue;
-
 static bool tgc_add_u32(uint32_t a, uint32_t b, uint32_t *out) {
     uint64_t v = (uint64_t)a + (uint64_t)b;
     if (v > 0xFFFFFFFFu) return false;
@@ -243,12 +276,42 @@ static bool tgc_add_u32(uint32_t a, uint32_t b, uint32_t *out) {
     return true;
 }
 
+/* Round-3 bounded diagnostic: the last guest read this unit attempted.  Every rejection in
+ * tgc_texture2d_common / tgc_consumed_source is either a failed read or a comparison against a
+ * value a read produced, so recording the last read plus its value pins the failing check without
+ * wiring ~60 individual counters.  tgc_rd32/tgc_rd8 all funnel through here.  Observation only:
+ * no state change, no predicate, no lock, and the copy below is of bytes already in dst. */
+static __thread uint32_t tgc_last_addr;
+static __thread uint32_t tgc_last_size;
+static __thread uint32_t tgc_last_value;
+static __thread uint32_t tgc_last_ok;
+static __thread uint32_t tgc_last_count;
+static __thread uint32_t tgc_last_fail;
+/* The SPK program index derived at the draw, and whether the reviewed variant table knew it. */
+static __thread uint32_t tgc_last_index;
+static __thread uint32_t tgc_last_index_known;
+
 static bool tgc_read(uint32_t guest, uint32_t size, void *dst) {
     mhgu_aot_result r;
-    if (guest == 0u || size == 0u) return false;
-    if ((uint64_t)guest + (uint64_t)size > 0x100000000ull) return false;
-    r = mhgu_aot_read(guest, size, dst);
-    return r.status == MHGU_AOT_OK && r.bytes_completed == size;
+    bool ok;
+
+    if (MHGU_VERBOSE_PROBES) {
+        tgc_last_count++;
+        tgc_last_addr = guest;
+        tgc_last_size = size;
+        tgc_last_value = 0u;
+    }
+    ok = guest && size && (uint64_t)guest + size <= 0x100000000ull;
+    if (ok) {
+        r = mhgu_aot_read(guest, size, dst);
+        ok = (r.status == MHGU_AOT_OK && r.bytes_completed == size);
+    }
+    if (MHGU_VERBOSE_PROBES) {
+        if (ok && size == 4u) memcpy(&tgc_last_value, dst, 4u);
+        tgc_last_ok = ok ? 1u : 0u;
+        if (!ok) tgc_last_fail++;
+    }
+    return ok;
 }
 
 static bool tgc_rd32(uint32_t base, uint32_t off, uint32_t *out) {
@@ -264,11 +327,13 @@ static bool tgc_rd8(uint32_t base, uint32_t off, uint8_t *out) {
 }
 
 static TgcScope *tgc_top(void) {
-    return t_scope_depth == 0u ? NULL : &t_scopes[t_scope_depth - 1u];
+    TgcLocal *local = tgc_local();
+    return local->scope_depth == 0u ? NULL : &local->scopes[local->scope_depth - 1u];
 }
 
 static TgcConsumer *tgc_consumer_top(void) {
-    return t_consumer_depth == 0u ? NULL : &t_consumers[t_consumer_depth - 1u];
+    TgcLocal *local = tgc_local();
+    return local->consumer_depth == 0u ? NULL : &local->consumers[local->consumer_depth - 1u];
 }
 
 static void tgc_publish(const TgcScope *scope, const TgcSubmit *submit, uint32_t sort_key,
@@ -378,9 +443,11 @@ static void tgc_publish(const TgcScope *scope, const TgcSubmit *submit, uint32_t
 }
 
 static void tgc_scope_detour(Cpu *c) {
+    TgcLocal *local = tgc_local();
+    if (!g_sink) { fnhook_call_original(c, TGC_SCOPE_GUEST); return; }
     bool pushed = false;
-    if (t_scope_depth < TGC_SCOPE_MAX) {
-        TgcScope *s = &t_scopes[t_scope_depth];
+    if (local->scope_depth < TGC_SCOPE_MAX) {
+        TgcScope *s = &local->scopes[local->scope_depth];
         uint32_t draw = 0u;
         s->valid = false;
         s->gui = c->r[0];
@@ -391,15 +458,15 @@ static void tgc_scope_detour(Cpu *c) {
                        tgc_rd32(s->gui_ctx, 4u, &draw) && draw != 0u;
             if (s->valid) s->draw_ctx = draw;
         }
-        t_scope_depth++;
+        local->scope_depth++;
         pushed = true;
     } else {
         /* The parent frame is still live but cannot represent this subtree. */
-        t_scope_overflow++;
+        local->scope_overflow++;
     }
     fnhook_call_original(c, TGC_SCOPE_GUEST);
-    if (pushed) t_scope_depth--;
-    else t_scope_overflow--;
+    if (pushed) local->scope_depth--;
+    else local->scope_overflow--;
 }
 
 static bool tgc_submit_begin(uint32_t draw, TgcSubmit *submit) {
@@ -453,13 +520,15 @@ static void tgc_submit_finish(const TgcScope *scope, TgcSubmit *submit) {
 }
 
 static void tgc_submit_detour(Cpu *c) {
+    TgcLocal *local = tgc_local();
+    if (!g_sink) { fnhook_call_original(c, TGC_SUBMIT_GUEST); return; }
     TgcScope *s = tgc_top();
     TgcSubmit submit;
     uint32_t draw = c->r[0];
     bool candidate = false;
 
     memset(&submit, 0, sizeof submit);
-    if (t_scope_overflow == 0u && s != NULL && s->valid && c->r[14] == TGC_LR_SUBMIT &&
+    if (local->scope_overflow == 0u && s != NULL && s->valid && c->r[14] == TGC_LR_SUBMIT &&
         c->r[1] == 4u && c->r[2] == 0u && draw == s->draw_ctx &&
         tgc_submit_begin(draw, &submit))
         candidate = true;
@@ -492,10 +561,12 @@ static bool tgc_queue_interval(uint32_t renderer, uint32_t *begin, uint32_t *end
 }
 
 static void tgc_consumer_detour(Cpu *c) {
+    TgcLocal *local = tgc_local();
     bool pushed = false;
-    if (t_consumer_depth < TGC_CONSUMER_MAX) {
-        TgcConsumer *s = &t_consumers[t_consumer_depth];
+    if (local->consumer_depth < TGC_CONSUMER_MAX) {
+        TgcConsumer *s = &local->consumers[local->consumer_depth];
         uint32_t cmdbuf = 0u;
+        s->draw = (TgcDrawOrigin){0};
         s->valid = false;
         s->renderer = c->r[0];
         s->cmd_buffer = 0u;
@@ -514,20 +585,225 @@ static void tgc_consumer_detour(Cpu *c) {
                 s->valid = true;
             }
         }
-        t_consumer_depth++;
+        local->consumer_depth++;
         pushed = true;
     } else {
         /* A deeper consumer never borrows the parent's renderer or command buffer. */
-        t_consumer_overflow++;
+        local->consumer_overflow++;
     }
     fnhook_call_original(c, TGC_CONSUMER_GUEST);
-    if (pushed) t_consumer_depth--;
-    else t_consumer_overflow--;
+    if (pushed) local->consumer_depth--;
+    else local->consumer_overflow--;
+}
+
+/* Preserve the original bind even on an unrelated call. Only publish the
+ * origin after the bind returns, scoped to this invocation of the consumer. */
+static void tgc_bind_detour(Cpu *c) {
+    TgcLocal *local = tgc_local();
+    TgcConsumer *s = local->consumer_overflow == 0u ? tgc_consumer_top() : NULL;
+    TgcDrawOrigin draw = {0};
+    if (s != NULL && s->valid) {
+        s->draw = (TgcDrawOrigin){0};
+        for (size_t i = 0; i < sizeof tgc_draw_sites / sizeof tgc_draw_sites[0]; ++i) {
+            if (c->r[14] != tgc_draw_sites[i].lr) continue;
+            draw.reg = tgc_draw_sites[i].reg;
+            draw.command = c->r[draw.reg];
+            draw.record = c->r[2];
+            draw.sp = c->r[13];
+            break;
+        }
+    }
+    fnhook_call_original(c, TGC_BIND_GUEST);
+    if (s != NULL && s->valid) s->draw = draw;
+}
+
+uint32_t title_gui_capture_take_draw_command(uint32_t cmd_buffer, uint32_t sp,
+                                             uint32_t r4, uint32_t r11) {
+    TgcLocal *local = tgc_local();
+    TgcConsumer *s = tgc_consumer_top();
+    TgcDrawOrigin draw;
+    uint32_t record;
+    if (local->consumer_overflow != 0u || s == NULL || !s->valid) return 0u;
+    draw = s->draw;
+    s->draw = (TgcDrawOrigin){0};
+    if (cmd_buffer != s->cmd_buffer || draw.command == 0u || draw.command == cmd_buffer ||
+        draw.sp != sp || draw.command != (draw.reg == 4u ? r4 : r11) ||
+        draw.record == 0u || !tgc_rd32(draw.command, 0xCu, &record) || record != draw.record)
+        return 0u;
+    return draw.command;
+}
+
+/* ---- Round-3 bounded observe-side counters (observation only) ------------------------------
+ * title_gui_capture_observe_draw_arrays() returns at ten guards before any issue exists.  Without
+ * counts here, "no issue was emitted" and "the draw never arrived" are indistinguishable, and the
+ * present-side refusal counters stay silent because gate1 was never reached.  Every counter always
+ * counts; the paired LOG line is capped at the first 8 per name plus every 64th.  No lock, no guest
+ * access, no predicate reads any of this. */
+static uint32_t t_obs_entries;
+static uint32_t t_obs_issued;
+static uint32_t t_obs_not_installed;
+static uint32_t t_obs_overflow;
+static uint32_t t_obs_no_scope;
+static uint32_t t_obs_cmd_mismatch;
+static uint32_t t_obs_shape;
+static uint32_t t_obs_no_sink;
+static uint32_t t_obs_words_read;
+static uint32_t t_obs_hdr_bits;
+static uint32_t t_obs_hdr_count;
+static uint32_t t_obs_nested;
+
+static void tgc_obs_log(const char *name, uint32_t *n, uint32_t a, uint32_t b) {
+    if (!MHGU_VERBOSE_PROBES) return;
+    (*n)++;
+    if (*n <= 8u || (*n & 63u) == 0u)
+        LOG("[title_gui_capture-diag] %s #%u a=%08x b=%08x\n", name, (unsigned)*n,
+            (unsigned)a, (unsigned)b);
+}
+
+/* Round-5 bounded identity probe (observation only).  The shape gate returns before the command
+ * words are read and the hdr gate returns right after them; neither path ever builds an issue,
+ * so no present-side dump can see these draws at all.  For the first 8 hits and every 64th hit
+ * of each gate this records the call arguments plus the SPK program identity resolved through
+ * the exact same tgc_rd32/tgc_add_u32 chain tgc_texture2d_common uses (GOT -> cell -> manager
+ * -> root -> meta -> meta+TGC_PROGRAM_TABLE, stride TGC_PROGRAM_STRIDE).  Guest reads happen
+ * only on hits that are actually logged; a failed read or a mismatched identity leaves its
+ * field 0 with its status bit clear, never swallowed.  The probe does not perform gate1's
+ * pool-pointer validation, does not touch tgc_last_index/tgc_last_index_known, changes no
+ * return value, adds no lock and feeds no predicate. */
+typedef struct {
+    uint32_t record;  /* [command+0xc], the consumption record */
+    uint32_t prog;    /* [record+8], the SPK program pointer */
+    uint32_t geom;    /* [record+0x10], pointer value only, never dereferenced */
+    uint32_t index;   /* derived SPK program index, 0 when not derivable */
+    uint32_t status;  /* bit0 record read ok (value may be 0), bit1 prog read ok (value may be 0),
+                       * bit2 index derived, bit3 geom read ok */
+} TgcProbeIdentity;
+
+static void tgc_probe_identity(uint32_t command, TgcProbeIdentity *id) {
+    uint32_t cell = 0u, manager = 0u, root = 0u, meta = 0u, prog_table = 0u;
+    uint64_t delta;
+
+    memset(id, 0, sizeof *id);
+    if (command == 0u) return;
+    /* Round-6: bits 0/1 now mean "the bridge read succeeded", not "the value was nonzero", so
+     * a readable zero record is distinguishable from an unreadable one -- exactly the ambiguity
+     * the hdr batch's st=00 left open.  record/prog still print their values, so no information
+     * is lost, and no additional guest read is made. */
+    if (tgc_rd32(command, 0xCu, &id->record)) id->status |= 1u;
+    if (id->record == 0u) return;
+    if (tgc_rd32(id->record, 8u, &id->prog)) id->status |= 2u;
+    if (id->prog == 0u) return;
+    if (tgc_rd32(id->record, 0x10u, &id->geom)) id->status |= 8u;
+    /* Same chain, same cell identity and same stride guards as tgc_texture2d_common(). */
+    if (!tgc_rd32(TGC_TECH_MANAGER_GOT, 0u, &cell) || cell != TGC_TECH_MANAGER_CELL) return;
+    if (!tgc_rd32(cell, 0u, &manager) || manager == 0u) return;
+    if (!tgc_rd32(manager, TGC_ROOT_SPK_MANAGER_OFF, &root) || root == 0u) return;
+    if (!tgc_rd32(root, TGC_ROOT_SPK_META_OFF, &meta) || meta == 0u) return;
+    if (!tgc_add_u32(meta, TGC_PROGRAM_TABLE, &prog_table)) return;
+    if ((uint64_t)id->prog < (uint64_t)prog_table) return;
+    delta = (uint64_t)id->prog - (uint64_t)prog_table;
+    if ((delta % (uint64_t)TGC_PROGRAM_STRIDE) != 0u) return;
+    if ((delta / (uint64_t)TGC_PROGRAM_STRIDE) > 0xFFFFFFFFull) return;
+    id->index = (uint32_t)(delta / (uint64_t)TGC_PROGRAM_STRIDE);
+    id->status |= 4u;
+}
+
+static uint32_t t_probe_shape_seen;
+static uint32_t t_probe_hdr_seen;
+
+/* Round-7 bounded live-state summary for the shape/hdr probes.  The state pointer is the very
+ * same TitleGuiLiveState nvn.c filled under g_lock at the 0xdc0150 draw and passed into
+ * observe_draw_arrays; every field below is already stored there, so this makes no guest read,
+ * adds no lock, touches no gate and feeds no predicate.  A NULL pointer (defensive only: the
+ * single caller passes the address of a local) and valid=0 are printed as-is, never swallowed.
+ * rt.color.valid is echoed alongside width/height because those two are only meaningful when
+ * the color meta was resolved -- it is an existing stored value, not a new one. */
+static void tgc_probe_state_line(const char *gate, uint32_t n,
+                                 const TitleGuiLiveState *state) {
+    if (state == NULL) {
+        LOG("[title_gui_capture-probe] %s #%u state NULL (observer called without live state)\n",
+            gate, (unsigned)n);
+        return;
+    }
+    LOG("[title_gui_capture-probe] %s #%u state(valid %u rec %u failed %u cv %u) prog %08x "
+        "attrib_count %u stream_count %u stride0 %u divisor0 %u aw0 %08x "
+        "rt(valid %u n %u fc %08x %ux%u dtm %u) window(valid %u token %llu match %u) "
+        "smp(v %u texid %08x sid %u comb %llu)\n",
+        gate, (unsigned)n, (unsigned)state->valid, (unsigned)state->recording,
+        (unsigned)state->recording_failed, (unsigned)state->rt.color.valid,
+        (unsigned)state->program, (unsigned)state->attrib_count, (unsigned)state->stream_count,
+        (unsigned)state->stream_stride[0], (unsigned)state->stream_divisor[0],
+        (unsigned)state->attrib_words[0],
+        (unsigned)state->rt.valid, (unsigned)state->rt.n, (unsigned)state->rt.first_color,
+        (unsigned)state->rt.color.width, (unsigned)state->rt.color.height,
+        (unsigned)state->rt.direct_texture_match,
+        (unsigned)state->window.valid, (unsigned long long)state->window.acquire_token,
+        (unsigned)state->window.rt_binding_match,
+        /* Round-8 E1: the source texture identity this gated draw sampled.  Both fields are
+         * already stored in the sampler receipt nvn.c resolved at the draw (capture.h:238-246);
+         * texid is the documented low 20 bits of combined_handle, not a new read.  Without this
+         * the shape/hdr batches have no source identity at all, so "video frame root" and
+         * "static image root" cannot be told apart. */
+        (unsigned)state->sampler.valid,
+        (unsigned)(state->sampler.combined_handle & 0xFFFFFull),
+        (unsigned)state->sampler.sampler_id,
+        (unsigned long long)state->sampler.combined_handle);
+}
+
+static void tgc_probe_shape(uint32_t cmd_buffer, uint32_t mode, uint32_t first,
+                            uint32_t count, uint32_t command,
+                            const TitleGuiLiveState *state) {
+    if (!MHGU_VERBOSE_PROBES) return;
+    TgcProbeIdentity id;
+
+    t_probe_shape_seen++;
+    if (t_probe_shape_seen > 8u && (t_probe_shape_seen & 63u) != 0u) return;
+    tgc_probe_identity(command, &id);
+    LOG("[title_gui_capture-probe] SHAPE #%u cmd %08x mode %08x first %08x count %08x "
+        "command %08x record %08x prog %08x index %u st %02x geom %08x\n",
+        (unsigned)t_probe_shape_seen, (unsigned)cmd_buffer, (unsigned)mode, (unsigned)first,
+        (unsigned)count, (unsigned)command, (unsigned)id.record, (unsigned)id.prog,
+        (unsigned)id.index, (unsigned)id.status, (unsigned)id.geom);
+    /* Round-7: the RT/window identity this gated draw carried, from the live state nvn.c
+     * already filled at the draw.  The gate itself (first != 0 || count != 4) is untouched and
+     * this draw still never becomes an issue. */
+    tgc_probe_state_line("SHAPE", t_probe_shape_seen, state);
+}
+
+static void tgc_probe_hdr(uint32_t cmd_buffer, uint32_t mode, uint32_t first,
+                          uint32_t count, uint32_t command, const uint32_t *words,
+                          const TgcConsumer *scope, const TitleGuiLiveState *state) {
+    if (!MHGU_VERBOSE_PROBES) return;
+    TgcProbeIdentity id;
+
+    t_probe_hdr_seen++;
+    if (t_probe_hdr_seen > 8u && (t_probe_hdr_seen & 63u) != 0u) return;
+    tgc_probe_identity(command, &id);
+    /* scope is non-NULL here: the hdr gate runs after the consumer-scope and cmd-buffer checks,
+     * so scope->cmd_buffer == cmd_buffer is already guaranteed; it is printed for self-contained
+     * lines and queue_begin/queue_end are the genuinely new values.  w0/w6 of the words line ARE
+     * [command+0x0]/[command+0x18] (the 28-byte words read covers 0x00..0x1B), so the Round-6
+     * "adjacent words" need no separate reads. */
+    LOG("[title_gui_capture-probe] HDR #%u cmd %08x mode %08x first %08x count %08x "
+        "command %08x record %08x prog %08x index %u st %02x geom %08x "
+        "scope_cmd %08x q_begin %08x q_end %08x\n",
+        (unsigned)t_probe_hdr_seen, (unsigned)cmd_buffer, (unsigned)mode, (unsigned)first,
+        (unsigned)count, (unsigned)command, (unsigned)id.record, (unsigned)id.prog,
+        (unsigned)id.index, (unsigned)id.status, (unsigned)id.geom,
+        (unsigned)scope->cmd_buffer, (unsigned)scope->queue_begin, (unsigned)scope->queue_end);
+    /* TITLE_GUI_COMMAND_WORDS is 7: w0..w6 are all the words this gate ever reads. */
+    LOG("[title_gui_capture-probe] HDR #%u words w0 %08x w1 %08x w2 %08x w3 %08x w4 %08x "
+        "w5 %08x w6 %08x\n",
+        (unsigned)t_probe_hdr_seen, (unsigned)words[0], (unsigned)words[1], (unsigned)words[2],
+        (unsigned)words[3], (unsigned)words[4], (unsigned)words[5], (unsigned)words[6]);
+    /* Keep the independent live state even if the header disagrees with the draw. */
+    tgc_probe_state_line("HDR", t_probe_hdr_seen, state);
 }
 
 void title_gui_capture_observe_draw_arrays(uint32_t cmd_buffer, uint32_t mode, uint32_t first,
                                            uint32_t count, uint32_t command,
-                                           const TitleGuiLiveState *state) {
+                                           const TitleGuiLiveState *state, uint64_t sampled) {
+    TgcLocal *local = tgc_local();
     const TgcConsumer *scope;
     TitleGuiIssue issue;
     TitleGuiIssueSink sink;
@@ -535,21 +811,77 @@ void title_gui_capture_observe_draw_arrays(uint32_t cmd_buffer, uint32_t mode, u
     uint32_t words[TITLE_GUI_COMMAND_WORDS];
 
     memset(words, 0, sizeof words);
-    if (!g_installed) return;
-    if (t_consumer_overflow != 0u) return;
+    t_obs_entries++;
+    if (!g_installed) { tgc_obs_log("OBS_NOT_INSTALLED", &t_obs_not_installed, 0u, 0u); return; }
+    if (local->consumer_overflow != 0u) {
+        tgc_obs_log("OBS_OVERFLOW", &t_obs_overflow, local->consumer_overflow, 0u);
+        return;
+    }
     scope = tgc_consumer_top();
-    if (scope == NULL || !scope->valid) return;
+    if (scope == NULL || !scope->valid) {
+        tgc_obs_log("OBS_NO_SCOPE", &t_obs_no_scope, scope != NULL ? 1u : 0u,
+                    scope != NULL ? scope->valid : 0u);
+        return;
+    }
     /* [renderer+0x94] captured at consumer entry must be the cmd buffer the original passed
      * to nvnCommandBufferDrawArrays. */
-    if (cmd_buffer == 0u || cmd_buffer != scope->cmd_buffer) return;
-    if (command == 0u || first != 0u || count != 4u) return;
+    if (cmd_buffer == 0u || cmd_buffer != scope->cmd_buffer) {
+        tgc_obs_log("OBS_CMD_MISMATCH", &t_obs_cmd_mismatch, cmd_buffer, scope->cmd_buffer);
+        return;
+    }
+    /* first is a vertex offset into this recording's screen strip buffer.
+     * Its title value (24) does not identify the pass. Require the actual
+     * SPK, stream range, render target and sampled lifetime instead. */
+    if (command && mode == 5u && count == 4u && state &&
+        state->rt.direct_texture_match && state->program && state->attrib_count == 16u &&
+        state->attrib_words[0] == 0x2eu && state->stream_stride[0] == 16u &&
+        state->stream_divisor[0] == 0u) {
+        TgcProbeIdentity id;
+        tgc_probe_identity(command, &id);
+        if (first != 24u || id.index != 5943u) {
+            static unsigned reports;
+            if (reports < 3u) {
+                ++reports;
+                LOG("[title_gui_capture] window strip program %u first %u bytes %llu source %llu\n",
+                    (unsigned)id.index, (unsigned)first, (unsigned long long)state->vb_size[0],
+                    (unsigned long long)sampled);
+            }
+        }
+        if (id.status == 15u && id.index == 5943u &&
+            ((uint64_t)first + 4u) * 16u <= state->vb_size[0]) {
+            title_gui_present_observe_composite(scope->queue_begin, cmd_buffer, state, sampled);
+            return;
+        }
+    }
+    /* Non-indexed IAGUI strips may start partway through a shared
+     * vertex buffer. Preserve the first vertex from the original call.
+     * The 16-byte fullscreen passes above do not carry GUI vertices. */
+    if (!state || state->stream_stride[0] != sizeof(TitleGuiVertex) ||
+        state->attrib_words[0] != 0x22u) return;
+    bool strip = mode == 5u && count >= 4u && count <= 6u * TITLE_GUI_STRIP_MAX_QUADS - 2u &&
+                 (count + 2u) % 6u == 0u;
+    if (command == 0u || (count != 4u && !strip)) {
+        tgc_obs_log("OBS_SHAPE", &t_obs_shape, first, count);
+        tgc_probe_shape(cmd_buffer, mode, first, count, command, state);
+        return;
+    }
 
     sink = g_issue_sink;
     user = g_user;
-    if (sink == NULL) return;
-    if (!tgc_read(command, (uint32_t)sizeof words, words)) return;
-    if ((words[0] & 0x000F0000u) != 0u) return;
-    if (words[5] != 4u || words[6] != 0u) return;
+    if (sink == NULL) { tgc_obs_log("OBS_NO_SINK", &t_obs_no_sink, 0u, 0u); return; }
+    if (!tgc_read(command, (uint32_t)sizeof words, words)) {
+        tgc_obs_log("OBS_WORDS_READ", &t_obs_words_read, command, 0u);
+        return;
+    }
+    if ((words[0] & 0x000F0000u) != 0u) {
+        tgc_obs_log("OBS_HDR_BITS", &t_obs_hdr_bits, words[0] & 0x000F0000u, 1u);
+        return;
+    }
+    if (words[5] != count || words[6] != first) {
+        tgc_obs_log("OBS_HDR_COUNT", &t_obs_hdr_count, words[5], words[6]);
+        tgc_probe_hdr(cmd_buffer, mode, first, count, command, words, scope, state);
+        return;
+    }
 
     /* Independent original-semantic candidate: the queue interval is the original frame's
      * sort input, not a match against a snapshot.  state is a value copy; its valid flag is 0
@@ -571,10 +903,96 @@ void title_gui_capture_observe_draw_arrays(uint32_t cmd_buffer, uint32_t mode, u
     /* The issue sink is the only window in which title_gui_capture_texture2d() may see the
      * borrow, and it must be the exact pointer, not a copy.  Nested issue calls are refused
      * rather than replacing the live pointer. */
-    if (t_live_issue != NULL) return;
-    t_live_issue = &issue;
+    if (local->live_issue != NULL) { tgc_obs_log("OBS_NESTED", &t_obs_nested, 0u, 0u); return; }
+    t_obs_issued++;
+    local->live_issue = &issue;
     sink(user, &issue);
-    t_live_issue = NULL;
+    local->live_issue = NULL;
+}
+
+/* A merged strip is one original draw. Between quads the original adds
+ * the last and next indices again, keeping winding and generating only
+ * degenerate triangles. Require this exact pattern before rebasing. */
+void title_gui_capture_indexed_strip(uint32_t cmd_buffer, uint32_t body, uint32_t count,
+                                     uint64_t address, uint32_t base, const TitleGuiLiveState *state) {
+    TgcLocal *local = tgc_local();
+    const TgcConsumer *scope = tgc_consumer_top();
+    uint16_t idx[6u * TITLE_GUI_STRIP_MAX_QUADS - 2u];
+    TitleGuiIssue issue;
+    uint32_t record, size, first, quads, i;
+    static uint32_t seen;
+    if (!g_installed || !g_issue_sink || local->live_issue || local->consumer_overflow || !scope ||
+        !scope->valid || scope->cmd_buffer != cmd_buffer || !body || !state ||
+        count < 4u || count > sizeof idx / sizeof idx[0] || (count + 2u) % 6u ||
+        !address || (address & 1u) || address > 0x100000000ull - count * 2u) return;
+    quads = (count + 2u) / 6u;
+    if (!state->vb_geometry || !tgc_rd32(state->vb_geometry, 0x28u, &record) || !record ||
+        !tgc_rd32(record, TGC_BUFFER_SIZE_OFF, &size) || count * 2u > size ||
+        !tgc_read((uint32_t)address, count * 2u, idx)) return;
+    for (i = 0u; i < count; i++) {
+        uint32_t lane = i % 6u;
+        uint32_t expected = idx[0] + 4u * (i / 6u) + (lane < 4u ? lane : lane - 1u);
+        if (idx[i] != expected || expected >= 0xffffu) return;
+    }
+    if (base > UINT32_MAX - idx[0]) return;
+    first = base + idx[0];
+    if (((uint64_t)first + 4u * quads) * sizeof(TitleGuiVertex) > state->vb_size[0]) return;
+    memset(&issue, 0, sizeof issue);
+    if (!tgc_read(body, sizeof issue.command_words, issue.command_words) ||
+        issue.command_words[4] != state->vb_geometry) return;
+    issue.renderer = scope->renderer;
+    issue.cmd_buffer = cmd_buffer;
+    issue.command = body;
+    issue.mode = 5u;
+    issue.first = first;
+    issue.count = count;
+    issue.serial_low = issue.command_words[0] & 0x7fffu;
+    issue.queue_begin = scope->queue_begin;
+    issue.queue_end = scope->queue_end;
+    issue.state = *state;
+    issue.sequence = atomic_fetch_add_explicit(&g_issue_sequence, 1u, memory_order_relaxed) + 1u;
+    if (++seen <= 5u) {
+        TgcProbeIdentity id;
+        tgc_probe_identity(body, &id);
+        LOG("[title_gui_capture] indexed program %u count %u first %u quads %u "
+            "vb %08x map %08x slot %x\n", (unsigned)id.index, (unsigned)count,
+            (unsigned)first, (unsigned)quads, (unsigned)state->vb_address[0],
+            (unsigned)state->vb_geometry, (unsigned)(state->sampler.combined_handle & 0xfffffu));
+    }
+    local->indexed = true;
+    local->live_issue = &issue;
+    g_issue_sink(g_user, &issue);
+    local->live_issue = NULL;
+    local->indexed = false;
+}
+
+/* Round-3 bounded diagnostic dump (declared in title_gui_capture.h): the observe-side guard
+ * counters and the issue total.  Called from title_gui_present's frame-loss dump.  Observation
+ * only: no state change, no guest reads, and nothing here feeds a predicate. */
+void title_gui_capture_dump_refusals(void) {
+    LOG("[title_gui_capture] DUMP: observe entries %u issues %u | not_installed %u overflow %u "
+        "no_scope %u cmd_mismatch %u shape %u no_sink %u words_read %u hdr_bits %u hdr_count %u "
+        "nested %u\n",
+        (unsigned)t_obs_entries, (unsigned)t_obs_issued, (unsigned)t_obs_not_installed,
+        (unsigned)t_obs_overflow, (unsigned)t_obs_no_scope, (unsigned)t_obs_cmd_mismatch,
+        (unsigned)t_obs_shape, (unsigned)t_obs_no_sink, (unsigned)t_obs_words_read,
+        (unsigned)t_obs_hdr_bits, (unsigned)t_obs_hdr_count, (unsigned)t_obs_nested);
+    LOG("[title_gui_capture] DUMP: gate-1 sub-check counters are NOT wired in this build; the "
+        "present-side TGP_REFUSE_ISSUE count is the gate-1 refusal total\n");
+}
+
+/* Round-3 bounded diagnostic: the last guest read attempted, with the value it produced, plus the
+ * derived SPK program index.  Called from title_gui_present at the TGP_REFUSE_ISSUE site, i.e. at
+ * the exact refusal, so the recorded read is that refusal's own last read.  `index_known`:
+ * 1 = the reviewed variant table knew the index, 2 = the lookup ran and it did not,
+ * 0 = the lookup was never reached.  Observation only. */
+void title_gui_capture_dump_last_read(void) {
+    if (!MHGU_VERBOSE_PROBES) return;
+    LOG("[title_gui_capture] LAST-READ #%u: addr %08x size %u ok %u value %08x | total_reads %u "
+        "failed %u | spk index %u index_known %u\n",
+        (unsigned)tgc_last_count, (unsigned)tgc_last_addr, (unsigned)tgc_last_size,
+        (unsigned)tgc_last_ok, (unsigned)tgc_last_value, (unsigned)tgc_last_count,
+        (unsigned)tgc_last_fail, (unsigned)tgc_last_index, (unsigned)tgc_last_index_known);
 }
 
 static bool tgc_word_is(uint32_t guest, uint32_t expected) {
@@ -590,6 +1008,16 @@ static bool tgc_preflight(void) {
     if (!tgc_word_is(0xDBE714u, TGC_WORD_BL_CONSUMER)) return false;
     if (!tgc_word_is(0xDBD8D8u, TGC_WORD_BL_CONSUMER_WORKER)) return false;
     if (!tgc_word_is(0xDBE9C8u, TGC_WORD_CONSUMER_ENTRY)) return false;
+    if (!tgc_word_is(TGC_BIND_GUEST, 0xE92D4FF0u)) return false;
+    for (size_t i = 0; i < sizeof tgc_draw_sites / sizeof tgc_draw_sites[0]; ++i) {
+        uint32_t lr = tgc_draw_sites[i].lr;
+        uint32_t rn = tgc_draw_sites[i].reg << 16;
+        /* A32 BL at lr-4 uses pc=lr+4. Check the original loads at its return too. */
+        if (!tgc_word_is(lr - 4u, 0xEB000000u | ((TGC_BIND_GUEST - lr - 4u) >> 2)) ||
+            !tgc_word_is(lr,      0xE590000Cu | rn) ||
+            !tgc_word_is(lr + 4u, 0xE5903014u | rn) ||
+            !tgc_word_is(lr + 8u, 0xE5902018u | rn)) return false;
+    }
     if (!tgc_word_is(0xDC014Cu, TGC_WORD_DRAW_BLX_R7)) return false;
     return true;
 }
@@ -598,6 +1026,7 @@ bool title_gui_capture_install(TitleGuiCaptureSink sink, TitleGuiIssueSink issue
     uint32_t scope_detour;
     uint32_t submit_detour;
     uint32_t consumer_detour;
+    uint32_t bind_detour;
 
     if (g_installed) {
         g_sink = sink;
@@ -610,16 +1039,18 @@ bool title_gui_capture_install(TitleGuiCaptureSink sink, TitleGuiIssueSink issue
      * or hooking anything. */
     if (!tgc_preflight()) return false;
     if (dispatch_lookup(TGC_SCOPE_GUEST) == NULL || dispatch_lookup(TGC_SUBMIT_GUEST) == NULL ||
-        dispatch_lookup(TGC_CONSUMER_GUEST) == NULL)
+        dispatch_lookup(TGC_CONSUMER_GUEST) == NULL || dispatch_lookup(TGC_BIND_GUEST) == NULL)
         return false;
     if (fnhook_get(TGC_SCOPE_GUEST) != 0u || fnhook_get(TGC_SUBMIT_GUEST) != 0u ||
-        fnhook_get(TGC_CONSUMER_GUEST) != 0u)
+        fnhook_get(TGC_CONSUMER_GUEST) != 0u || fnhook_get(TGC_BIND_GUEST) != 0u)
         return false;
 
     scope_detour = hle_register("<title_gui_capture_scope>", tgc_scope_detour);
     submit_detour = hle_register("<title_gui_capture_submit>", tgc_submit_detour);
     consumer_detour = hle_register("<title_gui_capture_consumer>", tgc_consumer_detour);
-    if (scope_detour == 0u || submit_detour == 0u || consumer_detour == 0u) return false;
+    bind_detour = hle_register("<title_gui_capture_bind>", tgc_bind_detour);
+    if (scope_detour == 0u || submit_detour == 0u || consumer_detour == 0u || bind_detour == 0u)
+        return false;
 
     if (!fnhook_set(TGC_SCOPE_GUEST, scope_detour)) return false;
     if (!fnhook_set(TGC_SUBMIT_GUEST, submit_detour)) {
@@ -627,6 +1058,12 @@ bool title_gui_capture_install(TitleGuiCaptureSink sink, TitleGuiIssueSink issue
         return false;
     }
     if (!fnhook_set(TGC_CONSUMER_GUEST, consumer_detour)) {
+        (void)fnhook_set(TGC_SUBMIT_GUEST, 0u);
+        (void)fnhook_set(TGC_SCOPE_GUEST, 0u);
+        return false;
+    }
+    if (!fnhook_set(TGC_BIND_GUEST, bind_detour)) {
+        (void)fnhook_set(TGC_CONSUMER_GUEST, 0u);
         (void)fnhook_set(TGC_SUBMIT_GUEST, 0u);
         (void)fnhook_set(TGC_SCOPE_GUEST, 0u);
         return false;
@@ -651,9 +1088,10 @@ void title_gui_capture_set_issue_sink(TitleGuiIssueSink issue_sink) {
 }
 
 bool title_gui_capture_current_consumer(uint32_t *renderer, uint32_t *cmd_buffer) {
+    TgcLocal *local = tgc_local();
     const TgcConsumer *scope;
 
-    if (t_consumer_overflow != 0u) return false;
+    if (local->consumer_overflow != 0u) return false;
     scope = tgc_consumer_top();
     if (scope == NULL || !scope->valid) return false;
     if (renderer != NULL) *renderer = scope->renderer;
@@ -689,6 +1127,12 @@ typedef struct {
 } TgcTexture2DVariant;
 
 static const TgcTexture2DVariant t_texture2d_variants[] = {
+    /* Menu bars. The 16-byte binding at ordinal 4 supplies colour in
+     * place of the per-vertex RGBA used by ordinary textured quads. */
+    {6303u, 0xE6F6CF84u, 0xFFA5D3A3u, 0x401002u, 7u, 0x972u, 0x1301u, TITLE_GUI_UV_WRAP,
+     7u, 7u, false,
+     {0x00400000u, 0x00400041u, 0x01B00082u, 0x002000C3u, 0x00100104u, 0x002000C0u, 0x00060140u},
+     {0x2D7u, 0x2D6u, 0x16Fu, 0x2DBu, 0x2D8u, 0x2DEu, 0x3CAu}},
     {3688u, 0x1D3C7246u, 0x960F97F8u, 0x1001u, 6u, 0x8ABu, 0x90Eu, TITLE_GUI_UV_BASIC,
      5u, 6u, false,
      {0x00400000u, 0x00400041u, 0x01B00082u, 0x002000C3u, 0x00050100u, 0u, 0u},
@@ -746,6 +1190,7 @@ static bool tgc_consumed_source(const TitleGuiIssue *issue, uint32_t record, uin
                                 uint32_t w44, const TgcTexture2DVariant *variant,
                                 const uint32_t *desc_words, uint32_t geometry,
                                 TitleGuiConsumedSource *out) {
+    TgcLocal *local = tgc_local();
     TitleGuiConsumedSource source;
     uint32_t wrapper, nvn_program, ia;
     uint32_t ia_words[TITLE_GUI_ATTRIB_COUNT + 2u * TITLE_GUI_STREAM_COUNT];
@@ -786,7 +1231,12 @@ static bool tgc_consumed_source(const TitleGuiIssue *issue, uint32_t record, uin
         if (ia_words[i] != issue->state.attrib_words[i]) return false;
         /* The exact IAGUI layout is required in addition to the draw-time equality: an
          * unrelated IA that happened to match the copied state is not this source. */
-        if (ia_words[i] != t_iagui_attrib_words[i]) return false;
+        /* SPK 6303 supplies RGBA via CB slot 4. Its IA omits the
+         * colour attribute while retaining the original 24-byte stride.
+         * The live state's comparison above still covers all 16 words. */
+        uint32_t expected = (variant->program_index == 6303u && i == 1u)
+                                ? 0u : t_iagui_attrib_words[i];
+        if (ia_words[i] != expected) return false;
     }
     for (i = 0u; i < TITLE_GUI_STREAM_COUNT; i++) {
         if (ia_words[TITLE_GUI_ATTRIB_COUNT + 2u * i] != issue->state.stream_stride[i] ||
@@ -838,12 +1288,18 @@ static bool tgc_consumed_source(const TitleGuiIssue *issue, uint32_t record, uin
     if (issue->state.vb_size[0] != span) return false;
     if (issue->state.vb_address[0] == 0u || issue->state.vb_address[0] > 0xFFFFFFFFull)
         return false;
-    if (issue->state.vb_resolved[0] == 0u) return false;
-    if (issue->state.vb_address[0] + (uint64_t)TGC_QUAD_VERTEX_BYTES > 0x100000000ull)
-        return false;
-    if (!tgc_read((uint32_t)issue->state.vb_address[0], TGC_QUAD_VERTEX_BYTES,
-                  source.vertices))
-        return false;
+    /* vb_resolved covers the entire capacity at bind time. In the rotating
+     * GUI buffers a tail can still be uncommitted. Bound the consumed range
+     * against the original binding instead. The first quad is read below,
+     * and tgp_stage_strip checks every remaining read before queueing.
+     * Indexed strips use four distinct vertices per quad. DrawArrays also
+     * reads the two degenerate vertices at each join. */
+    uint64_t start = (uint64_t)issue->first * sizeof(TitleGuiVertex);
+    uint32_t vertices = local->indexed ? ((issue->count + 2u) / 6u) * 4u : issue->count;
+    if (start + (uint64_t)vertices * sizeof(TitleGuiVertex) > span ||
+        issue->state.vb_address[0] + span > 0x100000000ull) return false;
+    if (!tgc_read((uint32_t)(issue->state.vb_address[0] + start), TGC_QUAD_VERTEX_BYTES,
+                  source.vertices)) return false;
 
     /* 0xdc1f9c..0xdc21f0: the last descriptor is the texture-group descriptor.  Its w0 high
      * 16 bits are the low record index and bits 6..15 the sampler record index; both are
@@ -924,6 +1380,7 @@ static bool tgc_consumed_source(const TitleGuiIssue *issue, uint32_t record, uin
 
 static bool tgc_texture2d_common(const TitleGuiIssue *issue, TitleGuiTexture2D *tex_out,
                                  TitleGuiConsumedSource *src_out) {
+    TgcLocal *local = tgc_local();
     const TgcTexture2DVariant *variant;
     TitleGuiTexture2D result;
     TitleGuiConsumedSource source;
@@ -945,12 +1402,17 @@ static bool tgc_texture2d_common(const TitleGuiIssue *issue, TitleGuiTexture2D *
 
     memset(&result, 0, sizeof result);
     memset(&source, 0, sizeof source);
-    if (!g_installed || issue == NULL || issue != t_live_issue) return false;
+    if (!g_installed || issue == NULL || issue != local->live_issue) return false;
     if (tex_out == NULL && src_out == NULL) return false;
-    if (issue->command == 0u || issue->first != 0u || issue->count != 4u) return false;
+    if (MHGU_VERBOSE_PROBES) tgc_last_index = 0u;
+    if (MHGU_VERBOSE_PROBES) tgc_last_index_known = 0u;
+    if (!issue->command || issue->count < 4u ||
+        issue->count > TITLE_GUI_STRIP_MAX_QUADS * 6u - 2u ||
+        (issue->count + 2u) % 6u || (issue->count > 4u && issue->mode != 5u)) return false;
     if (!tgc_read(issue->command, (uint32_t)sizeof words, words)) return false;
     if (memcmp(words, issue->command_words, sizeof words) != 0) return false;
-    if ((words[0] & 0x000F0000u) != 0u || words[5] != 4u || words[6] != 0u) return false;
+    if (!local->indexed && ((words[0] & 0x000F0000u) != 0u || words[5] != issue->count ||
+                       words[6] != issue->first)) return false;
     if (issue->serial_low != (words[0] & 0x7FFFu)) return false;
 
     if (!tgc_rd32(TGC_TECH_MANAGER_GOT, 0u, &cell) || cell != TGC_TECH_MANAGER_CELL)
@@ -968,7 +1430,7 @@ static bool tgc_texture2d_common(const TitleGuiIssue *issue, TitleGuiTexture2D *
     if (!tgc_add_u32(meta, TGC_META_KEY_POOL, &expected)) return false;
     if (!tgc_rd32(meta, 0x24u, &key_pool) || key_pool != expected) return false;
 
-    /* The actual consumption record is [R11 command+0xc]; its +8 is the SPK program. */
+    /* The consumption record is [command+0xc]; its +8 is the SPK program. */
     if (!tgc_rd32(issue->command, 0xCu, &record) || record == 0u) return false;
     if (!tgc_rd32(record, 8u, &prog) || prog == 0u) return false;
 
@@ -979,6 +1441,12 @@ static bool tgc_texture2d_common(const TitleGuiIssue *issue, TitleGuiTexture2D *
     if ((delta / (uint64_t)TGC_PROGRAM_STRIDE) > 0xFFFFFFFFull) return false;
     index = (uint32_t)(delta / (uint64_t)TGC_PROGRAM_STRIDE);
     variant = tgc_texture2d_variant(index);
+    /* Round-3 diagnostic: the derived SPK index and whether the reviewed variant table knew it.
+     * This is the one gate-1 value that no log line has ever carried.  Observation only. */
+    if (MHGU_VERBOSE_PROBES) tgc_last_index = index;
+    /* 1 = the reviewed variant table knew this index, 2 = the lookup ran and it did not,
+     * 0 = the lookup was never reached (the refusal happened earlier). */
+    if (MHGU_VERBOSE_PROBES) tgc_last_index_known = (variant != NULL) ? 1u : 2u;
     if (variant == NULL) return false;
 
     /* Key record index+1 is the whole 16-byte {lo, hi, next, program} entry.  The program
@@ -995,7 +1463,7 @@ static bool tgc_texture2d_common(const TitleGuiIssue *issue, TitleGuiTexture2D *
      * wrapper and IA pointers (raw file indices before relocation).  They are not compared
      * with their file values.  Only the reviewed immutable words and the two relocated pool
      * pointers below are checked. */
-    if (!tgc_rd32(prog, 8u, &w8) || w8 != 0x01000004u) return false;
+    if (!tgc_rd32(prog, 8u, &w8) || w8 != (index == 6303u ? 0x01400005u : 0x01000004u)) return false;
     if (!tgc_rd32(prog, 0xCu, &w12) || w12 != variant->program_code) return false;
     if (!tgc_rd32(prog, 0x44u, &w44) || w44 != variant->binding_bound) return false;
 
@@ -1056,7 +1524,10 @@ static bool tgc_texture2d_common(const TitleGuiIssue *issue, TitleGuiTexture2D *
         result.inv_size[0] = coord[4];
         result.inv_size[1] = coord[5];
 
-        if (variant->has_color) {
+        if (index == 6303u) {
+            if (!tgc_texture2d_read_cb(record, w44, desc_words[8], 4u, 16u, result.scale))
+                return false;
+        } else if (variant->has_color) {
             if (!tgc_texture2d_read_cb(record, w44, desc_words[10], 5u, 32u, color))
                 return false;
             memcpy(result.scale, color, sizeof result.scale);

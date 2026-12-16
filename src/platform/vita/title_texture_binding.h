@@ -76,7 +76,7 @@
 
 #include "title_texture.h"
 
-#define TITLE_TEXTURE_BINDING_MAX 32u
+#define TITLE_TEXTURE_BINDING_MAX 64u
 
 typedef enum TitleTextureBindingStatus {
     TITLE_TEXTURE_BINDING_OK = 0,

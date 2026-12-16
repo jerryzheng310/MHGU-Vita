@@ -769,9 +769,7 @@ static int avc_scene_draw(unsigned int draw, int tex_mode, int depth_mode,
         *out_stage = stage;
     }
     rc = sceGxmBeginScene(
-        g_video.ctx, 0u, g_video.rt, NULL, NULL,
-        g_video.queue_mode ? g_video.flip_sync[draw] : NULL,
-        &g_video.color[draw],
+        g_video.ctx, 0u, g_video.rt, NULL, NULL, NULL, &g_video.color[draw],
         (depth_mode == AVC_PREVIEW_DEPTH_REAL_S8D24 && g_video.depth_real)
             ? &g_video.depth
             : &g_video.depth_disabled);

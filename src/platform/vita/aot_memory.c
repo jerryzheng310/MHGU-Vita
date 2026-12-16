@@ -2,7 +2,8 @@
  *
  * REAL BACKING, NOT A BIAS
  *   Every mapped guest region gets its own sceKernelAllocMemBlock block of
- *   SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, sized page-rounded upward with
+ *   SCE_KERNEL_MEMBLOCK_TYPE_USER_RW (or spare cached CDRAM for pool pages
+ *   and PHYCONT for the fixed read-only caches when available), sized page-rounded upward with
  *   SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT + alignment = MHGU_AOT_PAGE_SIZE, and its native address
  *   comes from sceKernelGetMemBlockBase.  A guest address is therefore never a native address, never a
  *   truncated GUEST_BASE sum, and never the same value as another view's address: alias views store the
@@ -28,10 +29,10 @@
  *   available-constant is assumed anywhere, and a map is refused only by the kernel itself.
  *
  * SYNCHRONISATION
- *   One real PSV kernel mutex from src/platform/vita/native_mutex.[ch] guards every table mutation, every
- *   lookup and every copy, so map/unmap cannot move a block under a copy or an atomic.  A borrow additionally
- *   pins its backing so the native pointer it handed out stays valid, and unmap refuses with BUSY while any
- *   pin is held.  No performance is claimed, and nothing is re-entrant: mhgu_aot_init/shutdown belong to the
+ *   The Vita mutex serializes view changes and bulk transfers. Short scalar accesses pin
+ *   a published mapping generation. A writer drains those readers before retiring or changing
+ *   live views. Explicit borrows still pin individual backings and keep unmap BUSY.
+ *   The bridge is not reentrant. mhgu_aot_init/shutdown belong to the
  *   caller alone with no guest thread running.  A failed unlock is reported (MHGU_AOT_ERR_UNLOCK) and never
  *   presented as a released lock; already-copied bytes and already-applied mutations are never rolled back.
  *   The first failed unlock also poisons the bridge: later lock/unlock calls return that real native error
@@ -59,13 +60,17 @@
 #include <stdatomic.h>
 
 #include <psp2/kernel/sysmem.h>
+#include <psp2/io/fcntl.h>
+#include <psp2/kernel/threadmgr/thread.h>
 
 #include "aot_memory.h"
+#include "os_mem.h"
+#include "../../../references/tools/hactool/lz4.h"
 #include "native_mutex.h"
 
 // Declared here rather than by including runtime headers: this translation unit is the platform memory bridge and
 // deliberately does not pull the guest runtime's headers (rt.h/cpu.h) into itself.
-extern __thread uint32_t g_dispatch_pc;  // runtime/dispatch.c: the guest call currently being dispatched
+extern uint32_t rt_current_dispatch_pc(void);  // runtime/dispatch.c: the guest call currently being dispatched
 // The guest heap size this port handed out (kernel.c).  A store through a null pointer is very often an
 // allocation that returned 0 there, so the fatal record states how much heap the game had been given.
 uint32_t kernel_heap_size(void);
@@ -88,10 +93,12 @@ typedef struct aot_backing {
     void *base;      /* sceKernelGetMemBlockBase result; NULL while the base is unknown */
     uint32_t nbyte;  /* physical bytes actually requested (page-rounded) */
     uint32_t views;  /* live views sharing this block (its reference count) */
-    uint32_t pins;   /* live guest borrows holding it */
+    _Atomic uint32_t pins;   /* live guest borrows holding it */
     uint32_t native_pins; /* live native creator pins holding it */
     uint8_t used;    /* slot in use */
     uint8_t lease_owned; /* a live lease owns the block; never free it here */
+    uint8_t cdram;
+    uint8_t packed; /* private lossless block, restore before use */
 } aot_backing;
 
 enum aot_view_kind { AOT_VIEW_PLAIN = 0, AOT_VIEW_MAP_ALIAS = 1, AOT_VIEW_REVOKED = 2, AOT_VIEW_SHARED = 3 };
@@ -108,9 +115,7 @@ typedef struct aot_view {
     uint64_t lease_token; /* exact token for AOT_VIEW_SHARED; 0 otherwise */
     /* Identity of this slot's current life, assigned monotonically under the write lock at every birth
      * (never 0 for a live view: the counter starts at 1).  Every death is a memset of the whole struct,
-     * which leaves seq 0.  The LD/ST fast path below re-reads it (acquire) after pinning the backing, so
-     * a dead or reborn slot can never validate and a stale thread-local window falls back to the slow
-     * path. */
+     * which leaves seq 0. Only live identities can publish a cache entry. */
     uint32_t seq;
 } aot_view;
 
@@ -133,7 +138,8 @@ enum aot_map_kind { AOT_MAP_FREE = 0, AOT_MAP_LIVE = 1 };
  * on Switch may sit anywhere in the pool region) mirrors into several backings.  On the console the
  * pool is one region and any subrange is a valid source; the segments keep that guest-visible truth
  * while the bridge records which chunk each piece came from. */
-#define AOT_MAP_MAX_SEGS 4u
+/* One unaligned 512 KiB alias can touch 17 small chunks. */
+#define AOT_MAP_MAX_SEGS 24u
 typedef struct aot_map_seg {
     uint32_t src;      /* revoked source guest base of this segment */
     uint32_t dst;      /* alias guest base of this segment */
@@ -183,8 +189,19 @@ static int g_state = AOT_DOWN;
  * poison before it enters the lwmutex. */
 static _Atomic int g_lock_poison;
 static mhxx_native_mutex *g_mutex;
-static aot_backing g_backings[MHGU_AOT_MAX_BACKINGS];
-static aot_view g_views[MHGU_AOT_MAX_VIEWS];
+/* Ordinary views, aliases, leases and protection splits still use the
+ * public tables. Reserve a fixed tail solely for small sparse faults.
+ * The extra descriptors are part of the Vita executable's own BSS.
+ * Walk the full arrays when resolving, retiring or accounting memory. */
+enum {
+    AOT_SMALL_SLOTS = 1024,
+    AOT_VIEW_SLOTS = MHGU_AOT_MAX_VIEWS + AOT_SMALL_SLOTS,
+    AOT_BACKING_SLOTS = MHGU_AOT_MAX_BACKINGS + AOT_SMALL_SLOTS
+};
+static aot_backing g_backings[AOT_BACKING_SLOTS];
+/* Allow freshly restored movie buffers to survive one pressure sweep. */
+static uint8_t g_recent[AOT_BACKING_SLOTS];
+static aot_view g_views[AOT_VIEW_SLOTS];
 /* Monotonic view identity counter (write-lock side): the first birth gets 1, so a live view's seq is
  * never 0 and a memset-dead slot can never validate against a cached window. */
 static uint32_t g_view_seq;
@@ -197,6 +214,79 @@ static _Thread_local aot_borrow *tls_borrows;
 /* The raw native code behind the last fast-path failure, printed by mhgu_aot_fatal.  The fast paths return a
  * compact int instead of a Result, so the platform error travels here rather than in the return value. */
 static _Thread_local int tls_platform_error;
+
+/* Short pins for generated LD/ST and exclusive operations. TPIDRURO is
+ * the native Vita thread's TLS base. We use only its identity, never the
+ * guest TLS or the contents of a kernel TLS slot. Owners are stable and
+ * never evicted. A missing identity or a full probe goes through the mutex.
+ * Independent readers never update a shared backing reference count. */
+/* A reader owns these page hints exclusively. Writers only advance
+ * g_generation and wait for the external active pin. Never dereference
+ * a saved address before publishing that pin and rechecking generation. */
+typedef struct {
+    uint32_t lo, size, perm, generation;
+    uintptr_t address;
+} aot_hint;
+
+typedef struct {
+    _Alignas(32) _Atomic uint32_t owner;
+    _Atomic uint32_t active;
+} aot_reader;
+enum { AOT_READERS = 256 };
+static aot_reader g_readers[AOT_READERS];
+static aot_hint g_hints[AOT_READERS][64];
+static _Atomic uint32_t g_generation = 1u;
+
+static inline __attribute__((always_inline)) aot_reader *aot_reader_slot(void)
+{
+    uint32_t id;
+    __asm__ volatile("mrc p15, 0, %0, c13, c0, 3" : "=r"(id));
+    if (!id) return NULL;
+    uint32_t first = ((id >> 4) * 2654435761u) >> 24;
+    for (unsigned j = 0; j < 16u; ++j) {
+        aot_reader *r = &g_readers[(first + j) & (AOT_READERS - 1u)];
+        uint32_t owner = atomic_load_explicit(&r->owner, memory_order_relaxed);
+        if (owner == id || (!owner && atomic_compare_exchange_strong_explicit(
+                &r->owner, &owner, id, memory_order_relaxed, memory_order_relaxed)))
+            return r;
+    }
+    return NULL;
+}
+
+/* Stable slot for per-thread dispatch data. No pin is acquired here. */
+unsigned mhgu_aot_thread_slot(void)
+{
+    aot_reader *r = aot_reader_slot();
+    return r ? (unsigned)(r - g_readers) : AOT_READERS;
+}
+
+/* Must hold the mapping mutex. No new generation can be published until
+ * this writer unlocks. Either the reader sees the generation change or
+ * the writer sees its pin (SC store/load on both sides). A pinned reader
+ * uses just the published snapshot and never waits for this mutex.
+ * Paired SC fences prohibit both sides missing each other's publication.
+ * On counter exhaustion, permanently use the checked path. */
+static void aot_retire_windows(void)
+{
+    uint32_t gen = atomic_load_explicit(&g_generation, memory_order_relaxed);
+    if (!gen) return;
+    atomic_store_explicit(&g_generation, gen + 1u, memory_order_release);
+    atomic_thread_fence(memory_order_seq_cst);
+    for (unsigned i = 0; i < AOT_READERS; ++i)
+        while (atomic_load_explicit(&g_readers[i].active, memory_order_acquire))
+            sceKernelDelayThread(10);
+}
+
+/* Called with the mapping lock held. Every slot birth, including a
+ * protection or MapMemory split, needs its own nonzero cache identity. */
+static void aot_init_view_locked(aot_view *view)
+{
+    memset(view, 0, sizeof(*view));
+    if (++g_view_seq == 0u)
+        ++g_view_seq;
+    view->seq = g_view_seq;
+    view->used = 1u;
+}
 
 static mhgu_aot_result aot_res(mhgu_aot_status status, int platform_error)
 {
@@ -290,17 +380,23 @@ static int aot_release(int code)
     return 0;
 }
 
-/* The demand-backing hook: an owner of a guest pool (src/aot/hle/os_mem.c) registers one function that can
- * grow its own mapping when a guest copy misses inside a pool it declared.  The only store happens on the
- * first Allocate, before that same call publishes any pool address, and the load happens under the bridge
- * lock: a thread that can name a pool already sees the hook.  The hook runs with the bridge lock held and
- * must not take it again; mhgu_aot_map_locked below maps under the lock the caller already holds. */
-typedef mhgu_aot_result (*mhgu_aot_backing_hook_fn)(uint32_t guest, uint32_t need);
-static mhgu_aot_backing_hook_fn g_backing_hook;
+/* A range owns virtual addresses, including its uncommitted holes.
+ * Physical storage always comes from the device allocator. */
+#define AOT_SPARSE_CHUNK (256u * 1024u)
+#define AOT_SMALL_CHUNK (32u * 1024u)
+/* Once pool compaction starts, favor small faults for allocator headers.
+ * The transition is monotonic. Existing large views remain valid and a
+ * bulk allocation never covers a neighbor created by a small fault. */
+static int g_compacted;
+#define AOT_RANGE_COUNT 33u
+typedef struct { uint32_t base, size, graphics; } aot_range;
+static aot_range g_ranges[AOT_RANGE_COUNT];
 
-void mhgu_aot_set_backing_hook(mhgu_aot_backing_hook_fn fn)
+static aot_range *range_at(uint32_t at)
 {
-    g_backing_hook = fn;
+    for (unsigned i = 0; i < AOT_RANGE_COUNT; ++i)
+        if (at - g_ranges[i].base < g_ranges[i].size) return &g_ranges[i];
+    return NULL;
 }
 
 static mhgu_aot_result aot_check_span(uint32_t guest, uint32_t size)
@@ -327,7 +423,7 @@ static int aot_width_ok(uint32_t width)
 /* ---- view / backing lookups (call with the lock held) ------------------------------------------- */
 
 /* The scan below is the rule the rest of the bridge was written against: the first live view whose half-open
-   [guest, guest + size) holds the address.  It is also a walk over every MHGU_AOT_MAX_VIEWS slot on a guest
+   [guest, guest + size) holds the address.  It is also a walk over every AOT_VIEW_SLOTS slot on a guest
    access, and the nn::os pools are about to make that table long, so the answer gets remembered.  An entry
    names the slot it came from and the base that slot had, and re-reads the slot before answering: it returns
    that slot only while the slot is live, still based where the entry says, and still long enough to hold the
@@ -336,7 +432,7 @@ static int aot_width_ok(uint32_t width)
    opinion on it.  Nothing here has to be told when the table changes, which is the point.  Twelve places
    publish or withdraw a view, and a forgotten invalidation is how this optimization usually goes wrong
    quietly; an entry that outlives its view simply fails its own re-read. */
-#define AOT_VIEW_CACHE_SLOTS 4u
+#define AOT_VIEW_CACHE_SLOTS 512u
 
 typedef struct {
     uint32_t slot;  /* the g_views index the answer came from */
@@ -347,7 +443,7 @@ static aot_view_cache_entry g_view_cache[AOT_VIEW_CACHE_SLOTS];
 
 static aot_view *view_at(uint32_t guest)
 {
-    aot_view_cache_entry *e = &g_view_cache[(guest >> 16) & (AOT_VIEW_CACHE_SLOTS - 1u)];
+    aot_view_cache_entry *e = &g_view_cache[((guest >> 15) ^ (guest >> 24)) & (AOT_VIEW_CACHE_SLOTS - 1u)];
     uint32_t i;
 
     if (e->guest != 0u) {
@@ -359,7 +455,7 @@ static aot_view *view_at(uint32_t guest)
         }
     }
 
-    for (i = 0u; i < MHGU_AOT_MAX_VIEWS; i++) {
+    for (i = 0u; i < AOT_VIEW_SLOTS; i++) {
         aot_view *v = &g_views[i];
 
         if (v->used != 0u && (uint64_t)guest >= (uint64_t)v->guest &&
@@ -383,7 +479,7 @@ static void *native_at(const aot_view *view, uint32_t guest)
 {
     aot_backing *b = backing_of(view);
 
-    if (b->base == NULL) {
+    if (b->packed || b->base == NULL) {
         return NULL; /* allocated block whose base the kernel never gave us: never a fake pointer */
     }
     return (void *)((char *)b->base + (uintptr_t)view->offset + (uintptr_t)(guest - view->guest));
@@ -402,7 +498,7 @@ static int view_shares_native_bytes(const aot_view *view)
     if (b->views <= 1u) {
         return 0;
     }
-    for (i = 0u; i < MHGU_AOT_MAX_VIEWS; i++) {
+    for (i = 0u; i < AOT_VIEW_SLOTS; i++) {
         const aot_view *other = &g_views[i];
         uint64_t ostart, oend;
 
@@ -446,11 +542,12 @@ static int backing_free_slot(void)
  * before choosing a free backing slot.  Only a backing with no lease anchor, view, guest borrow or
  * native pin is eligible; a failed retry keeps used/uid/nbyte exactly (budget and shutdown still count
  * it) and never overwrites the caller's current error.  uid 0 is a valid SceUID. */
+static int aot_close_literals(aot_backing *b);
 static void aot_retry_pending_backings(void)
 {
     uint32_t i;
 
-    for (i = 0u; i < MHGU_AOT_MAX_BACKINGS; i++) {
+    for (i = 0u; i < AOT_BACKING_SLOTS; i++) {
         aot_backing *b = &g_backings[i];
         int uid, rc;
 
@@ -458,6 +555,7 @@ static void aot_retry_pending_backings(void)
             b->native_pins != 0u) {
             continue;
         }
+        if (aot_close_literals(b) < 0) continue;
         uid = (int)(int64_t)b->uid;
         rc = sceKernelFreeMemBlock(uid);
         if (rc < 0) {
@@ -479,11 +577,11 @@ static aot_borrow *borrow_free_slot(void)
     return NULL;
 }
 
-static int aot_overlaps(uint32_t guest, uint32_t size)
+static int aot_overlaps_views(uint32_t guest, uint32_t size)
 {
     uint32_t i;
 
-    for (i = 0u; i < MHGU_AOT_MAX_VIEWS; i++) {
+    for (i = 0u; i < AOT_VIEW_SLOTS; i++) {
         const aot_view *v = &g_views[i];
 
         if (v->used != 0u && (uint64_t)guest < (uint64_t)v->guest + (uint64_t)v->size &&
@@ -494,11 +592,21 @@ static int aot_overlaps(uint32_t guest, uint32_t size)
     return 0;
 }
 
+static int aot_overlaps(uint32_t guest, uint32_t size)
+{
+    for (unsigned i = 0; i < AOT_RANGE_COUNT; ++i) {
+        const aot_range *r = &g_ranges[i];
+        if (r->size && r->base < (uint64_t)guest + size &&
+            guest < (uint64_t)r->base + r->size) return 1;
+    }
+    return aot_overlaps_views(guest, size);
+}
+
 static uint32_t aot_count_views(void)
 {
     uint32_t i, n = 0u;
 
-    for (i = 0u; i < MHGU_AOT_MAX_VIEWS; i++) {
+    for (i = 0u; i < AOT_VIEW_SLOTS; i++) {
         n += (g_views[i].used != 0u) ? 1u : 0u;
     }
     return n;
@@ -660,12 +768,12 @@ static int aot_no_live_resources(void)
     if (g_mutex != NULL) {
         return 0;
     }
-    for (i = 0u; i < MHGU_AOT_MAX_BACKINGS; i++) {
+    for (i = 0u; i < AOT_BACKING_SLOTS; i++) {
         if (g_backings[i].used != 0u) {
             return 0;
         }
     }
-    for (i = 0u; i < MHGU_AOT_MAX_VIEWS; i++) {
+    for (i = 0u; i < AOT_VIEW_SLOTS; i++) {
         if (g_views[i].used != 0u) {
             return 0;
         }
@@ -744,6 +852,8 @@ mhgu_aot_result mhgu_aot_shutdown(void)
         return aot_res(MHGU_AOT_ERR_KERNEL, rc);
     }
     views = aot_count_views();
+    for (unsigned i = 0; i < AOT_RANGE_COUNT; ++i)
+        if (g_ranges[i].size) ++views;
     borrows = aot_count_borrows();
     leases = aot_count_leases();
     native_pins = aot_count_native_pins();
@@ -753,7 +863,7 @@ mhgu_aot_result mhgu_aot_shutdown(void)
         return aot_finish(result);
     }
     result = aot_res(MHGU_AOT_OK, 0);
-    for (i = 0u; i < MHGU_AOT_MAX_BACKINGS; i++) {
+    for (i = 0u; i < AOT_BACKING_SLOTS; i++) {
         aot_backing *b = &g_backings[i];
         int uid;
 
@@ -766,7 +876,8 @@ mhgu_aot_result mhgu_aot_shutdown(void)
             continue;
         }
         uid = (int)(int64_t)b->uid;
-        rc = sceKernelFreeMemBlock(uid);
+        rc = aot_close_literals(b);
+        if (rc >= 0) rc = sceKernelFreeMemBlock(uid);
         if (rc < 0) {
             /* Ownership is kept (used + uid stay) so the block is never lost: a later shutdown retries. */
             result.status = MHGU_AOT_ERR_KERNEL;
@@ -820,7 +931,7 @@ mhgu_aot_result mhgu_aot_query_budget(mhgu_aot_budget *out)
     if (rc != 0) {
         return aot_res(MHGU_AOT_ERR_KERNEL, rc);
     }
-    for (i = 0u; i < MHGU_AOT_MAX_BACKINGS; i++) {
+    for (i = 0u; i < AOT_BACKING_SLOTS; i++) {
         if (g_backings[i].used != 0u) {
             out->live_backings++;
             out->backing_bytes += (uint64_t)g_backings[i].nbyte; /* uid 0 still owns real bytes */
@@ -834,10 +945,10 @@ mhgu_aot_result mhgu_aot_query_budget(mhgu_aot_budget *out)
 
 /* ---- mapping ------------------------------------------------------------------------------------ */
 
-/* Allocate one real USER_RW block and record its ownership before anything else can fail.  Caller holds
+/* Allocate one real device block and record its ownership before anything else can fail.  Caller holds
  * the bridge lock; on success `backing` owns the block and its real base, on failure used/uid (and any
  * base already obtained) stay recorded so shutdown can still free it. */
-static mhgu_aot_result aot_backing_alloc(int bslot, uint32_t nbyte, aot_backing *backing)
+static mhgu_aot_result aot_backing_alloc(int bslot, uint32_t nbyte, aot_backing *backing, int graphics)
 {
     char name[24];
     SceKernelAllocMemBlockOpt opt;
@@ -849,15 +960,42 @@ static mhgu_aot_result aot_backing_alloc(int bslot, uint32_t nbyte, aot_backing 
     memset(&opt, 0, sizeof(opt));
     opt.size = (SceSize)sizeof(opt);
     opt.attr = SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT;
-    opt.alignment = (SceSize)MHGU_AOT_PAGE_SIZE;
-    uid = sceKernelAllocMemBlock(name, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, (SceSize)nbyte, &opt);
+    /* Only cached, unpinned CPU-side copies use CDRAM here. Keep space
+     * for native graphics allocations. The two bounded literal caches
+     * may use spare PHYCONT, leaving at least 16 MiB for AVC. */
+    SceKernelMemBlockType type = SCE_KERNEL_MEMBLOCK_TYPE_USER_RW;
+    if (graphics == 2) {
+        SceKernelFreeMemorySizeInfo info = { .size = sizeof info };
+        if (!(nbyte & 0xfffffu) && sceKernelGetFreeMemorySize(&info) == 0 &&
+            info.size_phycont >= (int)(16u * 1024u * 1024u + nbyte))
+            type = SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_RW;
+    } else if (graphics && (nbyte == AOT_SPARSE_CHUNK || nbyte == 2u * AOT_SPARSE_CHUNK)) {
+        SceKernelFreeMemorySizeInfo info = { .size = sizeof info };
+        if (sceKernelGetFreeMemorySize(&info) == 0 &&
+            info.size_cdram >= (int)((g_compacted ? 16u : 44u) * 1024u * 1024u + nbyte))
+            type = SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_L1WBWA_RW;
+    }
+    /* Section allocations carry their own 1 MiB alignment and reject
+     * explicit page-sized (or larger) alignment requests. */
+    opt.alignment = type == SCE_KERNEL_MEMBLOCK_TYPE_USER_RW ? MHGU_AOT_PAGE_SIZE : AOT_SPARSE_CHUNK;
+    uid = sceKernelAllocMemBlock(name, type, (SceSize)nbyte,
+        type == SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_RW ? NULL : &opt);
+    if (uid < 0 && type != SCE_KERNEL_MEMBLOCK_TYPE_USER_RW) {
+        /* An optional partition may be fragmented. Fall back to real
+         * ordinary RAM with its own alignment and allocation result. */
+        type = SCE_KERNEL_MEMBLOCK_TYPE_USER_RW;
+        opt.alignment = MHGU_AOT_PAGE_SIZE;
+        uid = sceKernelAllocMemBlock(name, type, (SceSize)nbyte, &opt);
+    }
     if (uid < 0) {
         return aot_res(MHGU_AOT_ERR_KERNEL, (int)uid);
     }
     memset(backing, 0, sizeof(*backing));
+    g_recent[bslot] = 0;
     backing->used = 1u;
     backing->uid = (uint64_t)(int64_t)uid;
     backing->nbyte = nbyte;
+    backing->cdram = type == SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_L1WBWA_RW;
     rc = sceKernelGetMemBlockBase(uid, &base);
     if (rc < 0) {
         return aot_res(MHGU_AOT_ERR_KERNEL, rc); /* the raw kernel code, never invented */
@@ -874,8 +1012,10 @@ static mhgu_aot_result aot_backing_alloc(int bslot, uint32_t nbyte, aot_backing 
     return aot_res(MHGU_AOT_OK, 0);
 }
 
-/* The map body without locking of its own: the public wrapper below takes the bridge lock around it, and the
- * demand-backing hook reaches it through mhgu_aot_map_locked with that same lock already held. */
+static void aot_headroom_locked(void);
+
+/* The public path also excludes reserved holes. Internal commits are
+ * limited to the owning range and must not overlap an existing view. */
 static mhgu_aot_result map_locked(uint32_t guest, uint32_t size, uint32_t type, uint32_t perm)
 {
     aot_backing *backing;
@@ -902,25 +1042,35 @@ static mhgu_aot_result map_locked(uint32_t guest, uint32_t size, uint32_t type, 
     }
     nbyte = (uint32_t)(physical & ~(uint64_t)(MHGU_AOT_PAGE_SIZE - 1u));
 
-    if (aot_overlaps(guest, size) != 0) {
+    if (aot_overlaps_views(guest, size) != 0) {
         return aot_res(MHGU_AOT_ERR_OVERLAP, 0);
     }
     aot_retry_pending_backings();
-    bslot = backing_free_slot();
-    vslot = view_free_slot();
+    const aot_range *range = range_at(guest);
+    if (range) aot_headroom_locked();
+    bslot = vslot = -1;
+    if (range && size == AOT_SMALL_CHUNK) {
+        for (unsigned i = 0; i < AOT_SMALL_SLOTS; ++i) {
+            if (bslot < 0 && !g_backings[MHGU_AOT_MAX_BACKINGS + i].used)
+                bslot = (int)(MHGU_AOT_MAX_BACKINGS + i);
+            if (vslot < 0 && !g_views[MHGU_AOT_MAX_VIEWS + i].used)
+                vslot = (int)(MHGU_AOT_MAX_VIEWS + i);
+            if (bslot >= 0 && vslot >= 0) break;
+        }
+    }
+    if (bslot < 0) bslot = backing_free_slot();
+    if (vslot < 0) vslot = view_free_slot();
     if (bslot < 0 || vslot < 0) {
         return aot_res(MHGU_AOT_ERR_FULL, 0); /* a full table is not a kernel failure */
     }
-    result = aot_backing_alloc(bslot, nbyte, &g_backings[bslot]);
+    result = aot_backing_alloc(bslot, nbyte, &g_backings[bslot], range && range->graphics);
     if (result.status != MHGU_AOT_OK) {
         return result;
     }
     backing = &g_backings[bslot];
     view = &g_views[vslot];
     backing->views = 1u;
-    memset(view, 0, sizeof(*view));
-    view->used = 1u;
-    view->seq = ++g_view_seq;
+    aot_init_view_locked(view);
     view->guest = guest;
     view->size = size;
     view->type = type;
@@ -941,15 +1091,449 @@ mhgu_aot_result mhgu_aot_map(uint32_t guest, uint32_t size, uint32_t type, uint3
     if (rc != 0) {
         return aot_res(MHGU_AOT_ERR_KERNEL, rc);
     }
+    if (aot_overlaps(guest, size))
+        return aot_finish(aot_res(MHGU_AOT_ERR_OVERLAP, 0));
     return aot_finish(map_locked(guest, size, type, perm));
 }
 
-/* Exported for the demand-backing path, deliberately not declared in aot_memory.h (that header is a GAMELIB
- * hash input): the caller already holds the bridge lock (backing hook path), so this maps under that lock
- * and does NOT unlock.  The caller must fold the result with its own finish once it releases the lock. */
-mhgu_aot_result mhgu_aot_map_locked(uint32_t guest, uint32_t size, uint32_t type, uint32_t perm)
+void mhgu_aot_graphics_range(uint32_t base, uint32_t size)
 {
-    return map_locked(guest, size, type, perm);
+    if (g_state != AOT_READY || aot_lock() != 0) return;
+    aot_range *r = range_at(base);
+    if (r && r->base == base && r->size == size) r->graphics = 1u;
+    (void)aot_unlock();
+}
+
+/* Cold pool blocks stay in RAM. A packed representation is private to
+ * the bridge: one size header and one independent lossless LZ4 block.
+ * No shared dictionary, disk backing, or pin into compressed storage.
+ * Pack only when the copy saves at least a quarter of the allocation. */
+typedef struct {
+    uint32_t bytes, encoded, graphics;
+    unsigned char data[];
+} aot_packed;
+static LZ4_stream_t g_pack_state;
+static unsigned char g_pack_buf[2u * AOT_SPARSE_CHUNK * 3u / 4u];
+static unsigned g_clock_hand;
+
+
+static uint32_t aot_span_bytes(const aot_backing *b)
+{
+    if (!b->packed) return b->nbyte;
+    uint32_t span;
+    memcpy(&span, b->base, sizeof span);
+    return span;
+}
+
+/* Never release the old block until the replacement is complete. */
+static mhgu_aot_result aot_replace_locked(aot_backing *b, aot_backing *replacement)
+{
+    int rc = sceKernelFreeMemBlock((SceUID)b->uid);
+    if (rc < 0) return aot_res(MHGU_AOT_ERR_KERNEL, rc);
+    replacement->views = b->views;
+    *b = *replacement;
+    memset(replacement, 0, sizeof *replacement);
+    return aot_res(MHGU_AOT_OK, 0);
+}
+
+#define AOT_MIB (1024u * 1024u)
+static void aot_cache_view_locked(uint32_t guest, const aot_view *v);
+/* AOT calls are native. Only original data loads (e.g. ARM literal
+ * pools) need a copy of an RX segment. Keep the single guest view and
+ * its original permissions. Cache read-only pages from the offline NSO
+ * only if it matches the relocated bytes, including zero padding.
+ * The open handle is owned by the backing, including any aliases. */
+enum { AOT_LITERAL = 2, AOT_LITERAL_PAGES = 8192 };
+typedef struct {
+    uint32_t bytes, payload, file_offset, capacity, count;
+    SceUID fd;
+    uint16_t slots[AOT_LITERAL_PAGES];
+} aot_literals;
+#define LITERAL_START ((sizeof(aot_literals) + MHGU_AOT_PAGE_SIZE - 1u) & ~(MHGU_AOT_PAGE_SIZE - 1u))
+
+static int aot_close_literals(aot_backing *b)
+{
+    if (b->packed != AOT_LITERAL) return 0;
+    aot_literals *p = b->base;
+    if (p->fd < 0) return 0;
+    int rc = sceIoClose(p->fd);
+    if (rc >= 0) p->fd = -1;
+    return rc;
+}
+
+static mhgu_aot_result aot_read_literals(const aot_literals *p, uint32_t off, uint32_t bytes, void *dst)
+{
+    if (off > p->bytes || bytes > p->bytes - off) return aot_res(MHGU_AOT_ERR_RANGE, 0);
+    uint32_t n = off < p->payload ? p->payload - off : 0;
+    if (n > bytes) n = bytes;
+    if (n) {
+        int got = sceIoPread(p->fd, dst, n, (SceOff)p->file_offset + off);
+        if (got < 0) return aot_res(MHGU_AOT_ERR_KERNEL, got);
+        if ((uint32_t)got != n) return aot_res(MHGU_AOT_ERR_STORAGE, 0);
+    }
+    if (n < bytes) memset((uint8_t *)dst + n, 0, bytes - n);
+    return aot_res(MHGU_AOT_OK, 0);
+}
+
+uint32_t mhgu_aot_cache_literals(uint32_t base, uint32_t size, const char *path,
+                                 uint32_t file_offset, uint32_t payload)
+{
+    if (g_state != AOT_READY || !payload || payload > size || !path ||
+        size < 2u * AOT_MIB || size > AOT_LITERAL_PAGES * MHGU_AOT_PAGE_SIZE ||
+        size % MHGU_AOT_PAGE_SIZE || aot_lock() != 0) return 0;
+    uint32_t saved = 0;
+    aot_view *v = view_at(base);
+    if (!v || v->guest != base || v->size != size || v->offset ||
+        v->kind != AOT_VIEW_PLAIN || v->perm != (MHGU_AOT_PERM_R | MHGU_AOT_PERM_X)) goto done;
+    aot_backing *b = backing_of(v);
+    if (b->views != 1u || b->pins || b->native_pins || b->packed || b->lease_owned ||
+        b->nbyte != size || !b->base) goto done;
+    uint32_t cache = (size >= 8u * AOT_MIB ? 4u * AOT_MIB : AOT_MIB) - LITERAL_START;
+    int slot = backing_free_slot();
+    if (slot < 0) goto done;
+    aot_backing *out = &g_backings[slot];
+    if (aot_backing_alloc(slot, LITERAL_START + cache, out, 2).status != MHGU_AOT_OK) goto done;
+    aot_literals *p = out->base;
+    p->fd = sceIoOpen(path, SCE_O_RDONLY, 0);
+    if (p->fd < 0) goto done;
+    out->packed = AOT_LITERAL;
+    p->bytes = size;
+    p->payload = payload;
+    p->file_offset = file_offset;
+    p->capacity = cache / MHGU_AOT_PAGE_SIZE;
+    uint8_t *buf = (uint8_t *)p + LITERAL_START;
+    for (uint32_t off = 0; off < size; off += cache) {
+        uint32_t n = size - off < cache ? size - off : cache;
+        if (aot_read_literals(p, off, n, buf).status != MHGU_AOT_OK ||
+            memcmp(buf, (uint8_t *)b->base + off, n)) goto done;
+    }
+    aot_retire_windows();
+    if (aot_replace_locked(b, out).status == MHGU_AOT_OK) saved = size - b->nbyte;
+done:
+    aot_retry_pending_backings();
+    (void)aot_unlock();
+    return saved;
+}
+
+static mhgu_aot_result aot_literal_page(aot_view *v, uint32_t at, void *dst, uint32_t *n)
+{
+    aot_literals *p = backing_of(v)->base;
+    uint32_t off = v->offset + (at - v->guest);
+    uint32_t page = off / MHGU_AOT_PAGE_SIZE;
+    uint32_t within = off % MHGU_AOT_PAGE_SIZE;
+    if (page >= AOT_LITERAL_PAGES || off >= p->bytes) return aot_res(MHGU_AOT_ERR_RANGE, 0);
+    uint32_t slot = p->slots[page];
+    if (!slot) {
+        if (p->count == p->capacity) {
+            aot_retire_windows();
+            memset(p->slots, 0, sizeof p->slots);
+            p->count = 0;
+        }
+        slot = p->count + 1;
+        mhgu_aot_result r = aot_read_literals(p, off - within, MHGU_AOT_PAGE_SIZE,
+            (uint8_t *)p + LITERAL_START + (slot - 1u) * MHGU_AOT_PAGE_SIZE);
+        if (r.status != MHGU_AOT_OK) return r;
+        p->slots[page] = (uint16_t)slot;
+        p->count = slot;
+    }
+    uint32_t pos = LITERAL_START + (slot - 1u) * MHGU_AOT_PAGE_SIZE;
+    if (*n > MHGU_AOT_PAGE_SIZE - within) *n = MHGU_AOT_PAGE_SIZE - within;
+    memcpy(dst, (uint8_t *)p + pos + within, *n);
+    if (v->kind == AOT_VIEW_PLAIN && v->perm == (MHGU_AOT_PERM_R | MHGU_AOT_PERM_X) &&
+        v->offset % MHGU_AOT_PAGE_SIZE == 0 && v->size % MHGU_AOT_PAGE_SIZE == 0) {
+        aot_view window = *v;
+        window.guest = at - within;
+        window.size = MHGU_AOT_PAGE_SIZE;
+        window.offset = pos;
+        aot_cache_view_locked(at, &window);
+    }
+    return aot_res(MHGU_AOT_OK, 0);
+}
+
+static uint32_t aot_pack_locked(bool graphics, uint32_t target, uint32_t budget, bool sparse)
+{
+    uint32_t saved = 0;
+    bool drained = false;
+    for (unsigned step = 0; step < AOT_VIEW_SLOTS && saved < target; ++step) {
+        unsigned i = graphics ? step : (g_clock_hand++ % AOT_VIEW_SLOTS);
+        aot_view *v = &g_views[i];
+        if (!v->used || v->kind != AOT_VIEW_PLAIN || v->type != 5u ||
+            v->perm != (MHGU_AOT_PERM_R | MHGU_AOT_PERM_W) || v->offset ||
+            (v->size != AOT_SPARSE_CHUNK && v->size != 2u * AOT_SPARSE_CHUNK &&
+             v->size != AOT_SMALL_CHUNK)) continue;
+        aot_backing *b = backing_of(v);
+        if (b->views != 1u || b->pins || b->native_pins || b->lease_owned ||
+            b->packed || !b->base || b->nbyte != v->size || !!b->cdram != graphics) continue;
+        const aot_range *r = range_at(v->guest);
+        if (!r || v->guest == r->base || v->size > r->size - (v->guest - r->base)) continue;
+        if (g_recent[v->backing] && !graphics) {
+            g_recent[v->backing] = 0;
+            continue;
+        }
+        /* Drain all published fast readers before examining the first
+         * candidate. While locked no new windows can be published. */
+        if (!drained) { aot_retire_windows(); drained = true; }
+        int n = LZ4_compress_fast_extState(&g_pack_state, b->base, (char *)g_pack_buf,
+                                          v->size, (sparse ? v->size / 8u : v->size * 3u / 4u) - sizeof(aot_packed), 1);
+        if (n <= 0) continue;
+        uint32_t bytes = ((uint32_t)n + sizeof(aot_packed) + MHGU_AOT_PAGE_SIZE - 1u)
+                         & ~(MHGU_AOT_PAGE_SIZE - 1u);
+        if (bytes > budget) break;
+        int slot = backing_free_slot();
+        if (slot < 0) break;
+        aot_backing *out = &g_backings[slot];
+        if (aot_backing_alloc(slot, bytes, out, 0).status != MHGU_AOT_OK) break;
+        aot_packed *p = out->base;
+        p->bytes = v->size;
+        p->encoded = (uint32_t)n;
+        p->graphics = r->graphics;
+        memcpy(p->data, g_pack_buf, n);
+        out->packed = 1;
+        if (aot_replace_locked(b, out).status != MHGU_AOT_OK) break;
+        if (graphics) budget -= bytes;
+        saved += v->size - bytes;
+    }
+    return saved;
+}
+
+/* Transfer intact full-size blocks to spare cached CDRAM. This is an
+ * ownership transfer, not a second persistent copy. No native pointer
+ * may be live, including a generated load in another thread. */
+static uint32_t aot_balance_locked(uint32_t want)
+{
+    uint32_t moved = 0;
+    SceKernelFreeMemorySizeInfo info = { .size = sizeof info };
+    if (sceKernelGetFreeMemorySize(&info) < 0 || info.size_cdram <= 16 * (int)AOT_MIB)
+        return 0;
+    uint32_t room = info.size_cdram - 16u * AOT_MIB;
+    for (unsigned i = 0; i < AOT_VIEW_SLOTS && moved < want && room >= AOT_SPARSE_CHUNK; ++i) {
+        aot_view *v = &g_views[i];
+        if (!v->used || v->kind != AOT_VIEW_PLAIN || v->type != 5u || v->offset ||
+            v->perm != (MHGU_AOT_PERM_R | MHGU_AOT_PERM_W) || v->size > room ||
+            (v->size != AOT_SPARSE_CHUNK && v->size != 2u * AOT_SPARSE_CHUNK)) continue;
+        const aot_range *r = range_at(v->guest);
+        aot_backing *b = backing_of(v);
+        if (!r || b->views != 1u || b->pins || b->native_pins || b->lease_owned || b->packed ||
+            b->cdram || !b->base || b->nbyte != v->size) continue;
+        int slot = backing_free_slot();
+        if (slot < 0) break;
+        aot_backing *out = &g_backings[slot];
+        if (aot_backing_alloc(slot, v->size, out, 1).status != MHGU_AOT_OK || !out->cdram) break;
+        if (!moved) aot_retire_windows();
+        memcpy(out->base, b->base, v->size);
+        if (aot_replace_locked(b, out).status != MHGU_AOT_OK) break;
+        room -= v->size;
+        moved += v->size;
+    }
+    aot_retry_pending_backings();
+    return moved;
+}
+
+/* A free-memory snapshot is a trigger, never a grant. Reclaim in batches
+ * before the last physical page, leaving room for a full restore and
+ * for allocations made outside this bridge. Skip the temporary packed
+ * destination allocator itself to avoid recursion. */
+static void aot_headroom_locked(void)
+{
+    SceKernelFreeMemorySizeInfo info = { .size = sizeof info };
+    if (sceKernelGetFreeMemorySize(&info) < 0 || info.size_user >= 3 * (int)AOT_MIB) return;
+    if (g_compacted && aot_balance_locked(6u * AOT_MIB) >= 2u * AOT_MIB) return;
+    uint32_t freed = aot_pack_locked(false, 4u * AOT_MIB, UINT32_MAX, false);
+    if (!freed && info.size_user < (int)AOT_MIB)
+        aot_pack_locked(false, 2u * AOT_MIB, UINT32_MAX, false);
+}
+
+static mhgu_aot_result aot_restore_locked(aot_backing *b)
+{
+    if (!b->packed) return aot_res(MHGU_AOT_OK, 0);
+    if (b->packed == AOT_LITERAL) {
+        /* A writable alias or an explicit contiguous pointer requires
+         * the full original backing. Never expose a cache pointer. */
+        const aot_literals *l = b->base;
+        SceUID fd = l->fd;
+        int slot = backing_free_slot();
+        if (slot < 0) return aot_res(MHGU_AOT_ERR_FULL, 0);
+        aot_backing *out = &g_backings[slot];
+        mhgu_aot_result r = aot_backing_alloc(slot, l->bytes, out, 0);
+        if (r.status != MHGU_AOT_OK) return r;
+        r = aot_read_literals(l, 0, l->bytes, out->base);
+        if (r.status == MHGU_AOT_OK) {
+            aot_retire_windows();
+            r = aot_replace_locked(b, out);
+            if (r.status == MHGU_AOT_OK) {
+                int rc = sceIoClose(fd);
+                if (rc < 0) r = aot_res(MHGU_AOT_ERR_KERNEL, rc);
+            }
+        }
+        aot_retry_pending_backings();
+        return r;
+    }
+    const aot_packed *p = b->base;
+    if (!p || b->nbyte < sizeof *p || !p->encoded || p->encoded > b->nbyte - sizeof *p ||
+        (p->bytes != AOT_SMALL_CHUNK && p->bytes != AOT_SPARSE_CHUNK &&
+         p->bytes != 2u * AOT_SPARSE_CHUNK))
+        return aot_res(MHGU_AOT_ERR_STORAGE, 0);
+    aot_headroom_locked();
+    int slot = backing_free_slot();
+    if (slot < 0) return aot_res(MHGU_AOT_ERR_FULL, 0);
+    aot_backing *out = &g_backings[slot];
+    mhgu_aot_result r = aot_backing_alloc(slot, p->bytes, out, p->graphics);
+    if (r.status != MHGU_AOT_OK) return r;
+    if (LZ4_decompress_safe((const char *)p->data, out->base, p->encoded, p->bytes) != (int)p->bytes) {
+        aot_retry_pending_backings();
+        return aot_res(MHGU_AOT_ERR_STORAGE, 0);
+    }
+    r = aot_replace_locked(b, out);
+    if (r.status == MHGU_AOT_OK) g_recent[b - g_backings] = 1;
+    return r;
+}
+
+/* After the original SPK loader releases scratch, reclaim cached
+ * graphics-pool copies. Native GXM resources are outside these views.
+ * Never consume the last 16 MiB of ordinary memory for this transfer. */
+uint32_t mhgu_aot_trim_graphics(void)
+{
+    if (g_state != AOT_READY || aot_lock() != 0) return 0;
+    SceKernelFreeMemorySizeInfo info = { .size = sizeof info };
+    uint32_t saved = 0;
+    if (sceKernelGetFreeMemorySize(&info) == 0 && info.size_user > 16 * (int)AOT_MIB)
+        saved = aot_pack_locked(true, UINT32_MAX, info.size_user - 16u * AOT_MIB, false);
+    aot_retry_pending_backings();
+    (void)aot_unlock();
+    return saved;
+}
+
+__attribute__((weak, format(printf, 1, 2))) void rt_log_emit(const char *fmt, ...);
+
+uint32_t mhgu_aot_compact_pools(void)
+{
+    if (g_state != AOT_READY || aot_lock() != 0) return 0;
+    g_compacted = 1;
+    SceKernelFreeMemorySizeInfo info = { .size = sizeof info };
+    uint32_t released = 0;
+    if (sceKernelGetFreeMemorySize(&info) == 0 && info.size_user > 2 * (int)AOT_MIB)
+        released += aot_pack_locked(true, UINT32_MAX, info.size_user - 2u * AOT_MIB, true);
+    if (sceKernelGetFreeMemorySize(&info) == 0 && info.size_user < 24 * (int)AOT_MIB)
+        aot_balance_locked(24u * AOT_MIB - (uint32_t)(info.size_user > 0 ? info.size_user : 0));
+    if (sceKernelGetFreeMemorySize(&info) == 0 && info.size_user < 14 * (int)AOT_MIB)
+        released += aot_pack_locked(false, 8u * AOT_MIB, UINT32_MAX, false);
+    aot_retry_pending_backings();
+    (void)aot_unlock();
+    if (rt_log_emit && sceKernelGetFreeMemorySize(&info) == 0)
+        rt_log_emit("[memory] before AVC: free user %d CDRAM %d PHYCONT %d\n",
+                    info.size_user, info.size_cdram, info.size_phycont);
+    return released;
+}
+
+/* The caller still exclusively owns the completed scratch allocation.
+ * Never touch allocator metadata, neighboring bytes, aliases or pinned
+ * storage. A subsequent use of a discarded page commits fresh RAM. */
+uint32_t mhgu_aot_discard_scratch(uint32_t base, uint32_t bytes)
+{
+    if (g_state != AOT_READY || bytes < AOT_SMALL_CHUNK ||
+        bytes > UINT32_MAX - base || aot_lock() != 0) return 0;
+    uint32_t dropped = 0;
+    const aot_range *r = range_at(base);
+    if (r && bytes <= r->size - (base - r->base)) {
+        for (unsigned i = 0; i < AOT_VIEW_SLOTS; ++i) {
+            aot_view *v = &g_views[i];
+            if (!v->used || v->kind != AOT_VIEW_PLAIN || v->type != 5u ||
+                v->perm != (MHGU_AOT_PERM_R | MHGU_AOT_PERM_W) ||
+                (v->size != AOT_SPARSE_CHUNK && v->size != AOT_SMALL_CHUNK) || v->offset ||
+                v->guest <= base || (uint64_t)v->guest + v->size >= (uint64_t)base + bytes)
+                continue;
+            aot_backing *b = backing_of(v);
+            if (b->views != 1u || b->pins || b->native_pins || b->lease_owned) continue;
+            if (!dropped) aot_retire_windows();
+            dropped += v->size;
+            --b->views;
+            memset(v, 0, sizeof *v);
+        }
+        if (dropped) aot_retry_pending_backings();
+    }
+    (void)aot_unlock();
+    return dropped;
+}
+
+/* Caller holds the bridge lock and has observed a missing view. */
+static mhgu_aot_result commit_span_locked(uint32_t at, uint32_t bytes)
+{
+    const aot_range *r = range_at(at);
+    if (!r) return aot_res(MHGU_AOT_ERR_RANGE, 0);
+    uint32_t offset = (at - r->base) & ~(AOT_SPARSE_CHUNK - 1u);
+    uint32_t n = r->size - offset;
+    if (n > AOT_SPARSE_CHUNK) n = AOT_SPARSE_CHUNK;
+    if (g_compacted && (bytes <= 64u || aot_overlaps_views(r->base + offset, n))) {
+        uint32_t start = (at - r->base) & ~(AOT_SMALL_CHUNK - 1u);
+        return map_locked(r->base + start, AOT_SMALL_CHUNK, 5u, MHGU_AOT_PERM_R | MHGU_AOT_PERM_W);
+    }
+    /* Dense NVN allocations exhausted the fixed view table during movie
+     * setup. Use one physical block for a consecutive pair on forward
+     * growth. Keep isolated touches, existing neighbors, CPU scratch,
+     * and reservation tails at the original granularity. The kernel and
+     * the CDRAM reserve still govern every allocation. */
+    if (r->graphics && offset >= AOT_SPARSE_CHUNK &&
+        r->size - offset >= 2u * AOT_SPARSE_CHUNK &&
+        view_at(r->base + offset - 1u) &&
+        !aot_overlaps_views(r->base + offset + AOT_SPARSE_CHUNK, AOT_SPARSE_CHUNK))
+        n = 2u * AOT_SPARSE_CHUNK;
+    return map_locked(r->base + offset, n, 5u, MHGU_AOT_PERM_R | MHGU_AOT_PERM_W);
+}
+
+static mhgu_aot_result commit_at(uint32_t at)
+{
+    return commit_span_locked(at, AOT_SPARSE_CHUNK);
+}
+
+/* Shrink and free inspect every intersecting view before mutating any.
+ * A live stack alias, lease or pin prevents the entire release. */
+mhgu_aot_result mhgu_aot_resize_range(uint32_t base, uint32_t before, uint32_t after)
+{
+    if (g_state != AOT_READY) return aot_res(MHGU_AOT_ERR_NOT_INIT, 0);
+    if (!base || before == after || ((before | after) & (AOT_SPARSE_CHUNK - 1u)) ||
+        before > UINT32_MAX - base || after > UINT32_MAX - base)
+        return aot_res(MHGU_AOT_ERR_SIZE, 0);
+    int rc = aot_lock();
+    if (rc) return aot_res(MHGU_AOT_ERR_KERNEL, rc);
+    aot_range *r = NULL;
+    for (unsigned i = 0; i < AOT_RANGE_COUNT; ++i) {
+        if (g_ranges[i].size == before && (!before || g_ranges[i].base == base)) {
+            r = &g_ranges[i];
+            break;
+        }
+    }
+    if (!r) return aot_finish(aot_res(before ? MHGU_AOT_ERR_RANGE : MHGU_AOT_ERR_FULL, 0));
+    if (after > before) {
+        if (aot_overlaps(base + before, after - before))
+            return aot_finish(aot_res(MHGU_AOT_ERR_OVERLAP, 0));
+        if (!before) {
+            mhgu_aot_result first = map_locked(base, AOT_SPARSE_CHUNK, 5u,
+                                               MHGU_AOT_PERM_R | MHGU_AOT_PERM_W);
+            if (first.status != MHGU_AOT_OK) return aot_finish(first);
+        }
+    } else {
+        aot_retire_windows();
+        uint32_t start = base + after, end = base + before;
+        for (unsigned pass = 0; pass < 2; ++pass) {
+            for (unsigned i = 0; i < AOT_VIEW_SLOTS; ++i) {
+                aot_view *v = &g_views[i];
+                if (!v->used || v->guest >= end || (uint64_t)v->guest + v->size <= start) continue;
+                aot_backing *b = backing_of(v);
+                if (!pass) {
+                    if (v->guest < start || (uint64_t)v->guest + v->size > end ||
+                        v->type != 5u || v->kind != AOT_VIEW_PLAIN || b->pins ||
+                        b->native_pins || b->lease_owned || view_shares_native_bytes(v))
+                        return aot_finish(aot_res(MHGU_AOT_ERR_BUSY, 0));
+                } else {
+                    --b->views;
+                    memset(v, 0, sizeof(*v));
+                }
+            }
+        }
+        aot_retry_pending_backings();
+    }
+    *r = (aot_range){after ? base : 0u, after, after ? r->graphics : 0u};
+    return aot_finish(aot_res(MHGU_AOT_OK, 0));
 }
 
 mhgu_aot_result mhgu_aot_alias(uint32_t dst, uint32_t src, uint32_t size, uint32_t type, uint32_t perm)
@@ -994,7 +1578,7 @@ mhgu_aot_result mhgu_aot_alias(uint32_t dst, uint32_t src, uint32_t size, uint32
     }
     backing = backing_of(source);
     off = (uint64_t)source->offset + ((uint64_t)src - (uint64_t)source->guest);
-    if (off + (uint64_t)size > (uint64_t)backing->nbyte) {
+    if (off + (uint64_t)size > (uint64_t)aot_span_bytes(backing)) {
         return aot_finish(aot_res(MHGU_AOT_ERR_RANGE, 0));
     }
     if (backing->base == NULL) {
@@ -1005,9 +1589,7 @@ mhgu_aot_result mhgu_aot_alias(uint32_t dst, uint32_t src, uint32_t size, uint32
         return aot_finish(aot_res(MHGU_AOT_ERR_FULL, 0));
     }
     view = &g_views[vslot];
-    memset(view, 0, sizeof(*view));
-    view->used = 1u;
-    view->seq = ++g_view_seq;
+    aot_init_view_locked(view);
     view->guest = dst;
     view->size = size;
     view->type = type;
@@ -1053,6 +1635,7 @@ mhgu_aot_result mhgu_aot_unmap(uint32_t guest)
         result.detail = backing->pins + backing->native_pins + (backing->lease_owned != 0u ? 1u : 0u);
         return aot_finish(result); /* a guest borrow, native pin or lease still owns the block */
     }
+    aot_retire_windows();
     removed = view->size; /* the logical guest bytes this metadata commit really retires */
     memset(view, 0, sizeof(*view));
     backing->views--;
@@ -1061,12 +1644,8 @@ mhgu_aot_result mhgu_aot_unmap(uint32_t guest)
     if (backing->views != 0u) {
         return aot_finish(result); /* alias views still hold the block; this view is committed gone */
     }
-    /* Deferred release on purpose (the LD/ST fast path): a thread may be mid-access with this backing
-     * pinned after its last view died, so the native block is never freed here.  The record stays
-     * (used + uid + base) and aot_retry_pending_backings -- the existing pending machinery, invoked
-     * from the map path -- releases it once no view, pin, native pin or lease holds it.  The
-     * kernel-side Free failure surface moves to that retry, which already keeps the record for
-     * shutdown; this call's answer (view retired, bytes removed) is unchanged. */
+    /* Leave kernel release to aot_retry_pending_backings, which also
+     * retains the ownership record when Free fails. */
     (void)uid;
     (void)rc;
     return aot_finish(result);
@@ -1147,6 +1726,7 @@ mhgu_aot_result mhgu_aot_protect_view(uint32_t guest, uint32_t size, uint32_t pe
         result.detail = backing->pins;
         return aot_finish(result); /* nothing changes while a borrow hands out pointers */
     }
+    aot_retire_windows();
     view->perm = perm;
     return aot_finish(aot_res(MHGU_AOT_OK, 0));
 }
@@ -1194,7 +1774,7 @@ int mhgu_aot_query_map(uint32_t guest, mhgu_aot_region_info *out, uint32_t *gap_
         rc = aot_unlock();
         return rc == 0 ? 1 : -(int)MHGU_AOT_ERR_UNLOCK;
     }
-    for (i = 0u; i < MHGU_AOT_MAX_VIEWS; i++) {
+    for (i = 0u; i < AOT_VIEW_SLOTS; i++) {
         const aot_view *v = &g_views[i];
         uint64_t vstart, vend;
 
@@ -1210,6 +1790,26 @@ int mhgu_aot_query_map(uint32_t guest, mhgu_aot_region_info *out, uint32_t *gap_
         } else if (vstart > (uint64_t)guest && (!have_end || vstart < end)) {
             end = vstart;
             have_end = 1;
+        }
+    }
+    /* QueryMemory sees a logical RW region in a reserved hole. Native
+     * pointer queries still require a real, committed view. */
+    for (unsigned i = 0; i < AOT_RANGE_COUNT; ++i) {
+        const aot_range *r = &g_ranges[i];
+        if (!r->size) continue;
+        uint64_t limit = (uint64_t)r->base + r->size;
+        if (guest >= limit) {
+            if (start < limit) start = limit;
+        } else if (guest < r->base) {
+            if (end > r->base) end = r->base;
+        } else {
+            if (start < r->base) start = r->base;
+            if (end > limit) end = limit;
+            out->guest = (uint32_t)start;
+            out->size = (uint32_t)(end - start);
+            out->type = 5u;
+            out->perm = MHGU_AOT_PERM_R | MHGU_AOT_PERM_W;
+            return aot_unlock() == 0 ? 1 : -(int)MHGU_AOT_ERR_UNLOCK;
         }
     }
     *gap_base = (uint32_t)start;
@@ -1250,6 +1850,11 @@ mhgu_aot_result mhgu_aot_protect_range(uint32_t guest, uint32_t size, uint32_t p
         const aot_backing *b;
         uint64_t vstart, vfinish, frag_end;
 
+        if (!v && range_at((uint32_t)cursor)) {
+            result = commit_at((uint32_t)cursor);
+            if (result.status != MHGU_AOT_OK) return aot_finish(result);
+            v = view_at((uint32_t)cursor);
+        }
         if (v == NULL) {
             return aot_finish(aot_res(MHGU_AOT_ERR_RANGE, 0)); /* a hole breaks whole coverage */
         }
@@ -1292,6 +1897,7 @@ mhgu_aot_result mhgu_aot_protect_range(uint32_t guest, uint32_t size, uint32_t p
     if (need > aot_count_free_views()) {
         return aot_finish(aot_res(MHGU_AOT_ERR_FULL, 0));
     }
+    aot_retire_windows();
     cursor = (uint64_t)guest;
     while (cursor < end) {
         aot_view *v = view_at((uint32_t)cursor);
@@ -1308,8 +1914,7 @@ mhgu_aot_result mhgu_aot_protect_range(uint32_t guest, uint32_t size, uint32_t p
                 return aot_finish(aot_res(MHGU_AOT_ERR_FULL, 0)); /* preflight guarantees a slot */
             }
             left = &g_views[slot];
-            memset(left, 0, sizeof(*left));
-            left->used = 1u;
+            aot_init_view_locked(left);
             left->guest = v->guest;
             left->size = (uint32_t)(cursor - vstart);
             left->type = v->type;
@@ -1329,8 +1934,7 @@ mhgu_aot_result mhgu_aot_protect_range(uint32_t guest, uint32_t size, uint32_t p
                 return aot_finish(aot_res(MHGU_AOT_ERR_FULL, 0)); /* preflight guarantees a slot */
             }
             right = &g_views[slot];
-            memset(right, 0, sizeof(*right));
-            right->used = 1u;
+            aot_init_view_locked(right);
             right->guest = (uint32_t)frag_end;
             right->size = (uint32_t)(vfinish - frag_end);
             right->type = v->type;
@@ -1390,6 +1994,13 @@ mhgu_aot_result mhgu_aot_map_memory(uint32_t dst, uint32_t src, uint32_t size)
             aot_view *source = view_at(cursor);
             aot_backing *backing;
             uint64_t view_end, seg_end;
+            /* A stack can be aliased before its first write. Do not rely on
+             * incidental over-allocation by an earlier pool access. */
+            if (!source && range_at(cursor)) {
+                result = commit_at(cursor);
+                if (result.status != MHGU_AOT_OK) return aot_finish(result);
+                source = view_at(cursor);
+            }
             if (source == NULL) {
                 return aot_finish(aot_res(MHGU_AOT_ERR_RANGE, 0));
             }
@@ -1407,7 +2018,7 @@ mhgu_aot_result mhgu_aot_map_memory(uint32_t dst, uint32_t src, uint32_t size)
             view_end = (uint64_t)source->guest + (uint64_t)source->size;
             seg_end = view_end < src_end ? view_end : src_end;
             if ((uint64_t)source->offset + (uint64_t)(cursor - source->guest) +
-                (uint64_t)(seg_end - cursor) > (uint64_t)backing->nbyte) {
+                (uint64_t)(seg_end - cursor) > (uint64_t)aot_span_bytes(backing)) {
                 return aot_finish(aot_res(MHGU_AOT_ERR_RANGE, 0));
             }
             if (nseg == AOT_MAP_MAX_SEGS) {
@@ -1437,6 +2048,7 @@ mhgu_aot_result mhgu_aot_map_memory(uint32_t dst, uint32_t src, uint32_t size)
     if (need > aot_count_free_views()) {
         return aot_finish(aot_res(MHGU_AOT_ERR_FULL, 0));
     }
+    aot_retire_windows();
     for (i = 0u; i < nseg; i++) {
         aot_view *source = view_at(segs[i].src);
         aot_backing *backing = backing_of(source);
@@ -1455,8 +2067,7 @@ mhgu_aot_result mhgu_aot_map_memory(uint32_t dst, uint32_t src, uint32_t size)
                 return aot_finish(aot_res(MHGU_AOT_ERR_FULL, 0)); /* preflight guarantees a slot */
             }
             left = &g_views[slot];
-            memset(left, 0, sizeof(*left));
-            left->used = 1u;
+            aot_init_view_locked(left);
             left->guest = old_guest;
             left->size = segs[i].src - old_guest;
             left->type = old_type;
@@ -1478,8 +2089,7 @@ mhgu_aot_result mhgu_aot_map_memory(uint32_t dst, uint32_t src, uint32_t size)
                 return aot_finish(aot_res(MHGU_AOT_ERR_FULL, 0)); /* preflight guarantees a slot */
             }
             right = &g_views[slot];
-            memset(right, 0, sizeof(*right));
-            right->used = 1u;
+            aot_init_view_locked(right);
             right->guest = (uint32_t)seg_end;
             right->size = (uint32_t)(view_end - seg_end);
             right->type = old_type;
@@ -1494,8 +2104,7 @@ mhgu_aot_result mhgu_aot_map_memory(uint32_t dst, uint32_t src, uint32_t size)
             return aot_finish(aot_res(MHGU_AOT_ERR_FULL, 0)); /* preflight guarantees a slot */
         }
         alias = &g_views[slot];
-        memset(alias, 0, sizeof(*alias));
-        alias->used = 1u;
+        aot_init_view_locked(alias);
         alias->guest = segs[i].dst;
         alias->size = segs[i].size;
         alias->type = 0xBu; /* the guest-visible region tag the original MapMemory registered */
@@ -1576,6 +2185,7 @@ mhgu_aot_result mhgu_aot_unmap_memory(uint32_t dst, uint32_t src, uint32_t size)
             return aot_finish(result);
         }
     }
+    aot_retire_windows();
     /* Commit: restore every segment's source permission and retire every alias view.  The source
      * views still hold their backings, so no block is freed and no native UID is dropped here. */
     for (i = 0u; i < (uint32_t)record->nseg; i++) {
@@ -1634,6 +2244,7 @@ mhgu_aot_result mhgu_aot_shrink_view(uint32_t guest, uint32_t new_size)
         return aot_finish(aot_res(MHGU_AOT_ERR_BUSY, 0)); /* a true alias cannot lose its tail */
     }
     if (new_size != view->size) {
+        aot_retire_windows();
         view->size = new_size; /* logical only; uid/nbyte/block stay alive */
     }
     return aot_finish(aot_res(MHGU_AOT_OK, 0));
@@ -1645,6 +2256,53 @@ mhgu_aot_result mhgu_aot_shrink_view(uint32_t guest, uint32_t new_size)
  * copies in.  Each fragment goes through the view that actually owns those guest bytes, so regions that are
  * adjacent in the guest space but not in memory are still copied correctly, and the copy stops at the first
  * unmapped / forbidden byte with bytes_completed saying what happened. */
+static inline __attribute__((always_inline)) aot_reader *aot_fast_pin(uint32_t, uint32_t, uint32_t, void **);
+static inline void aot_fast_unpin(aot_reader *);
+
+
+/* NVN checks the same index and uniform ranges repeatedly. A span may
+ * cover several noncontiguous native allocations. Cache only permission
+ * proofs here, never pointers. Revocation invalidates both caches. */
+typedef struct {
+    uint32_t lo, size, perm, generation;
+} aot_span;
+static aot_span g_spans[AOT_READERS][16];
+
+bool mhgu_aot_cached_span(uint32_t guest, uint32_t size, uint32_t perm)
+{
+    if (g_state != AOT_READY || !size || !guest || size - 1u > UINT32_MAX - guest) return false;
+    aot_reader *r = aot_reader_slot();
+    if (!r) return false;
+    uint32_t idx = ((guest >> 12) ^ (guest >> 16) ^ (guest >> 20)) & 15u;
+    aot_span *span = &g_spans[r - g_readers][idx];
+    uint32_t gen = atomic_load_explicit(&g_generation, memory_order_acquire);
+    if (gen && span->generation == gen && (span->perm & perm) == perm &&
+        guest >= span->lo && size <= span->size && guest - span->lo <= span->size - size)
+        return true;
+
+    /* A normal scalar window can already certify a single-view span.
+     * Keep large multi-view ranges out of the scalar hint table. */
+    void *ptr;
+    if (size <= AOT_SMALL_CHUNK) {
+        aot_reader *reader = aot_fast_pin(guest, size, perm, &ptr);
+        if (reader) { aot_fast_unpin(reader); return true; }
+    }
+    if (aot_lock() != 0) return false;
+    uint32_t remaining = size, at = guest;
+    while (remaining) {
+        const aot_view *v = view_at(at);
+        if (!v || (v->perm & perm) != perm) break;
+        uint32_t n = v->size - (at - v->guest);
+        if (n >= remaining) { remaining = 0; break; }
+        remaining -= n;
+        at += n;
+    }
+    gen = atomic_load_explicit(&g_generation, memory_order_relaxed);
+    if (aot_unlock() != 0 || remaining) return false;
+    *span = (aot_span){guest, size, perm, gen};
+    return true;
+}
+
 static mhgu_aot_result aot_take_locked(uint32_t guest, uint32_t size, void *dst, const void *src,
                                        uint32_t need)
 {
@@ -1659,10 +2317,24 @@ static mhgu_aot_result aot_take_locked(uint32_t guest, uint32_t size, void *dst,
         void *nat;
 
         view = view_at(at);
-        if (view == NULL && g_backing_hook != NULL &&
-            g_backing_hook(at, size - done).status == MHGU_AOT_OK) {
-            /* The pool owner grows its own mapping here, with this same bridge lock held (the hook must not
-             * take it again).  A hook that fails changes nothing: the miss stays one fail-closed RANGE. */
+        if (!view && range_at(at)) {
+            /* Fresh holes in a reservation are zero-initialized. A bulk
+             * clear of an untouched page need not allocate that page. */
+            const aot_range *r = range_at(at);
+            uint32_t unit = g_compacted ? AOT_SMALL_CHUNK : AOT_SPARSE_CHUNK;
+            uint32_t left = unit - ((at - r->base) & (unit - 1u));
+            if (left > size - done) left = size - done;
+            if (src) {
+                const unsigned char *data = (const unsigned char *)src + done;
+                uint32_t i = 0u;
+                while (i < left && !data[i]) ++i;
+                if (i == left) { done += left; continue; }
+            }
+            /* A one-byte preparation read commonly precedes a complete
+             * decoded frame. Prefer dense backing for these reads when
+             * there are no small committed neighbors in the same span. */
+            result = commit_span_locked(at, src ? size - done : AOT_SPARSE_CHUNK);
+            if (result.status != MHGU_AOT_OK) break;
             view = view_at(at);
         }
         if (view == NULL) {
@@ -1676,11 +2348,29 @@ static mhgu_aot_result aot_take_locked(uint32_t guest, uint32_t size, void *dst,
         }
         room = (uint64_t)view->guest + (uint64_t)view->size - (uint64_t)at;
         chunk = room > (uint64_t)(size - done) ? (uint32_t)(size - done) : (uint32_t)room;
+        aot_backing *b = backing_of(view);
+        if (dst && b->packed == AOT_LITERAL) {
+            result = aot_literal_page(view, at, (uint8_t *)dst + done, &chunk);
+            if (result.status != MHGU_AOT_OK) break;
+            done += chunk;
+            continue;
+        }
+        if (b->packed) {
+            mhgu_aot_result restored = aot_restore_locked(b);
+            if (restored.status != MHGU_AOT_OK) {
+                result.status = restored.status;
+                result.platform_error = restored.platform_error;
+                break;
+            }
+        }
         nat = native_at(view, at);
         if (nat == NULL) {
             result.status = MHGU_AOT_ERR_KERNEL;
             break;
         }
+        if (size <= 16384u && view->used == 1u &&
+            (view->kind == AOT_VIEW_PLAIN || view->kind == AOT_VIEW_MAP_ALIAS))
+            aot_cache_view_locked(at, view);
         if (dst != NULL) {
             memcpy((char *)dst + (size_t)done, nat, (size_t)chunk);
         } else {
@@ -1690,6 +2380,24 @@ static mhgu_aot_result aot_take_locked(uint32_t guest, uint32_t size, void *dst,
     }
     result.bytes_completed = done;
     return result;
+}
+
+/* Fixed-size transfers keep GXM capture and short guest structures
+ * inside ARM code, without entering libc/HLE under a generation pin. */
+static inline void aot_pinned_copy(void *to, const void *from, uint32_t bytes)
+{
+    uint8_t *dst = to;
+    const uint8_t *src = from;
+    while (bytes >= 64u) {
+        __builtin_memcpy_inline(dst,src,64);
+        dst += 64; src += 64; bytes -= 64;
+    }
+    if (bytes & 32u) { __builtin_memcpy_inline(dst,src,32); dst+=32; src+=32; }
+    if (bytes & 16u) { __builtin_memcpy_inline(dst,src,16); dst+=16; src+=16; }
+    if (bytes & 8u) { __builtin_memcpy_inline(dst,src,8); dst+=8; src+=8; }
+    if (bytes & 4u) { __builtin_memcpy_inline(dst,src,4); dst+=4; src+=4; }
+    if (bytes & 2u) { __builtin_memcpy_inline(dst,src,2); dst+=2; src+=2; }
+    if (bytes & 1u) *dst = *src;
 }
 
 mhgu_aot_result mhgu_aot_read(uint32_t guest, uint32_t size, void *dst)
@@ -1706,6 +2414,18 @@ mhgu_aot_result mhgu_aot_read(uint32_t guest, uint32_t size, void *dst)
     result = aot_check_span(guest, size);
     if (result.status != MHGU_AOT_OK) {
         return result;
+    }
+    /* Keep the short pin bounded and never call an OS service with it.
+     * Cross-view, sparse and packed ranges still take the exact slow path. */
+    if (size && size <= 16384u) {
+        void *ptr;
+        aot_reader *reader = aot_fast_pin(guest, size, MHGU_AOT_PERM_R, &ptr);
+        if (reader) {
+            aot_pinned_copy(dst, ptr, size);
+            aot_fast_unpin(reader);
+            result.bytes_completed = size;
+            return result;
+        }
     }
     rc = aot_lock();
     if (rc != 0) {
@@ -1728,6 +2448,18 @@ mhgu_aot_result mhgu_aot_write(uint32_t guest, uint32_t size, const void *src)
     result = aot_check_span(guest, size);
     if (result.status != MHGU_AOT_OK) {
         return result;
+    }
+    /* Keep the short pin bounded and never call an OS service with it.
+     * Cross-view, sparse and packed ranges still take the exact slow path. */
+    if (size && size <= 16384u) {
+        void *ptr;
+        aot_reader *reader = aot_fast_pin(guest, size, MHGU_AOT_PERM_W, &ptr);
+        if (reader) {
+            aot_pinned_copy(ptr, src, size);
+            aot_fast_unpin(reader);
+            result.bytes_completed = size;
+            return result;
+        }
     }
     rc = aot_lock();
     if (rc != 0) {
@@ -1768,6 +2500,11 @@ mhgu_aot_result mhgu_aot_borrow_open(uint32_t guest, uint32_t size, uint32_t acc
         return aot_res(MHGU_AOT_ERR_KERNEL, rc);
     }
     view = view_at(guest); /* one view only: a pin never spans two regions */
+    if (!view && range_at(guest)) {
+        result = commit_at(guest);
+        if (result.status != MHGU_AOT_OK) return aot_finish(result);
+        view = view_at(guest);
+    }
     if (view == NULL ||
         (uint64_t)guest + (uint64_t)size > (uint64_t)view->guest + (uint64_t)view->size) {
         return aot_finish(aot_res(MHGU_AOT_ERR_RANGE, 0));
@@ -1778,6 +2515,10 @@ mhgu_aot_result mhgu_aot_borrow_open(uint32_t guest, uint32_t size, uint32_t acc
         return aot_finish(result);
     }
     backing = backing_of(view);
+    if (backing->packed) {
+        result = aot_restore_locked(backing);
+        if (result.status != MHGU_AOT_OK) return aot_finish(result);
+    }
     nat = native_at(view, guest);
     if (nat == NULL) {
         return aot_finish(aot_res(MHGU_AOT_ERR_KERNEL, 0));
@@ -1908,7 +2649,7 @@ mhgu_aot_result mhgu_aot_h2g(const void *p, uint32_t *out_guest)
     if (rc != 0) {
         return aot_res(MHGU_AOT_ERR_KERNEL, rc);
     }
-    for (i = 0u; i < MHGU_AOT_MAX_VIEWS; i++) {
+    for (i = 0u; i < AOT_VIEW_SLOTS; i++) {
         const aot_view *view = &g_views[i];
         void *nat;
         uintptr_t lo;
@@ -1983,7 +2724,7 @@ mhgu_aot_result mhgu_aot_lease_create(uint32_t size, uint32_t guest_max_perm, mh
         return aot_finish(aot_res(MHGU_AOT_ERR_FULL, 0));
     }
     backing = &g_backings[bslot];
-    result = aot_backing_alloc(bslot, nbyte, backing);
+    result = aot_backing_alloc(bslot, nbyte, backing, 0);
     if (result.status != MHGU_AOT_OK) {
         /* The token is not issued; an already allocated block stays recorded (used + uid) for shutdown. */
         return aot_finish(result);
@@ -2059,9 +2800,7 @@ mhgu_aot_result mhgu_aot_lease_map(mhgu_aot_lease token, uint32_t guest, uint32_
         return aot_finish(aot_res(MHGU_AOT_ERR_FULL, 0));
     }
     view = &g_views[vslot];
-    memset(view, 0, sizeof(*view));
-    view->used = 1u;
-    view->seq = ++g_view_seq;
+    aot_init_view_locked(view);
     view->guest = guest;
     view->size = size;
     view->type = type;
@@ -2212,7 +2951,7 @@ mhgu_aot_result mhgu_aot_lease_unpin(mhgu_aot_lease token, mhgu_aot_pin *pin)
     }
     record = native_pin_lookup(*pin);
     if (record == NULL || record->token != token ||
-        record->backing < 0 || record->backing >= (int32_t)MHGU_AOT_MAX_BACKINGS) {
+        record->backing < 0 || record->backing >= (int32_t)AOT_BACKING_SLOTS) {
         return aot_finish(aot_res(MHGU_AOT_ERR_PRECONDITION, 0));
     }
     backing = &g_backings[record->backing];
@@ -2282,156 +3021,173 @@ mhgu_aot_result mhgu_aot_lease_drop(mhgu_aot_lease *token)
 
 /* Plain access: 0 on success, -(status) on failure, with the platform error (if any) left in
  * tls_platform_error for mhgu_aot_fatal. */
-/* ---- LD/ST fast path -------------------------------------------------------------------------------
- * Every recompiled guest load/store goes through aot_copy, and the measured boot cost of that path
- * (write-lock + binary-search view walk + per-access copy, multiplied by the game's own resource
- * load: 58.8 MB written field-by-field, ~1 s per MB on the emulator) is the dominant slowness.  Each
- * thread caches the last plain view window it resolved and validates it WITHOUT the lock:
+/* ---- LD/ST fast path ---------------------------------------------------
+ * Each generated scalar access used to look up several emulated TLS objects,
+ * including a Vita kernel TLS call per lookup. Cache the last plain mapping
+ * for a guest page instead. A collision is only a miss. A live stack
+ * alias is checked by its own sequence and offset. Revoked, shared and
+ * cross-view copies always use aot_take_locked.
  *
- *   1. span: the whole width must lie inside the cached window (this is also the no-view-crossing
- *      rule the slow path enforces by chunking);
- *   2. pin:  the backing's pin counter is incremented with an acquire-release RMW.  unmap/lease-drop
- *      REFUSE while a backing is pinned, and mhgu_aot_unmap below now defers the native block
- *      release to aot_retry_pending_backings (the existing pending machinery, which skips pinned
- *      blocks), so a pinned backing can never be freed underneath this access;
- *   3. identity: the view slot's seq (assigned at birth under the write lock, zeroed by every death
- *      memset) is re-read with acquire and must still match, together with used/kind/guest/size/perm/
- *      offset/backing and the backing's used+base.  A dead or reborn slot, a protect that changed the
- *      permission, or a recycled backing all fail this and drop to the slow path.
- *
- * There are AOT_FAST_WINDOWS windows per thread, not one.  A thread that alternates between two or
- * three regions (a boot-time example: main has 173109 relocations, and the loop reads its table in one
- * view while it reads and writes the targets in another) misses on every access with a single window
- * and pays the locked path each time -- measured at roughly 15 us per access on the device.  Every
- * window is validated on its own, so more windows only add hits: the search starts at the slot that
- * served the last access, and a refill replaces the window for the same view if one exists, else an
- * empty slot, else the oldest by round robin.  No window ever changes what an access means.
- *
- * The arrays are static, so a pin on a recycled slot is a harmless increment on live native memory.
- * The only unrepresentable window is a validation load racing the death memset in flight; the access
- * then lands on still-owned (deferred-free) memory and the next access revalidates, so no freed or
- * foreign block can ever be touched.  Semantics otherwise match the slow path exactly: the same span,
- * permission and width checks, and a miss simply falls through to the locked copy. */
-typedef struct aot_fast_win {
-    uint32_t seq;    /* the view slot's identity at fill time; 0 = cache empty */
-    uint32_t lo, hi; /* the view's [guest, guest+size) */
-    uint32_t perm;   /* the view's permission bits at fill time */
-    uint32_t offset; /* the view's offset inside the backing */
-    int32_t bslot;   /* the view's backing index */
-    int32_t vslot;   /* the view slot itself */
-    void *base;      /* the backing's native base at fill time */
+ * Writers publish snapshots under the mapping mutex. The version
+ * protects against a concurrent cache collision and the generation
+ * protects the lifetime and permissions of the published span. */
+/* Sparse allocations are at least 32 KiB. A single published window
+ * can cover eight pages. Keep page-sized literals and split aliases
+ * in a separate bank to avoid evicting hot stacks and heap objects.
+ * Both banks together use the previous 8192 snapshots. */
+enum { AOT_WAYS = 4, AOT_SETS = 1024, AOT_LARGE_SHIFT = 15 };
+typedef struct {
+    _Atomic uint32_t version, seq, lo, size, perm, offset;
+    _Atomic uint32_t generation;
+    _Atomic(void *) base;
 } aot_fast_win;
-enum { AOT_FAST_WINDOWS = 4 };
-static __thread aot_fast_win t_win[AOT_FAST_WINDOWS];
-static __thread uint32_t t_win_hot;  /* slot that served the last access; the search starts here */
-static __thread uint32_t t_win_next; /* round-robin cursor, used only when every slot is taken */
+typedef struct {
+    aot_fast_win way[AOT_WAYS];
+    unsigned next; /* mapping lock only */
+} aot_win_set;
+static aot_win_set g_fast_windows[2][AOT_SETS];
 
-/* Returns 1 when the copy was served from a validated window, 0 when the caller must take the slow
- * path.  Never reports failure: anything it cannot prove, it declines.  A window that fails validation
- * is not cleared here (the slow path owns refills); the search just moves on to the next one. */
-static int aot_fast_copy(uint32_t guest, uint32_t width, void *dst, const void *src, uint32_t need)
+static inline aot_win_set *aot_window(uint32_t guest, unsigned small)
 {
-    uint64_t end = (uint64_t)guest + (uint64_t)width;
-    uint32_t i;
-
-    for (i = 0u; i < (uint32_t)AOT_FAST_WINDOWS; i++) {
-        uint32_t idx = t_win_hot + i;
-        aot_fast_win w;
-        aot_backing *b;
-        aot_view *v;
-        uint8_t *p;
-
-        if (idx >= (uint32_t)AOT_FAST_WINDOWS) idx -= (uint32_t)AOT_FAST_WINDOWS;
-        w = t_win[idx];
-        if (w.seq == 0u || w.vslot < 0 || w.vslot >= (int32_t)MHGU_AOT_MAX_VIEWS ||
-            w.bslot < 0 || w.bslot >= (int32_t)MHGU_AOT_MAX_BACKINGS) {
-            continue;
-        }
-        if (guest < w.lo || end > (uint64_t)w.hi) {
-            continue; /* outside this window (also rejects any width crossing its end) */
-        }
-        if ((w.perm & need) != need) {
-            continue;
-        }
-        b = &g_backings[w.bslot];
-        __atomic_fetch_add(&b->pins, 1u, __ATOMIC_ACQ_REL);
-        v = &g_views[w.vslot];
-        if (__atomic_load_n(&v->seq, __ATOMIC_ACQUIRE) == w.seq && v->used == 1u &&
-            v->kind == AOT_VIEW_PLAIN && v->guest == w.lo && v->size == w.hi - w.lo &&
-            v->perm == w.perm && v->offset == w.offset && v->backing == w.bslot &&
-            b->used == 1u && b->base == w.base) {
-            p = (uint8_t *)w.base + (uint64_t)w.offset + (uint64_t)(guest - w.lo);
-            if (dst != NULL) {
-                memcpy(dst, p, width);
-            } else {
-                memcpy(p, src, width);
-            }
-            __atomic_fetch_sub(&b->pins, 1u, __ATOMIC_ACQ_REL);
-            t_win_hot = idx;
-            return 1;
-        }
-        __atomic_fetch_sub(&b->pins, 1u, __ATOMIC_ACQ_REL);
-    }
-    return 0;
+    uint32_t key = guest >> (small ? 12 : AOT_LARGE_SHIFT);
+    return &g_fast_windows[small][(key ^ (key >> 10)) & (AOT_SETS - 1u)];
 }
 
-static int aot_copy(uint32_t guest, uint32_t width, void *dst, const void *src, uint32_t need)
+static void aot_cache_view_locked(uint32_t guest, const aot_view *v)
+{
+    aot_win_set *set = aot_window(guest, v->size < (1u << AOT_LARGE_SHIFT));
+    uint32_t gen = atomic_load_explicit(&g_generation, memory_order_relaxed);
+    aot_fast_win *w = NULL;
+    for (unsigned i = 0; i < AOT_WAYS; ++i) {
+        aot_fast_win *slot = &set->way[i];
+        if (atomic_load_explicit(&slot->generation, memory_order_relaxed) != gen) {
+            if (!w) w = slot;
+        } else if (atomic_load_explicit(&slot->seq, memory_order_relaxed) == v->seq &&
+                   atomic_load_explicit(&slot->lo, memory_order_relaxed) == v->guest) {
+            return;
+        }
+    }
+    if (!w) w = &set->way[set->next++ % AOT_WAYS];
+    uint32_t start = atomic_load_explicit(&w->version, memory_order_relaxed);
+    atomic_store_explicit(&w->version, start + 1u, memory_order_relaxed);
+    atomic_thread_fence(memory_order_release);
+    atomic_store_explicit(&w->seq, v->seq, memory_order_relaxed);
+    atomic_store_explicit(&w->lo, v->guest, memory_order_relaxed);
+    atomic_store_explicit(&w->size, v->size, memory_order_relaxed);
+    atomic_store_explicit(&w->perm, v->perm, memory_order_relaxed);
+    atomic_store_explicit(&w->offset, v->offset, memory_order_relaxed);
+    atomic_store_explicit(&w->generation, atomic_load_explicit(&g_generation, memory_order_relaxed),
+                          memory_order_relaxed);
+    atomic_store_explicit(&w->base, g_backings[v->backing].base, memory_order_relaxed);
+    atomic_store_explicit(&w->version, start + 2u, memory_order_release);
+}
+
+static __attribute__((noinline)) aot_reader *aot_pin_shared(
+    uint32_t guest, uint32_t width, uint32_t need, void **out, aot_reader *r, aot_hint *hint)
+{
+    uint32_t gen = atomic_load_explicit(&g_generation, memory_order_relaxed);
+    if (!gen) return NULL;
+    const aot_fast_win *w = NULL;
+    uint32_t start = 0, lo = 0, size = 0;
+    for (unsigned bank = 0; bank < 2 && !w; ++bank) {
+        const aot_win_set *set = aot_window(guest, bank);
+        for (unsigned i = 0; i < AOT_WAYS; ++i) {
+            const aot_fast_win *slot = &set->way[i];
+            start = atomic_load_explicit(&slot->version, memory_order_acquire);
+            if (start & 1u) continue;
+            lo = atomic_load_explicit(&slot->lo, memory_order_relaxed);
+            size = atomic_load_explicit(&slot->size, memory_order_relaxed);
+            if (guest >= lo && width <= size && guest - lo <= size - width &&
+                atomic_load_explicit(&slot->generation, memory_order_relaxed) == gen) {
+                w = slot;
+                break;
+            }
+        }
+    }
+    if (!w) return NULL;
+    uint32_t perm = atomic_load_explicit(&w->perm, memory_order_relaxed);
+    uint32_t offset = atomic_load_explicit(&w->offset, memory_order_relaxed);
+    void *base = atomic_load_explicit(&w->base, memory_order_relaxed);
+    atomic_thread_fence(memory_order_acquire);
+    if (atomic_load_explicit(&w->version, memory_order_relaxed) != start || !base ||
+        (perm & need) != need) return NULL;
+    atomic_store_explicit(&r->active, 1u, memory_order_relaxed);
+    atomic_thread_fence(memory_order_seq_cst);
+    if (atomic_load_explicit(&g_generation, memory_order_acquire) != gen) {
+        atomic_store_explicit(&r->active, 0u, memory_order_release);
+        return NULL;
+    }
+    *hint = (aot_hint){lo, size, perm, gen, (uintptr_t)base + offset};
+    *out = (uint8_t *)base + offset + (guest - lo);
+    return r;
+}
+
+static inline __attribute__((always_inline)) aot_reader *aot_fast_pin(uint32_t guest, uint32_t width, uint32_t need, void **out)
+{
+    aot_reader *r = aot_reader_slot();
+    if (!r) return NULL;
+    uint32_t page = guest >> AOT_LARGE_SHIFT;
+    aot_hint *hint = &g_hints[r - g_readers][(page ^ (page >> 5) ^ (page >> 10)) & 63u];
+    uint32_t delta = guest - hint->lo;
+    if (guest >= hint->lo && width <= hint->size && delta <= hint->size - width &&
+        (hint->perm & need) == need && hint->generation) {
+        atomic_store_explicit(&r->active, 1u, memory_order_relaxed);
+        atomic_thread_fence(memory_order_seq_cst);
+        if (atomic_load_explicit(&g_generation, memory_order_acquire) == hint->generation) {
+            *out = (void *)(hint->address + delta);
+            return r;
+        }
+        atomic_store_explicit(&r->active, 0u, memory_order_release);
+        hint->generation = 0;
+    }
+    return aot_pin_shared(guest, width, need, out, r, hint);
+}
+
+static inline void aot_fast_unpin(aot_reader *r)
+{
+    atomic_store_explicit(&r->active, 0u, memory_order_release);
+}
+
+static __attribute__((noinline)) int aot_scalar_miss(uint32_t guest, uint32_t width,
+                                                       void *dst, const void *src, uint32_t need)
 {
     mhgu_aot_result result;
-    const aot_view *v;
     int rc;
-
-    if (g_state != AOT_READY) {
-        return -(int)MHGU_AOT_ERR_NOT_INIT;
-    }
-    if (!aot_width_ok(width)) {
-        return -(int)MHGU_AOT_ERR_SIZE;
-    }
-    if (aot_check_span(guest, width).status != MHGU_AOT_OK) {
-        return -(int)MHGU_AOT_ERR_OVERFLOW;
-    }
-    if (aot_fast_copy(guest, width, dst, src, need)) {
-        return 0;
-    }
-    tls_platform_error = 0;
+    /* Emulated TLS calls into the kernel. Only failures consume this
+     * detail, and a successful acquisition needs no previous error. */
     rc = aot_lock();
     if (rc != 0) {
+        tls_platform_error = rc;
         return -(int)MHGU_AOT_ERR_KERNEL;
     }
     result = aot_take_locked(guest, width, dst, src, need);
-    if (result.status == MHGU_AOT_OK && (v = view_at(guest)) != NULL &&
-        v->used == 1u && v->kind == AOT_VIEW_PLAIN && v->backing >= 0 &&
-        (uint32_t)v->backing < MHGU_AOT_MAX_BACKINGS && g_backings[v->backing].base != NULL) {
-        /* Refill the thread's windows while the lock still pins the tables: the next access to this
-         * view can then skip the lock.  A view that dies invalidates its window by seq alone.  The
-         * slot for this view is reused when one exists (so a hot view is never evicted by a stray
-         * access), else an empty slot, else the oldest slot by round robin. */
-        {
-            uint32_t idx = (uint32_t)AOT_FAST_WINDOWS;
-            uint32_t k;
-            int32_t vslot = (int32_t)(v - g_views);
-            for (k = 0u; k < (uint32_t)AOT_FAST_WINDOWS && idx == (uint32_t)AOT_FAST_WINDOWS; k++) {
-                if (t_win[k].seq != 0u && t_win[k].vslot == vslot) idx = k;
-            }
-            for (k = 0u; k < (uint32_t)AOT_FAST_WINDOWS && idx == (uint32_t)AOT_FAST_WINDOWS; k++) {
-                if (t_win[k].seq == 0u) idx = k;
-            }
-            if (idx == (uint32_t)AOT_FAST_WINDOWS) {
-                idx = t_win_next % (uint32_t)AOT_FAST_WINDOWS;
-                t_win_next = idx + 1u;
-            }
-            t_win[idx].seq = v->seq;
-            t_win[idx].lo = v->guest;
-            t_win[idx].hi = v->guest + v->size;
-            t_win[idx].perm = v->perm;
-            t_win[idx].offset = v->offset;
-            t_win[idx].bslot = v->backing;
-            t_win[idx].vslot = vslot;
-            t_win[idx].base = g_backings[v->backing].base;
-            t_win_hot = idx;
-        }
-    }
+    if (result.status != MHGU_AOT_OK) tls_platform_error = result.platform_error;
     return aot_release(result.status == MHGU_AOT_OK ? 0 : -(int)result.status);
+}
+
+/* Specialize read and write at compile time. A successful pin already
+ * bounds the entire access in a non-wrapping view. */
+static inline __attribute__((always_inline)) int aot_copy(
+    uint32_t guest, uint32_t width, void *dst, const void *src, uint32_t need)
+{
+    if (g_state != AOT_READY) return -(int)MHGU_AOT_ERR_NOT_INIT;
+    if (!aot_width_ok(width)) return -(int)MHGU_AOT_ERR_SIZE;
+    void *ptr;
+    aot_reader *reader = aot_fast_pin(guest, width, need, &ptr);
+    if (__builtin_expect(reader != NULL, 1)) {
+        void *to = dst ? dst : ptr;
+        const void *from = dst ? ptr : src;
+        switch (width) {
+        case 4: memcpy(to, from, 4); break;
+        case 1: memcpy(to, from, 1); break;
+        case 2: memcpy(to, from, 2); break;
+        default: memcpy(to, from, 8); break;
+        }
+        aot_fast_unpin(reader);
+        return 0;
+    }
+    if (guest > UINT32_MAX - (width - 1u)) return -(int)MHGU_AOT_ERR_OVERFLOW;
+    return aot_scalar_miss(guest, width, dst, src, need);
 }
 
 int mhgu_aot_ld(uint32_t guest, void *out, uint32_t width)
@@ -2461,12 +3217,27 @@ static int aot_pin(uint32_t guest, uint32_t width, uint32_t need, void **out_nat
     void *nat;
 
     view = view_at(guest);
+    if (!view && range_at(guest)) {
+        mhgu_aot_result r = commit_span_locked(guest, width);
+        if (r.status != MHGU_AOT_OK) {
+            tls_platform_error = r.platform_error;
+            return -(int)r.status;
+        }
+        view = view_at(guest);
+    }
     if (view == NULL ||
         (uint64_t)guest + (uint64_t)width > (uint64_t)view->guest + (uint64_t)view->size) {
         return -(int)MHGU_AOT_ERR_RANGE;
     }
     if ((view->perm & need) != need) {
         return -(int)MHGU_AOT_ERR_PERM;
+    }
+    if (backing_of(view)->packed) {
+        mhgu_aot_result restored = aot_restore_locked(backing_of(view));
+        if (restored.status != MHGU_AOT_OK) {
+            tls_platform_error = restored.platform_error;
+            return -(int)restored.status;
+        }
     }
     nat = native_at(view, guest);
     if (nat == NULL) {
@@ -2477,6 +3248,8 @@ static int aot_pin(uint32_t guest, uint32_t width, uint32_t need, void **out_nat
     }
     backing = backing_of(view);
     backing->pins++;
+    if (view->kind == AOT_VIEW_PLAIN || view->kind == AOT_VIEW_MAP_ALIAS)
+        aot_cache_view_locked(guest, view);
     *out_nat = nat;
     *out_backing = backing;
     return 0;
@@ -2504,12 +3277,20 @@ int mhgu_aot_atomic_load(uint32_t guest, uint32_t width, void *out)
     if (!aot_width_ok(width)) {
         return -(int)MHGU_AOT_ERR_SIZE;
     }
-    tls_platform_error = 0;
-    rc = aot_lock();
-    if (rc != 0) {
-        return -(int)MHGU_AOT_ERR_KERNEL;
+    const uint32_t need = MHGU_AOT_PERM_R;
+    aot_reader *reader = aot_fast_pin(guest, width, need, &nat);
+    if (reader) {
+        if ((guest | (uintptr_t)nat) & (width - 1u)) {
+            aot_fast_unpin(reader);
+            return -(int)MHGU_AOT_ERR_PRECONDITION;
+        }
+        code = 0;
+    } else {
+        tls_platform_error = 0;
+        rc = aot_lock();
+        if (rc != 0) return -(int)MHGU_AOT_ERR_KERNEL;
+        code = aot_pin(guest, width, need, &nat, &backing);
     }
-    code = aot_pin(guest, width, MHGU_AOT_PERM_R, &nat, &backing);
     if (code == 0) {
         switch (width) {
             AOT_ATOMIC_LOAD_CASE(uint8_t, 1u)
@@ -2520,6 +3301,7 @@ int mhgu_aot_atomic_load(uint32_t guest, uint32_t width, void *out)
             code = -(int)MHGU_AOT_ERR_SIZE;
             break;
         }
+        if (reader) { aot_fast_unpin(reader); return code; }
         backing->pins--;
     }
     return aot_release(code);
@@ -2548,12 +3330,20 @@ int mhgu_aot_atomic_store(uint32_t guest, uint32_t width, const void *val)
     if (!aot_width_ok(width)) {
         return -(int)MHGU_AOT_ERR_SIZE;
     }
-    tls_platform_error = 0;
-    rc = aot_lock();
-    if (rc != 0) {
-        return -(int)MHGU_AOT_ERR_KERNEL;
+    const uint32_t need = MHGU_AOT_PERM_W;
+    aot_reader *reader = aot_fast_pin(guest, width, need, &nat);
+    if (reader) {
+        if ((guest | (uintptr_t)nat) & (width - 1u)) {
+            aot_fast_unpin(reader);
+            return -(int)MHGU_AOT_ERR_PRECONDITION;
+        }
+        code = 0;
+    } else {
+        tls_platform_error = 0;
+        rc = aot_lock();
+        if (rc != 0) return -(int)MHGU_AOT_ERR_KERNEL;
+        code = aot_pin(guest, width, need, &nat, &backing);
     }
-    code = aot_pin(guest, width, MHGU_AOT_PERM_W, &nat, &backing);
     if (code == 0) {
         switch (width) {
             AOT_ATOMIC_STORE_CASE(uint8_t, 1u)
@@ -2564,6 +3354,7 @@ int mhgu_aot_atomic_store(uint32_t guest, uint32_t width, const void *val)
             code = -(int)MHGU_AOT_ERR_SIZE;
             break;
         }
+        if (reader) { aot_fast_unpin(reader); return code; }
         backing->pins--;
     }
     return aot_release(code);
@@ -2599,13 +3390,20 @@ int mhgu_aot_atomic_cas(uint32_t guest, uint32_t width, void *expected, const vo
     if (!aot_width_ok(width)) {
         return -(int)MHGU_AOT_ERR_SIZE;
     }
-    tls_platform_error = 0;
-    rc = aot_lock();
-    if (rc != 0) {
-        return -(int)MHGU_AOT_ERR_KERNEL;
+    const uint32_t need = MHGU_AOT_PERM_R | MHGU_AOT_PERM_W;
+    aot_reader *reader = aot_fast_pin(guest, width, need, &nat);
+    if (reader) {
+        if ((guest | (uintptr_t)nat) & (width - 1u)) {
+            aot_fast_unpin(reader);
+            return -(int)MHGU_AOT_ERR_PRECONDITION;
+        }
+        code = 0;
+    } else {
+        tls_platform_error = 0;
+        rc = aot_lock();
+        if (rc != 0) return -(int)MHGU_AOT_ERR_KERNEL;
+        code = aot_pin(guest, width, need, &nat, &backing);
     }
-    /* A CAS both reads and writes the old value, so it needs a view that allows both. */
-    code = aot_pin(guest, width, MHGU_AOT_PERM_R | MHGU_AOT_PERM_W, &nat, &backing);
     if (code == 0) {
         switch (width) {
             AOT_ATOMIC_CAS_CASE(uint8_t, 1u)
@@ -2616,6 +3414,7 @@ int mhgu_aot_atomic_cas(uint32_t guest, uint32_t width, void *expected, const vo
             code = -(int)MHGU_AOT_ERR_SIZE;
             break;
         }
+        if (reader) { aot_fast_unpin(reader); return code; }
         backing->pins--;
     }
     return aot_release(code);
@@ -2645,12 +3444,20 @@ int mhgu_aot_atomic_exchange(uint32_t guest, uint32_t width, const void *desired
     if (!aot_width_ok(width)) {
         return -(int)MHGU_AOT_ERR_SIZE;
     }
-    tls_platform_error = 0;
-    rc = aot_lock();
-    if (rc != 0) {
-        return -(int)MHGU_AOT_ERR_KERNEL;
+    const uint32_t need = MHGU_AOT_PERM_R | MHGU_AOT_PERM_W;
+    aot_reader *reader = aot_fast_pin(guest, width, need, &nat);
+    if (reader) {
+        if ((guest | (uintptr_t)nat) & (width - 1u)) {
+            aot_fast_unpin(reader);
+            return -(int)MHGU_AOT_ERR_PRECONDITION;
+        }
+        code = 0;
+    } else {
+        tls_platform_error = 0;
+        rc = aot_lock();
+        if (rc != 0) return -(int)MHGU_AOT_ERR_KERNEL;
+        code = aot_pin(guest, width, need, &nat, &backing);
     }
-    code = aot_pin(guest, width, MHGU_AOT_PERM_R | MHGU_AOT_PERM_W, &nat, &backing);
     if (code == 0) {
         switch (width) {
             AOT_ATOMIC_XCHG_CASE(uint8_t, 1u)
@@ -2661,6 +3468,7 @@ int mhgu_aot_atomic_exchange(uint32_t guest, uint32_t width, const void *desired
             code = -(int)MHGU_AOT_ERR_SIZE;
             break;
         }
+        if (reader) { aot_fast_unpin(reader); return code; }
         backing->pins--;
     }
     return aot_release(code);
@@ -2725,8 +3533,6 @@ uint32_t mhgu_aot_h2g_raw(const void *p)
  * rt_log_emit) out of the archive; a weak undefined symbol resolves to 0 there and the macro
  * falls back to plain stderr, i.e. exactly the previous behaviour.  In the production link the
  * bridge fault lines reach the delivered aot.log instead of only the system TTY. */
-__attribute__((weak, format(printf, 1, 2))) void rt_log_emit(const char *fmt, ...);
-
 #define MEM_FATAL_LOG(...) do { \
     if (rt_log_emit != NULL) rt_log_emit(__VA_ARGS__); \
     else (void)fprintf(stderr, __VA_ARGS__); \
@@ -2736,7 +3542,7 @@ _Noreturn void mhgu_aot_fatal(uint32_t guest, uint32_t width, int code, const ch
 {
     MEM_FATAL_LOG("mhgu_aot: %s failed at guest 0x%08x width %u code %d native %d (in guest function 0x%08x)\n",
                   op != NULL ? op : "?", (unsigned)guest, (unsigned)width, code, tls_platform_error,
-                  (unsigned)g_dispatch_pc);
+                  (unsigned)rt_current_dispatch_pc());
     (void)fflush(stderr);
     /* The faulting thread's own register state.  The line above prints g_dispatch_pc, which only updates
      * on DISPATCHED (indirect) calls and can therefore be any number of direct C calls stale -- a log of
@@ -2754,24 +3560,10 @@ _Noreturn void mhgu_aot_fatal(uint32_t guest, uint32_t width, int code, const ch
     }
     MEM_FATAL_LOG("[heap] guest heap handed to the game: %u bytes (0x%x)\n",
                   (unsigned)kernel_heap_size(), (unsigned)kernel_heap_size());
-    // The native return addresses below are the AOT call chain: generated guest functions are ordinary C calls, so
-    // each frame here is one guest function, and the addresses resolve to f_<guest address> symbols in the link map.
-    // Printed only on this path, so it costs nothing while the game runs.
-    // Depth >= 1 is "unsafe" in general because a frame may not have a caller this deep; that is acceptable here and
-    // only here, because this function never returns (it aborts), and the addresses are the last thing that can make
-    // the failure diagnosable.  The warning is suppressed locally for exactly these lines, not for the file.
-    MEM_FATAL_LOG("[stack] native frames, innermost first:\n");
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wframe-address"
-    MEM_FATAL_LOG("[stack]   0: %p\n", __builtin_extract_return_addr(__builtin_return_address(0)));
-    MEM_FATAL_LOG("[stack]   1: %p\n", __builtin_extract_return_addr(__builtin_return_address(1)));
-    MEM_FATAL_LOG("[stack]   2: %p\n", __builtin_extract_return_addr(__builtin_return_address(2)));
-    MEM_FATAL_LOG("[stack]   3: %p\n", __builtin_extract_return_addr(__builtin_return_address(3)));
-    MEM_FATAL_LOG("[stack]   4: %p\n", __builtin_extract_return_addr(__builtin_return_address(4)));
-    MEM_FATAL_LOG("[stack]   5: %p\n", __builtin_extract_return_addr(__builtin_return_address(5)));
-    MEM_FATAL_LOG("[stack]   6: %p\n", __builtin_extract_return_addr(__builtin_return_address(6)));
-    MEM_FATAL_LOG("[stack]   7: %p\n", __builtin_extract_return_addr(__builtin_return_address(7)));
-#pragma clang diagnostic pop
+    /* Optimized AOT callers may omit frame pointers. Chasing their frame
+     * chains here can fault a second time and hide the original failure. */
+    MEM_FATAL_LOG("[stack] immediate caller: %p\n",
+                  __builtin_extract_return_addr(__builtin_return_address(0)));
     (void)fflush(stderr);
     abort(); /* never return a zero or NULL to the game and let it run on */
 }

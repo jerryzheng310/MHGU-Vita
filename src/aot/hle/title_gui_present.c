@@ -38,21 +38,21 @@
  * ACCEPTANCE (inside the synchronous issue borrow; every rule must hold):
  *  1. title_gui_capture_texture2d(issue, &tex) is true, and
  *     issue->state.valid && state.recording && !state.recording_failed.
- *  2. RT receipt: rt.valid, rt.n == 1, rt.direct_texture_match == 1,
- *     state.window.valid, rt.color.valid, nonzero color width/height.
+ *  2. One live RT and acquired window. Accept a direct match or stage the
+ *     GUI layer until its texture is sampled by the final screen strip.
  *  3. Viewport receipt: fixed.viewport_valid and x == 0 && y == 0 && w/h equal
  *     the full RT color width/height.
  *  4. Scissor receipt: fixed.scissor_valid and exactly the same full RT
  *     rectangle; that case passes a NULL clip.  Any other scissor is refused
  *     (never approximated, never widened to the panel).
- *  5. ColorState: color_valid && logic_op == 3 && alpha_test == 8;
+ *  5. ColorState: logic_op == 3 and ALWAYS or the zero-cut case below.
  *     color_blend_enable bit 0 selects OPAQUE(0) / SRC_ALPHA(1).  Both need
  *     channel_mask_valid && (channel_mask & 0xf) == 0xf.  SRC_ALPHA also
  *     needs blend_valid && srcC 5, dstC 6, srcA 2, dstA 6, eqC/eqA 1,
- *     advanced 0.  No other blend preset is mapped.
+ *     advanced 0. A display-only GUI layer may also have dstA ZERO.
  *  6. DepthStencil: depth_stencil_valid && ds[1] == 0 && ds[3] == 0 &&
  *     (ds[0] == 0 || (ds[0] == 1 && ds[2] == 0)).  Polygon: polygon_valid &&
- *     poly[0] == 0 && poly[2] == 1 && poly[3] == 0.  Raw bytes, no enum
+ *     poly[0] == 0 && poly[2] == 2 && poly[3] == 0.  Raw bytes, no enum
  *     decode beyond that predicate.
  *  7. Sampler: source.sampler.valid; min filter word 0..5, mag filter word
  *     0..1 and wrap words only 1 (repeat), 0 or 7 (clamp-to-edge);
@@ -103,7 +103,7 @@
  *     release/acquire is the original SDK's own synchronization, so no extra
  *     native lock is added for the handoff.  frame_done/drop/reset never
  *     rebind the emitter, so the GPU emit owner cannot drift.  At most
- *     TITLE_GUI_PRESENT_MAX_DRAWS (64) accepted draws per frame; an overflow
+ *     TITLE_GUI_PRESENT_MAX_DRAWS accepted draws per frame; an overflow
  *     degrades the frame and drops every queued draw (no half frame).
  *
  * The uniforms are copied from `tex` verbatim (matrix, world, proj, inv_size,
@@ -140,13 +140,18 @@
 #include <psp2/gxm.h>
 
 #include "../../platform/vita/title_frame.h"
+#include "../../platform/vita/title_player.h"
 #include "../../platform/vita/title_texture_binding.h"
 
 #include "aot_memory.h"
 #include "rt.h"
 #include "title_gui_capture.h"
+#include "title_movie_capture.h"
 
 /* Exact guest identities re-read immediately before the acquire. */
+#ifndef MHGU_VERBOSE_PROBES
+#define MHGU_VERBOSE_PROBES 0
+#endif
 #define TGP_RTEXTURE_VPTR 0x19936DCu
 #define TGP_LOW_VPTR 0x19914A8u
 #define TGP_LOW_OFFSET 0xD0u
@@ -174,7 +179,7 @@ typedef enum TgpRefusal {
     TGP_REFUSE_VERTEX,      /* non-finite vertex float or bad uv mode */
     TGP_REFUSE_PRIMITIVE,   /* mode word is not a proven original topology */
     TGP_REFUSE_LEASE_TABLE, /* per-frame lease table exhausted */
-    TGP_REFUSE_QUEUE_FULL,  /* > 64 accepted draws: whole frame dropped */
+    TGP_REFUSE_QUEUE_FULL,  /* above the draw limit: whole frame dropped */
     TGP_REFUSE_THREAD,      /* issue/draw_queued on a foreign thread */
     TGP_REFUSE_DEGRADED,    /* issue after the frame was already degraded */
     TGP_REFUSE_SAMPLER_SET, /* one of the real GXM sampler setters failed */
@@ -230,6 +235,8 @@ typedef struct TgpDraw {
      * its own private texture copy.  The two never overlap in one entry. */
     uint32_t kind;
     TitleFrameGui2DVertex vertices[4];
+    uint32_t strip_quads, strip_offset;
+    bool atlas;
     TitleFrameGui2DUniforms uniforms;
     TitleFrameBlend blend;
     TitleFrameGui2DPrimitive primitive;
@@ -270,6 +277,14 @@ typedef struct TgpLease {
  * TGP_REFUSE_GLYPH_STAGING, never split. */
 #define TGP_GLYPH_INDEX_SLOTS 8192u
 
+/* One original dialog contains separate strips of 90, 14, 14 and
+ * 172 quads. Preserve the per-command validation limit but account for
+ * all strips in the frame, reserving room for ordinary GUI draws. */
+#define TGP_FRAME_STRIP_QUADS (TITLE_FRAME_MAX_DRAWS - TITLE_GUI_PRESENT_MAX_DRAWS)
+_Static_assert(TITLE_FRAME_MAX_DRAWS >= TITLE_GUI_PRESENT_MAX_DRAWS +
+               TITLE_GUI_STRIP_MAX_QUADS, "GUI strip capacity");
+static TitleFrameGui2DVertex g_strip_vertices[4u * TGP_FRAME_STRIP_QUADS];
+static uint32_t g_strip_used;
 static TgpDraw g_draws[TITLE_GUI_PRESENT_MAX_DRAWS + TITLE_GUI_PRESENT_MAX_GLYPHS];
 static TgpLease g_leases[TITLE_GUI_PRESENT_MAX_DRAWS];
 /* This frame's glyph staging.  The bytes are copied out of guest memory while the original
@@ -326,6 +341,43 @@ static uint32_t g_dropped_draws;
 static uint32_t g_log_count;
 static char g_last_error[224] = "title_gui_present: no failure recorded";
 
+/* Round-3 bounded refusal dumps.  Observation only: every value below is already counted or
+ * already stored by the acceptance path, nothing here feeds a predicate, and no lock is added. */
+static uint32_t g_dump_count;
+static uint32_t g_detail_issue_seen;
+static uint32_t g_detail_rt_seen;
+static uint32_t g_detail_vp_seen;
+static uint32_t g_detail_sc_seen;
+static uint32_t g_detail_color_seen;
+static uint32_t g_detail_issue_x_seen;  /* Round-5: bound for tgp_dump_issue_extra */
+static uint32_t g_detail_issue_c_seen;  /* Round-6: bound for tgp_dump_issue_id */
+
+/* One readable name per refusal code, in TgpRefusal order.  Designated initializers keep the
+ * table locked to the enum; the dump still guards a NULL so a future code cannot print UB. */
+static const char *const tgp_refusal_names[TGP_REFUSE_COUNT] = {
+    [TGP_REFUSE_ISSUE] = "ISSUE",           [TGP_REFUSE_STATE] = "STATE",
+    [TGP_REFUSE_RT] = "RT",                 [TGP_REFUSE_VIEWPORT] = "VIEWPORT",
+    [TGP_REFUSE_SCISSOR] = "SCISSOR",       [TGP_REFUSE_COLOR] = "COLOR",
+    [TGP_REFUSE_BLEND] = "BLEND",           [TGP_REFUSE_DEPTH] = "DEPTH",
+    [TGP_REFUSE_POLYGON] = "POLYGON",       [TGP_REFUSE_SAMPLER] = "SAMPLER",
+    [TGP_REFUSE_TEXTURE] = "TEXTURE",       [TGP_REFUSE_VERTEX] = "VERTEX",
+    [TGP_REFUSE_PRIMITIVE] = "PRIMITIVE",   [TGP_REFUSE_LEASE_TABLE] = "LEASE_TABLE",
+    [TGP_REFUSE_QUEUE_FULL] = "QUEUE_FULL", [TGP_REFUSE_THREAD] = "THREAD",
+    [TGP_REFUSE_DEGRADED] = "DEGRADED",     [TGP_REFUSE_SAMPLER_SET] = "SAMPLER_SET",
+    [TGP_REFUSE_DRAW] = "DRAW",             [TGP_REFUSE_RELEASE] = "RELEASE",
+    [TGP_REFUSE_COLLECT] = "COLLECT",       [TGP_REFUSE_QUEUE_IDENTITY] = "QUEUE_IDENTITY",
+    [TGP_DROP_QUEUE_REPLACED] = "DROP_QUEUE_REPLACED",
+    [TGP_REFUSE_FRAME_PREPARE] = "FRAME_PREPARE",
+    [TGP_REFUSE_GLYPH_STATE] = "GLYPH_STATE",     [TGP_REFUSE_GLYPH_RT] = "GLYPH_RT",
+    [TGP_REFUSE_GLYPH_CLIP] = "GLYPH_CLIP",       [TGP_REFUSE_GLYPH_COLOR] = "GLYPH_COLOR",
+    [TGP_REFUSE_GLYPH_BLEND] = "GLYPH_BLEND",     [TGP_REFUSE_GLYPH_DEPTH] = "GLYPH_DEPTH",
+    [TGP_REFUSE_GLYPH_TEXTURE] = "GLYPH_TEXTURE", [TGP_REFUSE_GLYPH_SAMPLER] = "GLYPH_SAMPLER",
+    [TGP_REFUSE_GLYPH_GUEST] = "GLYPH_GUEST",     [TGP_REFUSE_GLYPH_GEOMETRY] = "GLYPH_GEOMETRY",
+    [TGP_REFUSE_GLYPH_STAGING] = "GLYPH_STAGING", [TGP_REFUSE_GLYPH_LIMIT] = "GLYPH_LIMIT",
+    [TGP_SKIP_GLYPH_DISABLED] = "SKIP_GLYPH_DISABLED",
+    [TGP_REFUSE_GLYPH_DRAW] = "GLYPH_DRAW",
+};
+
 static void tgp_release_all(bool gpu_quiesced);
 static void tgp_reset_frame(void);
 static bool tgp_frame_track(uint32_t queue_begin);
@@ -345,6 +397,7 @@ static void tgp_note(TgpRefusal code, const char *what) {
                    "title_gui_present: %s [code %u, this code %u, queued %u, accepted %u, issued %u, dropped %u]",
                    what, (unsigned)code, (unsigned)n, (unsigned)g_draw_count,
                    (unsigned)g_queued_total, (unsigned)g_issued_total, (unsigned)g_dropped_draws);
+    if (n <= 3u) LOG("[title_gui_present] %s\n", g_last_error);
 }
 
 static void tgp_note_value(TgpRefusal code, const char *what, long value) {
@@ -354,6 +407,7 @@ static void tgp_note_value(TgpRefusal code, const char *what, long value) {
                    "title_gui_present: %s (value %ld) [code %u, this code %u, queued %u, accepted %u, issued %u]",
                    what, value, (unsigned)code, (unsigned)n, (unsigned)g_draw_count,
                    (unsigned)g_queued_total, (unsigned)g_issued_total);
+    if (n <= 3u) LOG("[title_gui_present] %s\n", g_last_error);
 }
 
 static void tgp_degrade(TgpRefusal code, const char *what) {
@@ -361,8 +415,187 @@ static void tgp_degrade(TgpRefusal code, const char *what) {
     g_dropped_draws += g_draw_count;
     g_frame_degraded = true;
     g_draw_count = 0u;
-    g_frame_issued = true; /* a degraded frame is never issued, even after frame_done */
-    memset(g_draws, 0, sizeof g_draws);
+    /* pending() already excludes degraded frames. Keep the actual issue
+     * state so a discarded CPU queue can retire at the original present. */
+    /* g_draw_count bounds access to the initialized prefix. */
+}
+
+/* Round-3 bounded full-distribution dump: frame counters, every refusal code that fired, the
+ * zero-code tail, the retained last error, then the gate-1 capture and movie detour counters.
+ * Bounded (~14 lines worst case) and frame-loss triggered only.  Observation only: every value
+ * printed here was already counted or stored by the acceptance path; nothing feeds a predicate. */
+static void tgp_dump_refusals(const char *why) {
+    uint32_t i, nonzero = 0u, total = 0u;
+    char zeros[512];
+    size_t off = 0u;
+
+    LOG("[title_gui_present] DUMP #%u why=%s: queued %u draw_count %u issued %u dropped %u "
+        "open %u prepared %u degraded %u emitted %u leases %u 2d %u glyph_q %u glyph_i %u\n",
+        (unsigned)g_dump_count, why, (unsigned)g_queued_total, (unsigned)g_draw_count,
+        (unsigned)g_issued_total, (unsigned)g_dropped_draws, (unsigned)g_frame_open,
+        (unsigned)g_frame_prepared, (unsigned)g_frame_degraded, (unsigned)g_frame_issued,
+        (unsigned)g_lease_count, (unsigned)g_2d_count, (unsigned)g_glyph_queued,
+        (unsigned)g_glyph_issued);
+    for (i = 0u; i < (uint32_t)TGP_REFUSE_COUNT; i++) {
+        total += g_refused[i];
+        if (g_refused[i] != 0u) {
+            nonzero++;
+            LOG("[title_gui_present] DUMP refuse %s=%u\n",
+                tgp_refusal_names[i] != NULL ? tgp_refusal_names[i] : "(unnamed)",
+                (unsigned)g_refused[i]);
+        }
+    }
+    for (i = 0u; i < (uint32_t)TGP_REFUSE_COUNT && off + 24u < sizeof zeros; i++) {
+        if (g_refused[i] == 0u && tgp_refusal_names[i] != NULL) {
+            int w = snprintf(zeros + off, sizeof zeros - off, "%s ", tgp_refusal_names[i]);
+            if (w > 0) off += (size_t)w;
+        }
+    }
+    zeros[off < sizeof zeros ? off : sizeof zeros - 1u] = '\0';
+    if (off != 0u) LOG("[title_gui_present] DUMP zero codes: %s\n", zeros);
+    LOG("[title_gui_present] DUMP total=%u nonzero=%u of %u; last_error: %s\n",
+        (unsigned)total, (unsigned)nonzero, (unsigned)TGP_REFUSE_COUNT,
+        title_gui_present_last_error());
+    title_gui_capture_dump_refusals();
+    title_movie_capture_dump_stats();
+}
+
+/* Frame-loss trigger: the first loss ALWAYS dumps, every 64th repeats.  The app is killed by a
+ * timeout rather than exiting cleanly, so a periodic/exit-only dump would never be reached. */
+static void tgp_dump_trigger(const char *why) {
+    g_dump_count++;
+    if (g_dump_count == 1u || (g_dump_count & 63u) == 0u)
+        tgp_dump_refusals(why);
+}
+
+/* First-8 (+ every 64th) echo of the STORED receipt values at one refusal site.  Pure
+ * observation: every field comes from issue->state, the copy of the live cmd state nvn.c took
+ * under g_lock at the 0xdc0150 draw.  This never re-reads guest memory and never changes a
+ * verdict.  `seen` is the per-site counter. */
+static void tgp_dump_receipt(const TitleGuiIssue *issue, uint32_t *seen, const char *tag) {
+    if (!MHGU_VERBOSE_PROBES) return;
+    const TitleGuiLiveState *st = &issue->state;
+    const TitleGuiFixedState *fx = &st->fixed;
+    const TitleGuiRenderTarget *rt = &st->rt;
+
+    (*seen)++;
+    if (*seen > 8u && (*seen & 63u) != 0u) return;
+    LOG("[title_gui_present] %s detail #%u: state(valid %u rec %u failed %u) rt(valid %u n %u "
+        "direct %u color(valid %u %ux%u)) window(valid %u token %llu match %u)\n",
+        tag, (unsigned)*seen, (unsigned)st->valid, (unsigned)st->recording,
+        (unsigned)st->recording_failed, (unsigned)rt->valid, (unsigned)rt->n,
+        (unsigned)rt->direct_texture_match, (unsigned)rt->color.valid,
+        (unsigned)rt->color.width, (unsigned)rt->color.height, (unsigned)st->window.valid,
+        (unsigned long long)st->window.acquire_token, (unsigned)st->window.rt_binding_match);
+    LOG("[title_gui_present] %s detail fixed: vp(valid %u %d,%d,%d,%d) sc(valid %u %d,%d,%d,%d) "
+        "colorblob(valid %u byte0_en %u byte1_logic %u byte2_alpha %u) mask(valid %u %08x)\n",
+        tag, (unsigned)fx->viewport_valid, (int)fx->viewport_x, (int)fx->viewport_y,
+        (int)fx->viewport_w, (int)fx->viewport_h, (unsigned)fx->scissor_valid,
+        (int)fx->scissor_x, (int)fx->scissor_y, (int)fx->scissor_w, (int)fx->scissor_h,
+        (unsigned)fx->color_valid, (unsigned)fx->color_blend_enable,
+        (unsigned)fx->color_logic_op, (unsigned)fx->color_alpha_test,
+        (unsigned)fx->channel_mask_valid, (unsigned)fx->channel_mask);
+}
+
+/* Round-5 bounded full-issue echo at the TGP_REFUSE_ISSUE site (first 8 + every 64th, own
+ * counter).  Every field is a stored value of the exact borrowed issue: the observe-side
+ * arguments plus issue->state, the copy nvn.c took under g_lock at the 0xdc0150 draw.  This
+ * never re-reads guest memory, never re-derives anything and never changes a verdict.  It
+ * answers what the refused draws' real IA layout, stream strides, stream-0 VB geometry chain,
+ * sampler receipt and queue interval were -- fields tgp_dump_receipt does not echo. */
+static void tgp_dump_issue_extra(const TitleGuiIssue *issue, uint32_t *seen, const char *tag) {
+    if (!MHGU_VERBOSE_PROBES) return;
+    const TitleGuiLiveState *st = &issue->state;
+    const TitleGuiSamplerReceipt *sp = &st->sampler;
+    const TitleGuiSamplerState *ss = &sp->state;
+
+    (*seen)++;
+    if (*seen > 8u && (*seen & 63u) != 0u) return;
+    LOG("[title_gui_present] %s issue-extra #%u: renderer %08x cmd_buffer %08x command %08x "
+        "mode %u first %u count %u serial %u queue_begin %08x queue_end %08x sequence %u\n",
+        tag, (unsigned)*seen, (unsigned)issue->renderer, (unsigned)issue->cmd_buffer,
+        (unsigned)issue->command, (unsigned)issue->mode, (unsigned)issue->first,
+        (unsigned)issue->count, (unsigned)issue->serial_low, (unsigned)issue->queue_begin,
+        (unsigned)issue->queue_end, (unsigned)issue->sequence);
+    LOG("[title_gui_present] %s issue-extra #%u words w0 %08x w1 %08x w2 %08x w3 %08x "
+        "w4 %08x w5 %08x w6 %08x\n",
+        tag, (unsigned)*seen, (unsigned)issue->command_words[0], (unsigned)issue->command_words[1],
+        (unsigned)issue->command_words[2], (unsigned)issue->command_words[3],
+        (unsigned)issue->command_words[4], (unsigned)issue->command_words[5],
+        (unsigned)issue->command_words[6]);
+    LOG("[title_gui_present] %s issue-extra #%u IA: program %08x attrib_count %u "
+        "stream_count %u stride0 %u stride1 %u stride2 %u stride3 %u "
+        "divisor0 %u divisor1 %u divisor2 %u divisor3 %u\n",
+        tag, (unsigned)*seen, (unsigned)st->program, (unsigned)st->attrib_count,
+        (unsigned)st->stream_count, (unsigned)st->stream_stride[0], (unsigned)st->stream_stride[1],
+        (unsigned)st->stream_stride[2], (unsigned)st->stream_stride[3],
+        (unsigned)st->stream_divisor[0], (unsigned)st->stream_divisor[1],
+        (unsigned)st->stream_divisor[2], (unsigned)st->stream_divisor[3]);
+    LOG("[title_gui_present] %s issue-extra #%u attrib_words %08x %08x %08x %08x %08x %08x "
+        "%08x %08x %08x %08x %08x %08x %08x %08x %08x %08x\n",
+        tag, (unsigned)*seen, (unsigned)st->attrib_words[0], (unsigned)st->attrib_words[1],
+        (unsigned)st->attrib_words[2], (unsigned)st->attrib_words[3],
+        (unsigned)st->attrib_words[4], (unsigned)st->attrib_words[5],
+        (unsigned)st->attrib_words[6], (unsigned)st->attrib_words[7],
+        (unsigned)st->attrib_words[8], (unsigned)st->attrib_words[9],
+        (unsigned)st->attrib_words[10], (unsigned)st->attrib_words[11],
+        (unsigned)st->attrib_words[12], (unsigned)st->attrib_words[13],
+        (unsigned)st->attrib_words[14], (unsigned)st->attrib_words[15]);
+    LOG("[title_gui_present] %s issue-extra #%u VB: geometry %08x record %08x source %08x "
+        "base %llu size %llu resolved %u %u %u %u addr0 %llu addr1 %llu addr2 %llu addr3 %llu "
+        "size0 %llu size1 %llu size2 %llu size3 %llu\n",
+        tag, (unsigned)*seen, (unsigned)st->vb_geometry, (unsigned)st->vb_record,
+        (unsigned)st->vb_source, (unsigned long long)st->vb_base,
+        (unsigned long long)st->vb_source_size, (unsigned)st->vb_resolved[0],
+        (unsigned)st->vb_resolved[1], (unsigned)st->vb_resolved[2], (unsigned)st->vb_resolved[3],
+        (unsigned long long)st->vb_address[0], (unsigned long long)st->vb_address[1],
+        (unsigned long long)st->vb_address[2], (unsigned long long)st->vb_address[3],
+        (unsigned long long)st->vb_size[0], (unsigned long long)st->vb_size[1],
+        (unsigned long long)st->vb_size[2], (unsigned long long)st->vb_size[3]);
+    /* texid is the documented low-20-bit textureID of combined_handle (capture.h:236-244), not a
+     * new read.  The float lod/border fields of the sampler state blob are deliberately not
+     * echoed; only the cheap u32 identity/wrap fields are. */
+    LOG("[title_gui_present] %s issue-extra #%u sampler(valid %u pool %08x gen %llu id %u "
+        "guest %08x combined %llu texid %08x) state(min %u mag %u wrap %u %u %u cmp %u fn %u "
+        "red %u) modes(origin %u set %u depth %u set %u)\n",
+        tag, (unsigned)*seen, (unsigned)sp->valid, (unsigned)sp->pool_guest,
+        (unsigned long long)sp->pool_generation, (unsigned)sp->sampler_id,
+        (unsigned)sp->sampler_guest, (unsigned long long)sp->combined_handle,
+        (unsigned)(sp->combined_handle & 0xFFFFFull),
+        (unsigned)ss->min_filter, (unsigned)ss->mag_filter, (unsigned)ss->wrap[0],
+        (unsigned)ss->wrap[1], (unsigned)ss->wrap[2], (unsigned)ss->compare_mode,
+        (unsigned)ss->compare_func, (unsigned)ss->reduction,
+        (unsigned)st->window_origin_mode, (unsigned)st->window_origin_mode_set,
+        (unsigned)st->depth_mode, (unsigned)st->depth_mode_set);
+}
+
+/* Round-6 bounded compact issue echo (first 64 + every 64th, own counter; ~76 lines per run at
+ * the observed 769 refusals).  One line per refused issue carrying only the values that
+ * distinguish "video frame upload" from "static UI": sampler texid/combined handle, stream-0 VB
+ * address/size/base/source-size, the IA word and stride, the program pointer, and the RT color
+ * identity (first_color is colors[0] when n > 0 and the array was read).  Every field is a stored
+ * issue value; nothing is re-read from guest memory and no verdict changes. */
+static void tgp_dump_issue_id(const TitleGuiIssue *issue, uint32_t *seen, const char *tag) {
+    if (!MHGU_VERBOSE_PROBES) return;
+    const TitleGuiLiveState *st = &issue->state;
+    const TitleGuiRenderTarget *rt = &st->rt;
+
+    (*seen)++;
+    if (*seen > 64u && (*seen & 63u) != 0u) return;
+    LOG("[title_gui_present] %s issue-id #%u: seq %u first %u count %u q_begin %08x "
+        "smp(v %u texid %08x sid %u comb %llu) "
+        "vb0(addr %llu size %llu base %llu srcsz %llu) "
+        "ia(prog %08x aw0 %08x stride0 %u) "
+        "rt(n %u fc %08x %ux%u dtm %u)\n",
+        tag, (unsigned)*seen, (unsigned)issue->sequence, (unsigned)issue->first,
+        (unsigned)issue->count, (unsigned)issue->queue_begin,
+        (unsigned)st->sampler.valid, (unsigned)(st->sampler.combined_handle & 0xFFFFFull),
+        (unsigned)st->sampler.sampler_id, (unsigned long long)st->sampler.combined_handle,
+        (unsigned long long)st->vb_address[0], (unsigned long long)st->vb_size[0],
+        (unsigned long long)st->vb_base, (unsigned long long)st->vb_source_size,
+        (unsigned)st->program, (unsigned)st->attrib_words[0], (unsigned)st->stream_stride[0],
+        (unsigned)rt->n, (unsigned)rt->first_color, (unsigned)rt->color.width,
+        (unsigned)rt->color.height, (unsigned)rt->direct_texture_match);
 }
 
 static uint32_t tgp_find_lease(uint32_t rtexture, uint32_t low) {
@@ -437,6 +670,84 @@ static bool tgp_map_uv_mode(uint32_t uv_mode, TitleFrameGui2DUvMode *out) {
     }
 }
 
+/* Original GUI goes to the full-size intermediate before the final screen
+ * strip. Hold the actual GUI draws until the latter samples that same lifetime.
+ * This extracts the GUI layer only, without reproducing post-processing. */
+static struct {
+    uint64_t source, token, window, destination;
+    uint32_t cmd;
+    bool resolved;
+} g_composite;
+
+static bool tgp_same_acquire(const TitleGuiLiveState *s, uint32_t cmd) {
+    return cmd == g_composite.cmd && s->window.acquire_token == g_composite.token &&
+           s->window.window_lifetime == g_composite.window &&
+           s->window.texture.lifetime == g_composite.destination;
+}
+
+static bool tgp_gui_surface(const TitleGuiIssue *issue) {
+    const TitleGuiLiveState *s = &issue->state;
+    const TitleGuiTextureMeta *t = &s->rt.color;
+    const TitleGuiWindowReceipt *w = &s->window;
+    if (!w->acquire_token || !w->window_lifetime || !w->texture.valid || !w->texture.lifetime ||
+        !t->lifetime || !t->guest || t->guest != s->rt.first_color ||
+        t->guest == w->texture.guest || t->lifetime == w->texture.lifetime ||
+        s->rt.first_view || s->rt.depth_view || t->width != 1920u || t->height != 1080u ||
+        t->width != w->texture.width || t->height != w->texture.height) return false;
+    if (!g_composite.source) return g_draw_count == 0u;
+    return !g_composite.resolved && t->lifetime == g_composite.source &&
+           tgp_same_acquire(s, issue->cmd_buffer);
+}
+
+void title_gui_present_observe_composite(uint32_t queue_begin, uint32_t cmd_buffer,
+                                         const TitleGuiLiveState *s, uint64_t sampled) {
+    static uint32_t reports;
+    static uint32_t observations;
+    if (s && ++observations <= 4u)
+        LOG("[title_gui_present] final strip token %llu sampled %llu slot %x cmd %08x\n",
+            (unsigned long long)s->window.acquire_token, (unsigned long long)sampled,
+            (unsigned)(s->sampler.combined_handle & 0xfffffu), (unsigned)cmd_buffer);
+    if (!g_frame_open || !g_composite.source || g_frame_issued || g_frame_degraded ||
+        !g_thread_recorded || !pthread_equal(pthread_self(), g_frame_thread) ||
+        queue_begin != g_frame_queue_begin || !s || !tgp_same_acquire(s, cmd_buffer)) return;
+    g_composite.resolved = s->valid && s->recording && !s->recording_failed &&
+        s->window.valid && s->rt.direct_texture_match && !s->rt.first_view &&
+        s->sampler.valid && sampled == g_composite.source;
+    if (++reports <= 4u || !(reports & 1023u))
+        LOG("[title_gui_present] composite #%u token %llu surface %llu sampled %llu "
+            "slot %x resolved %u draws %u\n", (unsigned)reports,
+            (unsigned long long)g_composite.token, (unsigned long long)g_composite.source,
+            (unsigned long long)sampled, (unsigned)(s->sampler.combined_handle & 0xfffffu),
+            (unsigned)g_composite.resolved, (unsigned)g_draw_count);
+}
+
+static bool tgp_unresolved(void) {
+    return g_composite.source && !g_composite.resolved;
+}
+
+static bool tgp_quad_vertices(const TitleGuiVertex *source, TitleFrameGui2DVertex *dest) {
+    uint32_t i;
+    /* 9. Vertices: exact 24-byte source cells, finite floats, R8G8B8A8. */
+    for (i = 0u; i < 4u; i++) {
+        const TitleGuiVertex *v = &source[i];
+        if (!isfinite(v->x) || !isfinite(v->y) || !isfinite(v->z) || !isfinite(v->u) ||
+            !isfinite(v->v)) {
+            tgp_note_value(TGP_REFUSE_VERTEX, "non-finite vertex float at vertex", (long)i);
+            return false;
+        }
+        dest[i].xyz[0] = v->x;
+        dest[i].xyz[1] = v->y;
+        dest[i].xyz[2] = v->z;
+        dest[i].rgba[0] = (float)(v->packed_color & 0xFFu) * (1.0f / 255.0f);
+        dest[i].rgba[1] = (float)((v->packed_color >> 8) & 0xFFu) * (1.0f / 255.0f);
+        dest[i].rgba[2] = (float)((v->packed_color >> 16) & 0xFFu) * (1.0f / 255.0f);
+        dest[i].rgba[3] = (float)((v->packed_color >> 24) & 0xFFu) * (1.0f / 255.0f);
+        dest[i].uv[0] = v->u;
+        dest[i].uv[1] = v->v;
+    }
+    return true;
+}
+
 static bool tgp_accept_receipt(const TitleGuiIssue *issue, const TitleGuiTexture2D *tex,
                                TgpDraw *draw) {
     const TitleGuiLiveState *state = &issue->state;
@@ -444,7 +755,6 @@ static bool tgp_accept_receipt(const TitleGuiIssue *issue, const TitleGuiTexture
     const TitleGuiRenderTarget *rt = &state->rt;
     const TitleGuiSamplerState *sampler = &tex->source.sampler.state;
     SceGxmTextureAddrMode wrap_w;
-    uint32_t i;
 
     /* 1. The captured Texture 2D plus its live recording state. */
     if (!state->valid || state->recording == 0u || state->recording_failed != 0u) {
@@ -452,12 +762,14 @@ static bool tgp_accept_receipt(const TitleGuiIssue *issue, const TitleGuiTexture
         return false;
     }
     /* 2. Render target and acquired-window receipt. */
-    if (rt->valid == 0u || rt->n != 1u || rt->direct_texture_match != 1u ||
-        state->window.valid == 0u || rt->color.valid == 0u) {
-        tgp_note(TGP_REFUSE_RT, "render target is not the single direct-matched acquired window");
+    if (rt->valid == 0u || rt->n != 1u || state->window.valid == 0u || !rt->color.valid ||
+        (rt->direct_texture_match ? tgp_unresolved() : !tgp_gui_surface(issue))) {
+        tgp_dump_receipt(issue, &g_detail_rt_seen, "TGP_REFUSE_RT");
+        tgp_note(TGP_REFUSE_RT, "no matching window or eligible GUI surface");
         return false;
     }
     if (rt->color.width == 0u || rt->color.height == 0u) {
+        tgp_dump_receipt(issue, &g_detail_rt_seen, "TGP_REFUSE_RT_WH");
         tgp_note(TGP_REFUSE_RT, "render target width/height is zero");
         return false;
     }
@@ -465,6 +777,7 @@ static bool tgp_accept_receipt(const TitleGuiIssue *issue, const TitleGuiTexture
     if (fixed->viewport_valid == 0u || fixed->viewport_x != 0 || fixed->viewport_y != 0 ||
         (uint32_t)fixed->viewport_w != rt->color.width ||
         (uint32_t)fixed->viewport_h != rt->color.height) {
+        tgp_dump_receipt(issue, &g_detail_vp_seen, "TGP_REFUSE_VIEWPORT");
         tgp_note(TGP_REFUSE_VIEWPORT, "viewport is not (0,0,rt.width,rt.height)");
         return false;
     }
@@ -473,25 +786,53 @@ static bool tgp_accept_receipt(const TitleGuiIssue *issue, const TitleGuiTexture
     if (fixed->scissor_valid == 0u || fixed->scissor_x != 0 || fixed->scissor_y != 0 ||
         (uint32_t)fixed->scissor_w != rt->color.width ||
         (uint32_t)fixed->scissor_h != rt->color.height) {
+        tgp_dump_receipt(issue, &g_detail_sc_seen, "TGP_REFUSE_SCISSOR");
         tgp_note(TGP_REFUSE_SCISSOR, "scissor is not the full render target");
         return false;
     }
-    /* 5. ColorState and the exact blend preset. */
-    if (fixed->color_valid == 0u || fixed->color_logic_op != 3u || fixed->color_alpha_test != 8u) {
-        tgp_note(TGP_REFUSE_COLOR, "ColorState logic op / alpha test is not 3 / 8");
+    /* 5. ColorState and display blend. */
+    /* GREATER 0 only discards zero-alpha fragments for these non-negative
+     * inputs. The exact source-alpha blend below leaves RGB and A unchanged
+     * for them, and the depth/stencil gates disallow writes. */
+    bool zero_cut = fixed->color_alpha_test == 5u && fixed->alpha_ref_valid &&
+                    fixed->alpha_ref == 0.0f && (fixed->color_blend_enable & 1u) &&
+                    tex->scale[3] >= 0.0f && tex->ambient[3] >= 0.0f;
+    static uint32_t receipts;
+    if (++receipts <= 4u)
+        LOG("[title_gui_present] GUI surface %llu alpha %u ref %u/%f scale %f ambient %f "
+            "blend %u/%u %u/%u %u/%u adv %u ds %u/%u/%u/%u poly %u/%u/%u/%u\n",
+            (unsigned long long)rt->color.lifetime, (unsigned)fixed->color_alpha_test,
+            (unsigned)fixed->alpha_ref_valid, (double)fixed->alpha_ref,
+            (double)tex->scale[3], (double)tex->ambient[3],
+            (unsigned)fixed->blend_src_color, (unsigned)fixed->blend_dst_color,
+            (unsigned)fixed->blend_src_alpha, (unsigned)fixed->blend_dst_alpha,
+            (unsigned)fixed->blend_eq_color, (unsigned)fixed->blend_eq_alpha,
+            (unsigned)fixed->blend_advanced, fixed->depth_stencil[0], fixed->depth_stencil[1],
+            fixed->depth_stencil[2], fixed->depth_stencil[3], fixed->polygon[0],
+            fixed->polygon[1], fixed->polygon[2], fixed->polygon[3]);
+    if (!fixed->color_valid || fixed->color_logic_op != 3u ||
+        (fixed->color_alpha_test != 8u && !zero_cut)) {
+        tgp_dump_receipt(issue, &g_detail_color_seen, "TGP_REFUSE_COLOR");
+        tgp_note(TGP_REFUSE_COLOR, "unsupported GUI logic op or alpha test");
         return false;
     }
     if (fixed->channel_mask_valid == 0u || (fixed->channel_mask & 0xFu) != 0xFu) {
+        tgp_dump_receipt(issue, &g_detail_color_seen, "TGP_REFUSE_COLOR_MASK");
         tgp_note(TGP_REFUSE_COLOR, "channel mask is missing or not the full RT0 mask");
         return false;
     }
     if ((fixed->color_blend_enable & 1u) != 0u) {
+        /* For this extracted GUI layer only the RGB channels reach scanout.
+         * No supported title_frame blend reads destination alpha. The original
+         * ONE/ZERO alpha pair can therefore use the same RGB program here.
+         * Never expose its output alpha as the original render target. */
+        bool display_alpha = !rt->direct_texture_match && fixed->blend_dst_alpha == 1u;
         draw->blend = TITLE_FRAME_BLEND_SRC_ALPHA;
         if (fixed->blend_valid == 0u || fixed->blend_src_color != 5u ||
             fixed->blend_dst_color != 6u || fixed->blend_src_alpha != 2u ||
-            fixed->blend_dst_alpha != 6u || fixed->blend_eq_color != 1u ||
+            (fixed->blend_dst_alpha != 6u && !display_alpha) || fixed->blend_eq_color != 1u ||
             fixed->blend_eq_alpha != 1u || fixed->blend_advanced != 0u) {
-            tgp_note(TGP_REFUSE_BLEND, "blend record is not the proven 5/6 2/6 1/1 advanced 0 preset");
+            tgp_note(TGP_REFUSE_BLEND, "unsupported GUI blend factors or equations");
             return false;
         }
     } else {
@@ -505,7 +846,7 @@ static bool tgp_accept_receipt(const TitleGuiIssue *issue, const TitleGuiTexture
         tgp_note(TGP_REFUSE_DEPTH, "depth-stencil bytes are outside the proven predicate");
         return false;
     }
-    if (fixed->polygon_valid == 0u || fixed->polygon[0] != 0u || fixed->polygon[2] != 1u ||
+    if (fixed->polygon_valid == 0u || fixed->polygon[0] != 0u || fixed->polygon[2] != 2u ||
         fixed->polygon[3] != 0u) {
         tgp_note(TGP_REFUSE_POLYGON, "polygon bytes are outside the proven predicate");
         return false;
@@ -540,24 +881,10 @@ static bool tgp_accept_receipt(const TitleGuiIssue *issue, const TitleGuiTexture
         tgp_note(TGP_REFUSE_SAMPLER, "lod_bias/max_aniso/compare_mode is outside 0/<=1/0");
         return false;
     }
-    /* 9. Vertices: exact 24-byte source cells, finite floats, R8G8B8A8. */
-    for (i = 0u; i < 4u; i++) {
-        const TitleGuiVertex *v = &tex->source.vertices[i];
-        if (!isfinite(v->x) || !isfinite(v->y) || !isfinite(v->z) || !isfinite(v->u) ||
-            !isfinite(v->v)) {
-            tgp_note_value(TGP_REFUSE_VERTEX, "non-finite vertex float at vertex", (long)i);
-            return false;
-        }
-        draw->vertices[i].xyz[0] = v->x;
-        draw->vertices[i].xyz[1] = v->y;
-        draw->vertices[i].xyz[2] = v->z;
-        draw->vertices[i].rgba[0] = (float)(v->packed_color & 0xFFu) * (1.0f / 255.0f);
-        draw->vertices[i].rgba[1] = (float)((v->packed_color >> 8) & 0xFFu) * (1.0f / 255.0f);
-        draw->vertices[i].rgba[2] = (float)((v->packed_color >> 16) & 0xFFu) * (1.0f / 255.0f);
-        draw->vertices[i].rgba[3] = (float)((v->packed_color >> 24) & 0xFFu) * (1.0f / 255.0f);
-        draw->vertices[i].uv[0] = v->u;
-        draw->vertices[i].uv[1] = v->v;
-    }
+    if (!tgp_quad_vertices(tex->source.vertices, draw->vertices)) return false;
+    if (tex->program_id == 6303u)
+        for (unsigned v = 0; v < 4; ++v)
+            for (unsigned c = 0; c < 4; ++c) draw->vertices[v].rgba[c] = 1.0f;
     if (!tgp_map_uv_mode(tex->uv_mode, &draw->uniforms.uv_mode)) {
         tgp_note_value(TGP_REFUSE_VERTEX, "uv_mode is not basic/wrap/clamp", (long)tex->uv_mode);
         return false;
@@ -721,9 +1048,54 @@ void title_gui_present_set_frame_prepare(bool (*fn)(void)) {
  * known quiesced; a frame that was never begun/drawn has submitted no GPU work,
  * so true is the honest value for that case (see the queue_begin drop below). */
 static void tgp_abandon_frame(bool gpu_quiesced, TgpRefusal code, const char *reason) {
+    title_player_discard();
     tgp_note(code, reason);
+    g_dropped_draws += g_draw_count;
     tgp_release_all(gpu_quiesced);
     tgp_reset_frame();
+}
+
+static bool tgp_guest_read(uint32_t guest, uint32_t size, void *dst);
+
+/* Indexed commands reference four consecutive source vertices per quad.
+ * DrawArrays carries two repeated vertices at each join instead. Validate
+ * those pairs before compacting to the layout consumed by title_frame. */
+static bool tgp_stage_strip(const TitleGuiIssue *issue, TgpDraw *draw, uint32_t program) {
+    uint32_t quads = (issue->count + 2u) / 6u;
+    bool arrays = (issue->command_words[0] & 0x000f0000u) == 0u;
+    uint32_t step = arrays ? 6u : 4u;
+    uint64_t offset = (uint64_t)issue->first * sizeof(TitleGuiVertex);
+    uint64_t start = issue->state.vb_address[0] + offset;
+    uint32_t vertices = arrays ? issue->count : quads * 4u;
+    TitleGuiVertex batch[48];
+    if (quads + g_strip_used + g_glyph_queued > TGP_FRAME_STRIP_QUADS ||
+        offset + vertices * sizeof(TitleGuiVertex) > issue->state.vb_size[0])
+        return false;
+    draw->strip_quads = quads;
+    draw->strip_offset = g_strip_used * 4u;
+    for (uint32_t i = 0; i < quads; i += 8u) {
+        uint32_t n = quads - i < 8u ? quads - i : 8u;
+        uint32_t cells = step * n - (arrays && i + n == quads ? 2u : 0u);
+        if (!tgp_guest_read((uint32_t)(start + i * step * sizeof(TitleGuiVertex)),
+                            cells * sizeof(TitleGuiVertex), batch)) return false;
+        for (uint32_t j = 0; j < n; j++) {
+            TitleGuiVertex *src = batch + j * step;
+            if (arrays && i + j + 1 < quads) {
+                TitleGuiVertex next;
+                if (j + 1u < n) next = src[6];
+                else if (!tgp_guest_read((uint32_t)(start + (i+n)*step*sizeof(next)),
+                                         sizeof(next), &next)) return false;
+                if (memcmp(src + 3, src + 4, sizeof(next)) ||
+                    memcmp(src + 5, &next, sizeof(next))) return false;
+            }
+            TitleFrameGui2DVertex *dst = &g_strip_vertices[draw->strip_offset + (i+j)*4u];
+            if (!tgp_quad_vertices(src, dst)) return false;
+            if (program == 6303u)
+                for (unsigned v = 0; v < 4; ++v)
+                    for (unsigned c = 0; c < 4; ++c) dst[v].rgba[c] = 1.0f;
+        }
+    }
+    return true;
 }
 
 static void tgp_enqueue(const TitleGuiIssue *issue) {
@@ -733,7 +1105,7 @@ static void tgp_enqueue(const TitleGuiIssue *issue) {
 
     /* 10. Thread/queue: the enqueue thread was recorded by the sink; a
      * degraded frame, an issue after the queue was emitted, or a queue
-     * overflow (more than 64 accepted draws) refuses/drops instead of
+     * overflow (more than TITLE_GUI_PRESENT_MAX_DRAWS accepted draws) refuses/drops instead of
      * drawing a partial frame. */
     if (g_frame_degraded) {
         g_refused[TGP_REFUSE_DEGRADED]++;
@@ -748,17 +1120,58 @@ static void tgp_enqueue(const TitleGuiIssue *issue) {
     }
     if (g_2d_count >= TITLE_GUI_PRESENT_MAX_DRAWS) {
         tgp_degrade(TGP_REFUSE_QUEUE_FULL, "queue overflow: whole frame dropped");
+        tgp_dump_trigger("queue_full_degrade");
         return;
     }
     memset(&tex, 0, sizeof tex);
     if (!title_gui_capture_texture2d(issue, &tex)) {
+        /* Round-3: gate1 refused before any gate2 receipt was examined, so the bare refusal count
+         * is the only visible fact.  Echo the stored issue state here instead: it is the copy
+         * nvn.c took under g_lock at this very draw, so a zero valid/recording flag points
+         * straight at tgc_consumed_source's first check.  Observation only. */
+        tgp_dump_receipt(issue, &g_detail_issue_seen, "TGP_REFUSE_ISSUE");
+        tgp_dump_issue_extra(issue, &g_detail_issue_x_seen, "TGP_REFUSE_ISSUE");
+        tgp_dump_issue_id(issue, &g_detail_issue_c_seen, "TGP_REFUSE_ISSUE");
+        /* Same bound as the receipt echo above (tgp_dump_receipt already advanced the counter). */
+        if (MHGU_VERBOSE_PROBES && (g_detail_issue_seen <= 8u || (g_detail_issue_seen & 63u) == 0u))
+            title_gui_capture_dump_last_read();
         tgp_note(TGP_REFUSE_ISSUE, "not the exact borrowed GUI Texture 2D issue");
         return;
     }
     memset(&draw, 0, sizeof draw);
     if (!tgp_accept_receipt(issue, &tex, &draw)) return;
-    if (tgp_lease_for(&tex, &texture) == TGP_LEASE_NONE) return;
-    draw.texture = texture;
+    if (issue->count > 4u && !tgp_stage_strip(issue, &draw, tex.program_id)) {
+        tgp_note(TGP_REFUSE_VERTEX, "invalid or oversized indexed GUI strip");
+        return;
+    }
+    TitleFontAtlasBinding atlas;
+    if (draw.strip_quads && title_font_atlas_lookup(tex.source.low_record, &atlas) && atlas.texture &&
+        atlas.guest_low == tex.source.low_record) {
+        draw.atlas = true;
+        draw.glyph_texture = *atlas.texture;
+    } else if (tgp_lease_for(&tex, &texture) == TGP_LEASE_NONE) return;
+    if (draw.strip_quads) {
+        static uint32_t reports;
+        g_strip_used += draw.strip_quads;
+        if (++reports <= 5u)
+            LOG("[title_gui_present] queued indexed program %u quads %u low %08x atlas %u\n",
+                (unsigned)tex.program_id, (unsigned)draw.strip_quads,
+                (unsigned)tex.source.low_record, (unsigned)draw.atlas);
+    }
+    if (!issue->state.rt.direct_texture_match && !g_composite.source) {
+        static uint32_t staged;
+        if (++staged <= 3u)
+            LOG("[title_gui_present] staged GUI token %llu surface %llu cmd %08x low %08x\n",
+                (unsigned long long)issue->state.window.acquire_token,
+                (unsigned long long)issue->state.rt.color.lifetime,
+                (unsigned)issue->cmd_buffer, (unsigned)tex.source.low_record);
+        g_composite.source = issue->state.rt.color.lifetime;
+        g_composite.token = issue->state.window.acquire_token;
+        g_composite.window = issue->state.window.window_lifetime;
+        g_composite.destination = issue->state.window.texture.lifetime;
+        g_composite.cmd = issue->cmd_buffer;
+    }
+    draw.texture = draw.atlas ? NULL : texture;
     draw.kind = (uint32_t)TGP_KIND_GUI_2D;
     g_draws[g_draw_count] = draw;
     g_draw_count++;
@@ -875,7 +1288,7 @@ static bool tgp_accept_glyph(const TitleGlyphIssue *issue, TgpDraw *draw) {
         tgp_note(TGP_REFUSE_GLYPH_DEPTH, "glyph depth-stencil bytes are outside the proven predicate");
         return false;
     }
-    if (fixed->polygon_valid == 0u || fixed->polygon[0] != 0u || fixed->polygon[2] != 1u ||
+    if (fixed->polygon_valid == 0u || fixed->polygon[0] != 0u || fixed->polygon[2] != 2u ||
         fixed->polygon[3] != 0u) {
         tgp_note(TGP_REFUSE_GLYPH_DEPTH, "glyph polygon bytes are outside the proven predicate");
         return false;
@@ -1017,7 +1430,8 @@ static void tgp_enqueue_glyph(const TitleGlyphIssue *issue) {
                  "glyph issue arrived after draw_queued consumed this frame's queue");
         return;
     }
-    if (g_glyph_queued >= TITLE_GUI_PRESENT_MAX_GLYPHS) {
+    if (g_glyph_queued >= TITLE_GUI_PRESENT_MAX_GLYPHS ||
+        g_strip_used + g_glyph_queued >= TGP_FRAME_STRIP_QUADS) {
         /* Unlike the 2D queue, a glyph overflow never degrades the frame: the 2D quads of this
          * frame are still drawn in their original order. */
         tgp_note(TGP_REFUSE_GLYPH_LIMIT, "glyph queue is full: this run was skipped");
@@ -1053,9 +1467,16 @@ static bool tgp_frame_track(uint32_t queue_begin) {
     if (!g_thread_recorded || !pthread_equal(pthread_self(), g_frame_thread)) {
         tgp_degrade(TGP_REFUSE_THREAD,
                     "issue arrived on a thread other than this frame's CPU producer");
+        tgp_dump_trigger("thread_degrade");
         return false;
     }
     if (g_frame_queue_known && queue_begin == g_frame_queue_begin) return true;
+    if (!g_frame_issued && g_draw_count == 0u && !g_frame_degraded && g_lease_count == 0u) {
+        /* Even a skipped original present cannot turn rejected candidates
+         * into a lost drawable frame. No lease or submitted work exists. */
+        tgp_reset_frame();
+        return tgp_open_frame(queue_begin);
+    }
     if (!g_frame_issued) {
         /* Another original frame's sorted queue is being filled while this
          * frame's accepted draws were never emitted (the original present
@@ -1064,6 +1485,8 @@ static bool tgp_frame_track(uint32_t queue_begin) {
          * the GPU, so gpu_quiesced=true is the honest claim and every lease
          * is released exactly once here, before the new frame opens. */
         tgp_log("queue_begin changed before draw_queued: dropped the undrawn frame");
+        /* Before the abandon, so the dump still reports this frame's own counters. */
+        tgp_dump_trigger("queue_begin_replaced");
         tgp_abandon_frame(true, TGP_DROP_QUEUE_REPLACED,
                           "new queue_begin before draw_queued: undrawn frame dropped");
         return tgp_open_frame(queue_begin);
@@ -1096,7 +1519,25 @@ bool title_gui_present_pending(void) {
      * (frame_open cannot be true without it); it stays in this predicate so a
      * frame that never got its backend can never be reported as drawable. */
     return g_frame_open && g_frame_prepared && !g_frame_degraded && !g_frame_issued &&
-           g_draw_count != 0u;
+           g_draw_count != 0u && !tgp_unresolved();
+}
+
+bool title_gui_present_retire_empty(void) {
+    /* The original present has returned and its owner confirmed no GPU
+     * work is outstanding. Never consume a real queue or an issued frame. */
+    if (!g_frame_open || g_frame_issued) return false;
+    if (tgp_unresolved()) {
+        static uint32_t misses;
+        if (++misses <= 3u)
+            LOG("[title_gui_present] unresolved token %llu surface %llu cmd %08x draws %u\n",
+                (unsigned long long)g_composite.token, (unsigned long long)g_composite.source,
+                (unsigned)g_composite.cmd, (unsigned)g_draw_count);
+        tgp_abandon_frame(true, TGP_REFUSE_RT, "GUI surface did not reach the acquired window");
+        return true;
+    }
+    if (g_draw_count != 0u) return false;
+    title_gui_present_frame_done(true);
+    return true;
 }
 
 /* The five sampler writes, on a descriptor the caller owns: the leased one for a 2D quad, the
@@ -1146,7 +1587,7 @@ uint32_t title_gui_present_draw_queued(void) {
         tgp_note(TGP_REFUSE_STATE, "draw_queued without an open frame");
         return 0u;
     }
-    if (g_frame_issued) return 0u;
+    if (g_frame_issued || tgp_unresolved()) return 0u;
     if (!g_thread_recorded) {
         /* Producer role: an open frame always has its recorded producer.  This
          * is a defensive check, not the emit rule below. */
@@ -1175,7 +1616,7 @@ uint32_t title_gui_present_draw_queued(void) {
     if (g_frame_degraded) {
         g_dropped_draws += g_draw_count;
         g_draw_count = 0u;
-        memset(g_draws, 0, sizeof g_draws);
+        /* Every new entry is fully initialized by its producer. */
         return 0u;
     }
     if (!g_emit_recorded && g_draw_count != 0u) {
@@ -1230,9 +1671,14 @@ uint32_t title_gui_present_draw_queued(void) {
             continue;
         }
 
-        if (!tgp_apply_sampler(draw)) continue; /* skip this quad, keep the frame */
-        result = title_frame_draw_gui_2d(draw->vertices, draw->texture, &draw->uniforms,
-                                         draw->blend, draw->primitive, NULL);
+        if (draw->atlas) draw->texture = &draw->glyph_texture;
+        if (!tgp_apply_sampler(draw)) continue;
+        if (draw->strip_quads)
+            result = title_frame_draw_gui_strip(&g_strip_vertices[draw->strip_offset],
+                        draw->strip_quads, draw->texture, &draw->uniforms, draw->blend);
+        else
+            result = title_frame_draw_gui_2d(draw->vertices, draw->texture, &draw->uniforms,
+                                             draw->blend, draw->primitive, NULL);
         if (result.status != TITLE_FRAME_OK) {
             char what[96];
             (void)snprintf(what, sizeof what,
@@ -1250,7 +1696,7 @@ uint32_t title_gui_present_draw_queued(void) {
         g_issued_total++;
     }
     g_draw_count = 0u;
-    memset(g_draws, 0, sizeof g_draws);
+    /* g_draw_count bounds access to the initialized prefix. */
     return issued;
 }
 
@@ -1282,6 +1728,8 @@ static void tgp_release_all(bool gpu_quiesced) {
 }
 
 static void tgp_reset_frame(void) {
+    memset(&g_composite, 0, sizeof g_composite);
+    g_strip_used = 0u;
     g_draw_count = 0u;
     g_2d_count = 0u;
     g_glyph_queued = 0u;
@@ -1300,7 +1748,7 @@ static void tgp_reset_frame(void) {
     g_frame_queue_begin = 0u;
     g_frame_queue_known = false;
     g_frame_prepared = false;
-    memset(g_draws, 0, sizeof g_draws);
+    /* g_draw_count bounds access to the initialized prefix. */
     memset(g_leases, 0, sizeof g_leases);
 }
 

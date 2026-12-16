@@ -86,7 +86,7 @@
 
 #define AR_WB_COUNT 4u
 #define AR_MIXBUF_MAX 24u
-#define AR_MIX_DEST_NONE 0x7fffffffu  // SDK MixInfo +0x924 "no destination" sentinel
+#define AR_MIX_DEST_NONE 0x7fffffffu  // SDK "no direct mix" sentinel
 #define AR_HIST 4u
 #define AR_MAX_VOICES 0x400u
 #define AR_MAX_MIX_BUFFERS 0x100u
@@ -1686,8 +1686,6 @@ static void *ar_render_thread(void *arg) {
         bool ok;
 
         pthread_mutex_lock(&r->lock);
-        while (!r->exit && !r->failed && r->state != 0)
-            pthread_cond_wait(&r->cond, &r->lock);
         if (r->exit || r->failed) {
             pthread_mutex_unlock(&r->lock);
             break;
@@ -1698,20 +1696,26 @@ static void *ar_render_thread(void *arg) {
         }
         while (!r->exit && !r->failed && r->state == 0 && ar_fifo_free(r) < r->sample_count)
             pthread_cond_wait(&r->cond, &r->lock);
-        if (r->exit || r->failed || r->state != 0) {
+        if (r->exit || r->failed) {
             pthread_mutex_unlock(&r->lock);
-            continue;
+            break;
         }
-        r->rendering = true;
-        ok = ar_render_frame_locked(r);
-        if (ok) {
-            ar_fifo_push_locked(r, r->dev, r->sample_count);
-            r->elapsed_frames++;
-        } else {
-            ar_fail_locked(r, R_INVALID_ADDRESS, "render frame");
+        // MHGURecomp renderer_tick signals the system event even before Start.
+        // The original audio worker waits on it after RequestUpdate. Keep the
+        // service clock running while stopped, without consuming any voices.
+        ok = true;
+        if (r->state == 0) {
+            r->rendering = true;
+            ok = ar_render_frame_locked(r);
+            if (ok) {
+                ar_fifo_push_locked(r, r->dev, r->sample_count);
+                r->elapsed_frames++;
+            } else {
+                ar_fail_locked(r, R_INVALID_ADDRESS, "render frame");
+            }
+            r->rendering = false;
+            pthread_cond_broadcast(&r->cond);
         }
-        r->rendering = false;
-        pthread_cond_broadcast(&r->cond);
         pthread_mutex_unlock(&r->lock);
 
         if (!ok) {
@@ -2015,6 +2019,14 @@ static bool ar_validate_wave(const uint8_t *w, bool *is_new) {
     return true;
 }
 
+// REV4 writes INT32_MAX for an unbound direct mix, including a voice
+// routed through a splitter. Decode it identically on validation and use.
+static int32_t ar_mix_id(const uint8_t *field) {
+    uint32_t raw;
+    memcpy(&raw, field, sizeof raw);
+    return raw == AR_MIX_DEST_NONE ? -1 : (int32_t)raw;
+}
+
 static bool ar_validate_voice(const Renderer *r, const uint8_t *p) {
     uint32_t id, rate, wb_count, chans;
     int32_t mix_id;
@@ -2034,7 +2046,7 @@ static bool ar_validate_voice(const Renderer *r, const uint8_t *p) {
     memcpy(&pitch, p + 28u, 4u);
     memcpy(&volume, p + 32u, 4u);
     memcpy(&wb_count, p + 60u, 4u);
-    memcpy(&mix_id, p + 88u, 4u);
+    mix_id = ar_mix_id(p + 88u);
     memcpy(&splitter_id, p + 92u, 4u);
     if (rate == 0u || rate > 192000u) return false;
     if (chans == 0u || chans > 6u) return false;
@@ -2070,11 +2082,7 @@ static bool ar_validate_voice(const Renderer *r, const uint8_t *p) {
 // id (AddMix 25a419c stores the slot index).  An unused slot has just +0xc cleared (25a3fbc), so its id,
 // volume, matrix and destination are undefined and must not be read.
 static int32_t ar_mix_dest(const uint8_t *m) {
-    uint32_t raw;
-    memcpy(&raw, m + 0x924u, 4u);
-    // Acquire/AddMix write 0x7fffffff for "no destination" (25a41b0/25a405c); the live engine uses -1.
-    // A real -1 stays accepted because that is the value the internal field has always carried.
-    return raw == AR_MIX_DEST_NONE ? -1 : (int32_t)raw;
+    return ar_mix_id(m + 0x924u);
 }
 
 static bool ar_validate_mix(const Renderer *r, const uint8_t *m, uint32_t slot) {
@@ -2320,8 +2328,7 @@ static uint32_t ar_validate_splitters(const Renderer *r, const uint8_t *s, uint3
         seen_data[id >> 3] |= (uint8_t)(1u << (id & 7u));
         if (s[off + 0x6cu] > 1u) return R_INVALID_ENUM;
         {
-            int32_t mix;
-            memcpy(&mix, s + off + 0x68u, 4u);
+            int32_t mix = ar_mix_id(s + off + 0x68u);
             if (mix != -1 && (mix < 0 || (uint32_t)mix >= r->nmix)) return R_INVALID_ENUM;
             for (uint32_t k = 0; k < AR_MIXBUF_MAX; k++) {
                 float f;
@@ -2498,7 +2505,7 @@ static bool ar_update_voice(Renderer *r, Voice *v, const uint8_t *p) {
     v->fmt = p[11];
     memcpy(&v->wb_count, p + 60u, 4u);
     memcpy(&v->ds_addr, p + 72u, 8u);
-    memcpy(&v->mix_id, p + 88u, 4u);
+    v->mix_id = ar_mix_id(p + 88u);
     memcpy(&v->splitter_id, p + 92u, 4u);
     memcpy(v->chan_ids, p + 320u, 24u);
     v->flush += p[345];
@@ -2522,7 +2529,7 @@ static bool ar_update_voice(Renderer *r, Voice *v, const uint8_t *p) {
         v->fmt = p[11];
         memcpy(&v->wb_count, p + 60u, 4u);
         memcpy(&v->ds_addr, p + 72u, 8u);
-        memcpy(&v->mix_id, p + 88u, 4u);
+        v->mix_id = ar_mix_id(p + 88u);
         memcpy(&v->splitter_id, p + 92u, 4u);
         memcpy(v->chan_ids, p + 320u, 24u);
         v->flush = p[345];
@@ -2640,7 +2647,7 @@ static void ar_apply_splitters(Renderer *r, const UpdateView *v) {
             memcpy(d->prev, v->splitters + off + 8u, sizeof d->prev);
         }
         memcpy(d->vol, v->splitters + off + 8u, sizeof d->vol);
-        memcpy(&d->mix, v->splitters + off + 8u + 96u, 4u);
+        d->mix = ar_mix_id(v->splitters + off + 0x68u);
         d->in_use = v->splitters[off + 8u + 96u + 4u];
         off += 0x70u;
     }
@@ -2917,10 +2924,15 @@ static void ar_renderer_io(Service *s, IpcReq *req, IpcResp *resp) {
     case 4:  // RequestUpdate
     case 10:  // RequestUpdateAuto
         resp->result = ar_request_update(r, req);
-        if (resp->result != R_OK_) resp_size(resp, 4);
+        if (resp->result != R_OK_) {
+            LOG("[audren] RequestUpdate cmd %u failed 0x%08x\n", (unsigned)req->cmd,
+                (unsigned)resp->result);
+            resp_size(resp, 4);
+        }
         break;
     case 5:  // Start
         resp->result = ar_renderer_start(r);
+        LOG("[audren] Start result 0x%08x\n", (unsigned)resp->result);
         if (resp->result != R_OK_) resp_size(resp, 4);
         break;
     case 6:  // Stop

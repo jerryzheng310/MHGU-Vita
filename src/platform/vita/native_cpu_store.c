@@ -115,7 +115,7 @@ static bool path_append(char *dst, size_t cap, size_t *used, const char *src)
     return true;
 }
 
-static bool build_catalog_path(char out[NATIVE_CPU_STORE_PATH_MAX])
+static bool build_catalog_path(char out[NATIVE_CPU_STORE_PATH_MAX], bool player)
 {
     size_t used = 0u;
 
@@ -123,7 +123,7 @@ static bool build_catalog_path(char out[NATIVE_CPU_STORE_PATH_MAX])
     return path_append(out, NATIVE_CPU_STORE_PATH_MAX, &used,
                        NATIVE_CPU_STORE_ROOT) &&
            path_append(out, NATIVE_CPU_STORE_PATH_MAX, &used,
-                       NATIVE_CPU_STORE_CATALOG_NAME);
+                       player ? "/player.mrsc" : NATIVE_CPU_STORE_CATALOG_NAME);
 }
 
 static bool build_member_path(
@@ -229,6 +229,8 @@ static const NativeCpuStoreProfile g_store_profiles[] = {
      (uint64_t)NATIVE_CPU_STORE_MAX_GFD_MEMBER_BYTES},
     {NATIVE_CPU_STORE_KIND_GII, NATIVE_CPU_STORE_GII_TYPE_HASH,
      (uint64_t)NATIVE_CPU_STORE_MAX_GII_MEMBER_BYTES},
+    /* Type and key are constrained by the ordered row digest in load_catalog. */
+    {NATIVE_CPU_STORE_KIND_BOOT_STREAM, 0u, NATIVE_CPU_STORE_MAX_MEMBER_BYTES},
 };
 
 static const NativeCpuStoreProfile *profile_for_kind(uint32_t kind)
@@ -261,7 +263,7 @@ static NativeCpuStoreStatus validate_row(
     if (bytes == 0u || bytes > profile->max_bytes) {
         return NATIVE_CPU_STORE_STATUS_FORMAT;
     }
-    if (type_hash != profile->type_hash) {
+    if (kind != NATIVE_CPU_STORE_KIND_BOOT_STREAM && type_hash != profile->type_hash) {
         return NATIVE_CPU_STORE_STATUS_FORMAT;
     }
     if ((uint64_t)declared_size != bytes) {
@@ -276,81 +278,41 @@ static NativeCpuStoreStatus validate_row(
     return NATIVE_CPU_STORE_STATUS_OK;
 }
 
-static NativeCpuStoreStatus scan_catalog(NativeCpuStore *store)
+/* The two pinned catalogs share some top-level directories. Choose the
+ * catalog here, then require an exact 80-byte key and full row-set hash. */
+static bool player_key(const uint8_t *key)
 {
-    uint8_t previous[NATIVE_CPU_STORE_ROW_BYTES];
-    uint8_t row[NATIVE_CPU_STORE_ROW_BYTES];
-    bool have_previous = false;
-    uint32_t i;
-
-    for (i = 0u; i < store->catalog_rows; i++) {
-        uint64_t offset = NATIVE_CPU_STORE_HEADER_BYTES +
-                          (uint64_t)i * (uint64_t)NATIVE_CPU_STORE_ROW_BYTES;
-        NativeCpuStoreStatus r = read_exact_at(
-            store, store->catalog_fd, row, NATIVE_CPU_STORE_ROW_BYTES, offset,
-            NATIVE_CPU_STORE_STEP_CATALOG_ROW);
-
-        if (r != NATIVE_CPU_STORE_STATUS_OK) {
-            return r;
-        }
-        r = validate_row(row, NULL, NULL);
-        if (r != NATIVE_CPU_STORE_STATUS_OK) {
-            return r;
-        }
-        if (have_previous &&
-            memcmp(previous, row, NATIVE_CPU_STORE_KEY_BYTES) >= 0) {
-            return NATIVE_CPU_STORE_STATUS_FORMAT;
-        }
-        memcpy(previous, row, NATIVE_CPU_STORE_KEY_BYTES);
-        have_previous = true;
-    }
-    return NATIVE_CPU_STORE_STATUS_OK;
+    uint32_t type = rd_u32(key + 64u);
+    return !memcmp(key, "player\\", 7u) || !memcmp(key, "neko\\mot\\", 9u) ||
+           !memcmp(key, "shell\\", 6u) ||
+           !memcmp(key, "weapon\\w01\\one134\\", 18u) ||
+           !memcmp(key, "weapon\\common\\", 14u) ||
+           (!memcmp(key, "weapon\\", 7u) &&
+            (type == 0x233a2c4du || type == NATIVE_CPU_STORE_LMT_TYPE_HASH)) ||
+           (!memcmp(key, "effect\\", 7u) && memcmp(key + 7u, "pec\\", 4u)) ||
+           !memcmp(key, "sound\\call\\", 11u) || !memcmp(key, "sound\\pts\\", 10u);
 }
 
-static NativeCpuStoreStatus find_key(
-    NativeCpuStore *store, const uint8_t key[NATIVE_CPU_STORE_KEY_BYTES])
-{
-    uint32_t low = 0u;
-    uint32_t high = store->catalog_rows;
+/* Immutable for the life of the process. Pin both whole MRSC files,
+ * including headers and non-stream rows, before publishing either table.
+ * The opener still owns its descriptor through normal close/error cleanup. */
+static const uint8_t catalog_sha[2][32] = {
+    {
+        0x11, 0x69, 0x00, 0xfe, 0xf1, 0x1d, 0x98, 0x71,
+        0x8d, 0x8e, 0xa3, 0xf2, 0xd5, 0xa5, 0x5a, 0xdd,
+        0xa7, 0xa8, 0xe4, 0x34, 0xbe, 0xfa, 0x76, 0x80,
+        0x26, 0x26, 0x79, 0x70, 0x4d, 0x0d, 0xf3, 0x92,
+    },
+    {
+        0x08, 0xea, 0xfb, 0x94, 0x71, 0x92, 0xee, 0xfe,
+        0x23, 0xd3, 0x28, 0x9d, 0xfa, 0x36, 0x71, 0xb2,
+        0x63, 0xf9, 0x2c, 0xef, 0x19, 0xd9, 0x6b, 0x01,
+        0x2d, 0xa0, 0x3d, 0xba, 0x71, 0x23, 0xdb, 0x05,
+    },
+};
 
-    while (low < high) {
-        uint32_t mid = low + (high - low) / 2u;
-        uint64_t offset = NATIVE_CPU_STORE_HEADER_BYTES +
-                          (uint64_t)mid * (uint64_t)NATIVE_CPU_STORE_ROW_BYTES;
-        uint8_t row[NATIVE_CPU_STORE_ROW_BYTES];
-        NativeCpuStoreStatus r = read_exact_at(
-            store, store->catalog_fd, row, NATIVE_CPU_STORE_ROW_BYTES, offset,
-            NATIVE_CPU_STORE_STEP_KEY_SEARCH);
-        int comparison;
-
-        if (r != NATIVE_CPU_STORE_STATUS_OK) {
-            return r;
-        }
-        comparison = memcmp(key, row, NATIVE_CPU_STORE_KEY_BYTES);
-        if (comparison == 0) {
-            r = validate_row(row, store->expected_sha256,
-                             &store->expected_bytes);
-            if (r != NATIVE_CPU_STORE_STATUS_OK) {
-                return r;
-            }
-            store->type_hash = rd_u32(row + 64u);
-            store->declared_size =
-                rd_u32(row + 72u) & NATIVE_CPU_STORE_DECLARED_MASK;
-            store->kind = rd_u32(row + 120u);
-            store->row_flags = rd_u32(row + 124u);
-            return NATIVE_CPU_STORE_STATUS_OK;
-        }
-        if (comparison < 0) {
-            high = mid;
-        } else {
-            low = mid + 1u;
-        }
-    }
-    return NATIVE_CPU_STORE_STATUS_NOT_FOUND;
-}
-
-static NativeCpuStoreStatus open_catalog_and_find(
-    NativeCpuStore *store, const uint8_t key[NATIVE_CPU_STORE_KEY_BYTES])
+static NativeCpuStoreStatus load_catalog(
+    NativeCpuStore *store, bool player, uint8_t *rows, uint32_t capacity)
 {
     char path[NATIVE_CPU_STORE_PATH_MAX];
     SceIoStat st;
@@ -365,7 +327,7 @@ static NativeCpuStoreStatus open_catalog_and_find(
     SceUID fd;
     int rc;
 
-    if (!build_catalog_path(path)) {
+    if (!build_catalog_path(path, player)) {
         return NATIVE_CPU_STORE_STATUS_FORMAT;
     }
     memset(&st, 0, sizeof st);
@@ -405,7 +367,7 @@ static NativeCpuStoreStatus open_catalog_and_find(
         flags != NATIVE_CPU_STORE_CATALOG_FLAGS) {
         return NATIVE_CPU_STORE_STATUS_FORMAT;
     }
-    if (count > NATIVE_CPU_STORE_MAX_ROWS) {
+    if (count != capacity || count > NATIVE_CPU_STORE_MAX_ROWS) {
         return NATIVE_CPU_STORE_STATUS_FORMAT;
     }
     expected_file_bytes =
@@ -417,11 +379,71 @@ static NativeCpuStoreStatus open_catalog_and_find(
     store->catalog_rows = count;
     store->catalog_flags = flags;
 
-    r = scan_catalog(store);
-    if (r != NATIVE_CPU_STORE_STATUS_OK) {
-        return r;
+    r = read_exact_at(store, fd, rows, count * record_bytes, sizeof header,
+                      NATIVE_CPU_STORE_STEP_CATALOG_ROW);
+    if (r != NATIVE_CPU_STORE_STATUS_OK) return r;
+    gr_sha256_ctx hash;
+    uint8_t digest[32];
+    gr_sha256_init(&hash);
+    gr_sha256_update(&hash, header, sizeof header);
+    gr_sha256_update(&hash, rows, count * record_bytes);
+    gr_sha256_final(&hash, digest);
+    if (memcmp(digest, catalog_sha[player], sizeof digest))
+        return NATIVE_CPU_STORE_STATUS_HASH_MISMATCH;
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint8_t *row = rows + i * record_bytes;
+        if (i && memcmp(row - record_bytes, row, NATIVE_CPU_STORE_KEY_BYTES) >= 0)
+            return NATIVE_CPU_STORE_STATUS_FORMAT;
+        if (player && (!player_key(row) ||
+                       (rd_u32(row + 120u) != NATIVE_CPU_STORE_KIND_BOOT_STREAM &&
+                        rd_u32(row + 120u) != NATIVE_CPU_STORE_KIND_LMT)))
+            return NATIVE_CPU_STORE_STATUS_FORMAT;
+        r = validate_row(row, NULL, NULL);
+        if (r != NATIVE_CPU_STORE_STATUS_OK) return r;
     }
-    return find_key(store, key);
+    return NATIVE_CPU_STORE_STATUS_OK;
+}
+
+static NativeCpuStoreStatus open_catalog_and_find(
+    NativeCpuStore *store, const uint8_t key[NATIVE_CPU_STORE_KEY_BYTES])
+{
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    static bool ready[2];
+    static uint8_t boot_rows[5752 * NATIVE_CPU_STORE_ROW_BYTES];
+    static uint8_t player_rows[1426 * NATIVE_CPU_STORE_ROW_BYTES];
+    const bool player = player_key(key);
+    uint8_t *rows = player ? player_rows : boot_rows;
+    uint32_t count = (player ? sizeof player_rows : sizeof boot_rows) / NATIVE_CPU_STORE_ROW_BYTES;
+    NativeCpuStoreStatus status = NATIVE_CPU_STORE_STATUS_OK;
+    int rc = pthread_mutex_lock(&lock);
+    if (rc) store_fatal("catalog lock", rc);
+    if (!ready[player]) {
+        status = load_catalog(store, player, rows, count);
+        ready[player] = status == NATIVE_CPU_STORE_STATUS_OK;
+    }
+    rc = pthread_mutex_unlock(&lock);
+    if (rc) store_fatal("catalog unlock", rc);
+    if (status != NATIVE_CPU_STORE_STATUS_OK) return status;
+
+    store->catalog_flags = NATIVE_CPU_STORE_CATALOG_FLAGS;
+    store->catalog_rows = count;
+    store->step = NATIVE_CPU_STORE_STEP_KEY_SEARCH;
+    uint32_t lo = 0, hi = count;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        const uint8_t *match = rows + mid * NATIVE_CPU_STORE_ROW_BYTES;
+        int cmp = memcmp(key, match, NATIVE_CPU_STORE_KEY_BYTES);
+        if (cmp < 0) hi = mid;
+        else if (cmp > 0) lo = mid + 1;
+        else {
+            store->type_hash = rd_u32(match + 64u);
+            store->declared_size = rd_u32(match + 72u) & NATIVE_CPU_STORE_DECLARED_MASK;
+            store->kind = rd_u32(match + 120u);
+            store->row_flags = rd_u32(match + 124u);
+            return validate_row(match, store->expected_sha256, &store->expected_bytes);
+        }
+    }
+    return NATIVE_CPU_STORE_STATUS_NOT_FOUND;
 }
 
 static NativeCpuStoreStatus open_member(NativeCpuStore *store)
@@ -472,7 +494,10 @@ static NativeCpuStoreStatus finalize_locked(NativeCpuStore *store)
         return NATIVE_CPU_STORE_STATUS_STATE;
     }
     store->step = NATIVE_CPU_STORE_STEP_HASH_FINAL;
-    gr_sha256_final(&store->hash, digest);
+    /* A complete private read-ahead window may be consumed again.
+     * Finalize a copy so the hash of that immutable window stays intact. */
+    gr_sha256_ctx hash = store->hash;
+    gr_sha256_final(&hash, digest);
     store->hash_finalized = true;
     if (memcmp(digest, store->expected_sha256,
                NATIVE_CPU_STORE_SHA256_BYTES) == 0) {
@@ -587,7 +612,8 @@ NativeCpuStoreStatus native_cpu_store_open_key(
          * and native_cpu_store_read_chunk falls back to the direct per-request pread.  One window per
          * live store (the boot path holds a handful), freed by release_slot_locked. */
         if (store->ra == NULL) {
-            store->ra = malloc(128u * 1024u);
+            store->ra = malloc(store->expected_bytes < 128u * 1024u
+                               ? (size_t)store->expected_bytes : 128u * 1024u);
             if (store->ra != NULL) {
                 store->ra_off = 0u;
                 store->ra_len = 0u;
@@ -668,6 +694,25 @@ NativeCpuStoreStatus native_cpu_store_get_info(NativeCpuStore *store,
     out_info->hash_finalized = s->hash_finalized;
     roots_unlock();
     return NATIVE_CPU_STORE_STATUS_OK;
+}
+
+bool native_cpu_store_rewind_verified_window(NativeCpuStore *store)
+{
+    roots_lock();
+    NativeCpuStore *s = root_lookup_locked(store);
+    bool complete = s && !s->busy && s->snapshot_valid && s->member_owned &&
+                    s->state == NATIVE_CPU_STORE_STATE_VERIFIED &&
+                    s->verified && s->hash_finalized && s->current_bytes == s->expected_bytes &&
+                    s->ra && s->ra_off == 0 && s->ra_len == s->expected_bytes;
+    if (complete) {
+        /* read_chunk will only copy already hashed bytes. Keep the
+         * progress and verification status specific to this new pass. */
+        s->current_bytes = 0;
+        s->state = NATIVE_CPU_STORE_STATE_READY;
+        s->verified = s->hash_finalized = false;
+    }
+    roots_unlock();
+    return complete;
 }
 
 NativeCpuStoreStatus native_cpu_store_read_chunk(NativeCpuStore *store,

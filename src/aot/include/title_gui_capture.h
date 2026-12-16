@@ -3,8 +3,8 @@
  * pair them, replace them or enable them.
  *   - scope 0xc4feb4 (only LR 0xc4fe48, r0 = GUI, r1 = GUI ctx, [ctx+4] = draw ctx);
  *   - submit 0xb3eff4 (only LR 0xc50238, r1 = 4, r2 = 0) for that same draw ctx;
- *   - consumer 0xdbe9c8 (only LR 0xdbe718, r0 = renderer, [renderer+0x94] = cmd buffer),
- *     whose exact command dispatch reaches nvnCommandBufferDrawArrays with LR 0xdc0150.
+ *   - consumer 0xdbe9c8 (LR 0xdbe718 or 0xdbd8dc, r0 = renderer, [renderer+0x94] = cmd buffer);
+ *   - bind 0xdc1764 identifies the command for DrawArrays at LR 0xdc0150.
  * Every detour runs the original function.  Nothing here creates a frame, a GXM object or
  * an NVN translation, and no callback is installed by this header.
  *
@@ -456,10 +456,10 @@ typedef struct TitleGuiLiveState {
 typedef struct TitleGuiIssue {
     uint32_t renderer;       /* r0 at 0xdbe9c8 */
     uint32_t cmd_buffer;     /* [renderer+0x94] captured before the original consumer ran */
-    uint32_t command;        /* r11 at 0xdc014c, the command body pointer */
+    uint32_t command;        /* r11 or r4 as selected by the preceding bind site */
     uint32_t mode;           /* r1 at 0xdc014c */
-    uint32_t first;          /* r2 at 0xdc014c; exactly 0 */
-    uint32_t count;          /* r3 at 0xdc014c; exactly 4 */
+    uint32_t first;          /* DrawArrays 0 or indexed strip first vertex */
+    uint32_t count;          /* DrawArrays 4 or indexed strip index count */
     uint32_t command_words[TITLE_GUI_COMMAND_WORDS]; /* re-read at consumption */
     uint32_t serial_low;     /* command word 0 bits 0..14 */
     uint32_t queue_begin;    /* [renderer+0x43bb10+slot*4], original one-frame queue base */
@@ -535,8 +535,8 @@ typedef void (*TitleGuiCaptureSink)(void *user, const TitleGuiSnapshot *snapshot
  * callback. */
 typedef void (*TitleGuiIssueSink)(void *user, const TitleGuiIssue *issue);
 
-/* One-shot installation: verify the original instruction words, require all three entries to
- * be recompiled functions with no existing hook, register the detours, then install all three
+/* One-shot installation: verify the original instruction words, require all four entries to
+ * be recompiled functions with no existing hook, register the detours, then install all four
  * hooks or roll back the ones already installed.  Both sinks may be NULL; they share user.
  * Intended to run before guest threads exist. */
 bool title_gui_capture_install(TitleGuiCaptureSink sink, TitleGuiIssueSink issue_sink, void *user);
@@ -555,15 +555,26 @@ bool title_gui_capture_current_consumer(uint32_t *renderer, uint32_t *cmd_buffer
 
 bool title_gui_capture_installed(void);
 
+/* Consume the current scope's bind once at LR 0xdc0150. Zero on a missing or
+ * mismatched origin. Called before resolving the vertex buffer from command+0x10. */
+uint32_t title_gui_capture_take_draw_command(uint32_t cmd_buffer, uint32_t sp,
+                                             uint32_t r4, uint32_t r11);
+
 /* Called only from the nvnCommandBufferDrawArrays HLE when its guest LR is exactly 0xdc0150.
- * Arguments are guest cmd buffer, mode, first, count, the original command pointer R11 and
+ * Arguments are guest cmd buffer, mode, first, count, the resolved command pointer and
  * the value-only live state that nvn.c copied under g_lock (NULL/valid=0 when unavailable).
  * This function only reads guest memory and reports that candidate; it never matches it to a
  * snapshot, never writes guest memory and never changes the caller's return value or
  * counters.  A missing state does not suppress the candidate issue. */
 void title_gui_capture_observe_draw_arrays(uint32_t cmd_buffer, uint32_t mode, uint32_t first,
                                            uint32_t count, uint32_t command,
-                                           const TitleGuiLiveState *state);
+                                           const TitleGuiLiveState *state, uint64_t sampled);
+
+/* DrawElementsBaseVertex, u16 strip. Reuse the same live SPK/IA/texture
+ * validation. first is the resolved first vertex, count is the index count. */
+#define TITLE_GUI_STRIP_MAX_QUADS 384u
+void title_gui_capture_indexed_strip(uint32_t cmd_buffer, uint32_t body, uint32_t count,
+                                     uint64_t address, uint32_t base, const TitleGuiLiveState *state);
 
 /* Called only synchronously from inside the issue sink, passing the exact TitleGuiIssue
  * pointer that sink received.  Rejects a copied or stale issue, an unknown key/program, a
@@ -585,5 +596,14 @@ bool title_gui_capture_texture2d(const TitleGuiIssue *issue, TitleGuiTexture2D *
  * uniform values, and leaves *out untouched on every refusal.  It is optional: the same
  * receipt is embedded in TitleGuiTexture2D.source. */
 bool title_gui_capture_quad_sources(const TitleGuiIssue *issue, TitleGuiConsumedSource *out);
+
+/* Round-3 bounded diagnostic (observation only): print every nonzero gate-1 sub-check
+ * refusal counter and the total.  No state change, no guest reads, no predicate feeds
+ * on it.  Called from title_gui_present's frame-loss dump. */
+void title_gui_capture_dump_refusals(void);
+
+/* Round-3 bounded diagnostic (observation only): the last guest read this unit attempted, the
+ * value it produced, and the derived SPK program index.  Called at the exact gate-1 refusal. */
+void title_gui_capture_dump_last_read(void);
 
 #endif /* MHGU_VITA_TITLE_GUI_CAPTURE_H */

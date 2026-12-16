@@ -16,6 +16,7 @@
 #include <psp2/kernel/sysmem.h>
 
 #include "aot_memory.h"
+#include "os_mem.h"
 #include "rt.h"
 
 Module g_modules[MAX_MODULES];
@@ -214,7 +215,7 @@ static void protect_or_fatal(const Module *m, uint32_t guest, uint32_t size, uin
               guest, size, perm, (int)r.status, r.platform_error, r.detail);
 }
 
-static void load_nso(Module *m, const char *path, uint32_t base, const uint8_t want_id[32]) {
+static uint32_t load_nso(Module *m, const char *path, uint32_t base, const uint8_t want_id[32]) {
     size_t len = 0;
     uint8_t *raw = read_file(path, &len);
     /* Three distinct failures, reported separately: the old single message could not tell a
@@ -302,6 +303,7 @@ static void load_nso(Module *m, const char *path, uint32_t base, const uint8_t w
     if (!parse_dynamic(m, LD32(base + 4))) FATAL("%s: MOD0 or the dynamic section is outside the image\n", path);
     LOG("loaded %-5s at %08x size %08x syms %u (3 views RW)\n", m->name, base, size, m->nsyms);
     // Mods are not part of this slice: no mods_patch_module call is invented.
+    return (flags & 1u) ? 0u : seg[0][0];
 }
 
 typedef struct {
@@ -373,12 +375,45 @@ static void sym_read(const Module *m, uint32_t i, Elf32Sym *out) {
               r.platform_error);
 }
 
+/* Only main imports from an as-yet untouched sdk. Keep indices, never
+ * borrowed pointers, and prepend in reverse so duplicate names resolve
+ * in exactly the same order as the linear lookup. Boot is single-threaded. */
+enum { SDK_BUCKETS = 4096, SDK_LIMIT = 20490 };
+static struct {
+    uint16_t first[SDK_BUCKETS], next[SDK_LIMIT];
+    const Module *owner;
+} sdk_index;
+
+static unsigned sdk_bucket(const char *s) {
+    uint32_t h = 5381u;
+    while (*s) h = h * 33u + (unsigned char)*s++;
+    return h & (SDK_BUCKETS - 1u);
+}
+
+static void index_sdk(const Module *m) {
+    SymView view;
+    if (m->nsyms > SDK_LIMIT || m->nsyms < 2u) return;
+    memset(sdk_index.first, 0, sizeof sdk_index.first);
+    sym_view_open(m, &view);
+    for (uint32_t i = m->nsyms; --i != 0u;) {
+        const Elf32Sym *s = sym_in(&view, i);
+        if (!s->shndx) continue;
+        unsigned b = sdk_bucket(symname_in(&view, s));
+        sdk_index.next[i] = sdk_index.first[b];
+        sdk_index.first[b] = (uint16_t)i;
+    }
+    sym_view_close(&view);
+    sdk_index.owner = m;
+}
+
 uint32_t loader_find_symbol(const char *name) {
     for (int mi = 0; mi < g_nmodules; mi++) {
         Module *m = &g_modules[mi];
         SymView view;
         sym_view_open(m, &view);
-        for (uint32_t i = 1; i < m->nsyms; i++) {
+        bool indexed = m == sdk_index.owner;
+        for (uint32_t i = indexed ? sdk_index.first[sdk_bucket(name)] : 1u;
+             i && i < m->nsyms; i = indexed ? sdk_index.next[i] : i + 1u) {
             const Elf32Sym *s = sym_in(&view, i);
             if (s->shndx && !strcmp(symname_in(&view, s), name)) {
                 uint32_t a = m->base + s->value;
@@ -477,7 +512,7 @@ static uint32_t resolve(Module *m, uint32_t symidx, bool plugin) {
 }
 
 // false: a plugin this port can't relocate (logged); the game's own modules can't fail (FATAL)
-static bool relocate(Module *m, bool plugin) {
+static bool relocate_rows(Module *m, bool plugin, const uint8_t *ro, uint8_t *data) {
     uint32_t rel = 0, relsz = 0, jmprel = 0, pltsz = 0, pltrel = DT_REL;
     g_weak_zero_total = 0;  // the zero-bound list is reported per module
     for (uint32_t off = m->dynamic; ; off += 8) {
@@ -508,8 +543,22 @@ static bool relocate(Module *m, bool plugin) {
             LOG("[loader] %s: relocation table outside the module: not loaded\n", m->name);
             return false;
         }
+        /* The fast path is confined to the two pinned module views. Keep
+         * the original checked bridge for split tables and other targets. */
+        uint32_t ro_base = m->base + m->ro_off;
+        uint32_t ro_bytes = m->data_off - m->ro_off;
+        const uint8_t *rows = NULL;
+        if (ro && n && tab >= ro_base && (uint64_t)(tab - ro_base) + n * 8ull <= ro_bytes)
+            rows = ro + (tab - ro_base);
         for (uint32_t i = 0; i < n; i++) {
-            uint32_t off = LD32(tab + 8 * i), info = LD32(tab + 8 * i + 4);
+            uint32_t off, info;
+            if (rows) {
+                memcpy(&off, rows + 8u * i, 4);
+                memcpy(&info, rows + 8u * i + 4u, 4);
+            } else {
+                off = LD32(tab + 8 * i);
+                info = LD32(tab + 8 * i + 4);
+            }
             uint32_t where = m->base + off, type = info & 0xFF, si = info >> 8;
             if (type != R_ARM_NONE && !in_module(m, off, 4)) {
                 if (!plugin) FATAL("%s: relocation at %08x outside the module\n", m->name, off);
@@ -522,6 +571,30 @@ static bool relocate(Module *m, bool plugin) {
                 if (!plugin) FATAL("%s: relocation of symbol %u of %u\n", m->name, si, m->nsyms);
                 LOG("[loader] %s: relocation of symbol %u, there are %u: not loaded\n", m->name, si, m->nsyms);
                 return false;
+            }
+            if (data && off >= m->data_off && type == R_ARM_RELATIVE) {
+                uint8_t *dst = data + (off - m->data_off);
+                uint32_t v;
+                memcpy(&v, dst, 4);
+                v += (m->expected && v > m->size ? m->expected : m->base);
+                memcpy(dst, &v, 4);
+                continue;
+            }
+            if (ro && data && off >= m->data_off && needs_sym && type != R_ARM_TLS_TPOFF32 &&
+                m->symtab >= ro_base &&
+                (uint64_t)(m->symtab - ro_base) + (si + 1ull) * sizeof(Elf32Sym) <= ro_bytes) {
+                Elf32Sym sym;
+                memcpy(&sym, ro + (m->symtab - ro_base) + si * sizeof sym, sizeof sym);
+                if (sym.shndx) {
+                    uint8_t *dst = data + (off - m->data_off);
+                    uint32_t value = m->base + sym.value;
+                    uint32_t addend = 0;
+                    if (type == R_ARM_ABS32 && value) memcpy(&addend, dst, 4);
+                    if (value >= HLE_BASE && value < HLE_BASE + HLE_SIZE) unresolved++;
+                    value += addend;
+                    memcpy(dst, &value, 4);
+                    continue;
+                }
             }
             switch (type) {
             case R_ARM_NONE: break;
@@ -604,6 +677,7 @@ bool loader_moved(uint32_t addr, uint32_t slack, int32_t *shift) {
 
 void loader_load(const char *exefs) {
     char path[1100];
+    uint32_t offsets[2];
     static const struct { const char *name; uint32_t base; const uint8_t *id; } mods[] = {
         {"main", MAIN_BASE, MAIN_BUILD_ID},
         {"sdk", SDK_BASE, SDK_BUILD_ID},
@@ -656,15 +730,40 @@ void loader_load(const char *exefs) {
         Module *m = &g_modules[g_nmodules++];
         m->name = mods[i].name;
         snprintf(path, sizeof path, "%s/%s", exefs, m->name);
-        load_nso(m, path, mods[i].base, mods[i].id);
+        offsets[i] = load_nso(m, path, mods[i].base, mods[i].id);
     }
     g_nexefs = g_nmodules;
-    for (int i = 0; i < g_nmodules; i++) relocate(&g_modules[i], false);
+    if (g_nmodules == 2) index_sdk(&g_modules[1]);
+    for (int i = 0; i < g_nmodules; i++) {
+        Module *m = &g_modules[i];
+        mhgu_aot_borrow *rpin = NULL, *dpin = NULL;
+        void *ro = NULL, *data = NULL;
+        if (i != 0) sdk_index.owner = NULL;
+        if (mhgu_aot_borrow_open(m->base + m->ro_off, m->data_off - m->ro_off,
+                                 MHGU_AOT_PERM_R, &rpin, &ro).status != MHGU_AOT_OK)
+            ro = NULL;
+        if (mhgu_aot_borrow_open(m->base + m->data_off, m->size - m->data_off,
+                                 MHGU_AOT_PERM_R | MHGU_AOT_PERM_W, &dpin, &data).status != MHGU_AOT_OK)
+            data = NULL;
+        bool ok = relocate_rows(m, false, ro, data);
+        if (dpin && mhgu_aot_borrow_close(&dpin).status != MHGU_AOT_OK)
+            FATAL("%s: data relocation borrow close failed\n", m->name);
+        if (rpin && mhgu_aot_borrow_close(&rpin).status != MHGU_AOT_OK)
+            FATAL("%s: rodata relocation borrow close failed\n", m->name);
+        if (!ok) FATAL("%s: relocation failed\n", m->name);
+    }
     for (int i = 0; i < g_nmodules; i++) {
         Module *m = &g_modules[i];
         protect_or_fatal(m, m->base + m->text_off, m->ro_off - m->text_off,
                          MHGU_AOT_PERM_R | MHGU_AOT_PERM_X, "text");
         protect_or_fatal(m, m->base + m->ro_off, m->data_off - m->ro_off, MHGU_AOT_PERM_R, "rodata");
+        // Retain direct access to literal data in the offline uncompressed NSO.
+        if (offsets[i]) {
+            snprintf(path, sizeof path, "%s/%s", exefs, m->name);
+            uint32_t saved = mhgu_aot_cache_literals(m->base + m->text_off,
+                m->ro_off - m->text_off, path, offsets[i], m->text_size);
+            LOG("[loader] %s literal cache saved %u bytes\n", m->name, saved);
+        }
         // data stays R|W, exactly the third kernel_init region.
     }
     LOG("[loader] main+sdk mapped, relocated and finalized (text R|X, rodata R, data R|W); "

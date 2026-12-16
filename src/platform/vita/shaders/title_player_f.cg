@@ -1,0 +1,8 @@
+// Native material preview uses the selected base map and a hair cutout.
+void main(float2 in_uv : TEXCOORD0, float4 light : TEXCOORD1,
+          uniform sampler2D tex, out float4 out_color : COLOR)
+{
+    float4 albedo = tex2D(tex, in_uv);
+    clip(albedo.a - light.w);
+    out_color = float4(albedo.rgb * light.rgb, 1.0);
+}

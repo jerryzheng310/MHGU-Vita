@@ -184,76 +184,8 @@ static int release_locked(NativeAac *aac, NativeAacStatus *status)
     return 1;
 }
 
-/* Only the public AUDIOCODEC module id is used.  rc 0 is a borrow and exactly
- * UNLOADED is load-then-own.  v10 device fact: IsLoaded(0x0037) returned
- * 0x805A1000 SCE_SYSMODULE_ERROR_INVALID_VALUE, which the old MODULE_CHECK
- * rejection treated as fatal before sceAudiodecInitLibrary ever ran (the same
- * class as the v2 AVCDEC 0x54 INVALID_VALUE episode).  For any other negative
- * rc this attempts Load exactly once, logs both real rcs, and if Load also
- * fails lets InitLibrary be authoritative with no reference claimed.  It never
- * Unloads, never invents a different module id and never reports a reference
- * it did not acquire. */
-static NativeAacResult ensure_audio_module(NativeAacStatus *status)
-{
-    int rc;
-
-    if (g_module_state == NATIVE_AAC_MODULE_OWNED_REFERENCE) {
-        status_module(status);
-        return NATIVE_AAC_OK;
-    }
-    rc = sceSysmoduleIsLoaded(SCE_SYSMODULE_AUDIOCODEC);
-    if (rc == 0) {
-        if (g_module_state != NATIVE_AAC_MODULE_OWNED_REFERENCE) {
-            g_module_state = NATIVE_AAC_MODULE_BORROWED;
-        }
-        status_module(status);
-        return NATIVE_AAC_OK;
-    }
-    if ((uint32_t)rc == (uint32_t)SCE_SYSMODULE_ERROR_UNLOADED) {
-        rc = sceSysmoduleLoadModule(SCE_SYSMODULE_AUDIOCODEC);
-        if (rc == 0) {
-            g_module_state = NATIVE_AAC_MODULE_OWNED_REFERENCE;
-            status_module(status);
-            return NATIVE_AAC_OK;
-        }
-        g_module_state = NATIVE_AAC_MODULE_UNKNOWN;
-        status_module(status);
-        if (rc < 0) {
-            return set_status(status, NATIVE_AAC_NATIVE_ERROR,
-                              NATIVE_AAC_STAGE_MODULE_LOAD, rc);
-        }
-        return set_status(status, NATIVE_AAC_STATE, NATIVE_AAC_STAGE_MODULE_LOAD, 0);
-    }
-    g_module_state = NATIVE_AAC_MODULE_UNKNOWN;
-    status_module(status);
-    if (rc < 0) {
-        int load_rc;
-
-        sceClibPrintf("native_aac module-check stage=MODULE_CHECK "
-                      "isloaded_rc=0x%08X action=load_once\n",
-                      (unsigned int)rc);
-        load_rc = sceSysmoduleLoadModule(SCE_SYSMODULE_AUDIOCODEC);
-        if (load_rc == 0) {
-            g_module_state = NATIVE_AAC_MODULE_OWNED_REFERENCE;
-            status_module(status);
-            sceClibPrintf("native_aac module-load stage=MODULE_LOAD "
-                          "isloaded_rc=0x%08X load_rc=0x%08X "
-                          "module_ref_held=1 module_ref_unknown=0\n",
-                          (unsigned int)rc, (unsigned int)load_rc);
-            return NATIVE_AAC_OK;
-        }
-        sceClibPrintf("native_aac module-load stage=MODULE_LOAD "
-                      "isloaded_rc=0x%08X load_rc=0x%08X "
-                      "module_ref_held=0 module_ref_unknown=1 "
-                      "continue=INIT_LIBRARY\n",
-                      (unsigned int)rc, (unsigned int)load_rc);
-        /* Load did not give this process a reference: claim none and Unload
-         * nothing.  The real Init return code below is authoritative. */
-        return NATIVE_AAC_OK;
-    }
-    return set_status(status, NATIVE_AAC_STATE, NATIVE_AAC_STAGE_MODULE_CHECK, 0);
-}
-
+/* The linked SceAudiodec provider implements AAC directly. No module
+ * reference is acquired. InitLibrary below is the authoritative check. */
 /* Header-only validation: no SDK call and no output before this passes. */
 static NativeAacResult validate_adts(const uint8_t *frame, uint32_t frame_bytes)
 {
@@ -429,12 +361,6 @@ NativeAacResult native_aac_open(NativeAac **out_aac, NativeAacStatus *status)
     }
     g_instance = aac;
 
-    result = ensure_audio_module(status);
-    if (result != NATIVE_AAC_OK) {
-        discard_locked(aac);
-        (void)pthread_mutex_unlock(&g_api_mutex);
-        return result;
-    }
     aac->module_state = g_module_state;
     aac->module_owner =
         (g_module_state == NATIVE_AAC_MODULE_OWNED_REFERENCE) ? 1 : 0;

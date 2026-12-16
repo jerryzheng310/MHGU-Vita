@@ -658,39 +658,219 @@ HLE_FUNC("_ZN2nn3err20ShowApplicationErrorERKNS0_19ApplicationErrorArgE", am_err
         " is confirmed; logged instead of shown; guest LR 0x%08x\n", (unsigned)ARG(0), (unsigned)c->r[14]);
 }
 
-// ---- nn::swkbd InlineKeyboard: the one import that aborted the v252 boot, answered with the SDK's own failure.
-// The v252 run reached the game's pre-initialization of the inline keyboard -- before any Appear, input, Draw or
-// Present (build/native-title-v243/evidence/v252-run-capture-v1/debug/aot.log:2102-2106: appid=0x11 mode=3, then
-// AM_UNHANDLED, then result 0x880; callers 24e2c60 25eacac 25eac4c 25ea68c a630ec 75c46c 5d92fc).  The main manager
-// (build/native-title-v243/generated/main/main_139.c:15179 f_a6308c, read-only) reserves a work buffer and calls
-// nn::swkbd::InlineKeyboard::Initialize(void*) -- main's import, JUMP_SLOT GOT 0x1a38340, guest SDK 0x25ea644 -- and
-// continues to the callbacks, the GetImage texture and [thisParent+0x2ec8] = 1 only when r0 == 1 (test at LR
-// 0xa630ec).  The SDK itself has the opposite answer for a keyboard it cannot open: its null-work path
-// L_25ea694 (build/native-title-v243/generated/sdk/sdk_028.c:10293) returns 0 and writes nothing to the object,
-// while the work path asks ILibraryAppletCreator for applet id 0x11 mode 3 (sdk_028.c:10855-10864) -- an applet that
-// does not run here.  So false is this game's own "no keyboard" branch, not an invented one: main jumps to L_a63218
-// (main_139.c:15279) and returns 0 with its pre-initialization state, and both call sites discard the bool
-// (main_095.c:14880 LR 0x75c46c returns the manager unchanged; the state-machine call at main_139.c:14547 only
-// clears a flag).  Nothing later forces a call into the unopened object: the per-frame GetImage path needs
-// [this+0x2ecc] and [this+0x3f20], both written only on the success path (main_139.c:15291-15299), and the SDK
-// wrappers for Calc / Appear / Disappear / Finalize / Set* return at once when the object's own pointer is null
-// (sdk_028.c:10503, 10329, 10336, 10298).  Exactly this one symbol is bound -- the ctor, Calc, Appear, Finalize and
-// the full-screen nn::swkbd::ShowKeyboard stay with the guest SDK, and no character input is produced or claimed:
-// references/MHGURecomp/runtime/hle/swkbd.c (read-only) answers this import RET(1) because it carries a whole
-// text-input backend behind it, and that backing does not exist here; a real on-screen keyboard is separate, later
-// work.
-// Its own counter, so the keyboard line cannot consume the applet-creator budget: the cap it shares is
-// AM_CREATOR_LOG_MAX lines per counter, counted under g_am_creator_lock by am_creator_log_allow.
-static int g_am_swkbd_init_log;
+// nn::swkbd InlineKeyboard. The Vita owns composition and draws its own dialog.
+// The work area, state values and UTF-8 callback layout follow MHGURecomp swkbd.c.
+#include <psp2/ime_dialog.h>
+#include <psp2/ctrl.h>
+extern unsigned vita_dialog_edges(void);
+static bool ik_pad;
+extern void vita_pad_dialog(bool active);
+static uint32_t ik_work;
+static int ik_state;
+static bool ik_open, ik_cancelled;
+static SceWChar16 ik_initial[501], ik_text[SCE_IME_DIALOG_MAX_TEXT_LENGTH+1];
+static unsigned ik_limit;
+bool vita_keyboard_active(void) { return ik_open; }
 
-HLE_FUNC("_ZN2nn5swkbd14InlineKeyboard10InitializeEPv", am_swkbd_inline_initialize) {
-    if (am_creator_log_allow(&g_am_swkbd_init_log))
-        LOG("[swkbd] InlineKeyboard::Initialize(this 0x%08x, work 0x%08x): software keyboard unavailable;"
-            " left uninitialized through the game's own false path (sdk 0x25ea694, main 0xa630ec -> 0xa63218,"
-            " caller 0x75c46c); guest LR 0x%08x\n",
-            (unsigned)ARG(0), (unsigned)ARG(1), (unsigned)c->r[14]);
-    RET(0);  // the SDK's failure value: this, the guest work buffer and every callback stay exactly as they were
+static uint32_t cb_init_done, cb_cancel, cb_enter, cb_changed, cb_moved, cb_released, init_pending;
+// SetUserWordInfo: the keyboard takes the word list (the player's earlier entries, as suggestions) and hands the
+// buffer back with the released-user-word-info callback, from Calc. The game waits for it before the keyboard appears
+// (the item set names of a character with earlier entries: without it, a 15 s dimmed screen and no keyboard).
+// UnsetUserWordInfo (after every entry) has nothing left to release: the game takes the callback as "words back, show
+// the keyboard", so calling it there reopened every entry right after it closed, unseen, with the keys typing into it.
+static int words_pending;
+
+static void ik_close(void) {
+    if (ik_open) {
+        if (sceImeDialogGetStatus()==SCE_COMMON_DIALOG_STATUS_RUNNING)
+            sceImeDialogAbort();
+        int rc=sceImeDialogTerm();
+        if (rc<0) LOG("[swkbd] dialog termination failed %08x\n",(unsigned)rc);
+        ik_open=false;
+        vita_pad_dialog(false);
+    }
+    if (ik_pad) vita_pad_dialog(false);
+    ik_pad=false;
+    ik_cancelled=false;
+    ik_state=ik_work?1:0;
 }
+HLE_FUNC("_ZN2nn5swkbd14InlineKeyboard10InitializeEPv", ik_initialize) {
+    if (!ARG(1) || ik_work) { RET(0); return; }
+    ik_work=ARG(1);
+    ik_initial[0]=0;
+    init_pending=1;
+    RET(1);
+}
+HLE_FUNC("_ZN2nn5swkbd14InlineKeyboard8FinalizeEv", ik_finalize) {
+    (void)c;
+    ik_work=0;
+    ik_close();
+    cb_init_done=cb_cancel=cb_enter=cb_changed=cb_moved=cb_released=init_pending=words_pending=0;
+}
+HLE_FUNC("_ZN2nn5swkbd14InlineKeyboard29SetFinishedInitializeCallbackEPFvvE", ik_cb_init) { cb_init_done = ARG(1); }
+HLE_FUNC("_ZN2nn5swkbd14InlineKeyboard24SetDecidedCancelCallbackEPFvvE", ik_cb_cancel) { cb_cancel = ARG(1); }
+HLE_FUNC("_ZN2nn5swkbd14InlineKeyboard27SetDecidedEnterCallbackUtf8EPFvPKNS0_19DecidedEnterArgUtf8EE", ik_cb_enter) { cb_enter = ARG(1); }
+HLE_FUNC("_ZN2nn5swkbd14InlineKeyboard28SetChangedStringCallbackUtf8EPFvPKNS0_20ChangedStringArgUtf8EE", ik_cb_changed) { cb_changed = ARG(1); }
+HLE_FUNC("_ZN2nn5swkbd14InlineKeyboard26SetMovedCursorCallbackUtf8EPFvPKNS0_18MovedCursorArgUtf8EE", ik_cb_moved) { cb_moved = ARG(1); }
+HLE_FUNC("_ZN2nn5swkbd14InlineKeyboard27SetFinishedKeyboardCallbackEPFvvE", ik_cb_finished) { (void)c; }
+HLE_FUNC("_ZN2nn5swkbd14InlineKeyboard31SetReleasedUserWordInfoCallbackEPFvvE", ik_cb_released) { cb_released = ARG(1); }
+
+
+// Only commit valid, terminated UTF-16. Vita returns the complete composition on Enter.
+static bool ik_notify(Cpu *c, bool commit) {
+    uint8_t out[0x7e4]={0};
+    unsigned chars=0, n=0;
+    for (unsigned i=0; ik_text[i]; i++,chars++) {
+        if (i>=ik_limit) return false;
+        uint32_t u=ik_text[i];
+        if (u>=0xd800 && u<0xdc00) {
+            if (++i>=ik_limit || ik_text[i]<0xdc00 || ik_text[i]>=0xe000) return false;
+            u=0x10000+((u-0xd800)<<10)+(ik_text[i]-0xdc00);
+        } else if (u>=0xdc00 && u<0xe000) return false;
+        if (u<128) { out[n++]=u; continue; }
+        if (u>=0x10000) {
+            out[n++]=0xf0|(u>>18);
+            out[n++]=0x80|((u>>12)&63);
+        } else if (u>=0x800) out[n++]=0xe0|(u>>12);
+        if (u>=0x800) out[n++]=0x80|((u>>6)&63);
+        else out[n++]=0xc0|(u>>6);
+        out[n++]=0x80|(u&63);
+    }
+    for (unsigned off=0x7d4; off<sizeof out; off+=4) memcpy(out+off,&chars,4);
+    mhgu_aot_result r=mhgu_aot_write(ik_work,sizeof out,out);
+    if (r.status!=MHGU_AOT_OK || r.bytes_completed!=sizeof out || !cb_enter) return false;
+    uint32_t fns[]={cb_changed,cb_moved,cb_enter};
+    for (unsigned j=0;j<(commit?3u:2u);j++) if (fns[j]) {
+        c->r[0]=ik_work;
+        guest_call(c,fns[j]);
+    }
+    if (commit) LOG("[swkbd] committed %u characters\n",chars);
+    return true;
+}
+// If the system frontend cannot deliver text, use the original game's
+// ChangedString/MovedCursor preview. No synthetic name or extra UI.
+static void ik_start_pad(void) {
+    ik_pad=true;
+    ik_state=3;
+    memcpy(ik_text,ik_initial,sizeof ik_initial);
+    vita_pad_dialog(true);
+    LOG("[swkbd] pad input in original name field\n");
+}
+static void ik_pad_calc(Cpu *c) {
+    static const char letters[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 -_.";
+    unsigned b=vita_dialog_edges(), n=0;
+    if (!b) return;
+    while (n<ik_limit && ik_text[n]) n++;
+    if (b & SCE_CTRL_CROSS) {
+        ik_close();
+        if (cb_cancel) { c->r[0]=0; guest_call(c,cb_cancel); }
+        return;
+    }
+    if (b & (SCE_CTRL_CIRCLE|SCE_CTRL_START)) {
+        if (n) {
+            ik_close();
+            if (!ik_notify(c,true) && cb_cancel) { c->r[0]=0; guest_call(c,cb_cancel); }
+        }
+        return;
+    }
+    if (b & (SCE_CTRL_LEFT|SCE_CTRL_SQUARE)) {
+        if (!n) return;
+        --n;
+        if (n && ik_text[n]>=0xdc00 && ik_text[n]<0xe000) --n;
+        ik_text[n]=0;
+    } else if (b & SCE_CTRL_RIGHT) {
+        if (n==ik_limit) return;
+        ik_text[n]=n?'a':'A';
+        ik_text[n+1]=0;
+    } else if (b & (SCE_CTRL_UP|SCE_CTRL_DOWN|SCE_CTRL_LTRIGGER|SCE_CTRL_RTRIGGER|SCE_CTRL_TRIANGLE)) {
+        if (!n) { ik_text[0]='A'; ik_text[1]=0; }
+        else {
+            SceWChar16 ch=ik_text[n-1];
+            if (ch>=0xd800 && ch<0xe000) return;
+            const char *p=ch<128 ? strchr(letters,ch) : NULL;
+            int idx=p?(int)(p-letters):0;
+            int step=(b&SCE_CTRL_TRIANGLE)?(idx<26?26:idx<52?-26:0):
+                     (b&SCE_CTRL_RTRIGGER)?5:(b&SCE_CTRL_LTRIGGER)?-5:(b&SCE_CTRL_DOWN)?-1:1;
+            int total=(int)sizeof letters-1;
+            ik_text[n-1]=letters[(idx+step+total)%total];
+        }
+    } else return;
+    ik_notify(c,false);
+}
+HLE_FUNC("_ZN2nn5swkbd14InlineKeyboard4CalcEv", ik_calc) {
+    uint32_t saved[4];
+    memcpy(saved,c->r,sizeof saved);
+    if (init_pending && cb_init_done) {
+        init_pending=0;
+        ik_state=1;
+        guest_call(c,cb_init_done);
+    }
+    if (words_pending && cb_released) { words_pending=0; guest_call(c,cb_released); }
+    if (ik_pad) ik_pad_calc(c);
+    else if (ik_cancelled || (ik_open && sceImeDialogGetStatus()==SCE_COMMON_DIALOG_STATUS_FINISHED)) {
+        SceImeDialogResult res={0};
+        bool accept=ik_open && sceImeDialogGetResult(&res)>=0 &&
+                    res.button==SCE_IME_DIALOG_BUTTON_ENTER;
+        bool pad=ik_cancelled || (accept && !ik_text[0]);
+        ik_close();
+        if (pad) ik_start_pad();
+        else if ((!accept || !ik_notify(c,true)) && cb_cancel) { c->r[0]=0; guest_call(c,cb_cancel); }
+    }
+    memcpy(c->r,saved,sizeof saved);
+    RET(ik_state);
+}
+HLE_FUNC("_ZN2nn5swkbd14InlineKeyboard6AppearERKNS0_9AppearArgE", ik_appear) {
+    if (ik_open || ik_pad || !ik_work) return;
+    unsigned max=LD32(ARG(1)+0x20);
+    ik_limit=max && max<=500 ? max : 500;
+    SceImeDialogParam p;
+    sceImeDialogParamInit(&p);
+    p.dialogMode=SCE_IME_DIALOG_DIALOG_MODE_WITH_CANCEL;
+    p.maxTextLength=ik_limit;
+    ik_initial[ik_limit]=0;
+    ik_text[0]=0;
+    p.initialText=ik_initial;
+    p.inputTextBuffer=ik_text;
+    p.title=u"Submit blank for D-pad input";
+    int rc=sceImeDialogInit(&p);
+    ik_open=rc>=0;
+    if (ik_open) vita_pad_dialog(true);
+    ik_cancelled=!ik_open;
+    ik_state=3;
+    LOG("[swkbd] dialog limit %u init %08x\n",ik_limit,(unsigned)rc);
+}
+HLE_FUNC("_ZN2nn5swkbd14InlineKeyboard9DisappearEv", ik_disappear) { (void)c; ik_close(); }
+HLE_FUNC("_ZN2nn5swkbd14InlineKeyboard12SetInputTextERKNS0_9InputTextE", ik_input_text) {
+    unsigned i=0;
+    for (; i<500; i++) if (!(ik_initial[i]=LD16(ARG(1)+2*i))) break;
+    ik_initial[i]=0;
+}
+HLE_FUNC("_ZN2nn5swkbd14InlineKeyboard11SetUtf8ModeEb", ik_utf8) { (void)c; }
+HLE_FUNC("_ZN2nn5swkbd14InlineKeyboard12SetCursorPosEi", ik_cursor) { (void)c; }
+
+HLE_FUNC("_ZN2nn5swkbd14InlineKeyboard14SetKeytopAlphaEf", ik_alpha) { (void)c; }
+HLE_FUNC("_ZN2nn5swkbd14InlineKeyboard14SetKeytopScaleEf", ik_scale) { (void)c; }
+HLE_FUNC("_ZN2nn5swkbd14InlineKeyboard18SetKeytopTranslateEff", ik_translate) { (void)c; }
+HLE_FUNC("_ZN2nn5swkbd14InlineKeyboard15SetCustomizeDicEPKvjRKNS0_16CustomizeDicInfoE", ik_dic) { (void)c; }
+HLE_FUNC("_ZN2nn5swkbd14InlineKeyboard17UnsetCustomizeDicEv", ik_undic) { (void)c; }
+HLE_FUNC("_ZN2nn5swkbd14InlineKeyboard15SetUserWordInfoERKNS0_12UserWordInfoE", ik_words) {
+    (void)c;
+    words_pending = 1;
+
+}
+HLE_FUNC("_ZN2nn5swkbd14InlineKeyboard17UnsetUserWordInfoEv", ik_unwords) { (void)c; }
+HLE_FUNC("_ZN2nn5swkbd14InlineKeyboard25GetImageMemoryRequirementEPjS2_", ik_image_req) {
+    if (ARG(1)) ST32(ARG(1), 0x10000);
+    if (ARG(2)) ST32(ARG(2), 0x1000);
+}
+HLE_FUNC("_ZN2nn5swkbd14InlineKeyboard8GetImageEPvj", ik_image) { RET(0); }
+HLE_FUNC("_ZN2nn5swkbd14InlineKeyboard26IsUsedTouchPointByKeyboardEii", ik_touch) { RET(0); }
+HLE_FUNC("_ZNK2nn5swkbd14InlineKeyboard13GetWindowSizeEPiS2_", ik_window_size) {
+    if (ARG(1)) ST32(ARG(1), 0);
+    if (ARG(2)) ST32(ARG(2), 0);
+}
+HLE_FUNC("_ZN2nn5swkbd12UserWordInfo25GetRequiredWorkBufferSizeEi", swkbd_words_size) { RET(0x100 + ARG(0) * 0x80); }
+
 
 // ------------------------------------------------------------------ apm
 static void apm_session(Service *s, IpcReq *req, IpcResp *resp) {

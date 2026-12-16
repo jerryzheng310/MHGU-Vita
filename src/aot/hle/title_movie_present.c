@@ -505,6 +505,15 @@ static void tmp_sink(void *user, const TitleMovieSnapshot *snapshot) {
     tmp_unlock();
 }
 
+/* Use bounded inline stores for GPU-mapped memory, including padded rows. */
+static inline void tmp_stage_row(uint8_t *dst, const uint8_t *src, uint32_t bytes) {
+    while (bytes >= 64u) {
+        __builtin_memcpy_inline(dst, src, 64);
+        dst += 64; src += 64; bytes -= 64;
+    }
+    for (uint32_t i=0; i<bytes; ++i) dst[i]=src[i];
+}
+
 /* Tight NV12 -> stride rows.  No colour conversion and no scaling. */
 static bool tmp_stage_copy_locked(uint32_t width, uint32_t height, uint32_t pitch) {
     uint8_t *y_dst;
@@ -523,9 +532,9 @@ static bool tmp_stage_copy_locked(uint32_t width, uint32_t height, uint32_t pitc
     y_dst = g_tmp_staging;
     uv_dst = g_tmp_staging + (size_t)pitch * height;
     for (row = 0u; row < height; row++)
-        memcpy(y_dst + (size_t)row * pitch, y_src + (size_t)row * width, width);
+        tmp_stage_row(y_dst + (size_t)row * pitch, y_src + (size_t)row * width, width);
     for (row = 0u; row < height / 2u; row++)
-        memcpy(uv_dst + (size_t)row * pitch, uv_src + (size_t)row * width, width);
+        tmp_stage_row(uv_dst + (size_t)row * pitch, uv_src + (size_t)row * width, width);
     return true;
 }
 
@@ -673,7 +682,12 @@ static void tmp_present_after_original(void) {
     gui_pending = title_gui_present_pending();
     movie_pending = g_tmp_pending.valid;
     if (!movie_pending && !gui_pending) {
+        /* A rejected GUI issue can open a CPU frame without queuing a draw.
+         * End that frame here so its producer and leases cannot leak into
+         * the next queue. Never begin a scene just to close an empty one. */
+        quiesced = !g_tmp_gpu_busy && !g_tmp_gpu_dirty;
         tmp_unlock();
+        if (quiesced && title_gui_present_retire_empty()) tmp_font_atlas_collect(true);
         return;
     }
     /* GPU owner identity.  The pthread that really started title_frame is the

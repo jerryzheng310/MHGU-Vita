@@ -1,5 +1,4 @@
-/* Original ARC resource-factory entry bridge for native CPU LMT/SPK/GUI/GMD/GFD/
- * GII members.
+/* Original ARC resource-factory entry bridge for offline member files.
  *
  * The hook is installed only by native_resources_install() from boot, after
  * dispatch_init() and before the game's main thread.  Inside the detour:
@@ -7,10 +6,9 @@
  *     0xd3a7c0 is run through the untouched original factory;
  *   - a matched call reads exactly the original 80-byte entry key from r3 and
  *     accepts the reviewed LMT/GUI/GMD/GFD/GII type hashes on the shared
- *     memory-stream path, plus SPK on its separate borrowed-stream path;
- *   - the four reviewed sound type hashes on that same loader LR fall through to
- *     the untouched original factory with the caller's own original ARC entry
- *     stream: no store lookup, no borrowed stream, no guest write;
+ *     memory-stream path, plus SPK and pinned ADPCM on the borrowed-stream path;
+ *   - other types can only use a pinned boot stream, including the resident
+ *     data tables, title sound members and original multi-level TEX bytes;
  *   - the reviewed native_cpu_store provider supplies the complete, SHA-256
  *     verified member; the guest destination is the game's own _Znwj buffer;
  *   - an original MtMemoryStream is created, its default owned 4 KiB buffer is
@@ -29,14 +27,14 @@
  * original destructor, and on the LMT/GUI/GMD/GFD/GII and SPK paths the original
  * factory R0 is propagated unchanged.
  *
- * For the reviewed SPK CPU profile (key type hash 0x02358e1a) a separate branch
+ * For SPK and the reviewed ADPCM boot members a separate branch
  * runs before the LMT allocation path: the native member is preverified into a
- * 16 KiB host scratch buffer, reopened for serving, and the original borrowed
+ * 16 KiB host scratch buffer (SPK only on first Read), and the original borrowed
  * ARC entry stream in r1 (owned by the caller, never closed or deleted here) is
  * bound to a Read detour while the original factory runs.  That detour serves
  * the declared bytes from the native store in 16 KiB chunks; a read/status,
  * guest write or progress failure latches 0 and is never written to the guest.
- * SPK creates no _Znwj temp, MtMemoryStream, cleanup, attach or fifth argument.
+ * This creates no _Znwj temp, MtMemoryStream, cleanup, attach or fifth argument.
  *
  * LMT, GUI, GMD, GFD and GII share that memory-stream branch; the only
  * difference is the expected store kind.  GUI/GMD/GFD/GII members were
@@ -46,7 +44,7 @@
  * generic factory DTI/Load path; the bridge constructs no rGUIFont/rGUIIconInfo,
  * updates no guest layout and writes no resource route.  The bridge neither
  * parses nor changes the payload and does not call GUI/GMD/GFD/GII GPU-ready or
- * a new menu/render implementation.  A raw TEX key at the loader
+ * a new menu/render implementation.  A single-level TTX key at the loader
  * return address takes a separate seam: the caller's original MtArc stream is
  * kept, the real original rTexture factory runs untouched under a scoped TLS
  * guard, and only its exact Load call creates the original low texture from the
@@ -57,44 +55,16 @@
  * ARC offset (one raw-key tail word only).  A proven abnormal rTexture
  * reference is consumed through the original rResource manager release
  * trampoline a87660, and an unknown vptr or unreadable field is retained, never
- * freed by guess.  A TEX member the seam cannot supply falls through to the
- * untouched original factory instead of returning 0: that is a multi-level store
- * member (probe OK, source_mips > 1 - the three HD_dl00/01/02_HQ chains) or a key
- * with no usable TTX row (the ten resident font pages), the only two TEX members
- * without a path in build/native-title-v243/evidence/title-arc-support-audit-v1/.
- * That is the multi-level contract of docs/formats/title-texture-store.md - refuse
- * native injection, keep the original Load/ARC path - and it uses the same mode as
- * the sound pass-through below: the caller's own Cpu and original MtArc stream,
- * no scope, no binding, no release, no guest write, one rate-limited log per key
- * digest and reason.  The original rTexture::Load keeps choosing its own q/g
- * levels; nothing is filled in here.  The GXM side of multi-level sampling and the
- * runtime content of the font pages remain open, and title_texture_binding still
- * associates single-level members only.  Every other reviewed-shape TEX failure
- * (declared size, format code, empty dimensions, stream identity) and every other
- * type stays refused with R0 = 0.
+ * freed by guess.
  *
- * The four sound types are a pass-through, not a bridge.  Their original Load
- * functions take bytes from the caller's stream through the sequential Read slot
- * (+0x34) and the Size slot (+0x4c) only, and no Seek (+0x50) appears in any of
- * the three stream branches or the two reader helpers, so the original ARC entry
- * stream in r1 is a complete source for them
- * (build/native-title-v243/evidence/title-sound-factory-abi-v1/ section 3, and
- * title-sound-adpcm-branches-v1 for the ADPCM stream-info branches; the loader
- * call site 0xd3a7ac/0xd3a7bc that yields LR 0xd3a7c0 is
- * build/native-title-v243/evidence/title-sound-bridge-gate-v3/).  title.arc is
- * deployed verbatim, so the original loader reads and inflates the original ARC0
- * bytes itself: the bridge selects nothing, fabricates no success and writes no
- * guest memory, and logs only the first pass of each type.  rSoundSourceOpus
- * 0x15542770 has no title.arc member and stays refused, like every other type
- * that was not reviewed.
- *
- * This is not an ARC parser and not a second HLE provider: there is no runtime
- * decompression, no virtual RomFS, no new namespace, no RootReady and no
- * GPU/queue/present claim.  Only the reviewed LMT/SPK/GUI/GMD/GFD/GII native CPU
- * profiles, the reviewed single-level TEX seam above, the TEX fall-through above
- * and the four reviewed sound pass-throughs are accepted.
+ * Multi-level TEX and missing TTX probes do not publish a binding. Only the
+ * exact kind 7 keys from docs/formats/boot-member-streams.md can proceed here.
+ * The original Load selects levels from the complete original TEX stream.
+ * A GXM mip chain cannot substitute for those bytes. Device-side sampling
+ * and playback still require separate verification.
  */
 #include "native_resources.h"
+#include "os_mem.h"
 
 #include <pthread.h>
 #include <stdbool.h>
@@ -126,27 +96,16 @@
 #define NR_STREAM_FLAGS 1u
 
 #define NR_LMT_TYPE_HASH 0x76820D81u
+#define NR_ADPCM_TYPE_HASH 0x79C47B59u
 #define NR_SPK_TYPE_HASH 0x02358E1Au
 #define NR_GUI_TYPE_HASH 0x22948394u
 #define NR_GMD_TYPE_HASH 0x242BB29Au
 #define NR_GFD_TYPE_HASH 0x2D462600u
 #define NR_GII_TYPE_HASH 0x07F768AFu
-/* Sound types whose original Load was reviewed to take bytes from the caller's
- * stream through the sequential Read slot (+0x34) and the Size slot (+0x4c)
- * only: no Seek (+0x50) appears in the three stream branches or the two reader
- * helpers, so on the ARC loader LR the original factory can run untouched with
- * the caller's own ARC entry stream.  Evidence:
- * build/native-title-v243/evidence/title-sound-factory-abi-v1/ (section 3 lists
- * the per-Load vtable slots, section 5 the title.arc member census) and
- * title-sound-adpcm-branches-v1.  rSoundSourceOpus 0x15542770 is deliberately
- * absent: title.arc has no member of that type, its Load was not reviewed, and
- * it keeps the existing interception. */
-#define NR_SOUND_ADPCM_TYPE_HASH   0x79C47B59u /* rSoundSourceADPCM    Load d6ad4c */
-#define NR_SOUND_BANK_TYPE_HASH    0x15D782FBu /* rSoundBank  (SBKR)   Load a7654c */
-#define NR_SOUND_REQUEST_TYPE_HASH 0x1BCC4966u /* rSoundRequest (SRQR) Load d67a0c */
-#define NR_SOUND_STQR_TYPE_HASH    0x167DBBFFu /* rSoundStreamRequest  Load d6cae0 */
-#define NR_SOUND_TYPES 4u
 #define NR_DECLARED_MASK 0x1FFFFFFFu
+#ifndef MHGU_VERBOSE_PROBES
+#define MHGU_VERBOSE_PROBES 0
+#endif
 #define NR_CHUNK_BYTES 16384u
 #define NR_CONTEXTS 64u
 
@@ -181,39 +140,12 @@
 #define NR_TEX_LOW_FORMAT_RGBA8 0x7u
 #define NR_TEX_LOW_SCRATCH 16u
 
-/* Outcome of the TEX seam for one raw TEX key.
- *
- * NR_TEX_HANDLED is the reviewed single-level seam exactly as audited: it ran
- * the original factory under its scope and the caller must publish `work`.
- * NR_TEX_ORIGINAL is the multi-level / no-TTX fall-through demanded by the
- * multi-level contract in docs/formats/title-texture-store.md ("reject native
- * injection, keep the original Load/ARC path"): the seam supplies nothing, so
- * the caller runs the untouched original factory with the caller's own
- * registers and its own original MtArc stream, exactly like the four sound
- * types below.  The store holds no usable bytes for these keys - the three
- * HD_dl00/01/02_HQ members are multi-level TTX v2 chains whose original span is
- * the Tegra layout, not our GXM chain
- * (build/native-title-v243/evidence/title-tex-multilevel-original-span-v4/),
- * and the ten resident.font_festa_*_HQ pages have no TTX row at all
- * (build/native-title-v243/evidence/title-arc-support-audit-v1/) - while title
- * ARC is deployed verbatim, so the original loader is a complete source.  The
- * q/g/+0xe4/+0xe8 level selection stays the original code's own business; this
- * seam fills in nothing.  NR_TEX_REFUSED keeps the reviewed NOTREADY rejection
- * (R0 = 0) for every other TEX shape, including the stream-identity checks.
- * Static only: the GXM multi-level sample and the font-page runtime content are
- * still open, and title_texture_binding still associates single-level only. */
+/* The original multi-level path still needs a verified MRSC stream. */
 typedef enum {
     NR_TEX_HANDLED = 0,  /* single-level seam supplied the object */
-    NR_TEX_ORIGINAL = 1, /* fall through to the untouched original factory */
+    NR_TEX_BOOT_STREAM = 1,
     NR_TEX_REFUSED = 2   /* reviewed NOTREADY rejection, R0 = 0 */
 } NrTexOutcome;
-
-/* The two fall-through reasons keep independent counters and independent
- * first-key log budgets so the two paths stay distinguishable in one log. */
-#define NR_TEX_PASS_MULTI_LEVEL 0u
-#define NR_TEX_PASS_NO_TTX 1u
-#define NR_TEX_PASS_REASONS 2u
-#define NR_TEX_PASS_LOG_KEYS 16u
 
 typedef struct NrRoot {
     bool used;
@@ -229,6 +161,7 @@ typedef struct NrRoot {
     uint32_t stream;
     uint32_t input_stream;
     uint32_t epoch;
+    uint32_t spk_code, spk_bytes;
     uint64_t read_consumed;
     uint32_t profile;
 } NrRoot;
@@ -289,6 +222,7 @@ static const char *nr_kind_name(uint32_t kind) {
     case NATIVE_CPU_STORE_KIND_GMD: return "GMD";
     case NATIVE_CPU_STORE_KIND_GFD: return "GFD";
     case NATIVE_CPU_STORE_KIND_GII: return "GII";
+    case NATIVE_CPU_STORE_KIND_BOOT_STREAM: return "BOOT_STREAM";
     default: return "unknown";
     }
 }
@@ -323,6 +257,7 @@ static uint64_t nr_small_max_bytes(uint32_t kind) {
     case NATIVE_CPU_STORE_KIND_LMT:
     case NATIVE_CPU_STORE_KIND_GUI:
     case NATIVE_CPU_STORE_KIND_GMD:
+    case NATIVE_CPU_STORE_KIND_BOOT_STREAM:
         return (uint64_t)NATIVE_CPU_STORE_MAX_MEMBER_BYTES;
     case NATIVE_CPU_STORE_KIND_GFD:
         return (uint64_t)NATIVE_CPU_STORE_MAX_GFD_MEMBER_BYTES;
@@ -444,21 +379,42 @@ static uint32_t nr_guest_call(Cpu *c, uint32_t fn, uint32_t a0, uint32_t a1, uin
     return ret;
 }
 
-static bool nr_guest_rw_span(uint64_t guest, uint32_t bytes) {
-    mhgu_aot_region_info info;
-    mhgu_aot_result result;
+static bool nr_check_rw_span(uint64_t guest, uint32_t bytes, bool allocated_member) {
+    const uint32_t rw = MHGU_AOT_PERM_R | MHGU_AOT_PERM_W;
+    uint64_t end;
 
     if (guest == 0u || bytes == 0u || bytes > NATIVE_CPU_STORE_MAX_MEMBER_BYTES) return false;
     if (guest > 0xffffffffu || (uint64_t)bytes > MHGU_AOT_GUEST_LIMIT - guest) return false;
-    result = mhgu_aot_query((uint32_t)guest, &info);
-    if (result.status != MHGU_AOT_OK) return false;
-    if ((info.perm & (MHGU_AOT_PERM_R | MHGU_AOT_PERM_W)) !=
-        (MHGU_AOT_PERM_R | MHGU_AOT_PERM_W))
-        return false;
-    if (guest + (uint64_t)bytes >
-        (uint64_t)info.guest + (uint64_t)info.size)
-        return false;
+    end = guest + bytes;
+    while (guest < end) {
+        mhgu_aot_region_info info;
+        uint32_t at = (uint32_t)guest;
+        mhgu_aot_result result = mhgu_aot_query(at, &info);
+        uint64_t next;
+
+        /* Only the freshly allocated _Znwj buffer can request demand backing.
+         * A normal bridge read lets the pool owner map its next chunk. Query
+         * the actual permissions again before writing any member data. */
+        if (allocated_member && result.status == MHGU_AOT_ERR_RANGE) {
+            uint8_t byte;
+            result = mhgu_aot_read(at, 1u, &byte);
+            if (result.status != MHGU_AOT_OK || result.bytes_completed != 1u) return false;
+            result = mhgu_aot_query(at, &info);
+        }
+        if (result.status != MHGU_AOT_OK || (info.perm & rw) != rw || info.guest > at)
+            return false;
+        next = (uint64_t)info.guest + info.size;
+        if (next <= guest || next > MHGU_AOT_GUEST_LIMIT) return false;
+        /* The member is copied with view-aware bridge reads/writes. Keep
+         * the single-view requirement for stack and object layout checks. */
+        if (!allocated_member && next < end) return false;
+        guest = next;
+    }
     return true;
+}
+
+static bool nr_guest_rw_span(uint64_t guest, uint32_t bytes) {
+    return nr_check_rw_span(guest, bytes, false);
 }
 
 static bool nr_read_key(uint32_t guest, uint8_t key[NATIVE_CPU_STORE_KEY_BYTES]) {
@@ -524,6 +480,10 @@ static bool nr_check_info(const NativeCpuStoreInfo *info,
     } else if (kind == NATIVE_CPU_STORE_KIND_GII) {
         type_hash = NR_GII_TYPE_HASH;
         max_bytes = (uint64_t)NATIVE_CPU_STORE_MAX_GII_MEMBER_BYTES;
+    } else if (kind == NATIVE_CPU_STORE_KIND_BOOT_STREAM) {
+        /* The store verified the full ordered set, including this type and key. */
+        type_hash = nr_rd32(key + 64u);
+        max_bytes = (uint64_t)NATIVE_CPU_STORE_MAX_MEMBER_BYTES;
     } else {
         return false;
     }
@@ -574,8 +534,10 @@ static void nr_free_temp(NrRoot *ctx, Cpu *c, const NrApi *api) {
             temp);
         return;
     }
+    (void)mhgu_aot_discard_scratch(temp, ctx->temp_bytes);
     (void)nr_guest_call(c, api->zdel, temp, 0u, 0u, 0u);
-    LOG("[native_resources] original _ZdlPv(%08x) released the guest temp\n", temp);
+    if (MHGU_VERBOSE_PROBES)
+        LOG("[native_resources] original _ZdlPv(%08x) released the guest temp\n", temp);
     ctx->temp = 0u;
     ctx->temp_owned = false;
     ctx->temp_bytes = 0u;
@@ -603,14 +565,27 @@ static void nr_delete_stream(NrRoot *ctx, Cpu *c) {
     }
     (void)nr_guest_call(c, NR_STREAM_CLOSE, stream, 0u, 0u, 0u);
     (void)nr_guest_call(c, NR_STREAM_DELETE, stream, 0u, 0u, 0u);
-    LOG("[native_resources] original stream close/delete(%08x) released the stream\n",
+    if (MHGU_VERBOSE_PROBES)
+        LOG("[native_resources] original stream close/delete(%08x) released the stream\n",
         stream);
     ctx->stream = 0u;
     ctx->stream_owned = false;
 }
 
-static bool nr_spk_preverify(const uint8_t key[NATIVE_CPU_STORE_KEY_BYTES],
-                             uint32_t declared, NrRoot *ctx) {
+/* rSoundSourceADPCM::Load selects the stream by DTI. MtMemoryStream
+ * gives it a pointer retained after this hook frees the backing and skips
+ * the v2 channel header. Keep the caller's MtArc stream and supply only Read.
+ * The later deinterleaver advances by 256 * channels per iteration. */
+static bool nr_adpcm_header(const uint8_t *p, uint32_t n, uint32_t declared) {
+    if (n < 24u || nr_rd32(p) != 2u) return false;
+    uint32_t channels = nr_rd32(p + 4u) & 0xffffu;
+    uint64_t bytes = nr_rd32(p + 8u);
+    return (channels == 1u || channels == 2u) && bytes != 0u &&
+           24u + channels * (96u + ((bytes + 255u) & ~UINT64_C(255))) == declared;
+}
+
+static bool nr_stream_preverify(const uint8_t key[NATIVE_CPU_STORE_KEY_BYTES],
+                             uint32_t declared, NrRoot *ctx, uint32_t kind) {
     uint8_t scratch[NR_CHUNK_BYTES];
     NativeCpuStore *store = NULL;
     NativeCpuStoreInfo info;
@@ -624,14 +599,14 @@ static bool nr_spk_preverify(const uint8_t key[NATIVE_CPU_STORE_KEY_BYTES],
             ctx->store = store;
             ctx->store_owned = true;
         }
-        LOG("[native_resources] SPK preverify open failed (status %d, out %p): "
+        LOG("[native_resources] member preverify open failed (status %d, out %p): "
             "NOTREADY\n", (int)status, (void *)store);
         return false;
     }
     status = native_cpu_store_get_info(store, &info);
     if (status != NATIVE_CPU_STORE_STATUS_OK ||
-        !nr_check_info(&info, key, declared, NATIVE_CPU_STORE_KIND_SPK)) {
-        LOG("[native_resources] SPK preverify metadata mismatch: status %d kind %u "
+        !nr_check_info(&info, key, declared, kind)) {
+        LOG("[native_resources] member preverify metadata mismatch: status %d kind %u "
             "type %08x expected %llu declared %u: NOTREADY\n", (int)status,
             info.kind, info.type_hash, (unsigned long long)info.expected_bytes,
             info.declared_size);
@@ -647,23 +622,29 @@ static bool nr_spk_preverify(const uint8_t key[NATIVE_CPU_STORE_KEY_BYTES],
 
         status = native_cpu_store_read_chunk(store, scratch, want, &got);
         if (status != NATIVE_CPU_STORE_STATUS_OK) {
-            LOG("[native_resources] SPK preverify read failed at %llu/%llu "
+            LOG("[native_resources] member preverify read failed at %llu/%llu "
                 "(status %d, chunk %u): NOTREADY\n",
                 (unsigned long long)total, (unsigned long long)expected,
                 (int)status, got);
             goto fail;
         }
         if (got == 0u || got > want) {
-            LOG("[native_resources] SPK preverify made no valid progress (%u of %u) "
+            LOG("[native_resources] member preverify made no valid progress (%u of %u) "
                 "at %llu/%llu: NOTREADY\n", got, want,
                 (unsigned long long)total, (unsigned long long)expected);
+            goto fail;
+        }
+        if (total == 0u && kind == NATIVE_CPU_STORE_KIND_BOOT_STREAM &&
+            !nr_adpcm_header(scratch, got, declared)) {
+            LOG("[native_resources] invalid ADPCM v2 header or extent (%u bytes): NOTREADY\n",
+                declared);
             goto fail;
         }
         total += (uint64_t)got;
         status = native_cpu_store_get_info(store, &info);
         if (status != NATIVE_CPU_STORE_STATUS_OK || info.current_bytes != total ||
             info.expected_bytes != expected) {
-            LOG("[native_resources] SPK preverify progress mismatch at %llu/%llu "
+            LOG("[native_resources] member preverify progress mismatch at %llu/%llu "
                 "(status %d current %llu): NOTREADY\n",
                 (unsigned long long)total, (unsigned long long)expected,
                 (int)status, (unsigned long long)info.current_bytes);
@@ -673,18 +654,24 @@ static bool nr_spk_preverify(const uint8_t key[NATIVE_CPU_STORE_KEY_BYTES],
     status = native_cpu_store_get_info(store, &info);
     if (status != NATIVE_CPU_STORE_STATUS_OK || !info.verified ||
         !info.hash_finalized || info.current_bytes != expected) {
-        LOG("[native_resources] SPK preverify is not fully SHA-256 verified: "
+        LOG("[native_resources] member preverify is not fully SHA-256 verified: "
             "status %d verified %d finalized %d current %llu/%llu: NOTREADY\n",
             (int)status, info.verified ? 1 : 0, info.hash_finalized ? 1 : 0,
             (unsigned long long)info.current_bytes,
             (unsigned long long)expected);
         goto fail;
     }
+    if (kind == NATIVE_CPU_STORE_KIND_BOOT_STREAM &&
+        native_cpu_store_rewind_verified_window(store)) {
+        ctx->store = store;
+        ctx->store_owned = true;
+        return true;
+    }
     status = native_cpu_store_close(&store);
     if (status != NATIVE_CPU_STORE_STATUS_OK || store != NULL) {
         ctx->store = store;
         ctx->store_owned = store != NULL;
-        LOG("[native_resources] SPK preverify close retained (status %d ptr %p): "
+        LOG("[native_resources] member preverify close retained (status %d ptr %p): "
             "NOTREADY; no second slot/reopen\n", (int)status, (void *)store);
         return false;
     }
@@ -695,15 +682,15 @@ fail:
     if (status != NATIVE_CPU_STORE_STATUS_OK || store != NULL) {
         ctx->store = store;
         ctx->store_owned = store != NULL;
-        LOG("[native_resources] SPK preverify cleanup close retained (status %d "
+        LOG("[native_resources] member preverify cleanup close retained (status %d "
             "ptr %p): NOTREADY; no second slot/reopen\n",
             (int)status, (void *)store);
     }
     return false;
 }
 
-static bool nr_spk_bridge(Cpu *work, const uint8_t key[NATIVE_CPU_STORE_KEY_BYTES],
-                          uint32_t declared) {
+static bool nr_borrowed_bridge(Cpu *work, const uint8_t key[NATIVE_CPU_STORE_KEY_BYTES],
+                               uint32_t declared, uint32_t kind) {
     NrRoot *ctx = NULL;
     NativeCpuStore *store = NULL;
     NativeCpuStoreInfo info;
@@ -711,17 +698,22 @@ static bool nr_spk_bridge(Cpu *work, const uint8_t key[NATIVE_CPU_STORE_KEY_BYTE
     Cpu entry = *work;
 
     if (!nr_context_acquire(&ctx)) return false;
-    if (!nr_spk_preverify(key, declared, ctx)) {
+    if (kind != NATIVE_CPU_STORE_KIND_SPK && !nr_stream_preverify(key, declared, ctx, kind)) {
         (void)nr_context_finish(ctx);
         return false;
     }
-    status = native_cpu_store_open_key(key, &store);
+    if (ctx->store_owned) {
+        store = ctx->store;
+        status = NATIVE_CPU_STORE_STATUS_OK;
+    } else {
+        status = native_cpu_store_open_key(key, &store);
+    }
     if (status != NATIVE_CPU_STORE_STATUS_OK || store == NULL) {
         if (store != NULL) {
             ctx->store = store;
             ctx->store_owned = true;
         }
-        LOG("[native_resources] SPK serving store open failed (status %d, out %p): "
+        LOG("[native_resources] member serving store open failed (status %d, out %p): "
             "NOTREADY\n", (int)status, (void *)store);
         (void)nr_context_finish(ctx);
         return false;
@@ -730,8 +722,8 @@ static bool nr_spk_bridge(Cpu *work, const uint8_t key[NATIVE_CPU_STORE_KEY_BYTE
     ctx->store_owned = true;
     status = native_cpu_store_get_info(store, &info);
     if (status != NATIVE_CPU_STORE_STATUS_OK ||
-        !nr_check_info(&info, key, declared, NATIVE_CPU_STORE_KIND_SPK)) {
-        LOG("[native_resources] SPK serving store metadata mismatch: status %d "
+        !nr_check_info(&info, key, declared, kind)) {
+        LOG("[native_resources] member serving store metadata mismatch: status %d "
             "kind %u type %08x expected %llu declared %u: NOTREADY\n",
             (int)status, info.kind, info.type_hash,
             (unsigned long long)info.expected_bytes, info.declared_size);
@@ -743,16 +735,16 @@ static bool nr_spk_bridge(Cpu *work, const uint8_t key[NATIVE_CPU_STORE_KEY_BYTE
     ctx->input_borrowed = true;
     ctx->read_consumed = 0u;
     ctx->read_failed = false;
-    ctx->profile = NATIVE_CPU_STORE_KIND_SPK;
+    ctx->profile = kind;
+    NrReadBinding previous = g_nr_binding;
 
     g_nr_binding.ctx = ctx;
     g_nr_binding.input_stream = ctx->input_stream;
     g_nr_binding.epoch = ctx->epoch;
     fnhook_call_original(work, NR_FACTORY_GUEST);
-    g_nr_binding.ctx = NULL;
-    g_nr_binding.input_stream = 0u;
-    g_nr_binding.epoch = 0u;
+    g_nr_binding = previous;
 
+    const char *label = kind == NATIVE_CPU_STORE_KIND_SPK ? "SPK" : "ADPCM";
     if (work->r[0] != 0u) {
         status = native_cpu_store_get_info(store, &info);
         if (ctx->read_failed ||
@@ -761,18 +753,18 @@ static bool nr_spk_bridge(Cpu *work, const uint8_t key[NATIVE_CPU_STORE_KEY_BYTE
               status != NATIVE_CPU_STORE_STATUS_OK || !info.verified ||
               !info.hash_finalized ||
               info.current_bytes != (uint64_t)declared))) {
-            LOG("[native_resources] SPK factory returned %08x without the declared/"
+            LOG("[native_resources] %s factory returned %08x without the declared/"
                 "verified/hash-finalized proof (consumed %llu/%u status %d verified "
-                "%d finalized %d): NOTREADY; R0 forced 0\n", work->r[0],
+                "%d finalized %d): NOTREADY; R0 forced 0\n", label, work->r[0],
                 (unsigned long long)ctx->read_consumed, declared, (int)status,
                 info.verified ? 1 : 0, info.hash_finalized ? 1 : 0);
             work->r[0] = 0u;
         } else if (ctx->read_consumed == 0u) {
-            LOG("[native_resources] SPK factory returned %08x without a second-pass "
-                "read (original cache hit; not called verified)\n", work->r[0]);
+            if (MHGU_VERBOSE_PROBES) LOG("[native_resources] %s factory returned %08x without a member "
+                "read (original cache hit; not called verified)\n", label, work->r[0]);
         } else {
-            LOG("[native_resources] SPK factory returned %08x after %u verified "
-                "bytes on borrowed stream %08x\n", work->r[0], declared,
+            if (MHGU_VERBOSE_PROBES) LOG("[native_resources] %s factory returned %08x after %u verified "
+                "bytes on borrowed stream %08x\n", label, work->r[0], declared,
                 ctx->input_stream);
         }
     }
@@ -794,7 +786,8 @@ static void native_resources_read_detour(Cpu *c) {
 
     if (ctx == NULL || saved.r[0] != g_nr_binding.input_stream ||
         ctx->epoch != g_nr_binding.epoch ||
-        ctx->profile != NATIVE_CPU_STORE_KIND_SPK) {
+        (ctx->profile != NATIVE_CPU_STORE_KIND_SPK &&
+         ctx->profile != NATIVE_CPU_STORE_KIND_BOOT_STREAM)) {
         fnhook_call_original(c, NR_READ_GUEST);
         return;
     }
@@ -806,7 +799,7 @@ static void native_resources_read_detour(Cpu *c) {
     status = native_cpu_store_get_info(ctx->store, &info);
     if (status != NATIVE_CPU_STORE_STATUS_OK || !info.snapshot_valid ||
         info.state == NATIVE_CPU_STORE_STATE_FAILED) {
-        LOG("[native_resources] SPK stream read has no usable native snapshot "
+        LOG("[native_resources] borrowed stream read has no usable native snapshot "
             "(status %d state %u): latched 0\n", (int)status, info.state);
         ctx->read_failed = true;
         *c = saved;
@@ -829,6 +822,23 @@ static void native_resources_read_detour(Cpu *c) {
         c->r[0] = 0u;
         return;
     }
+    /* An SPK cache hit never calls Read. On a miss, validate the entire
+     * payload before returning its first byte. Keep the serving handle
+     * distinct even if cleanup of the verification handle fails. */
+    if (ctx->profile == NATIVE_CPU_STORE_KIND_SPK && !ctx->read_consumed) {
+        NrRoot *check = NULL;
+        bool ok = nr_context_acquire(&check);
+        if (ok) {
+            ok = nr_stream_preverify(info.source_key, (uint32_t)expected, check, ctx->profile);
+            if (!nr_context_finish(check)) ok = false;
+        }
+        if (!ok) {
+            ctx->read_failed = true;
+            *c = saved;
+            c->r[0] = 0u;
+            return;
+        }
+    }
     while (done < want) {
         uint32_t part = want - done;
         uint32_t got = 0u;
@@ -838,7 +848,7 @@ static void native_resources_read_detour(Cpu *c) {
         if (part > NR_CHUNK_BYTES) part = NR_CHUNK_BYTES;
         status = native_cpu_store_read_chunk(ctx->store, chunk, part, &got);
         if (status != NATIVE_CPU_STORE_STATUS_OK) {
-            LOG("[native_resources] SPK stream read failed at %llu/%llu (status "
+            LOG("[native_resources] borrowed stream read failed at %llu/%llu (status "
                 "%d, chunk %u): latched 0; got bytes are discarded\n",
                 (unsigned long long)ctx->read_consumed,
                 (unsigned long long)expected, (int)status, got);
@@ -848,7 +858,7 @@ static void native_resources_read_detour(Cpu *c) {
             return;
         }
         if (got == 0u || got > part) {
-            LOG("[native_resources] SPK stream read made no valid progress (%u of "
+            LOG("[native_resources] borrowed stream read made no valid progress (%u of "
                 "%u): latched 0\n", got, part);
             ctx->read_failed = true;
             *c = saved;
@@ -857,7 +867,7 @@ static void native_resources_read_detour(Cpu *c) {
         }
         guest = (uint64_t)saved.r[1] + (uint64_t)done;
         if (guest > 0xffffffffu) {
-            LOG("[native_resources] SPK stream guest destination overflows at "
+            LOG("[native_resources] borrowed stream guest destination overflows at "
                 "%08x+%u: latched 0\n", saved.r[1], done);
             ctx->read_failed = true;
             *c = saved;
@@ -866,7 +876,7 @@ static void native_resources_read_detour(Cpu *c) {
         }
         write = mhgu_aot_write((uint32_t)guest, got, chunk);
         if (write.status != MHGU_AOT_OK || write.bytes_completed != got) {
-            LOG("[native_resources] SPK stream guest write at %08x failed: status "
+            LOG("[native_resources] borrowed stream guest write at %08x failed: status "
                 "%d copied %u of %u: latched 0\n", (uint32_t)guest,
                 (int)write.status, write.bytes_completed, got);
             ctx->read_failed = true;
@@ -879,7 +889,7 @@ static void native_resources_read_detour(Cpu *c) {
         if (status != NATIVE_CPU_STORE_STATUS_OK ||
             info.current_bytes != ctx->read_consumed + (uint64_t)done ||
             info.expected_bytes != expected) {
-            LOG("[native_resources] SPK stream progress mismatch at %llu/%llu "
+            LOG("[native_resources] borrowed stream progress mismatch at %llu/%llu "
                 "(status %d current %llu): latched 0\n",
                 (unsigned long long)ctx->read_consumed,
                 (unsigned long long)expected, (int)status,
@@ -890,9 +900,37 @@ static void native_resources_read_detour(Cpu *c) {
             return;
         }
     }
+    /* The code payload goes to a temporary allocation in the original
+     * loader. The metadata occupies a different, persistent allocation. */
+    if (ctx->profile == NATIVE_CPU_STORE_KIND_SPK && saved.r[14] == 0xee21a4u &&
+        done == saved.r[2] && ctx->read_consumed + done == expected &&
+        info.verified && info.hash_finalized) {
+        ctx->spk_code = saved.r[1];
+        ctx->spk_bytes = done;
+    }
     ctx->read_consumed += (uint64_t)done;
     *c = saved;
     c->r[0] = done;
+}
+
+/* The loader saved its code scratch pointer at sp+12. At the success
+ * path's dispatch to allocator slot +0x34 the pointer still belongs to
+ * this thread. The original deallocator runs immediately afterwards. */
+void native_resources_spk_release(Cpu *c) {
+    NrRoot *ctx = g_nr_binding.ctx;
+    if (!ctx || ctx->epoch != g_nr_binding.epoch ||
+        ctx->profile != NATIVE_CPU_STORE_KIND_SPK || ctx->read_failed ||
+        !ctx->spk_code || ctx->spk_code != c->r[1] || c->pc != c->r[2] ||
+        LD32(c->r[13] + 12u) != c->r[1] || LD32(LD32(c->r[0]) + 0x34u) != c->pc) return;
+    uint32_t bytes = mhgu_aot_discard_scratch(ctx->spk_code, ctx->spk_bytes);
+    LOG("[native_resources] SPK scratch %08x +%u: %u bytes decommitted before guest release\n",
+        ctx->spk_code, ctx->spk_bytes, bytes);
+    uint32_t saved = mhgu_aot_trim_graphics();
+    mhgu_aot_budget budget;
+    if (mhgu_aot_query_budget(&budget).status == MHGU_AOT_OK)
+        LOG("[native_resources] SPK graphics saved %u net bytes; free user %llu CDRAM %llu\n",
+            saved, (unsigned long long)budget.user_rw, (unsigned long long)budget.user_cdram);
+    ctx->spk_code = 0;
 }
 
 /* ---- real single-level original rTexture TEX seam ----------------------- */
@@ -1131,7 +1169,7 @@ static void native_resources_tex_load_detour(Cpu *c) {
     scope->associated = true;
     *c = saved;
     c->r[0] = 1u;
-    LOG("[native_resources] TEX Load %08x associated original low %08x and wrote d0..eb; "
+    if (MHGU_VERBOSE_PROBES) LOG("[native_resources] TEX Load %08x associated original low %08x and wrote d0..eb; "
         "R0=1\n", object, low);
     return;
 
@@ -1215,7 +1253,7 @@ static bool nr_tex_accept_factory_result(Cpu *work, const NrTexScope *scope,
             return false;
         }
         if (matched) {
-            LOG("[native_resources] returned rTexture %08x low %08x is the live binding%s: "
+            if (MHGU_VERBOSE_PROBES) LOG("[native_resources] returned rTexture %08x low %08x is the live binding%s: "
                 "accepted\n", object, low,
                 allow_same_member_at_other_offset ? " (same member other offset)" : "");
             return true;
@@ -1232,24 +1270,10 @@ static bool nr_tex_accept_factory_result(Cpu *work, const NrTexScope *scope,
     return false;
 }
 
-/* Rate-limited evidence for one TEX fall-through.  Independent counter per
- * reason, plus one LOG the first time a key digest is seen for that reason
- * (bounded per-reason log budget; further distinct keys are counted silently).
- * Like the sound pass-through it touches no store row, no borrowed-stream
- * binding, no guest memory and no register; the state shares the file's existing
- * context mutex and the log is emitted after that mutex is released. */
-static void nr_tex_log_first_pass(unsigned reason, uint32_t key_guest,
-                                  const uint8_t key[NATIVE_CPU_STORE_KEY_BYTES],
-                                  int value_a, int value_b);
-
-/* Original factory branch for one raw TEX key.  Probe and stream identity are
- * checked before the factory runs; the untouched factory is called with the
- * caller's real MtArc stream and publishes the result itself.  A probe failure
- * (no TTX row) and a multi-level probe result both return NR_TEX_ORIGINAL before
- * any scope is published, so the caller can still hand the caller's own Cpu and
- * MtArc stream to the untouched original factory. */
+/* Only a single-level probe can replace the original Load. The other path
+ * requires an exact boot stream row before the original factory may run. */
 static NrTexOutcome nr_tex_factory(Cpu *work, const uint8_t key[NATIVE_CPU_STORE_KEY_BYTES],
-                                   uint32_t declared) {
+                                   uint32_t declared, TitleTextureInfo *chain) {
     TitleTextureInfo info;
     TitleTextureStatus probe;
     int native_error = 0;
@@ -1269,24 +1293,14 @@ static NrTexOutcome nr_tex_factory(Cpu *work, const uint8_t key[NATIVE_CPU_STORE
             "scope: NOTREADY\n", declared, stream);
         return NR_TEX_REFUSED;
     }
+    /* Player textures are baked into VPM2, never the title TTX set.
+     * The original CPU stream still requires the full verified MRSC key. */
+    if (!memcmp(key, "player\\", 7u)) return NR_TEX_BOOT_STREAM;
     probe = title_texture_probe(TITLE_TEXTURE_ROOT, key, &info, &native_error);
-    if (probe != TITLE_TEXTURE_OK) {
-        /* No TTX row (or an unreadable/invalid one): the native seam supplies
-         * nothing, but the verbatim title/resident ARC is still the original
-         * source, so the original Load/ARC path is kept - fall through instead
-         * of returning R0 = 0. */
-        nr_tex_log_first_pass(NR_TEX_PASS_NO_TTX, work->r[3], key, (int)probe,
-                              native_error);
-        return NR_TEX_ORIGINAL;
-    }
-    if (info.source_mips != 1u) {
-        /* Multi-level store member: refusing native injection is the audited
-         * contract, but refusing must not remove the original path.  Fall
-         * through with no scope, no binding, no downgrade and no filled-in
-         * q/g/+0xe4/+0xe8 (docs/formats/title-texture-store.md). */
-        nr_tex_log_first_pass(NR_TEX_PASS_MULTI_LEVEL, work->r[3], key,
-                              (int)info.source_mips, 0);
-        return NR_TEX_ORIGINAL;
+    if (probe != TITLE_TEXTURE_OK || info.source_mips != 1u) {
+        if (probe == TITLE_TEXTURE_OK && title_texture_info_complete_chain(&info))
+            *chain = info;
+        return NR_TEX_BOOT_STREAM;
     }
     if (!nr_tex_low_format(info.format, &format_code)) {
         LOG("[native_resources] TEX format %u has no reviewed original low code: NOTREADY\n",
@@ -1328,7 +1342,7 @@ static NrTexOutcome nr_tex_factory(Cpu *work, const uint8_t key[NATIVE_CPU_STORE
     fnhook_call_original(work, NR_FACTORY_GUEST);
     result_scope = g_nr_tex_scope;
     g_nr_tex_scope = saved_scope;
-    LOG("[native_resources] original TEX factory returned %08x (stream %08x load_seen %d "
+    if (MHGU_VERBOSE_PROBES || !work->r[0]) LOG("[native_resources] original TEX factory returned %08x (stream %08x load_seen %d "
         "associated %d low %08x)\n", work->r[0], stream, result_scope.load_seen ? 1 : 0,
         result_scope.associated ? 1 : 0, result_scope.low);
     /* Only a factory cache/name hit (no scoped Load this invocation) may match
@@ -1360,81 +1374,6 @@ static uint32_t nr_key_digest(const uint8_t key[NATIVE_CPU_STORE_KEY_BYTES]) {
     return hash;
 }
 
-static void nr_tex_log_first_pass(unsigned reason, uint32_t key_guest,
-                                  const uint8_t key[NATIVE_CPU_STORE_KEY_BYTES],
-                                  int value_a, int value_b) {
-    static uint32_t passes[NR_TEX_PASS_REASONS];
-    static uint32_t seen[NR_TEX_PASS_REASONS][NR_TEX_PASS_LOG_KEYS];
-    static unsigned used[NR_TEX_PASS_REASONS];
-    uint32_t digest = nr_key_digest(key);
-    uint32_t total;
-    unsigned slot;
-    bool known = false;
-    bool first = false;
-
-    if (reason >= NR_TEX_PASS_REASONS) return;
-    nr_lock();
-    passes[reason]++;
-    total = passes[reason];
-    for (slot = 0u; slot < used[reason]; slot++) {
-        if (seen[reason][slot] != digest) continue;
-        known = true;
-        break;
-    }
-    if (!known && used[reason] < NR_TEX_PASS_LOG_KEYS) {
-        seen[reason][used[reason]] = digest;
-        used[reason]++;
-        first = true;
-    }
-    nr_unlock();
-    /* A full per-reason log budget is still counted, just never logged again. */
-    if (!first) return;
-    if (reason == NR_TEX_PASS_MULTI_LEVEL) {
-        LOG("[native_resources] TEX key %08x (digest %08x) is a multi-level store member "
-            "(source_mips %d): multi-level original path, the untouched original factory "
-            "runs with the caller's registers and its own original MtArc stream; no scope, "
-            "no binding, no release, no guest write (multi-level passes %u)\n",
-            key_guest, digest, value_a, total);
-    } else {
-        LOG("[native_resources] TEX key %08x (digest %08x) has no usable TTX row (probe "
-            "status %d native %d): no TTX original path, the untouched original factory "
-            "runs with the caller's registers and its own original MtArc stream; no scope, "
-            "no binding, no release, no guest write (no-TTX passes %u)\n",
-            key_guest, digest, value_a, value_b, total);
-    }
-}
-
-/* True for the four reviewed sound type hashes only.  Every type counts its own
- * passes through an independent counter and logs its first one; a pass touches
- * no store row, no borrowed-stream binding, no guest memory and no register.  The
- * counters share the file's existing context mutex, and the log is emitted after
- * that mutex is released. */
-static bool nr_sound_passes_through(uint32_t type_hash, uint32_t key_guest,
-                                    const uint8_t key[NATIVE_CPU_STORE_KEY_BYTES]) {
-    static uint32_t passes[NR_SOUND_TYPES];
-    unsigned index;
-    bool first;
-
-    switch (type_hash) {
-    case NR_SOUND_ADPCM_TYPE_HASH:   index = 0u; break;
-    case NR_SOUND_BANK_TYPE_HASH:    index = 1u; break;
-    case NR_SOUND_REQUEST_TYPE_HASH: index = 2u; break;
-    case NR_SOUND_STQR_TYPE_HASH:    index = 3u; break;
-    default: return false;
-    }
-    nr_lock();
-    first = passes[index] == 0u;
-    passes[index]++;
-    nr_unlock();
-    if (first) {
-        LOG("[native_resources] sound type %08x at entry key %08x (digest %08x) falls "
-            "through to the original factory: no store lookup, no borrowed stream, no "
-            "guest write; the original loader reads sequentially\n", type_hash,
-            key_guest, nr_key_digest(key));
-    }
-    return true;
-}
-
 static void native_resources_detour(Cpu *c) {
     Cpu entry = *c;
     NrApi api;
@@ -1448,6 +1387,7 @@ static void native_resources_detour(Cpu *c) {
     NativeCpuStore *store = NULL;
     NativeCpuStoreStatus status;
     NativeCpuStoreInfo info;
+    TitleTextureInfo chain = {0};
     uint64_t expected;
     uint64_t total;
     bool temp_valid = false;
@@ -1468,7 +1408,24 @@ static void native_resources_detour(Cpu *c) {
             goto zero;
         }
         work = entry;
-        if (!nr_spk_bridge(&work, key, declared)) goto zero;
+        if (!nr_borrowed_bridge(&work, key, declared, NATIVE_CPU_STORE_KIND_SPK)) goto zero;
+        *c = work;
+        return;
+    }
+    if (nr_rd32(key + 64u) == NR_ADPCM_TYPE_HASH) {
+        uint32_t stream = entry.r[1], vptr, slot, size;
+        if (declared == 0u || declared > NATIVE_CPU_STORE_MAX_MEMBER_BYTES ||
+            !nr_guest_read_u32(stream, &vptr) || vptr != NR_STREAM_VPTR ||
+            !nr_guest_read_u32(vptr + 0x34u, &slot) || slot != NR_READ_GUEST ||
+            !nr_guest_read_u32(vptr + NR_STREAM_SIZE_SLOT, &slot) || slot != NR_STREAM_SIZE_FN ||
+            !nr_guest_read_u32((uint64_t)stream + NR_STREAM_DECLARED, &size) || size != declared) {
+            LOG("[native_resources] invalid ADPCM ARC stream %08x size %u: NOTREADY\n",
+                stream, declared);
+            goto zero;
+        }
+        work = entry;
+        if (!nr_borrowed_bridge(&work, key, declared, NATIVE_CPU_STORE_KIND_BOOT_STREAM))
+            goto zero;
         *c = work;
         return;
     }
@@ -1481,39 +1438,21 @@ static void native_resources_detour(Cpu *c) {
             goto zero;
         }
         work = entry;
-        tex = nr_tex_factory(&work, key, declared);
-        if (tex == NR_TEX_ORIGINAL) {
-            /* Multi-level member, or no TTX row at all: the native seam supplies
-             * nothing, so the untouched original factory runs with the caller's
-             * registers and its own original ARC entry stream, exactly like the
-             * LR-mismatch case above and the four sound types below.  `c` is
-             * still the caller's Cpu (the seam only worked on the `work` copy and
-             * published no scope, associated no binding, released nothing and
-             * wrote no guest byte), and the original loader reads/inflates the
-             * verbatim ARC member itself; the original rTexture::Load selects its
-             * own q/g levels. */
-            fnhook_call_original(c, NR_FACTORY_GUEST);
+        tex = nr_tex_factory(&work, key, declared, &chain);
+        if (tex == NR_TEX_HANDLED) {
+            *c = work;
             return;
         }
-        if (tex != NR_TEX_HANDLED) goto zero;
-        *c = work;
-        return;
+        if (tex != NR_TEX_BOOT_STREAM) goto zero;
+        kind = NATIVE_CPU_STORE_KIND_BOOT_STREAM;
+    } else if (!nr_small_kind_for_type(nr_rd32(key + 64u), &kind)) {
+        /* A type hash alone never authorizes these members. The store checks
+         * the exact 80-byte key and pinned row set before any guest allocation. */
+        kind = NATIVE_CPU_STORE_KIND_BOOT_STREAM;
     }
-    /* The four reviewed sound types fall through to the untouched original
-     * factory with the caller's registers and its own original ARC entry stream,
-     * exactly like the LR-mismatch case above: title.arc is deployed verbatim and
-     * those loaders only read the stream sequentially (see the NR_SOUND_*
-     * defines).  Every other unreviewed type, rSoundSourceOpus 0x15542770 first
-     * of them, still goes to zero below. */
-    if (nr_sound_passes_through(nr_rd32(key + 64u), entry.r[3], key)) {
-        fnhook_call_original(c, NR_FACTORY_GUEST);
-        return;
-    }
-    if (!nr_small_kind_for_type(nr_rd32(key + 64u), &kind) || declared == 0u ||
-        declared > nr_small_max_bytes(kind)) {
-        LOG("[native_resources] entry key type hash/size is not a reviewed "
-            "LMT/GUI/GMD/GFD/GII profile: NOTREADY; no compressed ARC/inflate/RomFS "
-            "fallback\n");
+    if (declared == 0u || declared > nr_small_max_bytes(kind)) {
+        LOG("[native_resources] invalid %s size %u for key %08x: NOTREADY\n",
+            nr_kind_name(kind), declared, nr_key_digest(key));
         goto zero;
     }
     if (!nr_api_resolve(&api)) goto zero;
@@ -1526,8 +1465,8 @@ static void native_resources_detour(Cpu *c) {
             ctx->store = store;
             ctx->store_owned = true;
         }
-        LOG("[native_resources] native store open failed (status %d, out %p): NOTREADY\n",
-            (int)status, (void *)store);
+        LOG("[native_resources] %s type %08x key %08x open failed (status %d): NOTREADY\n",
+            nr_kind_name(kind), nr_rd32(key + 64u), nr_key_digest(key), (int)status);
         goto fail_zero;
     }
     if (store == NULL) {
@@ -1554,7 +1493,7 @@ static void native_resources_detour(Cpu *c) {
         LOG("[native_resources] original _Znwj(%u) returned NULL: NOTREADY\n", declared);
         goto fail_close_temp;
     }
-    if (!nr_guest_rw_span(temp, declared)) {
+    if (!nr_check_rw_span(temp, declared, true)) {
         LOG("[native_resources] original _Znwj temp %08x full %u-byte span is not guest RW: "
             "NOTREADY; pointer retained, no unsafe destructor\n", temp, declared);
         ctx->temp = temp;
@@ -1657,8 +1596,32 @@ static void native_resources_detour(Cpu *c) {
     work = entry;
     work.r[1] = stream;
     fnhook_call_original(&work, NR_FACTORY_GUEST);
-    LOG("[native_resources] original factory returned %08x for %s %u bytes stream %08x\n",
-        work.r[0], nr_kind_name(kind), declared, stream);
+    /* The original factory still creates and owns its multi-level texture.
+     * Only pair a verified full TTX chain with a matching live rTexture/low
+     * after the pinned MRSC load. Never substitute GPU bytes in that stream. */
+    if (kind == NATIVE_CPU_STORE_KIND_BOOT_STREAM && work.r[0] &&
+        nr_rd32(key + 64u) == NR_TEX_TYPE_HASH && chain.source_mips > 1u) {
+        uint32_t object = work.r[0], low, vptr, width, dims, format, slot;
+        if (nr_guest_read_u32(object, &vptr) && vptr == NR_RTEXTURE_VPTR &&
+            nr_guest_read_u32((uint64_t)object + NR_RTEXTURE_LOW, &low) && low &&
+            nr_guest_read_u32(low, &vptr) && vptr == NR_LOW_VPTR &&
+            nr_guest_read_u32((uint64_t)low + 0x1cu, &width) && (width >> 16) == chain.width &&
+            nr_guest_read_u32((uint64_t)low + 0x20u, &dims) && (dims & 0x3fffu) == chain.height &&
+            ((dims >> 24) == chain.source_mips || (dims >> 24) + 1u == chain.source_mips) &&
+            nr_guest_read_u32((uint64_t)low + 0x28u, &format) && format == NR_TEX_LOW_FORMAT_RGBA8 &&
+            nr_guest_read_u32((uint64_t)low + 0x34u, &slot) && slot <= 0xfffffu) {
+            TitleTextureBindingResult bind = title_texture_binding_associate(object, low, key, &chain);
+            if (MHGU_VERBOSE_PROBES || bind.status != TITLE_TEXTURE_BINDING_OK) LOG("[native_resources] TTX chain object %08x low %08x slot %x levels %u/%u "
+                "binding status %d\n", object, low, slot, dims >> 24, chain.source_mips, (int)bind.status);
+        } else {
+            LOG("[native_resources] TTX chain %08x failed live texture validation\n", object);
+        }
+    }
+    if (MHGU_VERBOSE_PROBES || work.r[0] == 0u) {
+        LOG("[native_resources] original factory returned %08x for %s type %08x "
+            "key %08x %u bytes stream %08x\n", work.r[0], nr_kind_name(kind),
+            nr_rd32(key + 64u), nr_key_digest(key), declared, stream);
+    }
 
     {
         /* Cleanup guest calls use the caller's known stack and save/restore this copy; the original

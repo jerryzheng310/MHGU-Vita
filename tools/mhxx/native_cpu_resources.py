@@ -7,7 +7,7 @@ asset parser.  It reuses the project's shared ARC0/v17 reader (arc.Arc) for the
 container/member inflate and lmt.parse_lmt for the LMT header/record-bound
 structure check.  The source platform is not inferred from the container format;
 the intended pipeline is MHGU Switch CPU data.  Only original ARC0 version 0x11
-members whose type hash matches a reviewed CPU profile are copied, byte for byte
+members matching a reviewed profile or a pinned boot stream are copied, byte for byte
 after strict zlib inflate, to content-addressed ``members/<sha256>.cpu`` files:
 type hash 0x76820d81 must really be an LMT container; 0x02358e1a is exact SPK
 CPU bytes; 0x22948394 must have at least the 0x130-byte GUI header with GUI\0 and
@@ -23,7 +23,11 @@ parse_lmt structural gap is reported as an unsupported member, not as absence of
 an original AOT reader.  Track semantics are not decoded here; the original AOT
 CPU reader remains responsible for them.
 
-A source archive gets an active metadata-only ARC0 index at its relative path only
+With --boot-streams the three pinned containers retain their original
+deployment route. Their extra members are input streams for the original
+Load functions. The complete set of kind 7 rows must match the reviewed SHA.
+
+Otherwise a source archive gets an active metadata-only ARC0 index at its relative path only
 when all N (N > 0) original entries are supported and staged.  Mixed or otherwise
 incomplete archives get only an explicitly inactive ``indices/<arcsha>.arcmeta``
 sidecar and remain ARC_NOTREADY.  The output root is never declared ready.
@@ -72,6 +76,29 @@ KIND_GUI_CPU_ORIGINAL_ABI = 3
 KIND_GMD_CPU_ORIGINAL_ABI = 4
 KIND_GFD_CPU_ORIGINAL_ABI = 5
 KIND_GII_CPU_ORIGINAL_ABI = 6
+KIND_BOOT_STREAM = 7
+BOOT_STREAM_ROWS_SHA256 = 'de5ffe584b0550e53883077e3f88c79024595855abbf4cea8f999a0d8e48a5e4'
+# SHA-256 of the whole input and the multi-level TEX slots. Single-level TEX
+# stays exclusively on the native TTX path. See docs/formats/boot-member-streams.md.
+BOOT_STREAM_ARCS = {
+    'nativeNX/eng/arc/resident_eng.arc': ('b1ae36b1d17f18f80ade0c82cc29d6d4bab01c0153d37234055cbcf96fd7ab65', ()),
+    'nativeNX/loc/arc/resident.arc': (
+        '66b9b2e5cb201bc1cde3ed89a68e515d42dbbd97d8ab8f687a96101725a4261d', range(10)),
+    'nativeNX/eng/arc/title_eng.arc': (
+        '237abfc5379646d54e867bfafebf947fef5a886f51886c9ed4da0d04444342a4', (22, 25, 26)),
+    'nativeNX/loc/arc/title.arc': (
+        'ab8acf08b9580fa21b8e96fe4d764c09313679eb8494b6b2e0489b8e01c115f5', ()),
+}
+
+
+def boot_stream_rows_sha256(catalog: bytes) -> str:
+    digest = hashlib.sha256()
+    for offset in range(MRSC_HEADER.size, len(catalog), MRSC_RECORD_SIZE):
+        if struct.unpack_from('<I', catalog, offset + 120)[0] == KIND_BOOT_STREAM:
+            digest.update(catalog[offset:offset + MRSC_RECORD_SIZE])
+    return digest.hexdigest()
+
+
 # Diagnostics stream; the local stub lacks sys.stderr, so the ignore is explicit.
 _STDERR = sys.stderr  # type: ignore[attr-defined]
 SPK_TYPE_HASH = 0x02358E1A
@@ -373,7 +400,8 @@ class OutputLayout:
 
 class RunContext:
     def __init__(self, input_root: Path, out_root: Path,
-                 layout: OutputLayout, journal: Journal):
+                 layout: OutputLayout, journal: Journal, boot_streams: bool = False):
+        self.boot_streams = boot_streams
         self.input_root = input_root
         self.out_root = out_root
         self.layout = layout
@@ -484,6 +512,12 @@ def process_entry(entry, raw: bytes, arc, result: dict,
         member_kind = KIND_GII_CPU_ORIGINAL_ABI
         member_max_bytes = GII_MAX_BYTES
         too_large_reason = 'GII_TOO_LARGE'
+    elif (ctx.boot_streams and result['relativeArc'] in BOOT_STREAM_ARCS and
+          (entry.type_hash != 0x241F5DEB or
+           entry.index in BOOT_STREAM_ARCS[result['relativeArc']][1])):
+        member_kind = KIND_BOOT_STREAM
+        member_max_bytes = LMT_MAX_BYTES
+        too_large_reason = 'BOOT_STREAM_TOO_LARGE'
     else:
         mark_unsupported(result, record, ctx, 'UNSUPPORTED_TYPE_HASH')
         return
@@ -545,12 +579,11 @@ def process_entry(entry, raw: bytes, arc, result: dict,
                 'trackSchemaDecodedByHost': False,
             },
         })
-    elif member_kind == KIND_SPK_CPU_ORIGINAL_ABI:
-        # SPK members are exactly the inflated original bytes: no magic,
-        # GPU-instruction or payload-structure decoding is part of this stage.
+    elif member_kind in (KIND_SPK_CPU_ORIGINAL_ABI, KIND_BOOT_STREAM):
+        kind_name = 'spk' if member_kind == KIND_SPK_CPU_ORIGINAL_ABI else 'boot_stream'
         record.update({
             'supported': True,
-            'kind': 'spk',
+            'kind': kind_name,
             'abiPolicy': ABI_POLICY,
             'nativeSha256': digest,
             'nativeBytes': len(payload),
@@ -558,7 +591,7 @@ def process_entry(entry, raw: bytes, arc, result: dict,
             'notDecodedByHost': True,
             'originalAOTReaderRequired': True,
             'functionalPlaybackClaimed': False,
-            'spk': {
+            kind_name: {
                 'byteForByteInflated': True,
                 'strictDeclaredSize': True,
                 'gpuInstructionsDecodedByHost': False,
@@ -724,6 +757,11 @@ def process_archive(requested: str, source: Path, relative: str,
         return
     source_sha = sha256_hex(data)
     result['sourceArcIDSha256'] = source_sha
+    boot_arc = BOOT_STREAM_ARCS.get(relative) if ctx.boot_streams else None
+    if boot_arc and source_sha != boot_arc[0]:
+        result['reason'] = 'BOOT_STREAM_SOURCE_MISMATCH'
+        ctx.fail('boot_stream_source_mismatch', relativeArc=relative, sha256=source_sha)
+        return
     result['sourceSizeBytes'] = len(data)
     ctx.journal.event('archive_read', relativeArc=relative,
                       sourceArcIDSha256=source_sha, bytes=len(data))
@@ -809,7 +847,7 @@ def process_archive(requested: str, source: Path, relative: str,
                           unstagedSupportedEntries=len(unstaged),
                           stagedKinds=result['stagedKinds'])
         return
-    if count > 0 and not unsupported and not unstaged:
+    if count > 0 and not unsupported and not unstaged and not boot_arc:
         try:
             info = ctx.layout.write_once(relative, table)
         except (OutputError, OSError) as exc:
@@ -836,6 +874,8 @@ def process_archive(requested: str, source: Path, relative: str,
         result['status'] = ARC_NOTREADY
         if count == 0:
             result['reason'] = 'EMPTY_ARC'
+        elif boot_arc and not unsupported and not unstaged:
+            result['reason'] = 'VERBATIM_CONTAINER_ROUTE'
         elif unsupported:
             result['reason'] = 'MIXED_OR_UNSUPPORTED_ENTRIES'
         else:
@@ -958,13 +998,14 @@ def write_catalog(ctx: RunContext) -> dict:
             'GMD_CPU_ORIGINAL_ABI': KIND_GMD_CPU_ORIGINAL_ABI,
             'GFD_CPU_ORIGINAL_ABI': KIND_GFD_CPU_ORIGINAL_ABI,
             'GII_CPU_ORIGINAL_ABI': KIND_GII_CPU_ORIGINAL_ABI,
+            'BOOT_STREAM': KIND_BOOT_STREAM,
         },
         'kind': (None if len(kinds) > 1 else
                  (kinds[0] if kinds else KIND_LMT_CPU_ORIGINAL_ABI)),
         'kindMeaning': ('kind 1 LMT_CPU_ORIGINAL_ABI, kind 2 '
                         'SPK_CPU_ORIGINAL_ABI, kind 3 GUI_CPU_ORIGINAL_ABI, '
                         'kind 4 GMD_CPU_ORIGINAL_ABI, kind 5 '
-                        'GFD_CPU_ORIGINAL_ABI, kind 6 GII_CPU_ORIGINAL_ABI; '
+                        'GFD_CPU_ORIGINAL_ABI, kind 6 GII_CPU_ORIGINAL_ABI, kind 7 BOOT_STREAM; '
                         'None when mixed'),
         'rowFlags': 0,
         'sort': 'raw 80-byte original entry metadata, memcmp ascending',
@@ -1003,6 +1044,8 @@ def write_catalog(ctx: RunContext) -> dict:
             body += bytes.fromhex(group['sha256'])
             body += MRSC_ROW_TAIL.pack(group['bytes'], group['kind'], 0)
         try:
+            if ctx.boot_streams and boot_stream_rows_sha256(body) != BOOT_STREAM_ROWS_SHA256:
+                raise OutputError('incomplete or changed boot stream row set')
             written = ctx.layout.write_once('catalog.mrsc', bytes(body))
         except (OutputError, OSError) as exc:
             info['status'] = 'WRITE_FAILED'
@@ -1082,8 +1125,11 @@ def build_manifest(ctx: RunContext, catalog: dict) -> dict:
             'sourceModified': False,
         },
         'cpuPolicy': {
-            'supportedKind': 'LMT_SPK_GUI_GMD_GFD_GII_PER_ENTRY',
-            'supportedKinds': ['LMT', 'SPK', 'GUI', 'GMD', 'GFD', 'GII'],
+            'supportedKind': ('PINNED_BOOT_AND_CPU_PER_ENTRY' if ctx.boot_streams else
+                              'LMT_SPK_GUI_GMD_GFD_GII_PER_ENTRY'),
+            'supportedKinds': (['LMT', 'SPK', 'GUI', 'GMD', 'GFD', 'GII'] +
+                               (['BOOT_STREAM'] if ctx.boot_streams else [])),
+            'bootStreamRowsSha256': BOOT_STREAM_ROWS_SHA256 if ctx.boot_streams else None,
             'typeHashCandidates': {
                 'LMT': f'{LMT_TYPE_HASH:08x}',
                 'SPK': f'{SPK_TYPE_HASH:08x}',
@@ -1165,11 +1211,12 @@ def build_manifest(ctx: RunContext, catalog: dict) -> dict:
                 'GMD': GMD_MAX_BYTES,
                 'GFD': GFD_MAX_BYTES,
                 'GII': GII_MAX_BYTES,
+                **({'BOOT_STREAM': LMT_MAX_BYTES} if ctx.boot_streams else {}),
             },
             'memberOutput': 'members/<sha256ofpayload>.cpu, original bytes',
             'abiPolicy': ABI_POLICY,
             'rawUnknownCopy': False,
-            'gpuOrOtherTypeInflate': False,
+            'gpuOrOtherTypeInflate': ctx.boot_streams,
             'notDecodedByHost': True,
             'originalAOTReaderRequired': True,
             'trackSchemaDecodedByHost': False,
@@ -1282,7 +1329,8 @@ def validate_cli(args: argparse.Namespace) -> tuple[Path, Path, list[tuple]]:
     return input_root, out_abs, sources
 
 
-def run(input_root: Path, out_abs: Path, sources: list[tuple]) -> int:
+def run(input_root: Path, out_abs: Path, sources: list[tuple],
+        boot_streams: bool = False) -> int:
     try:
         os.makedirs(os.fspath(out_abs), mode=0o755, exist_ok=False)
     except OSError as exc:
@@ -1297,7 +1345,7 @@ def run(input_root: Path, out_abs: Path, sources: list[tuple]) -> int:
         return 1
     journal = Journal(out_root / 'events.ndjson')
     layout = OutputLayout(out_root, journal)
-    ctx = RunContext(input_root, out_root, layout, journal)
+    ctx = RunContext(input_root, out_root, layout, journal, boot_streams)
     try:
         ctx.journal.event('output_created', inputRoot=str(input_root),
                           outputRoot=str(out_root),
@@ -1391,6 +1439,8 @@ def main(argv: list[str] | None = None) -> int:
                              'repeat for multiple archives; no implicit tree scan')
     parser.add_argument('--out', required=True,
                         help='fresh output root; must not exist or be inside source')
+    parser.add_argument('--boot-streams', action='store_true',
+                        help='require and stage the pinned resident, resident_eng, title_eng and title streams')
     args = parser.parse_args(argv)
     try:
         input_root, out_abs, sources = validate_cli(args)
@@ -1398,7 +1448,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f'error: {exc}', file=_STDERR)
         return 2
     try:
-        return run(input_root, out_abs, sources)
+        return run(input_root, out_abs, sources, args.boot_streams)
     except Exception as exc:
         print(f'ERROR: {type(exc).__name__}: {exc}', file=_STDERR)
         return 1

@@ -66,4 +66,8 @@ void title_movie_capture_set_sink(TitleMovieCaptureSink sink, void *user);
 /* True only after all hooks were installed successfully. */
 bool title_movie_capture_installed(void);
 
+/* Round-3 bounded diagnostic (observation only): detour-entry counters and the bind
+ * flag.  No state change.  Called from title_gui_present's frame-loss dump. */
+void title_movie_capture_dump_stats(void);
+
 #endif /* MHGU_VITA_TITLE_MOVIE_CAPTURE_H */

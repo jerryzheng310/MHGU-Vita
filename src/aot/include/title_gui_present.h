@@ -175,7 +175,7 @@
 
 /* One original GUI frame's queue is bounded: more accepted 2D quads than this
  * degrade and drop the frame instead of drawing a partial frame. */
-#define TITLE_GUI_PRESENT_MAX_DRAWS 64u
+#define TITLE_GUI_PRESENT_MAX_DRAWS 128u
 /* The same frame's glyph cap, counted separately so a text-heavy frame can never
  * degrade the 2D queue, and vice versa. */
 #define TITLE_GUI_PRESENT_MAX_GLYPHS 64u
@@ -216,10 +216,19 @@ void title_gui_present_glyph_stats(uint32_t *queued, uint32_t *issued);
  * one function pointer and calls nothing. */
 void title_gui_present_set_frame_prepare(bool (*fn)(void));
 
+/* A staged 1080p GUI surface is drawable only after the same acquisition's
+ * final screen pass samples that exact live texture. sampled=0 is unresolved. */
+void title_gui_present_observe_composite(uint32_t queue_begin, uint32_t cmd_buffer,
+                                         const TitleGuiLiveState *state, uint64_t sampled);
+
 /* True when the current frame holds at least one accepted-but-not-yet-issued
  * draw (never true for a degraded frame, and never true for a frame the prepare
  * owner refused, because such a frame never opens). */
 bool title_gui_present_pending(void);
+
+/* After the original present, with the GPU idle and no frame lock held,
+ * retire a queue with zero drawable entries. Returns true if it closed. */
+bool title_gui_present_retire_empty(void);
 
 /* Requires an open frame and the caller's own title_frame_begin().  Emits the
  * queued draws through title_frame_draw_gui_2d on the enqueue thread and

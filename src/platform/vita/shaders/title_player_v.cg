@@ -1,0 +1,26 @@
+// Player MOD positions are signed normalized. The game uploads three
+// affine rows per joint and a row-vector world-to-clip matrix.
+void main(float3 in_pos : POSITION, float2 in_uv : TEXCOORD0,
+          float3 in_normal : NORMAL, float4 in_bone : TEXCOORD1,
+          float4 in_weight : TEXCOORD2,
+          uniform float4 palette[72], uniform float4 camera[4],
+          uniform float4 material, uniform float2 uvShift,
+          out float4 out_pos : POSITION, out float2 out_uv : TEXCOORD0,
+          out float4 light : TEXCOORD1)
+{
+    int4 i = int4(in_bone);
+    float4 x = palette[i.x] * in_weight.x + palette[i.y] * in_weight.y
+             + palette[i.z] * in_weight.z + palette[i.w] * in_weight.w;
+    float4 y = palette[i.x+1] * in_weight.x + palette[i.y+1] * in_weight.y
+             + palette[i.z+1] * in_weight.z + palette[i.w+1] * in_weight.w;
+    float4 z = palette[i.x+2] * in_weight.x + palette[i.y+2] * in_weight.y
+             + palette[i.z+2] * in_weight.z + palette[i.w+2] * in_weight.w;
+    float4 p = float4(in_pos, 1.0);
+    float4 clip = camera[0] * dot(p,x) + camera[1] * dot(p,y)
+                + camera[2] * dot(p,z) + camera[3];
+    out_pos = float4(clip.x, -clip.y, clip.z, clip.w);
+    float3 n = normalize(float3(dot(in_normal,x.xyz),dot(in_normal,y.xyz),dot(in_normal,z.xyz)));
+    float diffuse = saturate(dot(n, float3(-0.32,0.57,0.75)));
+    light = float4(material.xyz * (0.58 + 0.58 * diffuse),material.w);
+    out_uv = in_uv + uvShift;
+}

@@ -36,6 +36,13 @@
 #include "render_config.h"
 
 #include <psp2/display.h>
+#include <psp2/common_dialog.h>
+#include <psp2/kernel/processmgr.h>
+extern bool vita_keyboard_active(void);
+static struct {
+    uint64_t last, start, clear, draw, finish, wait;
+    unsigned frames, chars;
+} perf;
 #include <psp2/gxm.h>
 #include <psp2/kernel/clib.h>
 #include <psp2/kernel/sysmem.h>
@@ -60,7 +67,7 @@
 /* TF_GEO_BYTES is defined below, after the glyph staging areas it must cover. */
 #define TF_VERTICES 4u
 #define TF_INDICES 6u
-#define TF_GUI_INDICES 4u
+#define TF_GUI_INDICES (6u * TITLE_FRAME_MAX_DRAWS - 2u)
 #define TF_GEO_VERTEX_BYTES (TITLE_FRAME_MAX_DRAWS * TF_VERTICES * TITLE_FRAME_VERTEX_STRIDE)
 #define TF_GEO_INDEX_OFFSET TF_GEO_VERTEX_BYTES
 /* Two immutable u16 index sequences at the start of the index area: RGBA/YUV
@@ -87,12 +94,16 @@
  * A glyph draw therefore binds the pool base once and passes ramp + used as its
  * index pointer, so the index values it reads are exactly its own vertex
  * numbers; no draw ever rewrites another draw's vertex or an index. */
-#define TF_GEO_GLYPH_VERTEX_OFFSET 0x10000u
+/* Align glyph staging after the actual strip and index capacity. The
+ * resulting geometry block still comes from ordinary Vita USER memory. */
+#define TF_GEO_GLYPH_VERTEX_OFFSET ((TF_GEO_NEED + 4095u) & ~4095u)
 #define TF_GEO_GLYPH_VERTEX_BYTES \
     (TITLE_FRAME_GLYPH_MAX_VERTICES * TITLE_FRAME_GLYPH_VERTEX_STRIDE)
 #define TF_GEO_GLYPH_INDEX_OFFSET \
     (TF_GEO_GLYPH_VERTEX_OFFSET + TF_GEO_GLYPH_VERTEX_BYTES)
 #define TF_GEO_GLYPH_INDEX_BYTES (TITLE_FRAME_GLYPH_MAX_VERTICES * 2u)
+#define TF_CLEAR_OFFSET ((TF_GEO_NEED + 63u) & ~63u)
+_Static_assert(TF_CLEAR_OFFSET + 8u*8u*4u <= TF_GEO_GLYPH_VERTEX_OFFSET, "clear texture in index padding");
 #define TF_GEO_BYTES (TF_GEO_GLYPH_INDEX_OFFSET + TF_GEO_GLYPH_INDEX_BYTES)
 /* Exact offline glyph GXP blocks and logical sizes (the u32 at +8, which is what
  * sceGxmProgramGetSize returns).  Evidence: the two identical builds in
@@ -117,7 +128,7 @@
 
 
 typedef char TfVertexSizeCheck[(sizeof(TitleFrameVertex) == TITLE_FRAME_VERTEX_STRIDE) ? 1 : -1];
-typedef char TfGeoSizeCheck[(TF_GEO_NEED <= TF_GEO_BYTES) ? 1 : -1];
+typedef char TfGeoSizeCheck[(TF_GEO_NEED <= TF_GEO_GLYPH_VERTEX_OFFSET) ? 1 : -1];
 typedef char TfGeoIndexAlignCheck[
     ((TF_GEO_INDEX_RGBA_OFFSET % 4u) == 0u &&
      (TF_GEO_INDEX_GUI_OFFSET % 4u) == 0u) ? 1 : -1];
@@ -235,7 +246,9 @@ typedef struct TfState {
     /* Expanded glyph vertices already staged in this frame; reset by begin. */
     unsigned int glyph_used;
 
+    SceGxmTexture black;
     TfBlock color[2];
+    SceGxmSyncObject *sync[2];
     TfBlock depth;
     TfBlock host;
     TfBlock ubuf;
@@ -508,7 +521,8 @@ static void tf_apply_clip(const TitleFrameClip *clip)
     /* The SDK header documents INSIDE as "clip tiles outside the region".
      * GXM's xMax/yMax are inclusive (the default-region helper maps xMax to the
      * last pixel), so the caller's exclusive x1/y1 become x1-1/y1-1 here. */
-    sceGxmSetRegionClip(s_tf.ctx, SCE_GXM_REGION_CLIP_INSIDE,
+    bool full=!clip->x0 && !clip->y0 && clip->x1==TF_W && clip->y1==TF_H;
+    sceGxmSetRegionClip(s_tf.ctx, full ? SCE_GXM_REGION_CLIP_NONE : SCE_GXM_REGION_CLIP_INSIDE,
                         clip->x0, clip->y0, clip->x1 - 1u, clip->y1 - 1u);
     s_tf.clip = *clip;
     s_tf.clip_valid = true;
@@ -777,15 +791,17 @@ static void tf_init_geometry_indices(void)
      * every draw uses one of these two fixed bases, so an RGBA/YUV draw after
      * a GUI draw (or the reverse) cannot inherit a mutated prefix. */
     static const unsigned short rgba_indices[TF_INDICES] = {0u, 1u, 2u, 0u, 2u, 3u};
-    static const unsigned short gui_indices[TF_GUI_INDICES] = {0u, 1u, 2u, 3u};
     unsigned char *base = (unsigned char *)s_tf.geo.base;
     unsigned short *ramp = (unsigned short *)(base + TF_GEO_GLYPH_INDEX_OFFSET);
     unsigned int i;
 
     sceClibMemcpy(base + TF_GEO_INDEX_RGBA_OFFSET, rgba_indices,
                   (SceSize)sizeof rgba_indices);
-    sceClibMemcpy(base + TF_GEO_INDEX_GUI_OFFSET, gui_indices,
-                  (SceSize)sizeof gui_indices);
+    unsigned short *gui = (unsigned short *)(base + TF_GEO_INDEX_GUI_OFFSET);
+    for (i = 0; i < TF_GUI_INDICES; i++) {
+        unsigned int lane = i % 6u;
+        gui[i] = (unsigned short)((i / 6u) * 4u + (lane < 4u ? lane : lane - 1u));
+    }
     /* The glyph ramp is the third immutable sequence: ramp[i] == i.  A glyph draw binds the
      * vertex pool base and passes ramp + used, so the values it reads are exactly its own
      * expanded vertex numbers; nothing at draw time writes an index. */
@@ -1147,6 +1163,10 @@ TitleFrameResult title_frame_init(const TitleFrameConfig *config)
         return tf_make(TITLE_FRAME_GXM, rc);
     }
     tf_init_geometry_indices();
+    void *black=(unsigned char *)s_tf.geo.base+TF_CLEAR_OFFSET;
+    sceClibMemset(black,0,8u*8u*4u);
+    rc=sceGxmTextureInitLinear(&s_tf.black,black,SCE_GXM_TEXTURE_FORMAT_A8B8G8R8,8,8,1);
+    if (rc) return tf_make(TITLE_FRAME_GXM,rc);
 
     if (tf_block_alloc(&s_tf.ubuf, "tf_ubuf", (SceSize)TF_UBUF_BYTES,
                        SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, &rc) != 0) {
@@ -1219,6 +1239,11 @@ TitleFrameResult title_frame_init(const TitleFrameConfig *config)
         tf_detailf("create render target rc=0x%08x ptr=%d", (unsigned)rc,
                    s_tf.rt != NULL);
         return tf_make(rc != 0 ? TITLE_FRAME_GXM : TITLE_FRAME_LOCAL, rc);
+    }
+
+    for (unsigned i=0;i<2;i++) {
+        rc=sceGxmSyncObjectCreate(&s_tf.sync[i]);
+        if (rc) return tf_make(TITLE_FRAME_GXM,rc);
     }
 
     /* 3. Patcher with private blocks.  The context ring is not re-created or
@@ -1736,6 +1761,8 @@ TitleFrameResult title_frame_enable_glyph(const SceGxmProgram *vs,
     return tf_make(TITLE_FRAME_OK, 0);
 }
 
+#include "title_player.inc"
+
 TitleFrameResult title_frame_begin(void)
 {
     SceDisplayFrameBuf current;
@@ -1783,9 +1810,8 @@ TitleFrameResult title_frame_begin(void)
     }
 
     back = s_tf.front_valid ? (s_tf.front ^ 1u) : 0u;
-    /* The previous end, if any, already finished the GPU before this clear. */
-    sceClibMemset(s_tf.color[back].base, 0, TF_COLOR_BYTES);
-    rc = sceGxmBeginScene(s_tf.ctx, 0u, s_tf.rt, NULL, NULL, NULL,
+    perf.start=sceKernelGetProcessTimeWide();
+    rc = sceGxmBeginScene(s_tf.ctx, 0u, s_tf.rt, NULL, NULL, vita_keyboard_active() ? s_tf.sync[back] : NULL,
                           &s_tf.color_surface[back], &s_tf.depth_surface);
     if (rc != 0) {
         s_tf.phase = TF_PHASE_FAILED;
@@ -1805,7 +1831,30 @@ TitleFrameResult title_frame_begin(void)
     sceGxmSetFrontDepthWriteEnable(s_tf.ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
     sceGxmSetBackDepthWriteEnable(s_tf.ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
     sceGxmSetViewport(s_tf.ctx, 480.0f, 480.0f, 272.0f, 272.0f, 0.5f, 0.5f);
-    return tf_make(TITLE_FRAME_OK, 0);
+    /* Use the existing native opaque program to clear the back buffer.
+     * Do not touch the displayed CDRAM allocation from the CPU. */
+    static const TitleFrameVertex clear[4]={
+        {{-1,-1,0,1},{0,0},{1,1,1,1}}, {{1,-1,0,1},{1,0},{1,1,1,1}},
+        {{1,1,0,1},{1,1},{1,1,1,1}}, {{-1,1,0,1},{0,1},{1,1,1,1}}
+    };
+    TitleFrameResult result=title_frame_draw_rgba(clear,&s_tf.black,TITLE_FRAME_BLEND_OPAQUE,NULL);
+    perf.clear+=sceKernelGetProcessTimeWide()-perf.start;
+    return result;
+}
+
+static inline void tf_clear_uniform(void *ptr, unsigned bytes)
+{
+    unsigned char *dst = ptr;
+    while (bytes >= 32u) {
+        __builtin_memset_inline(dst,0,32);
+        dst += 32;
+        bytes -= 32;
+    }
+    if (bytes & 16u) { __builtin_memset_inline(dst,0,16); dst+=16; }
+    if (bytes & 8u) { __builtin_memset_inline(dst,0,8); dst+=8; }
+    if (bytes & 4u) { __builtin_memset_inline(dst,0,4); dst+=4; }
+    if (bytes & 2u) { __builtin_memset_inline(dst,0,2); dst+=2; }
+    if (bytes & 1u) *dst=0;
 }
 
 static TitleFrameResult tf_draw(const TitleFrameVertex vertices[4],
@@ -1899,7 +1948,7 @@ static TitleFrameResult tf_draw(const TitleFrameVertex vertices[4],
             return tf_abort_scene(TITLE_FRAME_LOCAL, 0,
                                   "reserve yuv uniform rc=0 buffer=NULL (local refusal)");
         }
-        sceClibMemset(uniform, 0, s_tf.yuv_default_bytes);
+        tf_clear_uniform(uniform, s_tf.yuv_default_bytes);
         rc = sceGxmSetUniformDataF(uniform, s_tf.yuv_row[0], 0u, 4u, yuv_to_rgb[0]);
         if (rc == 0) {
             rc = sceGxmSetUniformDataF(uniform, s_tf.yuv_row[1], 0u, 4u, yuv_to_rgb[1]);
@@ -1913,7 +1962,7 @@ static TitleFrameResult tf_draw(const TitleFrameVertex vertices[4],
         }
     }
 
-    sceClibMemcpy((unsigned char *)s_tf.geo.base + draw * (TF_VERTICES * TITLE_FRAME_VERTEX_STRIDE),
+    memcpy((unsigned char *)s_tf.geo.base + draw * (TF_VERTICES * TITLE_FRAME_VERTEX_STRIDE),
                   vertices, TF_VERTICES * TITLE_FRAME_VERTEX_STRIDE);
     stream = (const void *)((const unsigned char *)s_tf.geo.base +
                             draw * (TF_VERTICES * TITLE_FRAME_VERTEX_STRIDE));
@@ -1971,7 +2020,7 @@ TitleFrameResult title_frame_draw_yuv(const TitleFrameVertex vertices[4],
     return tf_draw(vertices, y_plane, uv_plane, yuv_to_rgb, true, blend, clip);
 }
 
-TitleFrameResult title_frame_draw_gui_2d(const TitleFrameGui2DVertex vertices[4],
+static TitleFrameResult tf_gui_run(const TitleFrameGui2DVertex *vertices, unsigned int quads,
                                          const SceGxmTexture *texture,
                                          const TitleFrameGui2DUniforms *uniforms,
                                          TitleFrameBlend blend,
@@ -2011,7 +2060,7 @@ TitleFrameResult title_frame_draw_gui_2d(const TitleFrameGui2DVertex vertices[4]
         return tf_abort_scene(TITLE_FRAME_INVALID, 0,
                               "GUI draw primitive=%d (only STRIP/FAN)", (int)primitive);
     }
-    if (s_tf.draw_count >= TITLE_FRAME_MAX_DRAWS) {
+    if (!quads || quads > TITLE_FRAME_MAX_DRAWS - s_tf.draw_count) {
         return tf_abort_scene(TITLE_FRAME_FULL, 0, "GUI draw limit %u reached",
                               (unsigned)TITLE_FRAME_MAX_DRAWS);
     }
@@ -2031,7 +2080,8 @@ TitleFrameResult title_frame_draw_gui_2d(const TitleFrameGui2DVertex vertices[4]
         }
         use_clip = clip;
     }
-    if (!tf_gui_vertices_finite(vertices)) {
+    for (unsigned int i = 0; i < quads; i++) {
+        if (tf_gui_vertices_finite(vertices + i * 4u)) continue;
         return tf_abort_scene(TITLE_FRAME_INVALID, 0,
                               "GUI vertex contains NaN or infinity");
     }
@@ -2086,8 +2136,8 @@ TitleFrameResult title_frame_draw_gui_2d(const TitleFrameGui2DVertex vertices[4]
                               "GUI reserve fragment uniform rc=0 buffer=NULL (local refusal)");
     }
 
-    sceClibMemset(vuniform, 0, s_tf.gui_vs_default_bytes);
-    sceClibMemset(funiform, 0, s_tf.gui_fs_default_bytes);
+    tf_clear_uniform(vuniform, s_tf.gui_vs_default_bytes);
+    tf_clear_uniform(funiform, s_tf.gui_fs_default_bytes);
     uv_mode_value = (float)uniforms->uv_mode;
     rc = sceGxmSetUniformDataF(vuniform, s_tf.gui_matrix, 0u, 16u, uniforms->matrix);
     if (rc == 0) {
@@ -2116,12 +2166,15 @@ TitleFrameResult title_frame_draw_gui_2d(const TitleFrameGui2DVertex vertices[4]
                               (unsigned)rc);
     }
 
-    /* Same unique 160-byte per-draw slot as the RGBA/YUV path; the GUI data is
-     * only 4 * 36 = 144 bytes, so no other draw's slot is touched.  Indices
-     * come from the shared immutable GUI base, never from this slot. */
-    sceClibMemcpy((unsigned char *)s_tf.geo.base +
-                      draw * (TF_VERTICES * TITLE_FRAME_VERTEX_STRIDE),
-                  vertices, (SceSize)TF_GUI_VERTEX_BYTES);
+    /* Reserve quads consecutive 160-byte slots. The GXM stream itself
+     * is tightly packed at 144 bytes per quad, with no gaps. */
+    unsigned char *dst = (unsigned char *)s_tf.geo.base +
+                         draw * (TF_VERTICES * TITLE_FRAME_VERTEX_STRIDE);
+    /* Keep writes to the mapped stream in guest ARM code. A variable-size
+     * libc copy can cross protected GXM pages inside the host HLE. */
+    for (unsigned i=0; i<quads; ++i)
+        __builtin_memcpy_inline(dst + i * TF_GUI_VERTEX_BYTES,
+                                vertices + i * 4u, TF_GUI_VERTEX_BYTES);
     stream = (const void *)((const unsigned char *)s_tf.geo.base +
                             draw * (TF_VERTICES * TITLE_FRAME_VERTEX_STRIDE));
     indices = (const void *)((const unsigned char *)s_tf.geo.base +
@@ -2141,17 +2194,35 @@ TitleFrameResult title_frame_draw_gui_2d(const TitleFrameGui2DVertex vertices[4]
                         ? SCE_GXM_PRIMITIVE_TRIANGLE_FAN
                         : SCE_GXM_PRIMITIVE_TRIANGLE_STRIP;
     rc = sceGxmDraw(s_tf.ctx, gxm_primitive, SCE_GXM_INDEX_FORMAT_U16, indices,
-                    TF_GUI_INDICES);
+                    6u * quads - 2u);
     if (rc != 0) {
         return tf_abort_scene(TITLE_FRAME_GXM, rc, "GUI draw rc=0x%08x draw=%u",
                               (unsigned)rc, draw);
     }
-    s_tf.draw_count++;
+    s_tf.draw_count += quads;
     /* title_frame_begin binds s_tf.vp once.  A GUI draw replaced it, so restore
      * it for the unchanged RGBA/YUV tf_draw path.  This bind is void in the
      * SDK and is not treated as an rc. */
     sceGxmSetVertexProgram(s_tf.ctx, s_tf.vp);
     return tf_make(TITLE_FRAME_OK, 0);
+}
+
+TitleFrameResult title_frame_draw_gui_2d(const TitleFrameGui2DVertex vertices[4],
+                                         const SceGxmTexture *texture,
+                                         const TitleFrameGui2DUniforms *uniforms,
+                                         TitleFrameBlend blend,
+                                         TitleFrameGui2DPrimitive primitive,
+                                         const TitleFrameClip *clip)
+{
+    return tf_gui_run(vertices, 1u, texture, uniforms, blend, primitive, clip);
+}
+
+TitleFrameResult title_frame_draw_gui_strip(const TitleFrameGui2DVertex *vertices,
+                                            unsigned int quads, const SceGxmTexture *texture,
+                                            const TitleFrameGui2DUniforms *uniforms,
+                                            TitleFrameBlend blend)
+{
+    return tf_gui_run(vertices, quads, texture, uniforms, blend, TITLE_FRAME_GUI_STRIP, NULL);
 }
 
 /* The glyph staging base and its immutable ramp, both inside the one mapped geometry block. */
@@ -2304,7 +2375,7 @@ TitleFrameResult title_frame_draw_glyph(const TitleFrameGlyphDraw *draw,
          * not read, so the IA sees the original vertex bytes. */
         for (k = 0u; k < TF_GLYPH_QUAD_VERTICES; k++) {
             src = draw->vertices + segment[tri[k]] * TITLE_FRAME_GLYPH_VERTEX_STRIDE;
-            sceClibMemcpy(dst + k * TITLE_FRAME_GLYPH_VERTEX_STRIDE, src,
+            memcpy(dst + k * TITLE_FRAME_GLYPH_VERTEX_STRIDE, src,
                           (SceSize)TITLE_FRAME_GLYPH_VERTEX_STRIDE);
         }
         dst += TF_GLYPH_QUAD_VERTICES * TITLE_FRAME_GLYPH_VERTEX_STRIDE;
@@ -2355,8 +2426,8 @@ TitleFrameResult title_frame_draw_glyph(const TitleFrameGlyphDraw *draw,
                               "glyph reserve fragment uniform rc=0 buffer=NULL (local refusal)");
     }
 
-    sceClibMemset(vuniform, 0, s_tf.glyph_vs_default_bytes);
-    sceClibMemset(funiform, 0, s_tf.glyph_fs_default_bytes);
+    tf_clear_uniform(vuniform, s_tf.glyph_vs_default_bytes);
+    tf_clear_uniform(funiform, s_tf.glyph_fs_default_bytes);
     rc = sceGxmSetUniformDataF(vuniform, s_tf.glyph_particle, 0u,
                                TITLE_FRAME_GLYPH_PARTICLE_BYTES / 4u,
                                (const float *)draw->particle_cb);
@@ -2420,12 +2491,18 @@ TitleFrameResult title_frame_end(void)
         tf_detailf("end while phase=%d", (int)s_tf.phase);
         return tf_make(TITLE_FRAME_STATE, 0);
     }
-    if (s_tf.draw_count == 0u) {
+    if (s_tf.draw_count <= 1u) {
         /* No caller draw reached the GPU.  Abort the scene before any
          * EndScene/Finish/present so an empty frame is never published. */
         return tf_abort_scene(TITLE_FRAME_INVALID, 0,
                               "end with zero draws; scene aborted before publication");
     }
+
+    rc = pm_end_frame();
+    uint64_t submitted=sceKernelGetProcessTimeWide();
+    perf.draw+=submitted-perf.start;
+    if (rc != 0)
+        return tf_abort_scene(TITLE_FRAME_GXM, rc, "player draw rc=0x%08x", (unsigned)rc);
 
     rc = sceGxmEndScene(s_tf.ctx, NULL, NULL);
     if (rc != 0) {
@@ -2437,6 +2514,21 @@ TitleFrameResult title_frame_end(void)
     /* sceGxmFinish is void; no rc is fabricated for it. */
     sceGxmFinish(s_tf.ctx);
     draw = s_tf.back;
+    uint64_t finished=sceKernelGetProcessTimeWide();
+    perf.finish+=finished-submitted;
+    if (vita_keyboard_active()) {
+        SceCommonDialogUpdateParam p={0};
+        p.renderTarget.colorSurfaceData=s_tf.color[draw].base;
+        p.renderTarget.colorFormat=SCE_GXM_COLOR_FORMAT_A8B8G8R8;
+        p.renderTarget.surfaceType=SCE_GXM_COLOR_SURFACE_LINEAR;
+        p.renderTarget.width=p.renderTarget.strideInPixels=TF_W;
+        p.renderTarget.height=TF_H;
+        p.displaySyncObject=s_tf.sync[draw];
+        rc=sceCommonDialogUpdate(&p);
+        if (!rc) rc=sceGxmDisplayQueueAddEntry(s_tf.sync[draw^1],s_tf.sync[draw],&s_tf.color[draw].base);
+        if (!rc) rc=sceGxmDisplayQueueFinish();
+        if (rc) return tf_make(TITLE_FRAME_GXM,rc);
+    }
 
     rc = tf_get_current(&current);
     if (rc != 0) {
@@ -2523,6 +2615,17 @@ TitleFrameResult title_frame_end(void)
         }
     }
 
+    uint64_t now=sceKernelGetProcessTimeWide();
+    perf.wait+=now-finished;
+    if (!perf.frames) perf.last=perf.start;
+    if (++perf.frames==128) {
+        char line[160];
+        sceClibSnprintf(line,sizeof line,"[frame] 128 in %u ms player=%u us clear=%u submit=%u finish=%u display=%u\n",
+            (unsigned)((now-perf.last)/1000),perf.chars,(unsigned)(perf.clear/128),
+            (unsigned)((perf.draw-perf.clear)/128),(unsigned)(perf.finish/128),(unsigned)(perf.wait/128));
+        mhgu_aot_log_line(line);
+        memset(&perf,0,sizeof perf);
+    }
     s_tf.front = draw;
     s_tf.front_valid = true;
     s_tf.back = draw ^ 1u;
@@ -2793,6 +2896,10 @@ TitleFrameResult title_frame_shutdown(void)
         }
     }
 
+    if (!pm_cleanup(&first_error)) {
+        retain_patcher = true;
+        if (!first_error) first_error = -1;
+    }
     if (!tf_gui_release_all(&first_error)) {
         retain_patcher = true;
     }
@@ -2851,6 +2958,11 @@ TitleFrameResult title_frame_shutdown(void)
         }
     }
 
+    for (unsigned i=0;i<2;i++) if (s_tf.sync[i]) {
+        rc=sceGxmSyncObjectDestroy(s_tf.sync[i]);
+        if (!rc) s_tf.sync[i]=NULL;
+        else if (!first_error) first_error=rc;
+    }
     if (s_tf.rt != NULL) {
         rc = sceGxmDestroyRenderTarget(s_tf.rt);
         if (rc != 0) {

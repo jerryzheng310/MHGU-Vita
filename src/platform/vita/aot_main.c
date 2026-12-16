@@ -494,11 +494,6 @@ int main(void)
     rt_log_set_sink(aot_runtime_log_sink);  // guest LOG/FATAL now reach aot.log, not just the TTY
 #endif
     trace_begin_session();  // before rt_boot_start: no guest thread appends to a stale trace.log
-    /* TEMPORARY boot-stall stop-point diagnostic -- remove once the stall is named.  The v245 boot
-     * black-screens with no crash and its trace ends on the budget cliff, not on the real stop point.
-     * Forcing the fnprof counting mode makes its every-5-s top-20 report name the guest function the
-     * main thread spins in.  Diagnostic only: no game, HLE, NVN or kernel behaviour changes. */
-    fnprof_force_counting();
     /* Production entry: the original AOT owns the boot flow and every screen.  This supervisor
      * calls rt_boot_start directly -- no host-timed flow screen, opening CG or offline menu and
      * no boot_guest.flag gate; a missing guest NSO is a real rt_boot_start failure, not a

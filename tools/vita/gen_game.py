@@ -152,7 +152,7 @@ AOT_HEADERS = ('runtime/cpu.h', 'runtime/vfp.h', 'runtime/neon_rt.h', 'runtime/g
 # CG or offline menu, so gxm_menu.c, native_cg.c, avc_probe_video.c and avc_probe_audio.c are not
 # part of this archive (nor NATIVE_STRICT/RUNTIME_HEADERS below).  Their sources and standalone
 # probe tools are untouched; gxm_scene/res_screen diagnostics and the shared movie/audio HLE stay.
-NATIVE_SRCS = ('src/platform/vita/aot_memory.c', 'src/platform/vita/native_mutex.c',
+NATIVE_SRCS = ('references/tools/hactool/lz4.c', 'src/platform/vita/aot_memory.c', 'src/platform/vita/native_mutex.c',
                'src/platform/vita/native_gxm.c',
                'src/platform/vita/resource_check.c',
                'src/platform/vita/res_screen.c',
@@ -269,12 +269,28 @@ NATIVE_PREINCLUDE = ('-include', 'bits/posix_opt.h')
 NATIVE_DEFINES = ('-D_POSIX_C_SOURCE=200809L',)
 
 
+# Match the per-unit production flags used by v320. Generated guest C
+# retains GEN_CFLAGS, including -O1. Later options override the default.
+TITLE_O3 = frozenset("""
+    aot_memory native_aac title_frame native_cpu_store loader dispatch time fs
+    libc input title_movie_capture title_movie_present nvn am native_resources
+    title_gui_capture title_gui_present lz4
+""".split())
+
+
 def native_extra_flags(rel_src: str) -> list[str]:
     """The exact extra flags one native TU is compiled with: the strict tuple where it is declared, plus
     the real SDK pre-include every native source needs.  The archive manifest records this same call."""
     flags: list[str] = list(NATIVE_CFLAGS) if rel_src in NATIVE_STRICT else []
+    stem = os.path.splitext(os.path.basename(rel_src))[0]
+    if stem in TITLE_O3:
+        flags.append('-O3')
+    if stem == 'aot_memory':
+        flags.append('-munaligned-access')
+    if stem == 'lz4':
+        flags.append('-femulated-tls')
     return flags + list(NATIVE_DEFINES) + list(NATIVE_PREINCLUDE)
-RUNTIME_HEADERS = ('src/aot/include/rt.h', 'src/aot/include/kernel.h', 'src/aot/include/platform.h',
+RUNTIME_HEADERS = ('references/tools/hactool/lz4.h', 'src/aot/include/rt.h', 'src/aot/include/kernel.h', 'src/aot/include/platform.h',
                    'src/aot/include/os_mem.h',
                    'src/aot/include/hle.h', 'src/aot/include/ipc.h',
                    'src/aot/include/trace.h',
@@ -287,6 +303,9 @@ RUNTIME_HEADERS = ('src/aot/include/rt.h', 'src/aot/include/kernel.h', 'src/aot/
                    'src/platform/vita/movie_video.h',
                    'src/platform/vita/movie_catalog.h',
                    'src/platform/vita/title_frame.h',
+                   'src/platform/vita/title_player.h',
+                   'src/platform/vita/title_player.inc',
+                   'src/platform/vita/title_player_gxp.h',
                    'src/platform/vita/title_frame_gxp.h',
                    'src/platform/vita/title_gui_2d_gxp.h',
                    'src/platform/vita/title_glyph_gxp.h',
@@ -330,7 +349,7 @@ LINK_FORCE_PTHREAD = ('pthread_cancel', 'pthread_getspecific', 'pthread_key_crea
 LINK_EXPLICIT_STUBS = ('libSceSysmem_stub.a', 'libSceLibKernel_stub.a', 'libSceGxm_stub.a',
                        'libSceKernelThreadMgr_stub.a', 'libSceIofilemgr_stub.a',
                        'libSceRtc_stub.a', 'libSceAppUtil_stub.a', 'libSceCtrl_stub.a',
-                       'libSceVideodec_stub.a',
+                       'libSceVideodec_stub.a', 'libSceCommonDialog_stub.a',
                        'libSceDisplay_stub.a', 'libSceAudiodec_stub.a', 'libSceAudio_stub.a')
 LINK_AUTO_STUBS = ('libSceRtc_stub.a', 'libSceSysmem_stub.a', 'libSceKernelThreadMgr_stub.a',
                    'libSceKernelModulemgr_stub.a', 'libSceIofilemgr_stub.a',
@@ -635,6 +654,34 @@ def resolve_cc(spec: str) -> str:
     return cc
 
 
+TITLE_UNITS = {
+    'main_165.c': 'limit_video_queue.py',
+    'main_219.c': 'pin_vertex_reads.py',
+    'main_221.c': 'limit_video_queue.py',
+    'main_302.c': 'limit_video_queue.py',
+}
+
+
+def title_sources(gen_dir: str, archive_dir: str, *, prepare: bool) -> dict:
+    """Preserve generator output. Bind each replacement to input, tool and result."""
+    dest = os.path.join(archive_dir, 'title-units')
+    if prepare:
+        os.mkdir(dest)
+    records = {}
+    for name, tool in TITLE_UNITS.items():
+        src = os.path.join(gen_dir, 'main', name)
+        script = os.path.join(repo_root(), 'tools', 'vita', tool)
+        path = os.path.join(dest, name)
+        if prepare and run([sys.executable, '-B', script, src, path], repo_root(),
+                           os.path.join(dest, 'prepare.log')):
+            die(EXIT_FAILED, f'{name}: title preparation failed, see {dest}/prepare.log')
+        for item in (src, script, path):
+            need_file(item, 'title specialization')
+        records[name] = dict(source=sha256_file(src), tool=sha256_file(script),
+                             result=sha256_file(path), path=rel(path))
+    return records
+
+
 def stage_archive(a: argparse.Namespace) -> None:
     ref, gen_dir, vitasdk = ap(a.reference), ap(a.generated), ap(a.vitasdk)
     cc = resolve_cc(a.cc)
@@ -704,8 +751,11 @@ def stage_archive(a: argparse.Namespace) -> None:
     # One list for every translation unit of the archive, in archive order: the generated chunks, the
     # upstream entry, and the real native bridge, platform, kernel and dispatch C.
     units: list[tuple[str, str, list[str], list[str]]] = []  # (source, object, defines, extra flags)
+    replacements = title_sources(gen_dir, out, prepare=True)
     for module, fn in sources:
-        units.append((os.path.join(gen_dir, module, fn), os.path.join(out, 'obj', module, fn[:-2] + '.o'), [], []))
+        src = (ap(replacements[fn]['path']) if module == 'main' and fn in replacements
+               else os.path.join(gen_dir, module, fn))
+        units.append((src, os.path.join(out, 'obj', module, fn[:-2] + '.o'), [], []))
     units.append((entry, os.path.join(out, 'obj', 'gamelib_entry.o'), [f'-DGAMELIB_ID="{gid}"'], []))
     for rel_src in NATIVE_SRCS:  # strict native C; the static binder gets the same gid as the entry
         extra: list[str] = native_extra_flags(rel_src)  # strict flags where declared + the SDK pre-include
@@ -856,6 +906,7 @@ def stage_archive(a: argparse.Namespace) -> None:
                               'ipc.c': 1, 'time.c': 1, 'fs.c': 1, 'etc1_store.c': 1, 'libc.c': 1,
                               'abort.c': 1, 'input.c': 1, 'audio.c': 1, 'audio_renderer.c': 1, 'movie.c': 1, 'lm.c': 1, 'am.c': 1, 'misc.c': 1, 'trace.c': 1,
                               'native_cpu_store.c': 1, 'sha256.c': 1, 'native_resources.c': 1},
+        'title_units': replacements,
         'native_sources': list(NATIVE_SRCS),
         'native_source_sha256': {rel_src: sha256_file(native_path(rel_src)) for rel_src in NATIVE_SRCS},
         'native_strict_sources': list(NATIVE_STRICT),
@@ -1174,7 +1225,11 @@ def stage_link(a: argparse.Namespace) -> None:
         sources += [(name, f) for f in cs]
     entry = os.path.join(ref, 'tools', 'gamelib_entry.c')
     need_file(entry, 'upstream game library entry')
-    expected = [rel(os.path.join(gen_dir, module, fn)) for module, fn in sources]
+    replacements = title_sources(gen_dir, archive_dir, prepare=False)
+    if am.get('title_units') != replacements:
+        die(EXIT_REFUSED, f'{manifest}: title specializations changed since archive')
+    expected = [replacements[fn]['path'] if module == 'main' and fn in replacements
+                else rel(os.path.join(gen_dir, module, fn)) for module, fn in sources]
     expected.append(rel(entry))
     expected += [rel(native_path(rel_src)) for rel_src in NATIVE_SRCS]
     recs = am.get('compile')

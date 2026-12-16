@@ -12,7 +12,8 @@
  *     +112..119 nativeBytes u64 little-endian
  *     +120..123 kind u32 = 1 (LMT_ORIGINAL_CPU_ABI), 2 (SPK_ORIGINAL_CPU_ABI),
  *              3 (GUI_ORIGINAL_CPU_ABI), 4 (GMD_ORIGINAL_CPU_ABI),
- *              5 (GFD_ORIGINAL_CPU_ABI) or 6 (GII_ORIGINAL_CPU_ABI)
+ *              5 (GFD_ORIGINAL_CPU_ABI), 6 (GII_ORIGINAL_CPU_ABI),
+ *              7 (BOOT_STREAM, pinned set of original loader inputs)
  *     +124..127 row flags u32 = 0
  *   Rows are strictly ascending and unique by raw 80-byte memcmp, and every
  *   kind keeps this MRSC v1 128-byte record and the exact 80-byte original ARC
@@ -20,6 +21,8 @@
  *   typeHash 0x76820d81 and 1..16 MiB; kind 2 requires typeHash 0x02358e1a and
  *   1..64 MiB; kinds 3/4 require typeHash 0x22948394/0x242bb29a and 1..16 MiB;
  *   kinds 5/6 require typeHash 0x2d462600/0x07f768af and 1..1 MiB each.
+ *   Kind 7 requires 1..16 MiB and the SHA-256 of the full ordered subset
+ *   of kind 7 rows, including all keys, sizes and content hashes.
  *   Every kind requires row flags 0 and
  *   (sizeFlags & 0x1fffffff) == nativeBytes. Catalog flags 1 is
  *   STAGED CPU data for individual files only: it never means an active index,
@@ -75,6 +78,7 @@
 #define NATIVE_CPU_STORE_KIND_GMD 4u
 #define NATIVE_CPU_STORE_KIND_GFD 5u
 #define NATIVE_CPU_STORE_KIND_GII 6u
+#define NATIVE_CPU_STORE_KIND_BOOT_STREAM 7u
 
 _Static_assert(NATIVE_CPU_STORE_MAX_MEMBER_BYTES == 16u * 1024u * 1024u,
                "small native member cap (LMT/GUI/GMD) must stay 16 MiB");
@@ -154,6 +158,10 @@ NativeCpuStoreStatus native_cpu_store_get_info(NativeCpuStore *store,
 NativeCpuStoreStatus native_cpu_store_read_chunk(NativeCpuStore *store, void *dst,
                                                  uint32_t capacity,
                                                  uint32_t *out_bytes);
+
+/* Reuse only an entire SHA-verified member held in this handle's private
+ * buffer. Returns false without changing any state if unavailable. */
+bool native_cpu_store_rewind_verified_window(NativeCpuStore *store);
 
 NativeCpuStoreStatus native_cpu_store_close(NativeCpuStore **store);
 

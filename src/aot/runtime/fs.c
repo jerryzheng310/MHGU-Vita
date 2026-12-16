@@ -235,6 +235,11 @@ static bool read_guest_path(IpcReq *req, int i, char *out, size_t n) {
 }
 static bool guest_path_arg(IpcReq *req, int i, char *out, size_t n) {
     if (n == 0 || !read_guest_path(req, i, out, n)) return false;
+    /* The SDK queries the parent of save:/system before creating it.
+     * A sole slash is the mounted directory. Keep empty paths, private
+     * names and every modifying operation subject to the original rules. */
+    if (i == 0 && (req->cmd == 7u || req->cmd == 9u) && !strcmp(out, "/"))
+        return true;
     return guest_rel_path(out);
 }
 static bool join_path(const char *root, const char *rel, char *out, size_t n) {
@@ -298,7 +303,12 @@ static int path_state(const char *path, bool *present, bool *isdir) {
     *isdir = dir;
     return 1;
 }
-static uint32_t result_for_failed_open(const char *path) {
+static uint32_t result_for_failed_open(const char *path, int error) {
+    // sceIo reports errno in the low word with the 0x8001 facility.
+    // A missing parent also makes a directory scan fail. Preserve the
+    // original ENOENT/ENOTDIR as Switch PathNotFound in both cases.
+    if ((uint32_t)error == 0x80010002u || (uint32_t)error == 0x80010014u)
+        return FS_PATH_NOT_FOUND;
     bool present = false, isdir = false;
     if (path_state(path, &present, &isdir) == 1 && !present) return FS_PATH_NOT_FOUND;
     return FS_IO_ERROR;
@@ -566,7 +576,9 @@ static bool copy_over(const char *src, const char *dst) {
 static bool sync_file(const char *path) {
     ClosePending *o = owner_reserve(false, path);
     if (!o) { LOG("[fs] no native owner slot for syncing %s\n", path); return false; }
-    SceUID fd = owned_open(o, path, SCE_O_RDONLY, 0);
+    /* sceIoSyncByFd needs write access. Reopen only the existing journal
+     * image and preserve all bytes written by the game before Commit. */
+    SceUID fd = owned_open(o, path, SCE_O_RDWR, 0);
     if (fd < 0) { LOG("[fs] open %s for sync: %d\n", path, fd); return false; }
     int sr = sceIoSyncByFd(fd, 0);
     int cr = owned_close(o, "sync file");
@@ -1262,6 +1274,36 @@ static bool pending_conflicts_rename(HostFs *fs, const char *from, const char *t
     return false;
 }
 
+// The native asset root already consumes five of the ten ux0 path components.
+// Match the packer's directory names only on the read-only asset mount, after
+// guest path validation. Keep the original path for the Switch-side protocol.
+static bool join_mount_path(const HostFs *fs, const char *rel, char *out, size_t n) {
+    static const struct { const char *guest, *disk; } dirs[] = {
+        {"nativeNX/eng/GUI/02_common/font", "nativeNX/eng/GUI/02_common_font"},
+        {"nativeNX/ger/GUI/02_common/font", "nativeNX/ger/GUI/02_common_font"},
+        {"nativeNX/sound/bgm/title/wav", "nativeNX/sound/bgm/title_wav"},
+        {"nativeNX/arc/player/com", "player"},
+        {"nativeNX/system/swkbd/iwnn", "kbd"},
+    };
+    if (!strcmp(rel, "/")) {
+        size_t len = strlen(fs->root);
+        if (!len || len >= n) return false;
+        memcpy(out, fs->root, len + 1u);
+        return true;
+    }
+    if (fs->readonly && !fs->journal) {
+        const char *name = rel[0] == '/' ? rel + 1 : rel;
+        for (size_t i = 0; i < sizeof dirs / sizeof dirs[0]; ++i) {
+            size_t len = strlen(dirs[i].guest);
+            if (strncmp(name, dirs[i].guest, len) != 0 ||
+                (name[len] != '\0' && name[len] != '/')) continue;
+            int written = snprintf(out, n, "%s/%s%s", fs->root, dirs[i].disk, name + len);
+            return written >= 0 && (size_t)written < n;
+        }
+    }
+    return join_path(fs->root, rel, out, n);
+}
+
 static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
     HostFs *fs = s->state;
     retry_failed_closes();
@@ -1274,12 +1316,14 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
     char rel2[FS_PATH_MAX] = {0}, path2[FS_PATH_MAX] = {0};
     bool need_path = req->cmd != 10 && req->cmd != 11 && req->cmd != 12;
     if (need_path &&
-        (!guest_path_arg(req, 0, rel, sizeof rel) || !join_path(fs->root, rel, path, sizeof path))) {
+        (!guest_path_arg(req, 0, rel, sizeof rel) || !join_mount_path(fs, rel, path, sizeof path))) {
+        LOG("[fs] rejected path for cmd %u mount %s (first byte %02x)\n",
+            (unsigned)req->cmd, fs->root, (unsigned)(uint8_t)rel[0]);
         resp->result = FS_INVALID_ARG;
         return;
     }
     if ((req->cmd == 5 || req->cmd == 6) &&
-        (!guest_path_arg(req, 1, rel2, sizeof rel2) || !join_path(fs->root, rel2, path2, sizeof path2))) {
+        (!guest_path_arg(req, 1, rel2, sizeof rel2) || !join_mount_path(fs, rel2, path2, sizeof path2))) {
         resp->result = FS_INVALID_ARG;
         return;
     }
@@ -1435,7 +1479,11 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
         }
         SceIoStat st;
         memset(&st, 0, sizeof st);
-        if (sceIoGetstat(path, &st) < 0) { resp->result = result_for_failed_open(path); break; }
+        int status = sceIoGetstat(path, &st);
+        if (status < 0) { resp->result = result_for_failed_open(path, status); break; }
+        if (!strcmp(rel, "/"))
+            LOG("[fs] GetEntryType root %s directory %u\n", path,
+                (unsigned)(SCE_S_ISDIR(st.st_mode) != 0));
         if (!resp_u32(resp, 0, SCE_S_ISDIR(st.st_mode) ? 0u : 1u)) resp->failed = true;
         break;
     }
@@ -1467,7 +1515,7 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
         SceUID fd = owned_open(o, target, flags, 0);
         if (fd < 0) {
             LOG("[fs] open %s: %d\n", target, fd);
-            resp->result = result_for_failed_open(path);
+            resp->result = result_for_failed_open(path, fd);
             break;
         }
         HostFile *f = calloc(1, sizeof *f);
@@ -1521,7 +1569,7 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
         SceUID fd = owned_dopen(o, path);
         if (fd < 0) {
             LOG("[fs] opendir %s: %d\n", path, fd);
-            resp->result = result_for_failed_open(path);
+            resp->result = result_for_failed_open(path, fd);
             break;
         }
         HostDir *d = calloc(1, sizeof *d);

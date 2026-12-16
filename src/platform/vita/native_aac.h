@@ -67,14 +67,9 @@
  *     the object zeroed, freed and *out_aac set NULL.
  *
  * SYSMODULE
- *   Public SCE_SYSMODULE_AUDIOCODEC (0x0037) only.  sceSysmoduleIsLoaded is
- *   called first: rc 0 borrows an already-loaded module without claiming its
- *   ownership; only SCE_SYSMODULE_ERROR_UNLOADED triggers
- *   sceSysmoduleLoadModule.  A successful load is a process-lifetime module
- *   reference and is never unloaded from NativeAac close (future video audio
- *   may share it).  Other negative rcs are reported unchanged, with no retry or
- *   fallback here.  The module state and owner are exposed in NativeAacStatus;
- *   module ownership is deliberately separate from Init/Term library ownership.
+ *   The linked SceAudiodec provider is initialized directly. Module
+ *   ownership remains unknown. Only a successful InitLibrary is paired
+ *   with TermLibrary.
  *
  * STATUS
  *   native_error is always a real negative SDK return code (0 when the result

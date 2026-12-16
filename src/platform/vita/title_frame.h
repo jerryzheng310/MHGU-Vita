@@ -141,7 +141,9 @@
 
 #define TITLE_FRAME_WIDTH 960u
 #define TITLE_FRAME_HEIGHT 544u
-#define TITLE_FRAME_MAX_DRAWS 256u
+/* The long title notice needs 318 text quads plus 118 panel quads.
+ * Leave capacity for the other draws in the same original frame. */
+#define TITLE_FRAME_MAX_DRAWS 512u
 #define TITLE_FRAME_VERTEX_STRIDE 40u
 #define TITLE_FRAME_GUI_VERTEX_STRIDE 36u
 /* Glyph (TGPUParticle) staging: the original vertex stride is copied verbatim, and the three
@@ -312,6 +314,13 @@ TitleFrameResult title_frame_draw_gui_2d(const TitleFrameGui2DVertex vertices[4]
                                          TitleFrameBlend blend,
                                          TitleFrameGui2DPrimitive primitive,
                                          const TitleFrameClip *clip);
+
+/* A verified run of sequential GUI quads joined by degenerate strip
+ * triangles. The run consumes one geometry slot per quad. */
+TitleFrameResult title_frame_draw_gui_strip(const TitleFrameGui2DVertex *vertices,
+                                            unsigned int quads, const SceGxmTexture *texture,
+                                            const TitleFrameGui2DUniforms *uniforms,
+                                            TitleFrameBlend blend);
 
 /* Register the optional glyph (TGPUParticle) program pair.  Same rules, same patcher, same
  * owner thread as title_frame_enable_gui_2d: requires READY, accepts a repeat with the exact

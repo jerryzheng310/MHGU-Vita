@@ -7,14 +7,16 @@
 // rumble bridge exists here.
 //
 // Only logical NpadId 0 with the FullKey style has a real mapping, so the other four styles report the same
-// 0x28 layout with attributes 0 rather than pretending a device is connected, and no ZL/ZR, touch,
-// stick-press, motion or外接 rumble source is invented: none of them has a real Vita source in this slice.
+// 0x28 layout with attributes 0 rather than pretending a device is connected, with ZL/ZR mapped to
+// Select + shoulder chords. Touch, stick-click, motion and rumble are unavailable.
 // The handheld pad is the only device, so no generic hot-plug claim is made either.  What the game REQUESTS
 // and what this pad EFFECTIVELY offers are kept apart: an id or a style without a device gets an all-zero
 // packet (sampling number included) and never another channel's buttons, axes or sequence.
 #include <string.h>
 
 #include <psp2/ctrl.h>
+#include <psp2/kernel/threadmgr.h>
+#include <psp2/kernel/processmgr.h>
 
 #include "aot_memory.h"
 #include "hle.h"
@@ -41,7 +43,60 @@ static bool g_sampling_ready;  // one real sceCtrlSetSamplingMode(SCE_CTRL_MODE_
 static bool g_shutdown;        // terminal: a getter never restarts the provider
 static int g_native_error;     // sticky raw VitaSDK code (< 0) of the last real sceCtrl* failure
 static bool g_has_sample;
-static SceCtrlData g_last;     // the last genuine sample, kept while the SDK reports no new data
+static pthread_t g_poll_thread;
+static bool g_poll_started;
+// One pending press per button. Discard stale edges across slow resource
+// transitions so a tap during loading cannot accept the next dialog.
+static SceCtrlData g_last;  // last raw sample, including keyboard input
+static unsigned g_pending;
+static unsigned g_game_buttons, g_shifted_shoulders;
+static bool g_select_tap;
+
+/* On the standard (non-Ext2) Vita path, L1/R1 are unused. Use these
+ * bits internally for the shifted shoulders, never as raw input. Resolve
+ * the chord before queuing edges, so a tap at low FPS cannot turn into
+ * a page flip. Keep its meaning if Select is released first. */
+static unsigned game_edges(unsigned raw) {
+    const unsigned shoulders = SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER;
+    unsigned b = raw & ~(SCE_CTRL_SELECT | SCE_CTRL_L1 | SCE_CTRL_R1);
+    unsigned tap = 0;
+    g_shifted_shoulders &= b;
+    if (raw & SCE_CTRL_SELECT) {
+        if (!(g_last.buttons & SCE_CTRL_SELECT)) g_select_tap = true;
+        g_shifted_shoulders |= b & shoulders;
+        if (g_shifted_shoulders) g_select_tap = false;
+    } else if (g_select_tap) {
+        tap = SCE_CTRL_SELECT;
+        g_select_tap = false;
+    }
+    if (g_shifted_shoulders & SCE_CTRL_LTRIGGER) b |= SCE_CTRL_L1;
+    if (g_shifted_shoulders & SCE_CTRL_RTRIGGER) b |= SCE_CTRL_R1;
+    b &= ~g_shifted_shoulders;
+    unsigned edges = b & ~g_game_buttons;
+    g_game_buttons = b;
+    return edges | tap;
+}
+static bool g_dialog, g_wait_release;
+static unsigned g_dialog_edges;
+unsigned vita_dialog_edges(void) {
+    pthread_mutex_lock(&g_input_lock);
+    unsigned edges=g_dialog_edges;
+    g_dialog_edges=0;
+    pthread_mutex_unlock(&g_input_lock);
+    return edges;
+}
+void vita_pad_dialog(bool active) {
+    pthread_mutex_lock(&g_input_lock);
+    g_dialog=active;
+    g_dialog_edges=0;
+    g_wait_release=!active;
+    g_select_tap=false;
+    g_shifted_shoulders=g_game_buttons=0;
+    g_pending=0;
+    pthread_mutex_unlock(&g_input_lock);
+}
+static uint64_t g_pressed_at[32];
+static void *poll_pad(void *unused);
 static int64_t g_seq;          // the sampling number the game reads: it advances only on a real change
 
 // The game's own configuration, kept because its getters have to answer with it and not with a constant.
@@ -80,6 +135,15 @@ static int input_init_locked(void) {
         g_native_error = rc;
         return rc;
     }
+    pthread_attr_t attr;
+    rc = pthread_attr_init(&attr);
+    if (rc == 0) {
+        rc = pthread_attr_setstacksize(&attr, 32768);
+        if (rc == 0) rc = pthread_create(&g_poll_thread, &attr, poll_pad, NULL);
+        pthread_attr_destroy(&attr);
+    }
+    g_poll_started = (rc == 0);
+    if (!g_poll_started) LOG("[hid] background pad sampling unavailable (%d), polling on request\n", rc);
     g_sampling_ready = true;
     return 0;
 }
@@ -119,9 +183,32 @@ static SampleResult sample_locked(int *native_error, bool blocking) {
         }
         g_seq++;
     }
+    unsigned edges = g_effective_style ? d.buttons & ~g_last.buttons : 0;
+    if (g_dialog) g_dialog_edges |= edges;
+    else if (!g_wait_release && g_effective_style && (edges = game_edges(d.buttons)) != 0) {
+        uint64_t now = sceKernelGetProcessTimeWide();
+        g_pending |= edges;
+        for (; edges; edges &= edges - 1u)
+            g_pressed_at[__builtin_ctz(edges)] = now;
+    }
     g_last = d;
     g_has_sample = true;
     return SAMPLE_OK;
+}
+
+static void *poll_pad(void *unused) {
+    (void)unused;
+    for (;;) {
+        sceKernelDelayThread(12000);
+        pthread_mutex_lock(&g_input_lock);
+        if (g_shutdown) {
+            pthread_mutex_unlock(&g_input_lock);
+            return NULL;
+        }
+        int error = 0;
+        if (g_effective_style) (void)sample_locked(&error, false);
+        pthread_mutex_unlock(&g_input_lock);
+    }
 }
 
 // ---- the adapter's own stated policy ----------------------------------------------------------------
@@ -141,7 +228,7 @@ static int32_t stick_axis(uint8_t raw, bool invert) {
 
 // A is the Vita's right face button, B the bottom one, X the top one and Y the left one: physical position,
 // not the letter.  L/R are the shoulder triggers, Plus/Minus are Start/Select and the D-pad is real.  The
-// stick-press, ZL/ZR and touch bits stay clear because no source for them exists on this path.
+// modifier is resolved by game_edges. A plain Select tap emits Minus on release.
 static uint64_t npad_buttons(unsigned int b) {
     uint64_t n = 0;
     if (b & SCE_CTRL_CIRCLE) n |= 1ull << 0;
@@ -150,6 +237,8 @@ static uint64_t npad_buttons(unsigned int b) {
     if (b & SCE_CTRL_SQUARE) n |= 1ull << 3;
     if (b & SCE_CTRL_LTRIGGER) n |= 1ull << 6;
     if (b & SCE_CTRL_RTRIGGER) n |= 1ull << 7;
+    if (b & SCE_CTRL_L1) n |= 1ull << 8;
+    if (b & SCE_CTRL_R1) n |= 1ull << 9;
     if (b & SCE_CTRL_START) n |= 1ull << 10;
     if (b & SCE_CTRL_SELECT) n |= 1ull << 11;
     if (b & SCE_CTRL_LEFT) n |= 1ull << 12;
@@ -236,6 +325,8 @@ static void refresh_effective_locked(void) {
         (g_supported_styles & NHID_STYLE_FULLKEY) != 0u)
         now = NHID_STYLE_FULLKEY;
     if (now == g_effective_style) return;
+    g_pending = g_game_buttons = g_shifted_shoulders = 0;
+    g_select_tap = false;
     g_effective_style = now;
     events_signal_locked();
 }
@@ -309,7 +400,18 @@ static void fill_state(Cpu *c, bool fullkey) {
         ly = stick_axis(g_last.ly, true);  // y up: an explicit inversion, not an SDK-documented direction
         rx = stick_axis(g_last.rx, false);
         ry = stick_axis(g_last.ry, true);
-        buttons = npad_buttons(g_last.buttons) | npad_stick_bits(lx, ly, rx, ry);
+        unsigned pressed = g_game_buttons;
+        if (g_pending) {
+            uint64_t now = sceKernelGetProcessTimeWide();
+            for (; g_pending; g_pending &= g_pending - 1u) {
+                unsigned bit = __builtin_ctz(g_pending);
+                if (now - g_pressed_at[bit] < 500000u) pressed |= 1u << bit;
+            }
+        }
+        if (g_dialog || g_wait_release) {
+            if (!g_dialog && !g_last.buttons) g_wait_release=false;
+            lx=ly=rx=ry=0;
+        } else buttons = npad_buttons(pressed) | npad_stick_bits(lx, ly, rx, ry);
         seq = g_seq;
         attr = 1u;  // attributes bit 0 (IsConnected), only for the pad that really answers this read
     }
@@ -671,6 +773,8 @@ int rt_input_shutdown(void) {
     int retained = 0;
     pthread_mutex_lock(&g_input_lock);
     g_shutdown = true;
+    bool join = g_poll_started;
+    g_poll_started = false;
     g_sampling_ready = false;
     refresh_effective_locked();  // with no live provider the effective style really is 0 now
     for (int i = 0; i < NHID_MAX_EVENTS; i++) {
@@ -682,5 +786,6 @@ int rt_input_shutdown(void) {
         if (!event_retire_locked(i)) retained++;  // unconsumed hold: the slot keeps its real owner
     }
     pthread_mutex_unlock(&g_input_lock);
+    if (join && pthread_join(g_poll_thread, NULL) != 0) retained++;
     return retained != 0 ? (int)MHGU_AOT_ERR_BUSY : 0;
 }

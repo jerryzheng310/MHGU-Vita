@@ -64,6 +64,9 @@ static void memcpy_watch(Cpu *c) {
 }
 
 #define GUEST_COPY_CHUNK 256u
+// Sparse assets often span dozens of views. Batch the checked fallback
+// without changing overlap direction or holding pins across guest calls.
+#define GUEST_BULK_CHUNK (16u * 1024u)
 
 static void guest_read(uint32_t src, void *dst, uint32_t n) {
     mhgu_aot_result r = mhgu_aot_read(src, n, dst);
@@ -76,16 +79,47 @@ static void guest_write(uint32_t dst, const void *src, uint32_t n) {
         FATAL("HLE write %08x+%x failed: status %d platform %d\n", dst, n, (int)r.status, r.platform_error);
 }
 
+// Most large movie and asset copies fit a single view on each side. Pin
+// both spans for one native memmove. For discontiguous mappings or a full
+// borrow table, leave the entire operation to the checked chunk path below.
+static bool guest_pin_span(uint32_t addr, uint32_t n, uint32_t perm,
+                           mhgu_aot_borrow **pin, void **ptr) {
+    mhgu_aot_result r = mhgu_aot_borrow_open(addr, n, perm, pin, ptr);
+    if (r.status == MHGU_AOT_OK) return true;
+    if (r.status == MHGU_AOT_ERR_RANGE || r.status == MHGU_AOT_ERR_FULL) return false;
+    FATAL("HLE pin %08x+%x failed: status %d platform %d\n",
+          addr, n, (int)r.status, r.platform_error);
+}
+
+static void guest_unpin_span(mhgu_aot_borrow **pin) {
+    mhgu_aot_result r = mhgu_aot_borrow_close(pin);
+    if (r.status != MHGU_AOT_OK)
+        FATAL("HLE unpin failed: status %d platform %d\n", (int)r.status, r.platform_error);
+}
+
 // memmove semantics across overlapping guest spans: forward chunks when dst < src, backward chunks otherwise,
 // so a write can never clobber a source byte that has not been read yet.
 static void guest_memmove(uint32_t dst, uint32_t src, uint32_t n) {
-    uint8_t tmp[GUEST_COPY_CHUNK];
+    uint8_t tmp[GUEST_BULK_CHUNK];
     uint64_t d = dst, s = src;
     if (n == 0) return;
+    if (n >= 1024u) {
+        mhgu_aot_borrow *rd, *wr;
+        void *from, *to;
+        if (guest_pin_span(src, n, MHGU_AOT_PERM_R, &rd, &from)) {
+            bool pinned = guest_pin_span(dst, n, MHGU_AOT_PERM_W, &wr, &to);
+            if (pinned) {
+                memmove(to, from, n);
+                guest_unpin_span(&wr);
+            }
+            guest_unpin_span(&rd);
+            if (pinned) return;
+        }
+    }
     if (d > s && d < s + n) {
         uint32_t pos = n;
         while (pos != 0) {
-            uint32_t chunk = pos > GUEST_COPY_CHUNK ? GUEST_COPY_CHUNK : pos;
+            uint32_t chunk = pos > GUEST_BULK_CHUNK ? GUEST_BULK_CHUNK : pos;
             pos -= chunk;
             guest_read(src + pos, tmp, chunk);
             guest_write(dst + pos, tmp, chunk);
@@ -93,7 +127,7 @@ static void guest_memmove(uint32_t dst, uint32_t src, uint32_t n) {
     } else {
         uint32_t pos = 0;
         while (pos < n) {
-            uint32_t chunk = n - pos > GUEST_COPY_CHUNK ? GUEST_COPY_CHUNK : n - pos;
+            uint32_t chunk = n - pos > GUEST_BULK_CHUNK ? GUEST_BULK_CHUNK : n - pos;
             guest_read(src + pos, tmp, chunk);
             guest_write(dst + pos, tmp, chunk);
             pos += chunk;
@@ -101,10 +135,22 @@ static void guest_memmove(uint32_t dst, uint32_t src, uint32_t n) {
     }
 }
 static void guest_memset(uint32_t dst, uint32_t value, uint32_t n) {
-    uint8_t tmp[GUEST_COPY_CHUNK];
-    memset(tmp, (int)value, sizeof tmp);
+    uint8_t tmp[GUEST_BULK_CHUNK];
+    /* Pinning a fresh hole would allocate a full pool block solely
+     * to fill it with zero. The checked bulk path preserves holes and
+     * still clears every resident portion of a mixed span. */
+    if (n >= 1024u && (uint8_t)value != 0u) {
+        mhgu_aot_borrow *wr;
+        void *to;
+        if (guest_pin_span(dst, n, MHGU_AOT_PERM_W, &wr, &to)) {
+            memset(to, (int)value, n);
+            guest_unpin_span(&wr);
+            return;
+        }
+    }
+    memset(tmp, (int)value, n < sizeof tmp ? n : sizeof tmp);
     while (n != 0) {
-        uint32_t chunk = n > GUEST_COPY_CHUNK ? GUEST_COPY_CHUNK : n;
+        uint32_t chunk = n > GUEST_BULK_CHUNK ? GUEST_BULK_CHUNK : n;
         guest_write(dst, tmp, chunk);
         dst += chunk;
         n -= chunk;

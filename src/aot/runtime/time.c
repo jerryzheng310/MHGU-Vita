@@ -662,20 +662,16 @@ static void steady_clock(Service *s, IpcReq *req, IpcResp *resp) {
     }
 }
 
-// CalendarTime (8 bytes) + CalendarAdditionalInfo (0x18) in the reference layout.  The local/UTC
-// conversion and both tick conversions are the SDK's real RTC calls.  The timezone abbreviation is left
-// zero: this provider has no exact native LocationName and does not claim "UTC" or a fabricated zone.
-// wday/yday come from the SDK calendar helpers, gmtoff from the real UTC->local tick difference, and
-// isdst from SCE_SYSTEM_PARAM_ID_DAYLIGHT_SAVINGS.  If SceAppUtil is not initialized or the query fails,
-// cmd101 returns a real failure instead of writing isdst=0.  The service path does not hold g_time_lock:
-// real SDK failures use time_note_native_error.
-static uint32_t local_calendar(int64_t unix_sec, uint8_t out[0x20]) {
+// CalendarTime and CalendarAdditionalInfo. Use the reference service's
+// UTC convention for cmd100. It does not evaluate arbitrary zone rules.
+// Cmd101 still queries the Vita local offset and daylight setting.
+static uint32_t rtc_calendar(int64_t unix_sec, uint8_t out[0x20], bool utc) {
     uint64_t utc_tick_bits;
     if (!unix_to_tick(unix_sec, g_epoch_tick, g_tick_resolution, &utc_tick_bits))
         return R_INVALID_STATE;
     SceRtcTick utc_tick = {utc_tick_bits};
-    SceRtcTick local_tick = {0};
-    int rc = sceRtcConvertUtcToLocalTime(&utc_tick, &local_tick);
+    SceRtcTick local_tick = utc_tick;
+    int rc = utc ? 0 : sceRtcConvertUtcToLocalTime(&utc_tick, &local_tick);
     if (rc < 0) {
         time_note_native_error(rc);
         LOG("[time] sceRtcConvertUtcToLocalTime failed: %d\n", rc);
@@ -732,7 +728,7 @@ static uint32_t local_calendar(int64_t unix_sec, uint8_t out[0x20]) {
     if (offset < INT32_MIN || offset > INT32_MAX) return R_INVALID_STATE;
 
     int dst = 0;
-    rc = sceAppUtilSystemParamGetInt(SCE_SYSTEM_PARAM_ID_DAYLIGHT_SAVINGS, &dst);
+    rc = utc ? 0 : sceAppUtilSystemParamGetInt(SCE_SYSTEM_PARAM_ID_DAYLIGHT_SAVINGS, &dst);
     if (rc < 0) {
         time_note_native_error(rc);
         LOG("[time] sceAppUtilSystemParamGetInt(DAYLIGHT_SAVINGS) failed: %d\n", rc);
@@ -756,6 +752,7 @@ static uint32_t local_calendar(int64_t unix_sec, uint8_t out[0x20]) {
     int32_t gmtoff = (int32_t)offset;
     memcpy(out + 8, &wday_u, 4);
     memcpy(out + 12, &yday, 4);
+    if (utc) memcpy(out + 16, "UTC", 4);
     memcpy(out + 24, &isdst, 4);
     memcpy(out + 28, &gmtoff, 4);
     return 0;
@@ -799,17 +796,11 @@ static void timezone_service(Service *s, IpcReq *req, IpcResp *resp) {
         size_t nlen = strlen(loc_name[tz]) + 1u;
         memset(resp->data + 4, 0, 0x20);
         memcpy(resp->data + 4, loc_name[tz], nlen);
-        LOG("[time] GetLocationName: device GMT%+d -> \"%s\"\n", tz - 12, loc_name[tz]);
         resp->result = 0;
         resp_size(resp, 0x24);
         break;
     }
     case 100:
-        // An explicit Nintendo TimeZoneRule buffer is not interpreted; no fake UTC conversion.
-        LOG("[time] ITimeZoneService cmd100 explicit rule unsupported\n");
-        resp->result = R_INVALID_STATE;
-        resp_size(resp, 4);
-        break;
     case 101: {
         if (req->data_size < 8u) {
             resp->result = R_INVALID_STATE;
@@ -824,7 +815,7 @@ static void timezone_service(Service *s, IpcReq *req, IpcResp *resp) {
         int64_t unix_sec;
         memcpy(&unix_sec, req->data, 8);
         uint8_t calendar[0x20];
-        uint32_t rc = local_calendar(unix_sec, calendar);
+        uint32_t rc = rtc_calendar(unix_sec, calendar, req->cmd == 100);
         if (rc != 0) {
             resp->result = rc;
             resp_size(resp, 4);
